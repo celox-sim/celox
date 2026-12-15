@@ -111,7 +111,7 @@ pub fn compile_to_sir_with_diagnostic_policy(
     optimize_options: &crate::optimizer::OptimizeOptions,
     diagnostic_policy: &crate::DiagnosticPolicy,
 ) -> Result<(OptimizedSir, Vec<CompilationWarning>), SimulatorError> {
-    let result = compile_to_sir_with_layout_mode(
+    let result = lower_veryl(
         sources,
         top,
         ignored_loops,
@@ -133,11 +133,12 @@ pub fn compile_to_sir_with_diagnostic_policy(
         true,
         false,
         true,
+        Interpretation::Disabled,
     );
     let (program, mut warnings) =
         result.map_err(|error| error.apply_diagnostic_policy(diagnostic_policy))?;
     diagnostic_policy.apply(&mut warnings)?;
-    Ok((program, warnings))
+    Ok((program.scheduled(), warnings))
 }
 
 /// Compile an elaborated external-frontend artifact to optimized SIR.
@@ -290,6 +291,7 @@ pub(super) fn compile_frontend_testbench_to_sir_with_layout_mode(
         recover_comb_loops,
         allow_always_ff_function_effects,
         allow_inferred_latches,
+        Interpretation::Disabled,
     );
     let (real_errors, analyzer_warnings): (Vec<_>, Vec<_>) =
         errors.into_iter().partition(AnalyzerError::is_error);
@@ -318,12 +320,12 @@ pub(super) fn compile_frontend_testbench_to_sir_with_layout_mode(
         );
     }
     match sir {
-        Ok(program) => Ok((program, warnings)),
+        Ok(program) => Ok((program.scheduled(), warnings)),
         Err(error) => Err(error.with_warnings(warnings)),
     }
 }
 
-pub(super) fn compile_to_sir_with_layout_mode(
+pub(super) fn lower_veryl(
     sources: &[(&str, &Path)],
     top: &str,
     ignored_loops: &[(
@@ -352,7 +354,8 @@ pub(super) fn compile_to_sir_with_layout_mode(
     recover_comb_loops: bool,
     allow_always_ff_function_effects: bool,
     allow_inferred_latches: bool,
-) -> Result<(OptimizedSir, Vec<CompilationWarning>), SimulatorError> {
+    interpretation: Interpretation,
+) -> Result<(Lowered<OptimizedSir>, Vec<CompilationWarning>), SimulatorError> {
     let (sir, errors, frontend_diagnostics, elaboration_warnings) = analyze(
         sources,
         None,
@@ -377,6 +380,7 @@ pub(super) fn compile_to_sir_with_layout_mode(
         recover_comb_loops,
         allow_always_ff_function_effects,
         allow_inferred_latches,
+        interpretation,
     );
     let (real_errors, analyzer_warnings): (Vec<_>, Vec<_>) =
         errors.into_iter().partition(AnalyzerError::is_error);
@@ -473,7 +477,7 @@ pub fn compile_sv_to_sir_with_diagnostic_policy(
     optimize_options: &crate::optimizer::OptimizeOptions,
     diagnostic_policy: &crate::DiagnosticPolicy,
 ) -> Result<(OptimizedSir, Vec<CompilationWarning>), SimulatorError> {
-    let result = compile_sv_to_sir_with_layout_mode(
+    let result = lower_sv(
         sources,
         top,
         ignored_loops,
@@ -495,15 +499,16 @@ pub fn compile_sv_to_sir_with_diagnostic_policy(
         &[],
         &[],
         &[],
+        Interpretation::Disabled,
     );
     let (program, mut warnings) =
         result.map_err(|error| error.apply_diagnostic_policy(diagnostic_policy))?;
     diagnostic_policy.apply(&mut warnings)?;
-    Ok((program, warnings))
+    Ok((program.scheduled(), warnings))
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn compile_sv_to_sir_with_layout_mode(
+pub(super) fn lower_sv(
     sources: &[(&str, &Path)],
     top: &str,
     ignored_loops: &[(
@@ -532,7 +537,8 @@ pub(super) fn compile_sv_to_sir_with_layout_mode(
     force_signals: &[String],
     sv_param_literals: &[(String, String)],
     tops: &[String],
-) -> Result<(OptimizedSir, Vec<CompilationWarning>), SimulatorError> {
+    interpretation: Interpretation,
+) -> Result<(Lowered<OptimizedSir>, Vec<CompilationWarning>), SimulatorError> {
     let mut parameters = param_overrides
         .iter()
         .map(|(name, value)| {
@@ -549,8 +555,12 @@ pub(super) fn compile_sv_to_sir_with_layout_mode(
             })?;
         parameters.push((name.clone(), value));
     }
-    let metadata = metadata.unwrap_or_else(|| Metadata::create_default("prj").unwrap());
-    let mut build_config = BuildConfig::from(&metadata.build);
+    // Standalone SV has no Veryl project. Its clock and reset defaults
+    // are already provided by BuildConfig, so no manifest needs parsing.
+    let mut build_config = metadata
+        .as_ref()
+        .map(|project| BuildConfig::from(&project.build))
+        .unwrap_or_default();
     build_config.allow_inferred_latches = true;
     if let Some(clock_type) = clock_type {
         build_config.clock_type = clock_type;
@@ -558,7 +568,10 @@ pub(super) fn compile_sv_to_sir_with_layout_mode(
     if let Some(reset_type) = reset_type {
         build_config.reset_type = reset_type;
     }
-    let (component_libraries, component_file_base) = component_runtime_config(&metadata);
+    let (component_libraries, component_file_base) = metadata
+        .as_ref()
+        .map(component_runtime_config)
+        .unwrap_or_default();
     let mut sv_warnings = Vec::new();
     let sir = parser::parse_sv(
         sources,
@@ -576,12 +589,13 @@ pub(super) fn compile_sv_to_sir_with_layout_mode(
         sv_timescale,
         legacy_empty_reductions,
         layout_mode == crate::backend::memory_layout::MemoryLayoutMode::ElementStrided,
-        metadata.test.seed,
+        metadata.as_ref().and_then(|project| project.test.seed),
         component_libraries,
         component_file_base,
         &mut sv_warnings,
         force_signals,
         tops,
+        interpretation,
     );
     let warnings = sv_warnings
         .into_iter()
@@ -747,6 +761,7 @@ pub(super) fn compile_mixed_to_sir_with_layout_mode(
         recover_comb_loops,
         allow_always_ff_function_effects,
         allow_inferred_latches,
+        Interpretation::Disabled,
     );
     let (real_errors, analyzer_warnings): (Vec<_>, Vec<_>) =
         errors.into_iter().partition(AnalyzerError::is_error);
@@ -775,7 +790,7 @@ pub(super) fn compile_mixed_to_sir_with_layout_mode(
         );
     }
     match sir {
-        Ok(program) => Ok((program, warnings)),
+        Ok(program) => Ok((program.scheduled(), warnings)),
         Err(error) => Err(error.with_warnings(warnings)),
     }
 }
@@ -800,7 +815,7 @@ pub(super) fn write_settle_plan_output(
 
 #[allow(clippy::too_many_arguments)]
 #[cfg(feature = "host-runtime")]
-pub(super) fn compile_hdl_to_sir_with_layout_mode(
+pub(super) fn lower_hdl(
     sources: &[(&str, &Path)],
     sv_sources: &[(&str, &Path)],
     top: &str,
@@ -833,7 +848,8 @@ pub(super) fn compile_hdl_to_sir_with_layout_mode(
     force_signals: &[String],
     sv_param_literals: &[(String, String)],
     tops: &[String],
-) -> Result<(OptimizedSir, Vec<CompilationWarning>), SimulatorError> {
+    interpretation: Interpretation,
+) -> Result<(Lowered<OptimizedSir>, Vec<CompilationWarning>), SimulatorError> {
     if tops.len() > 1 && (!sources.is_empty() || sv_sources.is_empty()) {
         return Err(crate::CodegenError::message(
             "several top-level modules require pure SystemVerilog sources",
@@ -858,7 +874,7 @@ pub(super) fn compile_hdl_to_sir_with_layout_mode(
         .into());
     }
     match (sources.is_empty(), sv_sources.is_empty()) {
-        (_, true) => compile_to_sir_with_layout_mode(
+        (_, true) => lower_veryl(
             sources,
             top,
             ignored_loops,
@@ -880,8 +896,9 @@ pub(super) fn compile_hdl_to_sir_with_layout_mode(
             recover_comb_loops,
             allow_always_ff_function_effects,
             allow_inferred_latches,
+            interpretation,
         ),
-        (true, false) => compile_sv_to_sir_with_layout_mode(
+        (true, false) => lower_sv(
             sv_sources,
             top,
             ignored_loops,
@@ -903,6 +920,7 @@ pub(super) fn compile_hdl_to_sir_with_layout_mode(
             force_signals,
             sv_param_literals,
             tops,
+            interpretation,
         ),
         (false, false) => compile_mixed_to_sir_with_layout_mode(
             sources,
@@ -927,6 +945,7 @@ pub(super) fn compile_hdl_to_sir_with_layout_mode(
             recover_comb_loops,
             allow_always_ff_function_effects,
             allow_inferred_latches,
-        ),
+        )
+        .map(|(program, warnings)| (Lowered::Scheduled(program), warnings)),
     }
 }

@@ -80,6 +80,8 @@ pub struct SimulatorOptions {
     /// force targets, deferred promotion, codegen traces) keep whole-image
     /// tiering.
     pub hotspot_jit: bool,
+    /// Start the incremental JIT on the direct interpreter's state layout.
+    pub direct_jit: bool,
     /// Allow Celox to lower function side effects that Veryl rejects in
     /// `always_ff` for SystemVerilog compatibility.
     pub allow_always_ff_function_effects: bool,
@@ -135,6 +137,7 @@ impl Default for SimulatorOptions {
             dead_store_policy: DeadStorePolicy::Off,
             tier_promotion: TierPromotion::Always,
             hotspot_jit: true,
+            direct_jit: true,
             allow_always_ff_function_effects: false,
             allow_inferred_latches: false,
             dpi: crate::DpiSymbols::default(),

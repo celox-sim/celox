@@ -43,6 +43,12 @@ pub(super) fn lower(
         }
     }
     requests::classify(context);
+    let mut deferred_calls = false;
+    for sub in module.subroutines() {
+        for stmt in &sub.body {
+            stmt.walk(&mut |s| deferred_calls |= matches!(s,Stmt::SystemTask{assertion:Some(site),..} if site.deferral!=celox_design::AssertionDeferral::None));
+        }
+    }
     let has_detached = module.subroutines().iter().any(|sub| {
         !sub.is_task
             && sub.body.iter().any(|s| {
@@ -96,7 +102,7 @@ pub(super) fn lower(
         origin.scope = Some(plan.name.clone());
         context.unrolled = 0;
         let mut features = tasks::Features::default();
-        if has_detached && !source.is_initializer() {
+        if (has_detached || deferred_calls) && !source.is_initializer() {
             // A call in a formal's default can start a child, too.
             let mut calls = Vec::new();
             for s in body {
@@ -106,6 +112,7 @@ pub(super) fn lower(
                 .iter()
                 .any(|(callee, _)| matches!(callee, sv::ir::Callee::Subroutine(_)));
         }
+        features.deferred = deferred_calls && features.framed;
         let mut budget = u16::MAX as usize;
         tasks::analyze(context, prefix, 0, &mut budget, &mut features)?;
         tasks::analyze(context, body, 0, &mut budget, &mut features)?;
@@ -120,6 +127,7 @@ pub(super) fn lower(
         });
         context.process_random = (!rtl).then_some(false);
         let mut make_frame = || celox_frontend_core::direct::Frame {
+            signed_random: None,
             observe_writes: features.observe_writes,
             named: Vec::new(),
             gates: Vec::new(),
@@ -205,10 +213,25 @@ pub(super) fn lower(
             sampled_body = sequence;
             body = &sampled_body;
         }
-        block(plan, context, body, &mut process, &mut Scope::default())?;
+        let mut scope = Scope::default();
+        for (index, statement) in body.iter().enumerate() {
+            block(
+                plan,
+                context,
+                std::slice::from_ref(statement),
+                &mut process,
+                &mut scope,
+            )
+            .or_else(|| {
+                context.diagnostic.failure =
+                    Some(format!("statement {} in {}", index + 1, process.origin));
+                None
+            })?;
+        }
         if let Some(reads) = trailing_wait {
             control::implicit_wait(reads, &mut process, context.flush_site);
         }
+        rearm_inputs(plan, &mut process, restart)?;
         if restart > 0 && process.repeats {
             process.actions.push(Action::Jump(restart));
             process.repeats = false;
@@ -218,7 +241,11 @@ pub(super) fn lower(
             process.actions.push(Action::Jump(1));
         }
         if context.process_random.take().unwrap_or(false) {
-            process.frame.get_or_insert_with(make_frame);
+            process.frame.get_or_insert_with(&mut make_frame);
+        }
+        if std::mem::take(&mut context.signed_random) {
+            let slot = direct::stateful::slot(plan, "random_seed", 32, false)?;
+            process.frame.get_or_insert_with(make_frame).signed_random = Some(slot);
         }
         if let Some(frame) = &mut process.frame {
             for (_, name) in &mut frame.locals {
@@ -248,6 +275,9 @@ pub(super) fn lower(
         // Other initial blocks stay in the time-zero active queue, where
         // they can read live signals and trigger waiting processes.
         if !rtl
+            // Runtime declaration assignments precede the ordinary active
+            // queue. A literal overwrite must still wake wildcard waiters.
+            && !module.initial_processes().iter().any(|p|p.is_initializer())
             && process.kind == ProcessKind::Regular
             && process.program.is_none()
             && !process.repeats
@@ -269,6 +299,59 @@ pub(super) fn lower(
             process.kind = ProcessKind::Initializer;
         }
         plan.processes.push(process);
+    }
+    Some(())
+}
+
+/// An isolated, shared loop index must not retrigger both writers forever.
+/// While its rearm is deferred, other active processes and continuous
+/// assignments may still change *inputs* of this block. Resample those
+/// before waiting so that an update during that settle is not swallowed.
+fn rearm_inputs(plan: &mut Plan, process: &mut Process, restart: usize) -> Option<()> {
+    let (site, body, trailing) = match process.actions[restart..] {
+        [Action::Wait(site), .., Action::DeferActive] => (site, restart + 1, false),
+        [.., Action::DeferActive, Action::Wait(site)] => (site, restart, true),
+        _ => return Some(()),
+    };
+    let mut written = HashSet::default();
+    for action in &process.actions[body..] {
+        match action {
+            Action::Assign(i, _) | Action::Sample(i, _) | Action::Probe(i, _) => {
+                written.insert(*i);
+            }
+            Action::Execute(s) => s.visit(&mut |_| {}, &mut |i| {
+                written.insert(i);
+            }),
+            _ => {}
+        }
+    }
+    if trailing {
+        process.actions.pop();
+    }
+    process.actions.pop();
+    let mut retry = Vec::new();
+    for &(i, _) in &process.waits[site] {
+        if written.contains(&i) {
+            continue;
+        }
+        let input = Expr {
+            width: plan.variables[i].width,
+            signed: plan.variables[i].signed,
+            op: Op::Read(i),
+        };
+        let (id, saved) = control::slot(plan, &input, "rearm")?;
+        process.actions.push(Action::Assign(id, input.clone()));
+        let unchanged = Expr {
+            width: 1,
+            signed: false,
+            op: Op::Binary(BinaryOp::EqCase, Box::new(saved), Box::new(input)),
+        };
+        retry.push(Action::IfFalse(unchanged, body));
+    }
+    process.actions.push(Action::DeferActive);
+    process.actions.extend(retry);
+    if trailing {
+        process.actions.push(Action::Wait(site));
     }
     Some(())
 }
@@ -391,17 +474,22 @@ fn block(
                 name,
                 args,
                 arg_order,
-            } if context.function_decl(name).is_some_and(|sub| {
-                // With no formal, result or local slot there is no separate
-                // invocation frame to address. Execute the body in place.
-                !sub.params.is_empty()
-                    || sub.return_var.is_some()
-                    || !sub.automatic_locals.is_empty()
-            }) && !context.host_functions.contains(name.as_str())
-                && !args
-                    .iter()
-                    .flatten()
-                    .any(|arg| requests::host_expression(context, arg)) =>
+            } if context
+                .module
+                .dpi_imports()
+                .iter()
+                .any(|i| i.name() == name)
+                || context.function_decl(name).is_some_and(|sub| {
+                    // With no formal, result or local slot there is no separate
+                    // invocation frame to address. Execute the body in place.
+                    !sub.params.is_empty()
+                        || sub.return_var.is_some()
+                        || !sub.automatic_locals.is_empty()
+                }) && !context.host_functions.contains(name.as_str())
+                    && !args
+                        .iter()
+                        .flatten()
+                        .any(|arg| requests::host_expression(context, arg)) =>
             {
                 process
                     .actions
@@ -471,6 +559,16 @@ fn block(
             }
             Stmt::WaitFork => process.actions.push(Action::WaitFork),
             Stmt::DisableFork => process.actions.push(Action::DisableFork),
+            Stmt::ForceStore {
+                lhs: sv::ir::LValue::Ident(name),
+                rhs,
+            } => {
+                let (index, width) = context.target(name, Driver::Comb)?;
+                process
+                    .actions
+                    .push(Action::Assign(index, context.expr(rhs, Some(width))?));
+                process.actions.push(Action::Yield);
+            }
             Stmt::Assign { .. } | Stmt::AssignConcat { .. } | Stmt::Local { .. } => {
                 if let Stmt::Local { name, .. } = statement {
                     tasks::open_local(context, process, name)?;
@@ -646,6 +744,22 @@ fn block(
                     requests::stage(plan, context, process, condition.to_mut())?;
                 }
                 let condition = context.condition(&condition)?;
+                // Do not attach a file or other host resource to the image
+                // when a constant branch cannot issue the request. In an
+                // if-statement only a known set bit is true.
+                let test_op = match &condition.op {
+                    Op::Unary(UnaryOp::ToTwoState, expr) => &expr.op,
+                    op => op,
+                };
+                if let Op::Const(value, mask) = test_op {
+                    let selected = if value & (value ^ mask) != BigUint::default() {
+                        then_body
+                    } else {
+                        else_body
+                    };
+                    block(plan, context, selected, process, scope)?;
+                    continue;
+                }
                 let test = process.actions.len();
                 process.actions.push(Action::Jump(0));
                 block(plan, context, then_body, process, scope)?;
@@ -665,6 +779,39 @@ fn block(
                 items,
                 default,
             } => {
+                if requests::host_expression(context,selector) || items.iter().flat_map(|item|&item.labels).any(|l|matches!(l,sv::ir::CaseLabel::Value(e) if requests::host_expression(context,e))) {
+                    let (width,signed)=context.case_shape(selector,items)?;
+                    let mut selector=selector.clone();
+                    requests::stage(plan,context,process,&mut selector)?;
+                    let mut value=context.expr(&sv::ir::Expr::Resize{width,signed,expr:Box::new(selector)},None)?;
+                    detached::capture(plan,process,&mut value)?;
+                    let saved=context.temporary(plan,value,None)?;
+                    let mut exits=Vec::new();
+                    // Enter a label's requests only after all preceding labels
+                    // missed. The selector survives all intervening suspensions.
+                    for item in items {
+                        let mut matched=Vec::new();
+                        for label in &item.labels{
+                            let sv::ir::CaseLabel::Value(mut label)=label.clone() else{return None};
+                            requests::stage(plan,context,process,&mut label)?;
+                            let test=sv::ir::CaseItem{labels:vec![sv::ir::CaseLabel::Value(label)],body:Vec::new()};
+                            let cond=context.case_conditions(*kind,&saved,&[test],false,Some)?.pop()?;
+                            process.actions.push(Action::IfFalse(cond,process.actions.len()+2));
+                            matched.push(process.actions.len());
+                            process.actions.push(Action::Jump(0));
+                        }
+                        let skip=process.actions.len();
+                        process.actions.push(Action::Jump(0));
+                        for i in matched {process.actions[i]=Action::Jump(process.actions.len());}
+                        block(plan,context,&item.body,process,scope)?;
+                        exits.push(process.actions.len());
+                        process.actions.push(Action::Jump(0));
+                        process.actions[skip]=Action::Jump(process.actions.len());
+                    }
+                    if let Some(otherwise)=default {block(plan,context,otherwise,process,scope)?;}
+                    for i in exits{process.actions[i]=Action::Jump(process.actions.len());}
+                    continue;
+                }
                 let mut exits = Vec::with_capacity(items.len());
                 // A label may change a variable used by the selector. Capture
                 // the selector before the first label, including its side effects.
@@ -705,12 +852,18 @@ fn block(
                 process.actions.push(Action::Assign(id, value));
             }
             Stmt::SystemTask {
-                task: sv::ir::SystemTask::Sreadmem(format),
+                task:
+                    task @ (sv::ir::SystemTask::Sreadmem(format) | sv::ir::SystemTask::Readmem(format)),
                 args,
                 site,
                 ..
             } => {
-                let (dest, value) = context.string_load(*format, args, site.as_ref())?;
+                let (dest, value) = context.memory_load(
+                    *format,
+                    matches!(task, sv::ir::SystemTask::Sreadmem(_)),
+                    args,
+                    site.as_ref(),
+                )?;
                 process.actions.push(Action::Assign(dest, value));
             }
             Stmt::SystemTask {
@@ -734,8 +887,13 @@ fn block(
                 assertion: None,
                 site,
             } if file_io::task(*task) => {
-                file_io::execute(plan, context, process, *task, args, site.as_ref())?;
+                let args = requests::arguments(plan, context, process, args)?;
+                file_io::execute(plan, context, process, *task, &args, site.as_ref())?;
             }
+            Stmt::SystemTask {
+                task: sv::ir::SystemTask::Stop,
+                ..
+            } => process.actions.push(Action::Stop),
             Stmt::SystemTask {
                 task: sv::ir::SystemTask::Exit,
                 ..
@@ -813,7 +971,9 @@ pub(super) fn event(
     use procedural::SystemTaskKind;
     let kind = procedural::system_task_kind(task)?;
     let timestamp_arg = match kind {
-        SystemTaskKind::Print(..) | SystemTaskKind::Control(RuntimeEventKind::Finish) => false,
+        SystemTaskKind::Print(..)
+        | SystemTaskKind::Assertion(_)
+        | SystemTaskKind::Control(RuntimeEventKind::Finish) => false,
         SystemTaskKind::Message(_) | SystemTaskKind::Fatal => true,
         _ => return None,
     };

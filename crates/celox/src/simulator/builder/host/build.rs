@@ -339,7 +339,7 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
     }
 
     pub(super) fn into_laid_out_program_traced(
-        mut self,
+        self,
         layout_mode: crate::backend::memory_layout::MemoryLayoutMode,
         trace: Option<&mut crate::debug::CompilationTrace>,
         defer_derived_edges: bool,
@@ -347,6 +347,211 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
     ) -> Result<
         (
             crate::ir::LaidOutProgram,
+            Vec<CompilationWarning>,
+            SimulatorOptions,
+            Option<(std::path::PathBuf, crate::WaveformFormat)>,
+            crate::InjectedComponents,
+        ),
+        SimulatorError,
+    > {
+        let (program, warnings, options, path, components) = self.lower_program(
+            layout_mode,
+            trace,
+            defer_derived_edges,
+            wide_commits,
+            Interpretation::Disabled,
+        )?;
+        Ok((program.scheduled(), warnings, options, path, components))
+    }
+
+    pub(super) fn use_direct_jit(&self) -> bool {
+        let options = &self.options;
+        cfg!(hotspot_jit)
+            && options.direct_jit
+            && options.hotspot_jit
+            && options.optimize_options.parallel_lanes() == 1
+            && !options.native_force_support
+            && options.signal_access.force_signals.is_empty()
+            && !options.trace.native
+            && !options.trace.mir
+            && !options.diagnostics.sv_force_out_of_line
+            && !matches!(options.tier_promotion, crate::TierPromotion::AfterSteps(_))
+            && !matches!(
+                options.scheduler,
+                crate::SchedulerMode::Differential | crate::SchedulerMode::DifferentialRuns
+            )
+    }
+
+    pub(super) fn interpreter(
+        self,
+        timed: bool,
+    ) -> Result<
+        (
+            crate::backend::InterpBackend,
+            crate::ir::RuntimeProgram,
+            Vec<CompilationWarning>,
+            SimulatorOptions,
+            Option<(PathBuf, crate::WaveformFormat)>,
+            crate::InjectedComponents,
+        ),
+        SimulatorError,
+    > {
+        use crate::backend::InterpBackend;
+        let (program, pure_sv, mut warnings, options, path, components) =
+            self.interpreter_plan(timed, false)?;
+        let (backend, mut runtime) = match program {
+            Lowered::Direct(plan) => InterpBackend::direct(*plan, &options, path.is_some(), false),
+            Lowered::Scheduled(program) => {
+                if !timed {
+                    validate_untimed_processes(program.runtime())?;
+                }
+                InterpBackend::new(&program, &options)
+                    .map(|backend| (backend, program.into_runtime()))
+            }
+        }
+        .map_err(|error| error.with_warnings(std::mem::take(&mut warnings)))?;
+        if pure_sv && backend.is_direct() {
+            crate::parser::set_sv_reflection_paths(&mut runtime.design);
+        }
+        Ok((backend, runtime, warnings, options, path, components))
+    }
+
+    pub(super) fn tiered_backend(
+        self,
+        timed: bool,
+    ) -> Result<
+        (
+            crate::backend::TieredBackend,
+            crate::ir::SharedRuntime,
+            Vec<CompilationWarning>,
+            SimulatorOptions,
+            Option<(PathBuf, crate::WaveformFormat)>,
+            crate::InjectedComponents,
+        ),
+        SimulatorError,
+    > {
+        use crate::backend::TieredBackend;
+        use crate::ir::SharedRuntime;
+        use std::sync::Arc;
+        #[cfg_attr(not(hotspot_jit), allow(unused_mut))]
+        let (program, _pure_sv, mut warnings, options, path, components) =
+            self.interpreter_plan(timed, true)?;
+        let (backend, runtime) = match program {
+            #[cfg(hotspot_jit)]
+            Lowered::Direct(plan) => {
+                let (interp, mut runtime) =
+                    crate::backend::InterpBackend::direct(*plan, &options, path.is_some(), true)
+                        .map_err(|error| error.with_warnings(std::mem::take(&mut warnings)))?;
+                if _pure_sv {
+                    crate::parser::set_sv_reflection_paths(&mut runtime.design);
+                }
+                let runtime = Arc::new(runtime);
+                (
+                    TieredBackend::from_interpreter(interp, &options, runtime.clone()),
+                    SharedRuntime::Owned(runtime),
+                )
+            }
+            #[cfg(not(hotspot_jit))]
+            Lowered::Direct(_) => unreachable!("direct JIT requires native hotspots"),
+            Lowered::Scheduled(program) => {
+                if !timed {
+                    validate_untimed_processes(program.runtime())?;
+                }
+                let program = Arc::new(program);
+                let backend = TieredBackend::new_shared(&program, &options);
+                let runtime = match Arc::try_unwrap(program) {
+                    Ok(program) => SharedRuntime::from(program.into_runtime()),
+                    Err(shared) => SharedRuntime::Shared(shared),
+                };
+                (backend, runtime)
+            }
+        };
+        Ok((backend, runtime, warnings, options, path, components))
+    }
+
+    fn interpreter_plan(
+        self,
+        timed: bool,
+        tiered: bool,
+    ) -> Result<
+        (
+            Lowered<crate::ir::LaidOutProgram>,
+            bool,
+            Vec<CompilationWarning>,
+            SimulatorOptions,
+            Option<(PathBuf, crate::WaveformFormat)>,
+            crate::InjectedComponents,
+        ),
+        SimulatorError,
+    > {
+        use crate::backend::memory_layout::MemoryLayoutMode;
+        let layout = if tiered {
+            crate::backend::tiered::tiered_layout_mode(self.vcd_path.is_some())
+        } else {
+            MemoryLayoutMode::ElementStrided
+        };
+        // Only native images expand deferred edges and run wide commits.
+        let native = tiered && crate::backend::tiered::native_is_default_target();
+        let pure_sv = self.frontend_artifact.is_none()
+            && self.sources.is_empty()
+            && !self.sv_sources.is_empty();
+        let options = &self.options;
+        // Mixed-language linking and compiler instrumentation are explicit
+        // build modes. Select those before asking a frontend for a direct plan.
+        let direct = (!tiered || self.use_direct_jit())
+            && self.injected_components.definitions.is_empty()
+            && !options.dpi.has_imports()
+            && (self.sources.is_empty()
+                || (self.sv_sources.is_empty() && self.frontend_artifact.is_none()))
+            && self.ignored_loops.is_empty()
+            && self.true_loops.is_empty()
+            && options.signal_access == Default::default()
+            && options.optimize_options.value_change_objects().is_empty()
+            && !options.native_force_support
+            && !options.diagnostics.sv_force_out_of_line
+            && !options.activation_profile
+            && !options.settle_check
+            && options.trace.settle_plan_output.is_none()
+            && !options.trace.output_to_stdout
+            && options.diagnostics.address_map_filter.is_none()
+            && options.diagnostics.sv_recursion_report.is_none()
+            && options.diagnostics.sv_ff_next_state_report.is_none()
+            && options.diagnostics.sv_constant_call_check.is_none()
+            && self.live_signals.is_empty();
+        #[cfg(test)]
+        let direct = direct && options.sir_transform.is_none();
+        let (program, warnings, options, path, components) = if direct {
+            let mode = if timed {
+                Interpretation::Timed
+            } else {
+                Interpretation::Rtl
+            };
+            self.lower_program(layout, None, native, native, mode)?
+        } else {
+            let (program, warnings, options, path, components) =
+                self.into_laid_out_program(layout, native, native)?;
+            (
+                Lowered::Scheduled(program),
+                warnings,
+                options,
+                path,
+                components,
+            )
+        };
+        tracing::debug!(target: "celox::interpreter", direct = matches!(program, Lowered::Direct(_)), "interpreter plan");
+        Ok((program, pure_sv, warnings, options, path, components))
+    }
+
+    fn lower_program(
+        mut self,
+        layout_mode: crate::backend::memory_layout::MemoryLayoutMode,
+        trace: Option<&mut crate::debug::CompilationTrace>,
+        defer_derived_edges: bool,
+        wide_commits: bool,
+        interpretation: Interpretation,
+    ) -> Result<
+        (
+            Lowered<crate::ir::LaidOutProgram>,
             Vec<CompilationWarning>,
             SimulatorOptions,
             Option<(std::path::PathBuf, crate::WaveformFormat)>,
@@ -371,7 +576,26 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
         let phase_timing = self.options.diagnostics.phase_timing;
         let compile_start = phase_timing.then(crate::timing::now);
         let injected_manifests = self.injected_components.manifests();
-        let compiled = if !self.sv_param_literals.is_empty() && self.frontend_artifact.is_some() {
+        let direct_artifact = if interpretation != Interpretation::Disabled
+            && self.sources.is_empty()
+            && self.sv_param_literals.is_empty()
+            && let Some(artifact) = self.frontend_artifact.as_ref()
+        {
+            let plan = celox_frontend_core::lower_frontend_artifact_direct(artifact)?;
+            if interpretation == Interpretation::Rtl
+                && let Some(process) = plan.processes.first()
+            {
+                return Err(
+                    crate::ParserError::ProcessRequiresSimulation(process.origin.clone()).into(),
+                );
+            }
+            Some(plan)
+        } else {
+            None
+        };
+        let compiled = if let Some(plan) = direct_artifact {
+            Ok((Lowered::Direct(Box::new(plan)), Vec::new()))
+        } else if !self.sv_param_literals.is_empty() && self.frontend_artifact.is_some() {
             Err(crate::CodegenError::message(
                 "parameter literals require pure SystemVerilog sources",
             )
@@ -414,8 +638,9 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
                     self.options.allow_inferred_latches,
                 )
             }
+            .map(|(program, warnings)| (Lowered::Scheduled(program), warnings))
         } else {
-            compile_hdl_to_sir_with_layout_mode(
+            lower_hdl(
                 &self.sources,
                 &self.sv_sources,
                 self.top,
@@ -441,16 +666,32 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
                 &self.options.signal_access.force_signals,
                 &self.sv_param_literals,
                 &self.options.top_level_modules,
+                interpretation,
             )
         };
-        #[cfg_attr(not(test), allow(unused_mut))]
-        let (mut program, mut warnings) = compiled
+        let (program, mut warnings) = compiled
             .map_err(|error| error.apply_diagnostic_policy(&self.options.diagnostic_policy))?;
+        self.options.diagnostic_policy.apply(&mut warnings)?;
+        #[cfg_attr(not(test), allow(unused_mut))]
+        let mut program = match program {
+            Lowered::Scheduled(p) => p,
+            Lowered::Direct(plan) => {
+                if let Some(start) = compile_start {
+                    tracing::debug!("[phase-timing] direct_interpreter: {:?}", start.elapsed());
+                }
+                return Ok((
+                    Lowered::Direct(plan),
+                    warnings,
+                    self.options,
+                    self.vcd_path,
+                    self.injected_components,
+                ));
+            }
+        };
         #[cfg(test)]
         if let Some(transform) = self.options.sir_transform {
             transform(&mut program.sir);
         }
-        self.options.diagnostic_policy.apply(&mut warnings)?;
         if let Some(start) = compile_start {
             tracing::debug!("[phase-timing] compile_to_sir: {:?}", start.elapsed());
         }
@@ -581,7 +822,7 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
             })?;
 
         Ok((
-            laid_out,
+            Lowered::Scheduled(laid_out),
             warnings,
             self.options,
             self.vcd_path,
@@ -677,41 +918,25 @@ impl<'a> SimulatorBuilder<'a, Simulator> {
         Ok(sim)
     }
 
-    /// Compiles SIR, finalizes the state layout, and returns a simulator
-    /// whose execution units run on the Tier-0 SIR interpreter instead of
-    /// generated machine code.
-    ///
-    /// This is the target of the `all_backends!` `interp` test arm. No
-    /// code generation happens on this path: the simulator is ready as
-    /// soon as the state layout is finalized, and every execution unit is
-    /// driven by [`crate::interpreter::execute_unit`] against the same
-    /// memory image ABI the compiled backends use.
+    /// Interpret supported RTL directly from the frontend. Designs requiring
+    /// symbolic scheduling use the Tier-0 interpreter on the same state ABI.
     pub fn build_interpreter(
         self,
     ) -> Result<Simulator<crate::backend::InterpBackend>, SimulatorError> {
         let phase_timing = self.options.diagnostics.phase_timing;
         let phase_start = phase_timing.then(crate::timing::now);
 
-        let (laid_out, mut warnings, options, vcd_path, injected_components) = self
-            .into_laid_out_program(
-                crate::backend::memory_layout::MemoryLayoutMode::ElementStrided,
-                false,
-                false,
-            )?;
-        validate_untimed_processes(laid_out.runtime())?;
-
+        let (backend, runtime, warnings, options, vcd_path, injected_components) =
+            self.interpreter(false)?;
         if let Some(s) = phase_start {
             tracing::debug!(
                 "[phase-timing] compile_and_layout (total): {:?}",
                 s.elapsed()
             );
         }
-
-        let backend = crate::backend::InterpBackend::new(&laid_out, &options)
-            .map_err(|error| error.with_warnings(std::mem::take(&mut warnings)))?;
-
-        let mut sim =
-            Simulator::with_backend_and_program(backend, laid_out.into_runtime(), warnings);
+        let mut sim = Simulator::with_backend_and_program(backend, runtime, warnings);
+        sim.scheduled_tb_edges =
+            sim.backend.is_direct() && options.scheduler != crate::SchedulerMode::Reference;
         sim.components.set_injected(injected_components);
         sim.diagnostics = options.diagnostics.clone();
         sim.set_plusargs(options.plusargs.clone());
@@ -731,58 +956,34 @@ impl<'a> SimulatorBuilder<'a, Simulator> {
             sim.vcd_writer = Some(vcd_writer);
         }
         sim.apply_initial_values();
+        sim.backend.initialize_direct().map_err(|error| {
+            SimulatorError::from(error).with_warnings(std::mem::take(&mut sim.warnings))
+        })?;
+        sim.backend.arm_direct();
         sim.modify(|_| {}).map_err(|error| {
             SimulatorError::from(error).with_warnings(std::mem::take(&mut sim.warnings))
         })?;
         Ok(sim)
     }
 
-    /// Compiles SIR, finalizes the state layout, and returns a simulator
-    /// that starts executing on the Tier-0 interpreter immediately while
-    /// the host's default compiled tier (native where available,
-    /// Cranelift otherwise) is compiled in the background.
-    ///
-    /// The first scheduler safe point after background compilation
-    /// completes adopts the compiled code and moves the live memory image
-    /// across without translation. If background compilation fails the
-    /// simulator keeps running on the interpreter.
+    /// Starts on the direct interpreter for eligible single-lane designs.
+    /// Hot entries compile in the background and use the same live state.
+    /// Explicit whole-image tiering adopts its image at a scheduler safe point.
     pub fn build_tiered(self) -> Result<Simulator<crate::backend::TieredBackend>, SimulatorError> {
         let phase_timing = self.options.diagnostics.phase_timing;
         let phase_start = phase_timing.then(crate::timing::now);
 
-        let (laid_out, warnings, options, vcd_path, injected_components) = {
-            let vcd_recording = self.vcd_path.is_some();
-            // As in the timed `build_tiered`: only a native image runs
-            // derived-edge units, and it expands deferred ones itself.
-            // Wide FF commits match the native build where the
-            // compiled tier is a native image, which alone compiles
-            // them; the interpreter runs the same units through their
-            // typed shadow commits. A Cranelift tier gets none.
-            self.into_laid_out_program(
-                crate::backend::tiered::tiered_layout_mode(vcd_recording),
-                crate::backend::tiered::native_is_default_target(),
-                crate::backend::tiered::native_is_default_target(),
-            )?
-        };
-        validate_untimed_processes(laid_out.runtime())?;
-
+        let (backend, runtime, warnings, options, vcd_path, injected_components) =
+            self.tiered_backend(false)?;
         if let Some(s) = phase_start {
             tracing::debug!(
                 "[phase-timing] compile_and_layout (total): {:?}",
                 s.elapsed()
             );
         }
-
-        let laid_out = std::sync::Arc::new(laid_out);
-        let backend = crate::backend::TieredBackend::new_shared(&laid_out, &options);
-        // A backend that kept the program leaves only its runtime metadata
-        // to copy.
-        let runtime = match std::sync::Arc::try_unwrap(laid_out) {
-            Ok(laid_out) => laid_out.into_runtime(),
-            Err(shared) => shared.runtime().clone(),
-        };
-
-        let mut sim = Simulator::with_backend_and_program(backend, runtime, warnings);
+        let mut sim = Simulator::with_shared_program(backend, runtime, warnings);
+        sim.scheduled_tb_edges =
+            sim.backend.is_direct() && options.scheduler != crate::SchedulerMode::Reference;
         sim.components.set_injected(injected_components);
         sim.diagnostics = options.diagnostics.clone();
         sim.set_plusargs(options.plusargs.clone());
@@ -802,6 +1003,12 @@ impl<'a> SimulatorBuilder<'a, Simulator> {
             sim.vcd_writer = Some(vcd_writer);
         }
         sim.apply_initial_values();
+        #[cfg(hotspot_jit)]
+        if sim.backend.is_direct() {
+            sim.backend.initialize_direct().map_err(|error| {
+                SimulatorError::from(error).with_warnings(std::mem::take(&mut sim.warnings))
+            })?;
+        }
         sim.modify(|_| {}).map_err(|error| {
             SimulatorError::from(error).with_warnings(std::mem::take(&mut sim.warnings))
         })?;
@@ -1209,7 +1416,7 @@ impl<'a> SimulatorBuilder<'a, Simulator> {
                 )
             }
         } else {
-            compile_hdl_to_sir_with_layout_mode(
+            lower_hdl(
                 &self.sources,
                 &self.sv_sources,
                 self.top,
@@ -1235,7 +1442,9 @@ impl<'a> SimulatorBuilder<'a, Simulator> {
                 &self.options.signal_access.force_signals,
                 &self.sv_param_literals,
                 &self.options.top_level_modules,
+                Interpretation::Disabled,
             )
+            .map(|(p, w)| (p.scheduled(), w))
         };
 
         write_settle_plan_output(self.options.trace.settle_plan_output.as_deref(), &trace);

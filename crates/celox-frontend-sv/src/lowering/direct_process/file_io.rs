@@ -7,7 +7,10 @@ use sv::ir::{Expr as SourceExpr, SystemFunction as F, SystemTask as T};
 pub(super) fn task(task: T) -> bool {
     matches!(
         task,
-        T::Fflush
+        T::Vcd(_)
+            | T::Writemem(_)
+            | T::WritememContainer(..)
+            | T::Fflush
             | T::Fclose
             | T::Fdisplay(_)
             | T::Fwrite(_)
@@ -84,6 +87,78 @@ pub(super) fn execute(
     let mut values = Vec::new();
     let mut strings = Vec::new();
     let operation = match task {
+        T::Vcd(op) => {
+            use sv::ir::VcdTask;
+            for (i, arg) in args.iter().enumerate() {
+                match arg {
+                    SystemTaskArg::Empty
+                        if op == VcdTask::Vars && i == 0
+                            || op == VcdTask::Ports && (i == 0 || i + 1 == args.len()) => {}
+                    SystemTaskArg::Str(name)
+                        if op == VcdTask::Vars && i > 0 || op == VcdTask::Ports =>
+                    {
+                        strings.push(name.clone())
+                    }
+                    SystemTaskArg::Expr(_) => {
+                        values.push(input(plan, context, process, arg, None)?)
+                    }
+                    SystemTaskArg::Str(_) if op == VcdTask::File => {
+                        values.push(input(plan, context, process, arg, None)?)
+                    }
+                    _ => return None,
+                }
+            }
+            return host::call(
+                process,
+                HostRequestKind::Vcd,
+                op as u32,
+                values,
+                vec![],
+                strings,
+            );
+        }
+        T::Writemem(format) | T::WritememContainer(format, ..) => {
+            values.push(input(plan, context, process, args.first()?, None)?);
+            let mut bounds = Vec::new();
+            for arg in args.iter().skip(2) {
+                bounds.push(input(plan, context, process, arg, None)?);
+            }
+            let mut array = input(plan, context, process, args.get(1)?, None)?;
+            if let T::WritememContainer(_, width, kind) = task {
+                array.value_kind = ValueKind::ObjRef;
+                plan.variables[array.id].metadata.value_kind = ValueKind::ObjRef;
+                strings = match kind {
+                    sv::ir::MemoryDumpKind::Fixed { left, right } => vec![
+                        "fixed".into(),
+                        left.to_string(),
+                        right.to_string(),
+                        width.to_string(),
+                    ],
+                    sv::ir::MemoryDumpKind::Associative { key_width, signed } => vec![
+                        "associative".into(),
+                        key_width.to_string(),
+                        signed.to_string(),
+                        width.to_string(),
+                    ],
+                    sv::ir::MemoryDumpKind::Sequence => vec!["sequence".into(), width.to_string()],
+                };
+            } else {
+                let SystemTaskArg::Expr(SourceExpr::Ident(name)) = &args[1] else {
+                    return None;
+                };
+                let (true, left, right, width) = context.file_shape(name)? else {
+                    return None;
+                };
+                strings = vec![left.to_string(), right.to_string(), width.to_string()];
+            }
+            values.push(array);
+            values.extend(bounds);
+            if format == sv::ir::MemoryFormat::Binary {
+                5
+            } else {
+                4
+            }
+        }
         T::MonitorOn => 19,
         T::MonitorOff => 20,
         T::Strobe(radix) | T::Fstrobe(radix) | T::Monitor(radix) | T::Fmonitor(radix) => {
@@ -104,10 +179,18 @@ pub(super) fn execute(
                 values.push(descriptor);
             }
             let mut watched = Vec::new();
-            for arg in args.iter().skip(usize::from(file)) {
+            let strength_args = strength_format::indices(&args);
+            for (index, arg) in args.iter().enumerate().skip(usize::from(file)) {
                 let SystemTaskArg::Expr(expr) = arg else {
                     continue;
                 };
+                // Monitor the range used by %v even if the logic stays X.
+                let sample = if monitor && strength_args.binary_search(&index).is_ok() {
+                    context.with_format_module(|pm| strength_format::operand(pm, expr, false))
+                } else {
+                    None
+                };
+                let expr = sample.as_ref().unwrap_or(expr);
                 let mut names = HashSet::default();
                 procedural::expr_idents(expr, &mut names);
                 if names.iter().any(|name| {

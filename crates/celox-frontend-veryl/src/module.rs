@@ -43,7 +43,7 @@ use veryl_parser::resource_table::StrId;
 mod external_ports;
 mod ff_parts;
 mod initial_memory;
-mod ports;
+pub(crate) mod ports;
 pub use external_ports::*;
 use ff_parts::*;
 pub(crate) use initial_memory::*;

@@ -372,6 +372,9 @@ impl From<crate::RuntimeErrorCode> for SimulatorError {
 
 impl From<crate::ParserError> for SimulatorError {
     fn from(e: crate::ParserError) -> Self {
+        if let crate::ParserError::ProcessRequiresSimulation(origin) = e {
+            return SimulatorError::new(SimulatorErrorKind::ProcessRequiresSimulation(origin));
+        }
         SimulatorError::new(SimulatorErrorKind::SIRParser(e))
     }
 }

@@ -1,5 +1,8 @@
 use super::*;
 
+mod timed_direct;
+mod veryl_direct;
+
 #[cfg(hotspot_jit)]
 #[test]
 fn hotspot_block_frames_preserve_values_across_native_and_interpreted_branches() {
@@ -17,6 +20,8 @@ fn hotspot_block_frames_preserve_values_across_native_and_interpreted_branches()
         )
         .four_state(true)
         .opt_level(crate::OptLevel::O0)
+        // The region compiler under test consumes SIR block frames.
+        .transform_sir(|_| {})
         .build_interpreter()
         .unwrap()
     };
@@ -118,12 +123,11 @@ endmodule
     let build = || {
         crate::Simulation::from_sv_sources(vec![(SOURCE, std::path::Path::new("mixed.sv"))], "Top")
             .four_state(true)
-            .build_interpreter()
-            .unwrap()
     };
     for (native_eval, native_apply) in [(true, false), (false, true), (true, true)] {
-        let mut reference = build();
-        let mut mixed = build();
+        let mut reference = build().build_interpreter().unwrap();
+        assert!(reference.simulator.backend.is_direct());
+        let mut mixed = build().build_sir_interpreter().unwrap();
         let options = SimulatorOptions {
             four_state: true,
             emit_triggers: true,
@@ -424,7 +428,7 @@ module Top (
     assert_eq!(
         interpreted
             .backend
-            .updates
+            .handles
             .values()
             .filter(|e| e.entry(UpdateEntry::Transition).is_some())
             .count(),
@@ -458,7 +462,9 @@ endmodule
 ";
     let path = std::path::Path::new("top.sv");
     let build = || crate::Simulation::from_sv_sources(vec![(SOURCE, path)], "Top");
-    let mut interpreted = build().build_interpreter().unwrap();
+    let mut direct = build().build_interpreter().unwrap();
+    assert!(direct.simulator.backend.is_direct());
+    let mut interpreted = build().build_sir_interpreter().unwrap();
     let mut compiled = build().build().unwrap();
     let backend = &interpreted.simulator.backend;
     assert!(backend.emit_triggers);
@@ -480,10 +486,16 @@ endmodule
     }
     let mut values = Vec::new();
     for time in (0..200).step_by(3) {
+        direct.run_until(time).unwrap();
         interpreted.run_until(time).unwrap();
         compiled.run_until(time).unwrap();
         for name in ["q", "g", "seen"] {
             let (a, b) = (interpreted.signal(name), compiled.signal(name));
+            assert_eq!(
+                direct.get(direct.signal(name)),
+                compiled.get(b),
+                "{name} at {time}"
+            );
             values.push((time, name, interpreted.get(a), compiled.get(b)));
         }
     }
@@ -559,4 +571,589 @@ fn image_frames_live_in_the_image() {
     assert_eq!(memory[1], 0);
     memory[1] = celox_sir::MAX_CALL_DEPTH as u64;
     assert!(stack.enter(&mut memory, 8).is_err(), "too deep");
+}
+
+#[test]
+fn direct_veryl_samples_registers_before_publishing_and_settles_afterward() {
+    let code = "module Top (clk: input clock, rst: input reset_async_low,
+            a: output logic<8>, b: output logic<8>, y: output logic<8>) {
+        always_ff {
+            if_reset { a = 1; b = 2; }
+            else { a = b + 1; b = a; }
+        }
+        assign y = a ^ b;
+    }";
+    for four_state in [false, true] {
+        let mut sim = crate::Simulator::builder(code, "Top")
+            .four_state(four_state)
+            .build_interpreter()
+            .unwrap();
+        assert!(sim.backend.direct.is_some());
+        assert!(sim.backend.eval_comb_units.is_empty() && sim.backend.updates.is_empty());
+        let (clk, rst) = (sim.event("clk"), sim.signal("rst"));
+        let (a, b, y) = (sim.signal("a"), sim.signal("b"), sim.signal("y"));
+        sim.set(rst, 0u8);
+        sim.tick(clk).unwrap();
+        assert_eq!(sim.get_as::<u8>(y), 3);
+        sim.set(rst, 1u8);
+        sim.tick(clk).unwrap();
+        assert_eq!(
+            (
+                sim.get_as::<u8>(a),
+                sim.get_as::<u8>(b),
+                sim.get_as::<u8>(y)
+            ),
+            (3, 1, 2)
+        );
+    }
+}
+
+#[test]
+fn direct_sv_sorts_drivers_and_preserves_wide_four_state_planes() {
+    let source = "module Top(input logic [129:0] a, output logic [129:0] y);
+        wire [129:0] tmp;
+        assign y = {tmp[0],tmp[129:1]};
+        assign tmp = a;
+        endmodule";
+    let mut sim =
+        crate::Simulator::from_sv_sources(vec![(source, std::path::Path::new("top.sv"))], "Top")
+            .four_state(true)
+            .build_interpreter()
+            .unwrap();
+    assert!(sim.backend.direct.is_some());
+    let (a, y) = (sim.signal("a"), sim.signal("y"));
+    let bit = BigUint::from(1u8);
+    sim.set_four_state(a, (&bit << 129usize) | &bit, &bit << 65usize);
+    assert_eq!(
+        sim.get_four_state(y),
+        ((&bit << 129usize) | (&bit << 128usize), &bit << 64usize)
+    );
+}
+
+#[test]
+fn direct_sv_restores_delayed_process_and_samples_ff_on_its_edge() {
+    let source = "`timescale 1ns/1ns
+        module Top;
+        logic clk;
+        logic [31:0] d, q;
+        wire [31:0] next_d = d + 32'd1;
+        always_ff @(posedge clk) q <= next_d;
+        initial begin
+          clk = 0; d = 35; #2; clk = 1; #1;
+          if (q !== 36) $fatal(1, \"wrong result\");
+          $display(\"value=%0d\",q);
+          $finish;
+        end
+        endmodule";
+    let mut sim =
+        crate::Simulation::from_sv_sources(vec![(source, std::path::Path::new("top.sv"))], "Top")
+            .four_state(true)
+            .build_interpreter()
+            .unwrap();
+    assert!(sim.simulator.backend.direct.is_some());
+    assert!(sim.simulator.backend.process_units.is_empty());
+    let q = sim.signal("q");
+    sim.run_until(1).unwrap();
+    let snapshot = sim.checkpoint().unwrap();
+    for _ in 0..2 {
+        sim.run_until(5).unwrap();
+        assert!(sim.is_finished());
+        assert_eq!(sim.time(), 3);
+        assert_eq!(sim.get(q), BigUint::from(36u32));
+        sim.restore(&snapshot).unwrap();
+    }
+}
+
+#[test]
+fn direct_sv_registers_a_generated_clock() {
+    let source = "module Top(input logic clk, en, d, output logic q);
+        wire derived = clk & en;
+        always_ff @(posedge derived) q <= d;
+        endmodule";
+    let sim =
+        crate::Simulator::from_sv_sources(vec![(source, std::path::Path::new("top.sv"))], "Top")
+            .build_interpreter()
+            .unwrap();
+    assert!(sim.backend.direct.is_some());
+    let _ = sim.event("derived");
+}
+
+#[test]
+fn direct_sv_links_sibling_instances_and_their_clock_ports() {
+    let source = "module Stage(input logic clk, input logic [7:0] d, output logic [7:0] q);
+        always_ff @(posedge clk) q <= d + 1;
+    endmodule
+    module Top(input logic clk, input logic [7:0] d, output logic [7:0] q);
+        wire [7:0] tmp;
+        Stage u1(.clk(clk), .d(d), .q(tmp));
+        Stage u2(.clk(clk), .d(tmp), .q(q));
+    endmodule";
+    let mut sim =
+        crate::Simulator::from_sv_sources(vec![(source, std::path::Path::new("top.sv"))], "Top")
+            .build_interpreter()
+            .unwrap();
+    assert!(sim.backend.direct.is_some());
+    let clk = sim.event("clk");
+    let [d, q] = ["d", "q"].map(|name| sim.signal(name));
+    let stage = sim.try_child_signal(&[("u1", 0)], "q").unwrap();
+    sim.set(d, 40u8);
+    sim.tick(clk).unwrap();
+    assert_eq!(sim.get_as::<u8>(stage), 41);
+    sim.set(d, 0u8);
+    sim.tick(clk).unwrap();
+    assert_eq!(sim.get_as::<u8>(q), 42);
+}
+
+#[test]
+fn direct_sv_merges_sampled_parts_in_order_and_clips_unknown_indices() {
+    let source = "module Top(input logic clk, input logic [3:0] idx, output logic [7:0] q,
+            output logic [3:0] part);
+        always_ff @(posedge clk) begin
+            q <= 8'h12;
+            q[idx +: 4] <= 4'hf;
+        end
+        assign part = q[idx +: 4];
+    endmodule";
+    let mut sim =
+        crate::Simulator::from_sv_sources(vec![(source, std::path::Path::new("top.sv"))], "Top")
+            .four_state(true)
+            .build_interpreter()
+            .unwrap();
+    assert!(sim.backend.direct.is_some());
+    let clk = sim.event("clk");
+    let [idx, q, part] = ["idx", "q", "part"].map(|name| sim.signal(name));
+    sim.set(idx, 6u8);
+    sim.tick(clk).unwrap();
+    assert_eq!(sim.get_as::<u8>(q), 0xd2);
+    assert_eq!(sim.get_four_state(part), (15u8.into(), 12u8.into()));
+    sim.set_four_state(idx, 0u8.into(), 1u8.into());
+    sim.tick(clk).unwrap();
+    assert_eq!(sim.get_as::<u8>(q), 0x12);
+    assert_eq!(sim.get_four_state(part), (15u8.into(), 15u8.into()));
+}
+
+#[test]
+fn direct_sdk_register_preserves_clock_and_reflection() {
+    use celox_frontend_sdk::{Edge, ModuleBuilder, ValueType};
+    let mut module = ModuleBuilder::new("LatchOnEdge").unwrap();
+    let byte = ValueType::bits(8).unwrap();
+    let clk = module.input("clk", ValueType::bits(1).unwrap()).unwrap();
+    let d = module.input("d", byte).unwrap();
+    let q = module.output("q", byte).unwrap();
+    let rhs = module.read(d).unwrap();
+    let dst = module.whole(q).unwrap();
+    module
+        .register(dst, rhs, clk, Edge::Posedge, None, None)
+        .unwrap();
+    let mut sim = crate::Simulator::from_frontend(module.finish())
+        .build_interpreter()
+        .unwrap();
+    assert!(sim.backend.direct.is_some());
+    assert_eq!(sim.named_hierarchy().module_name, "LatchOnEdge");
+    sim.set(sim.signal("d"), 27u8);
+    sim.tick(sim.event("clk")).unwrap();
+    assert_eq!(sim.get(sim.signal("q")), 27u8.into());
+}
+
+#[test]
+fn direct_level_sensitive_rtl_arms_before_drivers_and_host_writes() {
+    for four_state in [false, true] {
+        let source = "module Top(input logic en, input logic [7:0] d,
+                            output logic [7:0] q, output logic y);
+            wire start = 1;
+            always @* y = start;
+            always @* if (en) q = d;
+        endmodule";
+        let mut sim = crate::Simulator::from_sv_sources(
+            vec![(source, std::path::Path::new("level.sv"))],
+            "Top",
+        )
+        .four_state(four_state)
+        .build_interpreter()
+        .unwrap();
+        assert!(sim.backend.direct.is_some());
+        let en = sim.signal("en");
+        let d = sim.signal("d");
+        let q = sim.signal("q");
+        sim.set(en, 1u8);
+        sim.set(d, 7u8);
+        assert_eq!(sim.get(q), 7u8.into());
+        sim.set(en, 0u8);
+        sim.set(d, 31u8);
+        assert_eq!(sim.get(q), 7u8.into());
+        assert_eq!(sim.get(sim.signal("y")), 1u8.into());
+    }
+}
+
+#[test]
+fn direct_sv_schedules_all_part_drivers_before_readers() {
+    let source = "module Top(input logic [7:0] d, output wire [7:0] y);
+        wire [7:0] tmp;
+        assign y = tmp + 1;
+        assign tmp[3:0] = d[7:4];
+        assign tmp[7:4] = d[3:0];
+        endmodule";
+    let mut sim =
+        crate::Simulator::from_sv_sources(vec![(source, std::path::Path::new("parts.sv"))], "Top")
+            .build_interpreter()
+            .unwrap();
+    assert!(sim.backend.direct.is_some());
+    sim.set(sim.signal("d"), 0xd2u8);
+    assert_eq!(sim.get(sim.signal("y")), 0x2eu8.into());
+}
+
+#[test]
+fn direct_sv_task_children_and_armed_updates_survive_checkpoint() {
+    let source = "`timescale 1ns/1ns
+        module Top(output int sum, sample);
+          event pulse;
+          bit clk;
+          task automatic start(input int amount);
+            fork begin #2; sum += amount; end join_none
+          endtask
+          initial begin
+            start(3);
+            start(5);
+            sample <= repeat(2) @(pulse or posedge clk) 7;
+            #1 ->pulse;
+            #2 clk=1;
+            wait fork;
+          end
+        endmodule";
+    let mut sim =
+        crate::Simulation::from_sv_sources(vec![(source, std::path::Path::new("tasks.sv"))], "Top")
+            .build_interpreter()
+            .unwrap();
+    assert!(sim.simulator.backend.is_direct());
+    assert!(sim.simulator.backend.process_units.is_empty());
+    let (sum, sample) = (sim.signal("sum"), sim.signal("sample"));
+    sim.run_until(1).unwrap();
+    let saved = sim.checkpoint().unwrap();
+    for _ in 0..2 {
+        sim.run_until(2).unwrap();
+        assert_eq!(sim.get(sum), 8u8.into());
+        assert_eq!(sim.get(sample), 0u8.into());
+        sim.run_until(4).unwrap();
+        assert_eq!(sim.get(sample), 7u8.into());
+        sim.restore(&saved).unwrap();
+    }
+}
+
+#[test]
+fn direct_sv_iff_samples_the_gate_at_each_write() {
+    let source = "`timescale 1ns/1ns
+        module Top(output int sample);
+          bit clk, enable;
+          initial begin
+            sample <= repeat(2) @(posedge clk iff enable) 13;
+            #1 clk=1; clk=0; enable=1;
+            #1 clk=1; clk=0; enable=0;
+            #1 enable=1; clk=1; enable=0;
+          end
+        endmodule";
+    let mut sim =
+        crate::Simulation::from_sv_sources(vec![(source, std::path::Path::new("iff.sv"))], "Top")
+            .build_interpreter()
+            .unwrap();
+    assert!(sim.simulator.backend.is_direct());
+    let sample = sim.signal("sample");
+    sim.run_until(2).unwrap();
+    assert_eq!(sim.get(sample), 0u8.into());
+    sim.run_until(3).unwrap();
+    assert_eq!(sim.get(sample), 13u8.into());
+}
+
+#[test]
+fn direct_sv_string_updates_sample_the_index_and_keep_the_current_handle() {
+    let source = r#"`timescale 1ns/1ns
+        module Top(output bit ok);
+          string word, saved;
+          int pos = 1;
+          initial begin
+            word = "abc";
+            saved = word;
+            word[pos] <= #2 "X";
+            word[2] <= #2 "Y";
+            pos = 0;
+            word = saved.toupper();
+            #3 ok = word == "AXY" && saved == "abc" && word.len() == 3;
+          end
+        endmodule"#;
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(source, std::path::Path::new("string.sv"))],
+        "Top",
+    )
+    .build_interpreter()
+    .unwrap();
+    assert!(sim.simulator.backend.is_direct());
+    let ok = sim.signal("ok");
+    sim.run_until(1).unwrap();
+    let saved = sim.checkpoint().unwrap();
+    for _ in 0..2 {
+        sim.run_until(3).unwrap();
+        assert_eq!(sim.get(ok), 1u8.into());
+        sim.restore(&saved).unwrap();
+    }
+}
+
+#[test]
+fn direct_sv_deferred_reports_follow_the_waiting_child() {
+    let source = r#"`timescale 1ns/1ns
+        module Top;
+          bit go;
+          task automatic worker(input bit suspend);
+            assert final (1) $display("child %0d", suspend);
+            if (suspend) wait(go);
+            else #0;
+          endtask
+          initial begin
+            fork worker(0); worker(1); join_none
+            #0 go = 1;
+            #1;
+          end
+        endmodule"#;
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(source, std::path::Path::new("deferred.sv"))],
+        "Top",
+    )
+    .build_interpreter()
+    .unwrap();
+    assert!(sim.simulator.backend.is_direct());
+    sim.run_until(1).unwrap();
+    let events = sim.drain_runtime_events();
+    assert!(
+        matches!(events.as_slice(), [crate::RuntimeEvent::Display {message}] if message == b"child 0"),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn direct_sv_call_statements_copy_out_and_clocked_functions_keep_state() {
+    let source = "module Top(input logic clk, input bit [3:0] d, output int q);
+        bit [7:0] expanded;
+        task automatic complement(input bit [3:0] a, output bit [3:0] b);
+            b = ~a;
+        endtask
+        always_comb begin
+            expanded = d;
+            complement(.b(expanded[7:4]), .a(d));
+        end
+        function int accumulate(input int n);
+            static int total = 1;
+            total += n;
+            return total;
+        endfunction
+        always_ff @(posedge clk) q <= accumulate(expanded);
+    endmodule";
+    let mut sim =
+        crate::Simulator::from_sv_sources(vec![(source, std::path::Path::new("top.sv"))], "Top")
+            .build_interpreter()
+            .unwrap();
+    assert!(sim.backend.direct.is_some());
+    let clk = sim.event("clk");
+    let [d, q] = ["d", "q"].map(|name| sim.signal(name));
+    sim.set(d, 0x0eu8);
+    sim.tick(clk).unwrap();
+    assert_eq!(sim.get_as::<u32>(q), 31);
+    sim.set(d, 0x0fu8);
+    sim.tick(clk).unwrap();
+    assert_eq!(sim.get_as::<u32>(q), 46);
+}
+
+#[test]
+fn direct_random_streams_follow_the_calling_process_and_restore() {
+    let source = "module Top(input bit clk, trigger, unrelated,
+        output int unsigned comb, edge_draw, output int signed_draw,
+        output logic [2050:0] wide);
+        function automatic int unsigned draw();
+            return $urandom;
+        endfunction
+        always_comb comb = trigger ? draw() : $urandom(17);
+        always @(posedge clk) begin
+            edge_draw <= draw();
+            signed_draw <= $random;
+            void'(std::randomize(wide));
+        end
+    endmodule";
+    let mut sim =
+        crate::Simulator::from_sv_sources(vec![(source, std::path::Path::new("random.sv"))], "Top")
+            .four_state(true)
+            .build_interpreter()
+            .unwrap();
+    assert!(sim.backend.is_direct());
+    let clk = sim.event("clk");
+    let [trigger, unrelated, comb, edge, signed, wide] = [
+        "trigger",
+        "unrelated",
+        "comb",
+        "edge_draw",
+        "signed_draw",
+        "wide",
+    ]
+    .map(|name| sim.signal(name));
+    sim.eval_comb().unwrap();
+    let first = sim.get(comb);
+    let saved = sim.checkpoint().unwrap();
+    sim.tick(clk).unwrap();
+    assert_eq!(sim.get_as::<u32>(signed), 303_379_748);
+    assert!(sim.get(wide).bits() > 2000);
+    assert_eq!(sim.get_four_state(wide).1, 0u8.into());
+    sim.modify(|io| io.set(unrelated, 1u8)).unwrap();
+    assert_eq!(sim.get(comb), first);
+    sim.modify(|io| io.set(trigger, 1u8)).unwrap();
+    let expected = [comb, edge, signed, wide].map(|signal| sim.get(signal));
+    assert_ne!(expected[0], first);
+    sim.restore(&saved).unwrap();
+    // Activating the two processes in reverse order must replay both streams.
+    sim.modify(|io| io.set(trigger, 1u8)).unwrap();
+    sim.tick(clk).unwrap();
+    assert_eq!(
+        [comb, edge, signed, wide].map(|signal| sim.get(signal)),
+        expected
+    );
+}
+
+#[test]
+fn direct_runtime_loops_keep_control_flow_and_nba_order() {
+    let source = "module Top(input bit clk, input int n, output int total, sampled);
+        always_comb begin : accumulate
+            total = 0;
+            for (int i = 0; i < n; i++) begin
+                if (i == 1) continue;
+                if (i == 4) disable accumulate;
+                total += i;
+            end
+            total += 10;
+        end
+        always_ff @(posedge clk) begin
+            int limit;
+            limit = n;
+            sampled <= -1;
+            for (int i = 0; i < limit; i++) begin
+                if (i == 2) break;
+                sampled <= i;
+                limit--;
+            end
+        end
+    endmodule";
+    let mut sim =
+        crate::Simulator::from_sv_sources(vec![(source, std::path::Path::new("loops.sv"))], "Top")
+            .build_interpreter()
+            .unwrap();
+    assert!(sim.backend.is_direct());
+    let clk = sim.event("clk");
+    let [n, total, sampled] = ["n", "total", "sampled"].map(|name| sim.signal(name));
+    for (count, sum, last) in [(0u32, 10, u32::MAX), (2, 10, 0), (4, 15, 1), (7, 5, 1)] {
+        sim.set(n, count);
+        sim.tick(clk).unwrap();
+        assert_eq!(sim.get_as::<u32>(total), sum);
+        assert_eq!(sim.get_as::<u32>(sampled), last);
+    }
+}
+
+#[test]
+fn direct_real_loop_reports_a_stalled_step() {
+    let source = "module Top(input bit clk, output int q);
+        real r;
+        always_ff @(posedge clk) begin
+            q = 0;
+            for (r = 1e20; r < 1e21; r = r + 1) q++;
+        end
+    endmodule";
+    let mut sim =
+        crate::Simulator::from_sv_sources(vec![(source, std::path::Path::new("stall.sv"))], "Top")
+            .build_interpreter()
+            .unwrap();
+    assert!(sim.backend.is_direct());
+    let error = sim.tick(sim.event("clk")).unwrap_err().to_string();
+    assert!(error.contains("Non-progressing for loop"), "{error}");
+}
+
+#[test]
+fn direct_continuous_call_uses_the_formals_declared_array_bounds() {
+    let source = "module Top(input bit [7:0] x, output bit [7:0] y);
+        bit [7:0] words[0:1];
+        assign words[0] = x;
+        assign words[1] = ~x;
+        function automatic bit [7:0] pick(input bit [7:0] a[5:4]);
+            return a[4];
+        endfunction
+        assign y = pick(words);
+    endmodule";
+    let mut sim =
+        crate::Simulator::from_sv_sources(vec![(source, std::path::Path::new("top.sv"))], "Top")
+            .build_interpreter()
+            .unwrap();
+    assert!(sim.backend.direct.is_some());
+    let [x, y] = ["x", "y"].map(|name| sim.signal(name));
+    for n in [0x0fu8, 0x81] {
+        sim.set(x, n);
+        sim.eval_comb().unwrap();
+        assert_eq!(sim.get_as::<u8>(y), !n);
+    }
+}
+
+#[test]
+fn direct_interconnect_resolves_wired_drivers_per_bit() {
+    let source = "module A(inout wand [3:0] a, inout wor [3:0] b);
+        assign a = 4'b0zzx;
+        assign b = 4'b0zzx;
+    endmodule
+    module B(inout wire [3:0] a, inout wire [3:0] b);
+        assign a = 4'b1z10;
+        assign b = 4'b1z10;
+    endmodule
+    module Check(input wire [3:0] a, input wire [3:0] b, output bit ok);
+        assign ok = (a === 4'b0z10) && (b === 4'b1z1x);
+    endmodule
+    module Top(output bit ok);
+        interconnect i, j;
+        A first(i,j);
+        B second(i,j);
+        Check check_values(i,j,ok);
+    endmodule";
+    let mut sim =
+        crate::Simulator::from_sv_sources(vec![(source, std::path::Path::new("top.sv"))], "Top")
+            .four_state(true)
+            .build_interpreter()
+            .unwrap();
+    assert!(sim.backend.direct.is_some());
+    sim.eval_comb().unwrap();
+    assert_eq!(sim.get_as::<u8>(sim.signal("ok")), 1);
+}
+
+#[test]
+fn direct_sv_recursive_children_capture_each_return_at_runtime() {
+    let source = "`timescale 1ns/1ns
+        module Top(output bit [7:0] marks, output int count);
+            int depth = 4;
+            task automatic mark(input int lane);
+                marks[lane] <= #2 1;
+            endtask
+            function automatic void visit(input int i);
+                count++;
+                if (i > 0) visit(i - 1);
+                fork mark(i); join_none
+            endfunction
+            initial begin
+                visit(depth);
+                depth = 0;
+                #1 visit(depth);
+            end
+        endmodule";
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(source, std::path::Path::new("recursive.sv"))],
+        "Top",
+    )
+    .build_interpreter()
+    .unwrap();
+    assert!(sim.simulator.backend.is_direct());
+    sim.run_until(1).unwrap();
+    let checkpoint = sim.checkpoint().unwrap();
+    for _ in 0..2 {
+        sim.run_until(4).unwrap();
+        assert_eq!(sim.get(sim.signal("marks")), 31u8.into());
+        assert_eq!(sim.get(sim.signal("count")), 6u8.into());
+        sim.restore(&checkpoint).unwrap();
+    }
 }

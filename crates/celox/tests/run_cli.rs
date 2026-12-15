@@ -1365,8 +1365,9 @@ fn jit_strategy_defaults_and_overrides_reach_both_frontends() {
         ("top.sv", "module Top; initial $finish; endmodule"),
     ] {
         for (args, expected) in [
-            (vec![], "hotspot"),
-            (vec!["--jit", "auto"], "hotspot"),
+            (vec![], "direct"),
+            (vec!["--jit", "auto"], "direct"),
+            (vec!["--jit", "direct"], "direct"),
             (vec!["--jit", "hotspot"], "hotspot"),
             (vec!["--hotspot-jit"], "hotspot"),
             (vec!["--jit", "whole-image"], "whole-image"),
@@ -1385,11 +1386,12 @@ fn jit_strategy_defaults_and_overrides_reach_both_frontends() {
             );
             assert_eq!(
                 report.contains("CELOX_HOTSPOT_STATS "),
-                expected == "hotspot",
+                matches!(expected, "hotspot" | "direct"),
                 "{report}"
             );
         }
         for args in [
+            vec!["--jit", "direct", "--threads", "2"],
             vec!["--jit", "hotspot", "--threads", "2"],
             vec!["--jit", "hotspot", "--backend", "native"],
             vec!["--hotspot-jit", "--jit", "whole-image"],

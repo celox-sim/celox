@@ -52,8 +52,8 @@ pub(super) struct ExecutionArgs {
     /// cross-codegen builds.
     #[arg(long, value_enum)]
     backend: Option<Backend>,
-    /// JIT strategy. Auto uses hotspot on supported single-thread native
-    /// x86-64 and AArch64 runs.
+    /// Auto starts directly on eligible single-thread x86-64 and AArch64
+    /// designs, then compiles the time loop and hot entries in the background.
     #[arg(
         long,
         value_enum,
@@ -137,10 +137,16 @@ enum JitMode {
     #[default]
     Auto,
     Hotspot,
+    /// Start directly and compile hot RTL on the interpreter's live state.
+    Direct,
     WholeImage,
 }
 
 impl ExecutionArgs {
+    pub(super) fn direct_jit(&self) -> bool {
+        !self.hotspot_jit && matches!(self.jit, JitMode::Auto | JitMode::Direct)
+    }
+
     /// Resolve after project settings, including force targets, are applied.
     pub(super) fn use_hotspot(&self, force_signals: bool) -> Result<bool, &'static str> {
         let mode = if self.hotspot_jit {
@@ -149,7 +155,7 @@ impl ExecutionArgs {
             self.jit
         };
         let reason = self.hotspot_unavailable(force_signals);
-        if mode == JitMode::Hotspot
+        if matches!(mode, JitMode::Hotspot | JitMode::Direct)
             && let Some(reason) = reason
         {
             return Err(reason);
@@ -180,7 +186,9 @@ impl ExecutionArgs {
     }
 
     pub(super) fn report_jit(&self, force_signals: bool, hotspot: bool) {
-        let mode = if hotspot {
+        let mode = if hotspot && self.direct_jit() {
+            "direct"
+        } else if hotspot {
             "hotspot"
         } else if self.backend() == Backend::Tiered {
             "whole-image"
@@ -248,6 +256,7 @@ impl ExecutionArgs {
 struct Options {
     report: bool,
     hotspot_jit: bool,
+    direct_jit: bool,
     require_compiled: bool,
     design: super::project::Design,
     project: PathBuf,
@@ -464,6 +473,7 @@ pub(super) fn run(
         .signal_access(opts.design.signal_access.clone())
         .four_state(opts.four_state)
         .hotspot_jit(opts.hotspot_jit)
+        .direct_jit(opts.direct_jit)
         .threads(opts.threads as usize)
         .diagnostics_from_env();
     if let Some(threads) = opts.compile_threads {
@@ -620,6 +630,7 @@ fn resolve_options(
     Ok(Options {
         report: cli.report,
         hotspot_jit,
+        direct_jit: hotspot_jit && cli.direct_jit(),
         require_compiled: cli.require_compiled,
         project: design.project_root.clone().unwrap_or_else(|| {
             design

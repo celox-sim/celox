@@ -1959,3 +1959,509 @@ fn a_shared_interpreter_runs_the_programs_own_function_units() {
         program.sir.functions.len()
     );
 }
+
+#[cfg(hotspot_jit)]
+#[test]
+fn direct_tier_compiles_the_scheduler_after_startup() {
+    let source = "`timescale 1ns/1ns
+module Top(output logic [15:0] y);
+  bit clk;
+  bit [15:0] q;
+  always #5 clk = ~clk;
+  always_ff @(posedge clk)
+    if (q == 16'd39) q <= 16'd0;
+    else q <= q + 16'd1;
+  assign y = q ^ 16'h5a5a;
+endmodule";
+    let make = || {
+        crate::Simulation::from_sv_sources(vec![(source, std::path::Path::new("direct.sv"))], "Top")
+            .four_state(true)
+    };
+    let mut sim = make().build_tiered().unwrap();
+    let mut reference = make().build_interpreter().unwrap();
+    assert!(sim.simulator.backend.is_direct());
+    assert!(sim.simulator.backend.deferred_hotspots.is_some());
+    let saved = sim.checkpoint().unwrap();
+    let ptr = sim.simulator.backend.memory_as_ptr().0;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    let mut time = 0;
+    while sim.scheduler_stats().compiled_slots < 100 {
+        time += 163;
+        sim.run_until(time).unwrap();
+        reference.run_until(time).unwrap();
+        assert_eq!(
+            sim.get_four_state(sim.signal("y")),
+            reference.get_four_state(reference.signal("y")),
+            "time={time}"
+        );
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?} scheduler {:?} {:?}",
+            sim.hotspot_stats(),
+            sim.simulator
+                .backend
+                .published_schedule()
+                .and_then(|s| s.scheduler.as_ref()),
+            sim.simulator.backend.promotion_error()
+        );
+    }
+    assert!(
+        sim.scheduler_stats()
+            .kernels
+            .contains(&crate::KernelSchedule::Compiled)
+    );
+    assert_eq!(ptr, sim.simulator.backend.memory_as_ptr().0);
+    sim.restore(&saved).unwrap();
+    sim.run_until(time).unwrap();
+    assert_eq!(
+        sim.get_four_state(sim.signal("y")),
+        reference.get_four_state(reference.signal("y"))
+    );
+    assert_eq!(sim.hotspot_stats().unwrap().failed_entries, 0);
+}
+
+#[cfg(hotspot_jit)]
+#[test]
+fn direct_tier_preserves_simultaneous_register_samples() {
+    let code = "module Top(clk: input clock,d: input logic<8>, q: output logic<8>) {
+        var stage: logic<8>;
+        always_ff(clk) {stage=d; q=stage;}
+    }";
+    let mut sim = SimulatorBuilder::<Simulator>::new(code, "Top")
+        .build_tiered()
+        .unwrap();
+    assert!(sim.backend.is_direct());
+    let start = std::time::Instant::now();
+    let clk = sim.event("clk");
+    let d = sim.signal("d");
+    let q = sim.signal("q");
+    let mut last = 0u8;
+    for i in (1..=255u8).cycle() {
+        sim.set(d, i);
+        sim.tick(clk).unwrap();
+        assert_eq!(sim.get_as::<u8>(q), last);
+        last = i;
+        let stats = sim.hotspot_stats().unwrap();
+        if stats.compiled_calls > 256 {
+            break;
+        }
+        assert!(start.elapsed().as_secs() < 8, "{stats:?}");
+    }
+}
+
+#[cfg(hotspot_jit)]
+#[test]
+fn direct_tier_runs_host_clocks_without_a_settle_entry() {
+    let source = "module Top(input bit clk, output bit [15:0] q);
+        always_ff @(posedge clk) q <= q + 16'd1;
+    endmodule";
+    let mut sim =
+        crate::Simulation::from_sv_sources(vec![(source, std::path::Path::new("clock.sv"))], "Top")
+            .build_tiered()
+            .unwrap();
+    assert!(sim.simulator.backend.is_direct());
+    sim.add_clock("clk", 10, 5);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    let mut time = 0;
+    while sim.scheduler_stats().compiled_slots < 100 {
+        time += 2000;
+        sim.run_until(time).unwrap();
+        assert_eq!(
+            sim.simulator.get_as::<u16>(sim.signal("q")),
+            (time / 10) as u16
+        );
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?} {:?}",
+            sim.hotspot_stats(),
+            sim.scheduler_stats()
+        );
+    }
+}
+
+#[cfg(hotspot_jit)]
+#[test]
+fn direct_tier_cancellation_before_warmup_keeps_the_live_interpreter() {
+    let mut sim = SimulatorBuilder::<Simulator>::new(PIPELINE, "Top")
+        .build_tiered()
+        .unwrap();
+    assert!(sim.backend.is_direct());
+    assert!(sim.cancel_background_compilation());
+    let inputs: Vec<_> = (0..128).collect();
+    assert_eq!(drive(&mut sim, &inputs), reference_outputs(&inputs));
+    assert!(!sim.cancel_background_compilation());
+    assert!(sim.hotspot_stats().is_none());
+    assert!(sim.backend.is_direct());
+}
+
+#[cfg(hotspot_jit)]
+#[test]
+fn direct_tier_compiles_division_in_the_scheduler() {
+    let source = "`timescale 1ns/1ns
+        module Top(input bit [15:0] divisor, output bit [15:0] quotient);
+            bit clk;
+            bit [15:0] q;
+            always #5 clk = ~clk;
+            always_ff @(posedge clk) q <= q + 16'd1;
+            assign quotient = q / divisor;
+        endmodule";
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(source, std::path::Path::new("divide.sv"))],
+        "Top",
+    )
+    .build_tiered()
+    .unwrap();
+    let divisor = sim.signal("divisor");
+    let quotient = sim.signal("quotient");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    let mut cycles = 0u64;
+    while sim.scheduler_stats().compiled_slots < 256 {
+        let d = (cycles % 7 + 1) as u16;
+        sim.modify(|io| io.set(divisor, d)).unwrap();
+        cycles += 100;
+        sim.run_until(10 * cycles).unwrap();
+        assert_eq!(sim.get(quotient), ((cycles as u16) / d).into());
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?}",
+            sim.hotspot_stats()
+        );
+    }
+    assert!(sim.simulator.backend.is_direct());
+    assert_eq!(sim.hotspot_stats().unwrap().failed_entries, 0);
+}
+
+#[cfg(hotspot_jit)]
+#[test]
+fn direct_tier_compiles_variable_delay_and_indexed_nba() {
+    let source = "`timescale 1ns/1ns
+        module Top(output bit [7:0] q, output bit [7:0] count);
+          bit [7:0] delay = 2;
+          initial forever begin
+            #(delay) count = count + 1;
+            q[count[2:0]] <= ~q[count[2:0]];
+            delay = 1 + (count % 3);
+          end
+        endmodule";
+    let make = || {
+        crate::Simulation::from_sv_sources(
+            vec![(source, std::path::Path::new("dynamic.sv"))],
+            "Top",
+        )
+    };
+    let mut sim = make().build_tiered().unwrap();
+    let mut reference = make().build_interpreter().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut time = 0;
+    let saved = sim.checkpoint().unwrap();
+    while sim
+        .hotspot_stats()
+        .is_none_or(|stats| stats.compiled_calls < 256)
+    {
+        time += 113;
+        assert_eq!(sim.hotspot_stats().unwrap().failed_entries, 0);
+        sim.run_until(time).unwrap();
+        reference.run_until(time).unwrap();
+        for name in ["q", "count"] {
+            assert_eq!(
+                sim.get(sim.signal(name)),
+                reference.get(reference.signal(name)),
+                "{name} at {time}"
+            );
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?}",
+            sim.hotspot_stats()
+        );
+    }
+    assert!(sim.simulator.backend.is_direct());
+    assert_eq!(sim.hotspot_stats().unwrap().failed_entries, 0);
+    sim.restore(&saved).unwrap();
+    sim.run_until(time).unwrap();
+    assert_eq!(
+        sim.get(sim.signal("q")),
+        reference.get(reference.signal("q"))
+    );
+}
+
+#[cfg(hotspot_jit)]
+#[test]
+fn direct_tier_compiles_signed_part_selects_in_the_scheduler() {
+    let source = "`timescale 1ns/1ns
+        module Top(input logic signed [5:0] pos, output logic [3:0] y);
+            bit clk;
+            bit [7:0] q;
+            always #5 clk = ~clk;
+            always_ff @(posedge clk) q <= q + 1;
+            assign y = q[pos+:4];
+        endmodule";
+    let make = || {
+        crate::Simulation::from_sv_sources(vec![(source, std::path::Path::new("slice.sv"))], "Top")
+            .four_state(true)
+    };
+    let mut sim = make().build_tiered().unwrap();
+    let mut reference = make().build_interpreter().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut time = 0;
+    while sim.scheduler_stats().compiled_slots < 512 {
+        for n in [0u8, 2, 5, 7, 8, 31, 32, 60, 61, 63] {
+            let pos = sim.signal("pos");
+            sim.modify(|io| io.set(pos, n)).unwrap();
+            let other = reference.signal("pos");
+            reference.modify(|io| io.set(other, n)).unwrap();
+            time += 35;
+            sim.run_until(time).unwrap();
+            reference.run_until(time).unwrap();
+            assert_eq!(
+                sim.get_four_state(sim.signal("y")),
+                reference.get_four_state(reference.signal("y")),
+                "{n} at {time}"
+            );
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?}",
+            sim.hotspot_stats()
+        );
+    }
+    assert_eq!(sim.hotspot_stats().unwrap().failed_entries, 0);
+}
+
+#[cfg(hotspot_jit)]
+#[test]
+fn direct_tier_inlines_automatic_function_in_clocked_design() {
+    let source = "`timescale 1ns/1ns
+        module Top(output bit [7:0] y);
+            bit clk;
+            bit [7:0] q;
+            function automatic bit [7:0] transform(input bit [7:0] x);
+              if(x[0]) return x + 8'd3;
+              return x ^ 8'hf0;
+            endfunction
+            always #1 clk = ~clk;
+            always_ff @(posedge clk) q <= q + 8'd1;
+            assign y = transform(q);
+        endmodule";
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(source, std::path::Path::new("function.sv"))],
+        "Top",
+    )
+    .build_tiered()
+    .unwrap();
+    let mut cycles = 0;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
+    while sim.scheduler_stats().compiled_slots < 512 {
+        cycles += 99;
+        sim.run_until(2 * cycles).unwrap();
+        let x = cycles as u8;
+        let y = if x & 1 != 0 {
+            x.wrapping_add(3)
+        } else {
+            x ^ 0xf0
+        };
+        assert_eq!(sim.get(sim.signal("y")), y.into());
+        let stats = sim.hotspot_stats().unwrap();
+        assert_eq!(stats.failed_entries, 0);
+        assert!(std::time::Instant::now() < deadline, "{stats:?}");
+    }
+}
+
+#[cfg(hotspot_jit)]
+#[test]
+fn direct_tier_keeps_loop_exits_inside_the_compiled_entry() {
+    let source = "module Top(input bit [7:0] d, output int y);
+        always_comb begin
+            y = 0;
+            for (int i=0; i<d; i++) begin
+                if (i == 3) continue;
+                if (i == 7) break;
+                y += i;
+            end
+        end
+    endmodule";
+    let mut sim =
+        Simulator::from_sv_sources(vec![(source, std::path::Path::new("branches.sv"))], "Top")
+            .build_tiered()
+            .unwrap();
+    let d = sim.signal("d");
+    let y = sim.signal("y");
+    let start = std::time::Instant::now();
+    for n in (0..12u8).cycle() {
+        sim.modify(|io| io.set(d, n)).unwrap();
+        let expected: u8 = (0..n.min(7)).filter(|&i| i != 3).sum();
+        assert_eq!(sim.get_as::<u32>(y), u32::from(expected), "input {n}");
+        let stats = sim.hotspot_stats().unwrap();
+        assert_eq!(stats.failed_entries, 0, "{stats:?}");
+        if stats.compiled_calls > 256 {
+            break;
+        }
+        assert!(start.elapsed().as_secs() < 15, "{stats:?}");
+    }
+}
+
+#[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+#[test]
+fn direct_tier_schedules_variable_delays_and_treats_unknown_as_zero() {
+    let source = "`timescale 1ns/1ns
+        module Top(output bit [15:0] q);
+            logic [3:0] delay = 2;
+            initial forever begin
+                #(delay) q = q + 1;
+                delay = (q % 3 == 0) ? 4'bx001 : 2;
+            end
+        endmodule";
+    let make = || {
+        crate::Simulation::from_sv_sources(
+            vec![(source, std::path::Path::new("variable_delay.sv"))],
+            "Top",
+        )
+        .four_state(true)
+    };
+    let mut sim = make().build_tiered().unwrap();
+    let mut reference = make().build_interpreter().unwrap();
+    let start = std::time::Instant::now();
+    let mut until = 0;
+    while sim.scheduler_stats().compiled_slots < 256 {
+        until += 103;
+        sim.run_until(until).unwrap();
+        reference.run_until(until).unwrap();
+        assert_eq!(
+            sim.get(sim.signal("q")),
+            reference.get(reference.signal("q")),
+            "at {until}"
+        );
+        let stats = sim.hotspot_stats().unwrap();
+        assert_eq!(stats.failed_entries, 0, "{stats:?}");
+        assert!(start.elapsed().as_secs() < 15, "{stats:?}");
+    }
+}
+
+#[cfg(hotspot_jit)]
+#[test]
+fn direct_tier_stops_at_a_fatal_runtime_call() {
+    let source = r#"module Top(input bit [7:0] d, output bit [7:0] y);
+        always_comb begin
+            if (d == 255) $fatal(1, "bad input");
+            y = d;
+        end
+    endmodule"#;
+    let mut sim =
+        Simulator::from_sv_sources(vec![(source, std::path::Path::new("fatal.sv"))], "Top")
+            .build_tiered()
+            .unwrap();
+    let d = sim.signal("d");
+    let y = sim.signal("y");
+    let start = std::time::Instant::now();
+    for n in (1..=100u8).cycle() {
+        sim.modify(|io| io.set(d, n)).unwrap();
+        assert_eq!(sim.get_as::<u8>(y), n);
+        let stats = sim.hotspot_stats().unwrap();
+        assert_eq!(stats.failed_entries, 0, "{stats:?}");
+        if stats.compiled_calls > 32 {
+            sim.modify(|io| io.set(d, 255u8)).unwrap();
+            let err = sim.eval_comb().unwrap_err();
+            assert!(err.to_string().contains("bad input"), "{err}");
+            assert_eq!(sim.backend.get_as::<u8>(y), n);
+            break;
+        }
+        assert!(start.elapsed().as_secs() < 15, "{stats:?}");
+    }
+}
+
+#[cfg(hotspot_jit)]
+#[test]
+fn direct_tier_preserves_observer_order_across_delta_cycles() {
+    let source = r#"module Top(a: input logic, y: output logic<2>) {
+        var x: logic<3>;
+        always_comb {
+            x[0] = a;
+            $display("lanes=%0d", x[2:1]);
+            y = x[2:1];
+        }
+        assign x[1] = x[0];
+        assign x[2] = x[1];
+    }"#;
+    let mut sim = Simulator::builder(source, "Top").build_tiered().unwrap();
+    let mut reference = Simulator::builder(source, "Top")
+        .build_interpreter()
+        .unwrap();
+    let a = sim.signal("a");
+    let y = sim.signal("y");
+    let input = reference.signal("a");
+    let _ = sim.drain_runtime_events();
+    let _ = reference.drain_runtime_events();
+    let start = std::time::Instant::now();
+    for n in [1u8, 0].into_iter().cycle() {
+        sim.modify(|io| io.set(a, n)).unwrap();
+        reference.modify(|io| io.set(input, n)).unwrap();
+        assert_eq!(sim.get_as::<u8>(y), n * 3);
+        let events = sim.drain_runtime_events();
+        assert_eq!(events.len(), 3);
+        assert_eq!(events, reference.drain_runtime_events());
+        let stats = sim.hotspot_stats().unwrap();
+        assert_eq!(stats.failed_entries, 0, "{stats:?}");
+        if stats.compiled_calls > 128 {
+            break;
+        }
+        assert!(start.elapsed().as_secs() < 15, "{stats:?}");
+    }
+}
+
+#[cfg(hotspot_jit)]
+#[test]
+fn direct_tier_normalizes_shared_z_only_on_ambiguous_selection() {
+    let source = "`timescale 1ns/1ns
+        module Top(input logic [1:0] sel, input logic [129:0] a, b, output logic [129:0] y);
+            bit clk;
+            always #5 clk = ~clk;
+            assign y = sel ? a : b;
+        endmodule";
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(source, std::path::Path::new("conditional.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_tiered()
+    .unwrap();
+    let (sel, a, b, y) = (
+        sim.signal("sel"),
+        sim.signal("a"),
+        sim.signal("b"),
+        sim.signal("y"),
+    );
+    let z = (num_bigint::BigUint::from(1u8) << 129usize) | num_bigint::BigUint::from(4u8);
+    sim.modify(|io| {
+        io.set_four_state(a, 1u8.into(), z.clone());
+        io.set_four_state(b, 0u8.into(), z.clone());
+    })
+    .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut time = 0;
+    loop {
+        let compiled = sim.scheduler_stats().compiled_slots > 100;
+        for (payload, mask) in [(0u8, 0u8), (1, 2), (0, 1), (2, 2)] {
+            sim.modify(|io| io.set_four_state(sel, payload.into(), mask.into()))
+                .unwrap();
+            time += 43;
+            sim.run_until(time).unwrap();
+            let expected = if payload == 1 {
+                (1u8.into(), z.clone())
+            } else if mask == 0 {
+                (0u8.into(), z.clone())
+            } else {
+                let unknown = &z | num_bigint::BigUint::from(1u8);
+                (unknown.clone(), unknown)
+            };
+            assert_eq!(sim.get_four_state(y), expected);
+        }
+        if compiled {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?}",
+            sim.hotspot_stats()
+        );
+    }
+}

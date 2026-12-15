@@ -444,6 +444,7 @@ fn schedule_sources_collecting(
     // further analysis, so every source is parsed once.
     let parsed = if interpretation == Interpretation::Timed
         && !hidden_root
+        && !analysis_options.shared_always_temporaries
         && sources.len() == 1
         && analysis_options.configuration.is_none()
         && parameter_overrides.is_empty()
@@ -451,14 +452,22 @@ fn schedule_sources_collecting(
     {
         let parsed =
             sv::ParsedSource::parse_units(sources, analysis_options.first_duplicate_module)?;
+        let mut found = direct::Diagnostics::default();
         if let [source] = parsed.as_slice()
             && let Some((module, scale)) = source.flat_module(top, &analysis_options)
-            && let Some(mut plan) =
-                direct::lower(&module, four_state, interpretation).and_then(|mut plan| {
-                    bind_direct_events(&mut plan, interpretation)?;
-                    plan.schedule()
-                })
+            && let Some(mut plan) = direct::lower_flat(
+                &module,
+                four_state,
+                interpretation,
+                allow_inferred_latches,
+                &mut found,
+            )
+            .and_then(|mut plan| {
+                bind_direct_events(&mut plan, interpretation)?;
+                plan.schedule()
+            })
         {
+            warnings.extend(found.warnings);
             plan.precision = scale.precision;
             plan.scale = scale;
             if frontend_timing {
@@ -1010,27 +1019,28 @@ fn schedule_sources_collecting(
         }
     }
     drop(virtual_sources);
-    let mut analyze_refs = |design: &sv::Design, writes: &mut HashMap<_, _>| {
-        ref_ports::analyze(
-            root_id,
-            &keys,
-            &module_ids,
-            &elaborated,
-            &analyses,
-            &discovery_analyses,
-            &forced_discovery,
-            &references,
-            &virtual_references,
-            design,
-            &forced,
-            writes,
-            &mut foreign_references,
-        )
-    };
+    let analyze_refs =
+        |design: &sv::Design, writes: &mut HashMap<_, _>, referenced: &mut HashMap<_, _>| {
+            ref_ports::analyze(
+                root_id,
+                &keys,
+                &module_ids,
+                &elaborated,
+                &analyses,
+                &discovery_analyses,
+                &forced_discovery,
+                &references,
+                &virtual_references,
+                design,
+                &forced,
+                writes,
+                referenced,
+            )
+        };
     // Virtual member references and module-class dispatch use the same
     // concrete instance numbers on both execution paths.
+    let mut binding_failure = None;
     if interpretation != Interpretation::Disabled
-        && !hidden_root
         && forced.is_empty()
         && force_signals.is_empty()
         && let base = &analyzed[&top]
@@ -1046,24 +1056,42 @@ fn schedule_sources_collecting(
             virtual_instances: virtual_instances.as_ref(),
             site_homes: &site_homes,
             four_state,
+            temporaries: analysis_options.shared_always_temporaries,
+            foreign_references: &foreign_references,
             mode: interpretation,
             allow_inferred_latches,
         })
-        .lower(&root_key, &base.packages, &mut design)?
+        .lower(
+            &root_key,
+            &base.packages,
+            &mut design,
+            warnings,
+            &mut binding_failure,
+        )?
     {
         if plan
             .variables
             .iter()
             .any(|v| v.var_kind == VariableKind::Ref)
         {
-            analyze_refs(&design, &mut foreign_writes)?;
+            analyze_refs(&design, &mut foreign_writes, &mut foreign_references)?;
+        }
+        plan.hidden_root = hidden_root;
+        if hidden_root {
+            for site in &mut plan.sites {
+                if let Some(scope) = &mut site.scope
+                    && let Some(path) = scope.strip_prefix(&format!("{top}."))
+                {
+                    *scope = path.to_owned();
+                }
+            }
         }
         plan.precision =
             celox_design::TimePrecision::try_from(base.packages.global_time_precision())
                 .map_err(|e| sv::AnalyzerError::Unsupported(e.to_string()))?;
         return Ok(Lowered::Direct(Box::new(plan)));
     }
-    // Only a scheduled build needs the host's compile worker count.
+    // A failed direct binding still needs the port and driver diagnostics.
     // In containers, discovering the CPU quota can require walking cgroups.
     let parallel = &parallel();
     let ref_ports::RefPortAnalysis {
@@ -1071,7 +1099,7 @@ fn schedule_sources_collecting(
         same_instance_aliased,
         same_instance_alias_groups,
         same_instance_alias_partitions,
-    } = analyze_refs(&design, &mut foreign_writes)?;
+    } = analyze_refs(&design, &mut foreign_writes, &mut foreign_references)?;
     drop(forced_discovery);
     drop(elaborated);
     checkpoint!("hierarchy");
@@ -1528,6 +1556,44 @@ fn schedule_sources_collecting(
             &port_drivers.shared,
         )?;
         checkpoint!("elaborate_instances");
+        if interpretation == Interpretation::Rtl {
+            // Report the first reachable timed process in instance order.
+            let mut pending = vec![(root_id, top.to_string())];
+            let mut seen = HashSet::default();
+            while let Some((id, scope)) = pending.pop() {
+                if !seen.insert(id) {
+                    continue;
+                }
+                if let Some(process) = modules[&id]
+                    .processes
+                    .iter()
+                    .find(|p| p.slots.kind != celox_design::ProcessKind::Callable)
+                {
+                    let mut origin = process.origin.clone();
+                    origin.scope = Some(scope);
+                    return Err(ParserError::ProcessRequiresSimulation(origin).into());
+                }
+                for instance in lowered_modules[&id].instances.iter().rev() {
+                    if let Some(&child) =
+                        module_ids.get(&LoweredSvModuleKey::instance_key(instance))
+                    {
+                        pending.push((child, format!("{}.{}", scope, instance.instance_name)));
+                    }
+                }
+            }
+        }
+        // Stop after validating the connections. A direct build must never
+        // schedule symbolic RTL, even if no direct plan could be bound.
+        if interpretation != Interpretation::Disabled {
+            let detail = binding_failure.unwrap_or_else(|| {
+                if !forced.is_empty() || !force_signals.is_empty() {
+                    format!("hierarchical force targets in `{top}`")
+                } else {
+                    format!("unresolved hierarchy, package or event references in `{top}`")
+                }
+            });
+            return Err(sv::AnalyzerError::Unsupported(detail).into());
+        }
         for (key, id) in &module_ids {
             restore_interface_member_paths(modules.get_mut(id).unwrap(), &analyzed[&key.name]);
         }
@@ -1580,7 +1646,18 @@ fn schedule_sources_collecting(
         let ports: HashMap<_, _> = if dump_ports {
             lowered_modules
                 .iter()
-                .map(|(&id, module)| (id, evcd_ports(module)))
+                .map(|(&id, module)| {
+                    (
+                        id,
+                        evcd_ports(
+                            &module.source,
+                            &module.constants,
+                            &module.parameter_types,
+                            &module.variables,
+                            &module.port_order,
+                        ),
+                    )
+                })
                 .collect()
         } else {
             HashMap::default()
@@ -1657,16 +1734,20 @@ fn schedule_sources_collecting(
 }
 
 /// Preserve the declared index range and the drive strengths used for EVCD.
-fn evcd_ports(module: &LoweredSvModule) -> Vec<celox_design::EvcdPort<SourceVarId>> {
-    let drivers =
-        drivers::ModuleDrivers::new(&module.source, &module.constants, &module.parameter_types);
-    module
-        .port_order
+pub(super) fn evcd_ports(
+    module: &sv::ir::Module,
+    constants: &HashMap<String, i128>,
+    parameter_types: &HashMap<String, (usize, bool)>,
+    variables: &HashMap<SourceVarId, SvVariable>,
+    port_order: &[SourceVarId],
+) -> Vec<celox_design::EvcdPort<SourceVarId>> {
+    let drivers = drivers::ModuleDrivers::new(module, constants, parameter_types);
+    port_order
         .iter()
         .map(|&address| {
-            let variable = &module.variables[&address];
+            let variable = &variables[&address];
             let name = variable.path.join(".");
-            let port = module.source.ports().iter().find(|p| p.name() == name);
+            let port = module.ports().iter().find(|p| p.name() == name);
             let output = variable.kind == VariableKind::Output;
             let strengths = port.and_then(|port| {
                 if !variable.array_dims.is_empty()
@@ -1681,7 +1762,7 @@ fn evcd_ports(module: &LoweredSvModule) -> Vec<celox_design::EvcdPort<SourceVarI
                         sv::ir::DriveStrength::STRONG
                     }
                     VariableKind::Output => match drivers.continuous(&name).as_slice() {
-                        [(process, None)] => module.source.comb_processes()[*process]
+                        [(process, None)] => module.comb_processes()[*process]
                             .drive_strength()
                             .unwrap_or(sv::ir::DriveStrength::STRONG),
                         _ => return None,

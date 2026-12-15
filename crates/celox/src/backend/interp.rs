@@ -1,7 +1,7 @@
 //! Tier-0 interpreting execution backend.
 //!
-//! [`InterpBackend`] implements [`SimBackend`] by executing the laid-out SIR
-//! directly on the Tier-0 interpreter ([`crate::interpreter::execute_unit`])
+//! [`InterpBackend`] runs frontend expression plans or executes laid-out SIR
+//! on the Tier-0 interpreter ([`crate::interpreter::execute_unit`])
 //! instead of generated machine code. It shares the exact memory image ABI
 //! with `JitBackend` — little-endian byte packing, four-state value
 //! and mask regions stored adjacently per object, the runtime-event-buffer
@@ -22,6 +22,7 @@
 #[cfg(hotspot_jit)]
 use super::hotspot::{EntryKey, HotspotRuntime, HotspotStats, RegionSource};
 use celox_sir::UpdateEntry;
+mod direct;
 
 use std::sync::Arc;
 #[expect(
@@ -918,25 +919,38 @@ impl Machine<'_> {
     /// address is installed in the state header, following the compiled
     /// protocol: reserve the slot with a `WRITING` marker, fill site and
     /// payload fields plainly, then publish with release semantics.
+    fn emit_event_record(&mut self, site_id: u32, args: &[SIRValue]) {
+        unsafe {
+            let ptr = self.read_u64(STATE_HEADER_RUNTIME_EVENT_ADDR_OFFSET) as *mut _;
+            Self::write_event_record(self.layout, ptr, site_id, args);
+        }
+    }
+
+    /// # Safety
+    /// The buffer at `event_ptr` must be live and sized according to `layout`.
     #[expect(
         clippy::disallowed_types,
         reason = "FFI/JIT: views of the runtime-event ring buffer that JIT-compiled code also writes and the host runtime-event drain reads, following the same seq protocol"
     )]
-    fn emit_event_record(&mut self, site_id: u32, args: &[SIRValue]) {
+    unsafe fn write_event_record(
+        layout: &MemoryLayout,
+        event_ptr: *mut AtomicU64,
+        site_id: u32,
+        args: &[SIRValue],
+    ) {
         // Safety: the state header always holds a live buffer pointer that
         // outlives simulation, and the ring arithmetic stays inside the
         // buffer allocation because `seq` is masked by the capacity.
         unsafe {
-            let event_ptr = self.read_u64(STATE_HEADER_RUNTIME_EVENT_ADDR_OFFSET) as *mut AtomicU64;
             let seq = (*event_ptr).load(Ordering::Acquire);
-            let capacity = self.layout.runtime_event_capacity as u64;
+            let capacity = layout.runtime_event_capacity as u64;
             if capacity == 0 {
                 return;
             }
             let slot_index = (seq & (capacity - 1)) as usize;
             let slot_base = event_ptr
                 .cast::<u8>()
-                .add(RUNTIME_EVENT_HEADER_SIZE + slot_index * self.layout.runtime_event_slot_size);
+                .add(RUNTIME_EVENT_HEADER_SIZE + slot_index * layout.runtime_event_slot_size);
             let slot_seq = slot_base.add(RUNTIME_EVENT_SLOT_SEQ_OFFSET) as *const AtomicU64;
             // Publish the writing marker with an RMW like the compiled
             // writer: the exchange orders it ahead of the plain payload
@@ -952,8 +966,7 @@ impl Machine<'_> {
                 .cast::<u64>()
                 .write_unaligned(args.len() as u64);
 
-            if let Some(site_layout) = self.layout.runtime_event_site_layouts.get(site_id as usize)
-            {
+            if let Some(site_layout) = layout.runtime_event_site_layouts.get(site_id as usize) {
                 for (index, arg) in args.iter().enumerate() {
                     let Some(arg_layout) = site_layout.args.get(index) else {
                         continue;
@@ -1949,6 +1962,7 @@ unsafe fn read_word(memory: &[u64], offset: usize) -> u64 {
 /// as the state layout is finalized, which is the property the tiered
 /// startup path relies on.
 pub struct InterpBackend {
+    direct: Option<Box<direct::Program>>,
     eval_comb_units: Vec<PreparedUnit>,
     updates: HashMap<AbsoluteAddr, celox_sir::EventEntries<UnitGroup>>,
     /// One unit per process kernel.
@@ -1981,6 +1995,8 @@ pub struct InterpBackend {
     calls: Calls,
     #[cfg(hotspot_jit)]
     hotspots: Option<HotspotRuntime>,
+    #[cfg(hotspot_jit)]
+    direct_units: Option<Box<direct::Compilation>>,
 }
 
 impl InterpBackend {
@@ -2038,75 +2054,6 @@ impl InterpBackend {
                 }
             }
         }
-        let id_to_event = id_to_addr
-            .iter()
-            .enumerate()
-            .map(|(id, &addr)| {
-                handles
-                    .get(&addr)
-                    .and_then(|event| {
-                        [
-                            UpdateEntry::Transition,
-                            UpdateEntry::Sample,
-                            UpdateEntry::Publish,
-                        ]
-                        .into_iter()
-                        .find_map(|at| event.entry(at))
-                    })
-                    .copied()
-                    .unwrap_or(InterpEventRef { addr, id })
-            })
-            .collect();
-        // Pre-compute 4-state initialization regions (value and mask both
-        // start as all-X), mirroring SharedJitCode.
-        let mut four_state_inits = Vec::new();
-        if four_state {
-            // Element-strided objects reserve a whole plane per state bit
-            // kind; both planes must be filled to their full plane size.
-            let plane_size = |addr: &AbsoluteAddr| -> usize {
-                match layout.unpacked_arrays.get(addr) {
-                    Some(array) => array.plane_size,
-                    None => get_byte_size(layout.widths[addr]),
-                }
-            };
-            for (addr, &offset) in &layout.offsets {
-                if laid_out
-                    .design
-                    .state_objects
-                    .get(addr)
-                    .is_some_and(|metadata| metadata.is_4state)
-                {
-                    four_state_inits.push((offset, plane_size(addr)));
-                }
-            }
-            for (addr, &relative) in &layout.working_offsets {
-                if laid_out
-                    .design
-                    .state_objects
-                    .get(addr)
-                    .is_some_and(|metadata| metadata.is_4state)
-                {
-                    four_state_inits
-                        .push((layout.working_base_offset + relative, plane_size(addr)));
-                }
-            }
-        }
-
-        let num_u64 = layout.merged_total_size.div_ceil(8);
-        let mut memory = MemoryImage::zeroed(num_u64);
-        let runtime_event_buffer =
-            Arc::new(RuntimeEventBuffer::new(layout.runtime_event_buffer_size));
-        let comb_capture_enabled = vec![0u8; layout.runtime_event_site_layouts.len().max(1)];
-
-        for &(offset, allocated_size) in &four_state_inits {
-            unsafe {
-                let base_ptr = (memory.as_mut_ptr() as *mut u8).add(offset);
-                std::ptr::write_bytes(base_ptr, 0xFF, allocated_size);
-                let mask_ptr = base_ptr.add(allocated_size);
-                std::ptr::write_bytes(mask_ptr, 0xFF, allocated_size);
-            }
-        }
-
         // Deferred testbench ticks require the scheduler's combined comb/FF
         // program; executing independently scheduled comb and FF units can
         // observe a different pre-edge snapshot around reset and NBA regions,
@@ -2143,11 +2090,106 @@ impl InterpBackend {
         let eval_comb_units = prepare_units(&laid_out.sir.updates.observe, four_state);
         let process_units = prepare_units(&laid_out.sir.processes, four_state);
 
+        let mut backend = Self::allocate(
+            layout,
+            laid_out.runtime(),
+            options,
+            functions,
+            handles,
+            id_to_addr,
+        )?;
+        backend.eval_comb_units = eval_comb_units;
+        backend.updates = updates;
+        backend.process_units = process_units;
+        backend.scheduler_callees = laid_out.scheduler_callees.clone();
+        backend.comb_trigger_addrs = comb_trigger_addrs;
+        Ok(backend)
+    }
+
+    fn allocate(
+        layout: MemoryLayout,
+        runtime: &crate::ir::RuntimeProgram,
+        options: &SimulatorOptions,
+        functions: Functions,
+        handles: HashMap<AbsoluteAddr, celox_sir::EventEntries<InterpEventRef>>,
+        id_to_addr: Vec<AbsoluteAddr>,
+    ) -> Result<Self, SimulatorError> {
+        let four_state = options.four_state;
+        let id_to_event = id_to_addr
+            .iter()
+            .enumerate()
+            .map(|(id, &addr)| {
+                handles
+                    .get(&addr)
+                    .and_then(|event| {
+                        [
+                            UpdateEntry::Transition,
+                            UpdateEntry::Sample,
+                            UpdateEntry::Publish,
+                        ]
+                        .into_iter()
+                        .find_map(|at| event.entry(at))
+                    })
+                    .copied()
+                    .unwrap_or(InterpEventRef { addr, id })
+            })
+            .collect();
+        // Pre-compute 4-state initialization regions (value and mask both
+        // start as all-X), mirroring SharedJitCode.
+        let mut four_state_inits = Vec::new();
+        if four_state {
+            // Element-strided objects reserve a whole plane per state bit
+            // kind; both planes must be filled to their full plane size.
+            let plane_size = |addr: &AbsoluteAddr| -> usize {
+                match layout.unpacked_arrays.get(addr) {
+                    Some(array) => array.plane_size,
+                    None => get_byte_size(layout.widths[addr]),
+                }
+            };
+            for (addr, &offset) in &layout.offsets {
+                if runtime
+                    .design
+                    .state_objects
+                    .get(addr)
+                    .is_some_and(|metadata| metadata.is_4state)
+                {
+                    four_state_inits.push((offset, plane_size(addr)));
+                }
+            }
+            for (addr, &relative) in &layout.working_offsets {
+                if runtime
+                    .design
+                    .state_objects
+                    .get(addr)
+                    .is_some_and(|metadata| metadata.is_4state)
+                {
+                    four_state_inits
+                        .push((layout.working_base_offset + relative, plane_size(addr)));
+                }
+            }
+        }
+
+        let num_u64 = layout.merged_total_size.div_ceil(8);
+        let mut memory = MemoryImage::zeroed(num_u64);
+        let runtime_event_buffer =
+            Arc::new(RuntimeEventBuffer::new(layout.runtime_event_buffer_size));
+        let comb_capture_enabled = vec![0u8; layout.runtime_event_site_layouts.len().max(1)];
+
+        for &(offset, allocated_size) in &four_state_inits {
+            unsafe {
+                let base_ptr = (memory.as_mut_ptr() as *mut u8).add(offset);
+                std::ptr::write_bytes(base_ptr, 0xFF, allocated_size);
+                let mask_ptr = base_ptr.add(allocated_size);
+                std::ptr::write_bytes(mask_ptr, 0xFF, allocated_size);
+            }
+        }
+
         let mut backend = Self {
-            eval_comb_units,
-            updates,
-            process_units,
-            scheduler_callees: laid_out.scheduler_callees.clone(),
+            direct: None,
+            eval_comb_units: Vec::new(),
+            updates: HashMap::default(),
+            process_units: Vec::new(),
+            scheduler_callees: Vec::new(),
             layout,
             four_state,
             memory,
@@ -2158,15 +2200,17 @@ impl InterpBackend {
             id_to_addr,
             id_to_event,
             four_state_inits,
-            comb_trigger_addrs,
+            comb_trigger_addrs: Vec::new(),
             trigger_snapshots: Vec::new(),
             emit_triggers: options.emit_triggers,
             calls: Calls::new(functions),
             #[cfg(hotspot_jit)]
             hotspots: None,
+            #[cfg(hotspot_jit)]
+            direct_units: None,
             extern_functions: options
                 .dpi
-                .resolve(&laid_out.runtime().runtime_schema.extern_functions)?,
+                .resolve(&runtime.runtime_schema.extern_functions)?,
         };
         backend.install_event_buffers();
         Ok(backend)
@@ -2342,6 +2386,22 @@ impl InterpBackend {
         )
     }
 
+    /// Whether this backend executes the analyzed frontend plan directly,
+    /// without building symbolic logic trees or an SIR execution program.
+    pub fn is_direct(&self) -> bool {
+        self.direct.is_some()
+    }
+
+    fn run_direct(
+        &mut self,
+        run: impl FnOnce(&mut direct::Program, &mut Self) -> Result<(), SimulatorErrorCode>,
+    ) -> Option<Result<(), SimulatorErrorCode>> {
+        let mut program = self.direct.take()?;
+        let result = run(&mut program, self);
+        self.direct = Some(program);
+        Some(result)
+    }
+
     /// Current image length in `u64` words.
     pub(crate) fn image_word_len(&self) -> usize {
         self.memory.len_words()
@@ -2383,6 +2443,9 @@ impl SimBackend for InterpBackend {
     type Event = InterpEventRef;
 
     fn eval_comb(&mut self) -> Result<(), SimulatorErrorCode> {
+        if let Some(result) = self.run_direct(direct::Program::comb) {
+            return result;
+        }
         #[cfg(hotspot_jit)]
         if let Some(result) = self.run_hotspot(EntryKey::Comb) {
             return result;
@@ -2409,6 +2472,19 @@ impl SimBackend for InterpBackend {
     }
 
     fn eval_apply_ff_at(&mut self, event: InterpEventRef) -> Result<(), SimulatorErrorCode> {
+        if let Some(result) = self.run_direct(|p, backend| {
+            #[cfg(hotspot_jit)]
+            if !p.domains[event.id()].sampled
+                && let Some(result) = backend.dispatch_direct(p, EntryKey::EvalApply(event.id()))
+            {
+                return result;
+            }
+            p.sample(backend, event.id())?;
+            p.publish(backend, event.id());
+            Ok(())
+        }) {
+            return result;
+        }
         #[cfg(hotspot_jit)]
         if let Some(result) = self.run_hotspot(EntryKey::EvalApply(event.id())) {
             return result;
@@ -2443,6 +2519,20 @@ impl SimBackend for InterpBackend {
     }
 
     fn eval_comb_apply_ff_at(&mut self, event: InterpEventRef) -> Result<(), SimulatorErrorCode> {
+        if let Some(result) = self.run_direct(|p, backend| {
+            p.comb(backend)?;
+            #[cfg(hotspot_jit)]
+            if !p.domains[event.id()].sampled
+                && let Some(result) = backend.dispatch_direct(p, EntryKey::EvalApply(event.id()))
+            {
+                return result;
+            }
+            p.sample(backend, event.id())?;
+            p.publish(backend, event.id());
+            Ok(())
+        }) {
+            return result;
+        }
         #[cfg(hotspot_jit)]
         if let Some(result) = self.run_hotspot(EntryKey::CombApply(event.id())) {
             return result;
@@ -2498,6 +2588,9 @@ impl SimBackend for InterpBackend {
     }
 
     fn eval_only_ff_at(&mut self, event: InterpEventRef) -> Result<(), SimulatorErrorCode> {
+        if let Some(result) = self.run_direct(|p, backend| p.sample(backend, event.id())) {
+            return result;
+        }
         #[cfg(hotspot_jit)]
         if let Some(result) = self.run_hotspot(EntryKey::EvalOnly(event.id())) {
             return result;
@@ -2532,6 +2625,12 @@ impl SimBackend for InterpBackend {
     }
 
     fn apply_ff_at(&mut self, event: InterpEventRef) -> Result<(), SimulatorErrorCode> {
+        if let Some(result) = self.run_direct(|p, backend| {
+            p.publish(backend, event.id());
+            Ok(())
+        }) {
+            return result;
+        }
         #[cfg(hotspot_jit)]
         if let Some(result) = self.run_hotspot(EntryKey::Apply(event.id())) {
             return result;
@@ -2571,6 +2670,9 @@ impl SimBackend for InterpBackend {
     ) -> Option<celox_runtime::backend::PreparedProcess> {
         #[cfg(hotspot_jit)]
         {
+            if self.direct_needs_services(EntryKey::Process(_index)) {
+                return None;
+            }
             let size = self.memory.len_words() * 8;
             let code = self
                 .hotspots
@@ -2591,6 +2693,9 @@ impl SimBackend for InterpBackend {
     }
 
     fn run_process(&mut self, index: usize) -> Result<(), SimulatorErrorCode> {
+        if let Some(result) = self.run_direct(|p, backend| p.process(backend, index)) {
+            return result;
+        }
         #[cfg(hotspot_jit)]
         if let Some(result) = self.run_hotspot(EntryKey::Process(index)) {
             return result;

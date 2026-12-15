@@ -284,7 +284,10 @@ pub(crate) fn native_slot_end(program: &crate::ir::RuntimeProgram) -> bool {
 
 /// Declare the native services of `program`, unless it already does.
 pub(crate) fn require_native_services(program: &mut LaidOutProgram) {
-    let schema = &mut program.runtime.runtime_schema;
+    declare_native_services(&mut program.runtime.runtime_schema);
+}
+
+pub(crate) fn declare_native_services(schema: &mut crate::ir::RuntimeSchema<crate::AbsoluteAddr>) {
     let name = crate::simulator::native_io::SYMBOL;
     if schema
         .extern_functions
@@ -346,6 +349,60 @@ pub(crate) const CALLEE_PLACEHOLDER: u32 = 0x2000_0000;
 /// faster than its size.
 pub(crate) fn outlines_callees(native_image: bool) -> bool {
     native_image && cfg!(all(target_arch = "x86_64", not(feature = "arm64-codegen")))
+}
+
+impl Plan {
+    fn event_bindings(&self) -> (Vec<AbsoluteAddr>, Vec<AbsoluteAddr>, Vec<Vec<usize>>) {
+        let tracked = self.tracked();
+        let kernel_events = self
+            .kernels
+            .iter()
+            .map(|kernel| {
+                kernel
+                    .iter()
+                    .flat_map(|kernel| &kernel.writes)
+                    .map(|event| {
+                        tracked
+                            .binary_search(event)
+                            .expect("the scheduler's kernels write tracked events")
+                    })
+                    .collect()
+            })
+            .collect();
+        let events = tracked
+            .into_iter()
+            .map(|event| self.events[event].signal)
+            .collect();
+        let clocks = self
+            .clocks
+            .iter()
+            .map(|&event| self.events[event].signal)
+            .collect();
+        (events, clocks, kernel_events)
+    }
+}
+
+/// Reserve the virtual entry and bind the time loop to a direct image.
+/// The hotspot worker emits the scheduler with its actual inline budget,
+/// so there is no need to generate a second, fully inlined unit here.
+#[cfg(hotspot_jit)]
+pub(crate) fn bind_direct_scheduler(program: &mut LaidOutProgram) -> bool {
+    let Some(schema) = program.runtime.runtime_schema.scheduler.as_ref() else {
+        return false;
+    };
+    let Ok(plan) = Plan::new(program, &schema.slots, true) else {
+        return false;
+    };
+    if plan.kernels.iter().all(Option::is_none) && plan.clocks.is_empty() {
+        return false;
+    }
+    let waits = domain_waits(program);
+    let scheduler = program.runtime.runtime_schema.scheduler.as_mut().unwrap();
+    (scheduler.events, scheduler.clocks, scheduler.kernel_events) = plan.event_bindings();
+    scheduler.domain_waits = waits;
+    scheduler.fallback = plan.fallback;
+    scheduler.unit = Some(program.sir.processes.len());
+    true
 }
 
 /// Generate the compiled scheduler of `program`, if it qualifies, and record
@@ -419,31 +476,7 @@ pub(crate) fn attach(
                     block_roles = generated.block_roles;
                     generated.unit
                 });
-                let tracked = plan.tracked();
-                let kernel_events = plan
-                    .kernels
-                    .iter()
-                    .map(|kernel| {
-                        kernel
-                            .iter()
-                            .flat_map(|kernel| &kernel.writes)
-                            .map(|event| {
-                                tracked
-                                    .binary_search(event)
-                                    .expect("the scheduler's kernels write tracked events")
-                            })
-                            .collect()
-                    })
-                    .collect();
-                let events = tracked
-                    .into_iter()
-                    .map(|event| plan.events[event].signal)
-                    .collect();
-                let clocks = plan
-                    .clocks
-                    .iter()
-                    .map(|&event| plan.events[event].signal)
-                    .collect();
+                let (events, clocks, kernel_events) = plan.event_bindings();
                 (fallback, unit, events, clocks, kernel_events)
             }
         };

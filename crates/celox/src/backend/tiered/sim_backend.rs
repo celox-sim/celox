@@ -14,8 +14,16 @@ impl SimBackend for TieredBackend {
         }
     }
 
-    /// Only generated code runs the scheduler unit faster than the
-    /// runtime's loop.
+    /// A direct plan publishes its scheduler bindings with the native code.
+    #[cfg(hotspot_jit)]
+    fn published_schedule(&self) -> Option<&celox_design::schedule::ScheduleModel<AbsoluteAddr>> {
+        if let Phase::Interpreting(Some(interp)) = &self.phase {
+            interp.direct_schedule()
+        } else {
+            None
+        }
+    }
+
     fn runs_compiled_scheduler(&self) -> bool {
         match &self.phase {
             Phase::Compiled(_) => true,

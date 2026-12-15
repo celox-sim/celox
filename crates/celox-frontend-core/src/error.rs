@@ -29,6 +29,8 @@ impl std::fmt::Display for LoweringPhase {
 
 #[derive(Error, Debug)]
 pub enum ParserError {
+    #[error("process requires timed simulation")]
+    ProcessRequiresSimulation(celox_design::ProcessOrigin),
     #[error(transparent)]
     Scheduler(SchedulerError<String>),
     #[error("{error}")]

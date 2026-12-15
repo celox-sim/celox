@@ -10,7 +10,7 @@
 //! live memory image across without any translation because both tiers run
 //! against the same finalized layout.
 //!
-//! By default, promotion is whole-program. On x86-64, a baseline native image is prepared
+//! With whole-program promotion on x86-64, a baseline native image is prepared
 //! first, followed by an optimizing image which replaces it at a safe point.
 //! Single-edge derived kernels are compiled only after a host requests them;
 //! coincident-edge hosts can adopt an optimized core without those kernels.
@@ -22,9 +22,10 @@
 //! until the interpreter has executed a minimum number of evaluation steps,
 //! protecting short simulations from the promotion cost.
 //!
-//! `SimulatorOptions::hotspot_jit`, on by default, instead retains a mixed
-//! interpreter/native executor on supported single-lane native x86-64 and
-//! AArch64 builds.
+//! By default, eligible single-lane x86-64 and AArch64 builds start on the
+//! direct interpreter. After warmup a worker compiles the time loop and
+//! its kernels together where possible. Individual hot entries can also
+//! run on the live interpreter image.
 //! Its independently published entries are reported by `hotspot_stats`; they
 //! do not change the whole-image meaning of `is_compiled`.
 //!
@@ -494,6 +495,8 @@ pub struct TieredBackend {
     #[cfg(hotspot_jit)]
     promoted_hotspot_stats: Option<super::HotspotStats>,
     design_profile: DesignProfile,
+    #[cfg(hotspot_jit)]
+    deferred_hotspots: Option<(Box<SimulatorOptions>, Arc<crate::ir::RuntimeProgram>)>,
 }
 
 impl TieredBackend {
@@ -912,6 +915,8 @@ impl TieredBackend {
             #[cfg(hotspot_jit)]
             promoted_hotspot_stats: None,
             design_profile,
+            #[cfg(hotspot_jit)]
+            deferred_hotspots: None,
         }
     }
 
@@ -1174,7 +1179,76 @@ impl TieredBackend {
             #[cfg(hotspot_jit)]
             promoted_hotspot_stats: None,
             design_profile,
+            #[cfg(hotspot_jit)]
+            deferred_hotspots: None,
         }
+    }
+
+    #[cfg(hotspot_jit)]
+    pub(crate) fn from_interpreter(
+        mut interp: InterpBackend,
+        options: &SimulatorOptions,
+        runtime: Arc<crate::ir::RuntimeProgram>,
+    ) -> Self {
+        let events = interp
+            .id_to_event_slice()
+            .iter()
+            .map(|ev| TieredEventRef {
+                addr: ev.addr(),
+                id: ev.id(),
+            })
+            .collect();
+        let disabled = options.tier_promotion == crate::TierPromotion::Never;
+        // Reserve before the host can obtain a pointer. Only touch scratch
+        // pages and start the worker if execution survives the warmup.
+        if !disabled {
+            interp.reserve_image_capacity(
+                interp.image_word_len() + super::hotspot::SCRATCH_BYTES / 8,
+            );
+        }
+        Self {
+            phase: Phase::Interpreting(Some(Box::new(interp))),
+            promotion: Promotion::Disabled,
+            events,
+            cancel: CompileCancel::new(),
+            compiler_worker: None,
+            upgrade_receiver: None,
+            derived_compile_request: None,
+            derived_edges_live: false,
+            pending_split_applies: 0,
+            promotion_threshold: match options.tier_promotion {
+                crate::TierPromotion::AfterSteps(n) => n,
+                _ => 0,
+            },
+            interpreted_steps: 0,
+            compiled_steps: 0,
+            promoted_after_interpreted_steps: None,
+            safe_point_polls: 0,
+            split_apply_deferrals: 0,
+            threshold_deferrals: 0,
+            execution_timing: None,
+            compile_log: CompileLog::default(),
+            ticks: None,
+            promoted_hotspot_stats: None,
+            design_profile: DesignProfile::default(),
+            deferred_hotspots: (!disabled).then(|| (Box::new(options.clone()), runtime)),
+        }
+    }
+
+    #[cfg(hotspot_jit)]
+    pub(crate) fn initialize_direct(&mut self) -> Result<(), SimulatorErrorCode> {
+        let Phase::Interpreting(Some(interp)) = &mut self.phase else {
+            unreachable!()
+        };
+        interp.initialize_direct()?;
+        interp.arm_direct();
+        Ok(())
+    }
+
+    /// Whether the live tier executes a direct frontend plan. Native
+    /// hotspot entries keep using that plan's image and scheduler.
+    pub fn is_direct(&self) -> bool {
+        matches!(&self.phase, Phase::Interpreting(Some(interp)) if interp.is_direct())
     }
 
     /// Whether the compiled tier has been adopted.
@@ -1187,12 +1261,15 @@ impl TieredBackend {
     #[cfg(hotspot_jit)]
     pub fn hotspot_stats(&self) -> Option<super::HotspotStats> {
         match &self.phase {
-            Phase::Interpreting(Some(interp)) => interp.hotspot_stats(),
+            Phase::Interpreting(Some(interp)) => interp
+                .hotspot_stats()
+                .or_else(|| self.deferred_hotspots.as_ref().map(|_| Default::default())),
             _ => self.promoted_hotspot_stats.clone(),
         }
     }
 
-    /// Return the static analysis profile of the design: (total instructions, requires whole-image escalation).
+    /// Return the SIR instruction count and whole-image escalation flag.
+    /// Direct plans have no initial SIR and report `(0, false)`.
     pub fn design_profile(&self) -> (usize, bool) {
         (
             self.design_profile.total_instructions,
@@ -1295,7 +1372,7 @@ impl TieredBackend {
     pub fn cancel_background_compilation(&mut self) -> bool {
         #[cfg(hotspot_jit)]
         let hotspot_cancelled = if let Phase::Interpreting(Some(interp)) = &mut self.phase {
-            interp.cancel_hotspots()
+            self.deferred_hotspots.take().is_some() || interp.cancel_hotspots()
         } else {
             false
         };
@@ -1343,6 +1420,16 @@ impl TieredBackend {
         if self.interpreted_steps < self.promotion_threshold {
             self.threshold_deferrals = self.threshold_deferrals.saturating_add(1);
             return;
+        }
+        #[cfg(hotspot_jit)]
+        // Avoid worker creation for elaboration probes and short smoke tests.
+        if self.interpreted_steps >= 16
+            && let Some((options, runtime)) = self.deferred_hotspots.take()
+            && !self.cancel.is_cancelled()
+            && let Phase::Interpreting(Some(interp)) = &mut self.phase
+            && let Err(error) = interp.start_direct_jit(&options, runtime)
+        {
+            self.promotion = Promotion::Failed(error);
         }
         let Promotion::Pending(receiver) = &self.promotion else {
             return;

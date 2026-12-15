@@ -1,6 +1,6 @@
 //! Timed-scheduler overhead benchmark for instruction-count comparisons.
 //!
-//! Usage: `sched_bench <a|ac|b1|b5|bh|d|dr> <cycles> [default|reference|compiled] [native|interp] [observe=<signal>]`
+//! Usage: `sched_bench <a|ac|b1|b5|bh|d|dr> <cycles> [default|reference|compiled] [native|interp|tiered] [observe=<signal>]`
 //!
 //! Every variant clocks the same 64 registers `rK <= rK + (seed ^ K)`:
 //!
@@ -28,6 +28,14 @@
 //! cargo build --release -p celox --example sched_bench
 //! valgrind --tool=callgrind target/release/examples/sched_bench b1 200000
 //! valgrind --tool=callgrind target/release/examples/sched_bench b1 20000
+//! ```
+//!
+//! For tiered execution, compare wall time with the scheduler on and off.
+//! Check the compiled slot count and the final output in each run.
+//!
+//! ```sh
+//! target/release/examples/sched_bench d 1000000 compiled tiered
+//! target/release/examples/sched_bench d 1000000 reference tiered
 //! ```
 //!
 //! (Ir at 200,000 - Ir at 20,000) / 180,000, median of five runs each.
@@ -109,16 +117,17 @@ fn main() {
         .unwrap_or(20_000);
     let source = source(variant);
     let sources = vec![(source.as_str(), std::path::Path::new("sched_bench.sv"))];
-    let interpreter = match args.get(4).map(String::as_str) {
-        None | Some("native") => false,
-        Some("interp") => true,
-        Some(other) => panic!("unknown backend {other}: expected native or interp"),
-    };
-    let out = if variant == "a" && interpreter {
-        let sim = celox::Simulator::from_sv_sources(sources, "Top")
-            .build_interpreter()
-            .unwrap();
-        tick(sim, cycles)
+    let backend = args.get(4).map(String::as_str).unwrap_or("native");
+    if !matches!(backend, "native" | "interp" | "tiered") {
+        panic!("unknown backend {backend}, expected native, interp or tiered");
+    }
+    let out = if variant == "a" && backend != "native" {
+        let builder = celox::Simulator::from_sv_sources(sources, "Top");
+        if backend == "tiered" {
+            tick(builder.build_tiered().unwrap(), cycles)
+        } else {
+            tick(builder.build_interpreter().unwrap(), cycles)
+        }
     } else if variant == "a" {
         // The loop of the native case stays in `main`, as the baseline has it.
         let mut sim = celox::Simulator::from_sv_sources(sources, "Top")
@@ -143,7 +152,9 @@ fn main() {
         let observed = args
             .get(5)
             .map(|arg| arg.strip_prefix("observe=").expect("observe=<signal>"));
-        if interpreter {
+        if backend == "tiered" {
+            run(builder.build_tiered().unwrap(), variant, cycles, observed)
+        } else if backend == "interp" {
             run(
                 builder.build_interpreter().unwrap(),
                 variant,

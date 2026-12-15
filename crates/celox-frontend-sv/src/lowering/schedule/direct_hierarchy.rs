@@ -17,6 +17,8 @@ pub(super) struct Hierarchy<'a> {
     pub four_state: bool,
     pub mode: Interpretation,
     pub allow_inferred_latches: bool,
+    pub temporaries: bool,
+    pub foreign_references: &'a HashMap<ModuleId, HashSet<String>>,
 }
 
 /// Declaration initializers supply the starting values for each initial
@@ -46,7 +48,15 @@ fn constant_initializers(plan: &mut Plan) -> Option<()> {
             };
             match action {
                 Action::Assign(id, value) => {
-                    value.inputs(&mut check);
+                    // A partial memory load preserves untouched words from
+                    // the declaration image or preceding procedural writes.
+                    if let celox_frontend_core::direct::Op::ReadMemory(_, operands) = &value.op {
+                        for arg in &operands[1..] {
+                            arg.inputs(&mut check);
+                        }
+                    } else {
+                        value.inputs(&mut check);
+                    }
                     writes.insert(*id);
                     if pc >= conditional_end {
                         defined.insert(*id);
@@ -56,6 +66,11 @@ fn constant_initializers(plan: &mut Plan) -> Option<()> {
                     stmt.accesses(&mut check, &mut |id| {
                         writes.insert(id);
                     });
+                    if pc >= conditional_end
+                        && let celox_frontend_core::direct::Stmt::Store(id, _, _, _) = stmt
+                    {
+                        defined.insert(*id);
+                    }
                 }
                 Action::IfFalse(test, target) => {
                     test.inputs(&mut check);
@@ -88,6 +103,7 @@ struct Shared<'a> {
     keys: &'a [u32],
     names: &'a [String],
     time_format: bool,
+    dump_ports: bool,
 }
 
 impl Hierarchy<'_> {
@@ -134,11 +150,17 @@ impl Hierarchy<'_> {
         key: &LoweredSvModuleKey,
         packages: &sv::Packages,
         design: &mut sv::Design,
+        warnings: &mut Vec<crate::warning::PendingWarning>,
+        failure: &mut Option<String>,
     ) -> Result<Option<Plan>, sv::AnalyzerError> {
         // A diagnosed source error must not trigger a second lowering.
-        let mut diagnostic = None;
+        let mut diagnostic = direct::Diagnostics::default();
         let plan = self.try_lower(key, packages, design, &mut diagnostic);
-        match diagnostic {
+        if plan.is_some() {
+            warnings.extend(diagnostic.warnings);
+        }
+        *failure = diagnostic.failure;
+        match diagnostic.error {
             Some(error) => Err(error),
             None => Ok(plan),
         }
@@ -149,7 +171,7 @@ impl Hierarchy<'_> {
         key: &LoweredSvModuleKey,
         packages: &sv::Packages,
         design: &mut sv::Design,
-        diagnostic: &mut Option<sv::AnalyzerError>,
+        diagnostic: &mut direct::Diagnostics,
     ) -> Option<Plan> {
         // An object can be written through a handle in any instance.
         // Bind all its writers and waits to a single change counter.
@@ -160,11 +182,14 @@ impl Hierarchy<'_> {
             .next()
             .is_some();
         let mut time_format = packages_call_time_format(packages, design);
+        let mut dump_ports = false;
         {
             for (key, id) in self.ids {
                 let source = self.resolved.get(id).or_else(|| self.analyses.get(id))?;
                 let module = source.modules().iter().find(|m| m.name() == key.name)?;
-                time_format |= ff::calls_time_format(module);
+                let tasks = ff::shared_tasks(module);
+                time_format |= tasks.time_format;
+                dump_ports |= tasks.dump_ports;
                 if self.ids.len() > 1 || has_packages {
                     ff::watched_properties(module, &mut properties);
                 }
@@ -184,23 +209,55 @@ impl Hierarchy<'_> {
             keys: &keys,
             names: &names,
             time_format,
+            dump_ports,
         };
         let mut plan = self.instance(key, 0, shared, design, &nets, diagnostic)?;
         if !self.references.is_empty()
             || self.virtual_instances.is_some()
             || !plan.bindings.is_empty()
         {
-            self.bind_references(&mut plan, self.ids[key])?;
+            self.bind_references(&mut plan, self.ids[key]).or_else(|| {
+                diagnostic.failure.get_or_insert_with(|| {
+                    format!("hierarchical references in module `{}`", key.name)
+                });
+                None
+            })?;
         }
         if has_packages || !keys.is_empty() || time_format {
-            self.packages(&mut plan, packages, design, shared, diagnostic)?;
+            self.packages(&mut plan, packages, design, shared, diagnostic)
+                .or_else(|| {
+                    diagnostic
+                        .failure
+                        .get_or_insert_with(|| format!("package state in module `{}`", key.name));
+                    None
+                })?;
         }
         if self.mode == Interpretation::Rtl && !plan.processes.is_empty() {
-            constant_initializers(&mut plan)?;
+            constant_initializers(&mut plan).or_else(|| {
+                diagnostic.failure.get_or_insert_with(|| {
+                    format!(
+                        "initial block requires timed simulation in module `{}`",
+                        key.name
+                    )
+                });
+                None
+            })?;
         }
-        super::bind_direct_events(&mut plan, self.mode)?;
-        plan.bind_host_scopes(self.site_homes)?;
-        plan.schedule()
+        super::bind_direct_events(&mut plan, self.mode).or_else(|| {
+            diagnostic.failure.get_or_insert_with(|| {
+                format!("clock and reset connections in module `{}`", key.name)
+            });
+            None
+        })?;
+        plan.bind_host_scopes(self.site_homes).or_else(|| {
+            diagnostic
+                .failure
+                .get_or_insert_with(|| format!("runtime event scopes in module `{}`", key.name));
+            None
+        })?;
+        plan.try_schedule()
+            .map_err(|reason| diagnostic.failure = Some(reason))
+            .ok()
     }
 
     // Every specialization and every imported function shares one
@@ -212,12 +269,13 @@ impl Hierarchy<'_> {
         packages: &sv::Packages,
         design: &sv::Design,
         shared: Shared<'_>,
-        diagnostic: &mut Option<sv::AnalyzerError>,
+        diagnostic: &mut direct::Diagnostics,
     ) -> Option<()> {
         let Shared {
             keys,
             names,
             time_format,
+            ..
         } = shared;
         let mut storage = HashMap::default();
         let mut modules = packages.specialized_state_modules(design);
@@ -243,7 +301,9 @@ impl Hierarchy<'_> {
                 self.four_state,
                 self.mode,
                 self.allow_inferred_latches,
+                SharedAlways::default(),
                 keys,
+                false,
                 None,
                 diagnostic,
                 |_, _| Some(()),
@@ -472,12 +532,13 @@ impl Hierarchy<'_> {
         properties: Shared<'_>,
         design: &mut sv::Design,
         nets: &ResolvedNets,
-        diagnostic: &mut Option<sv::AnalyzerError>,
+        diagnostic: &mut direct::Diagnostics,
     ) -> Option<Plan> {
         let Shared {
             keys,
             names: property_names,
             time_format,
+            dump_ports,
         } = properties;
         let resolved = nets.get(key);
         let id = match resolved {
@@ -557,7 +618,16 @@ impl Hierarchy<'_> {
             self.four_state,
             self.mode,
             self.allow_inferred_latches,
+            SharedAlways {
+                temporaries: self.temporaries,
+                foreign_references: self
+                    .foreign_references
+                    .get(&id)
+                    .unwrap_or(&HashSet::default()),
+                ..Default::default()
+            },
             keys,
+            dump_ports,
             resolved,
             diagnostic,
             |ctx, plan| {
@@ -602,11 +672,26 @@ impl Hierarchy<'_> {
                     }
                     let child =
                         self.instance(&key, depth + 1, properties, design, nets, ctx.diagnostic)?;
-                    connect(ctx, plan, child, source, &connections, instance, index)?;
+                    connect(ctx, plan, child, source, &connections, instance, index).or_else(
+                        || {
+                            ctx.diagnostic.failure = Some(format!(
+                                "port connection on `{}.{}`",
+                                module.name(),
+                                instance.instance_name
+                            ));
+                            None
+                        },
+                    )?;
                 }
                 Some(())
             },
-        )?;
+        )
+        .or_else(|| {
+            diagnostic.failure.get_or_insert_with(|| {
+                format!("signal or process declarations in module `{}`", key.name)
+            });
+            None
+        })?;
         let base = self.modules.get(&key.name)?;
         plan.scale = super::super::specialize::scope_time_scale(&base.packages, &base.name).ok()?;
         Some(plan)
@@ -824,7 +909,21 @@ fn connect(
         });
         let stmt = match port.var_kind {
             VariableKind::Input => {
-                Stmt::Assign(port_id, ctx.port_input(expr, port.width, precision)?)
+                let value = ctx.port_input(expr, port.width, precision)?;
+                // Time queries sample the parent scope, but time passing
+                // alone is not an event on a continuous port connection.
+                let mut time = false;
+                value
+                    .inputs(&mut |i| time |= matches!(i, celox_frontend_core::direct::Input::Time));
+                if time {
+                    let mut terms = Vec::new();
+                    value.reads(&mut |i| terms.push((i, 0, parent.variables[i].width)));
+                    terms.sort_unstable();
+                    terms.dedup();
+                    Stmt::OnChange(terms, vec![Stmt::Assign(port_id, value)], None)
+                } else {
+                    Stmt::Assign(port_id, value)
+                }
             }
             VariableKind::Output | VariableKind::Inout => {
                 let value = Expr {

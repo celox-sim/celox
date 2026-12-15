@@ -49,6 +49,8 @@ pub enum FrontendArtifactError {
     UnknownExpression(u32),
     #[error("unsupported frontend SDK expression or operation")]
     UnsupportedOperation,
+    #[error("invalid signal dependencies in frontend artifact `{module}`: {reason}")]
+    Dependencies { module: String, reason: String },
     #[error("signal `{signal}` is used with conflicting clock/reset roles")]
     ConflictingSignalRole { signal: String },
     #[error(

@@ -23,33 +23,7 @@ pub(super) fn request(
         } else if op == TriggerOnEvent && index == 0 {
             context.repeat_count(arg)?
         } else if op == TriggerNonblocking && index == 1 {
-            let sv::ir::Expr::Call {
-                callee:
-                    sv::ir::Callee::System(sv::ir::SystemFunction::DelayTicks {
-                        unit_exponent,
-                        precision_exponent,
-                        subtick_exponent,
-                    }),
-                args,
-                ..
-            } = arg
-            else {
-                return None;
-            };
-            match control::ticks(
-                context,
-                args.first()?.as_ref()?,
-                10u64.checked_pow((*unit_exponent).into())?,
-                10u64.checked_pow((*precision_exponent).into())?,
-                10u64.checked_pow((*subtick_exponent).into())?,
-            )? {
-                Sample::Fixed(delay) => Expr {
-                    width: 64,
-                    signed: false,
-                    op: Op::Const(delay.into(), BigUint::default()),
-                },
-                Sample::Dynamic(expr) => direct::resize(*expr, 64, false),
-            }
+            control::delay_value(context, arg)?
         } else {
             context.expr(arg, Some(celox_design::HANDLE_WIDTH))?
         };

@@ -121,15 +121,6 @@ pub(super) fn resolve(
             }
             continue;
         }
-        // A controlled driver needs separate low and high contributions
-        // when another driver can resolve its uncertain enable.
-        if drivers
-            .continuous(name)
-            .iter()
-            .any(|(i, _)| module.comb_processes()[*i].is_three_state_gate())
-        {
-            return None;
-        }
         let resolution = nets.net(name)?;
         let value = if nets.by_strength(name) {
             let (drives, values) = parts
@@ -373,4 +364,71 @@ pub(super) fn join_ports(
         });
     }
     Some(())
+}
+
+// Format operations consume the same 8-bit strength ranges as pass switches.
+// Capture these from the driver expressions before ordinary signal coercion.
+pub(super) fn observed_drives(
+    pm: &procedural::ProcModule<'_>,
+    module: &sv::ir::Module,
+    drivers: &ModuleDrivers,
+) -> Option<Vec<(usize, Vec<SourceExpr>)>> {
+    if !pm
+        .name_to_id
+        .keys()
+        .any(|name| strength_format::is_sample(name))
+    {
+        return Some(Vec::new());
+    }
+    let nets = net_resolution::ResolvedNets::of(module, drivers, pm.four_state, |name| {
+        pm.id(&strength_format::sample(name)).is_some()
+    });
+    let mut ranges = Vec::new();
+    for name in nets.names() {
+        let Some(id) = pm.id(&strength_format::sample(name)) else {
+            continue;
+        };
+        let mut terms = Vec::new();
+        for (index, _) in drivers.continuous(name) {
+            let process = &module.comb_processes()[index];
+            let strength = process.drive_strength().unwrap_or(DriveStrength::STRONG);
+            let encode = |s: &SourceStmt, zero, one| {
+                let SourceStmt::Assign { rhs, .. } = s else {
+                    return None;
+                };
+                Some(
+                    sv::ast::driven_strength(&rhs.clone().into(), DriveStrength { zero, one })
+                        .into(),
+                )
+            };
+            if let Some((enable, data)) = net_resolution::mos_inputs(process).next() {
+                let range = strength_format::mos_range(pm, data)
+                    .map(Into::into)
+                    .unwrap_or_else(|| {
+                        sv::ast::driven_strength(&data.clone().into(), DriveStrength::STRONG)
+                    });
+                terms.push(
+                    sv::ast::mos_strength(
+                        enable.clone().into(),
+                        range,
+                        strength == DriveStrength::PULL,
+                    )
+                    .into(),
+                );
+            } else if let Some(zero) = nets.zero_driver(index) {
+                terms.push(encode(zero, strength.zero, 0)?);
+                let one = nets.one_driver(index).unwrap_or(process.body().first()?);
+                terms.push(encode(one, 0, strength.one)?);
+            } else {
+                terms.push(encode(
+                    process.body().first()?,
+                    strength.zero,
+                    strength.one,
+                )?);
+            }
+        }
+        ranges.push((id.0 as usize, terms));
+    }
+    ranges.sort_unstable_by_key(|(id, _)| *id);
+    Some(ranges)
 }
