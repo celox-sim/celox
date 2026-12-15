@@ -18,7 +18,19 @@ pub enum Operation {
     Save,
     And,
     Or,
-    Compare { not: bool, case: bool },
+    Compare {
+        not: bool,
+        case: bool,
+    },
+    // A zero width selects an unsigned comparison.
+    Ordered {
+        signed_width: u8,
+        greater: bool,
+        inclusive: bool,
+    },
+    LogicalShift {
+        right: bool,
+    },
     Not,
     Invert,
     Concat(u8),
@@ -35,7 +47,16 @@ impl Operation {
         match self {
             Constant(..) | Read(..) => 0,
             Save | Truncate(_) | Shift(_) | Sign(_) | Not | Invert => 1,
-            Add | Sub | Mul | Xor | And | Or | Compare { .. } | Concat(_) => 2,
+            Add
+            | Sub
+            | Mul
+            | Xor
+            | And
+            | Or
+            | Compare { .. }
+            | Concat(_)
+            | Ordered { .. }
+            | LogicalShift { .. } => 2,
             Select => 3,
         }
     }
@@ -60,6 +81,7 @@ fn valid(ops: &[Operation], size: usize) -> bool {
         live = !matches!(op, Save);
         match op {
             Save => saved += 1,
+            Ordered { signed_width, .. } if signed_width > 64 => return false,
             Truncate(w) | Sign(w) if !(1..=64).contains(&w) => return false,
             Shift(n) | Concat(n) if n >= 64 => return false,
             Read(offset, plane, shift) => {
@@ -209,6 +231,64 @@ fn emit(a: &mut CodeAssembler, ops: &[Operation]) -> Result<(), IcedError> {
                     a.and(rax, r10)?;
                     a.and(rdx, r10)?;
                 }
+            }
+            Ordered {
+                signed_width: signed,
+                greater,
+                inclusive,
+            } => {
+                a.or(rdx, rsi)?;
+                a.setnz(dl)?;
+                a.movzx(edx, dl)?;
+                // Move both sign bits to bit 63 without changing order.
+                if signed != 0 && signed != 64 {
+                    let shift = 64 - u32::from(signed);
+                    a.shl(rcx, shift)?;
+                    a.shl(rax, shift)?;
+                }
+                if greater {
+                    a.cmp(rax, rcx)?;
+                } else {
+                    a.cmp(rcx, rax)?;
+                }
+                match (signed != 0, inclusive) {
+                    (false, false) => a.setb(al)?,
+                    (false, true) => a.setbe(al)?,
+                    (true, false) => a.setl(al)?,
+                    (true, true) => a.setle(al)?,
+                }
+                a.movzx(eax, al)?;
+                a.or(eax, edx)?;
+            }
+            LogicalShift { right } => {
+                let mut unknown = a.create_label();
+                let mut zero = a.create_label();
+                let mut end = a.create_label();
+                // A masked count poisons the whole result. Hardware only
+                // considers the low six bits, so test for overshift first.
+                a.test(rdx, rdx)?;
+                a.jnz(unknown)?;
+                a.cmp(rax, 64)?;
+                a.jae(zero)?;
+                a.xchg(rax, rcx)?;
+                a.mov(rdx, rsi)?;
+                if right {
+                    a.shr(rax, cl)?;
+                    a.shr(rdx, cl)?;
+                } else {
+                    a.shl(rax, cl)?;
+                    a.shl(rdx, cl)?;
+                }
+                a.jmp(end)?;
+                a.set_label(&mut unknown)?;
+                a.mov(rax, -1i64)?;
+                a.mov(rdx, rax)?;
+                a.jmp(end)?;
+                a.set_label(&mut zero)?;
+                a.xor(eax, eax)?;
+                a.xor(edx, edx)?;
+                a.set_label(&mut end)?;
+                a.nop()?;
             }
             Add | Sub | Mul => {
                 match op {
@@ -605,6 +685,77 @@ mod tests {
             image[6..].fill(0xaaaaaaaaaaaaaaaa);
             assert_eq!(run(&add, image, n as usize), value(0, 0));
             assert_eq!(run(&invert, image, n as usize), value(mask, 0));
+        }
+    }
+
+    #[test]
+    fn ordered_and_logical_shift() {
+        for width in [1u8, 5, 8, 13, 31, 32, 33, 57, 64] {
+            let bits = u64::MAX >> (64 - width);
+            let sign = 1u64 << (width - 1);
+            for binary in [
+                B::LtS,
+                B::GtS,
+                B::LeS,
+                B::GeS,
+                B::LtU,
+                B::GtU,
+                B::LeU,
+                B::GeU,
+                B::Shl,
+                B::Shr,
+            ] {
+                let signed = matches!(binary, B::LtS | B::GtS | B::LeS | B::GeS);
+                let shift = matches!(binary, B::Shl | B::Shr);
+                let op = if shift {
+                    LogicalShift {
+                        right: binary == B::Shr,
+                    }
+                } else {
+                    Ordered {
+                        signed_width: if signed { width } else { 0 },
+                        greater: matches!(binary, B::GtS | B::GeS | B::GtU | B::GeU),
+                        inclusive: matches!(binary, B::LeS | B::GeS | B::LeU | B::GeU),
+                    }
+                };
+                let rhs = if shift { 64 } else { width };
+                let out = if shift { width } else { 1 };
+                let jit = code(
+                    &[
+                        Read(0, 8, 0),
+                        Truncate(width),
+                        Save,
+                        Read(16, 8, 0),
+                        Truncate(rhs),
+                        op,
+                        Truncate(out),
+                    ],
+                    8,
+                );
+                for x in [0, 1, sign - 1, sign, bits] {
+                    for y in [0, 1, sign - 1, sign, bits, 63, 64, u64::MAX] {
+                        let y = if shift { y } else { y & bits };
+                        for (m, k) in [(0, 0), (1, 0), (0, 1), (sign, 1)] {
+                            let expected = alu_binary(
+                                &binary,
+                                &value(x, m),
+                                &value(y, k),
+                                width as usize,
+                                rhs as usize,
+                                out as usize,
+                                signed,
+                                true,
+                            )
+                            .unwrap();
+                            assert_eq!(
+                                run(&jit, [x, m, y, k, 0, 0, 0, 0], 8),
+                                expected,
+                                "{binary:?} width {width} {x} {m} {y} {k}"
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 
