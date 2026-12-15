@@ -19,9 +19,9 @@ pub struct ResolvedSchedule<B: SimBackend> {
     /// Event signals in evaluation order and their event IDs, `usize::MAX`
     /// for a signal without one.
     pub(crate) topo_signals: Vec<(SignalRef, usize)>,
-    /// Byte offsets and unknown-bit selectors in the same order, for
+    /// Byte offsets, unknown-bit selectors and event IDs in the same order, for
     /// schedules whose edge sources are all scalar and contiguous.
-    pub(crate) scalar_events: Option<Vec<(usize, u8)>>,
+    pub(crate) scalar_events: Option<Vec<(usize, u8, usize)>>,
     pub(crate) domain_kinds: Vec<Option<DomainKind>>,
     pub(crate) event_info: Vec<EventInfo<B>>,
     pub(crate) signal_to_id: FxHashMap<SignalRef, usize>,
@@ -570,7 +570,11 @@ impl<B: SimBackend> ResolvedSchedule<B> {
                     .domains
                     .iter()
                     .map(move |&(id, kind)| CountedTrigger {
-                        counter: counted.refs.counter(kind).expect("resolved counted domain"),
+                        offset: counted
+                            .refs
+                            .counter(kind)
+                            .expect("resolved counted domain")
+                            .offset,
                         id,
                         seen: (index, crate::timing::kind_index(kind)),
                     })
@@ -592,10 +596,11 @@ impl<B: SimBackend> ResolvedSchedule<B> {
         }
         let scalar_events = topo_signals
             .iter()
-            .map(|(signal, _)| {
+            .map(|(signal, id)| {
                 (signal.width == 1 && signal.array_layout.is_none()).then_some((
                     signal.offset,
                     u8::from(backend.layout().four_state && signal.is_4state),
+                    *id,
                 ))
             })
             .collect();
@@ -804,7 +809,7 @@ impl<B: SimBackend> ResolvedSchedule<B> {
 /// A counter that triggers a domain.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CountedTrigger {
-    pub counter: SignalRef,
+    pub offset: usize,
     pub id: usize,
     /// The index of the counted signal and of the counter kind.
     pub seen: (usize, usize),

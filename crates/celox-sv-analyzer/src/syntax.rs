@@ -69,12 +69,12 @@ pub fn preprocess_source_with_encoding(
     source_encoding: SourceEncoding,
 ) -> Result<Expanded, AnalyzerError> {
     let mut preprocessor = preprocessor(macros, includes, source_encoding)?;
-    let source = preprocessor
-        .preprocess(code, path)
+    let (text, warnings) = preprocessor
+        .preprocess_text(code, path)
         .map_err(|error| AnalyzerError::Parse(error.to_string()))?;
     Ok(Expanded {
-        text: source.text(),
-        warnings: source_warnings(&preprocessor, &source.warnings),
+        text,
+        warnings: source_warnings(&preprocessor, &warnings),
     })
 }
 
@@ -101,14 +101,14 @@ pub fn preprocess_sources_with_encoding(
     let mut expanded = String::new();
     let mut warnings = Vec::new();
     for (code, path) in sources {
-        let source = preprocessor
-            .preprocess(code, path)
+        let (text, diagnostics) = preprocessor
+            .preprocess_text(code, path)
             .map_err(|error| AnalyzerError::Parse(error.to_string()))?;
         // A newline also separates files ending in a line comment or token.
         expanded.push_str(&format!("\n`line 1 {:?} 0\n", path.to_string_lossy()));
-        expanded.push_str(&source.text());
+        expanded.push_str(&text);
         expanded.push('\n');
-        warnings.extend(source_warnings(&preprocessor, &source.warnings));
+        warnings.extend(source_warnings(&preprocessor, &diagnostics));
     }
     Ok(Expanded {
         text: expanded,
@@ -205,13 +205,12 @@ fn implicit_net_permissions(
         ..Default::default()
     });
     let source = preprocessor
-        .preprocess(code, path)
+        .parser_tokens(code, path)
         .map_err(|error| AnalyzerError::Parse(error.to_string()))?;
     let tokens: Vec<String> = source
-        .tokens
-        .iter()
+        .into_iter()
         .filter(|token| !token.is_trivia())
-        .map(|token| token.text.clone())
+        .map(|token| token.text)
         .collect();
     let mut modules = Vec::new();
     let mut implicit_nets_allowed = true;

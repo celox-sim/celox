@@ -10,6 +10,7 @@ pub(super) fn fold_initializers(plan: &mut Plan) {
     fn constant(value: &Expr) -> Option<SIRValue> {
         match &value.op {
             Op::Const(bits, mask) => Some(SIRValue::new_four_state(bits.clone(), mask.clone())),
+            Op::Unary(UnaryOp::Ident, arg) => Some(resize_direct(constant(arg)?, arg.width, value)),
             Op::Unary(op, arg) => crate::interpreter::alu_unary(
                 op,
                 &constant(arg)?,

@@ -88,11 +88,15 @@ pub(super) fn items(
     if let Some(entry) = window.entries.iter().find(|entry| {
         Arc::ptr_eq(&entry.imported, &tree.imported)
             && entry.package == tree.package
-            && entry.functions.same(&tree.functions)
+            && entry.functions.same_for_generate(&tree.functions)
             && Arc::ptr_eq(&entry.active_interfaces, &tree.active_interfaces)
             && Arc::ptr_eq(&entry.timescale, &tree.timescale)
             && entry.interface_instance == tree.interface_instance
-            && entry.literal_use == literal_use
+            && (entry.literal_use == literal_use
+                || (entry.literal_use == LiteralUse::All
+                    && literal_use == LiteralUse::Subroutines
+                    && entry.items.numeric_only
+                    && entry.sites == 0))
             && entry.overrides == *tree.parameter_overrides
             && entry.env == *env
             && entry.aliases == *aliases
@@ -250,6 +254,21 @@ mod tests {
             end
         endmodule
     "#;
+
+    #[test]
+    fn numeric_generate_reuses_the_full_walk_for_declarations() {
+        let source = "module Top #(parameter int N = 8)
+                           (input logic [N-1:0] a, output wire [N-1:0] y);
+            for (genvar i = 0; i < N; i++) begin : bits
+                assign y[i] = a[i];
+            end
+        endmodule";
+        let (direct, _) = analyze(source, false);
+        let (cached, count) = analyze(source, true);
+        assert!(direct.is_ok(), "{direct:?}");
+        assert_eq!(direct, cached);
+        assert_eq!(count, 1);
+    }
 
     #[test]
     fn memoized_elaboration_gives_the_same_analysis() {

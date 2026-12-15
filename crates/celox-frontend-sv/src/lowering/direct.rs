@@ -2348,6 +2348,16 @@ impl<'module> Context<'module> {
         if bits == 0 {
             return None;
         }
+        // Sign extension of a single bit repeats both its data and mask.
+        // Keep the replication unsigned when sizing the enclosing expression.
+        if count > 1
+            && let [bit] = values.as_slice()
+            && bit.width == 1
+            && stateful::pure(bit)
+        {
+            let bit = values.pop()?;
+            return Some(resize(resize(bit, bits, true), width, false));
+        }
         let parts = if count == 1 {
             values
         } else {
