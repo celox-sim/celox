@@ -4593,3 +4593,107 @@ fn direct_sparse_wide_slices_keep_adjacent_lanes_and_sampled_masks() {
         );
     }
 }
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn direct_sparse_indexed_writes_sample_both_address_and_value() {
+    let mut src = String::from(
+        "module Top(input bit clk, input bit cold, input bit we, input logic [10:0] addr,
+                    input logic [7:0] d, row, output logic [7:0] q, output logic [28:0] saved, other);
+           logic [7:0] mem [0:1023];
+           logic [28:0] reverse [0:255], forward [255:0];
+           always_ff @(posedge clk) begin
+             if (we) mem[addr] <= d;
+             q <= mem[addr];
+             if (we) reverse[row] <= {21'b0, d};
+             saved <= reverse[row];
+             if (we) forward[row] <= {21'b0, d};
+             other <= forward[row];
+           end ",
+    );
+    for i in 0..4096 {
+        src.push_str(&format!("wire w{i} = ~cold;"));
+    }
+    for i in 0..64 {
+        src.push_str(&format!(
+            "bit r{i}; initial begin @(posedge cold); r{i} = 1; end "
+        ));
+    }
+    src.push_str("endmodule");
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(src.as_str(), std::path::Path::new("sparse_index.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_tiered()
+    .unwrap();
+    let clk = sim.simulator.event("clk");
+    let d = sim.signal("d");
+    let we = sim.signal("we");
+    let addr = sim.signal("addr");
+    let q = sim.signal("q");
+    let row = sim.signal("row");
+    let saved = sim.signal("saved");
+    let other = sim.signal("other");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        sim.simulator.set(we, 1u8);
+        sim.simulator.set(addr, 0u16);
+        sim.simulator.set(row, 0u8);
+        sim.simulator.set(d, 0x28u8);
+        sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+        sim.simulator.backend.apply_ff_at(clk).unwrap();
+        let Phase::Interpreting(Some(interp)) = &sim.simulator.backend.phase else {
+            panic!("expected sparse scheduler")
+        };
+        if interp.scalar_edges() > 0 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?}",
+            sim.hotspot_stats()
+        );
+    }
+    for (enable, at, missing, data, mask, expected) in [
+        (1u8, 0u16, 0u16, 0x62u8, 0x17u8, (0x28u8, 0u8)),
+        (0, 0, 0, 0, 0, (0x62, 0x17)),
+        (1, 1023, 0, 0x42, 0, (255, 255)),
+        (1, 1024, 0, 1, 0, (255, 255)),
+        (1, 0, 1, 2, 0, (255, 255)),
+        (0, 1023, 0, 0, 0, (0x42, 0)),
+        (0, 0, 0, 0, 0, (0x62, 0x17)),
+    ] {
+        sim.simulator.set(we, enable);
+        let reverse_at = if at == 1024 { 1 } else { at as u8 };
+        sim.simulator
+            .set_four_state(row, reverse_at.into(), missing.into());
+        sim.simulator
+            .set_four_state(addr, at.into(), missing.into());
+        sim.simulator.set_four_state(d, data.into(), mask.into());
+        sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+        sim.simulator.set(we, 1u8 - enable);
+        sim.simulator.set(addr, 1u16);
+        sim.simulator.set(row, 2u8);
+        sim.simulator.set(d, 0u8);
+        sim.simulator.backend.apply_ff_at(clk).unwrap();
+        let extend = |v: u8| {
+            if expected == (255, 255) {
+                (1u32 << 29) - 1
+            } else {
+                u32::from(v)
+            }
+        };
+        assert_eq!(sim.get_four_state(other), sim.get_four_state(saved));
+        assert_eq!(
+            sim.get_four_state(saved),
+            (extend(expected.0).into(), extend(expected.1).into()),
+            "row {reverse_at}/{missing}"
+        );
+        assert_eq!(
+            sim.get_four_state(q),
+            (expected.0.into(), expected.1.into()),
+            "addr {at}/{missing}"
+        );
+    }
+}
