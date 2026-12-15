@@ -90,21 +90,28 @@ impl Pair<'_> {
         }
         let shadow = self.slot(e)?;
         let stride = get_byte_size(e.width);
+        let load = self.read_element(e, shadow);
+        let indexed = load.is_some();
+        if let Some(step) = load {
+            self.steps[0].push(step);
+        }
         for start in (0..e.width).step_by(56) {
             let n = (e.width - start).min(56);
-            let mut value = Expression {
-                signals: &self.p.signals,
-                ops: Vec::new(),
-            };
-            value.part(e, start, n, 0)?;
             let data = shadow.checked_add(start / 8)?;
-            self.steps[0].push(Step::WritePlanes {
-                ops: value.ops,
-                data,
-                mask: data.checked_add(stride)?,
-                width: n as u8,
-            });
+            if !indexed {
+                let mut value = Expression {
+                    signals: &self.p.signals,
+                    ops: Vec::new(),
+                };
+                value.part(e, start, n, 0)?;
 
+                self.steps[0].push(Step::WritePlanes {
+                    ops: value.ops,
+                    data,
+                    mask: data.checked_add(stride)?,
+                    width: n as u8,
+                });
+            }
             // Adjacent stores can share a destination byte. Read its
             // remaining bits at publication, including previous stores.
             let at = bit + start;
