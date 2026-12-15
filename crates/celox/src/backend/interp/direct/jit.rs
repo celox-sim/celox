@@ -1695,6 +1695,20 @@ impl InterpBackend {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(in crate::backend) fn requested_edge_plans(&self) -> usize {
+        let Some(Compilation::Ready(units)) = self.direct_units.as_deref() else {
+            return 0;
+        };
+        units.sparse.as_ref().map_or(0, |state| {
+            state
+                .requested
+                .iter()
+                .filter(|key| matches!(key, EntryKey::EvalOnly(_) | EntryKey::EvalApply(_)))
+                .count()
+        })
+    }
+
     pub(crate) fn direct_schedule(&self) -> Option<&Schedule> {
         if !self.runs_compiled_scheduler() {
             return None;
