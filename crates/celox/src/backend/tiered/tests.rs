@@ -3515,3 +3515,64 @@ fn direct_scheduler_rechecks_long_waits_on_publication_and_reentry() {
     }
     assert_eq!(sim.hotspot_stats().unwrap().failed_entries, 0);
 }
+
+#[cfg(hotspot_jit)]
+#[test]
+fn direct_sparse_drivers_compile_without_running_cold_fanout() {
+    let mut src = String::from(
+        "module Top(input logic [7:0] data, input logic cold, output logic [7:0] result);
+         wire [7:0] mid = data ^ 8'h5a;
+         assign result = mid & 8'hf3;",
+    );
+    for i in 0..4096 {
+        src.push_str(&format!("wire w{i} = ~cold;"));
+    }
+    for i in 0..64 {
+        src.push_str(&format!(
+            "bit r{i}; initial begin @(posedge cold); r{i} = 1; end "
+        ));
+    }
+    src.push_str("endmodule");
+    let make = || {
+        crate::Simulation::from_sv_sources(
+            vec![(src.as_str(), std::path::Path::new("sparse.sv"))],
+            "Top",
+        )
+        .four_state(true)
+    };
+    let mut sim = make().build_tiered().unwrap();
+    let data = sim.signal("data");
+    let result = sim.signal("result");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        for value in 0..=255u8 {
+            sim.simulator.set(data, value);
+            sim.simulator.eval_comb().unwrap();
+            assert_eq!(sim.simulator.get_as::<u8>(result), (value ^ 0x5a) & 0xf3);
+        }
+        let stats = sim.hotspot_stats().unwrap();
+        if stats.compiled_entries >= 2 {
+            assert_eq!(stats.compiled_entries, 2, "{stats:?}");
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{stats:?}");
+    }
+    let mut reference = make().build_interpreter().unwrap();
+    let before = sim.hotspot_stats().unwrap().compiled_calls;
+    for mask in [0x00u8, 0x81, 0xff, 0x00] {
+        sim.simulator
+            .set_four_state(data, 0x35u8.into(), mask.into());
+        sim.simulator.eval_comb().unwrap();
+        reference
+            .simulator
+            .set_four_state(reference.signal("data"), 0x35u8.into(), mask.into());
+        reference.simulator.eval_comb().unwrap();
+        assert_eq!(
+            sim.get_four_state(result),
+            reference.get_four_state(reference.signal("result"))
+        );
+    }
+    assert_eq!(sim.hotspot_stats().unwrap().compiled_calls - before, 8);
+    sim.simulator.eval_comb().unwrap();
+    assert_eq!(sim.hotspot_stats().unwrap().compiled_calls - before, 8);
+}
