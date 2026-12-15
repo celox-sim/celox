@@ -1,0 +1,1 @@
+Fix the review finding on #5787 by truncating both planes before packing inline expression outputs and counting transitions.
