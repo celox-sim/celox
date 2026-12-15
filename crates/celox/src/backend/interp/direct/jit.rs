@@ -59,18 +59,25 @@ pub(crate) enum Compilation {
     Ready(Units),
 }
 
+use crate::backend::native::backend::HotspotCode;
+
+struct Edge {
+    sample: Arc<HotspotCode>,
+    publish: Arc<HotspotCode>,
+    slots: Arc<Vec<AbsoluteAddr>>,
+}
+
 // Keep the matching publisher alive from sample to publication. Usually
 // the sampled values stay in the design's private shadow slots. Only a
 // second edge before publication requires saving a separate snapshot.
 pub(super) struct Publication {
-    code: Arc<crate::backend::native::backend::HotspotCode>,
-    slots: Arc<Vec<AbsoluteAddr>>,
+    edge: Arc<Edge>,
     saved: Vec<(SignalRef, BigUint, BigUint)>,
 }
 
 impl Publication {
     pub(super) fn save(&mut self, backend: &InterpBackend) {
-        self.saved.extend(self.slots.iter().map(|addr| {
+        self.saved.extend(self.edge.slots.iter().map(|addr| {
             let slot = backend.resolve_signal(addr);
             let (data, mask) = backend.get_four_state(slot);
             (slot, data, mask)
@@ -83,7 +90,10 @@ impl Publication {
             backend.set_four_state(*slot, std::mem::take(data), std::mem::take(mask));
             (*data, *mask) = newer;
         }
-        let result = self.code.run(backend.memory.as_mut_slice());
+        if let Some(runtime) = &mut backend.hotspots {
+            runtime.run_cached(backend.memory.len_words() * 8);
+        }
+        let result = self.edge.publish.run(backend.memory.as_mut_slice());
         for (slot, data, mask) in self.saved {
             backend.set_four_state(slot, data, mask);
         }
@@ -103,6 +113,10 @@ struct Sparse {
 #[derive(Default)]
 pub(crate) struct Units {
     sparse: Option<Box<Sparse>>,
+    // Only entries with no linked service table can run directly. Their
+    // mapping and state requirements are immutable after publication.
+    processes: Vec<Option<Arc<HotspotCode>>>,
+    edges: Vec<Option<Arc<Edge>>>,
     paired: HashMap<usize, Arc<Vec<AbsoluteAddr>>>,
     services: std::collections::BTreeMap<EntryKey, Arc<Services>>,
     groups: std::collections::BTreeMap<EntryKey, Vec<Unit>>,
@@ -1701,23 +1715,44 @@ impl InterpBackend {
             runtime.start_scheduler(&scheduler);
         }
         let size = self.memory.len_words() * 8;
+        if let EntryKey::Process(id) = key
+            && let Some(Some(code)) = units.processes.get(id)
+        {
+            runtime.run_cached(size);
+            return Some(code.run(self.memory.as_mut_slice()));
+        }
         if let EntryKey::EvalOnly(id) = key
             && let Some(slots) = units.paired.get(&id)
         {
             debug_assert!(self.emit_triggers);
             // Never sample into shadows until their publisher is available.
-            let [sample, code] = match runtime.prepare_edge(id, size) {
-                Ok(pair) => pair,
-                Err(missing) => {
-                    runtime.submit_direct(missing, &mut units.groups);
-                    return None;
+            if units.edges.len() <= id {
+                units.edges.resize_with(id + 1, || None);
+            }
+            let edge = match &units.edges[id] {
+                Some(edge) => edge.clone(),
+                None => {
+                    let [sample, publish] = match runtime.prepare_edge(id, size) {
+                        Ok(pair) => pair,
+                        Err(missing) => {
+                            runtime.submit_direct(missing, &mut units.groups);
+                            return None;
+                        }
+                    };
+                    let edge = Arc::new(Edge {
+                        sample: sample.clone(),
+                        publish: publish.clone(),
+                        slots: slots.clone(),
+                    });
+                    units.edges[id] = Some(edge.clone());
+                    edge
                 }
             };
-            let result = sample.run(self.memory.as_mut_slice());
+            runtime.run_cached(size);
+            let result = edge.sample.run(self.memory.as_mut_slice());
             if result.is_ok() {
                 program.domains[id].native = Some(Publication {
-                    code: code.clone(),
-                    slots: slots.clone(),
+                    edge,
                     saved: Vec::new(),
                 });
             }
@@ -1728,6 +1763,12 @@ impl InterpBackend {
                 let services = services.clone();
                 let code = code.clone();
                 return Some(services.run(key, &code, program, self));
+            }
+            if let EntryKey::Process(id) = key {
+                if units.processes.len() <= id {
+                    units.processes.resize_with(id + 1, || None);
+                }
+                units.processes[id] = Some(code.clone());
             }
             return Some(code.run(self.memory.as_mut_slice()));
         }
