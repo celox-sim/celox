@@ -75,9 +75,13 @@ impl Compiler<'_> {
         lane: usize,
     ) -> SIROffset {
         let index = self.reg(64, false);
-        let divisor = self.imm64(stride);
-        self.b
-            .emit(I::Binary(index, offset, BinaryOp::DivU, divisor));
+        if stride == 1 {
+            self.b.emit(I::Unary(index, UnaryOp::ToTwoState, offset));
+        } else {
+            let divisor = self.imm64(stride);
+            self.b
+                .emit(I::Binary(index, offset, BinaryOp::DivU, divisor));
+        }
         SIROffset::Element {
             index,
             element_width: stride,
@@ -134,6 +138,12 @@ impl Compiler<'_> {
         let raw = self.expr(index)?;
         let offset = self.extend_offset(raw, index.width)?;
         let lo = self.array_word(src, offset, total, stride);
+        // Any one-bit offset in a bit array starts at the first bit of its
+        // element. Keep the checked load, including its value for X/Z or a
+        // missing address. There is never a second element to merge.
+        if stride == 1 && width == 1 {
+            return Some(lo);
+        }
         let step = self.imm64(stride);
         let next = self.reg(64, true);
         self.b.emit(I::Binary(next, offset, BinaryOp::Add, step));
