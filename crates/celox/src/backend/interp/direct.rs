@@ -282,7 +282,7 @@ pub(super) struct Program {
     functions: Arc<HashMap<usize, celox_frontend_core::direct::Function>>,
     #[cfg(hotspot_jit)]
     jit: Option<jit::Source>,
-    signals: Vec<SignalRef>,
+    signals: Arc<Vec<SignalRef>>,
     observer: Arc<Observer>,
     startup: Vec<Vec<Action>>,
     comb: Arc<Vec<Stmt>>,
@@ -1000,7 +1000,7 @@ impl InterpBackend {
             functions: Arc::new(plan.functions),
             observer,
             cache,
-            signals,
+            signals: Arc::new(signals),
             startup: plan.startup,
             #[cfg(hotspot_jit)]
             comb_warmup: jit::comb_warmup(plan.comb.len(), kernels.len()),
@@ -2708,7 +2708,8 @@ impl Program {
         self.cache.begin(eval.backend);
         #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
         if self.comb_warmup != 0 {
-            self.cache.prepare_schedule(eval.backend);
+            self.cache
+                .prepare_schedule(eval.backend, &self.signals, &self.observer, &self.comb);
         }
         let mut groups = self.feedback.iter().enumerate().peekable();
         let mut cursor = 0;
@@ -2734,8 +2735,8 @@ impl Program {
                 let stmt = &self.comb[index];
                 let copied = self.cache.copy_wire(index, eval.backend);
                 #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
-                if copied && self.comb_warmup != 0 {
-                    self.cache.wire_visit(index);
+                if self.comb_warmup != 0 {
+                    self.cache.visit(index);
                 }
                 if !copied {
                     if self.cache.unchanged_memory(index, stmt, &mut eval)? {

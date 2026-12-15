@@ -4081,7 +4081,9 @@ fn direct_sparse_scheduler_preserves_intervening_drivers_and_restores() {
             (quotient ^ 139).wrapping_add(7)
         );
         if let Phase::Interpreting(Some(interp)) = &sim.simulator.backend.phase
-            && interp.scheduled_passes() > 8
+            && let (passes, expressions) = interp.scheduled_passes()
+            && passes > 8
+            && expressions >= 140
         {
             break;
         }
