@@ -16,28 +16,6 @@ pub(super) struct Clock {
     skipped: usize,
 }
 
-fn inputs(stmt: &Stmt, visit: &mut dyn FnMut(Input, Option<(usize, usize)>)) {
-    match stmt {
-        Stmt::Assign(_, e) => e.input_ranges(visit),
-        Stmt::Store(_, pos, _, e) => {
-            pos.input_ranges(visit);
-            e.input_ranges(visit);
-        }
-        Stmt::If(cond, yes, no) => {
-            cond.input_ranges(visit);
-            for s in yes.iter().chain(no) {
-                inputs(s, visit);
-            }
-        }
-        Stmt::Block(body) | Stmt::Parallel(body) => {
-            for s in body {
-                inputs(s, visit);
-            }
-        }
-        _ => stmt.accesses(&mut |input| visit(input, None), &mut |_| {}),
-    }
-}
-
 fn span(signal: SignalRef) -> std::ops::Range<usize> {
     let (offset, len) = extent(signal);
     offset..offset + len
