@@ -3817,6 +3817,46 @@ fn rejects_unlowered_constructs() {
     );
 }
 
+#[test]
+fn event_handles_cannot_be_passed_to_integral_formals() {
+    for call in [
+        "wire y = f(e);",
+        "bit y; initial y = f(e);",
+        "initial t(e);",
+    ] {
+        let source = format!(
+            "module Top;
+                event e;
+                function f; input arg; f = arg; endfunction
+                task t(input int arg); endtask
+                {call}
+            endmodule"
+        );
+        let error = analyze_source(&source, Path::new("event_argument.sv")).unwrap_err();
+        assert!(
+            matches!(&error, AnalyzerError::IncompatibleAssignment { actual, context, .. }
+                if actual == "event" && context.starts_with("argument 1 of ")),
+            "{call}: {error}"
+        );
+    }
+}
+
+#[test]
+fn event_formals_take_handles_and_integral_formals_take_triggered() {
+    let source = "module Top;
+        event e;
+        bit y;
+        task fire(input event arg); -> arg; endtask
+        function bit f(input bit arg); return arg; endfunction
+        initial begin
+            fire(e);
+            y = f(e.triggered);
+            y = f(e.triggered());
+        end
+    endmodule";
+    analyze_source(source, Path::new("event_triggered_argument.sv")).unwrap();
+}
+
 /// Timing constructs that remain unimplemented are rejected with their
 /// own construct names, not as a generic timing control.
 #[test]
