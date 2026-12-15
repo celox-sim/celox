@@ -86,7 +86,7 @@ impl<B: SimBackend> SimulationState<B> {
         else {
             return true;
         };
-        let was = self.last_level_in::<FOUR_STATE>(id);
+        let was = self.last_level(id);
         let is = edge_level::<FOUR_STATE, _>(backend, *signal);
         settled_edge::<FOUR_STATE>(self.model.domain_kinds[id], was, is)
     }
@@ -109,7 +109,7 @@ impl<B: SimBackend> SimulationState<B> {
                     if id == usize::MAX {
                         return false;
                     }
-                    let was = self.last_level_in::<FOUR_STATE>(id);
+                    let was = self.last_level(id);
                     let is = state.scalar_level(offset, mask);
                     was != is && settled_edge::<FOUR_STATE>(self.model.domain_kinds[id], was, is)
                 });
@@ -123,7 +123,7 @@ impl<B: SimBackend> SimulationState<B> {
             if *id == usize::MAX {
                 continue;
             }
-            let was = self.last_level_in::<FOUR_STATE>(*id);
+            let was = self.last_level(*id);
             let is = edge_level::<FOUR_STATE, _>(backend, *signal);
             if settled_edge::<FOUR_STATE>(self.model.domain_kinds[*id], was, is) {
                 backend.mark_triggered_bit(*id);

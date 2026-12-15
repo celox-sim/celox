@@ -22,8 +22,6 @@ mod wait;
 
 use std::{cmp::Reverse, collections::BinaryHeap};
 
-use bit_set::BitSet;
-
 pub(crate) use batch::{edge_level, event_level};
 pub use host::{CompiledSlots, HostBoundary, HostWatch, SimulationExecutor, UnitExecutor};
 pub use nba::NbaUpdate;
@@ -164,12 +162,9 @@ pub struct SavedCalls {
 /// Backend-independent state and execution rules for timed simulation.
 pub struct SimulationState<B: SimBackend> {
     scheduler: Scheduler<B>,
-    /// Events whose signal was high (value bit set) when edge detection last
-    /// sampled it.
-    last_clock_values: BitSet,
-    /// Events whose signal was x or z when edge detection last sampled it.
-    /// Empty unless the design is four-state.
-    last_clock_unknown: BitSet,
+    /// Last sampled edge level of each event, indexed by event ID. The
+    /// value and unknown bits are read and updated together on each sample.
+    last_levels: Vec<u8>,
     /// The design keeps unknown bits, so edges follow the four-state rows
     /// of IEEE 1800-2023 Table 9-2.
     four_state: bool,
@@ -296,8 +291,7 @@ impl<B: SimBackend> SimulationState<B> {
         let declarations_pending = !declaration_processes.is_empty();
         let mut state = Self {
             scheduler: Scheduler::new(),
-            last_clock_values: BitSet::with_capacity(backend.num_events()),
-            last_clock_unknown: BitSet::new(),
+            last_levels: vec![0; backend.num_events()],
             four_state: backend.layout().four_state,
             process_wakeups: (0..model.processes.len())
                 .filter(|&index| {
