@@ -105,7 +105,9 @@ pub(super) fn triggered(
 pub(super) enum ProcessEffect {
     /// It may block the calling process.
     Blocks,
-    /// It wakes, schedules or controls other processes.
+    /// It triggers a named event without waiting for it (15.5.1).
+    Triggers,
+    /// It otherwise wakes, schedules or controls other processes.
     Schedules,
     /// It only reads or updates the state of a process or synchronization
     /// object, which needs the calling process's kernel.
@@ -123,14 +125,12 @@ pub(super) fn process_effect(op: ProcessOp) -> ProcessEffect {
         | ProcessOp::MailboxPut
         | ProcessOp::MailboxGet
         | ProcessOp::MailboxPeek => ProcessEffect::Blocks,
-        // A trigger wakes the processes waiting for the event; returned
-        // keys or a placed or removed message the processes waiting for them.
+        ProcessOp::Trigger | ProcessOp::TriggerOnEvent | ProcessOp::TriggerNonblocking => {
+            ProcessEffect::Triggers
+        }
         ProcessOp::Kill
         | ProcessOp::Suspend
         | ProcessOp::Resume
-        | ProcessOp::Trigger
-        | ProcessOp::TriggerOnEvent
-        | ProcessOp::TriggerNonblocking
         | ProcessOp::SemaphorePut
         | ProcessOp::MailboxTryPut
         | ProcessOp::MailboxTryGet => ProcessEffect::Schedules,
