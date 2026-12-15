@@ -109,33 +109,7 @@ impl ProcModule<'_> {
         let id = next_var_id(&mut self.next_id);
         self.variables.insert(
             id,
-            SvVariable {
-                float: None,
-
-                value_kind: celox_design::ValueKind::Bits,
-                path: vec![name.clone()],
-                width: width.max(1),
-                signed,
-                is_4state,
-                is_unpacked_struct: false,
-                union_default: None,
-                packed_ranges: vec![(i128::try_from(width.max(1)).unwrap_or(1) - 1, 0)],
-                array_dims: Vec::new(),
-                unpacked_ranges: Vec::new(),
-                domain_kind: DomainKind::Other,
-                kind: VariableKind::Variable,
-                type_kind: if is_4state {
-                    PortTypeKind::Logic
-                } else {
-                    PortTypeKind::Bit
-                },
-                source: None,
-                hidden: true,
-                force_control: None,
-                sampled_from: None,
-                history_of: None,
-                activation_scratch: false,
-            },
+            SvVariable::temporary(name.clone(), width, signed, is_4state),
         );
         self.bind_name(name, id);
         self.created.push(id);
@@ -351,6 +325,43 @@ impl ProcModule<'_> {
                 .iter()
                 .copied()
                 .find(|counter| counter.0 == id),
+        }
+    }
+}
+
+impl SvVariable {
+    pub(in crate::lowering) fn temporary(
+        name: String,
+        width: usize,
+        signed: bool,
+        is_4state: bool,
+    ) -> Self {
+        SvVariable {
+            float: None,
+
+            value_kind: celox_design::ValueKind::Bits,
+            path: vec![name],
+            width: width.max(1),
+            signed,
+            is_4state,
+            is_unpacked_struct: false,
+            union_default: None,
+            packed_ranges: vec![(i128::try_from(width.max(1)).unwrap_or(1) - 1, 0)],
+            array_dims: Vec::new(),
+            unpacked_ranges: Vec::new(),
+            domain_kind: DomainKind::Other,
+            kind: VariableKind::Variable,
+            type_kind: if is_4state {
+                PortTypeKind::Logic
+            } else {
+                PortTypeKind::Bit
+            },
+            source: None,
+            hidden: true,
+            force_control: None,
+            sampled_from: None,
+            history_of: None,
+            activation_scratch: false,
         }
     }
 }

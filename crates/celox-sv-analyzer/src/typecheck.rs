@@ -628,7 +628,7 @@ pub(crate) fn eval_case_operand_in_env(
 /// Evaluate a literal operand in an enclosing context of `width` and `signed`.
 /// The context reaches the operands of arithmetic, bitwise and conditional
 /// operators before they are evaluated (IEEE 1800-2023 11.6.1, 11.8.2).
-fn eval_integral_in_context(
+pub fn eval_integral_in_context(
     expr: &ConstExpr,
     width: usize,
     signed: bool,

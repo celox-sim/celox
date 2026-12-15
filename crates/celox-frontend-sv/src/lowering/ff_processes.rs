@@ -1404,7 +1404,7 @@ pub(super) fn select_masked(
 /// infer (IEEE 1800-2023 16.14.6): its event expression of the clock, when
 /// it is the only one whose signal the body reads nowhere else. With an
 /// asynchronous reset the body reads the reset, so the clock remains.
-fn inferred_clock(
+pub(super) fn inferred_clock(
     pm: &procedural::ProcModule<'_>,
     process: &sv::ir::FfProcess,
 ) -> Option<ff::Clock> {

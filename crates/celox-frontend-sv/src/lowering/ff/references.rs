@@ -26,14 +26,14 @@ pub(super) fn holds_object_for_calls(handle: &str) -> bool {
 }
 
 /// What a reference formal stands for in the inlined body.
-pub(super) struct Alias {
+pub(in crate::lowering) struct Alias {
     pub formal: String,
     /// The formal's name as written, for diagnostics.
     pub source_name: String,
     pub target: Target,
 }
 
-pub(super) enum Target {
+pub(in crate::lowering) enum Target {
     /// Property `field` of the object whose handle hidden variable `handle`
     /// holds.
     Property {

@@ -16,6 +16,38 @@ pub(super) fn cell_field(layout: &ContainerLayout) -> sv::ir::ObjectField {
     }
 }
 
+/// Shared heap layout for direct evaluation and compiled kernels.
+pub(in crate::lowering) fn parameter(layout: &ContainerLayout, four_state: bool) -> u64 {
+    let encoded_key = layout.kind.wildcard_index() || wide_key(layout).is_some();
+    let (kind, capacity, signed_key, string_key, object_key) = match layout.kind {
+        ContainerKind::Dynamic => (0, 0, false, false, false),
+        ContainerKind::Queue { capacity } => (1, capacity, false, false, false),
+        ContainerKind::Associative {
+            signed,
+            string,
+            object,
+            ..
+        } => (2, 0, signed, string || encoded_key, object),
+    };
+    let wide = if encoded_key { heap::WIDE_KEY } else { 0 };
+    let real = if layout.real { heap::REAL_ELEMENTS } else { 0 };
+    real | wide
+        | heap::parameter(
+            layout.width,
+            layout.two_state || !four_state,
+            match layout.handle {
+                None => 0,
+                Some(HandleProperty::String) => 1,
+                Some(HandleProperty::Object) => 2,
+            },
+            kind,
+            capacity,
+            signed_key,
+            string_key,
+            object_key,
+        )
+}
+
 impl Ff<'_, '_> {
     pub(super) fn capture_queue_cell(
         &mut self,
@@ -66,34 +98,7 @@ impl Ff<'_, '_> {
 
     /// The heap's parameter for a container of `layout`.
     pub(super) fn container_parameter(&self, layout: &ContainerLayout) -> u64 {
-        let encoded_key = layout.kind.wildcard_index() || wide_key(layout).is_some();
-        let (kind, capacity, signed_key, string_key, object_key) = match layout.kind {
-            ContainerKind::Dynamic => (0, 0, false, false, false),
-            ContainerKind::Queue { capacity } => (1, capacity, false, false, false),
-            ContainerKind::Associative {
-                signed,
-                string,
-                object,
-                ..
-            } => (2, 0, signed, string || encoded_key, object),
-        };
-        let wide = if encoded_key { heap::WIDE_KEY } else { 0 };
-        let real = if layout.real { heap::REAL_ELEMENTS } else { 0 };
-        real | wide
-            | heap::parameter(
-                layout.width,
-                layout.two_state || !self.m.four_state,
-                match layout.handle {
-                    None => 0,
-                    Some(HandleProperty::String) => 1,
-                    Some(HandleProperty::Object) => 2,
-                },
-                kind,
-                capacity,
-                signed_key,
-                string_key,
-                object_key,
-            )
+        parameter(layout, self.m.four_state)
     }
 
     /// Clamp arbitrary integral bounds before the signed 64-bit heap ABI.
@@ -1448,7 +1453,7 @@ impl Ff<'_, '_> {
 /// hoisting of calls in its operands: every operation is classified here, so
 /// that a new one states how it reads each operand.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Operand {
+pub(in crate::lowering) enum Operand {
     /// The container the operation updates or reads in place, or an output.
     Receiver,
     /// A container value.
@@ -1463,7 +1468,7 @@ enum Operand {
     Bound,
 }
 
-fn operand(op: ContainerOp, index: usize, count: usize) -> Operand {
+pub(in crate::lowering) fn operand(op: ContainerOp, index: usize, count: usize) -> Operand {
     use ContainerOp::*;
     match op {
         RefValue | RefStore => unreachable!("handled before operand conversion"),
@@ -1524,7 +1529,7 @@ fn operand(op: ContainerOp, index: usize, count: usize) -> Operand {
 }
 
 /// `expr` with each occurrence of `from` replaced by `to`.
-pub(super) fn replace_expr(
+pub(in crate::lowering) fn replace_expr(
     expr: &sv::ir::Expr,
     from: &sv::ir::Expr,
     to: &sv::ir::Expr,
@@ -1598,7 +1603,10 @@ pub(super) fn replace_expr(
 /// Evaluation context for an index operand. Wildcard associative indices keep
 /// their expression type. Typed associative indices are cast to the declared
 /// key type (IEEE 1800-2023 7.8.4).
-pub(super) fn key_context(kind: ContainerKind, op: ContainerOp) -> Option<(usize, bool)> {
+pub(in crate::lowering) fn key_context(
+    kind: ContainerKind,
+    op: ContainerOp,
+) -> Option<(usize, bool)> {
     match kind {
         ContainerKind::Associative { string: true, .. } => Some((32, false)),
         ContainerKind::Associative {
@@ -1611,7 +1619,7 @@ pub(super) fn key_context(kind: ContainerKind, op: ContainerOp) -> Option<(usize
 
 /// The index type of an associative array of `layout` that is integral and
 /// wider than 64 bits: its width and signedness.
-fn wide_key(layout: &ContainerLayout) -> Option<(usize, bool)> {
+pub(in crate::lowering) fn wide_key(layout: &ContainerLayout) -> Option<(usize, bool)> {
     match layout.kind {
         ContainerKind::Associative {
             key_width: Some(key_width),

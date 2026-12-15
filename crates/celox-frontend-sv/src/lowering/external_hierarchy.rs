@@ -187,6 +187,7 @@ fn prepare_external_hierarchy_collecting(
         declarations,
         requests,
         Some(&root_names.iter().map(String::as_str).collect::<Vec<_>>()),
+        None,
         analysis_options,
     )?;
     package_warnings(&analyzed, warnings);

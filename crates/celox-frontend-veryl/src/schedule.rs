@@ -335,7 +335,7 @@ pub fn schedule_symbolic_rtl(
 /// Veryl 0.22 keeps clock configuration on instance symbols, but only copies it
 /// into ClockNext IR. Recover it while the analyzer symbols are still available,
 /// using the specialization's overrides rather than a parameter's default.
-fn configured_clock_periods(
+pub(crate) fn configured_clock_periods(
     module: &veryl_analyzer::ir::Module,
 ) -> Result<crate::HashMap<veryl_parser::resource_table::StrId, u64>, ParserError> {
     use veryl_analyzer::{

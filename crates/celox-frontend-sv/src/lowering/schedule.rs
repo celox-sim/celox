@@ -1,6 +1,19 @@
 //! Lowering and scheduling of a complete SystemVerilog design.
 
+mod direct_hierarchy;
+
 use super::*;
+use celox_frontend_core::direct::{Interpretation, Lowered, Plan};
+
+fn bind_direct_events(plan: &mut Plan, mode: Interpretation) -> Option<()> {
+    // A host write must wake an edge even before its scalar wire copy
+    // settles. With timed processes the copy can be a distinct update.
+    let follow = mode == Interpretation::Rtl || plan.processes.is_empty();
+    if !plan.instances.is_empty() || follow && !plan.ff.is_empty() && !plan.comb.is_empty() {
+        plan.bind_events(follow)?;
+    }
+    Some(())
+}
 
 /// Analyze SystemVerilog sources and lower the selected top through Celox's
 /// shared symbolic scheduling pipeline.
@@ -263,6 +276,50 @@ pub fn schedule_sources_with_parameter_expressions_and_latch_policy(
     analysis_options: sv::AnalysisOptions,
     force_signals: &[String],
 ) -> Result<ScheduledRtlOutput, FrontendError> {
+    lower_sources(
+        sources,
+        top,
+        parameter_overrides,
+        ignored_loops,
+        true_loops,
+        four_state,
+        || *parallel,
+        trace_options,
+        trace,
+        allow_inferred_latches,
+        warnings,
+        analysis_options,
+        force_signals,
+        Interpretation::Disabled,
+    )
+    .map(Lowered::scheduled)
+}
+
+/// Try a direct plan on the elaborated module before committing to symbolic scheduling.
+#[allow(clippy::too_many_arguments)]
+pub fn lower_sources(
+    sources: &[(&str, &Path)],
+    top: &str,
+    parameter_overrides: &[(String, sv::ir::ConstExpr)],
+    ignored_loops: &[(
+        (Vec<(String, usize)>, Vec<String>),
+        (Vec<(String, usize)>, Vec<String>),
+    )],
+    true_loops: &[(
+        (Vec<(String, usize)>, Vec<String>),
+        (Vec<(String, usize)>, Vec<String>),
+        usize,
+    )],
+    four_state: bool,
+    parallel: impl Fn() -> celox_frontend_core::ParallelScheduleOptions,
+    trace_options: &FrontendTraceOptions,
+    trace: Option<&mut FrontendTrace>,
+    allow_inferred_latches: bool,
+    warnings: &mut Vec<crate::FrontendWarning>,
+    analysis_options: sv::AnalysisOptions,
+    force_signals: &[String],
+    interpretation: Interpretation,
+) -> Result<Lowered<ScheduledRtlOutput>, FrontendError> {
     let mut found = Vec::new();
     let mut trace = trace;
     // The scan of the constant calls of the sources does not see the
@@ -287,13 +344,14 @@ pub fn schedule_sources_with_parameter_expressions_and_latch_policy(
         ignored_loops,
         true_loops,
         four_state,
-        parallel,
+        &parallel,
         trace_options,
         trace.as_deref_mut(),
         allow_inferred_latches,
         &mut found,
         analysis_options,
         force_signals,
+        interpretation,
     );
     // The analysis lowers for constant evaluation only the functions the
     // scan of the sources finds constant expressions may call. Were a
@@ -313,13 +371,14 @@ pub fn schedule_sources_with_parameter_expressions_and_latch_policy(
             ignored_loops,
             true_loops,
             four_state,
-            parallel,
+            &parallel,
             trace_options,
             trace,
             allow_inferred_latches,
             &mut retried,
             retry_options,
             force_signals,
+            interpretation,
         );
         if scheduled.is_ok() {
             retried.push((
@@ -349,14 +408,15 @@ fn schedule_sources_collecting(
         usize,
     )],
     four_state: bool,
-    parallel: &celox_frontend_core::ParallelScheduleOptions,
+    parallel: &dyn Fn() -> celox_frontend_core::ParallelScheduleOptions,
     trace_options: &FrontendTraceOptions,
     trace: Option<&mut FrontendTrace>,
     allow_inferred_latches: bool,
     warnings: &mut Vec<crate::warning::PendingWarning>,
     analysis_options: sv::AnalysisOptions,
     force_signals: &[String],
-) -> Result<ScheduledRtlOutput, FrontendError> {
+    interpretation: Interpretation,
+) -> Result<Lowered<ScheduledRtlOutput>, FrontendError> {
     let frontend_timing = trace_options.phase_timing;
     let mut checkpoint = std::time::Instant::now();
     macro_rules! checkpoint {
@@ -379,7 +439,39 @@ fn schedule_sources_collecting(
     let roots: Vec<&str> = std::iter::once(top)
         .chain(tops.iter().map(String::as_str))
         .collect();
-    let (mut analyzed, root_names) = analyze_sources(sources, &roots, analysis_options.clone())?;
+    // A closed fixed-width module needs neither a package environment
+    // nor a hierarchy index. Keep the parsed arenas if binding requires
+    // further analysis, so every source is parsed once.
+    let parsed = if interpretation == Interpretation::Timed
+        && !hidden_root
+        && sources.len() == 1
+        && analysis_options.configuration.is_none()
+        && parameter_overrides.is_empty()
+        && force_signals.is_empty()
+    {
+        let parsed =
+            sv::ParsedSource::parse_units(sources, analysis_options.first_duplicate_module)?;
+        if let [source] = parsed.as_slice()
+            && let Some((module, scale)) = source.flat_module(top, &analysis_options)
+            && let Some(mut plan) =
+                direct::lower(&module, four_state, interpretation).and_then(|mut plan| {
+                    bind_direct_events(&mut plan, interpretation)?;
+                    plan.schedule()
+                })
+        {
+            plan.precision = scale.precision;
+            plan.scale = scale;
+            if frontend_timing {
+                tracing::debug!("[sv-frontend] flat module: {:?}", checkpoint.elapsed());
+            }
+            return Ok(Lowered::Direct(Box::new(plan)));
+        }
+        Some(parsed)
+    } else {
+        None
+    };
+    let (mut analyzed, root_names) =
+        analyze_sources(sources, &roots, parsed, analysis_options.clone())?;
     checkpoint!("analyze_sources");
     package_warnings(&analyzed, warnings);
     // The specializations that the modules request of package class
@@ -918,26 +1010,68 @@ fn schedule_sources_collecting(
         }
     }
     drop(virtual_sources);
+    let mut analyze_refs = |design: &sv::Design, writes: &mut HashMap<_, _>| {
+        ref_ports::analyze(
+            root_id,
+            &keys,
+            &module_ids,
+            &elaborated,
+            &analyses,
+            &discovery_analyses,
+            &forced_discovery,
+            &references,
+            &virtual_references,
+            design,
+            &forced,
+            writes,
+            &mut foreign_references,
+        )
+    };
+    // Virtual member references and module-class dispatch use the same
+    // concrete instance numbers on both execution paths.
+    if interpretation != Interpretation::Disabled
+        && !hidden_root
+        && forced.is_empty()
+        && force_signals.is_empty()
+        && let base = &analyzed[&top]
+        && let Some(mut plan) = (direct_hierarchy::Hierarchy {
+            modules: &analyzed,
+            ids: &module_ids,
+            instances: &elaborated,
+            analyses: &discovery_analyses,
+            resolved: &analyses,
+            references: &references,
+            virtual_references: &virtual_references,
+            foreign_writes: &foreign_writes,
+            virtual_instances: virtual_instances.as_ref(),
+            site_homes: &site_homes,
+            four_state,
+            mode: interpretation,
+            allow_inferred_latches,
+        })
+        .lower(&root_key, &base.packages, &mut design)?
+    {
+        if plan
+            .variables
+            .iter()
+            .any(|v| v.var_kind == VariableKind::Ref)
+        {
+            analyze_refs(&design, &mut foreign_writes)?;
+        }
+        plan.precision =
+            celox_design::TimePrecision::try_from(base.packages.global_time_precision())
+                .map_err(|e| sv::AnalyzerError::Unsupported(e.to_string()))?;
+        return Ok(Lowered::Direct(Box::new(plan)));
+    }
+    // Only a scheduled build needs the host's compile worker count.
+    // In containers, discovering the CPU quota can require walking cgroups.
+    let parallel = &parallel();
     let ref_ports::RefPortAnalysis {
         targets: ref_port_targets,
         same_instance_aliased,
         same_instance_alias_groups,
         same_instance_alias_partitions,
-    } = ref_ports::analyze(
-        root_id,
-        &keys,
-        &module_ids,
-        &elaborated,
-        &analyses,
-        &discovery_analyses,
-        &forced_discovery,
-        &references,
-        &virtual_references,
-        &design,
-        &forced,
-        &mut foreign_writes,
-        &mut foreign_references,
-    )?;
+    } = analyze_refs(&design, &mut foreign_writes)?;
     drop(forced_discovery);
     drop(elaborated);
     checkpoint!("hierarchy");
@@ -1511,7 +1645,7 @@ fn schedule_sources_collecting(
                         }
                     }
                 }
-                return Ok(scheduled);
+                return Ok(Lowered::Scheduled(scheduled));
             }
             Err(error) => error,
         };

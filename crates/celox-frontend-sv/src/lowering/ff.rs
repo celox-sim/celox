@@ -14,7 +14,7 @@ mod assign;
 mod calls;
 mod classify;
 mod comb_process;
-mod containers;
+pub(super) mod containers;
 mod coverage;
 mod delays;
 mod dpi;
@@ -25,29 +25,32 @@ mod edge_process;
 pub(in crate::lowering) mod events;
 mod expr;
 mod file_io;
-mod format;
+pub(super) mod format;
 pub(super) use format::literal_text;
 mod frame_liveness;
 mod fread;
 mod hoist;
 mod inline_calls;
 mod kernel;
-mod locators;
+pub(super) mod locators;
+pub(super) use locators::concat_expression;
 mod loops;
 mod memory_files;
-mod monitors;
+pub(super) mod monitors;
 mod nba_stage;
 mod nonblocking;
-mod objects;
-mod process;
+pub(super) mod objects;
+pub(super) mod process;
 mod random;
-mod references;
+pub(super) use random::distribution_operation;
+pub(super) mod references;
 mod rewrite;
-mod sampled;
+pub(super) mod sampled;
 mod scan;
 mod stmt;
 mod stochastic;
 mod streams;
+pub(super) use streams::range_form;
 mod strings;
 mod strobe;
 mod system;
@@ -170,13 +173,13 @@ pub(super) struct Clock {
 /// The sampled values of variable `name` at the previous ticks of the clock
 /// of a process: `chain[k - 1]` holds the value `k` ticks ago, counting
 /// only the ticks at which the gate held.
-struct History {
-    name: String,
-    gate: Option<sv::ir::Expr>,
+pub(super) struct History {
+    pub name: String,
+    pub gate: Option<sv::ir::Expr>,
     /// The hidden variable that holds the gate's value at the tick, before
     /// the body runs.
-    gate_value: Option<String>,
-    chain: Vec<String>,
+    pub gate_value: Option<String>,
+    pub chain: Vec<String>,
 }
 
 fn stable(var_id: SourceVarId) -> Addr {

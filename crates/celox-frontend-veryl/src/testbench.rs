@@ -46,6 +46,25 @@ const fn get_byte_size(width: usize) -> usize {
     width.div_ceil(8)
 }
 
+pub(crate) fn queue_op(op: veryl_analyzer::ir::QueueOp) -> celox_testbench::QueueOp {
+    use celox_testbench::QueueOp as Q;
+    use veryl_analyzer::ir::QueueOp as V;
+    match op {
+        V::PushBack => Q::PushBack,
+        V::PushFront => Q::PushFront,
+        V::PopFront => Q::PopFront,
+        V::PopBack => Q::PopBack,
+        V::DropFront => Q::DropFront,
+        V::DropBack => Q::DropBack,
+        V::Front => Q::Front,
+        V::Back => Q::Back,
+        V::Clear => Q::Clear,
+        V::Size => Q::Size,
+        V::IsEmpty => Q::IsEmpty,
+        V::IsFull => Q::IsFull,
+    }
+}
+
 fn static_string_expr(expr: &Expression) -> Option<String> {
     if !expr.comptime().r#type.is_string() {
         return None;
@@ -96,7 +115,7 @@ fn assert_arg_width(input: &SystemFunctionInput) -> usize {
     }
 }
 
-fn runtime_event_site_for_assert(
+pub(crate) fn runtime_event_site_for_assert(
     kind: &AssertKind,
     args: &[SystemFunctionInput],
 ) -> RuntimeEventSite {
@@ -240,7 +259,7 @@ fn try_eval_const(expr: &Expression) -> Option<u64> {
 
 // ── Helpers ────────────────────────────────────────────────────────────
 
-fn extract_source_location(
+pub(crate) fn extract_source_location(
     token: &veryl_parser::token_range::TokenRange,
 ) -> Option<SourceLocation> {
     let t = &token.beg;

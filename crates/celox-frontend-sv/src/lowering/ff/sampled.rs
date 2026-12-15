@@ -62,147 +62,19 @@ impl Ff<'_, '_> {
         &mut self,
         body: &[sv::ir::Stmt],
     ) -> Result<(), sv::AnalyzerError> {
-        use sv::ir::SystemFunction;
-        let mut calls = Vec::new();
-        for stmt in body {
-            stmt.walk(&mut |stmt| stmt_calls(stmt, &mut calls));
-        }
-        // The calls after these are in subroutines the body calls.
-        let body_calls = calls.len();
-        let mut visited = HashSet::default();
-        let mut index = 0;
-        let mut seen_defaults = super::super::procedural::SeenDefaults::default();
-        while index < calls.len() {
-            if let (sv::ir::Callee::Subroutine(name), args) = calls[index].clone()
-                && let Some(subroutine) = self.m.subroutine(&name).cloned()
-            {
-                // The defaults of omitted arguments run at the call.
-                default_calls(&subroutine, &args, &mut calls, &mut seen_defaults);
-                if visited.insert(name) {
-                    for stmt in &subroutine.body {
-                        stmt.walk(&mut |stmt| stmt_calls(stmt, &mut calls));
-                    }
-                }
-            }
-            index += 1;
-        }
-        for (position, (callee, args)) in calls.into_iter().enumerate() {
-            let sv::ir::Callee::System(
-                function @ (SystemFunction::Past
-                | SystemFunction::Rose
-                | SystemFunction::Fell
-                | SystemFunction::Stable
-                | SystemFunction::Changed),
-            ) = callee
-            else {
-                continue;
-            };
-            if self.assertions.inferred_clock.is_none() {
-                return Err(unsupported(format!(
-                    "`{function}` outside an edge-triggered process whose clock it infers"
-                )));
-            }
-            let (depth, gate) = past_depth_and_gate(function, &args)?;
-            let Some(Some(operand)) = args.first() else {
-                return Err(unsupported(format!("operand of `{function}`")));
-            };
-            // The process evaluates the gate before its body runs, outside
-            // the subroutine: there the gate can read only module variables,
-            // not the subroutine's arguments or locals.
-            if position >= body_calls
-                && let Some(gate) = &gate
-            {
-                let mut names = HashSet::default();
-                expr_idents(gate, &mut names);
-                if names
-                    .iter()
-                    .any(|name| self.m.id(name).is_none_or(|id| self.m.is_hidden(id)))
-                {
-                    return Err(unsupported(format!(
-                        "`{function}` in a subroutine with a gate that reads the subroutine's arguments or locals"
-                    )));
-                }
-            }
-            // The history of a nested call would need its own chain.
-            let mut nested = Vec::new();
-            collect_calls(operand, &mut nested);
-            if nested.iter().any(|(callee, _)| {
-                matches!(
-                    callee,
-                    sv::ir::Callee::System(
-                        SystemFunction::Past
-                            | SystemFunction::Rose
-                            | SystemFunction::Fell
-                            | SystemFunction::Stable
-                            | SystemFunction::Changed
-                    )
-                )
-            }) {
-                return Err(unsupported(format!(
-                    "`{function}` of an operand that calls a sampled value function other than `$sampled`"
-                )));
-            }
-            // The histories hold variables: the result of a call, which can
-            // read the time or state the operand does not name, has none.
-            if nested.iter().any(|(callee, _)| {
-                !matches!(callee, sv::ir::Callee::System(SystemFunction::Sampled))
-            }) {
-                return Err(unsupported(format!(
-                    "`{function}` of an operand that calls a function"
-                )));
-            }
-            let mut names = HashSet::default();
-            expr_idents(operand, &mut names);
-            let mut names: Vec<_> = names.into_iter().collect();
-            names.sort();
-            for name in names {
-                let Some(id) = self.m.id(&name) else {
-                    continue;
-                };
-                if self.m.is_hidden(id) {
-                    continue;
-                }
-                if self.m.var(id).value_kind.is_handle() {
-                    return Err(unsupported(format!(
-                        "`{function}` of a string or class handle"
-                    )));
-                }
-                if !self.m.var(id).array_dims.is_empty() && self.m.var(id).float.is_some() {
-                    return Err(unsupported(format!(
-                        "`{function}` history of an unpacked real array"
-                    )));
-                }
-                let index = match self
-                    .assertions
-                    .history
-                    .iter()
-                    .position(|history| history.name == name && history.gate == gate)
-                {
-                    Some(index) => index,
-                    None => {
-                        self.assertions.history.push(History {
-                            name: name.clone(),
-                            gate: gate.clone(),
-                            gate_value: None,
-                            chain: Vec::new(),
-                        });
-                        self.assertions.history.len() - 1
-                    }
-                };
-                while self.assertions.history[index].chain.len() < depth {
-                    let register = self.m.history_copy(id);
-                    // A hidden variable is no target of its own: the
-                    // history is state the process commits at each tick.
-                    self.record_target(&sv::ir::LValue::Ident(register.clone()), false);
-                    let copy = self.m.id(&register).expect("a new history register");
-                    self.record_element_width(copy);
-                    let width = self.m.var(copy).width;
-                    self.writes
-                        .targets
-                        .push((copy, BitAccess::new(0, width - 1)));
-                    self.assertions.history[index].chain.push(register);
-                }
-            }
+        let (history, registers) =
+            allocate_history(self.m, body, self.assertions.inferred_clock.is_some())?;
+        self.assertions.history = history;
+        for register in registers {
+            // A hidden variable is no target of its own: the
+            // history is state the process commits at each tick.
+            self.record_target(&sv::ir::LValue::Ident(register.clone()), false);
+            let copy = self.m.id(&register).expect("a new history register");
+            self.record_element_width(copy);
+            let width = self.m.var(copy).width;
+            self.writes
+                .targets
+                .push((copy, BitAccess::new(0, width - 1)));
         }
         Ok(())
     }
@@ -255,44 +127,13 @@ impl Ff<'_, '_> {
         function: sv::ir::SystemFunction,
         args: &[Option<sv::ir::Expr>],
     ) -> Result<sv::ir::Expr, sv::AnalyzerError> {
-        use sv::ir::{BinaryOp, Expr, SystemFunction};
         let current = self.sampled(args)?;
         let past = self.past(function, args)?;
         // Resolve nested $sampled calls before inspecting the operand's type.
         let current = self.hoist(&current)?;
         let past = self.hoist(&past)?;
         let real = floating::precision(&current, self.m.variables, self.m.name_to_id).is_some();
-        let binary = |left: Expr, op, right: Expr| Expr::Binary {
-            left: Box::new(left),
-            op,
-            right: Box::new(right),
-        };
-        let bit = |value: Expr| binary(value, BinaryOp::BitAnd, Expr::Literal("1'b1".into()));
-        let literal = |text: &str| Expr::Literal(text.into());
-        Ok(match function {
-            SystemFunction::Rose | SystemFunction::Fell => {
-                let level = if function == SystemFunction::Rose {
-                    "1'b1"
-                } else {
-                    "1'b0"
-                };
-                binary(
-                    binary(bit(past), BinaryOp::NeCase, literal(level)),
-                    BinaryOp::LogicAnd,
-                    binary(bit(current), BinaryOp::EqCase, literal(level)),
-                )
-            }
-            SystemFunction::Stable => binary(
-                current,
-                if real { BinaryOp::Eq } else { BinaryOp::EqCase },
-                past,
-            ),
-            _ => binary(
-                current,
-                if real { BinaryOp::Ne } else { BinaryOp::NeCase },
-                past,
-            ),
-        })
+        Ok(change_predicate(function, current, past, real))
     }
 
     /// The `$past` updates at the end of an evaluation, a tick of the
@@ -456,23 +297,9 @@ impl Ff<'_, '_> {
         if !self.has_deferred_assertions(body, &mut HashSet::default()) {
             return None;
         }
-        let site = self.m.event_site(RuntimeEventSite {
-            kind: RuntimeEventKind::Write,
-            template: None,
-            sizing: DisplaySizing::Ieee,
-            scope: None,
-            location: None,
-            assertion: None,
-            deferred: Some(DeferredSite::FlushPoint),
-            timestamp_arg: false,
-            time_format_arg: false,
-            arg_widths: Vec::new(),
-            arg_signed: Vec::new(),
-            arg_is_string: Vec::new(),
-            arg_float_precision: Vec::new(),
-            arg_is_handle: Vec::new(),
-            home: None,
-        });
+        let site = self
+            .m
+            .event_site(super::super::procedural::deferred_flush_point());
         self.assertions.flush_site = Some(site);
         Some(site)
     }
@@ -480,7 +307,7 @@ impl Ff<'_, '_> {
 
 /// The depth and the gate of a `$past` call, or of the comparison a
 /// value change function makes with the previous tick.
-pub(super) fn past_depth_and_gate(
+pub(in crate::lowering) fn past_depth_and_gate(
     function: sv::ir::SystemFunction,
     args: &[Option<sv::ir::Expr>],
 ) -> Result<(usize, Option<sv::ir::Expr>), sv::AnalyzerError> {
@@ -502,4 +329,189 @@ pub(super) fn past_depth_and_gate(
         }
     };
     Ok((depth, args.get(2).cloned().flatten()))
+}
+
+// Allocate process-local history in source order. Both execution paths
+// use the same operand checks and gate/depth sharing rules.
+pub(in crate::lowering) fn allocate_history(
+    module: &mut ProcModule<'_>,
+    body: &[sv::ir::Stmt],
+    clocked: bool,
+) -> Result<(Vec<History>, Vec<String>), sv::AnalyzerError> {
+    let mut history: Vec<History> = Vec::new();
+    let mut registers = Vec::new();
+    use sv::ir::SystemFunction;
+    let mut calls = Vec::new();
+    for stmt in body {
+        stmt.walk(&mut |stmt| stmt_calls(stmt, &mut calls));
+    }
+    // The calls after these are in subroutines the body calls.
+    let body_calls = calls.len();
+    let mut visited = HashSet::default();
+    let mut index = 0;
+    let mut seen_defaults = super::super::procedural::SeenDefaults::default();
+    while index < calls.len() {
+        if let (sv::ir::Callee::Subroutine(name), args) = calls[index].clone()
+            && let Some(subroutine) = module.subroutine(&name).cloned()
+        {
+            // The defaults of omitted arguments run at the call.
+            default_calls(&subroutine, &args, &mut calls, &mut seen_defaults);
+            if visited.insert(name) {
+                for stmt in &subroutine.body {
+                    stmt.walk(&mut |stmt| stmt_calls(stmt, &mut calls));
+                }
+            }
+        }
+        index += 1;
+    }
+    for (position, (callee, args)) in calls.into_iter().enumerate() {
+        let sv::ir::Callee::System(
+            function @ (SystemFunction::Past
+            | SystemFunction::Rose
+            | SystemFunction::Fell
+            | SystemFunction::Stable
+            | SystemFunction::Changed),
+        ) = callee
+        else {
+            continue;
+        };
+        if !clocked {
+            return Err(unsupported(format!(
+                "`{function}` outside an edge-triggered process whose clock it infers"
+            )));
+        }
+        let (depth, gate) = past_depth_and_gate(function, &args)?;
+        let Some(Some(operand)) = args.first() else {
+            return Err(unsupported(format!("operand of `{function}`")));
+        };
+        // The process evaluates the gate before its body runs, outside
+        // the subroutine: there the gate can read only module variables,
+        // not the subroutine's arguments or locals.
+        if position >= body_calls
+            && let Some(gate) = &gate
+        {
+            let mut names = HashSet::default();
+            expr_idents(gate, &mut names);
+            if names
+                .iter()
+                .any(|name| module.id(name).is_none_or(|id| module.is_hidden(id)))
+            {
+                return Err(unsupported(format!(
+                    "`{function}` in a subroutine with a gate that reads the subroutine's arguments or locals"
+                )));
+            }
+        }
+        // The history of a nested call would need its own chain.
+        let mut nested = Vec::new();
+        collect_calls(operand, &mut nested);
+        if nested.iter().any(|(callee, _)| {
+            matches!(
+                callee,
+                sv::ir::Callee::System(
+                    SystemFunction::Past
+                        | SystemFunction::Rose
+                        | SystemFunction::Fell
+                        | SystemFunction::Stable
+                        | SystemFunction::Changed
+                )
+            )
+        }) {
+            return Err(unsupported(format!(
+                "`{function}` of an operand that calls a sampled value function other than `$sampled`"
+            )));
+        }
+        // The histories hold variables: the result of a call, which can
+        // read the time or state the operand does not name, has none.
+        if nested
+            .iter()
+            .any(|(callee, _)| !matches!(callee, sv::ir::Callee::System(SystemFunction::Sampled)))
+        {
+            return Err(unsupported(format!(
+                "`{function}` of an operand that calls a function"
+            )));
+        }
+        let mut names = HashSet::default();
+        expr_idents(operand, &mut names);
+        let mut names: Vec<_> = names.into_iter().collect();
+        names.sort();
+        for name in names {
+            let Some(id) = module.id(&name) else {
+                continue;
+            };
+            if module.is_hidden(id) {
+                continue;
+            }
+            if module.var(id).value_kind.is_handle() {
+                return Err(unsupported(format!(
+                    "`{function}` of a string or class handle"
+                )));
+            }
+            if !module.var(id).array_dims.is_empty() && module.var(id).float.is_some() {
+                return Err(unsupported(format!(
+                    "`{function}` history of an unpacked real array"
+                )));
+            }
+            let index = match history
+                .iter()
+                .position(|history| history.name == name && history.gate == gate)
+            {
+                Some(index) => index,
+                None => {
+                    history.push(History {
+                        name: name.clone(),
+                        gate: gate.clone(),
+                        gate_value: None,
+                        chain: Vec::new(),
+                    });
+                    history.len() - 1
+                }
+            };
+            while history[index].chain.len() < depth {
+                let register = module.history_copy(id);
+                registers.push(register.clone());
+                history[index].chain.push(register);
+            }
+        }
+    }
+    Ok((history, registers))
+}
+
+pub(in crate::lowering) fn change_predicate(
+    function: sv::ir::SystemFunction,
+    current: sv::ir::Expr,
+    past: sv::ir::Expr,
+    real: bool,
+) -> sv::ir::Expr {
+    use sv::ir::{BinaryOp, Expr, SystemFunction};
+    let binary = |left: Expr, op, right: Expr| Expr::Binary {
+        left: Box::new(left),
+        op,
+        right: Box::new(right),
+    };
+    let bit = |value: Expr| binary(value, BinaryOp::BitAnd, Expr::Literal("1'b1".into()));
+    let literal = |text: &str| Expr::Literal(text.into());
+    match function {
+        SystemFunction::Rose | SystemFunction::Fell => {
+            let level = if function == SystemFunction::Rose {
+                "1'b1"
+            } else {
+                "1'b0"
+            };
+            binary(
+                binary(bit(past), BinaryOp::NeCase, literal(level)),
+                BinaryOp::LogicAnd,
+                binary(bit(current), BinaryOp::EqCase, literal(level)),
+            )
+        }
+        SystemFunction::Stable => binary(
+            current,
+            if real { BinaryOp::Eq } else { BinaryOp::EqCase },
+            past,
+        ),
+        _ => binary(
+            current,
+            if real { BinaryOp::Ne } else { BinaryOp::NeCase },
+            past,
+        ),
+    }
 }

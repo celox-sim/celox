@@ -177,3 +177,90 @@ fn independent_reductions_can_feed_one_another_through_a_wire() {
     assert!(matches!(ordered.comb[1], Stmt::Assign(3, _)));
     assert!(design(3).is_none());
 }
+
+#[test]
+fn feedback_projects_only_independent_lanes_and_preserves_the_control() {
+    let feedback = |op, offset| {
+        let data = expr(2, Op::Read(2));
+        let zeros = expr(2, Op::Const(0u8.into(), BigUint::default()));
+        let mux = expr(
+            2,
+            Op::Mux(Box::new(bit(1)), Box::new(data), Box::new(zeros.clone())),
+        );
+        plan(
+            &[1, 1, 2, 2, 1],
+            vec![
+                Stmt::Assign(2, expr(2, Op::Concat(vec![bit(0), bit(4)]))),
+                Stmt::Assign(3, expr(2, Op::Binary(op, Box::new(mux), Box::new(zeros)))),
+                Stmt::Assign(4, field(3, 2, offset)),
+            ],
+        )
+        .schedule()
+    };
+    let plan = feedback(BinaryOp::Or, 1).unwrap();
+    let Stmt::Assign(
+        4,
+        Expr {
+            op: Op::Binary(BinaryOp::Or, left, _),
+            ..
+        },
+    ) = &plan.comb[0]
+    else {
+        panic!("the selected lane must be independent of the low bit")
+    };
+    assert!(
+        matches!(&left.op, Op::Mux(c, a, _) if matches!(c.op, Op::Read(1)) && matches!(a.op, Op::Read(0)))
+    );
+    assert!(feedback(BinaryOp::Or, 0).is_none());
+    // Addition can carry from the low bit into the selected high bit.
+    assert!(feedback(BinaryOp::Add, 1).is_none());
+}
+
+#[test]
+fn masked_feedback_requires_every_visible_lane_to_be_defined() {
+    let schedule = |bits: u8, unknown: u8| {
+        let read = expr(
+            32,
+            Op::Unary(UnaryOp::Ident, Box::new(expr(3, Op::Read(1)))),
+        );
+        let mask = expr(32, Op::Const(bits.into(), unknown.into()));
+        let selected = expr(
+            32,
+            Op::Binary(BinaryOp::And, Box::new(read), Box::new(mask)),
+        );
+        let zero = expr(32, Op::Const(0u8.into(), 0u8.into()));
+        let last = expr(
+            1,
+            Op::Binary(BinaryOp::Eq, Box::new(selected), Box::new(zero)),
+        );
+        plan(
+            &[1, 3],
+            vec![store(1, 0, bit(0)), store(1, 1, bit(0)), store(1, 2, last)],
+        )
+        .schedule()
+    };
+    assert!(schedule(3, 0).is_some());
+    assert!(schedule(7, 0).is_none());
+    assert!(schedule(3, 4).is_none());
+}
+
+#[test]
+fn a_guarded_store_must_stay_in_the_procedures_own_lanes() {
+    let schedule = |length| {
+        let offset = expr(2, Op::Window(Box::new(expr(2, Op::Read(0))), 0, length));
+        plan(
+            &[2, 1, 3, 1],
+            vec![
+                store(2, 2, bit(1)),
+                Stmt::Block(vec![
+                    store(2, 0, expr(2, Op::Read(0))),
+                    Stmt::If(bit(1), vec![Stmt::Store(2, offset, 1, bit(1))], Vec::new()),
+                    Stmt::Assign(3, field(2, 3, 2)),
+                ]),
+            ],
+        )
+        .schedule()
+    };
+    assert!(schedule(2).is_some());
+    assert!(schedule(3).is_none());
+}

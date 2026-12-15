@@ -129,13 +129,9 @@ impl<'a> ModuleParser<'a> {
         parser.parse_inner()
     }
 
-    fn new(
-        module: &'a Module,
-        loop_candidates: Vec<LoopRecoveryCandidate>,
-        config: &BuildConfig,
-        inst_ids: &'a [ModuleId],
-        external_modules: &'a HashMap<ModuleId, ExternalModule>,
-    ) -> Result<Self, ParserError> {
+    pub(crate) fn initial_constants(
+        module: &Module,
+    ) -> Result<Vec<ModuleInitialMemoryValue>, ParserError> {
         // Reads of constants and parameters that the analyzer did not fold
         // (dynamic array indices, selects of struct members) use ordinary
         // state loads. Retain the declared values in the initial state instead
@@ -201,6 +197,17 @@ impl<'a> ModuleParser<'a> {
                 data: InitialMemoryData::Writes(writes),
             });
         }
+        Ok(initial_memory_values)
+    }
+
+    fn new(
+        module: &'a Module,
+        loop_candidates: Vec<LoopRecoveryCandidate>,
+        config: &BuildConfig,
+        inst_ids: &'a [ModuleId],
+        external_modules: &'a HashMap<ModuleId, ExternalModule>,
+    ) -> Result<Self, ParserError> {
+        let initial_memory_values = Self::initial_constants(module)?;
         Ok(Self {
             module,
             inst_ids,
@@ -282,27 +289,7 @@ impl<'a> ModuleParser<'a> {
                 } else {
                     crate::logic_tree::sensitivity::implicit_reads(self.module, &decl.statements)?
                 },
-                token: decl
-                    .statements
-                    .iter()
-                    .filter_map(|statement| match statement {
-                        Statement::Assign(x) => Some(x.token),
-                        Statement::If(x) => Some(x.token),
-                        Statement::IfReset(x) => Some(x.token),
-                        Statement::Case(x) => Some(x.token),
-                        Statement::For(x) => Some(x.token),
-                        _ => None,
-                    })
-                    .reduce(|mut range, token| {
-                        if token.beg.pos < range.beg.pos {
-                            range.beg = token.beg;
-                        }
-                        if token.end.pos + token.end.length > range.end.pos + range.end.length {
-                            range.end = token.end;
-                        }
-                        range
-                    })
-                    .unwrap_or(self.module.token),
+                token: comb_token(self.module, decl),
                 proven_combinational,
                 proven_binary_combinational,
             });
@@ -1558,3 +1545,29 @@ impl<'a> ModuleParser<'a> {
 
 #[cfg(test)]
 mod tests;
+
+pub(crate) fn comb_token(
+    module: &veryl_analyzer::ir::Module,
+    decl: &veryl_analyzer::ir::CombDeclaration,
+) -> veryl_parser::token_range::TokenRange {
+    decl.statements
+        .iter()
+        .filter_map(|statement| match statement {
+            Statement::Assign(x) => Some(x.token),
+            Statement::If(x) => Some(x.token),
+            Statement::IfReset(x) => Some(x.token),
+            Statement::Case(x) => Some(x.token),
+            Statement::For(x) => Some(x.token),
+            _ => None,
+        })
+        .reduce(|mut range, token| {
+            if token.beg.pos < range.beg.pos {
+                range.beg = token.beg;
+            }
+            if token.end.pos + token.end.length > range.end.pos + range.end.length {
+                range.end = token.end;
+            }
+            range
+        })
+        .unwrap_or(module.token)
+}

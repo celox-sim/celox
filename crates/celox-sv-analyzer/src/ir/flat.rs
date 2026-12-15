@@ -79,14 +79,14 @@ pub(crate) fn bind(tree: &SourceTree, name: &str, ticks: u64) -> Option<Module> 
                 match procedure.kind {
                     ProcedureKind::Initial => {
                         let mut body = Vec::new();
-                        scope.statement(procedure.body, order, false, &mut body, 0)?;
+                        scope.statement(procedure.body, order, procedure.kind, &mut body, 0)?;
                         let mut process =
                             InitialProcess::new(None, body, celox_design::ProcessKind::Regular);
                         process.creation_order = order;
                         process.site = ast::procedure_site("initial", procedure.tokens, tree);
                         module.initial_processes.push(process);
                     }
-                    ProcedureKind::AlwaysFf => {
+                    ProcedureKind::AlwaysFf | ProcedureKind::Always => {
                         let stmt = data.statement(procedure.body);
                         let syn::StatementKind::Timing { control, body } = stmt.kind else {
                             return None;
@@ -115,15 +115,23 @@ pub(crate) fn bind(tree: &SourceTree, name: &str, ticks: u64) -> Option<Module> 
                             _ => return None,
                         };
                         let mut statements = Vec::new();
-                        scope.statement(body, order, true, &mut statements, 0)?;
+                        scope.statement(body, order, procedure.kind, &mut statements, 0)?;
                         if statements.is_empty() {
                             return None;
                         }
                         let mut process =
                             FfProcess::new(vec![FfEvent::new(edge, signal.to_owned())], statements);
-                        process.always_ff = true;
+                        process.always_ff = procedure.kind == ProcedureKind::AlwaysFf;
                         process.creation_order = order;
-                        process.site = ast::procedure_site("always_ff", procedure.tokens, tree);
+                        process.site = ast::procedure_site(
+                            if process.always_ff {
+                                "always_ff"
+                            } else {
+                                "always"
+                            },
+                            procedure.tokens,
+                            tree,
+                        );
                         module.ff_processes.push(process);
                     }
                     _ => return None,
@@ -146,16 +154,23 @@ impl<'a> Scope<'a> {
         net: bool,
     ) -> Option<()> {
         let ty = self.data.data_type(id);
-        let kind = match &ty.kind {
-            syn::DataTypeKind::Builtin(name) if name == "logic" => TypeKind::Logic,
-            syn::DataTypeKind::Builtin(name) if name == "bit" && !net => TypeKind::Bit,
-            syn::DataTypeKind::Implicit if net => TypeKind::Implicit,
+
+        let (kind, atom) = match &ty.kind {
+            syn::DataTypeKind::Builtin(name) if name == "logic" => (TypeKind::Logic, false),
+            syn::DataTypeKind::Builtin(name) if name == "bit" && !net => (TypeKind::Bit, false),
+            syn::DataTypeKind::Builtin(name)
+                if name == "int" && !net && ty.packed_dimensions.is_empty() =>
+            {
+                (TypeKind::Bit, true)
+            }
+            syn::DataTypeKind::Implicit if net => (TypeKind::Implicit, false),
             _ => return None,
         };
-        let mut resolved = Type::bits(1);
+        let mut resolved = Type::bits(if atom { 32 } else { 1 });
         resolved.kind = kind;
-        resolved.is_signed = ty.signed.unwrap_or(false);
+        resolved.is_signed = ty.signed.unwrap_or(atom);
         match ty.packed_dimensions.as_slice() {
+            [] if atom => {}
             [] => {
                 resolved.packed_ranges.clear();
                 resolved.packed_bounds = Some(Box::new([]));
@@ -225,17 +240,71 @@ impl<'a> Scope<'a> {
     }
 
     fn expr(&self, id: syn::ExprId, depth: usize) -> Option<Expr> {
+        self.value(id, depth, false)
+    }
+
+    // Only the outermost expression of a procedural assignment may
+    // draw random values. Net drivers and nested operands stay pure.
+    fn value(&self, id: syn::ExprId, depth: usize, allow_draw: bool) -> Option<Expr> {
         use syn::ExprKind as E;
         if depth > 384 {
             return None;
         }
         Some(match &self.data.expression(id).kind {
+            E::Name(name) if allow_draw && name.spelling == "$urandom" => Expr::Call {
+                callee: Callee::System(SystemFunction::Urandom),
+                args: Vec::new(),
+                arg_order: Vec::new(),
+            },
             E::Name(_) => Expr::Ident(self.name(id)?.to_owned()),
             E::Literal(s) if !s.starts_with('"') => {
                 typecheck::parse_integral_literal(s)?;
                 Expr::Literal(s.clone())
             }
             E::Group(inner) => self.expr(*inner, depth + 1)?,
+            E::Call {
+                expression,
+                arguments,
+            } => {
+                // Bit-vector queries take only integral expressions. They
+                // need no scope lookup, type argument or writable actual.
+                let E::Name(name) = &self.data.expression(*expression).kind else {
+                    return None;
+                };
+                let tf = crate::system_functions::lookup(&name.spelling)?;
+                let function = match tf.support {
+                    crate::system_functions::Support::Function(
+                        f @ (SystemFunction::Countbits
+                        | SystemFunction::Countones
+                        | SystemFunction::Isunknown
+                        | SystemFunction::Onehot
+                        | SystemFunction::Onehot0),
+                    ) => f,
+                    crate::system_functions::Support::Function(SystemFunction::Urandom)
+                        if allow_draw =>
+                    {
+                        SystemFunction::Urandom
+                    }
+                    _ => return None,
+                };
+                if arguments.len() < tf.min_args
+                    || tf.max_args.is_some_and(|max| arguments.len() > max)
+                {
+                    return None;
+                }
+                let mut args = Vec::with_capacity(arguments.len());
+                for arg in arguments {
+                    if arg.name.is_some() {
+                        return None;
+                    }
+                    args.push(Some(self.expr(arg.value?, depth + 1)?));
+                }
+                Expr::Call {
+                    callee: Callee::System(function),
+                    args,
+                    arg_order: Vec::new(),
+                }
+            }
             E::Binary {
                 left,
                 operator,
@@ -253,7 +322,7 @@ impl<'a> Scope<'a> {
         &mut self,
         id: syn::StatementId,
         order: usize,
-        ff: bool,
+        kind: syn::ProcedureKind,
         out: &mut Vec<Stmt>,
         depth: usize,
     ) -> Option<()> {
@@ -274,7 +343,7 @@ impl<'a> Scope<'a> {
                 items,
             } => {
                 for &child in items {
-                    self.statement(child, order, ff, out, depth + 1)?;
+                    self.statement(child, order, kind, out, depth + 1)?;
                 }
             }
             S::Assignment {
@@ -285,18 +354,21 @@ impl<'a> Scope<'a> {
                 timing: None,
                 timing_control: None,
                 repeat_count: None,
-            } if *nonblocking == ff && operator == if ff { "<=" } else { "=" } => {
+            } if (*nonblocking == (kind == syn::ProcedureKind::AlwaysFf)
+                || kind == syn::ProcedureKind::Always)
+                && operator == if *nonblocking { "<=" } else { "=" } =>
+            {
                 let name = self.name(*left)?;
                 if self.variables[name] || *self.writers.entry(name).or_insert(order) != order {
                     return None;
                 }
                 out.push(Stmt::Assign {
                     lhs: LValue::Ident(name.to_owned()),
-                    rhs: self.expr(*right, 0)?,
-                    nonblocking: ff,
+                    rhs: self.value(*right, 0, true)?,
+                    nonblocking: *nonblocking,
                 });
             }
-            S::Timing { control, body } if !ff => {
+            S::Timing { control, body } if kind == syn::ProcedureKind::Initial => {
                 let syn::TimingControlKind::Delay { value, .. } =
                     self.data.timing_control(*control).kind
                 else {
@@ -312,7 +384,7 @@ impl<'a> Scope<'a> {
                     ticks_per_precision: 1,
                     precision_steps_per_tick: 1,
                 });
-                self.statement(*body, order, false, out, depth + 1)?;
+                self.statement(*body, order, kind, out, depth + 1)?;
             }
             S::Conditional {
                 branches,
@@ -330,9 +402,9 @@ impl<'a> Scope<'a> {
                 let condition = self.expr(condition.expression, 0)?;
                 let mut then_body = Vec::new();
                 let mut else_body = Vec::new();
-                self.statement(branch.body, order, ff, &mut then_body, depth + 1)?;
+                self.statement(branch.body, order, kind, &mut then_body, depth + 1)?;
                 if let Some(id) = otherwise {
-                    self.statement(*id, order, ff, &mut else_body, depth + 1)?;
+                    self.statement(*id, order, kind, &mut else_body, depth + 1)?;
                 }
                 out.push(Stmt::If {
                     condition,
@@ -340,7 +412,7 @@ impl<'a> Scope<'a> {
                     else_body,
                 });
             }
-            S::Expression(id) if !ff => {
+            S::Expression(id) if kind == syn::ProcedureKind::Initial => {
                 use syn::ExprKind as E;
                 let (callee, args) = match &self.data.expression(*id).kind {
                     E::Call {
@@ -435,6 +507,71 @@ mod tests {
             module.initial_processes()[0].body(),
             full.initial_processes()[0].body()
         );
+    }
+
+    #[test]
+    fn edge_triggered_draws_match_full_elaboration() {
+        let code = "module top;
+            bit clk;
+            int seed;
+            int unsigned a, b;
+            always @(posedge clk) begin
+                seed = 17;
+                a = $urandom(seed);
+                b = $urandom;
+            end
+            initial begin #1; clk = 1; #1; if (a == b) $fatal(1, \"draws\"); $finish; end
+        endmodule";
+        let module = bind_top(code).unwrap();
+        let ir = crate::analyze_source(code, Path::new("flat.sv")).unwrap();
+        let full = &ir.modules()[0];
+        assert_eq!(module.signals(), full.signals());
+        assert_eq!(module.ff_processes(), full.ff_processes());
+        assert_eq!(
+            module.initial_processes()[0].body(),
+            full.initial_processes()[0].body()
+        );
+        for invalid in [
+            "int x; initial x = 1 + $urandom;",
+            "int x; initial x = $urandom(1, 2);",
+            "wire [31:0] x = $urandom;",
+            "bit clk; always @(clk) clk = 1;",
+        ] {
+            assert!(bind_top(&format!("module top; {invalid} endmodule")).is_none());
+        }
+    }
+
+    #[test]
+    fn bit_vector_queries_match_full_elaboration() {
+        let code = "module top;
+            logic [255:0] data;
+            wire [31:0] bits = $countbits(data >> 3, 1'b1, 1'bx, 1'b1);
+            wire [31:0] ones = $countones(data);
+            wire valid = $onehot(data) || $onehot0(data);
+            wire unknown = $isunknown(data);
+        endmodule";
+        let module = bind_top(code).unwrap();
+        let ir = crate::analyze_source(code, Path::new("flat.sv")).unwrap();
+        let assignments = |m: &Module| {
+            m.comb_processes()
+                .iter()
+                .map(|p| p.body().to_vec())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(assignments(&module), assignments(&ir.modules()[0]));
+        for invalid in [
+            "$countbits(data)",
+            "$onehot(data, 1)",
+            "$countones(other)",
+            "$countbits(data,,1)",
+        ] {
+            assert!(
+                bind_top(&format!(
+                    "module top; logic data; wire x = {invalid}; endmodule"
+                ))
+                .is_none()
+            );
+        }
     }
 
     #[test]

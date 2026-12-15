@@ -159,10 +159,41 @@ pub(in crate::lowering) fn prepare_format_operands(
                 ));
             }
         }
+    }
+    prepare_time_operands_with(
+        Some(template),
+        values,
+        |expr| module.expr_is_string(expr),
+        |left| {
+            if module.expr_float_precision(left).is_some() {
+                return None;
+            }
+            let width = sv_expr_natural_width(
+                &module.typed_calls(left),
+                module.variables,
+                module.name_to_id,
+                module.constants,
+                module.parameter_types,
+            )?;
+            Some((width, module.expr_signed(left)))
+        },
+    )
+}
+
+pub(in crate::lowering) fn prepare_time_operands_with(
+    template: Option<&str>,
+    values: &mut [sv::ir::SystemTaskArg<sv::ir::Expr>],
+    is_string: impl Fn(&sv::ir::Expr) -> bool,
+    integral_shape: impl Fn(&sv::ir::Expr) -> Option<(usize, bool)>,
+) -> Result<(), sv::AnalyzerError> {
+    let Some(template) = template else {
+        return Ok(());
+    };
+    for (index, spec) in format_conversions(template).into_iter().enumerate() {
         if matches!(spec, 't' | 'T')
             && let Some(sv::ir::SystemTaskArg::Expr(expr)) = values.get_mut(index)
         {
-            if module.expr_is_string(expr) {
+            if is_string(expr) {
                 return Err(unsupported("string operand of a %t conversion"));
             }
             // The analyzer scales a %t value as `value * factor`.
@@ -172,19 +203,10 @@ pub(in crate::lowering) fn prepare_format_operands(
                 ..
             } = expr
             {
-                if module.expr_is_string(left) {
+                if is_string(left) {
                     return Err(unsupported("string operand of a %t conversion"));
                 }
-                if module.expr_float_precision(left).is_none()
-                    && let Some(width) = sv_expr_natural_width(
-                        &module.typed_calls(left),
-                        module.variables,
-                        module.name_to_id,
-                        module.constants,
-                        module.parameter_types,
-                    )
-                {
-                    let signed = module.expr_signed(left);
+                if let Some((width, signed)) = integral_shape(left) {
                     **left = sv::ir::Expr::Resize {
                         expr: left.clone(),
                         width,
@@ -207,6 +229,25 @@ pub(in crate::lowering) fn system_task_template(
     module: &ProcModule<'_>,
     kind: &SystemTaskKind,
     args: &[sv::ir::SystemTaskArg<sv::ir::Expr>],
+) -> Result<(Option<String>, Vec<sv::ir::SystemTaskArg<sv::ir::Expr>>), sv::AnalyzerError> {
+    task_template(kind, args, |expr| {
+        if module.expr_float_precision(expr).is_some() {
+            Some("#g")
+        } else if module.expr_is_string(expr) {
+            Some("s")
+        } else {
+            None
+        }
+    })
+}
+
+/// A value without an explicit conversion uses the task's radix unless
+/// its type calls for another format. The scalar interpreter only accepts
+/// integral expressions and needs no procedural type environment.
+pub(in crate::lowering) fn task_template(
+    kind: &SystemTaskKind,
+    args: &[sv::ir::SystemTaskArg<sv::ir::Expr>],
+    type_format: impl Fn(&sv::ir::Expr) -> Option<&'static str>,
 ) -> Result<(Option<String>, Vec<sv::ir::SystemTaskArg<sv::ir::Expr>>), sv::AnalyzerError> {
     let args = match kind {
         SystemTaskKind::Fatal if matches!(args.first(), Some(sv::ir::SystemTaskArg::Expr(_))) => {
@@ -241,17 +282,15 @@ pub(in crate::lowering) fn system_task_template(
             let mut text = template.unwrap_or_default();
             for value in &values[converted..] {
                 text.push('%');
-                if let sv::ir::SystemTaskArg::Expr(expr) = value
-                    && module.expr_float_precision(expr).is_some()
-                {
-                    text.push_str("#g");
+                let format = match value {
+                    sv::ir::SystemTaskArg::Str(_) => Some("s"),
+                    sv::ir::SystemTaskArg::Expr(expr) => type_format(expr),
+                    sv::ir::SystemTaskArg::Empty => None,
+                };
+                if let Some(format) = format {
+                    text.push_str(format);
                 } else {
-                    let string = match value {
-                        sv::ir::SystemTaskArg::Str(_) => true,
-                        sv::ir::SystemTaskArg::Expr(expr) => module.expr_is_string(expr),
-                        sv::ir::SystemTaskArg::Empty => false,
-                    };
-                    text.push(if string { 's' } else { radix });
+                    text.push(radix);
                 }
             }
             template = Some(text);
@@ -284,4 +323,26 @@ fn template_text(bytes: &[u8], values: &mut Vec<sv::ir::SystemTaskArg<sv::ir::Ex
         }
     }
     text
+}
+
+/// A process owns one report queue, identified by its flush site.
+pub(in crate::lowering) fn deferred_flush_point() -> RuntimeEventSite {
+    use celox_design::{DeferredSite, DisplaySizing};
+    RuntimeEventSite {
+        kind: RuntimeEventKind::Write,
+        template: None,
+        sizing: DisplaySizing::Ieee,
+        scope: None,
+        location: None,
+        assertion: None,
+        deferred: Some(DeferredSite::FlushPoint),
+        timestamp_arg: false,
+        time_format_arg: false,
+        arg_widths: Vec::new(),
+        arg_signed: Vec::new(),
+        arg_is_string: Vec::new(),
+        arg_float_precision: Vec::new(),
+        arg_is_handle: Vec::new(),
+        home: None,
+    }
 }

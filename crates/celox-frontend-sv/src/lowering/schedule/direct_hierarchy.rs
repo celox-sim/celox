@@ -1,0 +1,1052 @@
+//! Bind each instance against the IR of its parameter specialization.
+//! A port connection is an ordinary driver in the flattened evaluation order.
+use super::*;
+use celox_frontend_core::direct::{Expr, Op, Plan, Stmt};
+
+pub(super) struct Hierarchy<'a> {
+    pub modules: &'a HashMap<String, AnalyzedSvModule>,
+    pub ids: &'a HashMap<LoweredSvModuleKey, ModuleId>,
+    pub instances: &'a HashMap<ModuleId, hierarchy::ElaboratedModule>,
+    pub analyses: &'a HashMap<ModuleId, sv::Ir>,
+    pub resolved: &'a HashMap<ModuleId, sv::Ir>,
+    pub references: &'a HashMap<ModuleId, Vec<hierarchy::HierarchicalReference>>,
+    pub foreign_writes: &'a HashMap<ModuleId, HashMap<String, hierarchy::ForeignWrites>>,
+    pub virtual_references: &'a HashMap<ModuleId, Vec<hierarchy::HierarchicalReference>>,
+    pub virtual_instances: Option<&'a virtual_interfaces::Instances>,
+    pub site_homes: &'a celox_design::SiteHomes,
+    pub four_state: bool,
+    pub mode: Interpretation,
+    pub allow_inferred_latches: bool,
+}
+
+/// Declaration initializers supply the starting values for each initial
+/// block. A block may only read those values or its own prior assignments.
+/// Keep this check after relocation so child blocks use absolute slots.
+fn constant_initializers(plan: &mut Plan) -> Option<()> {
+    use celox_frontend_core::direct::{Action, Input};
+    let mut declarations = HashSet::default();
+    let mut overwritten = HashSet::default();
+    plan.processes
+        .sort_by_key(|p| p.kind != celox_design::ProcessKind::Initializer);
+    for process in plan.processes.drain(..) {
+        if process.frame.is_some() || process.assertion || process.deadline.is_some() {
+            return None;
+        }
+        let initializer = process.kind == celox_design::ProcessKind::Initializer;
+        let mut defined = declarations.clone();
+        let mut writes = HashSet::default();
+        let mut conditional_end = 0;
+        for (pc, action) in process.actions.iter().enumerate() {
+            let mut valid = true;
+            let mut check = |input| {
+                valid &= match input {
+                    Input::Signal(id) => defined.contains(&id),
+                    Input::Time => false,
+                }
+            };
+            match action {
+                Action::Assign(id, value) => {
+                    value.inputs(&mut check);
+                    writes.insert(*id);
+                    if pc >= conditional_end {
+                        defined.insert(*id);
+                    }
+                }
+                Action::Execute(stmt) => {
+                    stmt.accesses(&mut check, &mut |id| {
+                        writes.insert(id);
+                    });
+                }
+                Action::IfFalse(test, target) => {
+                    test.inputs(&mut check);
+                    conditional_end = conditional_end.max(*target);
+                }
+                Action::Jump(target) => conditional_end = conditional_end.max(*target),
+                _ => return None,
+            }
+            if !valid {
+                return None;
+            }
+        }
+        if initializer {
+            declarations = defined;
+        } else {
+            // Other initial blocks cannot use this block's writes as
+            // compile-time inputs, including a replaced declaration seed.
+            overwritten.extend(writes);
+            declarations.retain(|id| !overwritten.contains(id));
+        }
+        plan.startup.push(process.actions);
+    }
+    Some(())
+}
+
+type ResolvedNets = HashMap<LoweredSvModuleKey, NetModule<ModuleId>>;
+
+#[derive(Clone, Copy)]
+struct Shared<'a> {
+    keys: &'a [u32],
+    names: &'a [String],
+    time_format: bool,
+}
+
+impl Hierarchy<'_> {
+    fn resolve_nets(&self) -> Option<ResolvedNets> {
+        let mut ids = self.ids.clone();
+        let mut modules = HashMap::default();
+        for (key, &id) in self.ids {
+            let module = self.source(key)?;
+            let constants = module_constants_with_overrides(module, &[]);
+            let parameter_types = module_parameter_types(module);
+            let decl = declare_variables(
+                module,
+                &constants,
+                &parameter_types,
+                &HashMap::default(),
+                &mut Vec::new(),
+            )
+            .ok()?;
+            modules.insert(
+                id,
+                NetModule {
+                    source: std::sync::Arc::new(module.clone()),
+                    variables: decl.variables,
+                    signal_names: decl.name_to_id,
+                    constants,
+                    parameter_types,
+                    instances: self.instances.get(&id)?.instances().to_vec(),
+                    interconnect_names: interconnect_names(module),
+                    interconnect_resolutions: HashMap::default(),
+                    interconnect_element_resolutions: HashMap::default(),
+                    inout_driven_inside: HashSet::default(),
+                    body: id,
+                },
+            );
+        }
+        resolve_types(&mut ids, &mut modules, HashMap::default()).ok()?;
+        ids.into_iter()
+            .map(|(key, id)| Some((key, modules.remove(&id)?)))
+            .collect()
+    }
+
+    pub(super) fn lower(
+        &self,
+        key: &LoweredSvModuleKey,
+        packages: &sv::Packages,
+        design: &mut sv::Design,
+    ) -> Result<Option<Plan>, sv::AnalyzerError> {
+        // A diagnosed source error must not trigger a second lowering.
+        let mut diagnostic = None;
+        let plan = self.try_lower(key, packages, design, &mut diagnostic);
+        match diagnostic {
+            Some(error) => Err(error),
+            None => Ok(plan),
+        }
+    }
+
+    fn try_lower(
+        &self,
+        key: &LoweredSvModuleKey,
+        packages: &sv::Packages,
+        design: &mut sv::Design,
+        diagnostic: &mut Option<sv::AnalyzerError>,
+    ) -> Option<Plan> {
+        // An object can be written through a handle in any instance.
+        // Bind all its writers and waits to a single change counter.
+        let mut properties = BTreeSet::default();
+        let mut has_nets = false;
+        let has_packages = packages
+            .specialized_state_modules_unordered(design)
+            .next()
+            .is_some();
+        let mut time_format = packages_call_time_format(packages, design);
+        {
+            for (key, id) in self.ids {
+                let source = self.resolved.get(id).or_else(|| self.analyses.get(id))?;
+                let module = source.modules().iter().find(|m| m.name() == key.name)?;
+                time_format |= ff::calls_time_format(module);
+                if self.ids.len() > 1 || has_packages {
+                    ff::watched_properties(module, &mut properties);
+                }
+                has_nets |= module.ports().iter().any(|p| p.is_interconnect())
+                    || module.signals().iter().any(|s| s.is_interconnect());
+            }
+            package_watched_properties(packages, design, &mut properties);
+        }
+        let names = property_change_names(&properties);
+        let keys: Vec<_> = properties.into_iter().collect();
+        let nets = if has_nets {
+            self.resolve_nets()?
+        } else {
+            ResolvedNets::default()
+        };
+        let shared = Shared {
+            keys: &keys,
+            names: &names,
+            time_format,
+        };
+        let mut plan = self.instance(key, 0, shared, design, &nets, diagnostic)?;
+        if !self.references.is_empty()
+            || self.virtual_instances.is_some()
+            || !plan.bindings.is_empty()
+        {
+            self.bind_references(&mut plan, self.ids[key])?;
+        }
+        if has_packages || !keys.is_empty() || time_format {
+            self.packages(&mut plan, packages, design, shared, diagnostic)?;
+        }
+        if self.mode == Interpretation::Rtl && !plan.processes.is_empty() {
+            constant_initializers(&mut plan)?;
+        }
+        super::bind_direct_events(&mut plan, self.mode)?;
+        plan.bind_host_scopes(self.site_homes)?;
+        plan.schedule()
+    }
+
+    // Every specialization and every imported function shares one
+    // instance of each package. Resolve imports only after allocating
+    // the packages, which can themselves import other packages.
+    fn packages(
+        &self,
+        plan: &mut Plan,
+        packages: &sv::Packages,
+        design: &sv::Design,
+        shared: Shared<'_>,
+        diagnostic: &mut Option<sv::AnalyzerError>,
+    ) -> Option<()> {
+        let Shared {
+            keys,
+            names,
+            time_format,
+        } = shared;
+        let mut storage = HashMap::default();
+        let mut modules = packages.specialized_state_modules(design);
+        if !keys.is_empty() {
+            modules = modules
+                .into_iter()
+                .map(|m| {
+                    m.with_shared_variables(ff::PROPERTY_CHANGES, names, ff::PROPERTY_CHANGES_WIDTH)
+                })
+                .collect();
+            modules.push(sv::ir::Module::shared_variables(
+                ff::PROPERTY_CHANGES,
+                names,
+                ff::PROPERTY_CHANGES_WIDTH,
+            ));
+        }
+        if time_format {
+            modules = share_time_format(modules);
+        }
+        for module in modules {
+            let mut state = direct::lower_with(
+                &module,
+                self.four_state,
+                self.mode,
+                self.allow_inferred_latches,
+                keys,
+                None,
+                diagnostic,
+                |_, _| Some(()),
+            )?;
+            let name = module.name();
+            state.scale = super::super::specialize::scope_time_scale(packages, name).ok()?;
+            let base = plan.variables.len();
+            let mut names = HashMap::default();
+            for (slot, variable) in state.variables.iter().enumerate() {
+                if let [name] = variable.path.as_slice() {
+                    names.insert(name.clone(), base + slot);
+                }
+            }
+            if storage.insert(name.to_owned(), names).is_some() {
+                return None;
+            }
+            plan.append(&format!("{name}::"), state);
+        }
+        let mut slots: Vec<_> = (0..plan.variables.len()).collect();
+        for (alias, package, name) in plan.imports.drain(..) {
+            let slot = *storage.get(&package)?.get(&name)?;
+            if plan.variables[alias].metadata != plan.variables[slot].metadata
+                || plan.variables[alias].kind != celox_design::DomainKind::Other
+            {
+                return None;
+            }
+            slots[alias] = slot;
+        }
+        // A ref actual or a hierarchical name can itself be an import.
+        // Host state addresses must resolve to the package in one lookup.
+        for owner in plan.bindings.values_mut() {
+            *owner = slots[*owner];
+        }
+        plan.bind_references(&slots);
+        Some(())
+    }
+
+    // Bind after linking the entire tree. Different instances of one
+    // specialization can refer to different objects in their parents.
+    fn bind_references(&self, plan: &mut Plan, root: ModuleId) -> Option<()> {
+        use celox_frontend_core::symbolic::artifact::HierarchicalStart;
+        let mut scopes = HashMap::default();
+        let mut scopes_in_order = std::iter::once((&[][..], 0, root)).collect::<Vec<_>>();
+        scopes.insert(&[][..], (0, root));
+        for (i, instance) in plan.instances.iter().enumerate() {
+            let (name, parent) = instance.path.split_last()?;
+            let (_, module) = scopes.get(parent)?;
+            let child = self.instances[module]
+                .instances()
+                .iter()
+                .find(|c| c.instance_name == name.0)?;
+            let id = *self.ids.get(&LoweredSvModuleKey::instance_key(child))?;
+            scopes.insert(instance.path.as_slice(), (i + 1, id));
+            scopes_in_order.push((instance.path.as_slice(), i + 1, id));
+        }
+        let find = |scope: usize, name: &str| {
+            let start = if scope == 0 {
+                0
+            } else {
+                plan.instances[scope - 1].first
+            };
+            let end = plan
+                .instances
+                .get(scope)
+                .map_or(plan.variables.len(), |i| i.first);
+            (start..end).find(|&i| plan.variables[i].path.first().is_some_and(|s| s == name))
+        };
+        let mut slots: Vec<usize> = (0..plan.variables.len()).collect();
+        let mut referenced_nets = HashMap::default();
+        for (path, scope, module) in scopes_in_order {
+            if let Some(instances) = self.virtual_instances {
+                // A specialization can be instantiated repeatedly. Bind
+                // its identity in this scope, before declaration initializers.
+                let start = if scope == 0 {
+                    0
+                } else {
+                    plan.instances[scope - 1].first
+                };
+                let end = plan
+                    .instances
+                    .get(scope)
+                    .map_or(plan.variables.len(), |i| i.first);
+                for address in start..end {
+                    let var = &plan.variables[address];
+                    let [name] = var.path.as_slice() else {
+                        continue;
+                    };
+                    if let Some(sv::VirtualInterfaceSignal::Identity { handle }) =
+                        sv::VirtualInterfaceSignal::of(name)
+                    {
+                        let value = instances.identity(path, handle)?;
+                        plan.initial.push(InitialStateValue {
+                            address,
+                            data: celox_design::InitialStateData::Packed {
+                                value: value.into(),
+                                mask: BigUint::default(),
+                                written_mask: (BigUint::from(1u8) << var.width) - 1u8,
+                            },
+                        });
+                    }
+                }
+            }
+            for reference in self
+                .references
+                .get(&module)
+                .into_iter()
+                .chain(self.virtual_references.get(&module))
+                .flatten()
+            {
+                if reference.signal.local || reference.signal.constant.is_some() {
+                    continue;
+                }
+                let mut target = match reference.start {
+                    HierarchicalStart::Root => Vec::new(),
+                    HierarchicalStart::Ancestor(levels) => {
+                        path[..path.len().checked_sub(levels)?].to_vec()
+                    }
+                };
+                target.extend(reference.path.iter().cloned());
+                let &(owner, id) = scopes.get(target.as_slice())?;
+                let (_, name) = reference.targets.iter().find(|(key, _)| *key == id)?;
+                let alias = find(scope, &reference.signal.name)?;
+                let slot = find(owner, name)?;
+                if plan.variables[alias].width != plan.variables[slot].width {
+                    return None;
+                }
+                if reference.signal.is_net {
+                    let (key, _) = self.ids.iter().find(|(_, target)| **target == id)?;
+                    let target = self.source(key)?;
+                    if let Some(kind) = target
+                        .signals()
+                        .iter()
+                        .find(|s| s.name() == name)
+                        .map(|s| s.net_resolution())
+                        .or_else(|| {
+                            target
+                                .ports()
+                                .iter()
+                                .find(|p| p.name() == name)
+                                .map(|p| p.net_resolution())
+                        })
+                    {
+                        referenced_nets.insert(slot, kind);
+                    }
+                }
+                slots[alias] = slot;
+            }
+        }
+        // Each ref formal names a variable in its parent. Follow these
+        // edges through other formals and hierarchical references before
+        // relocating any instructions, so every reader sees the same cell.
+        for (formal, actual) in std::mem::take(&mut plan.bindings) {
+            slots[formal] = actual;
+        }
+        for i in 0..slots.len() {
+            let mut owner = slots[i];
+            let mut remaining = slots.len();
+            while slots[owner] != owner {
+                owner = slots[owner];
+                remaining = remaining.checked_sub(1)?;
+            }
+            slots[i] = owner;
+        }
+        for (alias, &target) in slots.iter().enumerate() {
+            if alias == target {
+                continue;
+            }
+            // Ordinary wire inouts have collapsed to their final owner.
+            // Resolve the relocated drivers there so every formal reads
+            // the same value, including through nested port connections.
+            if plan.variables[alias].var_kind == VariableKind::Inout {
+                referenced_nets.insert(target, sv::ast::NetResolution::Wire);
+            }
+            let source = plan.variables[alias].metadata.clone();
+            if source.kind != celox_design::DomainKind::Other {
+                let actual = &mut plan.variables[target].metadata;
+                if actual.kind != celox_design::DomainKind::Other && actual.kind != source.kind {
+                    return None;
+                }
+                actual.kind = source.kind;
+                actual.type_kind = source.type_kind;
+                plan.variables[alias].metadata.kind = celox_design::DomainKind::Other;
+            }
+        }
+        // Literal-only initial blocks can initialize clocked storage.
+        // A write through a hierarchical name must follow the owner's
+        // declaration initializer, even if the parent was linked first.
+        let writes_foreign = |p: &celox_frontend_core::direct::Process| {
+            p.kind == celox_design::ProcessKind::Initializer && p.actions.iter().any(|action| {
+                matches!(action, celox_frontend_core::direct::Action::Assign(i, _) if slots[*i] != *i)
+            })
+        };
+        if plan.processes.iter().any(writes_foreign) {
+            plan.processes.sort_by_key(writes_foreign);
+            // The group key is the position of the first process in a
+            // program instance. Preserve membership across the move.
+            let mut programs = HashMap::default();
+            for (index, p) in plan.processes.iter_mut().enumerate() {
+                if let Some(group) = &mut p.program {
+                    *group = *programs.entry(*group).or_insert(index);
+                }
+            }
+        }
+        plan.bind_references(&slots);
+        direct::join_references(plan, &referenced_nets, self.four_state)
+    }
+
+    fn source(&self, key: &LoweredSvModuleKey) -> Option<&sv::ir::Module> {
+        let id = if key.interconnect_descriptor.is_empty() {
+            self.ids.get(key)?
+        } else {
+            self.ids.get(&cloned_from(key))?
+        };
+        self.resolved
+            .get(id)
+            .or_else(|| self.analyses.get(id))?
+            .modules()
+            .iter()
+            .find(|m| m.name() == key.name)
+    }
+
+    fn instance(
+        &self,
+        key: &LoweredSvModuleKey,
+        depth: usize,
+        properties: Shared<'_>,
+        design: &mut sv::Design,
+        nets: &ResolvedNets,
+        diagnostic: &mut Option<sv::AnalyzerError>,
+    ) -> Option<Plan> {
+        let Shared {
+            keys,
+            names: property_names,
+            time_format,
+        } = properties;
+        let resolved = nets.get(key);
+        let id = match resolved {
+            Some(graph) => graph.body,
+            None => *self.ids.get(key)?,
+        };
+        if depth >= self.ids.len() || !key.force_signals.is_empty() {
+            return None;
+        }
+        let module = self.source(key)?;
+        if depth == 0
+            && module
+                .ports()
+                .iter()
+                .any(|p| p.direction() == sv::ir::PortDirection::Inout)
+        {
+            return None;
+        }
+        if self.virtual_instances.is_none() && !module.interface_handles().is_empty() {
+            return None;
+        }
+        let shared;
+        let module = if keys.is_empty() {
+            module
+        } else {
+            shared = module.clone().with_shared_variables(
+                ff::PROPERTY_CHANGES,
+                property_names,
+                ff::PROPERTY_CHANGES_WIDTH,
+            );
+            &shared
+        };
+        let formatted;
+        let module = if time_format {
+            formatted = module.clone().with_shared_variables(
+                ff::TIME_FORMAT,
+                &[ff::TIME_FORMAT.to_owned()],
+                celox_design::time_format::WIDTH,
+            );
+            &formatted
+        } else {
+            module
+        };
+        // A blocking write from another instance can interleave a local
+        // nonblocking update to the same word. Keep the queued write's
+        // mask and position in the common process kernel.
+        let timed;
+        let module = if self.mode == Interpretation::Timed
+            && let Some(foreign) = self.foreign_writes.get(&id)
+            && !module.ff_processes().is_empty()
+        {
+            let shared = |process: &sv::ir::FfProcess| {
+                if process.is_always_ff() {
+                    return false;
+                }
+                let mut written = HashSet::default();
+                procedural::written_names_with_calls(module, process.body(), &mut written);
+                written.iter().any(|name| {
+                    foreign.contains_key(name)
+                        || self
+                            .references
+                            .get(&id)
+                            .is_some_and(|refs| refs.iter().any(|r| r.signal.name == *name))
+                })
+            };
+            timed = module.clone().run_edge_processes_as_processes(shared);
+            &timed
+        } else {
+            module
+        };
+        let children = match resolved {
+            Some(graph) => graph.instances.as_slice(),
+            None => self.instances.get(&id)?.instances(),
+        };
+        let mut plan = direct::lower_with(
+            module,
+            self.four_state,
+            self.mode,
+            self.allow_inferred_latches,
+            keys,
+            resolved,
+            diagnostic,
+            |ctx, plan| {
+                let mut indices = HashMap::default();
+                let union = |ty: &sv::ir::Type| {
+                    ty.tagged_identity().is_some() || ty.unpacked_union_port_type().is_some()
+                };
+                let has_union = !children.is_empty()
+                    && (module.ports().iter().any(|p| union(p.r#type()))
+                        || module.signals().iter().any(|s| union(s.r#type())));
+                for instance in children {
+                    // Static interface members use the ordinary port connections.
+                    // The separate interface actuals identify the home of %m
+                    // in imported tasks, which are checked at the call site.
+                    // Instance records arrive in increasing numeric index order,
+                    // independent of the declaration order used for port slices.
+                    let offset = indices.entry(&instance.instance_name).or_insert(0usize);
+                    if *offset >= instance.array_element.map_or(1, |(_, count)| count) {
+                        return None;
+                    }
+                    let index = instance.array_index_base.checked_add(*offset)?;
+                    *offset += 1;
+                    let key = LoweredSvModuleKey::instance_key(instance);
+                    let source = self.source(&key)?;
+                    // Bind patterns against the specialized formal type. Keep
+                    // ordinary connections borrowed throughout elaboration.
+                    let mut connections = expand_structure_connections(
+                        &instance.port_connections,
+                        module,
+                        source,
+                        Some(design),
+                    )
+                    .ok()?;
+                    if connections.iter().any(|conn| conn.bound_pattern.is_some()) {
+                        bind_port_patterns(connections.to_mut(), source, design).ok()?;
+                    }
+                    if has_union
+                        || source.ports().iter().any(|p| union(p.r#type()))
+                        || connections.iter().any(|c| c.union_actual.is_some())
+                    {
+                        check_union_port_connections(module, source, &connections, design).ok()?;
+                    }
+                    let child =
+                        self.instance(&key, depth + 1, properties, design, nets, ctx.diagnostic)?;
+                    connect(ctx, plan, child, source, &connections, instance, index)?;
+                }
+                Some(())
+            },
+        )?;
+        let base = self.modules.get(&key.name)?;
+        plan.scale = super::super::specialize::scope_time_scale(&base.packages, &base.name).ok()?;
+        Some(plan)
+    }
+}
+
+fn connect(
+    ctx: &mut direct::Context<'_>,
+    parent: &mut Plan,
+    mut child: Plan,
+    source: &sv::ir::Module,
+    connections: &[LoweredSvPortConnection],
+    instance: &LoweredSvInstance,
+    element: usize,
+) -> Option<()> {
+    let first_child = child
+        .instances
+        .first()
+        .map_or(child.variables.len(), |instance| instance.first);
+    let mut ports = child.variables[..first_child]
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| v.var_kind.is_port())
+        .map(|(i, v)| Some((v.path.first()?.as_str(), (i, None))))
+        .collect::<Option<HashMap<_, _>>>()?;
+    let base = parent.variables.len();
+    parent.bindings.extend(
+        child
+            .bindings
+            .drain()
+            .map(|(formal, actual)| (base + formal, base + actual)),
+    );
+    // Port expressions can register access checks. Their site indices must
+    // include earlier instances, and the child is relocated after these sites.
+    std::mem::swap(&mut ctx.sites, &mut parent.sites);
+    for conn in connections {
+        let (index, connected) = ports.get_mut(conn.formal.as_str())?;
+        if connected.replace(conn.actual_expr.is_some()).is_some() {
+            return None;
+        }
+        let index = *index;
+        let port = &child.variables[index];
+        if port.var_kind == VariableKind::Inout {
+            // Collapse equivalent ordinary wires before scheduling, including
+            // reads back through nested inouts. Interconnects have their own
+            // resolution rules and retain separate driver contributions.
+            let Some(expr) = &conn.actual_expr else {
+                continue;
+            };
+            if let sv::ir::Expr::Ident(name) = expr {
+                use sv::ast::NetResolution::Wire;
+                let formal = source.ports().iter().find(|p| p.name() == conn.formal)?;
+                let wire = ctx.module.signals().iter().any(|s| {
+                    s.name() == name
+                        && s.is_net()
+                        && s.net_resolution() == Wire
+                        && !s.is_interconnect()
+                }) || ctx.module.ports().iter().any(|p| {
+                    p.name() == name
+                        && p.is_net()
+                        && p.net_resolution() == Wire
+                        && !p.is_interconnect()
+                });
+                if wire
+                    && formal.is_net()
+                    && formal.net_resolution() == Wire
+                    && !formal.is_interconnect()
+                {
+                    let actual = ctx.lookup(name)?;
+                    let net = &parent.variables[actual];
+                    if net.width != port.width
+                        || !net.array_dims.is_empty()
+                        || !port.array_dims.is_empty()
+                    {
+                        return None;
+                    }
+                    parent.bindings.insert(base + index, actual);
+                    continue;
+                }
+            }
+            // A driver-only inout contributes its own value to the
+            // connected net. A child reading the resolved net needs the
+            // reverse dependency too.
+            let names = ctx.interconnects?;
+            if !reads_interconnect(conn.actual_expr.as_ref()?, &|n| names.contains(n))
+                || !child.ff.is_empty()
+                || !child.processes.is_empty()
+            {
+                return None;
+            }
+            let mut read = false;
+            let mut driven = false;
+            for stmt in &child.comb {
+                stmt.visit(&mut |i| read |= i == index, &mut |i| driven |= i == index);
+            }
+            if read || !driven {
+                return None;
+            }
+        }
+        let Some(expr) = &conn.actual_expr else {
+            // Explicitly open inputs use the same default as omitted inputs.
+            continue;
+        };
+        // Whole unpacked arrays need equal element counts in each
+        // dimension and equivalent element types (IEEE 1800-2023 7.6).
+        // Equal total widths alone would silently reinterpret the bits.
+        // Keep the normal diagnostics for packed-to-unpacked extensions.
+        let actual = match expr {
+            sv::ir::Expr::Ident(name) => ctx.lookup(name),
+            _ => None,
+        };
+        if port.var_kind == VariableKind::Ref {
+            // The common ref-port analysis validates equivalent types,
+            // constness and conflicting writes across all instances.
+            parent.bindings.insert(base + index, actual?);
+            continue;
+        }
+        if let Some((position, count)) = instance.array_element {
+            let i = actual?;
+            let var = &parent.variables[i];
+            if var.width != port.width {
+                if port.width.checked_mul(count)? != var.width || !port.array_dims.is_empty() {
+                    return None;
+                }
+                let lsb = super::super::instances::element_lsb(
+                    &var.array_dims,
+                    &var.packed_ranges,
+                    position,
+                    count,
+                    port.width,
+                )?;
+                let port_id = base + index;
+                let stmt = match port.var_kind {
+                    VariableKind::Input => {
+                        let value = Expr {
+                            width: var.width,
+                            signed: var.signed,
+                            op: Op::Read(i),
+                        };
+                        Stmt::Assign(
+                            port_id,
+                            Expr {
+                                width: port.width,
+                                signed: false,
+                                op: Op::Select(Box::new(value), lsb),
+                            },
+                        )
+                    }
+                    VariableKind::Output => {
+                        let sv::ir::Expr::Ident(name) = expr else {
+                            return None;
+                        };
+                        ctx.target(name, direct::Driver::Continuous)?;
+                        let offset = Expr {
+                            width: 128,
+                            signed: true,
+                            op: Op::Const(lsb.into(), 0u8.into()),
+                        };
+                        let value = Expr {
+                            width: port.width,
+                            signed: port.signed,
+                            op: Op::Read(port_id),
+                        };
+                        Stmt::Store(i, offset, port.width, value)
+                    }
+                    _ => return None,
+                };
+                parent.comb.push(stmt);
+                continue;
+            }
+        }
+        if let Some(i) = actual {
+            let var = &parent.variables[i];
+            if (!port.array_dims.is_empty() || !var.array_dims.is_empty())
+                && (port.array_dims != var.array_dims
+                    || port.width != var.width
+                    || port.signed != var.signed
+                    || port.is_4state != var.is_4state)
+            {
+                return None;
+            }
+        } else if !port.array_dims.is_empty() && port.var_kind == VariableKind::Input {
+            use sv::ir::ArrayAssignmentValue::FixedUnpacked;
+            let target = FixedUnpacked {
+                bits: port.width as u128,
+                packed_elements: match port.array_dims.as_slice() {
+                    [count] => Some(*count as u128),
+                    _ => None,
+                },
+            };
+            // A bound assignment pattern already has the specialized
+            // formal's shape. Like note_packed_to_unpacked_port, only
+            // diagnose a conversion for a typed array operand.
+            if conn
+                .array_operand
+                .as_ref()
+                .is_some_and(|operand| operand.value.uses_packed_to_unpacked_extension(target))
+            {
+                return None;
+            }
+        }
+        let port_id = base + index;
+        let precision = match port.type_kind {
+            PortTypeKind::Real => Some(celox_design::FloatPrecision::F64),
+            PortTypeKind::ShortReal => Some(celox_design::FloatPrecision::F32),
+            _ => None,
+        };
+        // Elements of a heterogeneous interconnect array use a shared
+        // bit representation even when this particular port carries a real.
+        let precision = precision.filter(|_| {
+            ctx.precision(expr).is_some()
+                || !ctx
+                    .interconnects
+                    .is_some_and(|names| reads_interconnect(expr, &|n| names.contains(n)))
+        });
+        let stmt = match port.var_kind {
+            VariableKind::Input => {
+                Stmt::Assign(port_id, ctx.port_input(expr, port.width, precision)?)
+            }
+            VariableKind::Output | VariableKind::Inout => {
+                let value = Expr {
+                    width: port.width,
+                    signed: port.signed,
+                    op: Op::Read(port_id),
+                };
+                ctx.port_output(expr, value, precision)?
+            }
+            _ => return None,
+        };
+        parent.comb.push(stmt);
+    }
+    std::mem::swap(&mut ctx.sites, &mut parent.sites);
+    // Declaration binding has already evaluated each default with the
+    // child's parameter overrides. Undriven inputs without defaults see Z.
+    for (index, port) in child.variables[..first_child].iter().enumerate() {
+        if !matches!(
+            port.var_kind,
+            VariableKind::Input | VariableKind::Ref | VariableKind::Inout
+        ) || ports.get(port.path.first()?.as_str())?.1 == Some(true)
+        {
+            continue;
+        }
+        if port.var_kind == VariableKind::Ref {
+            return None;
+        }
+        if port.var_kind == VariableKind::Inout {
+            let mut driven = false;
+            for stmt in &child.comb {
+                stmt.visit(&mut |_| {}, &mut |i| driven |= i == index);
+            }
+            if driven || parent.bindings.values().any(|&slot| slot == base + index) {
+                continue;
+            }
+        }
+        let formal = source.ports().iter().find(|p| p.name() == port.path[0])?;
+        let (value, mask) = if formal.default().is_some() {
+            let init = child.initial.iter().find(|init| init.address == index)?;
+            let InitialStateData::Packed { value, mask, .. } = &init.data else {
+                return None;
+            };
+            (value.clone(), mask.clone())
+        } else {
+            (BigUint::default(), (BigUint::from(1u8) << port.width) - 1u8)
+        };
+        parent.comb.push(Stmt::Assign(
+            base + index,
+            Expr {
+                width: port.width,
+                signed: port.signed,
+                op: Op::Const(value, mask),
+            },
+        ));
+    }
+    if instance.array_element.is_some() {
+        let first = parent.instances.len();
+        let name = &instance.instance_name;
+        parent.append(&format!("{name}[{element}]"), child);
+        parent.instances[first].indexed = true;
+        for record in &mut parent.instances[first..] {
+            record.path[0] = (name.clone(), element);
+        }
+    } else {
+        parent.append(&instance.instance_name, child);
+    }
+    Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lower_rtl(source: &str) -> Result<Lowered<ScheduledRtlOutput>, FrontendError> {
+        lower_sources(
+            &[(source, Path::new("ports.sv"))],
+            "Top",
+            &[],
+            &[],
+            &[],
+            true,
+            Default::default,
+            &Default::default(),
+            None,
+            false,
+            &mut Vec::new(),
+            Default::default(),
+            &[],
+            Interpretation::Rtl,
+        )
+    }
+
+    #[test]
+    fn direct_instance_array_paths_keep_declared_indices() {
+        let source = "module Cell(input wire a, output wire y);
+                          assign y = ~a;
+                      endmodule
+                      module Top(input logic [1:0] a, output wire [1:0] y);
+                          Cell cells[4:3](a, y);
+                      endmodule";
+        let Lowered::Direct(plan) = lower_rtl(source).unwrap() else {
+            panic!("static module arrays should use the direct plan");
+        };
+        assert_eq!(plan.instances.len(), 2);
+        for (index, instance) in plan.instances.iter().enumerate() {
+            assert!(instance.indexed);
+            assert_eq!(instance.path, [("cells".into(), index + 3)]);
+        }
+    }
+
+    #[test]
+    fn direct_static_interface_clock_follows_the_external_input() {
+        let source = "interface Bus(input logic clk);
+                          modport reader(input clk);
+                      endinterface
+                      module Sample(Bus.reader bus, output logic q);
+                          always_ff @(posedge bus.clk) q <= ~q;
+                      endmodule
+                      module Top(input logic clk, output logic q);
+                          Bus bus(clk);
+                          Sample u(bus, q);
+                      endmodule";
+        let Lowered::Direct(plan) = lower_rtl(source).unwrap() else {
+            panic!("static interface ports should use the direct plan");
+        };
+        let [(clock, _)] = plan.ff.as_slice() else {
+            panic!("expected a single clocked block");
+        };
+        assert_eq!(plan.variables[*clock].path, ["clk"]);
+        assert!(*clock < plan.instances[0].first);
+    }
+
+    #[test]
+    fn untimed_level_controls_keep_whole_identifiers_and_explicit_bit_ranges() {
+        let source = "module Child(input logic [3:0] x, output logic y, q);
+                          always @(x[1]) y = x[1];
+                          always @* if (x[0]) q = ~q;
+                      endmodule
+                      module Top(input logic [3:0] a, output logic b, c);
+                          Child u(.x(a), .y(b), .q(c));
+                      endmodule";
+        let Lowered::Direct(plan) = lower_rtl(source).unwrap() else {
+            panic!("RTL level controls should not require timed simulation")
+        };
+        assert!(plan.processes.is_empty());
+        let base = plan.instances[0].first;
+        let controls: Vec<_> = plan
+            .comb
+            .iter()
+            .filter_map(|stmt| match stmt {
+                Stmt::OnChange(terms, _, _) => Some(terms.as_slice()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(controls.len(), 2);
+        assert!(controls.contains(&[(base, 1, 1)].as_slice()));
+        assert!(controls.contains(&[(base, 0, 4), (base + 2, 0, 1)].as_slice()));
+        // The input port driver must settle before either guard is sampled.
+        assert!(matches!(plan.comb.first(), Some(Stmt::Assign(i, _)) if *i == base));
+    }
+
+    #[test]
+    fn direct_interconnect_binds_only_the_connected_array_element() {
+        let source = "module Source(output logic [6:0] data);
+                          assign data = 7'h57;
+                      endmodule
+                      module Sink(input logic [6:0] data, output logic [6:0] y);
+                          assign y = data;
+                      endmodule
+                      module Top(output logic [6:0] y);
+                          interconnect bus[2];
+                          Source send(bus[0]);
+                          Sink recv(bus[0], y);
+                      endmodule";
+        let Lowered::Direct(plan) = lower_rtl(source).unwrap() else {
+            panic!("expected a direct interconnect");
+        };
+        let bus = plan.variables.iter().find(|v| v.path == ["bus"]).unwrap();
+        assert_eq!(bus.width, 14);
+        assert_eq!(bus.array_dims, [2]);
+    }
+
+    #[test]
+    fn direct_pattern_binds_against_the_specialized_array_port() {
+        let source = "module Child #(parameter N=2)(input logic [3:0] a [N], output logic [3:0] y);
+                          assign y = a[N-1];
+                      endmodule
+                      module Top(input logic [3:0] x, output logic [3:0] y);
+                          Child #(.N(3)) u(.a('{0, 1, x}), .y(y));
+                      endmodule";
+        assert!(matches!(lower_rtl(source), Ok(Lowered::Direct(_))));
+    }
+
+    #[test]
+    fn direct_array_ports_require_equivalent_elements_and_matching_counts() {
+        let lower = |actual: &str| {
+            let source = format!(
+                "module Child(input logic signed [7:0] a [2], output logic [7:0] y);
+                     assign y = a[0];
+                 endmodule
+                 module Top(input {actual}, output logic [7:0] y);
+                     Child u(.a(a), .y(y));
+                 endmodule"
+            );
+            lower_rtl(&source)
+        };
+        // The bounds may differ as long as each dimension has the same count.
+        assert!(matches!(
+            lower("logic signed [7:0] a [3:2]"),
+            Ok(Lowered::Direct(_))
+        ));
+        for actual in [
+            "logic [7:0] a [2]",
+            "bit signed [7:0] a [2]",
+            "logic signed [3:0] a [4]",
+            "logic signed [7:0] a [1][2]",
+        ] {
+            let error = lower(actual).err().expect("incompatible array port");
+            assert!(
+                error.to_string().contains("not assignment compatible"),
+                "{error}"
+            );
+        }
+    }
+}

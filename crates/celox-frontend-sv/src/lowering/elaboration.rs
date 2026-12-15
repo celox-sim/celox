@@ -89,7 +89,7 @@ pub(crate) fn elaborate_instances(
                 array_element_connections(
                     &authored_connections,
                     Some(design),
-                    child,
+                    (&child.signal_names, &child.variables),
                     position,
                     count,
                     &parent_variables,
@@ -111,7 +111,7 @@ pub(crate) fn elaborate_instances(
         }
         // Patterns are bound in the context of a single formal and are
         // shared by the instances of an array.
-        bind_port_patterns(&mut connections, child, design)?;
+        bind_port_patterns(&mut connections, &child.source, design)?;
         check_union_port_connections(&lowered.source, &child.source, &connections, design)?;
         ensure_parent_output_signals(
             module,
@@ -1114,30 +1114,6 @@ fn note_packed_to_unpacked_port(
     }
 }
 
-/// Whether `expr` reads a generic interconnect variable of the parent
-/// (6.6.8): its bits already carry the connected port's type, so a real
-/// port connected through it exchanges raw bits, not a converted value.
-fn reads_interconnect(
-    expr: &sv::ir::Expr,
-    parent_signal_names: &VariableNames,
-    interconnect_ids: &HashSet<SourceVarId>,
-) -> bool {
-    match expr {
-        sv::ir::Expr::Ident(name) => parent_signal_names
-            .get(name)
-            .is_some_and(|id| interconnect_ids.contains(id)),
-        sv::ir::Expr::Select { expr, .. }
-        | sv::ir::Expr::Resize { expr, .. }
-        | sv::ir::Expr::Unary { expr, .. } => {
-            reads_interconnect(expr, parent_signal_names, interconnect_ids)
-        }
-        sv::ir::Expr::Concat(parts) => parts
-            .iter()
-            .any(|part| reads_interconnect(part, parent_signal_names, interconnect_ids)),
-        _ => false,
-    }
-}
-
 fn lower_port_connections(
     arena: &mut SLTNodeArena<SourceVarId>,
     paths: &mut Vec<LogicPath<SourceVarId>>,
@@ -1198,8 +1174,11 @@ fn lower_port_connections(
                     let actual = connection.map_or("", |item| item.actual.as_str());
                     let to = child_var.float;
                     let from = if to.is_some()
-                        && reads_interconnect(&actual_expr, parent_signal_names, interconnect_ids)
-                    {
+                        && reads_interconnect(&actual_expr, &|name| {
+                            parent_signal_names
+                                .get(name)
+                                .is_some_and(|id| interconnect_ids.contains(id))
+                        }) {
                         // The interconnect carries the port's own bits.
                         to
                     } else {

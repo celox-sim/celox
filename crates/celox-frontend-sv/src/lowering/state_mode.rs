@@ -9,8 +9,22 @@ pub(super) fn expr_for_state_mode(
     expr: &sv::ir::Expr,
     four_state: bool,
 ) -> std::borrow::Cow<'_, sv::ir::Expr> {
+    expr_for_state_mode_with_patterns(expr, four_state, false)
+}
+
+/// The direct interpreter evaluates wildcard comparisons itself. Keep the
+/// literal masks of their patterns until it has evaluated the comparison.
+pub(super) fn expr_for_state_mode_with_patterns(
+    expr: &sv::ir::Expr,
+    four_state: bool,
+    preserve_patterns: bool,
+) -> std::borrow::Cow<'_, sv::ir::Expr> {
     if needs_state_mode_rewrite(expr, four_state) {
-        std::borrow::Cow::Owned(rewrite_expr_for_state_mode(expr, four_state))
+        std::borrow::Cow::Owned(rewrite_expr_for_state_mode(
+            expr,
+            four_state,
+            preserve_patterns,
+        ))
     } else {
         std::borrow::Cow::Borrowed(expr)
     }
@@ -49,7 +63,14 @@ pub(super) fn needs_state_mode_rewrite(expr: &sv::ir::Expr, four_state: bool) ->
     }
 }
 
-fn rewrite_expr_for_state_mode(expr: &sv::ir::Expr, four_state: bool) -> sv::ir::Expr {
+fn rewrite_expr_for_state_mode(
+    expr: &sv::ir::Expr,
+    four_state: bool,
+    preserve_patterns: bool,
+) -> sv::ir::Expr {
+    let rewrite = |operand: &sv::ir::Expr, mode| {
+        rewrite_expr_for_state_mode(operand, mode, preserve_patterns)
+    };
     match expr {
         sv::ir::Expr::Mux {
             then_expr,
@@ -70,7 +91,7 @@ fn rewrite_expr_for_state_mode(expr: &sv::ir::Expr, four_state: bool) -> sv::ir:
                 else {
                     unreachable!()
                 };
-                let else_expr = rewrite_expr_for_state_mode(else_expr, four_state);
+                let else_expr = rewrite(else_expr, four_state);
                 // The unknown result has the width and signedness of the
                 // division: an X operand makes the whole sum X (IEEE 1800-2023
                 // 11.4.3), and `'x` alone would make the result unsigned.
@@ -87,12 +108,12 @@ fn rewrite_expr_for_state_mode(expr: &sv::ir::Expr, four_state: bool) -> sv::ir:
                     _ => sv::ir::Expr::Literal("'x".to_string()),
                 };
                 sv::ir::Expr::Mux {
-                    condition: Box::new(rewrite_expr_for_state_mode(condition, four_state)),
+                    condition: Box::new(rewrite(condition, four_state)),
                     then_expr: Box::new(unknown),
                     else_expr: Box::new(else_expr),
                 }
             } else {
-                rewrite_expr_for_state_mode(else_expr, four_state)
+                rewrite(else_expr, four_state)
             }
         }
         sv::ir::Expr::Literal(literal) if !four_state && expr_is_unknown_literal(expr) => {
@@ -112,36 +133,30 @@ fn rewrite_expr_for_state_mode(expr: &sv::ir::Expr, four_state: bool) -> sv::ir:
             lsb,
             signed,
         } => sv::ir::Expr::Select {
-            expr: Box::new(rewrite_expr_for_state_mode(expr, four_state)),
+            expr: Box::new(rewrite(expr, four_state)),
             msb: msb.clone(),
             lsb: lsb.clone(),
             signed: *signed,
         },
-        sv::ir::Expr::Concat(parts) => sv::ir::Expr::Concat(
-            parts
-                .iter()
-                .map(|part| rewrite_expr_for_state_mode(part, four_state))
-                .collect(),
-        ),
+        sv::ir::Expr::Concat(parts) => {
+            sv::ir::Expr::Concat(parts.iter().map(|part| rewrite(part, four_state)).collect())
+        }
         sv::ir::Expr::RepeatConcat { count, parts } => sv::ir::Expr::RepeatConcat {
             count: count.clone(),
-            parts: parts
-                .iter()
-                .map(|part| rewrite_expr_for_state_mode(part, four_state))
-                .collect(),
+            parts: parts.iter().map(|part| rewrite(part, four_state)).collect(),
         },
         sv::ir::Expr::Resize {
             expr,
             width,
             signed,
         } => sv::ir::Expr::Resize {
-            expr: Box::new(rewrite_expr_for_state_mode(expr, four_state)),
+            expr: Box::new(rewrite(expr, four_state)),
             width: *width,
             signed: *signed,
         },
         sv::ir::Expr::Unary { op, expr } => sv::ir::Expr::Unary {
             op: *op,
-            expr: Box::new(rewrite_expr_for_state_mode(expr, four_state)),
+            expr: Box::new(rewrite(expr, four_state)),
         },
         sv::ir::Expr::Binary { left, op, right }
             if !four_state && matches!(op, sv::ir::BinaryOp::EqCase | sv::ir::BinaryOp::NeCase) =>
@@ -149,31 +164,40 @@ fn rewrite_expr_for_state_mode(expr: &sv::ir::Expr, four_state: bool) -> sv::ir:
             // Storage remains two-state; exact comparison operands retain
             // literal X/Z until value and mask are compared (11.4.5).
             sv::ir::Expr::Binary {
-                left: Box::new(rewrite_expr_for_state_mode(left, true)),
+                left: Box::new(rewrite(left, true)),
                 op: *op,
-                right: Box::new(rewrite_expr_for_state_mode(right, true)),
+                right: Box::new(rewrite(right, true)),
             }
         }
         sv::ir::Expr::Binary { left, op, right } => sv::ir::Expr::Binary {
-            left: Box::new(rewrite_expr_for_state_mode(left, four_state)),
+            left: Box::new(rewrite(left, four_state)),
             op: *op,
-            right: Box::new(rewrite_expr_for_state_mode(right, four_state)),
+            right: Box::new(rewrite(
+                right,
+                four_state
+                    || preserve_patterns
+                        && matches!(
+                            op,
+                            sv::ir::BinaryOp::EqWildcard | sv::ir::BinaryOp::NeWildcard
+                        ),
+            )),
         },
         sv::ir::Expr::Mux {
             condition,
             then_expr,
             else_expr,
         } => sv::ir::Expr::Mux {
-            condition: Box::new(rewrite_expr_for_state_mode(condition, four_state)),
-            then_expr: Box::new(rewrite_expr_for_state_mode(then_expr, four_state)),
-            else_expr: Box::new(rewrite_expr_for_state_mode(else_expr, four_state)),
+            condition: Box::new(rewrite(condition, four_state)),
+            then_expr: Box::new(rewrite(then_expr, four_state)),
+            else_expr: Box::new(rewrite(else_expr, four_state)),
         },
         sv::ir::Expr::Inside { expr, items } => sv::ir::Expr::Inside {
-            expr: Box::new(rewrite_expr_for_state_mode(expr, four_state)),
+            expr: Box::new(rewrite(expr, four_state)),
             items: items
                 .iter()
                 .map(|item| {
-                    item.map(&mut |operand| rewrite_expr_for_state_mode(operand, four_state))
+                    let pattern = preserve_patterns && matches!(item, sv::ir::InsideItem::Value(_));
+                    item.map(&mut |operand| rewrite(operand, four_state || pattern))
                 })
                 .collect(),
         },
@@ -186,10 +210,7 @@ fn rewrite_expr_for_state_mode(expr: &sv::ir::Expr, four_state: bool) -> sv::ir:
             callee: callee.clone(),
             args: args
                 .iter()
-                .map(|arg| {
-                    arg.as_ref()
-                        .map(|arg| rewrite_expr_for_state_mode(arg, four_state))
-                })
+                .map(|arg| arg.as_ref().map(|arg| rewrite(arg, four_state)))
                 .collect(),
         },
     }

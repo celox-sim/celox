@@ -85,17 +85,7 @@ pub(super) fn relocate_timing(
                     .zip(paths.get(&instance))
                     .and_then(|(home, path)| homes.resolve(path, &home))
                 {
-                    site.scope = match site.scope.take() {
-                        Some(celox_design::FormatScope::Absolute(name)) => {
-                            Some(celox_design::FormatScope::Absolute(name))
-                        }
-                        Some(celox_design::FormatScope::Relative(path)) if !path.is_empty() => {
-                            Some(celox_design::FormatScope::Absolute(format!(
-                                "{name}.{path}"
-                            )))
-                        }
-                        _ => Some(celox_design::FormatScope::Absolute(name)),
-                    };
+                    crate::shared::scopes::bind_scope(&mut site, name);
                 }
                 site
             }));
