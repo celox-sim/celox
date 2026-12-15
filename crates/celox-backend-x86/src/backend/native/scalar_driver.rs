@@ -1,0 +1,633 @@
+//! Small, straight-line four-state expressions for demand-compiled drivers.
+//!
+//! Emit directly into the state ABI. A value is a pair of right-justified
+//! data and X/Z mask words. Save keeps a left operand across evaluation of
+//! its right operand. The innermost pair stays in registers.
+//!
+//! These entries have no calls, branches out of the expression, or relocations.
+use super::jit_mem::JitCode;
+use iced_x86::{IcedError, code_asm::*};
+
+#[derive(Clone, Copy)]
+pub enum Operation {
+    Constant(u64, u64),
+    Read(i32, i32, u8),
+    Truncate(u8),
+    Shift(u8),
+    Sign(u8),
+    Save,
+    And,
+    Or,
+    Compare { not: bool, case: bool },
+    Not,
+    Invert,
+    Concat(u8),
+    Select,
+    Add,
+    Sub,
+    Mul,
+    Xor,
+}
+
+impl Operation {
+    fn operands(self) -> usize {
+        use Operation::*;
+        match self {
+            Constant(..) | Read(..) => 0,
+            Save | Truncate(_) | Shift(_) | Sign(_) | Not | Invert => 1,
+            Add | Sub | Mul | Xor | And | Or | Compare { .. } | Concat(_) => 2,
+            Select => 3,
+        }
+    }
+}
+
+// Fail closed on incomplete expressions, unmatched saves or a memory
+// access outside this image. Count the actual machine loads, including
+// any bytes discarded by a following truncate.
+fn valid(ops: &[Operation], size: usize) -> bool {
+    use Operation::*;
+    if ops.len() > 256 || size > i32::MAX as usize {
+        return false;
+    }
+    let mut live = false;
+    let mut saved = 0;
+    for (i, &op) in ops.iter().enumerate() {
+        let n = op.operands();
+        if live != (n != 0) || saved < n.saturating_sub(1) {
+            return false;
+        }
+        saved -= n.saturating_sub(1);
+        live = !matches!(op, Save);
+        match op {
+            Save => saved += 1,
+            Truncate(w) | Sign(w) if !(1..=64).contains(&w) => return false,
+            Shift(n) | Concat(n) if n >= 64 => return false,
+            Read(offset, plane, shift) => {
+                if offset < 0 || plane < 0 || shift >= 64 {
+                    return false;
+                }
+                let Some(bytes) = load_size(ops.get(i + 1), shift) else {
+                    return false;
+                };
+                if offset as usize + plane as usize + bytes as usize > size {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    live && saved == 0
+}
+
+fn load_size(next: Option<&Operation>, shift: u8) -> Option<u8> {
+    match next {
+        Some(Operation::Truncate(w)) if (1..=64 - shift).contains(w) => {
+            Some((w + shift).div_ceil(8).next_power_of_two())
+        }
+        Some(Operation::Truncate(_)) => None,
+        _ => Some(8),
+    }
+}
+
+/// Compile one complete store. The caller of the resulting entry must
+/// own an exclusive image at least `size` bytes long.
+pub fn compile(ops: &[Operation], to: usize, bytes: usize, size: usize) -> Option<JitCode> {
+    if !matches!(bytes, 1 | 2 | 4 | 8) || to.checked_add(2 * bytes)? > size || !valid(ops, size) {
+        return None;
+    }
+    let code = build(ops, to as i32, bytes as i32).ok()?;
+    JitCode::new_named_profiled(&code, "celox_scalar_driver", false).ok()
+}
+fn build(ops: &[Operation], to: i32, bytes: i32) -> Result<Vec<u8>, IcedError> {
+    let mut a = CodeAssembler::new(64)?;
+    emit(&mut a, ops)?;
+    let dst = rdi + to;
+    if bytes < 8 {
+        // Expressions can carry high payload bits (e.g. an overflowing
+        // add or bitwise inversion). Never pack them into the mask.
+        let width = (bytes * 8) as u8;
+        if !matches!(ops.last(), Some(Operation::Truncate(w)) if *w<=width) {
+            emit(&mut a, &[Operation::Truncate(width)])?;
+        }
+        a.shl(rdx, bytes as u32 * 8)?;
+        a.or(rax, rdx)?;
+    }
+    match bytes {
+        1 => a.mov(word_ptr(dst), ax)?,
+        2 => a.mov(dword_ptr(dst), eax)?,
+        4 => a.mov(qword_ptr(dst), rax)?,
+        8 => {
+            a.mov(qword_ptr(dst), rax)?;
+            a.mov(qword_ptr(dst + 8), rdx)?;
+        }
+        _ => unreachable!(),
+    }
+    a.xor(eax, eax)?;
+    a.ret()?;
+    a.assemble(0)
+}
+fn emit(a: &mut CodeAssembler, ops: &[Operation]) -> Result<(), IcedError> {
+    // rdi points at the state. rdx:rax holds the current mask and
+    // payload. rsi:rcx holds the saved operand when it fits.
+    let mut saved = false;
+    for (at, &op) in ops.iter().enumerate() {
+        use Operation::*;
+        if op.operands() >= 2 {
+            if saved {
+                saved = false;
+            } else {
+                a.pop(rsi)?;
+                a.pop(rcx)?;
+            }
+        }
+        match op {
+            Constant(value, mask) => {
+                if value == 0 {
+                    a.xor(eax, eax)?;
+                } else {
+                    a.mov(rax, value)?;
+                }
+                if mask == 0 {
+                    a.xor(edx, edx)?;
+                } else {
+                    a.mov(rdx, mask)?;
+                }
+            }
+            Read(offset, plane, shift) => {
+                let size = load_size(ops.get(at + 1), shift).expect("validated load");
+                let packed = plane == i32::from(size) && size <= 4;
+                match if packed { size * 2 } else { size } {
+                    1 => a.movzx(eax, byte_ptr(rdi + offset))?,
+                    2 => a.movzx(eax, word_ptr(rdi + offset))?,
+                    4 => a.mov(eax, dword_ptr(rdi + offset))?,
+                    _ => a.mov(rax, qword_ptr(rdi + offset))?,
+                }
+                if packed {
+                    a.mov(rdx, rax)?;
+                    a.shr(rdx, u32::from(size) * 8)?;
+                } else if plane != 0 {
+                    match size {
+                        1 => a.movzx(edx, byte_ptr(rdi + offset + plane))?,
+                        2 => a.movzx(edx, word_ptr(rdi + offset + plane))?,
+                        4 => a.mov(edx, dword_ptr(rdi + offset + plane))?,
+                        _ => a.mov(rdx, qword_ptr(rdi + offset + plane))?,
+                    }
+                } else {
+                    a.xor(edx, edx)?;
+                }
+                if shift > 0 {
+                    a.shr(rax, u32::from(shift))?;
+                    if plane != 0 {
+                        a.shr(rdx, u32::from(shift))?;
+                    }
+                }
+            }
+            Save => {
+                debug_assert!(!saved);
+                saved = ops[at + 1..]
+                    .iter()
+                    .find(|op| matches!(op, Save) || op.operands() >= 2)
+                    .is_some_and(|op| !matches!(op, Save));
+                if saved {
+                    a.mov(rcx, rax)?;
+                    a.mov(rsi, rdx)?;
+                } else {
+                    a.push(rax)?;
+                    a.push(rdx)?;
+                }
+            }
+            Truncate(width) => {
+                let m = u64::MAX >> (64 - width);
+                if width < 32 {
+                    a.and(eax, m as u32)?;
+                    a.and(edx, m as u32)?;
+                } else if width == 32 {
+                    a.mov(eax, eax)?;
+                    a.mov(edx, edx)?;
+                } else if width != 64 {
+                    a.mov(r10, m)?;
+                    a.and(rax, r10)?;
+                    a.and(rdx, r10)?;
+                }
+            }
+            Add | Sub | Mul => {
+                match op {
+                    Add => a.add(rax, rcx)?,
+                    Sub => {
+                        a.sub(rcx, rax)?;
+                        a.mov(rax, rcx)?;
+                    }
+                    _ => a.imul_2(rax, rcx)?,
+                }
+                a.or(rdx, rsi)?;
+                a.neg(rdx)?;
+                a.sbb(rdx, rdx)?;
+                a.or(rax, rdx)?;
+            }
+            Xor => {
+                a.xor(rax, rcx)?;
+                a.or(rdx, rsi)?;
+                a.or(rax, rdx)?;
+            }
+            Sign(n) => {
+                if n == 1 {
+                    a.neg(rax)?;
+                    a.neg(rdx)?;
+                } else {
+                    let s = 64 - u32::from(n);
+                    a.shl(rax, s)?;
+                    a.sar(rax, s)?;
+                    a.shl(rdx, s)?;
+                    a.sar(rdx, s)?;
+                }
+            }
+            Shift(n) => {
+                a.shr(rax, u32::from(n))?;
+                a.shr(rdx, u32::from(n))?;
+            }
+            Invert => {
+                a.not(rax)?;
+                a.or(rax, rdx)?;
+            }
+            Not => {
+                // !0=1, !1=0, !X=!Z=X. The operand here is one bit.
+                a.xor(eax, 1)?;
+                a.or(eax, edx)?;
+            }
+            And | Or => {
+                // Use the upper and lower bounds of the set of possible values.
+                // The payload holds possible ones. The second word holds definite ones.
+                // Their difference gives the mask, normalizing X and Z to X.
+                a.or(rax, rdx)?;
+                a.or(rcx, rsi)?;
+                a.xor(rdx, rax)?;
+                a.xor(rsi, rcx)?;
+                if matches!(op, And) {
+                    a.and(rax, rcx)?;
+                    a.and(rdx, rsi)?;
+                } else {
+                    a.or(rax, rcx)?;
+                    a.or(rdx, rsi)?;
+                }
+                a.xor(rdx, rax)?;
+            }
+            Compare { not, case } => {
+                a.xor(rax, rcx)?;
+                a.xor(r8d, r8d)?;
+                if case {
+                    a.xor(rdx, rsi)?;
+                    a.or(rax, rdx)?;
+                } else {
+                    a.or(rdx, rsi)?;
+                    a.mov(r9, rdx)?;
+                    a.not(r9)?;
+                    a.and(rax, r9)?;
+                }
+                if not {
+                    a.setne(r8b)?;
+                } else {
+                    a.sete(r8b)?;
+                }
+                if case {
+                    a.xor(edx, edx)?;
+                } else {
+                    a.test(rax, rax)?;
+                    a.sete(cl)?;
+                    a.test(rdx, rdx)?;
+                    a.setne(dl)?;
+                    a.and(dl, cl)?;
+                    a.movzx(edx, dl)?;
+                    a.or(r8d, edx)?;
+                }
+                a.mov(eax, r8d)?;
+            }
+            Concat(n) => {
+                a.shl(rcx, u32::from(n))?;
+                a.shl(rsi, u32::from(n))?;
+                a.or(rax, rcx)?;
+                a.or(rdx, rsi)?;
+            }
+            Select => {
+                // Merge under an ambiguous condition (IEEE 1800 Table 11-20).
+                a.pop(r9)?;
+                a.pop(r8)?;
+                let mut next = a.create_label();
+                let mut merge = a.create_label();
+                a.test(r9, r9)?;
+                a.jnz(merge)?;
+                a.test(r8, r8)?;
+                a.cmovne(rax, rcx)?;
+                a.cmovne(rdx, rsi)?;
+                a.jmp(next)?;
+                a.set_label(&mut merge)?;
+                a.xor(rcx, rax)?;
+                a.xor(rsi, rdx)?;
+                a.or(rcx, rsi)?;
+                a.or(rax, rcx)?;
+                a.or(rdx, rcx)?;
+                // Even matching Z bits become X. A known condition
+                // bypasses this block and retains the selected Zs.
+                a.or(rax, rdx)?;
+                a.set_label(&mut next)?;
+            }
+        }
+    }
+    debug_assert!(!saved);
+    Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::{Operation::*, *};
+
+    use celox_sir::{
+        BinaryOp as B, SIRValue,
+        interp::{alu_binary, eval_mux},
+    };
+    fn code(ops: &[Operation], bytes: i32) -> JitCode {
+        compile(ops, 48, bytes as usize, 64).unwrap()
+    }
+    fn value(d: u64, m: u64) -> SIRValue {
+        SIRValue {
+            payload: d.into(),
+            mask: m.into(),
+        }
+    }
+    fn run(code: &JitCode, mut words: [u64; 8], bytes: usize) -> SIRValue {
+        // SAFETY: all reads are complete lanes before byte 48 and the result at
+        // offset 48 occupies at most 16 bytes. The image is only accessed here.
+        assert_eq!(unsafe { (code.fn_ptr)(words.as_mut_ptr().cast()) }, 0);
+        let data = [words[6].to_le_bytes(), words[7].to_le_bytes()].concat();
+        assert!(data[2 * bytes..].iter().all(|b| *b == 0xAA));
+        SIRValue {
+            payload: num_bigint::BigUint::from_bytes_le(&data[..bytes]),
+            mask: num_bigint::BigUint::from_bytes_le(&data[bytes..2 * bytes]),
+        }
+    }
+    #[test]
+    fn reject_malformed_entries() {
+        let one = Constant(1, 0);
+        for ops in [
+            vec![],
+            vec![one, Save],
+            vec![one, Save, one],
+            vec![one, Save, one, Select],
+            vec![one, Add],
+            vec![one, Save, Save, one, Add],
+            vec![one, one],
+            vec![one, Sign(0)],
+            vec![one, Truncate(65)],
+            vec![one, Shift(64)],
+            vec![Read(1, 56, 0)],
+            vec![Read(-1, 0, 1)],
+            vec![Read(0, -1, 0)],
+            vec![Read(0, 1, 1), Truncate(64)],
+            vec![Read(0, 0, 64)],
+            vec![Read(0, i32::MAX, 0)],
+            vec![Read(63, 1, 0), Truncate(1)],
+        ] {
+            assert!(compile(&ops, 48, 8, 64).is_none());
+        }
+        for (at, n) in [(49, 8), (63, 1), (usize::MAX, 1), (0, 0), (0, 3)] {
+            assert!(compile(&[one], at, n, 64).is_none());
+        }
+    }
+
+    #[test]
+    fn nested_saved_pairs_and_sign_extension() {
+        let jit = code(
+            &[
+                Read(0, 0, 0),
+                Truncate(1),
+                Save,
+                Constant(1, 1),
+                Sign(1),
+                Save,
+                Constant(0x10, 0),
+                Save,
+                Constant(2, 0),
+                Sub,
+                Truncate(8),
+                Select,
+            ],
+            8,
+        );
+        for c in [0, 1] {
+            let v = if c == 1 {
+                value(u64::MAX, u64::MAX)
+            } else {
+                value(14, 0)
+            };
+            assert_eq!(run(&jit, [c, 0, 0, 0, 0, 0, 0, 0], 8), v);
+        }
+    }
+
+    #[test]
+    fn compare_planes() {
+        for width in [1u8, 3, 8, 9, 16, 19, 31, 32, 33, 57, 64] {
+            let bits = u64::MAX >> (64 - width);
+            let bytes = width.div_ceil(8).next_power_of_two() as usize;
+            for (op, binary) in [
+                (Add, B::Add),
+                (Sub, B::Sub),
+                (Mul, B::Mul),
+                (Xor, B::Xor),
+                (And, B::And),
+                (Or, B::Or),
+                (And, B::LogicAnd),
+                (Or, B::LogicOr),
+                (
+                    Compare {
+                        not: false,
+                        case: false,
+                    },
+                    B::Eq,
+                ),
+                (
+                    Compare {
+                        not: true,
+                        case: false,
+                    },
+                    B::Ne,
+                ),
+                (
+                    Compare {
+                        not: false,
+                        case: true,
+                    },
+                    B::EqCase,
+                ),
+                (
+                    Compare {
+                        not: true,
+                        case: true,
+                    },
+                    B::NeCase,
+                ),
+            ] {
+                if matches!(binary, B::LogicAnd | B::LogicOr) && width != 1 {
+                    continue;
+                }
+                let (out, n) = if matches!(op, Compare { .. }) {
+                    (1, 1)
+                } else {
+                    (width as usize, bytes)
+                };
+                let jit = code(
+                    &[
+                        Read(0, 8, 0),
+                        Truncate(width),
+                        Save,
+                        Read(16, 8, 0),
+                        Truncate(width),
+                        op,
+                        Truncate(out as u8),
+                    ],
+                    n as i32,
+                );
+                for a in 0..16u64 {
+                    let mut s = a + 1;
+                    let mut next = |i| {
+                        s = s.wrapping_mul(6364136223846793005).wrapping_add(1);
+                        (s & !1) | ((a >> i) & 1u64)
+                    };
+                    let [x, m, y, k] = [next(0), next(1), next(2), next(3)];
+                    let (m, k) = if a % 2 == 0 { (m & 1, k & 1) } else { (m, k) };
+                    let input = [x, m, y, k, 0, 0, 0xAAAAAAAAAAAAAAAA, 0xAAAAAAAAAAAAAAAA];
+                    let left = value(x & bits, m & bits);
+                    let right = value(y & bits, k & bits);
+                    let expected = alu_binary(
+                        &binary,
+                        &left,
+                        &right,
+                        width as usize,
+                        width as usize,
+                        out,
+                        false,
+                        true,
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        run(&jit, input, n),
+                        expected,
+                        "{binary:?} width {width} data {input:?}"
+                    );
+                }
+            }
+        }
+    }
+    #[test]
+    fn unary_and_routing() {
+        use celox_sir::{UnaryOp as U, interp::alu_unary};
+        for (op, unary) in [(Not, U::LogicNot), (Invert, U::BitNot)] {
+            let jit = code(&[Read(0, 8, 1), Truncate(1), op, Truncate(1)], 1);
+            for i in 0..4u64 {
+                let (d, m) = (i & 1, i >> 1);
+                let words = [
+                    d * 2 + 1,
+                    m * 2 + 1,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0xAAAAAAAAAAAAAAAA,
+                    0xAAAAAAAAAAAAAAAA,
+                ];
+                let expected = alu_unary(&unary, &value(d, m), 1, false, 1).unwrap();
+                assert_eq!(run(&jit, words, 1), expected);
+            }
+        }
+        let jit = code(
+            &[
+                Constant(2, 1),
+                Save,
+                Read(0, 8, 0),
+                Shift(5),
+                Truncate(3),
+                Concat(3),
+            ],
+            1,
+        );
+        let words = [
+            0x8f,
+            0xfb,
+            0,
+            0,
+            0,
+            0,
+            0xAAAAAAAAAAAAAAAA,
+            0xAAAAAAAAAAAAAAAA,
+        ];
+        assert_eq!(run(&jit, words, 1), value(20, 15));
+    }
+    #[test]
+    fn adjacent_planes() {
+        for n in [1, 2, 4] {
+            let width = (n * 8) as u8;
+            for shift in 0..=7 {
+                let ops = [
+                    Read(0, n, shift),
+                    Truncate(width - shift),
+                    Save,
+                    Read(8, n, 0),
+                    Truncate(width - shift),
+                    And,
+                ];
+                let jit = code(&ops, n);
+                for i in 0..64u64 {
+                    let a = i.wrapping_mul(0x91c3fae1997564d3);
+                    let b = (!i).wrapping_mul(0xabfe330db77a7821);
+                    let mask = (1u64 << width) - 1;
+                    let left = value((a & mask) >> shift, ((a >> width) & mask) >> shift);
+                    let right = value(b & (mask >> shift), (b >> width) & (mask >> shift));
+                    let w = usize::from(width - shift);
+                    let expected =
+                        alu_binary(&B::And, &left, &right, w, w, w, false, true).unwrap();
+                    assert_eq!(
+                        run(
+                            &jit,
+                            [a, b, 0, 0, 0, 0, 0xAAAAAAAAAAAAAAAA, 0xAAAAAAAAAAAAAAAA],
+                            n as usize
+                        ),
+                        expected
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn packing_discards_high_payload_bits() {
+        for n in [1, 2, 4] {
+            let mask = (1u64 << (n * 8)) - 1;
+            let add = code(&[Constant(mask, 0), Save, Constant(1, 0), Add], n);
+            let invert = code(&[Constant(0, 0), Invert], n);
+            let mut image = [0; 8];
+            image[6..].fill(0xaaaaaaaaaaaaaaaa);
+            assert_eq!(run(&add, image, n as usize), value(0, 0));
+            assert_eq!(run(&invert, image, n as usize), value(mask, 0));
+        }
+    }
+
+    #[test]
+    fn mux_planes() {
+        let jit = code(
+            &[
+                Read(0, 8, 0),
+                Save,
+                Read(16, 8, 0),
+                Save,
+                Read(32, 8, 0),
+                Select,
+            ],
+            8,
+        );
+        for i in 0..64u64 {
+            let [d, m, x, k, y, h] = [0, 1, 2, 3, 4, 5].map(|j| (i >> j) & 1u64);
+            let mut expected = eval_mux(&value(d, m), &value(x, k), &value(y, h), 1, 64);
+            if m != 0 {
+                expected.payload |= &expected.mask;
+            }
+            assert_eq!(run(&jit, [d, m, x, k, y, h, 0, 0], 8), expected);
+        }
+    }
+}

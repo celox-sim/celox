@@ -20,6 +20,9 @@ pub mod mir_opt;
 pub mod mir_verify;
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 pub mod regalloc;
+#[cfg(target_arch = "x86_64")]
+#[doc(hidden)]
+pub mod scalar_driver;
 pub mod scalar_pipeline;
 mod sparse_write_state;
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
