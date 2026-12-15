@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use celox_design::CounterKind;
 
 use super::SimulationState;
+mod compact;
 use crate::{
     SignalRef, SimulatorErrorCode, TermRefs,
     backend::SimBackend,
@@ -14,6 +15,7 @@ use crate::{
         write_gated,
     },
 };
+use compact::{CompactSite, CompactTerm};
 
 impl<B: SimBackend> SimulationState<B> {
     pub(super) fn site_error(process: usize, site: usize) -> Halt {
@@ -70,6 +72,28 @@ impl<B: SimBackend> SimulationState<B> {
             activation.control.named_match = false;
         }
         self.wait_scan.mark(process);
+        let state = StateView::new(backend);
+        // Spawned activations use the general walker, which may have
+        // advanced a baseline without updating this cache.
+        if self.model.processes.len() == self.kernel_count
+            && let Some(c) = self.wait_scan.compact.get_mut(process)
+        {
+            // While armed, the cache and the checkpoint baselines describe
+            // the same bytes. A new site or a host replay breaks that link.
+            let waiters = &mut self.process_state.waiters;
+            if site == 0
+                && !c.terms.is_empty()
+                && let Some(w) = waiters.slots.get_mut(process)
+                && w.site == 0
+                && w.baselines.len() == c.terms.len()
+                && CompactTerm::rearm(&mut c.terms, &state, &mut w.baselines, c.valid)
+            {
+                c.valid = true;
+                waiters.register(process, c.driven, |_| {});
+                return Ok(());
+            }
+            c.valid = false;
+        }
         let driven = terms.iter().any(|term| term.driven);
         let gates = &self.model.wait_gates;
         let frame = &self.model.processes[process].frame;
@@ -266,8 +290,18 @@ impl<B: SimBackend> SimulationState<B> {
                 activations,
                 ..
             } = &mut self.process_state;
-            let mut keep = |id: usize, waiter: &mut Waiter| {
+            let keep = |id: usize, waiter: &mut Waiter, compact: &mut CompactSite, mask: u64| {
                 let refs = &processes[id];
+                if only.is_none() && waiter.site == 0 && compact.valid {
+                    return !CompactTerm::matches(
+                        &mut compact.terms,
+                        &state,
+                        &mut waiter.baselines,
+                        driven_only,
+                        mask,
+                    );
+                }
+                compact.valid = false;
                 for (term, baseline) in refs.wait_sites[waiter.site]
                     .iter()
                     .zip(&mut waiter.baselines)
@@ -279,38 +313,54 @@ impl<B: SimBackend> SimulationState<B> {
                         continue;
                     }
                     if Self::occurred(&state, backend, term, baseline) {
-                        if let Some(activation) = activations.get_mut(id) {
-                            activation.control.named_match = false;
-                        }
-                        wake_in_region(processes, ready, reactive, id);
                         return false;
                     }
                 }
                 true
             };
-            let candidates = if let Some(signal) = only {
-                Some(index.get(&signal.offset).map_or(&[][..], Vec::as_slice))
-            } else {
-                writer.and_then(|id| self.model.wait_listeners[id].as_deref())
+            let mut wake = |id: usize| {
+                if let Some(activation) = activations.get_mut(id) {
+                    activation.control.named_match = false;
+                }
+                wake_in_region(processes, ready, reactive, id);
             };
-            if let Some(ids) = candidates {
-                for &id in ids {
+            let listeners = writer.and_then(|id| self.model.wait_listeners[id].as_deref());
+            if listeners.is_some() || only.is_some() {
+                let mut observe = |id: usize, mask: u64| {
                     if waiters.waiting.get(id) == Some(&true) {
-                        if keep(id, &mut waiters.slots[id]) {
-                            // A partial check can advance a baseline between
-                            // scans, even if the signal later changes back.
+                        if keep(
+                            id,
+                            &mut waiters.slots[id],
+                            &mut self.wait_scan.compact[id],
+                            mask,
+                        ) {
+                            // A partial check can advance a baseline even if
+                            // the signal changes back before the next scan.
                             self.wait_scan.mark(id);
                         } else {
+                            wake(id);
                             waiters.remove(id);
                         }
                     }
+                };
+                if let Some(signal) = only {
+                    if let Some(ids) = index.get(&signal.offset) {
+                        for &id in ids {
+                            observe(id, u64::MAX);
+                        }
+                    }
+                } else if let Some(listeners) = listeners {
+                    for listener in listeners {
+                        observe(listener.process, listener.terms);
+                    }
                 }
             } else {
-                self.wait_scan.visit(&state, driven_only, |id| {
+                self.wait_scan.visit(&state, driven_only, |id, compact| {
                     if waiters.waiting.get(id) == Some(&true)
                         && (!driven_only || waiters.driven[id])
-                        && !keep(id, &mut waiters.slots[id])
+                        && !keep(id, &mut waiters.slots[id], compact, u64::MAX)
                     {
+                        wake(id);
                         waiters.remove(id);
                     }
                 });
@@ -678,6 +728,19 @@ impl<B: SimBackend> SimulationState<B> {
 
     /// Show the waits one value the host wrote to `signal`.
     pub(super) fn observe_host_write(&mut self, signal: SignalRef, value: &Value) {
+        // A host can supply intermediate values without a scan. They
+        // advance the saved baseline outside of the compact walker.
+        if let Some(listeners) = self
+            .model
+            .waits_by_offset
+            .as_ref()
+            .and_then(|map| map.get(&signal.offset))
+        {
+            for &id in listeners {
+                self.wait_scan.compact[id].valid = false;
+                self.wait_scan.mark(id);
+            }
+        }
         let processes = &self.model.processes;
         let gates = &self.model.wait_gates;
         let ProcessState {
@@ -932,10 +995,11 @@ impl Waiters {
 /// Neither this index nor its snapshots are part of checkpoint state.
 #[derive(Default)]
 pub(super) struct WaitScan {
+    compact: Vec<CompactSite>,
     runs: Vec<(usize, usize)>,
     previous: Vec<[u8; 8]>,
     starts: Vec<usize>,
-    users: Vec<(usize, u64)>,
+    users: Vec<(usize, u64, u64)>,
     pending: Vec<u64>,
     always: Vec<u64>,
     undriven: Vec<u64>,
@@ -953,6 +1017,20 @@ impl WaitScan {
         let mut subscriptions = Vec::new();
         for (id, process) in processes.iter().enumerate() {
             let bit = 1 << (id % 64);
+            let compact = if process.wait_sites.len() == 1 && process.frame.is_none() {
+                process.wait_sites[0]
+                    .iter()
+                    .map(|term| CompactTerm::new(term, state))
+                    .collect::<Option<Vec<_>>>()
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            scan.compact.push(CompactSite {
+                valid: false,
+                driven: compact.iter().any(|term| term.driven),
+                terms: compact,
+            });
             for term in process
                 .wait_sites
                 .iter()
@@ -972,7 +1050,10 @@ impl WaitScan {
                 }
                 let mut add = |offset: usize, len: usize| {
                     for word in offset / 8..(offset + len).div_ceil(8) {
-                        subscriptions.push((word, id / 64, bit));
+                        let lo = offset.saturating_sub(word * 8);
+                        let hi = (offset + len - word * 8).min(8);
+                        let mask = (u64::MAX << (lo * 8)) & (u64::MAX >> ((8 - hi) * 8));
+                        subscriptions.push((word, id / 64, mask, bit));
                     }
                 };
                 add(term.signal.offset, extent);
@@ -990,7 +1071,7 @@ impl WaitScan {
             // Resolve the partial tail once. All other comparisons can
             // read whole words, regardless of the backend's alignment.
             if word[0].0 >= state.storage_words().len() {
-                for &(_, block, mask) in word {
+                for &(_, block, _, mask) in word {
                     scan.always[block] |= mask;
                 }
                 continue;
@@ -1009,9 +1090,12 @@ impl WaitScan {
             end = index + 1;
             scan.previous.push([0; 8]);
             scan.starts.push(scan.users.len());
-            for block in word.chunk_by(|a, b| a.1 == b.1) {
-                scan.users
-                    .push((block[0].1, block.iter().fold(0, |mask, item| mask | item.2)));
+            for block in word.chunk_by(|a, b| a.1 == b.1 && a.2 == b.2) {
+                scan.users.push((
+                    block[0].1,
+                    block[0].2,
+                    block.iter().fold(0, |mask, item| mask | item.3),
+                ));
             }
         }
         scan.starts.push(scan.users.len());
@@ -1027,24 +1111,35 @@ impl WaitScan {
 
     pub(super) fn reset(&mut self) {
         self.pending.fill(u64::MAX);
+        for c in &mut self.compact {
+            c.valid = false;
+        }
     }
 
-    fn visit(&mut self, state: &StateView<'_>, driven_only: bool, mut visit: impl FnMut(usize)) {
+    fn visit(
+        &mut self,
+        state: &StateView<'_>,
+        driven_only: bool,
+        mut visit: impl FnMut(usize, &mut CompactSite),
+    ) {
         let image = state.storage_words();
         for pair in self.runs.windows(2) {
             let (offset, start) = pair[0];
             let end = pair[1].1;
             let current = &image[offset..offset + (end - start)];
             let previous = &mut self.previous[start..end];
-            if current == previous {
+            if current.len() > 4 && current == previous {
                 continue;
             }
             for (index, (last, &value)) in previous.iter_mut().zip(current).enumerate() {
                 if *last != value {
+                    let delta = u64::from_le_bytes(*last) ^ u64::from_le_bytes(value);
                     *last = value;
                     let i = start + index;
-                    for &(block, mask) in &self.users[self.starts[i]..self.starts[i + 1]] {
-                        self.pending[block] |= mask;
+                    for &(block, bytes, mask) in &self.users[self.starts[i]..self.starts[i + 1]] {
+                        if bytes & delta != 0 {
+                            self.pending[block] |= mask;
+                        }
                     }
                 }
             }
@@ -1059,7 +1154,10 @@ impl WaitScan {
                 0
             };
             while pending != 0 {
-                visit(i * 64 + pending.trailing_zeros() as usize);
+                let id = i * 64 + pending.trailing_zeros() as usize;
+                if let Some(compact) = self.compact.get_mut(id) {
+                    visit(id, compact);
+                }
                 pending &= pending - 1;
             }
         }
