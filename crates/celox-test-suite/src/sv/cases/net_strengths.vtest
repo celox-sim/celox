@@ -190,6 +190,29 @@ endmodule
     (modify (set en enable) (set data d))
     (assert_eq y a) (assert_eq reverse b) (assert_eq mixed c)))
 
+; The two pads and their parent read the same resolved net (6.6.1, 23.3.3).
+(case shared_inout_net_readback
+  (four_state)
+  (source "shared_inout.sv" #"
+module Pad(input wire en, data, inout wire pin, output wire seen);
+  assign pin = en ? data : 1'bz;
+  assign seen = pin;
+endmodule
+module Top(input wire a, b, output wire [2:0] observed);
+  tri bus;
+  wire left, right;
+  Pad first(a, 1'b0, bus, left);
+  Pad second(b, 1'b1, bus, right);
+  assign observed = {left, bus, right};
+endmodule
+"#)
+  (top Top)
+  (modify (set a 0) (set b 0)) (assert_eq observed (fourstate 0 7))
+  (modify (set b 1)) (assert_eq observed 7)
+  (modify (set a 1)) (assert_eq observed (fourstate 7 7))
+  (modify (set b 0)) (assert_eq observed 0)
+  (modify (set a 0)) (assert_eq observed (fourstate 0 7)))
+
 ; Each gate in an array can release its own bit to the pull driver.
 (case three_state_gate_arrays_with_pulls
   (source "gate_pulls.sv" #"

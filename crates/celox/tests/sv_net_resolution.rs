@@ -433,6 +433,133 @@ fn strength_format_displays_default_explicit_and_implicit_drives() {
 }
 
 #[test]
+fn strength_format_observes_a_guarded_output_driver() {
+    let source = r#"`timescale 1ns/1ns
+      module Driver(input wire a, output wire y);
+        assign y = a + $time;
+        initial #2 $display("%v", y);
+      endmodule
+      module Top;
+        reg a;
+        wire y;
+        Driver d(a, y);
+        initial begin
+          a = 1;
+          #1 a = 0;
+          #2 $display("%v", y);
+        end
+      endmodule"#;
+    for state in [false, true] {
+        assert_eq!(display(source, state), ["St1", "St1"]);
+    }
+}
+
+#[test]
+fn strength_format_preserves_disjoint_port_and_local_drives() {
+    let source = r#"`timescale 1ns/1ns
+      module Driver(output wire y);
+        assign (pull0, pull1) y = 1'b1;
+      endmodule
+      module Top;
+        wire [3:0] w;
+        Driver d(w[2]);
+        assign w[0] = 1'b0;
+        initial #1 $display("%v %v %v %v", w[3], w[2], w[1], w[0]);
+      endmodule"#;
+    for state in [false, true] {
+        assert_eq!(display(source, state), ["HiZ Pu1 HiZ St0"]);
+    }
+}
+
+#[test]
+fn shared_wire_port_resolves_child_strength_per_instance() {
+    let source = r#"`timescale 1ns/1ns
+      module Source(input wire d, output wire y);
+        assign (weak0, weak1) y = d;
+      endmodule
+      module Top;
+        reg data, bias;
+        wire shared_bus, lone;
+        Source first(data, shared_bus), second(data, lone);
+        assign (pull0, pull1) shared_bus = bias;
+        initial begin
+          data = 1; bias = 0;
+          #1 $display("%b %v %b %v", shared_bus, shared_bus, lone, lone);
+          data = 0; bias = 1;
+          #1 $display("%b %v %b %v", shared_bus, shared_bus, lone, lone);
+        end
+      endmodule"#;
+    for state in [false, true] {
+        assert_eq!(display(source, state), ["0 Pu0 1 We1", "1 Pu1 0 We0"]);
+    }
+}
+
+#[test]
+fn shared_wire_port_reports_the_resolved_strength_on_both_sides() {
+    let source = r#"`timescale 1ns/1ns
+      module Driver(output wire a, b);
+        assign (supply0, supply1) a = 0;
+        assign b = 1;
+        initial #2 $display("%v %v", a, b);
+      endmodule
+      module Top;
+        wire a, b;
+        Driver d(a,b);
+        assign a = 1;
+        assign (supply0, supply1) b = 0;
+        initial #1 $display("%v %v", a, b);
+      endmodule"#;
+    for state in [false, true] {
+        assert_eq!(display(source, state), ["Su0 Su0", "Su0 Su0"]);
+    }
+}
+
+#[test]
+fn shared_wire_port_maps_split_actuals_in_both_directions() {
+    let source = r#"`timescale 1ns/1ns
+      module Pad(inout wire [3:0] pin);
+        assign pin[2:1] = 2'b10;
+      endmodule
+      module Top;
+        tri [1:0] a, b;
+        Pad p({b, a});
+        assign (weak0, weak1) b = 2'b10;
+        initial #1 $display("%b %b %b %v %v", a, b, p.pin, p.pin[3], p.pin[2]);
+      endmodule"#;
+    assert_eq!(display(source, true), ["0z 11 110z We1 St1"]);
+}
+
+#[test]
+fn shared_wire_port_readback_through_nested_inouts() {
+    let source = r#"`timescale 1ns/1ns
+      module Pad(input wire enable, inout wire pin, output wire seen);
+        assign pin = enable ? 1'b1 : 1'bz;
+        assign seen = pin;
+      endmodule
+      module Relay(input wire enable, inout wire pin, output wire seen);
+        Pad pad(enable, pin, seen);
+      endmodule
+      module Top;
+        reg low, high;
+        tri bus;
+        wire seen;
+        Relay relay(high, bus, seen);
+        assign bus = low ? 1'b0 : 1'bz;
+        initial begin
+          low = 0; high = 0;
+          #1 $display("%b %b", bus, seen);
+          low = 1;
+          #1 $display("%b %b", bus, seen);
+          high = 1;
+          #1 $display("%b %b", bus, seen);
+          low = 0;
+          #1 $display("%b %b", bus, seen);
+        end
+      endmodule"#;
+    assert_eq!(display(source, true), ["z z", "0 0", "x x", "1 1"]);
+}
+
+#[test]
 fn strength_format_resolves_hierarchical_drivers_at_each_instance() {
     let source = r#"`timescale 1ns/1ns
       module Child;
@@ -1072,7 +1199,19 @@ fn other_drivers_stay_rejected() {
             "module Top(input logic a, b, output logic y); assign y = a; assign y = b; endmodule",
             "multiple variable drivers",
         ),
-        // A driver below an instance and one beside it.
+        // An unresolved net keeps the single-driver rule across ports.
+        (
+            "module Source(output wire y); assign y = 1'b1; endmodule
+             module Top(output uwire y); Source first(y), second(y); endmodule",
+            "multiple net drivers",
+        ),
+        // Hierarchical assignments must not replace the port resolution.
+        (
+            "module Source(output wire y); assign y = 1'b1; endmodule
+             module Top(output wire y); Source first(y), second(y); assign first.y=0; endmodule",
+            "hierarchical drive of shared port",
+        ),
+        // A variable output requires a distinct port assignment.
         (
             "module Source(output logic y); assign y = 1'b1; endmodule
              module Top(input logic a, output wire y); Source source(.y(y)); assign y = a; endmodule",

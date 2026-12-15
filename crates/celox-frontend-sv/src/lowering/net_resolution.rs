@@ -361,6 +361,12 @@ pub(super) fn multiple_drivers(name: &str) -> sv::AnalyzerError {
     sv::AnalyzerError::Unsupported(format!("multiple net drivers for `{name}`"))
 }
 
+pub(super) struct Observed<'a> {
+    pub strength: SourceVarId,
+    pub width: usize,
+    pub ports: &'a [BitAccess],
+}
+
 /// Join the `drivers` of net `id` into one path per range of bits with the
 /// same drivers. `planes` resolves four-state values; without it the drivers
 /// hold no X or Z (a two-state build) and the tables reduce to a bitwise AND
@@ -376,7 +382,7 @@ pub(super) fn join(
     strengths: Option<&[net_strength::Drive]>,
     planes: bool,
     two_state: bool,
-    observed: Option<(SourceVarId, usize)>,
+    observed: Option<Observed<'_>>,
     local_ranges: &[Option<SourceVarId>],
 ) -> Result<Vec<LogicPath<SourceVarId>>, sv::AnalyzerError> {
     let range = |path: &LogicPath<SourceVarId>| match &path.target {
@@ -387,8 +393,14 @@ pub(super) fn join(
         .iter()
         .flat_map(|path| [range(path).lsb, range(path).msb + 1])
         .collect();
-    if let Some((_, width)) = observed {
-        cuts.extend([0, width]);
+    if let Some(sample) = &observed {
+        cuts.extend([0, sample.width]);
+        cuts.extend(
+            sample
+                .ports
+                .iter()
+                .flat_map(|part| [part.lsb, part.msb + 1]),
+        );
     }
     cuts.sort_unstable();
     cuts.dedup();
@@ -443,11 +455,15 @@ pub(super) fn join(
             path
         };
         let width = msb - lsb + 1;
-        let strength_target =
-            observed.map(|(id, _)| VarAtomBase::new(id, 8 * lsb, 8 * (msb + 1) - 1));
+        let strength_target = observed
+            .as_ref()
+            .map(|s| VarAtomBase::new(s.strength, 8 * lsb, 8 * (msb + 1) - 1));
         let Some(first) = covering.first() else {
-            // Gaps in a partially driven wire are HiZ (levels 7..8).
-            if let Some(target) = strength_target {
+            // Child drivers contribute their own ranges at elaboration.
+            // Only genuinely undriven bits get HiZ (levels 7..8).
+            if let (Some(target), Some(sample)) = (strength_target, &observed)
+                && !sample.ports.iter().any(|p| p.lsb <= lsb && lsb <= p.msb)
+            {
                 let value = BigUint::from_bytes_le(&vec![0x87; width]);
                 let expr = arena
                     .alloc(SLTNode::Constant(
