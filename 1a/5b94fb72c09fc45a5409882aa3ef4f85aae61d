@@ -1,0 +1,6 @@
+Revision history for #5787:
+
+rev 2 (content) 2026-12-15 19:41 UTC — Fix the review finding on #5787 by truncating both planes before packing inline expression outputs and counting transitions.
+rev 1 (initial) 2026-12-15 19:41 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5787,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"4dfb1aa60c3aced677c57e41e2dfa3af145abd87","timestamp_iso":"2026-12-15T19:41:39Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"4dfb1aa60c3aced677c57e41e2dfa3af145abd87","new_sha":"197da69c826f1ff6579d56489089f2f7f1f22a21","timestamp_iso":"2026-12-15T19:41:39Z","reason":"Fix the review finding on #5787 by truncating both planes before packing inline expression outputs and counting transitions.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/4dfb1aa60c3aced677c57e41e2dfa3af145abd87...197da69c826f1ff6579d56489089f2f7f1f22a21"}]} -->
