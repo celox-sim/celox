@@ -648,14 +648,6 @@ impl ScopeElaboration<'_> {
         )?;
         Ok(())
     }
-
-    /// The continuous assignments of the scope.
-    pub(super) fn assignments(&self) -> Vec<Assignment> {
-        self.comb_processes
-            .iter()
-            .flat_map(|process| process.assignments().iter().cloned())
-            .collect()
-    }
 }
 
 /// The subroutines and processes of a scope.

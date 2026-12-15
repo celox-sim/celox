@@ -82,7 +82,11 @@ impl Module {
     }
 
     pub fn assignments(&self) -> &[Assignment] {
-        &self.assignments
+        self.assignments.get(
+            self.comb_processes
+                .iter()
+                .flat_map(CombProcess::assignments),
+        )
     }
 
     pub fn comb_processes(&self) -> &[CombProcess] {
@@ -108,8 +112,8 @@ impl Module {
     /// Move the executable bodies out of the module, which keeps its
     /// declarations.
     pub(crate) fn take_bodies(&mut self) -> ModuleBodies {
+        self.assignments.clear();
         ModuleBodies {
-            assignments: std::mem::take(&mut self.assignments),
             comb_processes: std::mem::take(&mut self.comb_processes),
             ff_processes: std::mem::take(&mut self.ff_processes),
             initial_processes: std::mem::take(&mut self.initial_processes),

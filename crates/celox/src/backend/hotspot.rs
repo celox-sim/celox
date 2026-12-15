@@ -86,7 +86,7 @@ struct Entry {
 
 enum EntryCode {
     Group(Arc<HotspotCode>),
-    Block(BlockCode),
+    Block(Box<BlockCode>),
 }
 impl EntryCode {
     fn native(&self) -> &HotspotCode {
@@ -98,6 +98,7 @@ impl EntryCode {
 }
 
 enum Work {
+    DirectComb(Vec<ExecutionUnit<RegionedAbsoluteAddr>>),
     Group(Vec<ExecutionUnit<RegionedAbsoluteAddr>>),
     Block(BlockRequest),
     /// A scheduler, and the inline budget of one still to be prepared.
@@ -219,7 +220,17 @@ impl HotspotRuntime {
                         }
                         Work::Block(block) => block
                             .compile(&layout, &options, &worker_cancel, &mut uses)
+                            .map(Box::new)
                             .map(EntryCode::Block),
+                        Work::DirectComb(units) => HotspotCode::compile_direct_comb(
+                            &units,
+                            &layout,
+                            &options,
+                            MAX_INSTRUCTIONS / 2,
+                            &worker_cancel,
+                        )
+                        .map(Arc::new)
+                        .map(EntryCode::Group),
                         Work::Group(units) => {
                             HotspotCode::compile(&units, &layout, &options, &worker_cancel)
                                 .map(Arc::new)
@@ -558,18 +569,26 @@ impl HotspotRuntime {
         self.request_scheduler();
     }
 
+    pub(crate) fn note_direct_interpretation(&mut self) {
+        self.stats.interpreted_calls = self.stats.interpreted_calls.saturating_add(1);
+    }
+
     pub(crate) fn submit_direct(
         &mut self,
         key: EntryKey,
         groups: &mut BTreeMap<EntryKey, Vec<ExecutionUnit<RegionedAbsoluteAddr>>>,
     ) {
-        self.stats.interpreted_calls = self.stats.interpreted_calls.saturating_add(1);
+        self.note_direct_interpretation();
         if self.busy || self.requests.is_none() {
             return;
         }
         if let Some(group) = groups.remove(&key) {
             self.entries.entry(key).or_default();
-            self.finish(key, None, Some(group));
+            if key == EntryKey::Comb && group.len() > 1 {
+                self.queue_group(key, Work::DirectComb(group), false);
+            } else {
+                self.finish(key, None, Some(group));
+            }
         }
     }
 
@@ -810,22 +829,23 @@ impl HotspotRuntime {
         if let Some(units) =
             units.filter(|units| !units.is_empty() && !self.busy && entry.code.is_none())
         {
-            if let Some(sender) = &self.requests {
-                match sender.try_send(Request {
-                    key,
-                    work: Work::Group(units),
-                }) {
-                    Ok(()) => {
-                        self.busy = true;
-                        if prepare_scheduler {
-                            self.prepare_large_scheduler();
-                        }
+            self.queue_group(key, Work::Group(units), prepare_scheduler);
+        }
+    }
+
+    fn queue_group(&mut self, key: EntryKey, work: Work, prepare_scheduler: bool) {
+        if let Some(sender) = &self.requests {
+            match sender.try_send(Request { key, work }) {
+                Ok(()) => {
+                    self.busy = true;
+                    if prepare_scheduler {
+                        self.prepare_large_scheduler();
                     }
-                    Err(mpsc::TrySendError::Disconnected(_)) => {
-                        self.cancel();
-                    }
-                    Err(mpsc::TrySendError::Full(_)) => {}
                 }
+                Err(mpsc::TrySendError::Disconnected(_)) => {
+                    self.cancel();
+                }
+                Err(mpsc::TrySendError::Full(_)) => {}
             }
         }
     }
@@ -950,6 +970,45 @@ module Top (
     always_ff (clk) { q = d; }
 }
 "#;
+
+    #[test]
+    fn direct_comb_batches_share_the_live_image_in_statement_order() {
+        use crate::ir::STABLE_REGION;
+        use celox_sir::{SIRBuilder, SIRInstruction as I, SIROffset::Static, SIRValue};
+        let sim = crate::SimulatorBuilder::<Simulator>::new(WIDE, "Top")
+            .build_interpreter()
+            .unwrap();
+        let layout = sim.backend.layout();
+        let object = layout
+            .widths
+            .iter()
+            .find_map(|(&a, &width)| (width == 130).then_some(a))
+            .unwrap();
+        let addr = RegionedAbsoluteAddr::from_absolute_addr(STABLE_REGION, object);
+        let mut first = SIRBuilder::new();
+        let value = first.alloc_bit(8, false);
+        first.emit(I::Imm(value, SIRValue::new(0xabu8)));
+        first.emit(I::Store(addr, Static(0), 8, value, vec![], vec![]));
+        let mut second = SIRBuilder::new();
+        let loaded = second.alloc_bit(8, false);
+        second.emit(I::Load(loaded, addr, Static(0), 8));
+        second.emit(I::Store(addr, Static(8), 8, loaded, vec![], vec![]));
+        let units = [first.flush_eu().unwrap(), second.flush_eu().unwrap()];
+        let code = HotspotCode::compile_direct_comb(
+            &units,
+            layout,
+            &SimulatorOptions::default(),
+            1,
+            &CompileCancel::new(),
+        )
+        .unwrap();
+        let mut image = vec![0u64; code.required_state_size.div_ceil(8)];
+        code.run(&mut image).unwrap();
+        let offset = layout.offsets[&object];
+        for index in [offset, offset + 1] {
+            assert_eq!(image[index / 8].to_ne_bytes()[index % 8], 0xab);
+        }
+    }
 
     #[test]
     fn hotspot_scheduler_preserves_wide_unknowns_and_derived_edges() {

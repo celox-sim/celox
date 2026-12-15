@@ -1481,6 +1481,15 @@ impl InterpBackend {
             }
             return Some(code.run(self.memory.as_mut_slice()));
         }
+        // A large native combinational group evaluates every driver, while
+        // the direct evaluator visits only changed drivers. Charge warm-up
+        // against actual work so cold logic doesn't monopolize the compiler.
+        // The whole scheduler and individual clock/process entries still
+        // promote independently.
+        if key == EntryKey::Comb && program.comb_warmup != 0 {
+            runtime.note_direct_interpretation();
+            return None;
+        }
         runtime.submit_direct(key, &mut units.groups);
         None
     }

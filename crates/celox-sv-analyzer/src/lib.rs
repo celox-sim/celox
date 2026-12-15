@@ -18,6 +18,7 @@ use fxhash::FxHashMap as HashMap;
 use thiserror::Error;
 
 pub mod analyze;
+mod assignment_view;
 pub mod ast;
 pub mod ir;
 mod parsed;

@@ -137,8 +137,7 @@ impl MemoryImage {
         !self.raw_view_exposed
     }
 
-    #[cfg(test)]
-    fn as_slice(&self) -> &[u64] {
+    pub(crate) fn as_slice(&self) -> &[u64] {
         // SAFETY: the allocation contains at least `logical_words` initialized
         // `u64`s and remains alive for the returned borrow.
         unsafe { std::slice::from_raw_parts(self.as_ptr(), self.logical_words) }

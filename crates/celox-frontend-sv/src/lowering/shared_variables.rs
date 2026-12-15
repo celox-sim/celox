@@ -164,28 +164,29 @@ pub(super) fn share_always_variables(
                 .insert(signal.name().into(), local);
         }
     }
-    let module = module.map_comb_process_bodies(|index, body, sensitivity| {
-        let Some(renames) = renames.get(&index) else {
-            return body;
-        };
-        let mut renamed: Vec<sv::ir::Stmt> = Vec::new();
-        if !sensitivity {
-            // Each run starts a new temporary.
-            let mut locals: Vec<&String> = renames.values().collect();
-            locals.sort_unstable();
-            renamed.extend(locals.into_iter().map(|name| sv::ir::Stmt::Local {
-                name: name.clone(),
-                init: None,
+    let module = module.map_selected_comb_process_bodies(
+        |i| renames.contains_key(&i),
+        |index, body, sensitivity| {
+            let renames = &renames[&index];
+            let mut renamed: Vec<sv::ir::Stmt> = Vec::new();
+            if !sensitivity {
+                // Each run starts a new temporary.
+                let mut locals: Vec<&String> = renames.values().collect();
+                locals.sort_unstable();
+                renamed.extend(locals.into_iter().map(|name| sv::ir::Stmt::Local {
+                    name: name.clone(),
+                    init: None,
+                }));
+            }
+            renamed.extend(body.into_iter().map(|stmt| {
+                stmt.map(
+                    &mut |expr| ff::rename_idents(&expr, renames),
+                    &mut |lvalue| rename_lvalue(lvalue, renames),
+                )
             }));
-        }
-        renamed.extend(body.into_iter().map(|stmt| {
-            stmt.map(
-                &mut |expr| ff::rename_idents(&expr, renames),
-                &mut |lvalue| rename_lvalue(lvalue, renames),
-            )
-        }));
-        renamed
-    });
+            renamed
+        },
+    );
     Some((
         module.run_comb_processes_with_deferred_rearm(!four_state, |index, _| {
             processes
@@ -285,8 +286,9 @@ fn read_outside(module: &sv::ir::Module, name: &str, writers: &[usize]) -> bool 
             .iter()
             .any(|subroutine| stmts_mention(&subroutine.body, name))
         || module
-            .assignments()
+            .comb_processes()
             .iter()
+            .flat_map(sv::ir::CombProcess::assignments)
             .any(|assignment| assignment.lhs() == name || assignment.rhs().reads(name))
         || module.instances().iter().any(|instance| {
             instance.port_connections().iter().any(|connection| {

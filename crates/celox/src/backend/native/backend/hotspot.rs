@@ -131,6 +131,9 @@ pub(super) fn hotspot_pipeline_error(source: emit::ChainedEmitError) -> Simulato
 #[cfg(hotspot_jit)]
 pub(crate) struct HotspotCode {
     pub(super) code: jit_mem::JitCode,
+    // Direct combinational entries alone can span multiple mappings.
+    // Scheduler callees always have a single native entry point.
+    following: Vec<HotspotCode>,
     // Keep every linked mapping and its immutable address table alive until
     // the caller is retired. Nested code uses a disjoint compiler arena.
     pub(super) callees: Vec<Arc<HotspotCode>>,
@@ -148,6 +151,46 @@ impl HotspotCode {
         cancel: &CompileCancel,
     ) -> Result<Self, SimulatorError> {
         Self::compile_entry(units, layout, options, cancel, false)
+    }
+
+    /// Direct lowering cuts observe units at statement boundaries with
+    /// no live registers. Compile them separately to bound the optimizer's
+    /// working set. The frame and service indices are common to every unit.
+    pub(crate) fn compile_direct_comb(
+        units: &[ExecutionUnit<RegionedAbsoluteAddr>],
+        layout: &MemoryLayout,
+        options: &SimulatorOptions,
+        batch_instructions: usize,
+        cancel: &CompileCancel,
+    ) -> Result<Self, SimulatorError> {
+        let mut first: Option<Self> = None;
+        let mut start = 0;
+        let mut instructions = 0;
+        for (i, unit) in units.iter().enumerate() {
+            if cancel.is_cancelled() {
+                return Err(crate::backend::compile_cancel::cancelled_error());
+            }
+            // Coalesce small gated drivers to avoid one mapping per gate.
+            instructions += unit
+                .blocks
+                .values()
+                .map(|b| b.instructions.len())
+                .sum::<usize>();
+            if instructions < batch_instructions && i + 1 < units.len() {
+                continue;
+            }
+            let next = Self::compile(&units[start..=i], layout, options, cancel)?;
+            if let Some(entry) = &mut first {
+                entry.code_size += next.code_size;
+                entry.required_state_size = entry.required_state_size.max(next.required_state_size);
+                entry.following.push(next);
+            } else {
+                first = Some(next);
+            }
+            start = i + 1;
+            instructions = 0;
+        }
+        Ok(first.expect("direct combinational group is nonempty"))
     }
 
     fn compile_entry(
@@ -215,6 +258,7 @@ impl HotspotCode {
         .map_err(|error| codegen_message(format!("hotspot executable allocation: {error}")))?;
         Ok(Self {
             code,
+            following: Vec::new(),
             callees: Vec::new(),
             extern_functions: None,
             required_state_size: compiled.required_state_size,
@@ -304,7 +348,13 @@ impl HotspotCode {
         }
         let result = unsafe { NativeBackend::call_raw(state, self.code.fn_ptr) };
         unsafe { header.write_unaligned(previous) };
-        result
+        result?;
+        for next in &self.following {
+            // SAFETY: the caller retains the same exclusive image for
+            // the entire group. The size check covers every mapping.
+            unsafe { next.run_raw(state) }?;
+        }
+        Ok(())
     }
 }
 
