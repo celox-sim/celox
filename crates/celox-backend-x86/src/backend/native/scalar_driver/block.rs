@@ -6,7 +6,12 @@
 use super::{JitCode, Operation, Output, emit, encode, valid};
 use iced_x86::code_asm::*;
 
+mod indexed;
+pub use indexed::{Direction, Transfer};
+
 pub enum Step {
+    /// The position expression returns a bit offset and its unknown mask.
+    Indexed(Vec<Operation>, Transfer),
     Write(Vec<Operation>, Output),
     /// Write one lane of a larger four-state value. Each destination
     /// receives exactly ceil(width / 8) bytes, including zero padding.
@@ -65,6 +70,16 @@ fn checked(steps: &[Step], first_write: usize, size: usize) -> bool {
                 }
                 ops
             }
+            Step::Indexed(ops, transfer) => {
+                let Some(cost) = transfer.checked(first_write, size) else {
+                    return false;
+                };
+                if cost > remaining {
+                    return false;
+                }
+                remaining -= cost;
+                ops
+            }
             Step::Unless(ops, target) if forward(*target) => ops,
             Step::Jump(target) if forward(*target) => continue,
             _ => return false,
@@ -108,6 +123,10 @@ fn build(steps: &[Step]) -> Result<Vec<u8>, encode::Error> {
                 super::output::store_bytes(&mut a, *data as i32, bytes)?;
                 a.mov(rax, rdx)?;
                 super::output::store_bytes(&mut a, *mask as i32, bytes)?;
+            }
+            Step::Indexed(ops, transfer) => {
+                emit(&mut a, ops)?;
+                transfer.emit(&mut a)?;
             }
             Step::Unless(ops, to) => {
                 match ops.as_slice() {
@@ -229,6 +248,128 @@ mod tests {
             write(3, usize::MAX, 8),
         ] {
             assert!(compile(&[Step::Jump(2), step], 3, 25).is_none());
+        }
+    }
+
+    #[test]
+    fn indexed_transfers_check_positions_and_copy_exact_planes() {
+        for width in [1usize, 5, 8, 16, 19, 32, 64, 128, 163] {
+            let bytes = width.div_ceil(8);
+            let array = Transfer {
+                direction: Direction::Load,
+                data: 19,
+                mask: 120,
+                stride: bytes + 2,
+                count: 4,
+                width,
+                slot: 220,
+            };
+            let compile_one = |direction| {
+                compile(
+                    &[Step::Indexed(
+                        vec![Read(0, 8, 0)],
+                        Transfer { direction, ..array },
+                    )],
+                    16,
+                    262,
+                )
+                .unwrap()
+            };
+            let load = compile_one(Direction::Load);
+            let store = compile_one(Direction::Store);
+            let w = width as u64;
+            for (index, unknown) in [
+                (0, 0),
+                (w, 0),
+                (3 * w, 0),
+                (4 * w, 0),
+                (1, 0),
+                (w, 1),
+                (u64::MAX, 0),
+            ] {
+                let mut source = [0u8; 262];
+                for (i, byte) in source.iter_mut().enumerate() {
+                    *byte = (i as u8).wrapping_mul(73).wrapping_add(41);
+                }
+                source[..8].copy_from_slice(&index.to_le_bytes());
+                source[8..16].copy_from_slice(&u64::to_le_bytes(unknown));
+                let valid = index < 4 * w && index.is_multiple_of(w) && unknown == 0;
+                for (code, reading) in [(&load, true), (&store, false)] {
+                    let mut actual = source;
+                    let mut expected = source;
+                    for (plane, base) in [array.data, array.mask].into_iter().enumerate() {
+                        for i in 0..bytes {
+                            let slot = array.slot + bytes * plane + i;
+                            if valid {
+                                let row = base + (index / w) as usize * array.stride + i;
+                                let (from, to) = if reading { (row, slot) } else { (slot, row) };
+                                expected[to] =
+                                    source[from] & (u8::MAX >> (8 * i + 8).saturating_sub(width));
+                            } else if reading {
+                                expected[slot] = u8::MAX >> (8 * i + 8).saturating_sub(width);
+                            }
+                        }
+                    }
+                    // SAFETY: Both entries were compiled against this complete image.
+                    assert_eq!(unsafe { code.call(&mut actual) }, 0);
+                    assert_eq!(actual, expected, "{width} {index} {unknown} {reading}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn indexed_transfers_validate_the_last_row_and_protected_prefix() {
+        let base = Transfer {
+            direction: Direction::Load,
+            data: 0,
+            mask: 6,
+            count: 3,
+            stride: 2,
+            width: 16,
+            slot: 12,
+        };
+        let checked = |transfer| {
+            compile(
+                &[Step::Jump(2), Step::Indexed(vec![Constant(0, 0)], transfer)],
+                12,
+                16,
+            )
+        };
+        assert!(checked(base).is_some());
+        for bad in [
+            Transfer {
+                direction: Direction::Store,
+                ..base
+            },
+            Transfer { count: 0, ..base },
+            Transfer {
+                count: usize::MAX,
+                ..base
+            },
+            Transfer { width: 0, ..base },
+            Transfer {
+                width: 4097,
+                ..base
+            },
+            Transfer { slot: 11, ..base },
+            Transfer {
+                slot: usize::MAX,
+                ..base
+            },
+            Transfer {
+                mask: usize::MAX,
+                ..base
+            },
+            Transfer { mask: 5, ..base },
+            Transfer { mask: 7, ..base },
+            Transfer { stride: 1, ..base },
+            Transfer {
+                stride: usize::MAX,
+                ..base
+            },
+        ] {
+            assert!(checked(bad).is_none());
         }
     }
 
