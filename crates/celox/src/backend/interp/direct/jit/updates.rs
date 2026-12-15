@@ -26,10 +26,10 @@ fn walk(
         match stmt {
             Stmt::Assign(_, e) => visit(e)?,
             Stmt::Store(_, pos, _, e) => {
-                match pos.op {
-                    Op::Const(..) => {}
-                    Op::ElementOffset(..) => visit(pos)?,
-                    _ => return None,
+                // Capture a dynamic address with the value. At publication
+                // guard_element checks that this is a whole-lane store.
+                if !matches!(pos.op, Op::Const(..)) {
+                    visit(pos)?;
                 }
                 visit(e)?;
             }
@@ -141,23 +141,19 @@ impl Compiler<'_> {
                             }
                             self.store_part(dst, Static(bit), *width, regs.next()?)?;
                         }
-                        Op::ElementOffset(_, stride, lane)
-                            if pos.width <= 64
-                                && lane.checked_add(*width)? <= *stride
-                                && total.is_multiple_of(*stride)
-                                && *width <= total =>
-                        {
+                        _ if !matches!(pos.op, Op::Const(..)) && pos.width <= 64 => {
                             // Unknown and out-of-range indices suppress the store.
                             // Check before forming any native memory address.
                             let offset = regs.next()?;
                             let value = regs.next()?;
                             let end = self.b.new_block();
-                            let offset = self.guard_element(pos, offset, total, *width, end)?;
+                            let (offset, stride, lane) =
+                                self.guard_element(pos, offset, total, *width, end)?;
                             let at = if let Some(array) = self.layout.unpacked_arrays.get(&dst) {
-                                if array.element_width != *stride {
+                                if array.element_width != stride {
                                     return None;
                                 }
-                                self.element_offset(offset, *stride, *lane)
+                                self.element_offset(offset, stride, lane)
                             } else {
                                 SIROffset::Dynamic(offset)
                             };

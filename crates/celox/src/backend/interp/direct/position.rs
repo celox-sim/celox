@@ -350,3 +350,37 @@ impl Eval<'_> {
         Some(count)
     }
 }
+
+/// Whether every known position selects a complete element or misses.
+/// The signed guard compares the same index used in the multiplication.
+/// Endpoints inside the array and a unit step prove that no intermediate
+/// displacement wraps, even for non-power-of-two element widths.
+#[cfg(hotspot_jit)]
+pub(super) fn whole_elements(
+    index: &Expr,
+    width: usize,
+    total: usize,
+    full_index: impl Fn(usize) -> bool,
+) -> bool {
+    if width == 1 {
+        return true;
+    }
+    let Some(pos) = ArrayPosition::parse(index) else {
+        return false;
+    };
+    if width == 0
+        || !full_index(pos.index)
+        || pos.stride as usize != width
+        || pos.lane != 0
+        || !total.is_multiple_of(width)
+        || total > i32::MAX as usize
+        || pos.invalid as usize != total
+        || pos.lower < 0
+        || pos.upper < pos.lower
+    {
+        return false;
+    }
+    let a = pos.displacement(pos.lower as u32);
+    let b = pos.displacement(pos.upper as u32);
+    (a.max(b) as usize) < total / width && a.abs_diff(b) == (pos.upper - pos.lower) as u32
+}
