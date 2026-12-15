@@ -2837,6 +2837,7 @@ impl Program {
         } else {
             #[cfg(hotspot_jit)]
             if let Some(result) = backend.dispatch_direct(self, EntryKey::EvalApply(id)) {
+                self.cache.sample(id);
                 self.cache.domain(id);
                 return result;
             }
