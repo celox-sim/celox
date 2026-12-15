@@ -3,6 +3,8 @@
 //! process can change any of the inputs before the publication entry runs.
 use super::*;
 
+mod lane;
+
 pub(in crate::backend::interp::direct::jit) fn compile(
     p: &Program,
     id: usize,
@@ -67,7 +69,7 @@ impl Pair<'_> {
 
     // Match updates::edge_operands. Each private slot is four-state, even
     // for a two-state destination. Conversion happens at the actual write.
-    fn sample(&mut self, e: &Expr) -> Option<Vec<Emit>> {
+    fn slot(&mut self, e: &Expr) -> Option<usize> {
         let addr = self.slots.next()?;
         if self.layout.widths.get(addr) != Some(&e.width)
             || self.layout.is_4states.get(addr) != Some(&true)
@@ -75,7 +77,11 @@ impl Pair<'_> {
         {
             return None;
         }
-        let offset = *self.layout.offsets.get(addr)?;
+        self.layout.offsets.get(addr).copied()
+    }
+
+    fn sample(&mut self, e: &Expr) -> Option<Vec<Emit>> {
+        let offset = self.slot(e)?;
         let ops = self.expression(e)?;
         let width = u8::try_from(e.width).ok()?;
         self.steps[0].push(Step::Write(
@@ -162,10 +168,28 @@ impl Pair<'_> {
                     };
                     (*i, e, true)
                 }
+                Stmt::Assign(i, e) if e.width > 64 && e.width == self.p.signals[*i].width => {
+                    self.transfer(*i, 0, e)?;
+                    continue;
+                }
                 Stmt::Assign(i, e) => (*i, e, false),
                 Stmt::Store(i, pos, w, e) if *w == e.width => {
-                    let value = self.sample(e)?;
-                    self.steps[1].push(slice(self.p, *i, pos, *w, value)?);
+                    let signal = self.p.signals[*i];
+                    if signal.width > 64 || signal.array_layout.is_some() {
+                        let Op::Const(n, m) = &pos.op else {
+                            return None;
+                        };
+                        if !m.is_zero()
+                            || pos.width == 0
+                            || pos.signed && n.bit(pos.width as u64 - 1)
+                        {
+                            return None;
+                        }
+                        self.transfer(*i, n.to_usize()?, e)?;
+                    } else {
+                        let value = self.sample(e)?;
+                        self.steps[1].push(slice(self.p, *i, pos, *w, value)?);
+                    }
                     continue;
                 }
                 _ => return None,
