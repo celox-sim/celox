@@ -334,8 +334,8 @@ impl<B: SimBackend> Simulator<B> {
         if self.program.runtime_schema.runtime_event_sites.is_empty() {
             return 0;
         }
-        if let Some(buffer) = self.backend.runtime_event_buffer() {
-            buffer.load_atomic_u64(0, std::sync::atomic::Ordering::Acquire)
+        if let Some(sequence) = self.backend.runtime_event_sequence() {
+            sequence
         } else {
             let (ptr, _size) = self.backend.runtime_event_buffer_as_ptr();
             unsafe { std::ptr::read_volatile(ptr as *const u64) }

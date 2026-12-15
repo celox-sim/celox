@@ -937,8 +937,8 @@ pub(super) fn drain_raw_runtime_events_from_buffer(
     target_arch = "aarch64"
 ))]
 pub(crate) fn runtime_event_write_seq_for_backend<B: SimBackend>(backend: &B) -> u64 {
-    if let Some(buffer) = backend.runtime_event_buffer() {
-        buffer.load_atomic_u64(0, std::sync::atomic::Ordering::Acquire)
+    if let Some(sequence) = backend.runtime_event_sequence() {
+        sequence
     } else {
         let (pointer, size) = backend.runtime_event_buffer_as_ptr();
         if size < std::mem::size_of::<u64>() {

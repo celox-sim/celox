@@ -1567,3 +1567,93 @@ fn direct_checkpoint_restores_clock_local_sampled_history() {
         sim.restore(&checkpoint).unwrap();
     }
 }
+
+#[test]
+fn direct_guarded_positions_preserve_bounds_direction_and_unknowns() {
+    let mut sim = simulation(
+        "`timescale 1ns/1ns
+        module tb;
+            logic [15:0] source [0:3];
+            logic [7:0] dest [3:0];
+            integer i;
+            logic [31:0] result;
+            logic [3:0] known;
+            initial begin
+                source[0] = 16'h1256;
+                source[1] = 16'hx1aa;
+                source[2] = 16'h7zbb;
+                source[3] = 16'h34xx;
+                for (i = 0; i <= 3; i = i + 1) begin
+                    dest[i][7:0] = (^source[i][15:8] === 1'bx) ? 8'hff : source[i][15:8];
+                    known[i] = (^source[i][15:8] !== 1'bx);
+                end
+                i = -1; dest[i] = 0;
+                i = 4; dest[i] = 0;
+                i = 'x; dest[i] = 0;
+                i = 'z; dest[i] = 0;
+                result = {dest[0], dest[1], dest[2], dest[3]};
+            end
+        endmodule",
+    );
+    sim.run_until(1).unwrap();
+    assert_eq!(sim.get(sim.signal("result")), 0x12ffff34u32.into());
+    assert_eq!(sim.get(sim.signal("known")), 9u8.into());
+}
+
+#[test]
+fn direct_strided_wait_tracks_both_planes_across_restore() {
+    let mut sim = simulation(
+        "`timescale 1ns/1ns
+        module tb;
+            logic [2:0] words [0:16];
+            bit [7:0] hits;
+            always @(words) hits = hits + 1;
+            initial begin
+                #1; words[0] = 3'b111;
+                #1; words[0] = 3'b1x1;
+                #1; words[0] = 3'b1z1;
+                #1; words[0] = 3'b1z1;
+                #1; words[16] = 3'b000;
+            end
+        endmodule",
+    );
+    sim.run_until(1).unwrap();
+    let saved = sim.checkpoint().unwrap();
+    for _ in 0..2 {
+        for (time, hits) in [(2, 2u8), (3, 3), (4, 3), (5, 4)] {
+            sim.run_until(time).unwrap();
+            assert_eq!(sim.get(sim.signal("hits")), hits.into(), "at {time}");
+        }
+        sim.restore(&saved).unwrap();
+    }
+}
+
+#[test]
+fn direct_unaligned_wire_copy_keeps_both_planes_and_clears_unknowns_for_bit() {
+    let mut sim = simulation(
+        "`timescale 1ns/1ns
+        module tb;
+            logic [95:0] bus;
+            wire [36:0] lane;
+            wire [36:0] copied;
+            bit [36:0] known;
+            assign lane = bus[95:59];
+            assign copied = lane;
+            assign known = lane;
+            initial begin
+                bus = '1;
+                #1; bus[70] = 1'bx; bus[63] = 1'bz;
+                #1; bus[95:59] = '0;
+            end
+        endmodule",
+    );
+    for time in 0..=2 {
+        sim.run_until(time).unwrap();
+        let (data, mask) = sim.get_four_state(sim.signal("bus"));
+        let expected = (data >> 59usize, mask >> 59usize);
+        assert_eq!(sim.get_four_state(sim.signal("lane")), expected);
+        assert_eq!(sim.get_four_state(sim.signal("copied")), expected);
+        let known = &expected.0 ^ (&expected.0 & &expected.1);
+        assert_eq!(sim.get(sim.signal("known")), known);
+    }
+}
