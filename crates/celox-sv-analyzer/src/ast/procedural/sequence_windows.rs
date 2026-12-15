@@ -96,7 +96,8 @@ impl BodyBuilder<'_, '_, '_> {
         &mut self,
         sequence: &Sequence,
         disable: Option<ExprId>,
-    ) -> Converted<Option<multiclock::Multiclock>> {
+        negated: Option<celox_design::AssertionOutcome>,
+    ) -> Converted<Option<multiclock::Monitor>> {
         let (consequent, throughout) = match &sequence.consequent {
             SequenceExpr::Throughout {
                 condition,
@@ -135,7 +136,7 @@ impl BodyBuilder<'_, '_, '_> {
                 Stage::Either(..) => needs_window = true,
             }
         }
-        if !needs_storage || !needs_window {
+        if negated.is_none() && (!needs_storage || !needs_window) {
             return Ok(None);
         }
         let throughout = throughout
@@ -175,11 +176,12 @@ impl BodyBuilder<'_, '_, '_> {
             Stmt::Eval(containers::call(
                 ContainerOp::PushBack,
                 layout.clone(),
-                vec![var(&outcomes), number(pass)],
+                vec![var(&outcomes), number(pass ^ u64::from(negated.is_some()))],
             ))
         };
         let new_attempt = || bin(var(&index), BinaryOp::Eq, var(&count));
         let mut init = Vec::new();
+        let mut remaining = None;
         let mut step = vec![assign(&future, number(0))];
         // An attempt can fail its deterministic antecedent at just one step.
         // Its action is a vacuous success on that tick (16.12.7).
@@ -257,7 +259,10 @@ impl BodyBuilder<'_, '_, '_> {
             let next = self.declare("next@window", rows_ty.clone());
             let q = self.declare("timestamps@window", timers_ty.clone());
             if init.is_empty() {
-                init.push(assign(&count, rows(ContainerOp::Size, vec![var(&active)])));
+                // All stages retain one row per pending attempt.
+                let size = rows(ContainerOp::Size, vec![var(&active)]);
+                init.push(assign(&count, size.clone()));
+                remaining = Some(size);
             }
             init.push(assign(&next, rows(ContainerOp::Literal, vec![])));
             reset.push(assign(&active, rows(ContainerOp::Literal, vec![])));
@@ -350,6 +355,9 @@ impl BodyBuilder<'_, '_, '_> {
         } else {
             number(1)
         };
+        if !needs_storage {
+            init.push(assign(&count, number(0)));
+        }
         init.push(Stmt::Loop {
             kind: LoopKind::For,
             init: vec![assign(&index, number(0))],
@@ -367,27 +375,35 @@ impl BodyBuilder<'_, '_, '_> {
             &outcomes,
             containers::call(ContainerOp::Literal, layout.clone(), vec![]),
         )];
+        let mut disabled = None;
         if let Some(disable) = disable {
             let disable = procedural_truth_condition(self.native_scalar_value(disable)?);
             self.concurrent_operand(&disable)?;
             assertions::concurrent_disable(&disable)?;
             let seen = self.disable_history(&disable, 1).seen;
-            observed.push(when(
-                bin(var(&seen), BinaryOp::LogicOr, disable.clone()),
-                reset,
-                vec![],
-            ));
+            let cancel = bin(var(&seen), BinaryOp::LogicOr, disable.clone());
+            disabled = Some(cancel.clone());
+            observed.push(when(cancel, reset, vec![]));
             observed.push(assign(&seen, number(0)));
             observed.push(when(disable, vec![], init));
         } else {
             observed.extend(init);
         }
-        Ok(Some(multiclock::Multiclock {
-            wake: vec![],
-            observed,
-            outcomes: multiclock::Outcomes::Ordered {
-                queue: outcomes,
-                layout,
+        Ok(Some(multiclock::Monitor {
+            unresolved: negated
+                .zip(remaining)
+                .map(|(outcome, count)| multiclock::Unresolved {
+                    count,
+                    disabled,
+                    outcome,
+                }),
+            decisions: multiclock::Multiclock {
+                wake: vec![],
+                observed,
+                outcomes: multiclock::Outcomes::Ordered {
+                    queue: outcomes,
+                    layout,
+                },
             },
         }))
     }

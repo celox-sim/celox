@@ -385,9 +385,7 @@ pub(super) struct BodyBuilder<'s, 't, 'a> {
     /// `assertions::DisableHistory`), and those that count the ticks of each
     /// clock of a multiclocked sequence (see `multiclock`).
     pub(super) disable_watchers: Vec<Vec<Stmt>>,
-    /// The bodies of the final procedures that a concurrent assertion
-    /// needs: those that fail the attempts of a strong until property
-    /// still pending when the simulation ends (see `until`).
+    /// Final procedures that resolve pending concurrent assertion attempts.
     pub(super) assertion_finals: Vec<Vec<Stmt>>,
     /// Whether the body is that of a module's concurrent assertion, whose
     /// process runs the assertion's actions; an `expect` is a statement of

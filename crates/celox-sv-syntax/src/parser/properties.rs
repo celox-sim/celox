@@ -19,7 +19,6 @@ const TEMPORAL: &[&str] = &[
     "@",
     "and",
     "or",
-    "not",
     "iff",
     "implies",
     "throughout",
@@ -218,7 +217,37 @@ impl Parser<'_> {
                 ..until
             });
         }
-        let first = self.sequence_expr()?;
+        // `not` binds below sequence concatenation and intersection but
+        // above property `and` and `or` (Table 16-3). Never consume a
+        // lower-precedence operator as part of the negated sequence.
+        let mut negations = 0;
+        let mut wrappers = 0;
+        if !sequence {
+            loop {
+                let mut open = 0;
+                while self.nth(open) == "(" {
+                    open += 1;
+                }
+                if self.nth(open) != "not" {
+                    break;
+                }
+                self.at += open + 1;
+                wrappers += open;
+                negations += 1;
+            }
+        }
+        let first = if negations != 0 {
+            let operand = self.sequence_intersect()?;
+            for _ in 0..wrappers {
+                self.expect(")")?;
+            }
+            if !matches!(self.peek(), ")" | ";" | "endproperty") {
+                return Err(self.unsupported("compound property with a negated operand"));
+            }
+            operand
+        } else {
+            self.sequence_expr()?
+        };
         if !sequence && let Some(until) = self.until_property(None, &first, false, &locals)? {
             return Ok(PropertySpec {
                 clock,
@@ -291,6 +320,7 @@ impl Parser<'_> {
             return Ok(PropertySpec {
                 clock,
                 disable,
+                negations,
                 antecedent: antecedent.and_then(|antecedent| antecedent.boolean()),
                 condition,
                 equivalent,
@@ -312,6 +342,7 @@ impl Parser<'_> {
         Ok(PropertySpec {
             clock,
             disable,
+            negations,
             antecedent: None,
             condition,
             equivalent: None,
@@ -358,6 +389,7 @@ impl Parser<'_> {
         Ok(Some(PropertySpec {
             clock: None,
             disable: None,
+            negations: 0,
             antecedent: antecedent.and_then(SequenceExpr::boolean),
             condition: left.boolean().expect("a Boolean left operand"),
             equivalent: None,
@@ -1391,7 +1423,9 @@ impl Parser<'_> {
         // after the assertion's clocking event, but is never a property_expr
         // operand under another `disable iff` or an implication (16.12,
         // 16.12.1).
-        if inner.disable.is_some() && (spec.disable.is_some() || spec.antecedent.is_some()) {
+        if inner.disable.is_some()
+            && (spec.disable.is_some() || spec.antecedent.is_some() || spec.negations != 0)
+        {
             return Err(self.error_at(
                 tokens,
                 format!(
@@ -1401,6 +1435,7 @@ impl Parser<'_> {
         }
         if spec.antecedent.is_none() {
             result.disable = inner.disable.or(spec.disable);
+            result.negations += inner.negations;
             result.antecedent = inner.antecedent;
             result.condition = inner.condition;
             result.equivalent = inner.equivalent;
@@ -1410,6 +1445,9 @@ impl Parser<'_> {
             // incoming one (16.16.1).
             result.clock = inner.clock.or(spec.clock);
             return Ok(result);
+        }
+        if !inner.negations.is_multiple_of(2) {
+            return Err(self.unsupported_at(tokens, "negated consequent of an implication"));
         }
         if inner.antecedent.is_some() || inner.sequence.is_some() || inner.until.is_some() {
             return Err(self.unsupported_at(

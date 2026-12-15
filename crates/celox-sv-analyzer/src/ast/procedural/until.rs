@@ -15,21 +15,7 @@
 //! one still pending neither passes nor fails.
 use super::*;
 
-/// An until property's decisions at each tick of its clock (see
-/// [`multiclock::Multiclock`]), and the attempts of a strong form still
-/// pending, which fail when the simulation ends.
-pub(super) struct Until {
-    pub decisions: multiclock::Multiclock,
-    pub unresolved: Option<Unresolved>,
-}
-
-/// The attempts of a strong until property still pending: their count, and
-/// with `disable iff`, whether they are disabled, the condition true since
-/// the last tick or now (16.12): those neither pass nor fail.
-pub(super) struct Unresolved {
-    pub count: Expr,
-    pub disabled: Option<Expr>,
-}
+use super::multiclock::{Monitor, Unresolved};
 
 impl BodyBuilder<'_, '_, '_> {
     /// The monitor of `condition until release` of form `until`, with
@@ -40,7 +26,7 @@ impl BodyBuilder<'_, '_, '_> {
         condition: celox_sv_syntax::ExprId,
         until: celox_sv_syntax::UntilSpec,
         disable: Option<celox_sv_syntax::ExprId>,
-    ) -> Converted<Until> {
+    ) -> Converted<Monitor> {
         if self.controls_assertions() {
             return Err(unsupported(
                 "until property in a design that calls an assertion control task",
@@ -164,6 +150,7 @@ impl BodyBuilder<'_, '_, '_> {
             )],
         ));
         let unresolved = until.strong.then(|| Unresolved {
+            outcome: celox_design::AssertionOutcome::Fail,
             count: match &next {
                 Some(next) => Expr::Binary {
                     left: Box::new(ident(&pending)),
@@ -178,7 +165,7 @@ impl BodyBuilder<'_, '_, '_> {
                 right: Box::new(disable),
             }),
         });
-        Ok(Until {
+        Ok(Monitor {
             decisions: multiclock::Multiclock {
                 wake: Vec::new(),
                 observed,
