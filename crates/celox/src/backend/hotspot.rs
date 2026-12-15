@@ -138,6 +138,14 @@ enum SchedulerState {
 const MAX_DRIVER_ENTRIES: usize = 4096;
 const MIN_DRIVER_CALLS: u16 = 2048;
 
+// These small, single-pass entries do not consume worker queue slots.
+// Bound their mappings separately so large designs can still compile
+// complex drivers on the worker.
+#[cfg(target_arch = "x86_64")]
+const MAX_SCALAR_DRIVERS: usize = 8192;
+#[cfg(target_arch = "x86_64")]
+const SCALAR_CALLS: u16 = 12;
+
 // A larger fanout produces more candidates for one compiler worker.
 // Require proportionally more reuse before paying for an individual mapping.
 fn driver_warmup(drivers: usize) -> u16 {
@@ -157,6 +165,10 @@ enum Driver {
 pub(crate) struct HotspotRuntime {
     drivers: Vec<Driver>,
     driver_entries: usize,
+    #[cfg(target_arch = "x86_64")]
+    scalar_at: u16,
+    #[cfg(target_arch = "x86_64")]
+    scalar_drivers: usize,
     entries: crate::HashMap<EntryKey, Entry>,
     requests: Option<mpsc::SyncSender<Request>>,
     completed: mpsc::Receiver<Completed>,
@@ -306,6 +318,10 @@ impl HotspotRuntime {
         Ok(Self {
             drivers: Vec::new(),
             driver_entries: 0,
+            #[cfg(target_arch = "x86_64")]
+            scalar_at: 0,
+            #[cfg(target_arch = "x86_64")]
+            scalar_drivers: 0,
             entries: crate::HashMap::default(),
             requests: Some(requests),
             completed,
@@ -641,19 +657,29 @@ impl HotspotRuntime {
         self.stats.interpreted_calls = self.stats.interpreted_calls.saturating_add(1);
     }
 
+    #[cfg(all(test, target_arch = "x86_64"))]
+    pub(super) fn scalar_driver_count(&self) -> usize {
+        self.scalar_drivers
+    }
+
     pub(crate) fn track_drivers(&mut self, count: usize) {
         let warmup = driver_warmup(count);
+        #[cfg(target_arch = "x86_64")]
+        {
+            self.scalar_at = warmup - (SCALAR_CALLS - 1);
+        }
         self.drivers.resize_with(count, || Driver::Warming(warmup));
     }
 
-    // Count selected executions, not settle passes. Only lower a hot driver
-    // once the worker is free. Publication uses the ordinary code and image
-    // budgets and happens between calls to the enclosing Comb entry.
+    // Count selected executions. Try the bounded scalar compiler exactly
+    // once. A driver that needs the general compiler keeps warming until
+    // the worker is free. Both publish between calls to the Comb entry.
     #[inline]
     pub(crate) fn run_driver(
         &mut self,
         id: usize,
         memory: &mut [u64],
+        #[cfg(target_arch = "x86_64")] scalar: impl FnOnce() -> Option<HotspotCode>,
         lower: impl FnOnce() -> Option<ExecutionUnit<RegionedAbsoluteAddr>>,
     ) -> Option<Result<(), SimulatorErrorCode>> {
         match &mut self.drivers[id] {
@@ -663,6 +689,28 @@ impl HotspotRuntime {
             }
             Driver::Inactive => return None,
             Driver::Warming(remaining) => {
+                #[cfg(target_arch = "x86_64")]
+                if *remaining == self.scalar_at
+                    && self.scalar_drivers < MAX_SCALAR_DRIVERS
+                    && self.requests.is_some()
+                    && self.stats.code_bytes < MAX_CODE_BYTES
+                {
+                    let start = Instant::now();
+                    let entry = scalar();
+                    self.stats.compile_time += start.elapsed();
+                    if let Some(code) = entry
+                        && code.required_state_size <= std::mem::size_of_val(memory)
+                        && self.stats.code_bytes.saturating_add(code.code_size) <= MAX_CODE_BYTES
+                    {
+                        self.stats.code_bytes += code.code_size;
+                        self.stats.compiled_entries += 1;
+                        self.stats.compiled_calls = self.stats.compiled_calls.saturating_add(1);
+                        self.scalar_drivers += 1;
+                        let result = code.run(memory);
+                        self.drivers[id] = Driver::Native(Arc::new(code));
+                        return Some(result);
+                    }
+                }
                 *remaining = remaining.saturating_sub(1);
                 if *remaining != 0
                     || self.busy

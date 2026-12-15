@@ -1,0 +1,185 @@
+//! Bind a pure assignment from the direct plan to a native scalar entry.
+//! Driver order, wakeups and dirty-word propagation stay with the scheduler.
+use super::*;
+use crate::backend::native::{backend::HotspotCode, scalar_driver::Operation as Emit};
+struct Expression<'a> {
+    signals: &'a [SignalRef],
+    ops: Vec<Emit>,
+}
+impl Expression<'_> {
+    // A part select may reach into a wider signal or an array, but it
+    // must stay within a single lane. The emitter checks the actual load.
+    fn read(&mut self, source: usize, width: usize, bit: usize) -> Option<()> {
+        let (lane, offset, plane) = locate_lane(*self.signals.get(source)?, bit, width)?;
+        let base = lane.offset.checked_add(offset / 8)?;
+        let mask = if lane.is_4state { plane } else { 0 };
+        if offset % 8 + width > 64 {
+            return None;
+        }
+        self.ops.push(Emit::Read(
+            base.try_into().ok()?,
+            mask.try_into().ok()?,
+            (offset % 8) as u8,
+        ));
+        self.ops.push(Emit::Truncate(width as u8));
+        Some(())
+    }
+    // Keep the synchronous compiler bounded. Every expression leaves
+    // both words truncated to its declared width, including intermediates.
+    fn expression(&mut self, expr: &Expr, depth: usize) -> Option<()> {
+        let w = expr.width;
+        if !(1..=64).contains(&w) || depth > 32 || self.ops.len() >= 256 {
+            return None;
+        }
+        match &expr.op {
+            Op::Read(i) if self.signals.get(*i)?.width == w => self.read(*i, w, 0)?,
+            Op::ElementOffset(x, 1, 0) if x.width == w && !x.signed => {
+                self.expression(x, depth + 1)?
+            }
+            Op::Const(v, m) => {
+                let mask = u64::MAX >> (64 - w);
+                self.ops
+                    .push(Emit::Constant(v.to_u64()? & mask, m.to_u64()? & mask));
+            }
+            Op::Select(a, bit) if bit.checked_add(w)? <= a.width => {
+                if let Op::Read(i) = a.op {
+                    if a.width != self.signals.get(i)?.width {
+                        return None;
+                    }
+                    self.read(i, w, *bit)?;
+                } else {
+                    self.expression(a, depth + 1)?;
+                    if *bit != 0 {
+                        self.ops.push(Emit::Shift(*bit as u8));
+                    }
+                    self.ops.push(Emit::Truncate(w as u8));
+                }
+            }
+            Op::Unary(op, a) => {
+                self.expression(a, depth + 1)?;
+                match op {
+                    UnaryOp::And | UnaryOp::Or if w == 1 => {
+                        // Reduce by comparing against all ones or all zeroes.
+                        // Equality resolves a known mismatch even with unknown bits.
+                        let and = matches!(op, UnaryOp::And);
+                        self.ops.push(Emit::Save);
+                        self.ops.push(Emit::Constant(
+                            if and { u64::MAX >> (64 - a.width) } else { 0 },
+                            0,
+                        ));
+                        self.ops.push(Emit::Compare {
+                            not: !and,
+                            case: false,
+                        });
+                    }
+                    UnaryOp::LogicNot if w == 1 => {
+                        if a.width > 1 {
+                            self.ops.push(Emit::Save);
+                            self.ops.push(Emit::Constant(0, 0));
+                            self.ops.push(Emit::Compare {
+                                not: false,
+                                case: false,
+                            });
+                        } else {
+                            self.ops.push(Emit::Not);
+                        }
+                    }
+                    UnaryOp::BitNot if w == a.width => {
+                        self.ops.push(Emit::Invert);
+                        self.ops.push(Emit::Truncate(w as u8));
+                    }
+                    UnaryOp::Ident => {
+                        if w < a.width {
+                            self.ops.push(Emit::Truncate(w as u8));
+                        } else if w > a.width && expr.signed {
+                            self.ops.push(Emit::Sign(a.width as u8));
+                            self.ops.push(Emit::Truncate(w as u8));
+                        }
+                    }
+                    _ => return None,
+                }
+            }
+            Op::Binary(op, a, b) if a.width == b.width => {
+                let action = match op {
+                    BinaryOp::LogicAnd if a.width == 1 && w == 1 => Emit::And,
+                    BinaryOp::LogicOr if a.width == 1 && w == 1 => Emit::Or,
+                    BinaryOp::Add if w == a.width => Emit::Add,
+                    BinaryOp::Sub if w == a.width => Emit::Sub,
+                    BinaryOp::Mul if w == a.width => Emit::Mul,
+                    BinaryOp::Xor if w == a.width => Emit::Xor,
+                    BinaryOp::And if w == a.width => Emit::And,
+                    BinaryOp::Or if w == a.width => Emit::Or,
+                    BinaryOp::Eq | BinaryOp::Ne | BinaryOp::EqCase | BinaryOp::NeCase if w == 1 => {
+                        Emit::Compare {
+                            not: matches!(op, BinaryOp::Ne | BinaryOp::NeCase),
+                            case: matches!(op, BinaryOp::EqCase | BinaryOp::NeCase),
+                        }
+                    }
+                    _ => return None,
+                };
+                self.expression(a, depth + 1)?;
+                self.ops.push(Emit::Save);
+                self.expression(b, depth + 1)?;
+                self.ops.push(action);
+                if matches!(action, Emit::Add | Emit::Sub | Emit::Mul) {
+                    self.ops.push(Emit::Truncate(w as u8));
+                }
+            }
+            Op::Mux(c, a, b) if c.width == 1 && w == a.width && w == b.width => {
+                self.expression(c, depth + 1)?;
+                self.ops.push(Emit::Save);
+                self.expression(a, depth + 1)?;
+                self.ops.push(Emit::Save);
+                self.expression(b, depth + 1)?;
+                self.ops.push(Emit::Select);
+            }
+            Op::Concat(parts) if !parts.is_empty() && parts.len() <= 64 => {
+                let mut width = 0;
+                for (i, p) in parts.iter().enumerate() {
+                    if i > 0 {
+                        self.ops.push(Emit::Save);
+                    }
+                    self.expression(p, depth + 1)?;
+                    width += p.width;
+                    if i > 0 {
+                        self.ops.push(Emit::Concat(p.width as u8));
+                    }
+                }
+                if width != w {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+}
+pub(super) fn compile(
+    signals: &[SignalRef],
+    observer: &Observer,
+    index: usize,
+    stmt: &Stmt,
+    memory: usize,
+) -> Option<HotspotCode> {
+    // Direct writes cannot stand in for a driver with transition counters.
+    let Stmt::Assign(i, e) = stmt else {
+        return None;
+    };
+    let out = *signals.get(*i)?;
+    let bytes = get_byte_size(out.width);
+    if observer.observed(*i)
+        || observer.sensitive(index)
+        || !out.is_4state
+        || e.width != out.width
+        || out.array_layout.is_some()
+        || !matches!(bytes, 1 | 2 | 4 | 8)
+    {
+        return None;
+    }
+    let mut program = Expression {
+        signals,
+        ops: Vec::with_capacity(12),
+    };
+    program.expression(e, 0)?;
+    HotspotCode::scalar_driver(&program.ops, out.offset, bytes, memory)
+}
