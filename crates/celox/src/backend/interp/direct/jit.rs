@@ -15,6 +15,7 @@ type Schedule = celox_design::schedule::ScheduleModel<AbsoluteAddr>;
 
 pub(super) struct Source {
     service_slot: AbsoluteAddr,
+    wait_flags: HashMap<usize, AbsoluteAddr>,
     addresses: Vec<AbsoluteAddr>,
     shadows: Vec<Vec<AbsoluteAddr>>,
     pub(super) counters: HashMap<usize, AbsoluteAddr>,
@@ -114,6 +115,7 @@ impl Source {
         options: &SimulatorOptions,
     ) -> Self {
         let mut shadows = Vec::new();
+        let mut wait_flags = HashMap::default();
         if options.emit_triggers && options.scheduler != crate::SchedulerMode::Reference {
             let slots = celox_design::SchedulerSlots::declare(
                 schema.processes.len(),
@@ -131,6 +133,23 @@ impl Source {
             let mut widths = vec![celox_design::SCHEDULER_FLAG_WIDTH; slots.baseline.len()];
             let watched: HashMap<_, _> = schema.watches.iter().map(|w| (w.signal, w)).collect();
             for site in &schema.wait_sites {
+                // A short snapshot is cheaper to compare directly. Never
+                // reserve unbounded work for marking opaque writes.
+                if wait_flags.len() < 8
+                    && site.terms.len() >= 16
+                    && site
+                        .terms
+                        .iter()
+                        .all(|&(_, kind)| kind == celox_design::CounterKind::Changes)
+                    && site.gates.iter().all(Option::is_none)
+                {
+                    wait_flags.entry(site.process).or_insert_with(|| {
+                        let flag = design
+                            .allocate_testbench_slot(celox_design::SCHEDULER_FLAG_WIDTH, false);
+                        schema.comb_writes.insert(flag);
+                        flag
+                    });
+                }
                 let terms = site
                     .terms
                     .iter()
@@ -206,6 +225,7 @@ impl Source {
         schema.comb_writes.insert(service_slot);
         Self {
             service_slot,
+            wait_flags,
             counters: Default::default(),
             gates: Default::default(),
             watches: Default::default(),
@@ -1184,6 +1204,53 @@ struct Job {
 }
 
 impl Job {
+    /// Watch instrumentation reads the old output and its counter before
+    /// storing either one. With one unconditional assignment, no early
+    /// reader and no feedback, repeating that assignment cannot advance
+    /// the counter. Keep gated, aliased and multiply driven storage eager.
+    fn idempotent_observations(&self, layout: &MemoryLayout) -> crate::HashSet<AbsoluteAddr> {
+        let address = |i: usize| self.source.addresses[i];
+        let mut reads = crate::HashSet::default();
+        let mut writes = HashMap::default();
+        let mut candidates = crate::HashSet::default();
+        for (index, stmt) in self.comb.iter().enumerate() {
+            stmt.visit(
+                &mut |i| {
+                    reads.insert(address(i));
+                },
+                &mut |i| {
+                    *writes.entry(address(i)).or_insert(0usize) += 1;
+                },
+            );
+            if let Stmt::Assign(i, _) = stmt
+                && !self.source.gates.contains_key(&index)
+                && !reads.contains(&address(*i))
+                && self.source.watches.contains_key(&address(*i))
+            {
+                candidates.insert(address(*i));
+            }
+        }
+        let mut aliases = HashMap::default();
+        for &offset in layout.offsets.values() {
+            *aliases.entry(offset).or_insert(0usize) += 1;
+        }
+        let mut result = crate::HashSet::default();
+        for signal in candidates {
+            let watch = &self.source.watches[&signal];
+            if writes.get(&signal) == Some(&1)
+                && watch.gated.is_empty()
+                && layout
+                    .offsets
+                    .get(&signal)
+                    .is_some_and(|offset| aliases[offset] == 1)
+            {
+                result.insert(signal);
+                result.extend(watch.counters.iter().map(|(_, c)| c.absolute_addr()));
+            }
+        }
+        result
+    }
+
     fn prepare(
         self,
         layout: &MemoryLayout,
@@ -1224,6 +1291,11 @@ impl Job {
                 layout.widths[src] <= 4096 && !layout.unpacked_arrays.contains_key(src)
             })
             && runtime.testbench.is_none();
+        // Preserve driver boundaries for incremental scheduling. Large
+        // designs still batch to bound the planning cost. Standalone Comb
+        // compilation coalesces these units in compile_direct_comb.
+        let split_drivers =
+            complete && (64..=1024).contains(&self.comb.len()) && schema.processes.len() < 64;
         let mut comb = compiler();
         let pure = self.feedback.is_empty()
             && self.comb.iter().enumerate().all(|(i, s)| {
@@ -1241,7 +1313,7 @@ impl Job {
                 } else if comb.statement(s).is_none() {
                     return false;
                 }
-                if comb.b.built().instructions >= MAX_EXPR_INSTRUCTIONS / 2 {
+                if split_drivers || comb.b.built().instructions >= MAX_EXPR_INSTRUCTIONS / 2 {
                     sir.updates.observe.extend(comb.finish_unit());
                     comb = compiler();
                 }
@@ -1343,6 +1415,10 @@ impl Job {
         if complete && !cancel.is_cancelled() {
             let mut laid_out = LaidOutProgram::from_layout(sir, runtime.clone(), layout.clone());
             laid_out.runtime_processes = runtime_processes;
+            if split_drivers && !self.source.watches.is_empty() {
+                laid_out.idempotent_observations = self.idempotent_observations(layout);
+            }
+            laid_out.wait_flags = self.source.wait_flags.clone();
             if crate::scheduler::bind_direct_scheduler(&mut laid_out) {
                 let runtime = laid_out.runtime();
                 units.schedule = Some(Box::new(Schedule::derive(

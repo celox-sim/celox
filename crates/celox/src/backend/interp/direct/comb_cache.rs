@@ -19,8 +19,8 @@ pub(super) struct Cache {
 // Repeated clock and input-port wiring is common in flattened designs.
 // Resolve the two byte offsets once, but keep the original driver order
 // and separate storage for host access, waveforms, and checkpoints.
-#[derive(Clone, Copy)]
 struct ScalarCopy {
+    counters: Option<Box<celox_runtime::timing::CountedRefs>>,
     source: usize,
     target: usize,
     four_state: bool,
@@ -45,11 +45,13 @@ impl ScalarCopy {
             || source.array_layout.is_some()
             || target.array_layout.is_some()
             || four_state && source.is_4state != target.is_4state
-            || observer.observed(*i)
+            // Gated and slice observers need the full assignment observer.
+            || observer.needs_service(*i)
         {
             return None;
         }
         Some(Self {
+            counters: observer.counters(*i).map(Box::new),
             source: source.offset,
             target: target.offset,
             four_state: four_state && target.is_4state,
@@ -77,6 +79,43 @@ fn selected_bytes(stmt: &Stmt, index: usize, s: SignalRef) -> Option<std::ops::R
     let last = end.div_ceil(layout.element_width);
     (last <= layout.element_count)
         .then(|| first * layout.element_stride..last * layout.element_stride)
+}
+
+// A repeated write to a watched signal can produce a pulse even if the
+// final value stays unchanged. A parallel scatter samples every RHS first,
+// so disjoint constant slices of one destination cannot do that.
+fn disjoint_scatter(stmt: &Stmt) -> bool {
+    let Stmt::Parallel(parts) = stmt else {
+        return false;
+    };
+    let Some(Stmt::Store(target, ..)) = parts.first() else {
+        return false;
+    };
+    let mut ranges = Vec::with_capacity(parts.len());
+    for part in parts {
+        let Stmt::Store(id, pos, width, _) = part else {
+            return false;
+        };
+        let Op::Const(value, mask) = &pos.op else {
+            return false;
+        };
+        if id != target
+            || !mask.is_zero()
+            || pos.width == 0
+            || pos.signed && value.bit(pos.width as u64 - 1)
+        {
+            return false;
+        }
+        let Some(start) = value.to_usize() else {
+            return false;
+        };
+        let Some(end) = start.checked_add(*width) else {
+            return false;
+        };
+        ranges.push((start, end));
+    }
+    ranges.sort_unstable();
+    ranges.windows(2).all(|w| w[0].1 <= w[1].0)
 }
 
 struct Word {
@@ -143,7 +182,7 @@ impl Cache {
                 || writes.windows(2).any(|pair| {
                     signals[pair[0]].offset == signals[pair[1]].offset
                         && pair.iter().any(|&i| observer.observed(i))
-                })
+                }) && !disjoint_scatter(stmt)
             {
                 continue;
             }
@@ -364,10 +403,18 @@ impl Cache {
         celox_runtime::backend::SimBackend::mark_vcd_range(backend, copy.target, 1);
         let image = backend.memory.as_mut_bytes();
         let data = image[copy.source] & 1;
+        let old = (
+            image[copy.target] & 1 != 0,
+            copy.four_state && image[copy.target + 1] & 1 != 0,
+        );
         if copy.four_state {
             image[copy.target + 1] = image[copy.source + 1] & 1;
         }
         image[copy.target] = data;
+        if let Some(counters) = &copy.counters {
+            let new = (data != 0, copy.four_state && image[copy.target + 1] != 0);
+            counters.bump_scalar(backend, old, new);
+        }
         true
     }
 
@@ -458,4 +505,42 @@ pub(super) fn statement(s: &Stmt, writes: &mut Vec<usize>) -> Option<()> {
         _ => return None,
     }
     Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn watched_scatter_requires_disjoint_constant_positions() {
+        let literal = |n: u64| Expr {
+            width: 128,
+            signed: false,
+            op: Op::Const(n.into(), Default::default()),
+        };
+        let store = |pos, width| Stmt::Store(7, pos, width, literal(0));
+        let disjoint = |pos| {
+            disjoint_scatter(&Stmt::Parallel(vec![
+                store(literal(10), 3),
+                store(literal(0), 6),
+                store(pos, 4),
+            ]))
+        };
+        assert!(disjoint(literal(6)));
+        assert!(!disjoint(literal(5)));
+        assert!(!disjoint(literal(7)));
+        assert!(!disjoint(Expr {
+            op: Op::Read(2),
+            ..literal(6)
+        }));
+        assert!(!disjoint(Expr {
+            op: Op::Const(6u8.into(), 1u8.into()),
+            ..literal(6)
+        }));
+        assert!(!disjoint(Expr {
+            width: 4,
+            signed: true,
+            ..literal(15)
+        }));
+    }
 }

@@ -109,6 +109,25 @@ struct Storage<'a>(&'a RuntimeProgram);
 
 impl LayoutSource<AbsoluteAddr> for Storage<'_> {
     fn layout_input(&self, mode: MemoryLayoutMode) -> LayoutInput<AbsoluteAddr> {
+        // Wait scans read these words on every round. Pack their homes
+        // together so unchanged groups can be compared as contiguous runs.
+        let mut access_rank = HashMap::default();
+        let schema = &self.0.runtime_schema;
+        if schema.processes.len() >= 64 {
+            for site in &schema.wait_sites {
+                for &(signal, _) in &site.terms {
+                    access_rank.insert(signal, 1);
+                }
+            }
+            for watch in &schema.watches {
+                for (_, counter) in watch.counters() {
+                    access_rank.insert(counter, 2);
+                }
+            }
+            for &event in &self.0.design.events.ordered_events {
+                access_rank.insert(event, 0);
+            }
+        }
         LayoutInput {
             state_objects: self
                 .0
@@ -138,7 +157,7 @@ impl LayoutSource<AbsoluteAddr> for Storage<'_> {
             requirements: Default::default(),
             ff_referenced_addresses: Default::default(),
             lane_writers: Default::default(),
-            access_rank: Default::default(),
+            access_rank,
             call_stack: None,
         }
     }
@@ -284,6 +303,18 @@ impl InterpBackend {
         _tiered: bool,
     ) -> Result<(Self, RuntimeProgram), SimulatorError> {
         frame::fold_initializers(&mut plan);
+        let forwarded = if plan.comb.len() >= 64
+            && !record_waveforms
+            && options.dead_store_policy == crate::DeadStorePolicy::PreserveTopPorts
+            && options.signal_access.live_signals.is_empty()
+            && options.signal_access.force_signals.is_empty()
+            && !options.native_force_support
+            && !options.observable_updates
+        {
+            plan.forward_private_wires()
+        } else {
+            Vec::new()
+        };
         let inline = inline_nbas(&plan);
         let mut design = ElaboratedDesign {
             time_precision: plan.precision,
@@ -415,6 +446,7 @@ impl InterpBackend {
             dead_store_policy: options.dead_store_policy,
             ..Default::default()
         };
+        schema.comb_writes.extend(forwarded.into_iter().map(addr));
         let mut write = |i| {
             let address = addr(i);
             schema.rtl_writes.insert(VarAtomBase::new(

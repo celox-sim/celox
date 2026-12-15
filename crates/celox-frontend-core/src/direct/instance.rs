@@ -14,16 +14,20 @@ pub struct Instance {
 
 /// One pass handles both instance offsets and references to signals
 /// owned by another instance. The latter are already absolute indices.
-#[derive(Clone, Copy)]
 struct Relocation<'a> {
     offset: usize,
     sites: usize,
     externs: u32,
     aliases: &'a [usize],
+    // Nonempty only while collecting slots used outside continuous wiring.
+    referenced: &'a mut [bool],
 }
 
 impl Relocation<'_> {
-    fn index(self, slot: usize) -> usize {
+    fn index(&mut self, slot: usize) -> usize {
+        if let Some(entry) = self.referenced.get_mut(slot) {
+            *entry = true;
+        }
         self.aliases
             .get(slot)
             .copied()
@@ -32,7 +36,7 @@ impl Relocation<'_> {
 }
 
 impl FunctionStep {
-    fn relocate(&mut self, base: Relocation<'_>) {
+    fn relocate(&mut self, base: &mut Relocation<'_>) {
         let (first, second) = match self {
             Self::Execute(s) => return s.relocate(base),
             Self::If(e, yes, no) => {
@@ -78,7 +82,7 @@ impl FunctionStep {
 }
 
 impl Expr {
-    fn relocate(&mut self, base: Relocation<'_>) {
+    fn relocate(&mut self, base: &mut Relocation<'_>) {
         match &mut self.op {
             Op::Read(i) => *i = base.index(*i),
             Op::Checked(site, condition, value) => {
@@ -172,7 +176,7 @@ impl Expr {
 }
 
 impl Stmt {
-    fn relocate(&mut self, base: Relocation<'_>) {
+    fn relocate(&mut self, base: &mut Relocation<'_>) {
         match self {
             Self::Assign(i, rhs) => {
                 *i = base.index(*i);
@@ -256,7 +260,7 @@ impl Stmt {
 }
 
 impl Plan {
-    fn relocate(&mut self, base: Relocation<'_>, process_base: usize, name: Option<&str>) {
+    fn relocate(&mut self, base: &mut Relocation<'_>, process_base: usize, name: Option<&str>) {
         for i in self
             .call_writes
             .iter_mut()
@@ -335,7 +339,8 @@ impl Plan {
 impl Process {
     pub(super) fn bind_wait_sources(&mut self, aliases: &[usize]) {
         self.relocate_actions(
-            Relocation {
+            &mut Relocation {
+                referenced: &mut [],
                 offset: 0,
                 sites: 0,
                 externs: 0,
@@ -345,7 +350,7 @@ impl Process {
         );
     }
 
-    fn relocate_actions(&mut self, base: Relocation<'_>, name: Option<&str>) {
+    fn relocate_actions(&mut self, base: &mut Relocation<'_>, name: Option<&str>) {
         for action in &mut self.actions {
             match action {
                 Action::Nonblocking(i, pos, _, e, delay, character, _) => {
@@ -453,13 +458,114 @@ impl Process {
 }
 
 impl Plan {
+    /// Forward private scalar nets used exclusively by subsequent
+    /// combinational expressions. Return the slots whose stores were removed
+    /// so the host applies the same visibility rules as other dead stores.
+    pub fn forward_private_wires(&mut self) -> Vec<usize> {
+        let n = self.variables.len();
+        if self.instances.is_empty() || !self.startup.is_empty() || self.hidden_root {
+            return Vec::new();
+        }
+        // Run the same index walk used by hierarchy linking with an
+        // identity mapping. This includes embedded references in calls,
+        // process frames, waits, and testbench requests. Leave combinational
+        // code out of this walk so its private temporaries remain eligible.
+        let mut body = std::mem::take(&mut self.comb);
+        let mut used = vec![false; n];
+        let mut mark = Relocation {
+            offset: 0,
+            sites: 0,
+            externs: 0,
+            aliases: &[],
+            referenced: &mut used,
+        };
+        self.relocate(&mut mark, 0, None);
+        for (&a, &b) in self.aliases.iter().chain(&self.bindings) {
+            mark.referenced[a] = true;
+            mark.referenced[b] = true;
+        }
+        let top = self.instances[0].first;
+        // A function can mutate its caller's state between two drivers.
+        let mut indirect = vec![false; n];
+        for &slot in &self.call_writes {
+            indirect[slot] = true;
+        }
+        let mut written = vec![None; n];
+        let mut first_read = vec![usize::MAX; n];
+        for (id, stmt) in body.iter_mut().enumerate() {
+            stmt.visit(&mut |i| first_read[i] = first_read[i].min(id), &mut |i| {
+                if written[i].replace(id).is_some() {
+                    mark.referenced[i] = true;
+                }
+            });
+            if matches!(stmt, Stmt::OnChange(..)) {
+                stmt.relocate(&mut mark);
+            }
+        }
+        for group in &self.feedback {
+            for stmt in &mut body[group.range.clone()] {
+                stmt.relocate(&mut mark);
+            }
+        }
+        // Drivers run in order. A reader before the copy could observe
+        // its initial or previous value. A later write to the source
+        // could make the copy differ from a direct read.
+        let mut aliases: Vec<_> = (0..n).collect();
+        let mut removed = Vec::new();
+        let mut prefix = Vec::with_capacity(body.len() + 1);
+        prefix.push(0);
+        for (id, stmt) in body.iter().enumerate() {
+            if let Stmt::Assign(i, expr) = stmt
+                && let Op::Read(j) = expr.op
+                && *i >= top
+                && !used[*i]
+                && !indirect[j]
+                && first_read[*i] > id
+                && written[j].is_none_or(|last| last < id)
+                && expr.width == 1
+                && self.variables[*i].width == 1
+                && self.variables[j].width == 1
+                && self.variables[*i].is_4state == self.variables[j].is_4state
+                && self.variables[*i].array_dims.is_empty()
+                && self.variables[j].array_dims.is_empty()
+            {
+                aliases[*i] = aliases[j];
+                removed.push(*i);
+            }
+            prefix.push(id + 1 - removed.len());
+        }
+        if !removed.is_empty() {
+            let mut base = Relocation {
+                offset: 0,
+                sites: 0,
+                externs: 0,
+                aliases: &aliases,
+                referenced: &mut [],
+            };
+            body.retain_mut(|stmt| {
+                if matches!(stmt, Stmt::Assign(i, _) if aliases[*i] != *i) {
+                    return false;
+                }
+                stmt.relocate(&mut base);
+                true
+            });
+            // Count retained drivers before each component boundary.
+            for group in &mut self.feedback {
+                group.range = prefix[group.range.start]..prefix[group.range.end];
+            }
+        }
+        self.comb = body;
+        removed
+    }
+
     /// Replace references to other instances' signals before ordering
     /// the design. Reads, writes and event controls must all share a slot.
     pub fn bind_references(&mut self, aliases: &[usize]) {
         self.bindings
             .extend(aliases.iter().copied().enumerate().filter(|(a, b)| a != b));
         self.relocate(
-            Relocation {
+            &mut Relocation {
+                referenced: &mut [],
                 offset: 0,
                 sites: 0,
                 externs: 0,
@@ -534,7 +640,8 @@ impl Plan {
     pub fn append(&mut self, name: &str, mut child: Plan) -> usize {
         let base = self.variables.len();
         child.relocate(
-            Relocation {
+            &mut Relocation {
+                referenced: &mut [],
                 offset: base,
                 sites: self.sites.len(),
                 externs: self

@@ -96,11 +96,33 @@ impl CountedRefs {
         CounterKind::ALL.map(|kind| self.counter(kind).map_or(0, |addr| backend.get_as(addr)))
     }
 
+    /// Observe one scalar assignment without constructing integer planes.
+    /// Each level is (value, unknown), keeping X and Z distinct for changes.
+    #[inline]
+    pub fn bump_scalar<B: SimBackend>(
+        &self,
+        backend: &mut B,
+        old: (bool, bool),
+        new: (bool, bool),
+    ) {
+        debug_assert_eq!(self.signal.width, 1);
+        if old != new {
+            self.bump_where(backend, |kind| {
+                kind == CounterKind::Changes || edge(kind, old, new)
+            });
+        }
+    }
+
     /// Count the occurrences of a change from `old` to `new`.
     pub fn bump<B: SimBackend>(&self, backend: &mut B, old: &Value, new: &Value) {
+        self.bump_where(backend, |kind| occurs(kind, old, new));
+    }
+
+    #[inline]
+    fn bump_where<B: SimBackend>(&self, backend: &mut B, test: impl Fn(CounterKind) -> bool) {
         for kind in CounterKind::ALL {
             if let Some(counter) = self.counter(kind)
-                && occurs(kind, old, new)
+                && test(kind)
             {
                 let value: u32 = backend.get_as(counter);
                 backend.set(counter, value.wrapping_add(1));
@@ -375,16 +397,11 @@ impl<'a> StateView<'a> {
         Some(image[0] & 1 == 1 && image.get(bytes).is_none_or(|unknown| unknown & 1 == 0))
     }
 
-    /// Storage comparison only, including a possible partial final word.
+    /// Complete storage words for change detection. The wait index
+    /// checks terms touching a partial final word on every scan.
     #[inline]
-    pub(crate) fn storage_word(&self, offset: usize) -> u64 {
-        let bytes = &self.memory[offset..];
-        if let Some(word) = bytes.first_chunk() {
-            return u64::from_ne_bytes(*word);
-        }
-        let mut word = [0; 8];
-        word[..bytes.len()].copy_from_slice(bytes);
-        u64::from_ne_bytes(word)
+    pub(crate) fn storage_words(&self) -> &[[u8; 8]] {
+        self.memory.as_chunks().0
     }
 
     /// Read scalar value and mask bits at a resolved event offset. For a

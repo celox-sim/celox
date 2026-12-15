@@ -623,9 +623,12 @@ impl Observer {
         self.sensitivity.contains_key(&index)
     }
 
-    #[cfg(hotspot_jit)]
     pub(super) fn needs_service(&self, index: usize) -> bool {
         self.slices.contains_key(&index) || self.gated.contains_key(&index)
+    }
+
+    pub(super) fn counters(&self, index: usize) -> Option<CountedRefs> {
+        self.counters.get(&index).copied()
     }
 
     pub(super) fn observed(&self, index: usize) -> bool {

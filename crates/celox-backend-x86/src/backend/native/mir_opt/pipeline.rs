@@ -67,12 +67,18 @@ pub fn optimize_with_diagnostics(func: &mut MFunction, diagnostics: &crate::Nati
 }
 
 /// Canonicalize the first native tier without the optimizing tier's global
-/// value numbering, bit analysis, or loop and branch restructuring. Keep the
+/// value numbering or loop and branch restructuring. Keep the
 /// local cleanup that avoids assigning registers to ISel's dead temporaries.
 #[cfg(any(target_arch = "x86_64", feature = "cross-codegen"))]
 pub(crate) fn optimize_baseline(func: &mut MFunction, diagnostics: &crate::NativeDiagnostics) {
     let mut runner = PassRunner::new(func, diagnostics);
     runner.run("constant_fold", constant_fold);
+    runner.run("copy_propagate", copy_propagate);
+    // Four-state lowering produces many known masks. Folding them before
+    // local allocation reduces both register pressure and emitted code.
+    runner.run("algebraic_simplify", algebraic_simplify);
+    runner.run("fold_known_bits", known_bits::fold);
+    runner.run("redundant_mask_eliminate", redundant_mask_eliminate);
     runner.run("copy_propagate", copy_propagate);
     runner.run("dead_code_eliminate", dead_code_eliminate);
     runner.run("lower_to_imm_forms", lower_to_imm_forms);

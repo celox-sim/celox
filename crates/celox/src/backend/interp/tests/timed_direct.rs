@@ -15,6 +15,40 @@ fn simulation(source: &str) -> crate::Simulation<InterpBackend> {
 }
 
 #[test]
+fn direct_cached_scalar_copy_counts_four_state_edges_after_restore() {
+    let wires = (0..80)
+        .map(|n| format!("wire w{n}; assign w{n} = source;\n"))
+        .collect::<String>();
+    let mut sim = simulation(&format!(
+        "`timescale 1ns/1ns
+        module tb;
+            logic source = 0;
+            {wires}
+            int changes = 0, rises = 0, falls = 0;
+            initial begin #1; forever @(w40) changes = changes + 1; end
+            initial begin #1; forever @(posedge w40) rises = rises + 1; end
+            initial begin #1; forever @(negedge w40) falls = falls + 1; end
+            initial begin
+                #2; source = 1'bx;
+                #1; source = 1'bz;
+                #1; source = 1;
+                #1; source = 1'bx;
+                #1; source = 0;
+            end
+        endmodule"
+    ));
+    sim.run_until(1).unwrap();
+    let snapshot = sim.checkpoint().unwrap();
+    for _ in 0..2 {
+        sim.run_until(7).unwrap();
+        assert_eq!(sim.get(sim.signal("changes")), 5u8.into());
+        assert_eq!(sim.get(sim.signal("rises")), 2u8.into());
+        assert_eq!(sim.get(sim.signal("falls")), 2u8.into());
+        sim.restore(&snapshot).unwrap();
+    }
+}
+
+#[test]
 fn direct_cached_wires_follow_data_and_mask_across_restore() {
     let wires = (0..80)
         .map(|n| format!("wire w{n}; assign w{n} = source;\n"))

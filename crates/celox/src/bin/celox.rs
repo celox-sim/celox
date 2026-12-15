@@ -238,12 +238,19 @@ fn resolve_run_config(arguments: RunArgs) -> RunConfig {
 
 fn run_testbench(arguments: RunArgs) -> Result<(), String> {
     #[cfg(target_os = "linux")]
-    if arguments.execution.backend() == runner::Backend::Interpreter {
+    {
         unsafe extern "C" {
             fn celox_interpreter_allocator_defaults();
+            fn celox_tiered_allocator_defaults();
         }
         // SAFETY: the CLI owns its allocator and has not started workers yet.
-        unsafe { celox_interpreter_allocator_defaults() };
+        unsafe {
+            match arguments.execution.backend() {
+                runner::Backend::Interpreter => celox_interpreter_allocator_defaults(),
+                runner::Backend::Tiered => celox_tiered_allocator_defaults(),
+                _ => {}
+            }
+        }
     }
     let mut arguments = resolve_run_config(arguments);
     arguments.design.opt_level = Some(arguments.opt_level);
