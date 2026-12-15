@@ -1,0 +1,1 @@
+Keep the scheduler handoff and its tests together after moving runtime service binding into the activation change.
