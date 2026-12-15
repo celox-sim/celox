@@ -161,6 +161,21 @@ impl Activity {
         }
     }
 
+    #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+    pub(super) fn driver_blocks(&self, index: usize) -> Option<&[(usize, u64)]> {
+        let readers = self.drivers.get(index).copied().unwrap_or_default();
+        if readers.0 == 0 {
+            return Some(&[]);
+        }
+        let range = self.readers.get(readers.0 - 1)?;
+        self.blocks.get(range.clone())
+    }
+
+    #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+    pub(super) fn activity_words(&mut self) -> &mut [u64] {
+        &mut self.pending
+    }
+
     #[inline]
     pub(super) fn driver(&mut self, index: usize) {
         if let Some(&readers) = self.drivers.get(index) {
