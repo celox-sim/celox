@@ -99,7 +99,9 @@ impl PlanBuilder<'_> {
         for (index, slots) in schema.processes.iter().enumerate() {
             let process = &model.processes[index];
             let unit = &sir.processes[index];
-            let reason = if slots.kind == celox_design::ProcessKind::Callable {
+            let reason = if self.program.runtime_processes.contains(&index) {
+                Some("the process uses direct runtime services")
+            } else if slots.kind == celox_design::ProcessKind::Callable {
                 Some("an explicitly invoked kernel")
             } else if slots.kind == celox_design::ProcessKind::Initializer {
                 Some("a declaration initializer")
