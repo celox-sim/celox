@@ -595,3 +595,77 @@ endmodule
   (assert_eq bits 0x3ffc000000000000)
   (assert_eq rounded 2)
   (assert_eq selected 1))
+
+; At 2**64, adjacent binary64 values are 4096 apart.
+(case wide_integral_to_real
+  (source "wide_integral_to_real.sv" #"
+module Top(input logic [64:0] u, input logic signed [129:0] s,
+           output logic [63:0] unsigned_bits, signed_bits);
+    real unsigned_value, signed_value;
+    assign unsigned_value = u;
+    assign signed_value = s;
+    assign unsigned_bits = $realtobits(unsigned_value);
+    assign signed_bits = $realtobits(signed_value);
+endmodule
+"#)
+  (top Top)
+  ; Halfway above an even significand, and the most negative signed input.
+  (modify (set u 0x1_00000000_00000800) (set s 0x2_00000000_00000000_00000000_00000000))
+  (assert_eq unsigned_bits 0x43f0000000000000) (assert_eq signed_bits 0xc800000000000000)
+  ; A single low bit above halfway changes the rounded result.
+  (modify (set u 0x1_00000000_00000801))
+  (assert_eq unsigned_bits 0x43f0000000000001)
+  ; Halfway above an odd significand rounds up to the next even one.
+  (modify (set u 0x1_00000000_00001800) (set s 0x1_00000000_00001000_00000000_00000000))
+  (assert_eq unsigned_bits 0x43f0000000000002) (assert_eq signed_bits 0x47f0000000000001)
+  ; The unsigned maximum rounds up to 2**65. The signed all-ones value is -1.
+  (modify (set u 0x1_ffffffff_ffffffff) (set s 0x3_ffffffff_ffffffff_ffffffff_ffffffff))
+  (assert_eq unsigned_bits 0x4400000000000000) (assert_eq signed_bits 0xbff0000000000000)
+  (modify (set u 0) (set s 0))
+  (assert_eq unsigned_bits 0) (assert_eq signed_bits 0))
+
+; IEEE 1800-2023 6.12.1 treats each X or Z as zero, preserving known bits.
+(case wide_integral_to_real_unknown_bits
+  (four_state)
+  (source "wide_unknown.sv" #"
+module Top(input logic [71:0] value, output logic [63:0] bits);
+    real converted;
+    assign converted = value;
+    assign bits = $realtobits(converted);
+endmodule
+"#)
+  (top Top)
+  (modify (set value 72'hxz_0000_0000_0000_0xz9))
+  (assert_eq bits 0x4022000000000000)
+  (modify (set value 72'h1z_0000_0000_0000_xz00))
+  (assert_eq bits 0x4430000000000000))
+
+; IEEE 1800-2023 6.12.1 rounds ties away from zero before sizing the result.
+(case real_to_integrals_above_64_bits
+  (source "real_to_integrals.sv" #"
+module Top(input logic [63:0] bits, output logic [64:0] u,
+           output logic signed [129:0] s);
+    real value;
+    assign value = $bitstoreal(bits);
+    assign u = value;
+    assign s = value;
+endmodule
+"#)
+  (top Top)
+  ; +2.5 and -2.5 distinguish rounding away from zero from ties to even.
+  (modify (set bits 0x4004000000000000))
+  (assert_eq u 3) (assert_eq s 3)
+  (modify (set bits 0xc004000000000000))
+  (assert_eq u 0x1_ffffffff_fffffffd) (assert_eq s 0x3_ffffffff_ffffffff_ffffffff_fffffffd)
+  ; 2**64 + 4096 fits in 65 bits. Doubling it drops only bit 65.
+  (modify (set bits 0x43f0000000000001))
+  (assert_eq u 0x1_00000000_00001000) (assert_eq s 0x1_00000000_00001000)
+  (modify (set bits 0x4400000000000001))
+  (assert_eq u 0x2000) (assert_eq s 0x2_00000000_00002000)
+  ; Both signs of 2**128 + 2**76.
+  (modify (set bits 0x47f0000000000001))
+  (assert_eq u 0) (assert_eq s 0x1_00000000_00001000_00000000_00000000)
+  (modify (set bits 0xc7f0000000000001))
+  (assert_eq u 0) (assert_eq s 0x2_ffffffff_fffff000_00000000_00000000)
+  (modify (set bits 0))
+  (assert_eq u 0) (assert_eq s 0))
