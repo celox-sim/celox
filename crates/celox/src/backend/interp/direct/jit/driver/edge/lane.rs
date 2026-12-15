@@ -81,8 +81,12 @@ impl Expression<'_> {
 impl Pair<'_> {
     pub(super) fn transfer(&mut self, i: usize, bit: usize, e: &Expr) -> Option<()> {
         let signal = self.p.signals[i];
-        if self.p.observer.observed(i)
-            || self.p.observer.needs_service(i)
+        let whole = bit == 0
+            && e.width == signal.width
+            && signal.array_layout.is_none()
+            && signal.is_4state
+            && signal.width.is_multiple_of(64);
+        if self.p.observer.needs_service(i)
             || bit.checked_add(e.width)? > signal.width
             || !(1..=4096).contains(&e.width)
         {
@@ -90,6 +94,30 @@ impl Pair<'_> {
         }
         let shadow = self.slot(e)?;
         let stride = get_byte_size(e.width);
+        let changes = if self.p.observer.observed(i) {
+            let counters = self.p.observer.counters(i)?;
+            if !whole || counters.rises.is_some() || counters.falls.is_some() {
+                return None;
+            }
+            let c = counters.changes?;
+            if c.width != 32 || c.array_layout.is_some() {
+                return None;
+            }
+            Some(Counter {
+                offset: c.offset,
+                four_state: c.is_4state,
+            })
+        } else {
+            None
+        };
+        if whole {
+            self.steps[1].push(Step::Publish {
+                sample: shadow,
+                target: signal.offset,
+                words_per_plane: signal.width / 64,
+                changes,
+            });
+        }
         let load = self.read_element(e, shadow);
         let indexed = load.is_some();
         if let Some(step) = load {
@@ -111,6 +139,9 @@ impl Pair<'_> {
                     mask: data.checked_add(stride)?,
                     width: n as u8,
                 });
+            }
+            if whole {
+                continue;
             }
             // Adjacent stores can share a destination byte. Read its
             // remaining bits at publication, including previous stores.
