@@ -6,6 +6,8 @@ pub(super) fn lower_comb_processes(
     mut arena: SLTNodeArena<SourceVarId>,
     module: &sv::ir::Module,
     tables: &procedural::ModuleTables,
+    owner: ModuleId,
+    port_drivers: &PortDrivers,
     port_assignments: &[(SourceVarId, Vec<sv::ir::Stmt>)],
     variables: &mut HashMap<SourceVarId, SvVariable>,
     name_to_id: &mut VariableNames,
@@ -66,13 +68,13 @@ pub(super) fn lower_comb_processes(
     // whose written variables have no other driver therefore defines the same
     // function as an `always_comb`: it gets the symbolic form, and the guarded
     // unit only when the symbolic lowering refuses it.
+    let build_drivers = || ModuleDrivers::new(module, constants, parameter_types);
     let mut drivers = None;
-    let mut symbolic_star = |index: usize, process: &sv::ir::CombProcess| {
+    let symbolic_star = |index, process: &sv::ir::CombProcess, drivers: &mut Option<_>| {
         if four_state || process.kind() != sv::ir::CombProcessKind::AlwaysStar {
             return false;
         }
-        let drivers =
-            drivers.get_or_insert_with(|| ModuleDrivers::new(module, constants, parameter_types));
+        let drivers = drivers.get_or_insert_with(build_drivers);
         let mut names = HashSet::default();
         procedural::written_names_with_calls(module, process.body(), &mut names);
         // Another process or a continuous assignment may drive other bits of
@@ -107,7 +109,7 @@ pub(super) fn lower_comb_processes(
         if observing || continuous_targets_repeat(module) || high_impedance_drivers(module) {
             net_resolution::ResolvedNets::of(
                 module,
-                &ModuleDrivers::new(module, constants, parameter_types),
+                drivers.get_or_insert_with(build_drivers),
                 four_state,
                 |name| observing && pm.id(&strength_format::sample(name)).is_some(),
             )
@@ -155,8 +157,8 @@ pub(super) fn lower_comb_processes(
         // `always @*` is sensitive only to the arguments of the functions it
         // calls, not to what their bodies read (IEEE 1800-2023 9.2.2.2.2):
         // one whose callees read more keeps the guarded unit.
-        let symbolic_star =
-            symbolic_star(index, process) && !pm.callees_read_beyond_wildcard(process);
+        let symbolic_star = symbolic_star(index, process, &mut drivers)
+            && !pm.callees_read_beyond_wildcard(process);
         if (process.kind() == sv::ir::CombProcessKind::AlwaysStar && !symbolic_star)
             || pm.reads_simulation_state(process.body())
             // A memory file is read when the task executes.
@@ -174,7 +176,24 @@ pub(super) fn lower_comb_processes(
                 })
         {
             if net_driver {
-                return Err(driver_error(process));
+                // Observing a single ordinary output does not require its
+                // driver to be symbolic. The port completion pass can derive
+                // its default strength from the guarded assignment's value.
+                let mut names = HashSet::default();
+                procedural::written_names_with_calls(module, process.body(), &mut names);
+                let drivers = drivers.get_or_insert_with(build_drivers);
+                if process.has_drive_strength()
+                    || process.is_three_state_gate()
+                    || names.iter().any(|name| {
+                        resolved_nets.net(name).is_some()
+                            && (drivers.continuous(name).len() != 1
+                                || pm
+                                    .id(name)
+                                    .is_some_and(|id| port_drivers.shared.contains(&(owner, id))))
+                    })
+                {
+                    return Err(driver_error(process));
+                }
             }
             pm.runtime.event_sites = std::mem::take(&mut sites);
             let reads = pm.comb_reads(process);
@@ -519,7 +538,14 @@ pub(super) fn lower_comb_processes(
             } else {
                 None
             }
-            .map(|strength| (strength, pm.var(id).width)),
+            .map(|strength| net_resolution::Observed {
+                strength,
+                width: pm.var(id).width,
+                ports: port_drivers
+                    .disjoint
+                    .get(&(owner, id))
+                    .map_or(&[][..], Vec::as_slice),
+            }),
             &[],
         )?);
     }

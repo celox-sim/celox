@@ -2,10 +2,12 @@
 
 use super::*;
 
+mod shared;
+
 /// Record the `inout` ports whose net has its driver in their module or
 /// below it. Both sides of an inout port connection form one net (IEEE
 /// 1800-2023 23.3.3), so the connection carries the value away from the side
-/// that drives it. A net driven on both sides is then reported by
+/// that drives it. A net driven on both sides is then identified by
 /// [`validate_specialized_instance_net_drivers`].
 pub(super) fn resolve_inout_drivers(
     module_ids: &HashMap<LoweredSvModuleKey, ModuleId>,
@@ -161,12 +163,23 @@ fn interface_port_writes<'a>(
     &written[&module_id]
 }
 
+/// Connections that affect the lowering of a local continuous driver.
+#[derive(Default)]
+pub(crate) struct PortDrivers {
+    pub(super) shared: HashSet<(ModuleId, SourceVarId)>,
+    /// Child outputs driving other bits of a locally driven vector.
+    pub(super) disjoint: HashMap<(ModuleId, SourceVarId), Vec<BitAccess>>,
+}
+
 pub(super) fn validate_specialized_instance_net_drivers(
     module_ids: &HashMap<LoweredSvModuleKey, ModuleId>,
     modules: &HashMap<ModuleId, LoweredSvModule>,
     four_state: bool,
-) -> Result<(), sv::AnalyzerError> {
-    for module in modules.values() {
+    allow_shared: bool,
+) -> Result<PortDrivers, sv::AnalyzerError> {
+    let mut disjoint = HashMap::default();
+    let mut shared_nets = Vec::new();
+    for (&owner, module) in modules {
         let drivers =
             ModuleDrivers::new(&module.source, &module.constants, &module.parameter_types);
         let children = child_output_drivers(module, module_ids, modules);
@@ -314,13 +327,27 @@ pub(super) fn validate_specialized_instance_net_drivers(
                         .and_then(|per_element| per_element.get(&((lsb as usize) / element_width)))
                         .is_some_and(resolved_kind)
             };
-            validate_net_driver_ranges(
+            if validate_net_driver_ranges(
                 &drivers,
                 signal_name,
                 &child_driver_ranges,
                 resolved_nets.net(signal_name).is_some() || interconnect_resolved,
                 &range_resolved,
-            )?;
+            )? {
+                if !allow_shared {
+                    return Err(net_resolution::multiple_drivers(signal_name));
+                }
+                shared_nets.push((owner, module.signal_names[signal_name]));
+            } else if !child_driver_ranges.is_empty() && !drivers.continuous(signal_name).is_empty()
+            {
+                let ranges = child_driver_ranges
+                    .into_iter()
+                    .filter_map(|(_, range)| {
+                        range.map(|(lo, hi)| BitAccess::new(lo as usize, hi as usize))
+                    })
+                    .collect();
+                disjoint.insert((owner, module.signal_names[signal_name]), ranges);
+            }
         }
 
         let variable_names = module
@@ -369,7 +396,10 @@ pub(super) fn validate_specialized_instance_net_drivers(
             }
         }
     }
-    Ok(())
+    Ok(PortDrivers {
+        shared: shared::participants(module_ids, modules, four_state, shared_nets)?,
+        disjoint,
+    })
 }
 
 /// The ranges of the signals of `module` that output and driven `inout`
@@ -384,6 +414,42 @@ fn child_output_drivers(
         let signal_drivers: &mut Vec<_> = drivers.entry(signal_id).or_default();
         signal_drivers.push((signal_drivers.len(), range));
     };
+    visit_child_outputs(module, module_ids, modules, |_, _, actual_expr| {
+        let Some(accesses) = output_lvalue_accesses(
+            actual_expr,
+            &module.variables,
+            &module.signal_names,
+            &module.constants,
+            &module.parameter_types,
+        ) else {
+            let mut targets = Vec::new();
+            output_connection_targets(actual_expr, &mut targets);
+            let mut seen = HashSet::default();
+            for target in targets {
+                if let Some(&signal_id) = module.signal_names.get(target)
+                    && seen.insert(signal_id)
+                {
+                    push(signal_id, None);
+                }
+            }
+            return;
+        };
+        for OutputLvalueAccess { signal, access, .. } in accesses {
+            push(signal, Some((access.lsb as i128, access.msb as i128)));
+        }
+    });
+    drivers
+}
+
+/// Visit exactly the actuals that drive the parent. Instance arrays
+/// and structure connections must expand identically when tracing a
+/// shared net and when deciding whether drivers overlap.
+fn visit_child_outputs(
+    module: &LoweredSvModule,
+    module_ids: &HashMap<LoweredSvModuleKey, ModuleId>,
+    modules: &HashMap<ModuleId, LoweredSvModule>,
+    mut visit: impl FnMut(ModuleId, &str, &sv::ir::Expr),
+) {
     for instance in &module.instances {
         let key = LoweredSvModuleKey::instance_key(instance);
         let Some(child_id) = module_ids.get(&key).copied() else {
@@ -438,31 +504,9 @@ fn child_output_drivers(
             let Some(actual_expr) = connection.actual_expr.as_ref() else {
                 continue;
             };
-            let Some(accesses) = output_lvalue_accesses(
-                actual_expr,
-                &module.variables,
-                &module.signal_names,
-                &module.constants,
-                &module.parameter_types,
-            ) else {
-                let mut targets = Vec::new();
-                output_connection_targets(actual_expr, &mut targets);
-                let mut seen = HashSet::default();
-                for target in targets {
-                    if let Some(&signal_id) = module.signal_names.get(target)
-                        && seen.insert(signal_id)
-                    {
-                        push(signal_id, None);
-                    }
-                }
-                continue;
-            };
-            for OutputLvalueAccess { signal, access, .. } in accesses {
-                push(signal, Some((access.lsb as i128, access.msb as i128)));
-            }
+            visit(child_id, &connection.formal, actual_expr);
         }
     }
-    drivers
 }
 
 /// Driver ranges of the signals of a module, by signal.
@@ -499,13 +543,15 @@ fn output_connection_targets<'a>(expr: &'a sv::ir::Expr, targets: &mut Vec<&'a s
     }
 }
 
+/// Return whether overlapping port drivers need a cross-instance join.
+/// Independent conflicts among local drivers are still checked here.
 fn validate_net_driver_ranges(
     drivers: &ModuleDrivers,
     signal_name: &str,
     child_driver_ranges: &[(usize, Option<(i128, i128)>)],
     resolved: bool,
     child_resolved: &dyn Fn(Option<(i128, i128)>) -> bool,
-) -> Result<(), sv::AnalyzerError> {
+) -> Result<bool, sv::AnalyzerError> {
     let local_drivers = drivers.local(signal_name);
     let overlapping_local_drivers = local_drivers.iter().enumerate().any(|(index, left)| {
         local_drivers[index + 1..]
@@ -520,23 +566,18 @@ fn validate_net_driver_ranges(
     // Each concatenation operand is a continuous driver, even when two
     // operands occur in the same authored assignment.
     let overlapping_continuous = driver_ranges_overlap(&drivers.continuous(signal_name));
-    // The continuous assignments of a resolved net are joined into one
-    // definition; a driver below an instance still needs bits of its own.
-    // Child drivers may overlap only on a range whose merged resolution
-    // joins them, which each array element merges separately (6.6.8).
+    // Interconnect drivers already join where the merged resolution
+    // permits it, independently for each array element (6.6.8).
     let unresolved_child_overlap = child_driver_ranges.iter().enumerate().any(|(index, left)| {
         child_driver_ranges[index + 1..].iter().any(|right| {
             net_driver_ranges_overlap(left.1, right.1)
                 && !(child_resolved(left.1) && child_resolved(right.1))
         })
     });
-    if unresolved_child_overlap
-        || child_local_overlap
-        || (!resolved && (overlapping_local_drivers || overlapping_continuous))
-    {
+    if !resolved && (overlapping_local_drivers || overlapping_continuous) {
         return Err(net_resolution::multiple_drivers(signal_name));
     }
-    Ok(())
+    Ok(unresolved_child_overlap || child_local_overlap)
 }
 
 /// Reject a package variable that several drivers write, counting every
