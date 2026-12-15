@@ -626,10 +626,75 @@ mod tests {
     }
 
     #[test]
+    fn private_clock_lanes_share_only_the_same_unconditional_broadcast() {
+        for (extra, expected) in [(None, vec![3, 5]), (Some(1), vec![])] {
+            let mut p = plan(18);
+            p.instances.push(super::super::Instance {
+                path: vec![("child".into(), 0)],
+                name: "child".into(),
+                first: 2,
+                indexed: false,
+                scale: p.scale,
+            });
+            p.variables[1].metadata.width = 6;
+            p.variables[1].metadata.is_4state = true;
+            let store = |start: u8, signed| {
+                Stmt::Store(
+                    1,
+                    Expr {
+                        op: Op::Const(start.into(), 0u8.into()),
+                        width: 4,
+                        signed: false,
+                    },
+                    2,
+                    Expr {
+                        width: 2,
+                        signed,
+                        op: Op::Unary(UnaryOp::Ident, Box::new(read(0))),
+                    },
+                )
+            };
+            let mut writes = vec![store(4, false), store(0, true), store(2, true)];
+            if let Some(start) = extra {
+                writes.push(store(start, true));
+            }
+            p.comb.push(Stmt::Parallel(writes));
+            for clock in 2..8 {
+                p.variables[clock].metadata.kind = DomainKind::ClockPosedge;
+                p.variables[clock].metadata.is_4state = true;
+                p.comb.push(Stmt::Assign(
+                    clock,
+                    Expr {
+                        op: Op::Select(
+                            Box::new(Expr {
+                                width: 6,
+                                ..read(1)
+                            }),
+                            clock - 2,
+                        ),
+                        ..read(0)
+                    },
+                ));
+                p.ff.push((clock, vec![Stmt::Assign(clock + 6, read(0))]));
+            }
+            assert_eq!(p.forward_private_wires(), expected);
+            let clocks = p.ff.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+            assert_eq!(
+                clocks,
+                if extra.is_none() {
+                    [2, 2, 4, 4, 6, 7]
+                } else {
+                    [2, 3, 4, 5, 6, 7]
+                }
+            );
+        }
+    }
+
+    #[test]
     fn clock_batches_keep_their_own_settled_driver() {
         use crate::direct::{Action, Process};
 
-        for process_count in [1, 64] {
+        for (process_count, samples) in [(1, 256), (64, 1), (64, 256)] {
             let mut plan = plan(20);
             plan.instances.push(super::super::Instance {
                 path: vec![("child".into(), 0)],
@@ -642,7 +707,7 @@ mod tests {
                 plan.variables[clock].metadata.kind = DomainKind::ClockPosedge;
                 plan.comb.push(Stmt::Assign(clock, read(0)));
                 plan.ff
-                    .push((clock, vec![Stmt::Assign(clock + 9, read(19))]));
+                    .push((clock, vec![Stmt::Assign(clock + 9, read(19)); samples]));
             }
             plan.processes.extend((0..process_count).map(|id| Process {
                 sv_index: Some(id),
@@ -657,7 +722,7 @@ mod tests {
                 waits: vec![],
             }));
             plan.forward_private_wires();
-            let expected = if process_count == 1 {
+            let expected = if process_count == 1 || samples == 1 {
                 [1; 9]
             } else {
                 [1, 1, 1, 1, 5, 5, 5, 5, 9]
@@ -672,7 +737,14 @@ mod tests {
                         .any(|s| matches!(s, Stmt::Assign(i, _) if i==clock))
                 );
             }
-            assert_eq!(plan.comb.len(), if process_count == 1 { 1 } else { 3 });
+            assert_eq!(
+                plan.comb.len(),
+                if process_count == 1 || samples == 1 {
+                    1
+                } else {
+                    3
+                }
+            );
         }
     }
 
