@@ -273,23 +273,78 @@ impl Preprocessor {
         code: &str,
         path: &Path,
     ) -> Result<(String, Vec<PreprocessWarning>), Error> {
+        // With no expansion boundaries every token remains adjacent to
+        // its original neighbours. A bare CR after a // comment may cause
+        // text() to insert a newline, so leave CR handling to that renderer.
+        if !self.options.strip_comments && !code.contains(['`', '\r']) {
+            let file = self.sources.add(path, code);
+            crate::lexer::check(&self.sources, file)?;
+            return Ok((code.to_owned(), Vec::new()));
+        }
         let source = self.preprocess_file(code, path, 0, false)?;
         Ok((source.text(), source.warnings))
     }
 
     /// The token stream for a parser that needs no source observations
-    /// or preprocessor warnings. A literal `` `timescale `` directive passes
-    /// through unchanged. Other backticks may require expansion, source
-    /// mapping or validation, even if the directive appears in the output.
+    /// or preprocessor warnings. Literal `` `timescale `` and `` `line ``
+    /// directives retain the original tokens. Apply the latter to the
+    /// source map, using only directive tokens outside comments and strings.
     pub fn parser_tokens(&mut self, code: &str, path: &Path) -> Result<Vec<Token>, Error> {
         if !self.options.strip_comments
-            && code.split('`').skip(1).all(|s| s.starts_with("timescale "))
+            && code
+                .split('`')
+                .skip(1)
+                .all(|s| s.starts_with("timescale ") || s.starts_with("line "))
         {
             let file = self.sources.add(path, code);
-            return lex(&self.sources, file);
+            let tokens = lex(&self.sources, file)?;
+            if code.contains("`line ") {
+                for (i, name) in tokens.windows(2).enumerate() {
+                    if name[0].text == "`" && name[1].text == "line" {
+                        let rest = &tokens[i + 2..];
+                        let end = rest
+                            .iter()
+                            .position(|t| t.kind == TokenKind::Newline)
+                            .unwrap_or(rest.len());
+                        self.update_line(name[0].origin, &rest[..end])?;
+                    }
+                }
+            }
+            return Ok(tokens);
         }
         self.preprocess_file(code, path, 0, false)
             .map(|source| source.tokens)
+    }
+
+    fn update_line(&mut self, origin: Origin, line_tokens: &[Token]) -> Result<(), Error> {
+        let span = self.sources.invocation(origin);
+        let source = &self.sources.file(span.file).text;
+        let line_start = source[..span.start].rfind('\n').map_or(0, |at| at + 1);
+        if !source[line_start..span.start]
+            .bytes()
+            .all(|b| b.is_ascii_whitespace())
+            || line_tokens.iter().any(|t| t.kind == TokenKind::Comment)
+        {
+            return Err(self.error(origin, "only whitespace may share a `line directive line"));
+        }
+        let args = significant(line_tokens);
+        let [line, filename, level] = args.as_slice() else {
+            return Err(self.error(origin, "expected `line number \"filename\" level"));
+        };
+        let line = line
+            .text
+            .parse::<usize>()
+            .ok()
+            .filter(|value| *value > 0)
+            .ok_or_else(|| self.error(origin, "invalid `line number"))?;
+        if filename.kind != TokenKind::String || !matches!(level.text.as_str(), "0" | "1" | "2") {
+            return Err(self.error(origin, "invalid `line filename or level"));
+        }
+        let filename = self.filename(filename)?;
+        self.sources
+            .set_line(self.sources.invocation(origin), line, filename.into())?;
+
+        Ok(())
     }
 
     fn preprocess_file(
@@ -528,39 +583,7 @@ impl Preprocessor {
                 }
                 "line" if active => {
                     let line_tokens = take_line(&mut tokens);
-                    let span = self.sources.invocation(origin);
-                    let source = &self.sources.file(span.file).text;
-                    let line_start = source[..span.start].rfind('\n').map_or(0, |at| at + 1);
-                    if !source[line_start..span.start]
-                        .bytes()
-                        .all(|b| b.is_ascii_whitespace())
-                        || line_tokens.iter().any(|t| t.kind == TokenKind::Comment)
-                    {
-                        return Err(
-                            self.error(origin, "only whitespace may share a `line directive line")
-                        );
-                    }
-                    let args = significant(&line_tokens);
-                    let [line, filename, level] = args.as_slice() else {
-                        return Err(self.error(origin, "expected `line number \"filename\" level"));
-                    };
-                    let line = line
-                        .text
-                        .parse::<usize>()
-                        .ok()
-                        .filter(|value| *value > 0)
-                        .ok_or_else(|| self.error(origin, "invalid `line number"))?;
-                    if filename.kind != TokenKind::String
-                        || !matches!(level.text.as_str(), "0" | "1" | "2")
-                    {
-                        return Err(self.error(origin, "invalid `line filename or level"));
-                    }
-                    let filename = self.filename(filename)?;
-                    self.sources.set_line(
-                        self.sources.invocation(origin),
-                        line,
-                        filename.into(),
-                    )?;
+                    self.update_line(origin, &line_tokens)?;
                     output.extend([token, name_token], observe);
                     output.extend(line_tokens, observe);
                 }
