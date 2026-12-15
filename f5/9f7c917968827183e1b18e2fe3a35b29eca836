@@ -4,3 +4,5 @@ rev 2 (content) 2026-12-13 19:22 UTC — Preserve guarded continuous assignments
 rev 1 (initial) 2026-12-13 19:22 UTC
 
 <!-- mergify-revision-data: {"schema_version":1,"pull_number":5674,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"d36b206d78b1606f23aef2ae100f0e7825bd4338","timestamp_iso":"2026-12-13T19:22:50Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"d36b206d78b1606f23aef2ae100f0e7825bd4338","new_sha":"f59f7c917968827183e1b18e2fe3a35b29eca836","timestamp_iso":"2026-12-13T19:22:50Z","reason":"Preserve guarded continuous assignments when observing ordinary outputs with %v and avoid overlapping strength paths on disjoint child and local bit drivers.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/d36b206d78b1606f23aef2ae100f0e7825bd4338...f59f7c917968827183e1b18e2fe3a35b29eca836"}]} -->
+
+Rebase onto current master to restore missing pull request checks after the GitHub webhook disruption.
