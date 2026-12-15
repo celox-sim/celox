@@ -48,6 +48,7 @@ fn clock_statement(s: &Stmt, active: &mut Vec<usize>, deferred: &mut Vec<usize>)
 #[derive(Default)]
 pub(in crate::backend::interp) struct Cache {
     waits: Activity,
+    recent_writes: Vec<WriteRange>,
     #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
     native: schedule::NativePass,
     #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
@@ -362,6 +363,17 @@ impl MemoryRead {
         };
         Ok(expected.is_some() && expected == read_lane(eval.backend, self.target, 0, width))
     }
+}
+
+// Scheduler writes to an NBA destination or counter tend to revisit
+// the same handful of byte ranges. Cache the two interval searches only.
+// Apply their effects on every write, even after a cache hit.
+#[derive(Clone, Default)]
+struct WriteRange {
+    offset: usize,
+    len: usize,
+    waits: std::ops::Range<usize>,
+    words: std::ops::Range<usize>,
 }
 
 struct Word {
@@ -703,6 +715,10 @@ impl Cache {
                 })
             })
             .collect();
+        if cache.words.len() >= 256 {
+            let entries = (cache.words.len() / 8).min(1024).next_power_of_two();
+            program.cache.recent_writes = vec![WriteRange::default(); entries];
+        }
         program.cache.waits = waits;
         program.cache.domains = domains;
         program.cache.processes = processes;
@@ -795,13 +811,32 @@ impl Cache {
     }
 
     fn track_range(&mut self, offset: usize, len: usize) {
-        self.waits.written(offset, len);
-        #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
-        self.mark_ports(offset, len);
-        if self.rescan || len == 0 || self.words.last().is_none_or(|last| offset / 8 > last.index) {
+        if len == 0 {
             return;
         }
-        let range = watched(&self.words, offset, len);
+        let find = || WriteRange {
+            offset,
+            len,
+            waits: self.waits.overlapping(offset, len),
+            words: watched(&self.words, offset, len),
+        };
+        let range = if self.recent_writes.is_empty() {
+            find()
+        } else {
+            let index = (offset ^ (offset >> 10) ^ (offset >> 20)) & (self.recent_writes.len() - 1);
+            let recent = &mut self.recent_writes[index];
+            if recent.offset != offset || recent.len != len {
+                *recent = find();
+            }
+            recent.clone()
+        };
+        self.waits.written(offset, range.waits);
+        #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+        self.mark_ports(offset, len);
+        if self.rescan {
+            return;
+        }
+        let range = range.words;
         if self.dirty.len().saturating_add(range.len()) > self.words.len() / 4 {
             self.reconcile();
         } else {
@@ -1103,6 +1138,32 @@ pub(super) fn statement(s: &Stmt, writes: &mut Vec<usize>) -> Option<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn repeated_writes_recheck_length_and_colliding_offsets() {
+        // A single table slot forces eviction on each distinct range.
+        let mut cache = Cache {
+            recent_writes: vec![WriteRange::default()],
+            words: (0..16)
+                .map(|index| Word {
+                    index,
+                    listeners: 0..0,
+                })
+                .collect(),
+            ..Cache::default()
+        };
+        for (offset, len, expected) in [
+            (7, 1, &[0][..]),
+            (7, 2, &[0, 1][..]),
+            (7, 2, &[0, 1][..]),
+            (71, 2, &[8, 9][..]),
+            (7, 2, &[0, 1][..]),
+            (7, 0, &[][..]),
+        ] {
+            cache.dirty.clear();
+            cache.track_range(offset, len);
+            assert_eq!(cache.dirty, expected);
+        }
+    }
     #[test]
     fn subscriptions_wake_only_for_selected_bits_across_words_and_strides() {
         let signal = SignalRef {
