@@ -324,6 +324,16 @@ impl<B: SimBackend> SimulationState<B> {
     where
         E: SimulationExecutor<Backend = B>,
     {
+        // Static waits only read shared storage. In the ordinary NBA region
+        // a queued write then cannot affect other source bytes unless it
+        // also updates a counter or runs an observer.
+        let indexed = record
+            && !reactive
+            && !self.shows_updates
+            && self.model.processes.len() == self.kernel_count
+            && self.model.scalar_events.is_some()
+            && self.process_state.nba_events.is_empty()
+            && self.process_state.nba_observers.is_empty();
         for update in queued {
             let new = NbaValue::Queued(&update.value);
             self.publish_update(executor.backend_mut(), update, new)?;
@@ -331,6 +341,19 @@ impl<B: SimBackend> SimulationState<B> {
                 self.run_nba_observers(executor, reactive, update.target)?;
             }
             if record {
+                let target = update.target;
+                if indexed
+                    && let Some(sources) = &self.model.event_sources
+                    && !self.model.counted_by_offset.contains_key(&target.offset)
+                    && !self.model.probes_by_offset.contains_key(&target.offset)
+                    && !self.model.gated_writes.contains_key(&target.offset)
+                    && sources
+                        .overlapping(target, self.four_state)
+                        .next()
+                        .is_none()
+                {
+                    continue;
+                }
                 self.record_transitions(executor.backend(), round);
             }
         }
