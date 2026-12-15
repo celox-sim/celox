@@ -3,6 +3,18 @@
 use super::*;
 
 impl CombProcess {
+    pub(crate) fn take_assignments(&mut self) -> Vec<Assignment> {
+        std::mem::take(&mut self.assignments)
+    }
+
+    pub(crate) fn take_body(&mut self) -> Vec<Stmt> {
+        std::mem::take(&mut self.body)
+    }
+
+    pub(crate) fn take_sensitivity_body(&mut self) -> Vec<Stmt> {
+        std::mem::take(&mut self.sensitivity_body)
+    }
+
     /// Where an `always` procedure is written, for diagnostics about it as
     /// a process.
     pub fn process_site(&self) -> Option<&crate::procedural::ProcessSite> {
@@ -103,6 +115,10 @@ impl CombProcess {
 }
 
 impl FfProcess {
+    pub(crate) fn take_body(&mut self) -> Vec<Stmt> {
+        std::mem::take(&mut self.body)
+    }
+
     pub fn is_always_ff(&self) -> bool {
         self.always_ff
     }
@@ -144,6 +160,10 @@ impl FfProcess {
 }
 
 impl InitialProcess {
+    pub(crate) fn take_body(&mut self) -> Vec<Stmt> {
+        std::mem::take(&mut self.body)
+    }
+
     /// Position among the elaborated module items, shared across process kinds.
     pub fn creation_order(&self) -> usize {
         self.creation_order

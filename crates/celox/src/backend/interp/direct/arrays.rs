@@ -27,6 +27,36 @@ pub(super) fn identity(op: BinaryOp, width: usize, force_zero: bool) -> SIRValue
     })
 }
 
+// A range load can have a run per word. Convert each plane once and
+// patch in file order, including repeated addresses and partial loads.
+fn merge_memory_runs(value: &mut SIRValue, runs: &[celox_design::InitialStateWriteRun]) {
+    let mut payload = value.payload.to_bytes_le();
+    let mut mask = value.mask.to_bytes_le();
+    for run in runs {
+        let start = run.bit_offset;
+        let end = start + run.bit_width;
+        for (dst, src) in [
+            (&mut payload, &run.value_bytes),
+            (&mut mask, &run.mask_bytes),
+        ] {
+            if dst.len() < end.div_ceil(8) {
+                dst.resize(end.div_ceil(8), 0);
+            }
+            if start.is_multiple_of(8) && end.is_multiple_of(8) {
+                dst[start / 8..end / 8].copy_from_slice(src);
+            } else {
+                for (i, bit) in (start..end).enumerate() {
+                    let next = (src[i / 8] >> (i % 8)) & 1;
+                    let byte = &mut dst[bit / 8];
+                    *byte = (*byte & !(1 << (bit % 8))) | (next << (bit % 8));
+                }
+            }
+        }
+    }
+    value.payload = BigUint::from_bytes_le(&payload);
+    value.mask = BigUint::from_bytes_le(&mask);
+}
+
 impl Eval<'_> {
     fn memory_filename(&mut self, arg: &Expr) -> Exec<Vec<u8>> {
         let handle = self
@@ -183,12 +213,8 @@ impl Eval<'_> {
                 )?;
             }
         }
-        for run in data.runs {
-            let keep = low_mask(args[0].width) ^ (low_mask(run.bit_width) << run.bit_offset);
-            result.payload = (result.payload & &keep)
-                | (BigUint::from_bytes_le(&run.value_bytes) << run.bit_offset);
-            result.mask =
-                (result.mask & keep) | (BigUint::from_bytes_le(&run.mask_bytes) << run.bit_offset);
+        if !data.runs.is_empty() {
+            merge_memory_runs(&mut result, &data.runs);
         }
         Ok(result)
     }
@@ -431,5 +457,38 @@ impl Eval<'_> {
                 logic_truth(&less, 1)
             }
         })
+    }
+}
+
+#[test]
+fn memory_runs_preserve_gaps_masks_and_file_order() {
+    use celox_design::InitialStateWriteRun;
+    for width in [1, 7, 8, 13, 24, 65] {
+        let mut actual = SIRValue::new_four_state(low_mask(width * 4), 5u8);
+        let mut expected = actual.clone();
+        let mut runs = Vec::new();
+        for (word, data, mask) in [(2, 0xffu8, 0), (0, 0x31, 0xa1), (6, 0xa3, 0x14), (2, 0, 3)] {
+            let bytes = |n: u8| {
+                let mut plane = vec![0; width.div_ceil(8)];
+                plane[0] = n;
+                plane
+            };
+            let offset = word * width;
+            runs.push(InitialStateWriteRun {
+                bit_offset: offset,
+                bit_width: width,
+                value_bytes: bytes(data),
+                mask_bytes: bytes(mask),
+            });
+            expected = Eval::merge_bits(
+                expected,
+                width * 7,
+                offset,
+                width,
+                SIRValue::new_four_state(data, mask),
+            );
+        }
+        merge_memory_runs(&mut actual, &runs);
+        assert_eq!(actual, expected, "word width {width}");
     }
 }

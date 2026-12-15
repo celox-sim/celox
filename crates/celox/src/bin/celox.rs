@@ -625,13 +625,12 @@ fn simulate_sv_inner<B: celox::SimBackend>(
     }
     saves.start(simulation);
     saves.service_signal(simulation);
-    // The interpreter returns to the host every slot. For a short run,
-    // draining those slots here avoids starting and joining a writer thread.
-    // Longer runs can overlap output with simulation as usual.
-    let inline_slots = if backend == runner::Backend::Interpreter {
-        8
-    } else {
-        0
+    // Both interpreted execution and the initial tier return to the host
+    // every slot. Drain short runs here to avoid cloning the layout and
+    // starting a writer before the simulation has warmed up.
+    let inline_slots = match backend {
+        runner::Backend::Interpreter | runner::Backend::Tiered => 8,
+        _ => 0,
     };
     let mut steps = 0;
     while !simulation.is_finished()
@@ -1858,7 +1857,7 @@ mod tests {
     }
 
     #[test]
-    fn interpreter_preserves_output_when_the_background_writer_starts() {
+    fn short_runs_preserve_output_when_the_background_writer_starts() {
         let source = r#"`timescale 1ns/1ns
             module Top;
                 int i = 0;
@@ -1869,25 +1868,33 @@ mod tests {
                     $finish;
                 end
             endmodule"#;
-        let mut simulation =
-            celox::Simulation::from_sv_sources(vec![(source, Path::new("top.sv"))], "Top")
-                .build_interpreter()
-                .unwrap();
-        let mut output = Vec::new();
-        simulate_sv(
-            &mut simulation,
-            24,
-            StateSaves::default(),
-            &mut output,
-            false,
+        let make =
+            || celox::Simulation::from_sv_sources(vec![(source, Path::new("top.sv"))], "Top");
+        fn check<B: celox::SimBackend>(
+            mut simulation: celox::Simulation<B>,
+            backend: runner::Backend,
+        ) {
+            let mut output = Vec::new();
+            simulate_sv(
+                &mut simulation,
+                24,
+                StateSaves::default(),
+                &mut output,
+                false,
+                backend,
+            )
+            .unwrap();
+            let expected: Vec<_> = (1..=20).map(|i| i.to_string()).collect();
+            assert_eq!(
+                String::from_utf8(output).unwrap(),
+                expected.join("\n") + "\n"
+            );
+        }
+        check(
+            make().build_interpreter().unwrap(),
             runner::Backend::Interpreter,
-        )
-        .unwrap();
-        let expected: Vec<_> = (1..=20).map(|i| i.to_string()).collect();
-        assert_eq!(
-            String::from_utf8(output).unwrap(),
-            expected.join("\n") + "\n"
         );
+        check(make().build_tiered().unwrap(), runner::Backend::Tiered);
     }
 
     #[test]

@@ -1119,6 +1119,19 @@ impl Eval<'_> {
     }
 
     fn window(&mut self, lsb: &Expr, object: usize, width: usize) -> Exec<Option<Window>> {
+        #[cfg(target_endian = "little")]
+        if let Some(n) = self.word(lsb)
+            && (!lsb.signed || n >> (lsb.width - 1) == 0)
+        {
+            return Ok(usize::try_from(n)
+                .ok()
+                .filter(|&i| i < object)
+                .map(|i| Window {
+                    object: i,
+                    part: 0,
+                    width: width.min(object - i),
+                }));
+        }
         let index = self.expr(lsb)?;
         if !index.mask.is_zero() {
             return Ok(None);
@@ -1276,7 +1289,54 @@ impl Eval<'_> {
         ))
     }
 
+    // Locate one narrow field without gathering a whole bus or memory.
+    // A strided element keeps the mask-plane distance of its parent array.
+    fn lane(&self, i: usize, bit: usize, width: usize) -> Option<(SignalRef, usize, usize)> {
+        if !self.references.is_empty() || self.working.is_some() || !(1..=64).contains(&width) {
+            return None;
+        }
+        let mut signal = self.signals[i];
+        if bit.checked_add(width)? > signal.width {
+            return None;
+        }
+        let Some(layout) = signal.array_layout else {
+            return Some((signal, bit, get_byte_size(signal.width)));
+        };
+        let element = bit / layout.element_width;
+        let within = bit % layout.element_width;
+        if element >= layout.element_count || within + width > layout.element_width {
+            return None;
+        }
+        signal.offset += element * layout.element_stride;
+        signal.array_layout = None;
+        signal.width = layout.element_width;
+        Some((signal, within, layout.plane_size))
+    }
+
+    fn lane_bits(&self, i: usize, bit: usize, width: usize) -> Option<(u64, u64)> {
+        let (mut signal, offset, plane) = self.lane(i, bit, width)?;
+        let masked = self.backend.four_state && signal.is_4state;
+        signal.is_4state = false;
+        signal.offset += offset / 8;
+        signal.width = offset % 8 + width;
+        let read = |s| {
+            let bytes = celox_runtime::timing::planes(self.backend, s)?;
+            Some(unpack_u64(bytes, offset % 8, width))
+        };
+        let data = read(signal)?;
+        let mask = if masked {
+            signal.offset += plane;
+            read(signal)?
+        } else {
+            0
+        };
+        Some((data, mask))
+    }
+
     fn read_part(&self, i: usize, bit: usize, width: usize) -> Option<SIRValue> {
+        if let Some((data, mask)) = self.lane_bits(i, bit, width) {
+            return Some(SIRValue::new_four_state(data, mask));
+        }
         let (signal, start) = self.subword(i, bit, width)?;
         let (payload, mask) = self.backend.get_four_state(signal);
         if signal.width == width {
@@ -1290,6 +1350,29 @@ impl Eval<'_> {
     }
 
     fn apply(&mut self, write: Write) {
+        if write.width != self.signals[write.dest].width
+            && let Some((signal, bit, plane)) = self.lane(write.dest, write.offset, write.width)
+            && !self.observer.observed(write.dest)
+        {
+            celox_runtime::backend::SimBackend::mark_vcd_signal(
+                self.backend,
+                self.signals[write.dest],
+            );
+            let data = write.value.payload.iter_u64_digits().next().unwrap_or(0);
+            let mask = write.value.mask.iter_u64_digits().next().unwrap_or(0);
+            let masked = self.backend.four_state && signal.is_4state;
+            let mem = memory_bytes(self.backend.memory.as_mut_slice());
+            let mut store = |base: usize, bits| {
+                let start = base + bit / 8;
+                let end = base + (bit + write.width).div_ceil(8);
+                pack_u64(&mut mem[start..end], bit % 8, write.width, bits);
+            };
+            store(signal.offset, if masked { data } else { data & !mask });
+            if masked {
+                store(signal.offset + plane, mask);
+            }
+            return;
+        }
         if let Some((part, start)) = self.subword(write.dest, write.offset, write.width)
             && !self.observer.observed(write.dest)
         {
@@ -1382,40 +1465,76 @@ impl Eval<'_> {
             return None;
         }
         let bits = match &e.op {
-            Op::Read(i) => {
-                let signal = self.signals[*i];
-                if signal.array_layout.is_some()
-                    || signal.width != e.width
-                    || self.working.is_some()
-                    || !self.references.is_empty()
+            Op::Read(i) if self.signals[*i].width == e.width => {
+                let (data, mask) = self.lane_bits(*i, 0, e.width)?;
+                if mask != 0 {
+                    return None;
+                }
+                data
+            }
+            Op::Const(value, mask) if mask.is_zero() => value.to_u64()?,
+            Op::Binary(op, a, b) => {
+                let lhs = self.word(a)?;
+                let rhs = self.word(b)?;
+                if self.backend.four_state
+                    && rhs == 0
+                    && matches!(
+                        op,
+                        BinaryOp::DivS | BinaryOp::DivU | BinaryOp::RemU | BinaryOp::RemS
+                    )
                 {
                     return None;
                 }
-                self.backend.get_as::<u64>(signal)
+                crate::interpreter::alu_binary_u64(
+                    op, lhs, rhs, a.width, b.width, e.width, a.signed,
+                )
             }
-            Op::Const(value, mask) if mask.is_zero() => value.to_u64()?,
-            Op::Binary(op, a, b) => crate::interpreter::alu_binary_u64(
-                op,
-                self.word(a)?,
-                self.word(b)?,
-                a.width,
-                b.width,
-                e.width,
-                a.signed,
-            ),
-            Op::Unary(UnaryOp::Ident, a) if !e.signed || a.width >= e.width => self.word(a)?,
-            Op::Select(a, start) => self.word(a)?.checked_shr(u32::try_from(*start).ok()?)?,
+            Op::Unary(UnaryOp::Ident, a) => {
+                let v = self.word(a)?;
+                if e.signed && e.width > a.width && v >> (a.width - 1) != 0 {
+                    v | !narrow_mask(a.width)
+                } else {
+                    v
+                }
+            }
+            Op::Unary(UnaryOp::ToTwoState, a) => self.word(a)?,
+            Op::Unary(UnaryOp::BitNot, a) if e.width == a.width => !self.word(a)?,
+            Op::Unary(UnaryOp::LogicNot, a) => u64::from(self.word(a)? == 0),
+            Op::ElementOffset(a, ..) | Op::Window(a, ..) if e.width == a.width => self.word(a)?,
+            Op::Select(a, start) => self.selected_word(a, *start, e.width)?,
+            Op::Slice(a, index) => {
+                let n = self.word(index)?;
+                if index.signed && n >> (index.width - 1) != 0 {
+                    return None;
+                }
+                self.selected_word(a, usize::try_from(n).ok()?, e.width)?
+            }
             Op::Mux(test, a, b) => self.word(if self.word(test)? != 0 { a } else { b })?,
             _ => return None,
         };
         Some(bits & (u64::MAX >> (64 - e.width)))
     }
 
+    #[cfg(target_endian = "little")]
+    fn selected_word(&self, a: &Expr, bit: usize, width: usize) -> Option<u64> {
+        if bit.checked_add(width)? > a.width {
+            return None;
+        }
+        if let Op::Read(i) = a.op
+            && self.signals[i].width == a.width
+        {
+            let (data, mask) = self.lane_bits(i, bit, width)?;
+            return (mask == 0).then_some(data);
+        }
+        Some(self.word(a)? >> bit)
+    }
+
     fn expr(&mut self, e: &Expr) -> Exec<SIRValue> {
         #[cfg(target_endian = "little")]
-        if !self.backend.four_state
-            && matches!(e.op, Op::Binary(..))
-            && let Some(value) = self.word(e)
+        if matches!(
+            e.op,
+            Op::Binary(..) | Op::Unary(..) | Op::Mux(..) | Op::Read(_)
+        ) && let Some(value) = self.word(e)
         {
             return Ok(SIRValue::new(value));
         }
@@ -1953,6 +2072,10 @@ impl Eval<'_> {
     }
 
     fn test(&mut self, e: &Expr) -> Exec<bool> {
+        #[cfg(target_endian = "little")]
+        if let Some(v) = self.word(e) {
+            return Ok(v != 0);
+        }
         Ok(crate::interpreter::logic_truth(&self.expr(e)?, e.width))
     }
 
@@ -2099,7 +2222,6 @@ impl Eval<'_> {
             #[cfg(target_endian = "little")]
             Stmt::Assign(i, e)
                 if pending.is_none()
-                    && !self.backend.four_state
                     && !self.observer.observed(*i)
                     && self.references.is_empty()
                     && self.signals[*i].width <= 64 =>

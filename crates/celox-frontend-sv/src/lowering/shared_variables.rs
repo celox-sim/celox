@@ -229,20 +229,31 @@ fn rename_lvalue(lvalue: sv::ir::LValue, renames: &HashMap<String, String>) -> s
 
 /// Whether `stmts` mention `name`, read or written.
 fn stmts_mention(stmts: &[sv::ir::Stmt], name: &str) -> bool {
-    let renames: HashMap<String, String> =
-        std::iter::once((name.to_string(), format!("{name}$"))).collect();
     stmts.iter().any(|stmt| {
         let mut expression_found = false;
         let mut target_found = false;
-        stmt.clone().map(
-            &mut |expr| {
-                expression_found |= ff::rename_idents(&expr, &renames) != expr;
-                expr
+        stmt.visit(
+            &mut |expr| expression_found |= expr.reads(name),
+            &mut |lhs| {
+                target_found |= lhs.name() == name;
+                if let sv::ir::LValue::Select {
+                    msb,
+                    lsb,
+                    array_slice_width,
+                    window,
+                    ..
+                } = lhs
+                {
+                    target_found |= msb.reads(name)
+                        || lsb.reads(name)
+                        || array_slice_width.as_deref().is_some_and(|e| e.reads(name))
+                        || window
+                            .as_ref()
+                            .and_then(|w| w.at.as_deref())
+                            .is_some_and(|e| e.reads(name));
+                }
             },
-            &mut |lvalue| {
-                target_found |= rename_lvalue(lvalue.clone(), &renames) != lvalue;
-                lvalue
-            },
+            &mut |_| {},
         );
         expression_found || target_found
     })
@@ -251,9 +262,6 @@ fn stmts_mention(stmts: &[sv::ir::Stmt], name: &str) -> bool {
 /// Whether something other than the processes `writers` (indices among the
 /// combinational processes) of `module` reads or writes `name`.
 fn read_outside(module: &sv::ir::Module, name: &str, writers: &[usize]) -> bool {
-    let renames: HashMap<String, String> =
-        std::iter::once((name.to_string(), format!("{name}$"))).collect();
-    let mentions = |expr: &sv::ir::Expr| ff::rename_idents(expr, &renames) != *expr;
     module.ports().iter().any(|port| port.name() == name)
         || module
             .comb_processes()
@@ -279,10 +287,13 @@ fn read_outside(module: &sv::ir::Module, name: &str, writers: &[usize]) -> bool 
         || module
             .assignments()
             .iter()
-            .any(|assignment| assignment.lhs() == name || mentions(assignment.rhs()))
+            .any(|assignment| assignment.lhs() == name || assignment.rhs().reads(name))
         || module.instances().iter().any(|instance| {
             instance.port_connections().iter().any(|connection| {
-                connection.actual() == name || connection.actual_expr().is_some_and(mentions)
+                connection.actual() == name
+                    || connection
+                        .actual_expr()
+                        .is_some_and(|expr| expr.reads(name))
             })
         })
 }
@@ -327,12 +338,11 @@ fn written_before_read(stmts: &[sv::ir::Stmt], name: &str, mut assigned: bool) -
                 nonblocking: false,
             } => {
                 let whole = matches!(lhs, sv::ir::LValue::Ident(target) if target == name);
-                let probe = Stmt::Eval(rhs.clone());
                 let index_reads = !whole
                     && matches!(lhs, sv::ir::LValue::Select { .. })
                     && lhs.name() != name
                     && reads(stmt);
-                if !assigned && (reads(&probe) || index_reads) {
+                if !assigned && (rhs.reads(name) || index_reads) {
                     return None;
                 }
                 assigned || whole
@@ -342,7 +352,7 @@ fn written_before_read(stmts: &[sv::ir::Stmt], name: &str, mut assigned: bool) -
                 then_body,
                 else_body,
             } => {
-                if !assigned && reads(&Stmt::Eval(condition.clone())) {
+                if !assigned && condition.reads(name) {
                     return None;
                 }
                 let then_assigned = written_before_read(then_body, name, assigned)?;

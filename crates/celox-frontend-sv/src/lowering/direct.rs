@@ -1088,6 +1088,37 @@ impl<'module> Context<'module> {
         Some(variable)
     }
 
+    fn clocked_loop_values(
+        &mut self,
+        init: &[SourceStmt],
+        condition: Option<&SourceExpr>,
+        step: &[SourceStmt],
+        body: &[SourceStmt],
+    ) -> Option<procedural::LoopVariable> {
+        // Preserve compact nested array loops with private iterators.
+        // This specialization targets clocked loops with a visible counter.
+        if !matches!(init, [SourceStmt::Assign { .. }]) {
+            return None;
+        }
+        let bounds = procedural::LoopBounds {
+            constants: self.constants,
+            parameter_types: self.parameters,
+            variable_type: &|name| {
+                let id = self.names.get(name)?;
+                let var = self.variables.get(id)?;
+                (var.float.is_none()
+                    && !self.forces.contains_key(&(id.0 as usize))
+                    && !self.armed.contains(name))
+                .then_some((var.width, var.signed))
+            },
+            calls: self,
+        };
+        let remaining = procedural::MAX_UNROLLED_ITERATIONS.checked_sub(self.unrolled)?;
+        let variable = bounds.counted_values(init, condition, step, body, remaining.min(32))?;
+        self.unrolled += variable.values.len();
+        Some(variable)
+    }
+
     fn event(&mut self, plan: &mut Plan, event: &sv::ir::FfEvent, reset: bool) -> Option<usize> {
         use sv::ir::FfEdge;
         let id = self.names.get(event.signal())?.0 as usize;
@@ -1840,10 +1871,14 @@ impl<'module> Context<'module> {
                 }
                 // Static combinational iteration proves coverage for slices
                 // such as y[i]. Runtime loops re-read their test each time.
-                if driver == Driver::Comb
+                if driver != Driver::Continuous
                     && matches!(kind, sv::ir::LoopKind::For)
                     && !procedural::stmts_may_jump(body, false)
-                    && let Some(variable) = self.loop_values(init, condition.as_ref(), step, body)
+                    && let Some(variable) = if driver == Driver::Ff {
+                        self.clocked_loop_values(init, condition.as_ref(), step, body)
+                    } else {
+                        self.loop_values(init, condition.as_ref(), step, body)
+                    }
                 {
                     let advance = self.body(step, driver)?;
                     for &value in &variable.values {
