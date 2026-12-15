@@ -1,0 +1,6 @@
+Revision history for #5788:
+
+rev 2 (rebase) 2026-12-15 19:41 UTC — Replay the worker patch on top of the shared expression store fix for #5787.
+rev 1 (initial) 2026-12-15 19:41 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5788,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"1b1d863d806c83f5e62d47ac15cb06f5688425b9","timestamp_iso":"2026-12-15T19:41:39Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"1b1d863d806c83f5e62d47ac15cb06f5688425b9","new_sha":"a8ba0d62898c2ff73b89b52094820a61e2058a76","timestamp_iso":"2026-12-15T19:41:39Z","reason":"Replay the worker patch on top of the shared expression store fix for #5787.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/1b1d863d806c83f5e62d47ac15cb06f5688425b9...a8ba0d62898c2ff73b89b52094820a61e2058a76"}]} -->
