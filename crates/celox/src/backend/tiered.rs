@@ -1403,6 +1403,7 @@ impl TieredBackend {
     /// scheduler safe points (between evaluation phases) where no unit is
     /// mid-execution and the memory image can move atomically from the
     /// caller's perspective.
+    #[inline]
     fn maybe_promote(&mut self) {
         if !matches!(self.phase, Phase::Interpreting(Some(_))) {
             return;
@@ -1422,15 +1423,26 @@ impl TieredBackend {
             return;
         }
         #[cfg(hotspot_jit)]
-        // Avoid worker creation for elaboration probes and short smoke tests.
-        if self.interpreted_steps >= 16
-            && let Some((options, runtime)) = self.deferred_hotspots.take()
+        if self.interpreted_steps >= 16 && self.deferred_hotspots.is_some() {
+            self.start_deferred_hotspots();
+        }
+        if matches!(self.promotion, Promotion::Pending(_)) {
+            self.poll_promotion();
+        }
+    }
+
+    #[cfg(hotspot_jit)]
+    fn start_deferred_hotspots(&mut self) {
+        if let Some((options, runtime)) = self.deferred_hotspots.take()
             && !self.cancel.is_cancelled()
             && let Phase::Interpreting(Some(interp)) = &mut self.phase
             && let Err(error) = interp.start_direct_jit(&options, runtime)
         {
             self.promotion = Promotion::Failed(error);
         }
+    }
+
+    fn poll_promotion(&mut self) {
         let Promotion::Pending(receiver) = &self.promotion else {
             return;
         };
@@ -1546,7 +1558,14 @@ impl TieredBackend {
     /// within its existing allocation; the allocation never moves, so
     /// external views stay valid. Failure or cancellation keeps the
     /// last adopted code running for the rest of the simulation.
+    #[inline]
     fn maybe_upgrade(&mut self) {
+        if self.upgrade_receiver.is_some() {
+            self.poll_upgrade();
+        }
+    }
+
+    fn poll_upgrade(&mut self) {
         if self.cancel.is_cancelled() {
             self.upgrade_receiver = None;
             return;

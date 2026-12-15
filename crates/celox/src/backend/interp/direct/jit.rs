@@ -1642,6 +1642,16 @@ impl Units {
         }
     }
 
+    #[inline]
+    fn poll_plan(&mut self, runtime: &mut HotspotRuntime, comb_warmup: usize) {
+        self.install_ready();
+        if comb_warmup == 0
+            && let Some(scheduler) = self.pending_scheduler.take()
+        {
+            runtime.start_scheduler(&scheduler);
+        }
+    }
+
     fn install_ready(&mut self) {
         let Some(sparse) = &mut self.sparse else {
             return;
@@ -1790,6 +1800,30 @@ impl InterpBackend {
         matches!(self.direct_units.as_deref(),Some(Compilation::Ready(units)) if units.services.contains_key(&key))
     }
 
+    // Service-free entries have a stable binding after their first run.
+    // Keep their steady path out of the compiler and interpreter dispatch
+    // frames. Poll both queues at the same safe point as an uncached call.
+    #[inline]
+    pub(in crate::backend::interp) fn run_cached_process(&mut self, index: usize) -> Option<Exec> {
+        let Compilation::Ready(units) = self.direct_units.as_deref_mut()? else {
+            return None;
+        };
+        if units.processes.get(index)?.is_none() {
+            return None;
+        }
+        let program = self.direct.as_mut()?;
+        let runtime = self.hotspots.as_mut()?;
+        program.cache.process(index);
+        units.poll_plan(runtime, program.comb_warmup);
+        runtime.run_cached(self.memory.len_words() * 8);
+        let code = units.processes[index].as_ref().expect("published process");
+        let result = code.run(self.memory.as_mut_slice());
+        if result.is_err() {
+            program.cache.invalidate();
+        }
+        Some(result)
+    }
+
     pub(in crate::backend::interp) fn dispatch_direct(
         &mut self,
         program: &mut Program,
@@ -1807,19 +1841,8 @@ impl InterpBackend {
         let Compilation::Ready(units) = state else {
             unreachable!()
         };
-        units.install_ready();
-        if program.comb_warmup == 0
-            && let Some(scheduler) = units.pending_scheduler.take()
-        {
-            runtime.start_scheduler(&scheduler);
-        }
+        units.poll_plan(runtime, program.comb_warmup);
         let size = self.memory.len_words() * 8;
-        if let EntryKey::Process(id) = key
-            && let Some(Some(code)) = units.processes.get(id)
-        {
-            runtime.run_cached(size);
-            return Some(code.run(self.memory.as_mut_slice()));
-        }
         #[cfg(target_arch = "x86_64")]
         if let EntryKey::Process(id) = key
             && program.comb_warmup != 0
