@@ -286,7 +286,7 @@ pub(super) struct Program {
     observer: Arc<Observer>,
     startup: Vec<Vec<Action>>,
     comb: Arc<Vec<Stmt>>,
-    cache: comb_cache::Cache,
+    pub(super) cache: comb_cache::Cache,
     #[cfg(hotspot_jit)]
     comb_warmup: usize,
     reactive_comb: bool,
@@ -300,7 +300,11 @@ pub(super) struct Program {
 
 impl InterpBackend {
     pub(crate) fn initialize_direct(&mut self) -> Exec {
-        self.run_direct(Program::initialize).unwrap_or(Ok(()))
+        self.run_direct(|program, backend| {
+            program.cache.invalidate();
+            program.initialize(backend)
+        })
+        .unwrap_or(Ok(()))
     }
 
     /// Arm four-state level-sensitive blocks against the declaration
@@ -1030,6 +1034,9 @@ impl InterpBackend {
         } else {
             runtime
         };
+        if let Some(program) = backend.direct.as_deref_mut() {
+            comb_cache::Cache::bind_writes(program);
+        }
         Ok((backend, runtime))
     }
 }
@@ -2678,6 +2685,7 @@ impl Program {
     fn comb_pass(&mut self, backend: &mut InterpBackend) -> Exec {
         #[cfg(hotspot_jit)]
         if let Some(result) = backend.dispatch_direct(self, EntryKey::Comb) {
+            self.cache.invalidate();
             return result;
         }
         let mut eval = Eval {
@@ -2697,7 +2705,7 @@ impl Program {
         };
         #[cfg(hotspot_jit)]
         let mut evaluated = 0;
-        self.cache.refresh(eval.backend);
+        self.cache.begin(eval.backend);
         let mut groups = self.feedback.iter().enumerate().peekable();
         let mut cursor = 0;
         while cursor < self.comb.len() {
@@ -2801,6 +2809,7 @@ impl Eval<'_> {
 
 impl Program {
     pub(super) fn sample(&mut self, backend: &mut InterpBackend, id: usize) -> Exec {
+        self.cache.sample(id);
         let domain = &mut self.domains[id];
         // The timed scheduler publishes every edge, even if a second
         // sample superseded it before the NBA region. An untimed host
@@ -2844,6 +2853,7 @@ impl Program {
     }
 
     pub(super) fn publish(&mut self, backend: &mut InterpBackend, id: usize) -> Exec {
+        self.cache.domain(id);
         let domain = &mut self.domains[id];
         let older = domain.superseded.pop_front();
         #[cfg(hotspot_jit)]
@@ -2921,6 +2931,7 @@ impl Program {
     }
 
     pub(super) fn process(&mut self, backend: &mut InterpBackend, index: usize) -> Exec {
+        self.cache.process(index);
         #[cfg(hotspot_jit)]
         if let Some(result) = backend.dispatch_direct(self, EntryKey::Process(index)) {
             return result;
