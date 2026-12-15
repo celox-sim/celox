@@ -2894,6 +2894,40 @@ impl Program {
         Ok(())
     }
 
+    // A branch after the wait may only go forward. Finishing the body
+    // restarts the loop, and only sampling may precede its one event wait.
+    // Every successful entry thus returns Wait(0), including its first run.
+    pub(super) fn rearms_first_wait(&self, index: usize) -> bool {
+        let Some(k) = self.kernels.get(index) else {
+            return false;
+        };
+        let p = &k.process;
+        if !p.repeats
+            || p.deadline.is_some()
+            || p.waits.len() != 1
+            || p.program.is_some()
+            || p.frame.is_some()
+            || p.assertion
+            || p.kind != celox_design::ProcessKind::Regular
+        {
+            return false;
+        }
+        let mut waiting = false;
+        for (pc, a) in p.actions.iter().enumerate() {
+            match a {
+                Action::Wait(0) if !waiting => waiting = true,
+                Action::Sample(_, e) if comb_cache::pure(e) => {}
+                Action::Assign(_, e) if waiting && comb_cache::pure(e) => {}
+                Action::Execute(Stmt::Store(_, pos, _, e))
+                    if waiting && comb_cache::pure(pos) && comb_cache::pure(e) => {}
+                Action::IfFalse(e, next) if waiting && *next > pc && comb_cache::pure(e) => {}
+                Action::Jump(next) if waiting && *next > pc => {}
+                _ => return false,
+            }
+        }
+        waiting
+    }
+
     pub(super) fn active_writes(&self, index: usize) -> Option<Vec<SignalRef>> {
         use comb_cache::{pure, statement};
         fn sampled<T>(operand: &Sample<T>) -> bool {

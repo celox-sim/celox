@@ -65,6 +65,7 @@ pub struct ResolvedSchedule<B: SimBackend> {
     /// The description of each process by activation: a kernel's, which
     /// the activations it spawns share.
     pub(crate) processes: Vec<std::sync::Arc<ProcessRefs>>,
+    pub(crate) rearms_first_wait: Vec<bool>,
     /// For large static wait sets, map a single write to the kernels
     /// that can observe it. Offsets narrow the search; terms still check
     /// the exact signal and the currently armed site.
@@ -663,6 +664,9 @@ impl<B: SimBackend> ResolvedSchedule<B> {
                     process.kind == celox_design::ProcessKind::Regular && process.program.is_some()
                 })
                 .map(|(index, _)| index)
+                .collect(),
+            rearms_first_wait: (0..processes.len())
+                .map(|i| backend.process_rearms_first_wait(i))
                 .collect(),
             processes,
             waits_by_offset,
