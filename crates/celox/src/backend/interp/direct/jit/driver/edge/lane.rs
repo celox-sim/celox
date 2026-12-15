@@ -1,0 +1,161 @@
+//! Split a packed transfer at byte boundaries in the private shadow.
+//! A lane of at most seven bytes fits an unaligned destination and can
+//! use the same checked scalar loads as an ordinary part selection.
+use super::*;
+
+impl Expression<'_> {
+    fn part(&mut self, e: &Expr, at: usize, width: usize, depth: usize) -> Option<()> {
+        let end = at.checked_add(width)?;
+        if width == 0 || width > 56 || end > e.width || depth > 32 || self.ops.len() >= 256 {
+            return None;
+        }
+        // Select from the full result for narrow arithmetic. Only split
+        // operators whose result bits are independent across lanes.
+        if e.width <= 64 && !matches!(e.op, Op::Read(_) | Op::Select(..)) {
+            self.expression(e, depth)?;
+            if at != 0 {
+                self.ops.push(Emit::Shift(at as u8));
+            }
+            if width != e.width {
+                self.ops.push(Emit::Truncate(width as u8));
+            }
+            return Some(());
+        }
+        match &e.op {
+            Op::Read(i) if self.signals.get(*i)?.width == e.width => self.read(*i, width, at)?,
+            Op::Select(base, low) if low.checked_add(e.width)? <= base.width => {
+                self.part(base, low + at, width, depth + 1)?;
+            }
+            Op::Const(data, mask) => {
+                let lane = |v: &BigUint| {
+                    (v >> at).iter_u64_digits().next().unwrap_or(0) & (u64::MAX >> (64 - width))
+                };
+                self.ops.push(Emit::Constant(lane(data), lane(mask)));
+            }
+            Op::Unary(UnaryOp::Ident, a) if a.width == e.width => {
+                self.part(a, at, width, depth + 1)?;
+            }
+            Op::Unary(UnaryOp::Ident, a) if matches!(&a.op, Op::Const(v, m) if v.is_zero() && m.is_zero()) =>
+            {
+                self.ops.push(Emit::Constant(0, 0));
+            }
+            Op::Concat(parts) if parts.len() <= 4096 => {
+                let mut offset = e.width;
+                let mut started = false;
+                for part in parts {
+                    let high = end.min(offset);
+                    offset = offset.checked_sub(part.width)?;
+                    let low = at.max(offset);
+                    if high <= low {
+                        continue;
+                    }
+                    if started {
+                        self.ops.push(Emit::Save);
+                    }
+                    self.part(part, low - offset, high - low, depth + 1)?;
+                    if started {
+                        self.ops.push(Emit::Concat((high - low) as u8));
+                    }
+                    started = true;
+                }
+                if !started || offset != 0 {
+                    return None;
+                }
+            }
+            Op::Mux(cond, yes, no)
+                if cond.width == 1 && yes.width == e.width && no.width == e.width =>
+            {
+                self.expression(cond, depth + 1)?;
+                self.ops.push(Emit::Save);
+                self.part(yes, at, width, depth + 1)?;
+                self.ops.push(Emit::Save);
+                self.part(no, at, width, depth + 1)?;
+                self.ops.push(Emit::Select);
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+}
+
+impl Pair<'_> {
+    pub(super) fn transfer(&mut self, i: usize, bit: usize, e: &Expr) -> Option<()> {
+        let signal = self.p.signals[i];
+        if self.p.observer.observed(i)
+            || self.p.observer.needs_service(i)
+            || bit.checked_add(e.width)? > signal.width
+            || !(1..=4096).contains(&e.width)
+        {
+            return None;
+        }
+        let shadow = self.slot(e)?;
+        let stride = get_byte_size(e.width);
+        for start in (0..e.width).step_by(56) {
+            let n = (e.width - start).min(56);
+            let mut value = Expression {
+                signals: &self.p.signals,
+                ops: Vec::new(),
+            };
+            value.part(e, start, n, 0)?;
+            let data = shadow.checked_add(start / 8)?;
+            self.steps[0].push(Step::WritePlanes {
+                ops: value.ops,
+                data,
+                mask: data.checked_add(stride)?,
+                width: n as u8,
+            });
+
+            // Adjacent stores can share a destination byte. Read its
+            // remaining bits at publication, including previous stores.
+            let at = bit + start;
+            let (lane, within, plane) = locate_lane(signal, at, n)?;
+            let offset = lane.offset.checked_add(within / 8)?;
+            let low = within % 8;
+            let total = (low + n).next_multiple_of(8).min(lane.width - within + low);
+            let high = total - low - n;
+            let mut write = Expression {
+                signals: &self.p.signals,
+                ops: Vec::with_capacity(10),
+            };
+            if high > 0 {
+                write.read(i, high, at + n)?;
+                write.ops.push(Emit::Save);
+            }
+            write.ops.push(Emit::Read(
+                data.try_into().ok()?,
+                stride.try_into().ok()?,
+                0,
+            ));
+            write.ops.push(Emit::Truncate(n as u8));
+            if high > 0 {
+                write.ops.push(Emit::Concat(n as u8));
+            }
+            if low > 0 {
+                write.ops.push(Emit::Save);
+                write.read(i, low, at - low)?;
+                write.ops.push(Emit::Concat(low as u8));
+            }
+            self.steps[1].push(if signal.is_4state {
+                Step::WritePlanes {
+                    ops: write.ops,
+                    data: offset,
+                    mask: offset.checked_add(plane)?,
+                    width: total as u8,
+                }
+            } else {
+                Step::Write(
+                    write.ops,
+                    Output {
+                        offset,
+                        width: total as u8,
+                        four_state: false,
+                        changes: None,
+                        rises: None,
+                        falls: None,
+                    },
+                )
+            });
+        }
+        Some(())
+    }
+}
