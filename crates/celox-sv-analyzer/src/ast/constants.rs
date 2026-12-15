@@ -83,6 +83,9 @@ pub(super) fn eval_ast_const_expr(
     expr: &ConstExpr,
     const_env: &ConstEnv,
 ) -> Option<i128> {
+    if matches!(expr, ConstExpr::Literal(_)) {
+        return typecheck::eval_const_expr_in_env(expr, const_env);
+    }
     // Look up only the identifiers in this expression, rather than scanning
     // every visible signal/parameter marker for each declaration bound.
     let expr = parameters::substitute_typed_parameter_literals_with_lookup(

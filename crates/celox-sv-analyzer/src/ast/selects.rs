@@ -84,53 +84,33 @@ fn select_error(
     unsupported(format!("{what} of `{name}`"))
 }
 
-/// A generate loop can instantiate the same selection thousands of times.
-/// Form the two flat bounds before building guard, stride and direction
-/// expressions. Limit this to known, nonnegative signed int coordinates:
-/// each intermediate must fit the generated arithmetic's original width.
-/// Unpacked coordinates count from the left, packed bits from the right.
-fn fixed_array_select(
-    tree: &AnalysisContext<'_>,
-    name: &str,
-    indices: &[ConstExpr],
-    dims: &PackedDimensions,
-) -> Option<(i32, i32, bool)> {
-    let d = dims.get(name)?;
-    let unpacked = d.unpacked.len();
-    // Ordinary single packed ranges still use declared coordinates.
-    if indices.is_empty()
-        || indices.len() < unpacked
-        || indices.len() > unpacked + d.packed.len()
-        || (unpacked == 0 && d.packed.len() == 1 && !d.packed[0].normalize_single)
-        || d.dpi_open.is_some()
-    {
+fn fixed_int_literal(expr: &ConstExpr) -> Option<i32> {
+    let ConstExpr::Literal(text) = expr else {
+        return None;
+    };
+    let (value, width, signed) = typecheck::parse_small_bits(text)?;
+    if !signed || width != 32 {
         return None;
     }
-    let literal = |expr: &ConstExpr| match expr {
-        ConstExpr::Literal(text) => {
-            let (value, width, signed) = typecheck::parse_small_bits(text)?;
-            if !signed || width != 32 {
-                return None;
-            }
-            i32::try_from(value).ok()
-        }
-        _ => None,
-    };
-    let endpoint = |value: &ConstExpr| {
-        if let Some(x) = literal(value) {
-            return Some(x);
-        }
-        let ConstExpr::Binary {
-            left,
-            op: BinaryOp::Sub,
-            right,
-        } = value
-        else {
-            return None;
-        };
-        let hi = if let ConstExpr::Ident(n) = left.as_ref() {
-            // A default can be overridden later. Only substitute a
-            // parameter already bound for this specialization.
+    i32::try_from(value).ok()
+}
+
+/// Fold declaration bounds only. Each operand must have the same signed
+/// int type, so checked i32 arithmetic cannot lose a context-dependent
+/// extension or truncate an intermediate. Leave deeper trees to the general
+/// constant evaluator.
+fn fixed_dimension_bound(
+    tree: &AnalysisContext<'_>,
+    dims: &PackedDimensions,
+    expr: &ConstExpr,
+    depth: u8,
+) -> Option<i32> {
+    if depth == 8 {
+        return None;
+    }
+    match expr {
+        ConstExpr::Ident(n) => {
+            // A default may still be overridden when instantiating this module.
             if !tree.parameter_overrides.contains_key(n) {
                 return None;
             }
@@ -142,15 +122,53 @@ fn fixed_array_select(
             if dims.const_env.get(&parameter_marker(n)) != Some(value) {
                 return None;
             }
-            i32::try_from(*value).ok().filter(|i| *i >= 0)?
-        } else {
-            literal(left)?
-        };
-        hi.checked_sub(literal(right)?).filter(|i| *i >= 0)
-    };
+            i32::try_from(*value).ok().filter(|i| *i >= 0)
+        }
+        ConstExpr::Binary { left, op, right } => {
+            let operation = match op {
+                BinaryOp::Add => i32::checked_add,
+                BinaryOp::Sub => i32::checked_sub,
+                BinaryOp::Mul => i32::checked_mul,
+                _ => return None,
+            };
+            let a = fixed_dimension_bound(tree, dims, left, depth + 1)?;
+            let b = fixed_dimension_bound(tree, dims, right, depth + 1)?;
+            operation(a, b).filter(|i| *i >= 0)
+        }
+        _ => fixed_int_literal(expr),
+    }
+}
+
+/// A generate loop can instantiate the same selection thousands of times.
+/// Form the two flat bounds before building guard, stride and direction
+/// expressions. Limit this to known, nonnegative signed int coordinates:
+/// each intermediate must fit the generated arithmetic's original width.
+/// Unpacked coordinates count from the left, packed bits from the right.
+/// A range uses the same prefix twice with a different last coordinate.
+fn fixed_array_select(
+    tree: &AnalysisContext<'_>,
+    name: &str,
+    indices: &[ConstExpr],
+    dims: &PackedDimensions,
+    suffix: Option<&ConstExpr>,
+) -> Option<(i32, i32, bool)> {
+    let d = dims.get(name)?;
+    let unpacked = d.unpacked.len();
+    // Ordinary single packed ranges still use declared coordinates.
+    let count = indices.len() + usize::from(suffix.is_some());
+    if count == 0
+        || count < unpacked
+        || count > unpacked + d.packed.len()
+        || (unpacked == 0 && d.packed.len() == 1 && !d.packed[0].normalize_single)
+        || d.dpi_open.is_some()
+    {
+        return None;
+    }
+    let endpoint = |e| fixed_dimension_bound(tree, dims, e, 0);
     let mut total = 1i32;
     let mut offset = 0i32;
     let mut width = 1i32;
+    let mut coordinates = indices.iter().chain(suffix);
     for (i, (left, right)) in d
         .unpacked
         .iter()
@@ -163,8 +181,8 @@ fn fixed_array_select(
         let size = (left - right).abs().checked_add(1)?;
         total = total.checked_mul(size)?;
         offset = offset.checked_mul(size)?;
-        if let Some(expr) = indices.get(i) {
-            let value = literal(expr)?;
+        if let Some(index) = coordinates.next() {
+            let value = fixed_int_literal(index)?;
             if !(left.min(right)..=left.max(right)).contains(&value) {
                 return None;
             }
@@ -173,10 +191,10 @@ fn fixed_array_select(
             width = width.checked_mul(size)?;
         }
     }
-    let signed = if indices.len() == unpacked {
+    let signed = if count == unpacked {
         d.signed
     } else {
-        selects_signed_element(name, indices.len() - unpacked, dims)
+        selects_signed_element(name, count - unpacked, dims)
     };
     debug_assert!(offset + width <= total);
     Some((offset + width - 1, offset, signed))
@@ -189,7 +207,9 @@ pub(super) fn lvalue_from_indices(
     indices: Vec<ConstExpr>,
     packed_dimensions: &PackedDimensions,
 ) -> Converted<LValue> {
-    if let Some((msb, lsb, signed)) = fixed_array_select(tree, &name, &indices, packed_dimensions) {
+    if let Some((msb, lsb, signed)) =
+        fixed_array_select(tree, &name, &indices, packed_dimensions, None)
+    {
         return Ok(LValue::Select {
             name,
             msb: ConstExpr::Literal(msb.to_string()),
@@ -888,6 +908,18 @@ fn flatten_select_range(
             dimensions,
             packed_dimensions,
         );
+    }
+    // Out-of-bounds selections still need the offset guards and, for a
+    // partially overlapping slice, the window of the enclosing element.
+    if let Some((top, _, _)) =
+        fixed_array_select(tree, name, indices, packed_dimensions, Some(&msb))
+        && let Some((_, bottom, _)) =
+            fixed_array_select(tree, name, indices, packed_dimensions, Some(&lsb))
+    {
+        return Some((
+            ConstExpr::Literal(top.to_string()),
+            ConstExpr::Literal(bottom.to_string()),
+        ));
     }
     let (array_offset, packed_indices) = flatten_variable_select(name, indices, packed_dimensions)?;
     let dimension = dimensions.packed.get(packed_indices.len())?;
