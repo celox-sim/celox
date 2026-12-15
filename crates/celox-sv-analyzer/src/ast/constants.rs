@@ -524,6 +524,24 @@ pub(super) fn substitute_const_expr_constants_preserving_enum_types(
     substitute_const_expr_constants_impl(expr, const_env, false, true, None)
 }
 
+impl Port {
+    /// An input default is evaluated in this specialization (IEEE 1800-2023
+    /// 23.2.2.4). Retain the elaborated literals of parameters with X/Z or
+    /// wide values. Leave numeric references typed for the port's assignment
+    /// context, shared by top-level initialization and omitted connections.
+    pub(crate) fn default_with_parameter_literals(
+        &self,
+        literals: &HashMap<String, Expr>,
+    ) -> Option<ConstExpr> {
+        let default = self.default()?.clone();
+        Some(if literals.is_empty() {
+            default
+        } else {
+            substitute_const_expr_constants_with_literals(default, &ConstEnv::default(), literals)
+        })
+    }
+}
+
 /// Selection bounds and repeat counts can read a small element of a
 /// parameter whose complete value does not fit the numeric environment.
 fn substitute_const_expr_constants_with_literals(

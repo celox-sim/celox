@@ -101,6 +101,9 @@ fn publish(
             };
             if let Some(literal) = literal {
                 parameter_literals.insert(parameter.name().to_string(), literal);
+            } else if !imported && !parameter_literals.is_empty() {
+                // A local parameter can hide an imported literal of the same name.
+                parameter_literals.remove(parameter.name());
             }
             if let Some(resolved_value) = resolved_value {
                 constants.insert(parameter.name().to_string(), resolved_value);
@@ -183,7 +186,10 @@ fn publish(
                 .with_const(port.is_const())
                 .with_unresolved_net(port.is_unresolved_net())
                 .with_net_resolution(port.net_resolution())
-                .with_default(port.default().cloned().map(Into::into))
+                .with_default(
+                    port.default_with_parameter_literals(&parameter_literals)
+                        .map(Into::into),
+                )
                 .with_pattern_target(port.r#type().pattern_target(
                     &ast::const_functions::Environment {
                         constants: &constants,

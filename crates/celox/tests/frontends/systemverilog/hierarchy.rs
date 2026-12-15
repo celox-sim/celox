@@ -300,6 +300,75 @@ sv_backends! {
     }
 }
 
+/// Input defaults are constant expressions in the declaring module
+/// (IEEE 1800-2023 23.2.2.4). The parameter's own type applies first.
+#[test]
+fn input_port_defaults_preserve_elaborated_parameter_literals() {
+    let source = r#"
+        module Child #(parameter logic F = 1'b1)(input logic i = F, output logic y);
+            assign y = i;
+        endmodule
+        module Top #(
+            parameter logic signed [1:0] F = 4'b10x1,
+            parameter bit B = 1'bx,
+            parameter logic [159:0] W = 160'd1 << 159
+        )(
+            input logic [3:0] extended = F,
+            input logic converted = B,
+            input logic upper = W[159],
+            output logic normal, zero, high_z, unknown, connected
+        );
+            Child a(.y(normal));
+            defparam b.F = 1'b0;
+            Child b(.y(zero));
+            Child #(.F(1'bz)) c(.y(high_z));
+            Child #(.F(1'bx)) d(.i(), .y(unknown));
+            Child #(.F(1'bz)) e(.i(1'b1), .y(connected));
+        endmodule
+    "#;
+    for four_state in [false, true] {
+        let mut sim =
+            Simulator::from_sv_sources(vec![(source, Path::new("port_defaults.sv"))], "Top")
+                .four_state(four_state)
+                .build_cranelift()
+                .unwrap();
+        for (name, value, mask) in [
+            ("normal", 1u8, 0u8),
+            ("zero", 0, 0),
+            ("high_z", 0, 1),
+            ("unknown", 1, 1),
+            ("connected", 1, 0),
+            ("extended", 0b1111, 0b1110),
+            ("converted", 0, 0),
+            ("upper", 1, 0),
+        ] {
+            let (value, mask) = if four_state {
+                (value, mask)
+            } else {
+                (value & !mask, 0)
+            };
+            assert_eq!(
+                sim.get_four_state(sim.signal(name)),
+                (value.into(), mask.into()),
+                "{name}, four_state={four_state}"
+            );
+        }
+    }
+}
+
+#[test]
+fn input_port_default_cannot_read_a_runtime_signal() {
+    let source = "module Top(input logic live, input logic i = live); endmodule";
+    let error =
+        Simulator::from_sv_sources(vec![(source, Path::new("nonconstant_default.sv"))], "Top")
+            .build_cranelift()
+            .expect_err("the input signal is not a constant expression");
+    assert!(
+        error.to_string().contains("nonconstant input port default"),
+        "{error}"
+    );
+}
+
 #[test]
 fn rejects_incompatible_named_array_parameter_overrides() {
     for declaration in [
