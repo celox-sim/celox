@@ -668,6 +668,29 @@ impl HotspotRuntime {
         code.scalar_action()
     }
 
+    /// Publish a service-free entry directly into the ordinal cache. Use
+    /// the same image checks and code budget as worker-produced entries.
+    #[cfg(target_arch = "x86_64")]
+    pub(super) fn compile_scalar(
+        &mut self,
+        size: usize,
+        compile: impl FnOnce() -> Option<HotspotCode>,
+    ) -> Option<Arc<HotspotCode>> {
+        if self.pass_budget() == 0 {
+            return None;
+        }
+        let start = Instant::now();
+        let code = compile();
+        self.stats.compile_time += start.elapsed();
+        let code = code?;
+        if code.required_state_size > size || code.code_size > self.pass_budget() {
+            return None;
+        }
+        self.stats.code_bytes += code.code_size;
+        self.stats.compiled_entries += 1;
+        Some(Arc::new(code))
+    }
+
     #[cfg(target_arch = "x86_64")]
     pub(super) fn pass_budget(&self) -> usize {
         if self.requests.is_none() {
