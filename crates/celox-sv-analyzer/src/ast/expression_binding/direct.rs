@@ -1884,7 +1884,12 @@ pub(in crate::ast) fn check_argument(
             && let Some(formal) =
                 shape.type_id(&mut session.types, &tree.functions, &dimensions.const_env)
             && (session.types.is_enum(formal)
-                || matches!(session.types.data(formal), semantic_types::TyData::Class(_)))
+                || matches!(session.types.data(formal), semantic_types::TyData::Class(_))
+                // An event actual is a handle, even when the formal is
+                // integral. Only its triggered method yields a bit (6.17,
+                // 10.8, 15.5.3).
+                || (session.types.is_integral(formal)
+                    && events::is_handle(tree, session, actual, native, dimensions)))
         {
             use crate::procedural::ParamDirection;
             let direction = dimensions
