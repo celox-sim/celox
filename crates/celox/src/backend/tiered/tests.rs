@@ -3649,12 +3649,20 @@ fn direct_wait_rearms_only_static_single_wait_loops() {
 
 #[test]
 fn direct_wait_scan_handles_mixed_widths_and_host_edges_after_rearm() {
-    let mut source = String::from(
-        "`timescale 1ns/1ns\nmodule Top(input logic clk, input logic [2:0] x, input logic [69:0] bus);",
+    for high_bit in [69, 1030] {
+        check_wait_width(high_bit);
+    }
+}
+
+// Include an input larger than the raw wait scan indexes. Its waiter
+// also has a host-driven term after it in the sensitivity list.
+fn check_wait_width(high_bit: usize) {
+    let mut source = format!(
+        "`timescale 1ns/1ns\nmodule Top(input logic clk, input logic [2:0] x, input logic [{high_bit}:0] bus);"
     );
     for i in 0..66 {
         source.push_str(&format!(
-            "bit [7:0] count{i}; initial forever begin @(posedge clk or x or bus); count{i}++; end "
+            "bit [7:0] count{i}; initial forever begin @(posedge clk or bus or x); count{i}++; end "
         ));
     }
     source.push_str("endmodule");
@@ -3696,7 +3704,7 @@ fn direct_wait_scan_handles_mixed_widths_and_host_edges_after_rearm() {
             sim.modify(|io| {
                 io.set(clk, gate);
                 io.set_four_state(x, 4u8.into(), masks.into());
-                io.set_four_state(bus, 0u8.into(), num_bigint::BigUint::from(high) << 69usize);
+                io.set_four_state(bus, 0u8.into(), num_bigint::BigUint::from(high) << high_bit);
             })
             .unwrap();
             sim.run_until(time as u64 + 5).unwrap();
