@@ -176,6 +176,9 @@ pub struct SimulationState<B: SimBackend> {
     /// Scheduling facts, including descriptors for dynamically spawned processes.
     model: ResolvedSchedule<B>,
     kernel_count: usize,
+    /// Only these static processes can hold values in private frames. Dynamic
+    /// activations follow the static range and can change kernels on reuse.
+    frame_kernels: Vec<usize>,
     wait_scan: wait::WaitScan,
     process_wakeups: BinaryHeap<ProcessWakeup>,
     process_state: ProcessState,
@@ -306,6 +309,12 @@ impl<B: SimBackend> SimulationState<B> {
                 .map(|process| Reverse((0, process)))
                 .collect(),
             kernel_count: model.processes.len(),
+            frame_kernels: model
+                .processes
+                .iter()
+                .enumerate()
+                .filter_map(|(i, process)| process.frame.as_ref().map(|_| i))
+                .collect(),
             wait_scan: if model.waits_by_offset.is_some() {
                 wait::WaitScan::new(&model.processes, &crate::timing::StateView::new(backend))
             } else {
