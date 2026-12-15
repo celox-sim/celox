@@ -384,7 +384,7 @@ impl<B: SimBackend> Simulator<B> {
         Some(RuntimeEventDrain {
             timed: self.timed,
             buffer,
-            layout: self.backend.layout().clone(),
+            layout: EventRingLayout::from(self.backend.layout()).into_owned(),
             sites: self.program.runtime_schema.runtime_event_sites.clone(),
             pending_host_events: Arc::clone(&self.pending_host_events),
             read_seq: self.runtime_events.read_seq.load(Ordering::Acquire),

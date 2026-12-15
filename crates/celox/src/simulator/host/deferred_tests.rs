@@ -329,3 +329,15 @@ fn a_mirror_has_the_format_of_time_conversions() {
     );
     assert!(sim.scheduler_stats().checked_steps > 0);
 }
+
+#[test]
+fn runtime_event_drain_retains_record_descriptors_after_simulator_drop() {
+    let mut drain = {
+        let mut sim = time_format_simulation();
+        let drain = sim.simulator.runtime_event_drain().unwrap();
+        sim.run_until(3000).unwrap();
+        drain
+    };
+    assert_eq!(displays(drain.drain()), ["[1.5ns]", "[3000ps]"]);
+    assert!(drain.drain().is_empty());
+}
