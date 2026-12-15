@@ -21,6 +21,31 @@ pub(super) struct Hierarchy<'a> {
     pub foreign_references: &'a HashMap<ModuleId, HashSet<String>>,
 }
 
+// Only a plain nonblocking port has its writes ordered after *all*
+// initial Active events, including a fill in another instance.
+fn nonblocking_port(process: &sv::ir::FfProcess) -> bool {
+    use sv::ir::Stmt;
+    if process.events().len() != 1 {
+        return false;
+    }
+    let mut calls = Vec::new();
+    process.body().iter().all(|statement| {
+        let mut plain = true;
+        statement.walk(&mut |s| {
+            plain &= matches!(
+                s,
+                Stmt::Assign {
+                    nonblocking: true,
+                    ..
+                } | Stmt::If { .. }
+                    | Stmt::Block { .. }
+            );
+            procedural::stmt_calls(s, &mut calls);
+        });
+        plain && calls.is_empty()
+    })
+}
+
 /// Declaration initializers supply the starting values for each initial
 /// block. A block may only read those values or its own prior assignments.
 /// Keep this check after relocation so child blocks use absolute slots.
@@ -597,11 +622,20 @@ impl Hierarchy<'_> {
                 let mut written = HashSet::default();
                 procedural::written_names_with_calls(module, process.body(), &mut written);
                 written.iter().any(|name| {
-                    foreign.contains_key(name)
-                        || self
-                            .references
-                            .get(&id)
-                            .is_some_and(|refs| refs.iter().any(|r| r.signal.name == *name))
+                    // A memory filled only at startup has no competing
+                    // foreign update when the clocked port publishes.
+                    foreign.get(name).is_some_and(|writes| {
+                        writes.repeating != 0
+                            || writes.deferred
+                            || !nonblocking_port(process)
+                            || !module.signals().iter().any(|signal| {
+                                signal.name() == name
+                                    && !signal.r#type().unpacked_ranges().is_empty()
+                            })
+                    }) || self
+                        .references
+                        .get(&id)
+                        .is_some_and(|refs| refs.iter().any(|r| r.signal.name == *name))
                 })
             };
             timed = module.clone().run_edge_processes_as_processes(shared);
@@ -998,6 +1032,13 @@ mod tests {
     use super::*;
 
     fn lower_rtl(source: &str) -> Result<Lowered<ScheduledRtlOutput>, FrontendError> {
+        lower(source, Interpretation::Rtl)
+    }
+
+    fn lower(
+        source: &str,
+        mode: Interpretation,
+    ) -> Result<Lowered<ScheduledRtlOutput>, FrontendError> {
         lower_sources(
             &[(source, Path::new("ports.sv"))],
             "Top",
@@ -1012,8 +1053,57 @@ mod tests {
             &mut Vec::new(),
             Default::default(),
             &[],
-            Interpretation::Rtl,
+            mode,
         )
+    }
+
+    #[test]
+    fn direct_foreign_memory_writes_keep_timed_ports_ordered() {
+        for (writer, clocked) in [
+            ("initial ram.mem[0] = 4;", true),
+            ("initial ram.mem[0] = 4; initial #0 ram.mem[1] = 3;", false),
+            ("initial for (int i=0; i<4; i++) ram.mem[i] = i;", true),
+            ("initial #1 ram.mem[0] = 4;", false),
+            (
+                "initial begin ram.mem[0] = 4; #0 ram.mem[1] = 8; end",
+                false,
+            ),
+            ("initial ram.mem[0] <= 4;", false),
+            ("initial @(posedge clk) ram.mem[2] = 5;", false),
+            ("task fill; ram.mem[0] <= 3; endtask initial fill();", false),
+            (
+                "initial ram.mem[1] = 0; initial @(posedge clk) ram.mem[2] = 3;",
+                false,
+            ),
+            ("initial ram.mem[0] = 4; initial #2 ram.mem[1] = 3;", false),
+        ] {
+            let source = format!(
+                "module Bank(input logic clk, we, input logic [1:0] a,
+                    input logic [7:0] d, output logic [7:0] q);
+                  logic [7:0] mem [0:3];
+                  always @(posedge clk)
+                    if (we) mem[a] <= d; else q <= mem[a];
+                endmodule
+                module Top(input logic clk, we, input logic [1:0] a,
+                    input logic [7:0] d, output wire [7:0] q);
+                  Bank ram(.*);
+                  {writer}
+                endmodule"
+            );
+            let Lowered::Direct(plan) =
+                lower(&source, Interpretation::Timed).unwrap_or_else(|e| panic!("{writer}: {e:?}"))
+            else {
+                panic!("{writer}")
+            };
+            assert_eq!(plan.ff.len(), usize::from(clocked), "{writer}");
+            if clocked {
+                let blocking = source.replace("mem[a] <= d;", "mem[a] = d;");
+                let Lowered::Direct(plan) = lower(&blocking, Interpretation::Timed).unwrap() else {
+                    panic!("{writer}")
+                };
+                assert!(plan.ff.is_empty(), "{writer}");
+            }
+        }
     }
 
     #[test]

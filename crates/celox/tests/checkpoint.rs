@@ -884,3 +884,52 @@ endmodule
     #[cfg(feature = "wasm-runtime")]
     case!(wasm, build_wasm);
 }
+
+#[test]
+fn restore_hierarchically_initialized_clocked_port() {
+    let source = r#"`timescale 1ns/1ns
+        module Bank(input logic clk, we, input logic [1:0] a,
+                    input logic [7:0] d, output logic [7:0] q);
+            logic [7:0] mem [0:3];
+            always @(posedge clk)
+                if (we) mem[a] <= d; else q <= mem[a];
+        endmodule
+        module Top(output wire [7:0] q, word);
+            bit clk, we;
+            Bank ram(.clk(clk), .we(we), .a(2'd2), .d(8'd71), .q(q));
+            assign word = ram.mem[2];
+            initial for (int i=0; i<4; i++) ram.mem[i] = i+7;
+            initial begin
+                #0 clk = 1;
+                #2 clk = 0; we = 1;
+                #1 clk = 1;
+                #1 clk = 0; we = 0;
+                #1 clk = 1;
+            end
+        endmodule"#;
+    fn check(mut sim: Simulation<impl celox::SimBackend>) {
+        sim.run_until(1).unwrap();
+        let saved = sim.checkpoint().unwrap();
+        let q = sim.signal("q");
+        let word = sim.signal("word");
+        for _ in 0..2 {
+            assert_eq!(sim.get(word), 9u8.into());
+            assert_eq!(sim.get(q), 9u8.into());
+            sim.run_until(4).unwrap();
+            assert_eq!(sim.get(q), 9u8.into());
+            assert_eq!(sim.get(word), 71u8.into());
+            sim.run_until(6).unwrap();
+            assert_eq!(sim.get(q), 71u8.into());
+            sim.restore(&saved).unwrap();
+        }
+    }
+    for four_state in [false, true] {
+        let build = || {
+            Simulation::from_sv_sources(vec![(source, std::path::Path::new("ports.sv"))], "Top")
+                .four_state(four_state)
+        };
+        check(build().build_interpreter().unwrap());
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        check(build().build_tiered().unwrap());
+    }
+}
