@@ -2808,6 +2808,26 @@ impl Eval<'_> {
 }
 
 impl Program {
+    pub(super) fn transition(&mut self, backend: &mut InterpBackend, id: usize) -> Exec {
+        if self.domains[id].sampled {
+            // Preserve older outstanding samples and publish them in order.
+            self.sample(backend, id)?;
+        } else {
+            #[cfg(hotspot_jit)]
+            if let Some(result) = backend.dispatch_direct(self, EntryKey::EvalApply(id)) {
+                self.cache.domain(id);
+                return result;
+            }
+            // Until the transition is ready, execute the direct statements.
+            // Calling sample here could queue a second, split plan between
+            // submitting a combined plan and installing its code.
+            self.cache.sample(id);
+            self.domains[id].sampled = true;
+            self.sample_body(backend, id)?;
+        }
+        self.publish(backend, id)
+    }
+
     pub(super) fn sample(&mut self, backend: &mut InterpBackend, id: usize) -> Exec {
         self.cache.sample(id);
         let domain = &mut self.domains[id];
@@ -2830,6 +2850,10 @@ impl Program {
         if let Some(result) = backend.dispatch_direct(self, EntryKey::EvalOnly(id)) {
             return result;
         }
+        self.sample_body(backend, id)
+    }
+
+    fn sample_body(&mut self, backend: &mut InterpBackend, id: usize) -> Exec {
         let mut eval = Eval {
             index_values: Vec::new(),
             fixed_source: None,

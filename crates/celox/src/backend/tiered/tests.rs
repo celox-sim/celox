@@ -4079,6 +4079,15 @@ fn direct_sparse_edges_plan_split_and_combined_entries_independently() {
                 }
                 let stats = sim.hotspot_stats().unwrap();
                 if stats.compiled_entries == entries {
+                    let Phase::Interpreting(Some(interp)) = &sim.simulator.backend.phase else {
+                        panic!("expected sparse scheduling")
+                    };
+                    // An unpublished combined entry must not request a split
+                    // plan while waiting for its own compilation to finish.
+                    assert_eq!(
+                        interp.requested_edge_plans(),
+                        if split == split_first { 1 } else { 2 }
+                    );
                     let before = stats.compiled_calls;
                     for byte in [0x2du8, 0x3e, 0x4f] {
                         sim.simulator.set(d, byte);
