@@ -17,6 +17,7 @@ mod observer;
 mod position;
 mod streams;
 mod testbench;
+mod vector;
 use loops::Flow;
 
 use super::*;
@@ -979,6 +980,7 @@ impl InterpBackend {
         let observer = Arc::new(observation.resolve(&backend, &signals));
         for stmt in &mut plan.comb {
             comb_cache::pack(stmt, &signals, &observer);
+            vector::combine(stmt, &signals);
         }
         let cache = comb_cache::Cache::new(
             &plan.comb,

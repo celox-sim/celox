@@ -3164,6 +3164,63 @@ fn direct_tier_keeps_each_sample_until_its_own_publication() {
 
 #[cfg(hotspot_jit)]
 #[test]
+fn direct_packed_logic_preserves_each_unknown_and_high_impedance_bit() {
+    let src = r#"module Top(input logic gate, input logic [5:0] d,
+          output logic [3:0] lanes, output logic [3:0] broadcast,
+          output logic [3:0] reversed, output logic [3:0] raw);
+          assign lanes = { !gate && !d[4], !gate && !d[3],
+                           !gate && !d[2], !gate && !d[1] };
+          assign broadcast = {gate,gate,gate,gate};
+          assign reversed = {d[1],d[2],d[3],d[4]};
+          assign raw = {d[4],d[3],d[2],d[1]};
+    endmodule"#;
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(src, std::path::Path::new("packed_logic.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_tiered()
+    .unwrap();
+    let gate = sim.signal("gate");
+    let d = sim.signal("d");
+    let start = std::time::Instant::now();
+    loop {
+        for (g, m) in [(0u8, 0u8), (0, 1), (1, 0), (1, 1)] {
+            sim.simulator.set_four_state(gate, g.into(), m.into());
+            // The selected bits are 0 1 X Z, followed by Z X 1 0.
+            for (v, x) in [(6u8, 3u8), (6, 12)] {
+                sim.simulator
+                    .set_four_state(d, (v << 1).into(), (x << 1).into());
+                sim.simulator.eval_comb().unwrap();
+                let mut check = |name: &str, v: u8, x: u8| {
+                    assert_eq!(
+                        sim.get_four_state(sim.signal(name)),
+                        (v.into(), x.into()),
+                        "{name} gate={g}/{m}"
+                    );
+                };
+                check("raw", v, x);
+                check("reversed", v.reverse_bits() >> 4, x.reverse_bits() >> 4);
+                check("broadcast", g * 15, m * 15);
+                let possible = if (g, m) == (1, 0) { 0 } else { (!v | x) & 15 };
+                check(
+                    "lanes",
+                    possible,
+                    if m != 0 { possible } else { possible & x },
+                );
+            }
+        }
+        let stats = sim.hotspot_stats().unwrap();
+        if stats.compiled_calls > 100 {
+            assert_eq!(stats.failed_entries, 0);
+            break;
+        }
+        assert!(start.elapsed().as_secs() < 10, "{stats:?}");
+    }
+}
+
+#[cfg(hotspot_jit)]
+#[test]
 fn direct_tier_loads_unaligned_lanes_of_a_wide_packed_bus() {
     let src = "module Top(input logic [10239:0] bus, output logic [19:0] lanes);
         assign lanes = {bus[10239:10230],bus[4102:4093]};
