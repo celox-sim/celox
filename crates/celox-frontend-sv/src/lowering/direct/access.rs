@@ -1,0 +1,595 @@
+//! A single packed dimension uses declared indices. The analyzer has
+//! already converted all other dimensions to flat bit coordinates.
+use super::*;
+use sv::ir::{ConstExpr, LValue};
+
+fn number(value: i128, width: usize) -> Expr {
+    Expr {
+        width,
+        signed: true,
+        op: Op::Const(parameter_value_bits(value, width), BigUint::default()),
+    }
+}
+
+fn select(value: Expr, lsb: usize, width: usize) -> Expr {
+    Expr {
+        width,
+        signed: false,
+        op: Op::Select(Box::new(value), lsb),
+    }
+}
+
+impl Context<'_> {
+    /// A dynamic packed position within a constant unpacked element has
+    /// flattened coordinates. Recover its element before clipping the range.
+    fn element_window(&self, var: &SvVariable, lsb: &ConstExpr) -> Option<BitAccess> {
+        // Structure member indices are already relative to the flat
+        // allocation and carry the member's own window.
+        // Captured positions are absolute offsets into the full array,
+        // not variable bit indices into its first element.
+        if var.is_unpacked_struct
+            || matches!(lsb, ConstExpr::Ident(name) if self.array_positions.contains(name))
+        {
+            return None;
+        }
+        runtime_select_window(
+            lsb,
+            unpacked_element_width(var)?,
+            var.width,
+            self.constants,
+            self.parameters,
+        )
+    }
+
+    fn select_width(&self, msb: &ConstExpr, lsb: &ConstExpr) -> Option<usize> {
+        if let (Some(high), Some(low)) = (self.constant(msb), self.constant(lsb)) {
+            return usize::try_from(high.abs_diff(low)).ok()?.checked_add(1);
+        }
+        runtime_select_width(msb, lsb, self.names, self.constants, self.parameters)
+    }
+
+    /// Bind repeated copies of one call using its analyzer site. Names
+    /// exist only while sizing the index and never allocate design state.
+    fn index_expression(&mut self, bound: &ConstExpr) -> Option<Expr> {
+        let mut bound = bound.clone();
+        let mut sites = HashMap::default();
+        self.index_sites(&mut bound, &mut sites)?;
+        let source = expr_from_const_expr_with_calls(&bound, true)?;
+        let mut value = self.expr(&source, None)?;
+        if !sites.is_empty() {
+            for (_, name) in sites {
+                let id = self.names.remove(&name)?;
+                self.variables.remove(&id);
+                self.calls.index_values.remove(&id);
+            }
+            value = Expr {
+                width: value.width,
+                signed: value.signed,
+                op: Op::Index(None, Box::new(value)),
+            };
+        }
+        Some(value)
+    }
+
+    fn index_sites(
+        &mut self,
+        node: &mut ConstExpr,
+        sites: &mut HashMap<usize, String>,
+    ) -> Option<()> {
+        use ConstExpr::*;
+        match node {
+            Function {
+                site: Some(site), ..
+            } => {
+                let site = *site;
+                if let Some(name) = sites.get(&site) {
+                    *node = Ident(name.clone());
+                    return Some(());
+                }
+                if let Function { args, .. } = node {
+                    for arg in args {
+                        self.index_sites(arg, sites)?;
+                    }
+                }
+                let call = expr_from_const_expr_with_calls(node, true)?;
+                let mut value = self.expr(&call, None)?;
+                let mut id = SourceVarId(self.variables.len().try_into().ok()?);
+                while self.variables.contains_key(&id) {
+                    id.0 = id.0.checked_add(1)?;
+                }
+                let name = format!("%index_call@{}", id.0);
+                let var =
+                    SvVariable::temporary(name.clone(), value.width, value.signed, self.four_state);
+                self.variables.insert(id, var);
+                self.names.insert(name.clone(), id);
+                value = Expr {
+                    width: value.width,
+                    signed: value.signed,
+                    op: Op::Index(Some(sites.len()), Box::new(value)),
+                };
+                self.calls.index_values.insert(id, value);
+                sites.insert(site, name.clone());
+                *node = Ident(name);
+            }
+            Function { args, .. } => {
+                for arg in args {
+                    self.index_sites(arg, sites)?;
+                }
+            }
+            Resize { expr, .. } | Unary { expr, .. } => self.index_sites(expr, sites)?,
+            Binary { left, right, .. }
+            | Select {
+                expr: left,
+                bit: right,
+            } => {
+                self.index_sites(left, sites)?;
+                self.index_sites(right, sites)?;
+            }
+            SelectRange { expr, msb, lsb, .. }
+            | Mux {
+                condition: expr,
+                then_expr: msb,
+                else_expr: lsb,
+            } => {
+                self.index_sites(expr, sites)?;
+                self.index_sites(msb, sites)?;
+                self.index_sites(lsb, sites)?;
+            }
+            Literal(_) | Ident(_) => {}
+        }
+        Some(())
+    }
+
+    /// Compute a signed distance from bit zero. Keep the index at its own
+    /// width until after evaluation, then leave room for the subtraction.
+    fn offset(&mut self, id: Option<SourceVarId>, lsb: &ConstExpr) -> Option<Expr> {
+        let var = id.and_then(|id| self.variables.get(&id));
+        if let Some(index) = self.constant(lsb) {
+            let bit = match var {
+                Some(var) => packed_index_position(var, index)?,
+                None => index,
+            };
+            return Some(number(bit, 128));
+        }
+        let (left, right) = var
+            .filter(|v| v.array_dims.is_empty())
+            .and_then(|v| match v.packed_ranges.as_slice() {
+                [range] => Some(*range),
+                _ => None,
+            })
+            .unwrap_or((0, 0));
+        // A bit position is evaluated once even though the analyzed
+        // high and low bounds are identical. Keep calls in the expression
+        // so short-circuit operators can skip them.
+        let index =
+            if let Some(expr) = expr_from_select_position(lsb, self.constants, self.parameters) {
+                self.expr(&expr, None)?
+            } else {
+                let outer = std::mem::replace(&mut self.calls.in_index, true);
+                let value = self.index_expression(lsb);
+                self.calls.in_index = outer;
+                value?
+            };
+        // An indexed part-select can produce a negative low coordinate
+        // even when its base was unsigned (e.g. v[base -: 8]). For a
+        // parameter the analyzer chooses the direction of the subtraction
+        // with a mux over the declared bounds (packed_index_offset).
+        let subtraction = |expr: &ConstExpr| {
+            matches!(
+                expr,
+                ConstExpr::Binary {
+                    op: sv::ir::BinaryOp::Sub,
+                    ..
+                }
+            )
+        };
+        let wrapped = index.width >= 32
+            && match lsb {
+                ConstExpr::Mux {
+                    then_expr,
+                    else_expr,
+                    ..
+                } => subtraction(then_expr) && subtraction(else_expr),
+                _ => subtraction(lsb),
+            };
+        let signed = index.signed || wrapped;
+        if left >= right && right == 0 {
+            return Some(Expr { signed, ..index });
+        }
+        let width = index.width.max(128).checked_add(2)?;
+        let index = resize(index, width, signed);
+        let boundary = number(right, width);
+        let (a, b) = if left >= right {
+            (index, boundary)
+        } else {
+            (boundary, index)
+        };
+        Some(Expr {
+            width,
+            signed: true,
+            op: Op::Binary(BinaryOp::Sub, Box::new(a), Box::new(b)),
+        })
+    }
+
+    pub(super) fn read_select(
+        &mut self,
+        expr: &SourceExpr,
+        msb: &ConstExpr,
+        lsb: &ConstExpr,
+        signed: bool,
+    ) -> Option<Expr> {
+        let id = match expr {
+            SourceExpr::Ident(name) => self.names.get(name).copied(),
+            _ => None,
+        };
+        let input = self.operand(expr)?;
+        let var = id.and_then(|id| self.variables.get(&id));
+        let width = self.select_width(msb, lsb)?;
+        if let Some(low) = self.constant(lsb) {
+            let low = match var {
+                Some(var) => packed_index_position(var, low)?,
+                None => low,
+            };
+            if let Ok(low) = usize::try_from(low)
+                && low.checked_add(width)? <= input.width
+            {
+                return Some(Expr {
+                    signed,
+                    ..select(input, low, width)
+                });
+            }
+        }
+        let mut offset = self.offset(id, lsb)?;
+        let var = id.and_then(|id| self.variables.get(&id));
+        let input = if let Some(window) = var.and_then(|v| self.element_window(v, lsb)) {
+            let bits = window.msb - window.lsb + 1;
+            let n = offset.width.max(128).checked_add(2)?;
+            let signed = offset.signed || offset.width >= 32;
+            offset = Expr {
+                width: n,
+                signed: true,
+                op: Op::Binary(
+                    BinaryOp::Sub,
+                    Box::new(resize(offset, n, signed)),
+                    Box::new(number(window.lsb as i128, n)),
+                ),
+            };
+            select(input, window.lsb, bits)
+        } else {
+            input
+        };
+        let slice = Expr {
+            width,
+            signed,
+            op: Op::Slice(Box::new(input), Box::new(offset)),
+        };
+        if self.four_state && var.is_some_and(|var| !var.is_4state) {
+            Some(Expr {
+                width,
+                signed,
+                op: Op::Unary(UnaryOp::ToTwoState, Box::new(slice)),
+            })
+        } else {
+            Some(slice)
+        }
+    }
+
+    pub(in crate::lowering) fn target_width(&self, lhs: &LValue) -> Option<usize> {
+        match lhs {
+            LValue::Ident(name) => Some(self.variables.get(self.names.get(name)?)?.width),
+            LValue::Select { msb, lsb, .. } => self.select_width(msb, lsb),
+        }
+    }
+
+    pub(in crate::lowering) fn write(
+        &mut self,
+        lhs: &LValue,
+        value: Expr,
+        driver: Driver,
+    ) -> Option<Stmt> {
+        let (index, _) = self.target(lhs.name(), driver)?;
+        let width = self.target_width(lhs)?;
+        let signed = value.signed;
+        let mut value = resize(value, width, signed);
+        let LValue::Select {
+            msb,
+            lsb,
+            window,
+            array_slice_reversed,
+            array_slice_width,
+            ..
+        } = lhs
+        else {
+            return Some(Stmt::Assign(index, value));
+        };
+        if *array_slice_reversed {
+            let stride = usize::try_from(self.constant(array_slice_width.as_ref()?)?).ok()?;
+            if stride == 0 || !width.is_multiple_of(stride) {
+                return None;
+            }
+            let parts = (0..width)
+                .step_by(stride)
+                .map(|bit| select(value.clone(), bit, stride))
+                .collect();
+            value = Expr {
+                width,
+                signed: false,
+                op: Op::Concat(parts),
+            };
+        }
+        let var = self.variables.get(&SourceVarId(index as u32))?;
+        if let (Some(msb), Some(lsb)) = (self.constant(msb), self.constant(lsb))
+            && window.as_ref().is_none_or(|w| w.at.is_none())
+        {
+            let limits = window
+                .as_ref()
+                .map(|w| (i128::from(w.lsb), i128::from(w.msb)));
+            let (bits, skip) = constant_select_write(var, msb, lsb, limits)?;
+            let Some(bits) = bits else {
+                return Some(Stmt::Block(Vec::new()));
+            };
+            let size = bits.msb - bits.lsb + 1;
+            if size != width {
+                value = select(value, skip, size);
+            }
+            return Some(Stmt::Store(
+                index,
+                number(bits.lsb as i128, 128),
+                size,
+                value,
+            ));
+        }
+        let mut offset = self.offset(Some(SourceVarId(index as u32)), lsb)?;
+        let var = self.variables.get(&SourceVarId(index as u32))?;
+        let inferred;
+        let window = if window.is_none()
+            && array_slice_width.is_none()
+            && let Some(bits) = self.element_window(var, lsb)
+        {
+            offset.signed |= offset.width >= 32;
+            inferred = sv::ir::SelectWindow::bits(
+                u32::try_from(bits.lsb).ok()?,
+                u32::try_from(bits.msb).ok()?,
+            );
+            Some(&inferred)
+        } else {
+            window.as_ref()
+        };
+        if let Some(window) = window {
+            // A select within a member must not write its neighbours.
+            // Test each selected bit against that member's moving window.
+            let base = match window.at.as_deref() {
+                Some(at) => self.offset(None, at)?,
+                None => number(0, 128),
+            };
+            let n = base.width.max(offset.width).max(128).checked_add(2)?;
+            let offset = resize(offset.clone(), n, offset.signed);
+            let base = resize(base.clone(), n, base.signed);
+            let binary = |op, a, b| Expr {
+                width: n,
+                signed: true,
+                op: Op::Binary(op, Box::new(a), Box::new(b)),
+            };
+            let mut writes = Vec::with_capacity(width);
+            for bit in 0..width {
+                let pos = binary(BinaryOp::Add, offset.clone(), number(bit as i128, n));
+                let first = binary(
+                    BinaryOp::Add,
+                    base.clone(),
+                    number(i128::from(window.lsb), n),
+                );
+                let relative = binary(BinaryOp::Sub, pos.clone(), first);
+                let valid = predicate(
+                    Op::Binary(
+                        BinaryOp::LeU,
+                        Box::new(relative),
+                        Box::new(number(i128::from(window.msb.checked_sub(window.lsb)?), n)),
+                    ),
+                    1,
+                );
+                // A one-bit member has only one possible destination.
+                // Retain the dynamic guard for invalid indices but expose
+                // the static lane to driver and coverage analysis.
+                let pos = if window.at.is_none() && window.msb == window.lsb {
+                    number(i128::from(window.lsb), 128)
+                } else if window.at.is_none() {
+                    let start = usize::try_from(window.lsb).ok()?;
+                    let len = usize::try_from(window.msb)
+                        .ok()?
+                        .checked_sub(start)?
+                        .checked_add(1)?;
+                    Expr {
+                        width: pos.width,
+                        signed: pos.signed,
+                        op: Op::Window(Box::new(pos), start, len),
+                    }
+                } else {
+                    pos
+                };
+                let write = Stmt::Store(index, pos, 1, select(value.clone(), bit, 1));
+                writes.push(Stmt::If(valid, vec![write], vec![]));
+            }
+            return Some(Stmt::Parallel(writes));
+        }
+        Some(Stmt::Store(index, offset, width, value))
+    }
+
+    /// Output actuals may select a constant slice or concatenate several
+    /// places. The child produces a single value in the formal's type.
+    pub(in crate::lowering) fn port_output(
+        &mut self,
+        expr: &SourceExpr,
+        value: Expr,
+        precision: Option<celox_design::FloatPrecision>,
+    ) -> Option<Stmt> {
+        let parts = procedural::lvalue_from_expr(expr)?;
+        for part in &parts {
+            if let LValue::Select { msb, lsb, .. } = part {
+                self.constant(msb)?;
+                self.constant(lsb)?;
+            }
+        }
+        let width = self.concat_width(&parts)?;
+        let value = match (precision, self.precision(expr)) {
+            (from, Some(to)) => real::convert(value, from, to),
+            (Some(from), None) => real::integer(value, from, width, true, true),
+            (None, None) => value,
+        };
+        if let [lhs] = parts.as_slice() {
+            return self.write(lhs, value, Driver::Continuous);
+        }
+        let signed = value.signed;
+        self.split_concat(&parts, resize(value, width, signed), Driver::Continuous)
+    }
+
+    fn concat_width(&self, parts: &[LValue]) -> Option<usize> {
+        parts
+            .iter()
+            .try_fold(0usize, |sum, lhs| sum.checked_add(self.target_width(lhs)?))
+    }
+
+    pub(super) fn write_concat(
+        &mut self,
+        parts: &[LValue],
+        rhs: &SourceExpr,
+        driver: Driver,
+    ) -> Option<Stmt> {
+        self.captured_concat(parts, rhs, driver, Some)
+    }
+
+    pub(in crate::lowering) fn captured_concat(
+        &mut self,
+        parts: &[LValue],
+        rhs: &SourceExpr,
+        driver: Driver,
+        capture: impl FnOnce(Expr) -> Option<Expr>,
+    ) -> Option<Stmt> {
+        let width = self.concat_width(parts)?;
+        let value = capture(self.expr(rhs, Some(width))?)?;
+        self.split_concat(parts, value, driver)
+    }
+
+    fn split_concat(&mut self, parts: &[LValue], value: Expr, driver: Driver) -> Option<Stmt> {
+        let mut high = value.width;
+        let mut writes = Vec::with_capacity(parts.len());
+        for lhs in parts {
+            let width = self.target_width(lhs)?;
+            high = high.checked_sub(width)?;
+            writes.push(self.write(lhs, select(value.clone(), high, width), driver)?);
+        }
+        Some(Stmt::Parallel(writes))
+    }
+}
+
+impl Context<'_> {
+    /// A flattened subscript repeats the same call in both bounds and
+    /// in range checks. Capture it once before suspending at a host call.
+    pub(in crate::lowering) fn capture_index(
+        &mut self,
+        plan: &mut Plan,
+        process: &mut celox_frontend_core::direct::Process,
+        lhs: &mut LValue,
+    ) -> Option<()> {
+        let LValue::Select { msb, lsb, .. } = lhs else {
+            return Some(());
+        };
+        if !msb.calls_subroutine() && !lsb.calls_subroutine() {
+            return Some(());
+        }
+        let mut captured = None;
+        let mut capture = |call: &ConstExpr| {
+            if let Some((original, name)) = &captured {
+                return (call == original).then(|| ConstExpr::Ident(String::clone(name)));
+            }
+            let ConstExpr::Function {
+                callee: sv::ir::Callee::Subroutine(name),
+                site: Some(_),
+                ..
+            } = call
+            else {
+                return None;
+            };
+            let result = self.function_decl(name)?.return_var.as_ref()?;
+            let mut variable = self.variables.get(self.names.get(result)?)?.clone();
+            if !variable.array_dims.is_empty()
+                || variable.float.is_some()
+                || variable.value_kind.is_handle()
+            {
+                return None;
+            }
+            let value = self.expr(&expr_from_const_expr_with_calls(call, true)?, None)?;
+            let (slot, _) = super::super::direct_process::control::slot(plan, &value, "index")?;
+            process.frame.as_mut()?.private.push(slot);
+            process
+                .actions
+                .push(celox_frontend_core::direct::Action::Assign(slot, value));
+            let info = &plan.variables[slot];
+            let name = info.path.first()?.clone();
+            variable.path = info.path.clone();
+            if self.names.insert(name.clone(), info.id).is_some() {
+                return None;
+            }
+            self.variables.insert(info.id, variable);
+            captured = Some((call.clone(), name.clone()));
+            Some(ConstExpr::Ident(name))
+        };
+        capture_bound(lsb, &mut capture)?;
+        capture_bound(msb, &mut capture)
+    }
+}
+
+fn capture_bound(
+    e: &mut ConstExpr,
+    capture: &mut impl FnMut(&ConstExpr) -> Option<ConstExpr>,
+) -> Option<()> {
+    use ConstExpr::*;
+    match e {
+        Literal(_) | Ident(_) => {}
+        Function {
+            callee: sv::ir::Callee::Subroutine(_),
+            ..
+        } => *e = capture(e)?,
+        Function { args, .. } => {
+            for arg in args {
+                capture_bound(arg, capture)?;
+            }
+        }
+        Select { expr, bit } => {
+            capture_bound(expr, capture)?;
+            capture_bound(bit, capture)?;
+        }
+        SelectRange { expr, msb, lsb, .. } => {
+            capture_bound(expr, capture)?;
+            capture_bound(lsb, capture)?;
+            capture_bound(msb, capture)?;
+        }
+        Resize { expr, .. } | Unary { expr, .. } => capture_bound(expr, capture)?,
+        Binary { left, op, right } => {
+            // A short-circuited call may only be a copy of one already
+            // captured on the left.
+            if matches!(op, sv::ir::BinaryOp::LogicAnd | sv::ir::BinaryOp::LogicOr)
+                && right.calls_subroutine()
+                && !left.calls_subroutine()
+            {
+                return None;
+            }
+            capture_bound(left, capture)?;
+            capture_bound(right, capture)?;
+        }
+        Mux {
+            condition,
+            then_expr,
+            else_expr,
+        } => {
+            if !condition.calls_subroutine()
+                && then_expr.calls_subroutine() != else_expr.calls_subroutine()
+            {
+                return None;
+            }
+            capture_bound(condition, capture)?;
+            capture_bound(then_expr, capture)?;
+            capture_bound(else_expr, capture)?;
+        }
+    }
+    Some(())
+}

@@ -1,0 +1,299 @@
+//! Private argument and result cells shared by resumable host requests.
+use super::*;
+use celox_design::{HostRequestKind, HostRequestSite, HostRequestValue, SiteProcess, ValueKind};
+use celox_frontend_core::direct::{ContainerMethod, ObjectMethod};
+use sv::ir::{Callee, Expr as SourceExpr, ObjectOp};
+use sv::system_functions::ScanByteArray;
+
+pub(super) fn cell(
+    plan: &mut Plan,
+    process: &mut Process,
+    name: &str,
+    value: &Expr,
+    kind: ValueKind,
+) -> Option<(HostRequestValue<usize>, Expr)> {
+    let (id, read) = control::slot(plan, value, name)?;
+    process.frame.as_mut()?.private.push(id);
+    let meta = &mut plan.variables[id].metadata;
+    meta.value_kind = kind;
+    meta.is_4state = kind == ValueKind::Bits;
+    Some((
+        HostRequestValue {
+            id,
+            width: value.width,
+            signed: value.signed,
+            value_kind: kind,
+            float_precision: None,
+            is_string: false,
+        },
+        read,
+    ))
+}
+
+pub(super) fn issue(process: &mut Process, request: HostRequestSite<usize>) -> Option<()> {
+    let frame = process.frame.as_mut()?;
+    let kind = request.kind;
+    let index = frame.requests.iter().filter(|r| r.kind == kind).count();
+    process
+        .actions
+        .push(Action::Host(kind.encode(index.try_into().ok()?)));
+    frame.requests.push(request);
+    Some(())
+}
+
+pub(super) fn call(
+    process: &mut Process,
+    kind: HostRequestKind,
+    operation: u32,
+    args: Vec<HostRequestValue<usize>>,
+    results: Vec<HostRequestValue<usize>>,
+    strings: Vec<String>,
+) -> Option<()> {
+    issue(
+        process,
+        HostRequestSite {
+            process: SiteProcess::own(0),
+            kind,
+            operation,
+            args,
+            results,
+            strings,
+            scope: None,
+            home: None,
+        },
+    )
+}
+
+/// The output of a mailbox is sized by its message type. Text and
+/// scanning operations use the shape of the destination itself.
+pub(super) struct Message {
+    pub width: usize,
+    pub signed: bool,
+    pub kind: ValueKind,
+    pub four_state: bool,
+}
+
+/// Resolve the writable receiver and its indices before a host call
+/// that may block. Commit the write only if the operation succeeds.
+pub(super) fn destination(
+    plan: &mut Plan,
+    context: &mut Context<'_>,
+    process: &mut Process,
+    arg: &SourceExpr,
+    message: Option<Message>,
+) -> Option<(HostRequestValue<usize>, DirectStmt)> {
+    let (target, array) = match arg {
+        SourceExpr::Call {
+            callee: Callee::Object(op),
+            args,
+            ..
+        } if let ObjectOp::ScanByteArray(kind) = op.as_ref() => {
+            (args.first()?.as_ref()?, Some(kind))
+        }
+        _ => (arg, None),
+    };
+    // Capture the owner once. A selected property is merged with
+    // the current field on return, after earlier scan destinations.
+    let mut slice = None;
+    let target = if let SourceExpr::Select { expr, msb, lsb, .. } = target
+        && matches!(expr.as_ref(),SourceExpr::Call{callee:Callee::Object(op),..} if matches!(op.as_ref(),ObjectOp::Load(_)))
+    {
+        let low = usize::try_from(context.constant(lsb)?).ok()?;
+        let high = usize::try_from(context.constant(msb)?).ok()?;
+        slice = Some((low, high.checked_sub(low)?.checked_add(1)?));
+        expr.as_ref()
+    } else {
+        target
+    };
+    let mut property = None;
+    let mut element = None;
+    let mut variable = None;
+    let width = if let SourceExpr::Call {
+        callee: Callee::Object(op),
+        args,
+        ..
+    } = target
+        && matches!(op.as_ref(), ObjectOp::Load(_))
+    {
+        let value = context.object(op, args)?;
+        let Op::Object(method, mut args) = value.op else {
+            return None;
+        };
+        let ObjectMethod::Load(field) = *method else {
+            return None;
+        };
+        let owner = args.first_mut()?;
+        let (param, read) = cell(plan, process, "host_owner", owner, ValueKind::ObjRef)?;
+        process
+            .actions
+            .push(Action::Assign(param.id, std::mem::replace(owner, read)));
+        property = Some((field, args));
+        slice.map_or(value.width, |(_, n)| n)
+    } else if let SourceExpr::Call {
+        callee: Callee::Object(op),
+        args,
+        ..
+    } = target
+        && let ObjectOp::Container {
+            op: sv::ir::ContainerOp::Get,
+            layout: source,
+        } = op.as_ref()
+    {
+        let place = context.object(op, args)?;
+        let Op::Container(ContainerMethod::Element, layout, mut args) = place.op else {
+            return None;
+        };
+        args.truncate(2);
+        let [receiver, key] = args.as_mut_slice() else {
+            return None;
+        };
+        let Op::Read(slot) = receiver.op else {
+            return None;
+        };
+        if plan.variables[slot].var_kind == VariableKind::Input {
+            return None;
+        }
+        detached::capture(plan, process, key)?;
+        // Keep a computed handle live across a blocking request. Encoded
+        // integral keys also carry a mask when their index is unknown.
+        if let Op::Read(id) = key.op {
+            use sv::ir::ContainerKind::Associative;
+            let meta = &mut plan.variables[id].metadata;
+            if layout & celox_heap::containers::WIDE_KEY != 0
+                || matches!(source.kind, Associative { string: true, .. })
+            {
+                meta.value_kind = ValueKind::StrRef;
+            } else if matches!(source.kind, Associative { object: true, .. }) {
+                meta.value_kind = ValueKind::ObjRef;
+            }
+        }
+        element = Some((layout, args));
+        place.width
+    } else {
+        // Checked union members require checking the tag again on copy-out.
+
+        let mut parts = procedural::lvalue_from_expr(target)?;
+        let [lhs] = parts.as_mut_slice() else {
+            return None;
+        };
+        context.capture_index(plan, process, lhs)?;
+        let width = context.target_width(lhs)?;
+        variable = Some(lhs.clone());
+        width
+    };
+    let mut kind = if matches!(array, Some(ScanByteArray::Sequence { .. })) {
+        ValueKind::ObjRef
+    } else if context.is_string(target) {
+        ValueKind::StrRef
+    } else {
+        ValueKind::Bits
+    };
+    let mut shape = control::integer(width, 0);
+    if let Some(msg) = &message {
+        shape.width = msg.width;
+        shape.signed = msg.signed;
+        kind = msg.kind;
+    }
+    let (mut output, mut value) = cell(plan, process, "host_value", &shape, kind)?;
+    if let Some(msg) = message {
+        plan.variables[output.id].metadata.is_4state = msg.four_state;
+        output.signed = false;
+        value = direct::resize(value, width, msg.signed);
+    }
+    output.is_string = matches!(array, Some(ScanByteArray::Fixed { .. }));
+    output.float_precision = context.precision(target);
+    if output.float_precision.is_some() {
+        plan.variables[output.id].metadata.is_4state = false;
+    }
+    if let Some(ScanByteArray::Sequence { layout, size }) = array {
+        let (method, args) = if let Some(count) = size {
+            let n = Expr {
+                width: 64,
+                signed: false,
+                op: Op::Const((*count).into(), BigUint::default()),
+            };
+            (
+                ContainerMethod::Call(celox_heap::containers::NEW),
+                vec![n, value],
+            )
+        } else {
+            (ContainerMethod::Convert, vec![value])
+        };
+        value = Expr {
+            width,
+            signed: false,
+            op: Op::Container(
+                method,
+                ff::containers::parameter(layout, context.four_state),
+                args,
+            ),
+        };
+    }
+    let write = if let Some((field, mut args)) = property {
+        if let Some((start, bits)) = slice {
+            let full = field.width;
+            let end = start.checked_add(bits)?;
+            if end > full {
+                return None;
+            }
+            let old = Expr {
+                width: full,
+                signed: false,
+                op: Op::Object(Box::new(ObjectMethod::Load(field)), args.clone()),
+            };
+            let part = |offset, width| Expr {
+                width,
+                signed: false,
+                op: Op::Select(Box::new(old.clone()), offset),
+            };
+            let mut parts = Vec::new();
+            if end < full {
+                parts.push(part(end, full - end));
+            }
+            parts.push(value);
+            if start > 0 {
+                parts.push(part(0, start));
+            }
+            value = Expr {
+                width: full,
+                signed: false,
+                op: Op::Concat(parts),
+            };
+        }
+        args.insert(1, value);
+        DirectStmt::Eval(Expr {
+            width: 32,
+            signed: false,
+            op: Op::Object(Box::new(ObjectMethod::Store(field)), args),
+        })
+    } else if let Some((layout, mut args)) = element {
+        args.push(value);
+        DirectStmt::Eval(Expr {
+            width: 32,
+            signed: false,
+            op: Op::Container(
+                ContainerMethod::Update {
+                    opcode: celox_heap::containers::SET,
+                    back: false,
+                    pop: false,
+                },
+                layout,
+                args,
+            ),
+        })
+    } else {
+        let mut write = context.write(&variable?, value, Driver::Comb)?;
+        match &mut write {
+            DirectStmt::Assign(..) => {}
+            DirectStmt::Store(_, offset, ..) => detached::capture(plan, process, offset)?,
+            _ => return None,
+        }
+        write
+    };
+    let write = if procedural::tagged_actual_guards(target).is_empty() {
+        write
+    } else {
+        DirectStmt::Block(vec![DirectStmt::Eval(context.expr(target, None)?), write])
+    };
+    Some((output, write))
+}

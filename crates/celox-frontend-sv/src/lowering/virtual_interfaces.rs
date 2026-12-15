@@ -281,6 +281,11 @@ impl Instances {
             .collect()
     }
 
+    /// The value of a virtual interface handle in a particular scope.
+    pub(super) fn identity(&self, path: &[(String, usize)], handle: String) -> Option<u32> {
+        self.identities.get(&(path.to_vec(), handle)).copied()
+    }
+
     /// The ids that the identity signals of specialization `module_id`
     /// hold in each of its instances.
     pub(super) fn values(
@@ -296,7 +301,7 @@ impl Instances {
                 continue;
             };
             for path in self.paths.get(&module_id).into_iter().flatten() {
-                if let Some(&id) = self.identities.get(&(path.clone(), handle.clone())) {
+                if let Some(id) = self.identity(path, handle.clone()) {
                     values.push(InstanceValue {
                         path: path.clone(),
                         variable,

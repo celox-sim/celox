@@ -1,0 +1,771 @@
+//! Control flow for a single direct process. Each branch targets an
+//! action index, so a delay or an event wait can resume inside any loop.
+
+use super::*;
+use celox_design::{CounterKind, VariableMetadata};
+use celox_frontend_core::VariableInfo;
+
+/// An intra-assignment delay moves publication of the sampled value, not
+/// the continuation after the assignment. Each concatenand has its own
+/// publication site at the same time.
+pub(super) fn issue(
+    context: &mut Context<'_>,
+    statement: &Stmt,
+    delay: Sample<u64>,
+    re_nba: bool,
+    process: &mut Process,
+) -> Option<()> {
+    if let Stmt::Assign { lhs, rhs, .. } = statement
+        && let Some((index, byte)) = rhs.string_character_write()
+    {
+        // The handle is read at publication. Only the character index
+        // and byte are sampled now, so disjoint updates compose.
+        let index = context.expr(index, None)?;
+        let width = index.width.max(64);
+        let signed = index.signed;
+        let index = direct::resize(index, width, signed);
+        let byte = context.expr(byte, Some(8))?;
+        let value = direct::resize(byte, celox_design::HANDLE_WIDTH, false);
+        let target = context.write(lhs, value, Driver::Ff)?;
+        return nonblocking(target, delay, Some(Box::new(index)), re_nba, process);
+    }
+    nonblocking(
+        context.statement(statement, Driver::Ff)?,
+        delay,
+        None,
+        re_nba,
+        process,
+    )
+}
+
+fn nonblocking(
+    stmt: DirectStmt,
+    delay: Sample<u64>,
+    character: Option<Box<Expr>>,
+    re_nba: bool,
+    process: &mut Process,
+) -> Option<()> {
+    let (dest, lsb, width, rhs) = match stmt {
+        DirectStmt::Assign(dest, rhs) => (dest, Sample::Fixed(0), rhs.width, rhs),
+        DirectStmt::Store(dest, offset, width, rhs) => {
+            let position = if let Op::Const(value, mask) = &offset.op {
+                if *mask != BigUint::default() {
+                    return Some(());
+                }
+                Sample::Fixed(usize::try_from(value).ok()?)
+            } else {
+                Sample::Dynamic(Box::new(offset))
+            };
+            (dest, position, width, rhs)
+        }
+        DirectStmt::Parallel(stmts) | DirectStmt::Block(stmts) => {
+            for stmt in stmts {
+                nonblocking(stmt, delay.clone(), character.clone(), re_nba, process)?;
+            }
+            return Some(());
+        }
+        // A selection inside an array element or structure member has
+        // a per-lane guard so an update cannot spill into the next field.
+        DirectStmt::If(guard, body, other) if other.is_empty() => {
+            let branch = process.actions.len();
+            process.actions.push(Action::IfFalse(guard, 0));
+            for write in body {
+                nonblocking(write, delay.clone(), character.clone(), re_nba, process)?;
+            }
+            let end = process.actions.len();
+            let Action::IfFalse(_, target) = &mut process.actions[branch] else {
+                unreachable!()
+            };
+            *target = end;
+            return Some(());
+        }
+        DirectStmt::Eval(_)
+        | DirectStmt::Emit(..)
+        | DirectStmt::Call(_)
+        | DirectStmt::Blocking(_)
+        | DirectStmt::Active(_)
+        | DirectStmt::If(..)
+        | DirectStmt::OnChange(..)
+        | DirectStmt::For(_)
+        | DirectStmt::RandomStream { .. }
+        | DirectStmt::Named(..)
+        | DirectStmt::Disable(_)
+        | DirectStmt::Loop { .. }
+        | DirectStmt::Continue
+        | DirectStmt::Break => return None,
+    };
+    process.actions.push(Action::Nonblocking(
+        dest, lsb, width, rhs, delay, character, re_nba,
+    ));
+    Some(())
+}
+
+pub(super) fn constant_delay(
+    context: &mut Context<'_>,
+    amount: &sv::ir::Expr,
+    ticks_per_unit: u64,
+) -> Option<u64> {
+    let value = context.constant(&amount.to_const()?)?;
+    u64::try_from(value).ok()?.checked_mul(ticks_per_unit)
+}
+
+pub(super) fn delay(
+    context: &mut Context<'_>,
+    amount: &sv::ir::Expr,
+    ticks_per_unit: u64,
+    ticks_per_precision: u64,
+    precision_steps_per_tick: u64,
+) -> Option<Action> {
+    Some(
+        match ticks(
+            context,
+            amount,
+            ticks_per_unit,
+            ticks_per_precision,
+            precision_steps_per_tick,
+        )? {
+            Sample::Fixed(amount) => Action::Delay(amount),
+            Sample::Dynamic(expr) => Action::Pause(*expr, true),
+        },
+    )
+}
+
+pub(super) fn ticks(
+    context: &mut Context<'_>,
+    amount: &sv::ir::Expr,
+    mut ticks_per_unit: u64,
+    ticks_per_precision: u64,
+    precision_steps_per_tick: u64,
+) -> Option<Sample<u64>> {
+    let mut time = if context.precision(amount).is_some() {
+        // Round to the scope's precision first, then to simulation ticks.
+        // Use an extra carry bit so the second rounding cannot wrap.
+        let factor = ticks_per_unit
+            .checked_mul(precision_steps_per_tick)?
+            .checked_div(ticks_per_precision)?;
+        ticks_per_unit = ticks_per_precision;
+        let scaled;
+        let value = if factor > 1 {
+            scaled = sv::ir::Expr::Binary {
+                left: Box::new(amount.clone()),
+                op: sv::ir::BinaryOp::Mul,
+                right: Box::new(sv::ir::Expr::Literal(format!("{factor}.0"))),
+            };
+            &scaled
+        } else {
+            amount
+        };
+        let steps = context.expr(value, Some(PROCESS_DELAY_WIDTH))?;
+        if precision_steps_per_tick > 1 {
+            let width = PROCESS_DELAY_WIDTH + 1;
+            let apply = |op, lhs, n: u64| Expr {
+                width,
+                signed: false,
+                op: Op::Binary(
+                    op,
+                    Box::new(lhs),
+                    Box::new(Expr {
+                        width,
+                        signed: false,
+                        op: Op::Const(n.into(), BigUint::default()),
+                    }),
+                ),
+            };
+            let sum = apply(
+                BinaryOp::Add,
+                direct::resize(steps, width, false),
+                precision_steps_per_tick / 2,
+            );
+            direct::resize(
+                apply(BinaryOp::DivU, sum, precision_steps_per_tick),
+                PROCESS_DELAY_WIDTH,
+                false,
+            )
+        } else {
+            steps
+        }
+    } else {
+        if let Some(ticks) = constant_delay(context, amount, ticks_per_unit) {
+            return Some(Sample::Fixed(ticks));
+        }
+        // A delay is evaluated at its own width, then interpreted as unsigned
+        // time. Preserve an unknown in *any* bit even when truncating the value.
+        context.expr(amount, None)?
+    };
+    if time.width > PROCESS_DELAY_WIDTH {
+        time = Expr {
+            width: time.width,
+            signed: time.signed,
+            op: Op::Binary(
+                BinaryOp::Add,
+                Box::new(integer(time.width, 0)),
+                Box::new(time),
+            ),
+        };
+    }
+    if time.width != PROCESS_DELAY_WIDTH {
+        time = Expr {
+            width: PROCESS_DELAY_WIDTH,
+            signed: time.signed,
+            op: Op::Unary(UnaryOp::Ident, Box::new(time)),
+        };
+    }
+    if ticks_per_unit > 1 {
+        // Keep the full product so the runtime detects a delay overflow
+        // before it writes the 64-bit delay slot.
+        let width = PROCESS_DELAY_WIDTH * 2;
+        let factor = Expr {
+            width,
+            signed: false,
+            op: Op::Const(BigUint::from(ticks_per_unit), BigUint::default()),
+        };
+        time = Expr {
+            width,
+            signed: false,
+            op: Op::Binary(BinaryOp::Mul, Box::new(time), Box::new(factor)),
+        };
+    }
+    Some(Sample::Dynamic(Box::new(time)))
+}
+
+/// A child and a called task each start with a fresh lexical jump scope.
+/// Only exits whose target is in this activation are resolved as jumps.
+#[derive(Default)]
+pub(super) struct Scope {
+    pub loops: Vec<LoopJumps>,
+    pub returns: Option<Vec<usize>>,
+    pub result: Option<String>,
+    blocks: Vec<Block>,
+}
+
+struct Block {
+    id: u64,
+    exits: Vec<usize>,
+    epoch: Option<(usize, Expr)>,
+}
+
+fn generation(epoch: usize) -> Expr {
+    Expr {
+        width: 64,
+        signed: false,
+        op: Op::Read(epoch),
+    }
+}
+
+impl Scope {
+    pub fn enter(
+        &mut self,
+        plan: &mut Plan,
+        context: &mut Context<'_>,
+        process: &mut Process,
+        id: u64,
+        body: &[Stmt],
+    ) -> Option<()> {
+        // Every live call of the same named block exits when one disables
+        // it. A later invocation takes a fresh snapshot of the shared epoch.
+        let mut disabled = false;
+        if !context.active_tasks.is_empty() {
+            for stmt in body {
+                stmt.walk(&mut |s| {
+                    disabled |= matches!(s, Stmt::DisableBlock(block) if *block == id)
+                });
+            }
+        }
+        let epoch = if disabled {
+            let epoch = if let Some(&epoch) = context.disable_epochs.get(&id) {
+                epoch
+            } else {
+                let (index, _) = slot(plan, &integer(64, 0), "disable_epoch")?;
+                plan.variables[index].metadata.is_4state = false;
+                context.disable_epochs.insert(id, index);
+                index
+            };
+            let (index, snapshot) = slot(plan, &generation(epoch), "disable_snapshot")?;
+            plan.variables[index].metadata.is_4state = false;
+            if let Some(frame) = &mut process.frame {
+                frame.private.push(index);
+            }
+            process
+                .actions
+                .push(Action::Assign(index, generation(epoch)));
+            Some((epoch, snapshot))
+        } else {
+            None
+        };
+        self.blocks.push(Block {
+            id,
+            exits: Vec::new(),
+            epoch,
+        });
+        Some(())
+    }
+
+    pub fn check_disabled(&mut self, actions: &mut Vec<Action>) {
+        for block in &mut self.blocks {
+            if let Some((epoch, snapshot)) = &block.epoch {
+                block.exits.push(actions.len());
+                actions.push(Action::IfFalse(
+                    Expr {
+                        width: 1,
+                        signed: false,
+                        op: Op::Binary(
+                            BinaryOp::EqCase,
+                            Box::new(generation(*epoch)),
+                            Box::new(snapshot.clone()),
+                        ),
+                    },
+                    0,
+                ));
+            }
+        }
+    }
+
+    pub fn leave(&mut self, actions: &mut [Action]) {
+        let block = self.blocks.pop().expect("entered block");
+        let end = actions.len();
+        for exit in block.exits {
+            match &mut actions[exit] {
+                Action::Jump(target) | Action::IfFalse(_, target) => *target = end,
+                _ => unreachable!(),
+            }
+        }
+    }
+    pub fn disable(&mut self, id: u64, actions: &mut Vec<Action>) -> Option<()> {
+        let block = self.blocks.iter_mut().rev().find(|block| block.id == id)?;
+        if let Some((epoch, _)) = &block.epoch {
+            actions.push(Action::Assign(
+                *epoch,
+                Expr {
+                    width: 64,
+                    signed: false,
+                    op: Op::Binary(
+                        BinaryOp::Add,
+                        Box::new(generation(*epoch)),
+                        Box::new(integer(64, 1)),
+                    ),
+                },
+            ));
+        }
+        block.exits.push(actions.len());
+        actions.push(Action::Jump(0));
+        Some(())
+    }
+}
+
+#[derive(Default)]
+pub(super) struct LoopJumps {
+    breaks: Vec<usize>,
+    continues: Vec<usize>,
+}
+
+impl LoopJumps {
+    pub(super) fn jump(&mut self, actions: &mut Vec<Action>, is_break: bool) {
+        let jumps = if is_break {
+            &mut self.breaks
+        } else {
+            &mut self.continues
+        };
+        jumps.push(actions.len());
+        actions.push(Action::Jump(0));
+    }
+}
+
+fn probe(plan: &mut Plan, process: &mut Process, value: Expr) -> Option<usize> {
+    let mut timed = false;
+    value.inputs(&mut |i| timed |= matches!(i, celox_frontend_core::direct::Input::Time));
+    if timed {
+        return None;
+    }
+    let (id, _) = slot(plan, &value, "probe")?;
+    process.frame.as_mut()?.private.push(id);
+    process.actions.push(Action::Probe(id, value));
+    Some(id)
+}
+
+pub(super) fn event_wait(
+    plan: &mut Plan,
+    context: &mut Context<'_>,
+    items: &[sv::ir::EventItem],
+    process: &mut Process,
+) -> Option<()> {
+    event_wait_with_terms(
+        plan,
+        context,
+        items,
+        process,
+        Vec::with_capacity(items.len()),
+    )
+}
+
+pub(super) fn event_wait_with_terms(
+    plan: &mut Plan,
+    context: &mut Context<'_>,
+    items: &[sv::ir::EventItem],
+    process: &mut Process,
+    mut terms: Vec<(usize, CounterKind)>,
+) -> Option<()> {
+    use sv::ir::EventEdge;
+    // Portable checkpoints store baselines by term position. Signal
+    // terms precede captured named-event handles on all backends.
+    let named = |item: &&sv::ir::EventItem| ff::events::named_item(&item.expr).is_some();
+    for item in items
+        .iter()
+        .filter(|i| !named(i))
+        .chain(items.iter().filter(named))
+    {
+        context.check_event(item, process)?;
+        if let Some(iff) = &item.iff {
+            let value = context.expr(iff, None)?;
+            let i = match value {
+                Expr {
+                    width: 1,
+                    op: Op::Read(i),
+                    ..
+                } => i,
+                value => probe(
+                    plan,
+                    process,
+                    Expr {
+                        width: 1,
+                        signed: false,
+                        op: Op::Unary(UnaryOp::Or, Box::new(value)),
+                    },
+                )?,
+            };
+            let frame = process.frame.as_mut()?;
+            frame.gates.push((process.waits.len(), terms.len(), i));
+            if item.edge == EventEdge::Both {
+                frame.gates.push((process.waits.len(), terms.len() + 1, i));
+            }
+        }
+        if let Some(handle) = ff::events::named_item(&item.expr) {
+            let value = context.expr(handle, Some(celox_design::HANDLE_WIDTH))?;
+            let (id, _) = slot(plan, &value, "event_handle")?;
+            let frame = process.frame.as_mut()?;
+            plan.variables[id].metadata.is_4state = false;
+            frame.private.push(id);
+            frame.named.push((process.waits.len(), terms.len()));
+            process.actions.push(Action::Assign(id, value));
+            terms.push((id, CounterKind::Changes));
+            continue;
+        }
+        let value = context.expr(&item.expr, None)?;
+        let index = if let (sv::ir::Expr::Ident(_), Op::Read(i)) = (&item.expr, &value.op) {
+            // Bare signals use occurrence counters so multiple writes in
+            // one activation cannot hide a pulse.
+            *i
+        } else if process.frame.is_some() {
+            probe(plan, process, value)?
+        } else {
+            // Evaluate the result, not its individual operands. Each wait
+            // needs a separate baseline, even for identical expressions.
+            let mut timed = false;
+            value.inputs(&mut |i| timed |= matches!(i, celox_frontend_core::direct::Input::Time));
+            if timed {
+                return None;
+            }
+            let (index, _) = slot(plan, &value, "event")?;
+            // An identity function or full-width selection can reduce to
+            // a read. Keep it distinct from a transparent port connection.
+            let mut source = &value;
+            while let Op::Unary(UnaryOp::Ident, inner) = &source.op {
+                source = inner;
+            }
+            let driver = if matches!(source.op, Op::Read(_)) {
+                Expr {
+                    width: value.width,
+                    signed: value.signed,
+                    op: Op::Select(Box::new(value.clone()), 0),
+                }
+            } else {
+                value.clone()
+            };
+            plan.comb.push(DirectStmt::Assign(index, driver));
+            process.actions.push(Action::Sample(index, value));
+            index
+        };
+        let edge = match item.edge {
+            EventEdge::Any => CounterKind::Changes,
+            EventEdge::Pos => CounterKind::Rises,
+            EventEdge::Neg => CounterKind::Falls,
+            EventEdge::Both => {
+                terms.push((index, CounterKind::Rises));
+                CounterKind::Falls
+            }
+        };
+        terms.push((index, edge));
+    }
+    process.actions.push(Action::Wait(process.waits.len()));
+    process.waits.push(terms);
+    if let Some(site) = context.flush_site {
+        process.actions.push(Action::Emit(site, Vec::new()));
+    }
+    Some(())
+}
+
+pub(super) fn implicit_wait(reads: Vec<usize>, process: &mut Process, flush: Option<usize>) {
+    process.actions.push(Action::Wait(process.waits.len()));
+    process.waits.push(
+        reads
+            .into_iter()
+            .map(|i| (i, CounterKind::Changes))
+            .collect(),
+    );
+    if let Some(site) = flush {
+        process.actions.push(Action::Emit(site, Vec::new()));
+    }
+}
+
+pub(super) fn level_wait(condition: Expr, process: &mut Process, flush: Option<usize>) {
+    let mut inputs = BTreeSet::new();
+    condition.reads(&mut |i| {
+        inputs.insert(i);
+    });
+    let site = process.waits.len();
+    process.waits.push(
+        inputs
+            .into_iter()
+            .map(|i| (i, CounterKind::Changes))
+            .collect(),
+    );
+    // Test before registering, then retest on every observed change.
+    let test = process.actions.len();
+    if let Some(queue) = flush {
+        // Only a wait which actually suspended and whose condition
+        // now holds discards the activation's deferred reports.
+        process.actions.extend([
+            Action::IfFalse(condition.clone(), test + 2),
+            Action::Jump(test + 5),
+            Action::LevelWait(site),
+            Action::IfFalse(condition, test + 2),
+            Action::Emit(queue, Vec::new()),
+        ]);
+        return;
+    }
+    process.actions.extend([
+        Action::IfFalse(condition, test + 2),
+        Action::Jump(test + 4),
+        Action::LevelWait(site),
+        Action::Jump(test),
+    ]);
+}
+
+pub(super) fn lower_loop(
+    plan: &mut Plan,
+    context: &mut Context<'_>,
+    process: &mut Process,
+    scope: &mut Scope,
+    kind: &LoopKind<sv::ir::Expr>,
+    init: &[Stmt],
+    condition: Option<&sv::ir::Expr>,
+    step: &[Stmt],
+    body: &[Stmt],
+) -> Option<()> {
+    // A suspended fork child identifies the iteration by its resume
+    // entry in a portable state file. The counted loop's induction
+    // variable is shared across iterations. Only the declarations in
+    // its body open a new activation-local cell on each entry.
+    if matches!(kind, LoopKind::For)
+        && process
+            .frame
+            .as_ref()
+            .map_or(context.strings, |f| !f.observe_writes)
+        && let [
+            Stmt::Local {
+                name,
+                init: Some(start),
+            },
+        ] = init
+        && let Some(variable) = context.loop_values(init, condition, step, body)
+    {
+        let (id, value) = context.assignment(name, start, Driver::Comb)?;
+        process.actions.push(Action::Assign(id, value));
+        let mut breaks = Vec::new();
+        for _ in variable.values {
+            scope.loops.push(LoopJumps::default());
+            block(plan, context, body, process, scope)?;
+            let jumps = scope.loops.pop()?;
+            breaks.extend(jumps.breaks);
+            for i in jumps.continues {
+                process.actions[i] = Action::Jump(process.actions.len());
+            }
+            block(plan, context, step, process, scope)?;
+        }
+        for i in breaks {
+            process.actions[i] = Action::Jump(process.actions.len());
+        }
+        return Some(());
+    }
+    block(plan, context, init, process, scope)?;
+    let mut counter = None;
+    let test = match kind {
+        LoopKind::Repeat(count) => {
+            // Evaluate the count only once. An X/Z or a non-positive
+            // count fails the comparison and executes no iterations.
+            let count = context.repeat_count(count)?;
+            let (index, read) = slot(plan, &count, "repeat")?;
+            if let Some(frame) = &mut process.frame {
+                frame.private.push(index);
+            }
+            process.actions.push(Action::Assign(index, count));
+            counter = Some((index, read.clone()));
+            Some(positive_count(read))
+        }
+        LoopKind::Forever | LoopKind::EventBlock => None,
+        _ => match condition {
+            Some(e) => Some(context.condition(e)?),
+            None => None,
+        },
+    };
+    let start = process.actions.len();
+    let post_test = matches!(kind, LoopKind::DoWhile);
+    let mut jumps = LoopJumps::default();
+    let mut test = test;
+    if !post_test && let Some(condition) = test.take() {
+        jumps.breaks.push(process.actions.len());
+        process.actions.push(Action::IfFalse(condition, 0));
+    }
+    scope.loops.push(jumps);
+    block(plan, context, body, process, scope)?;
+    let mut jumps = scope.loops.pop().expect("entered loop");
+    let next = process.actions.len();
+    for i in jumps.continues {
+        process.actions[i] = Action::Jump(next);
+    }
+    block(plan, context, step, process, scope)?;
+    if let Some((index, read)) = counter {
+        let width = read.width;
+        process.actions.push(Action::Assign(
+            index,
+            Expr {
+                width,
+                signed: false,
+                op: Op::Binary(BinaryOp::Sub, Box::new(read), Box::new(integer(width, 1))),
+            },
+        ));
+    }
+    if let Some(condition) = test {
+        jumps.breaks.push(process.actions.len());
+        process.actions.push(Action::IfFalse(condition, 0));
+    }
+    process.actions.push(Action::Jump(start));
+    let end = process.actions.len();
+    for i in jumps.breaks {
+        match &mut process.actions[i] {
+            Action::Jump(target) | Action::IfFalse(_, target) => *target = end,
+            _ => unreachable!("every loop exit is a branch"),
+        }
+    }
+    Some(())
+}
+
+pub(super) fn positive_count(read: Expr) -> Expr {
+    let op = if read.signed {
+        BinaryOp::GtS
+    } else {
+        BinaryOp::GtU
+    };
+    let zero = integer(read.width, 0);
+    Expr {
+        width: 1,
+        signed: false,
+        op: Op::Binary(op, Box::new(read), Box::new(zero)),
+    }
+}
+
+pub(super) fn integer(width: usize, value: u8) -> Expr {
+    Expr {
+        width,
+        signed: false,
+        op: Op::Const(BigUint::from(value), BigUint::default()),
+    }
+}
+
+/// Keep private repeat counters and event samples in the state image so
+/// a suspended continuation can be restored from a checkpoint.
+pub(in crate::lowering) fn slot(
+    plan: &mut Plan,
+    value: &Expr,
+    name: &str,
+) -> Option<(usize, Expr)> {
+    let index = plan.variables.len();
+    let width = value.width;
+    plan.variables.push(VariableInfo {
+        id: SourceVarId(u32::try_from(index).ok()?),
+        path: vec![format!("${name}[{index}]")],
+        var_kind: VariableKind::Variable,
+        signed: value.signed,
+        metadata: VariableMetadata {
+            width,
+            is_4state: true,
+            kind: DomainKind::Other,
+            type_kind: PortTypeKind::Logic,
+            array_dims: Vec::new(),
+            value_kind: celox_design::ValueKind::Bits,
+        },
+        packed_dims: vec![width],
+        packed_ranges: vec![(width as i128 - 1, 0)],
+        unpacked_ranges: Vec::new(),
+    });
+    Some((
+        index,
+        Expr {
+            width,
+            signed: value.signed,
+            op: Op::Read(index),
+        },
+    ))
+}
+
+/// The scheduler observes process handles on each evaluation. A wakeup
+/// re-enters the whole predicate, including calls and their side effects.
+pub(super) fn wait_request(
+    plan: &mut Plan,
+    context: &mut Context<'_>,
+    process: &mut Process,
+    source: &sv::ir::Expr,
+) -> Option<()> {
+    use celox_design::{HostRequestKind, ProcessOp};
+    let inputs = context.wait_dependencies(source)?;
+    let site = process.waits.len();
+    process.waits.push(
+        inputs
+            .into_iter()
+            .map(|i| (i, CounterKind::Changes))
+            .collect(),
+    );
+    let flush = context.flush_site;
+    let mut predicate = |process: &mut Process| {
+        let mut test = source.clone();
+        let start = process.frame.as_ref()?.requests.len();
+        synchronization::request(plan, context, process, ProcessOp::Observe, &[])?;
+        requests::stage(plan, context, process, &mut test)?;
+        for request in &mut process.frame.as_mut()?.requests[start..] {
+            if request.kind == HostRequestKind::Process {
+                request.operation |= 0x100;
+            }
+        }
+        context.condition(&test)
+    };
+    let first = predicate(process)?;
+    let branch = process.actions.len();
+    process.actions.extend([
+        Action::IfFalse(first, branch + 2),
+        Action::Jump(0),
+        Action::LevelWait(site),
+    ]);
+    let retry = process.actions.len();
+    let next = predicate(process)?;
+    let done = process.actions.len() + 4;
+    process.actions.extend([
+        Action::IfFalse(next, done - 2),
+        Action::Jump(done),
+        Action::Pending(site),
+        Action::Jump(retry),
+    ]);
+    if let Some(flush) = flush {
+        process.actions.push(Action::Emit(flush, Vec::new()));
+    }
+    process.actions[branch + 1] = Action::Jump(process.actions.len());
+    Some(())
+}

@@ -6,7 +6,7 @@ use super::*;
 /// The single edge clock of a module-level Boolean concurrent monitor.
 /// General timed procedures and multi-event/derived clocks keep their existing
 /// restrictions; a monitor's history advances once per completed iteration.
-pub(super) fn concurrent_monitor_clock(body: &[sv::ir::Stmt]) -> Option<Clock> {
+pub(in crate::lowering) fn concurrent_monitor_clock(body: &[sv::ir::Stmt]) -> Option<Clock> {
     use sv::ir::{EventEdge, Expr, LoopKind, Stmt};
     let [
         Stmt::Loop {

@@ -5,7 +5,7 @@ use celox_heap::{ops::encode, streams as heap};
 use sv::ir::{StreamItem, StreamOp, StreamRange, StreamSize};
 
 /// The heap's code of range form `form`.
-fn range_form(form: StreamRange) -> u64 {
+pub(in crate::lowering) fn range_form(form: StreamRange) -> u64 {
     match form {
         StreamRange::Up => 0,
         StreamRange::Bounds => 1,

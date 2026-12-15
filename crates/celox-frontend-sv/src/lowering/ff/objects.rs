@@ -433,7 +433,7 @@ impl Ff<'_, '_> {
                 let class = self.constant64(u64::from(*class));
                 let bytes = match program {
                     celox_heap::randomization::Registered::Program(program) => {
-                        let program = self.two_state_program(program);
+                        let program = two_state_program(self.m.four_state, program);
                         serde_json::to_vec(&celox_heap::randomization::Registered::Program(
                             program.into_owned().into(),
                         ))
@@ -859,70 +859,10 @@ impl Ff<'_, '_> {
     }
 
     /// The serialized constraint program `program` (see
-    /// [`Self::two_state_program`]).
+    /// [`two_state_program`]).
     fn program_bytes(&self, program: &celox_heap::randomization::Program) -> Vec<u8> {
-        serde_json::to_vec(&self.two_state_program(program))
+        serde_json::to_vec(&two_state_program(self.m.four_state, program))
             .expect("constraint program serialization")
-    }
-
-    /// Constraint program `program` as the simulation holds its fields: a
-    /// 4-state field holds the complements of its planes only in 4-state
-    /// simulation (see [`Self::complement`]), and is a plain field in 2-state
-    /// simulation, where a power that is X in 4-state simulation is 0.
-    fn two_state_program<'p>(
-        &self,
-        program: &'p celox_heap::randomization::Program,
-    ) -> std::borrow::Cow<'p, celox_heap::randomization::Program> {
-        use celox_heap::randomization::Expr;
-        // A power that may be X (see `Expr::Power`) is 0 there instead.
-        let x_power = |expr: &Expr| {
-            expr.any(&mut |expr| {
-                matches!(
-                    expr,
-                    Expr::Power {
-                        exponent_signed: true,
-                        two_state: false,
-                        ..
-                    }
-                )
-            })
-        };
-        let expressions = |program: &celox_heap::randomization::Program| {
-            program
-                .constraints
-                .iter()
-                .chain(&program.arguments)
-                .chain(program.argument_guards.iter().flatten())
-                .any(x_power)
-        };
-        if self.m.four_state
-            || !(program
-                .fields
-                .iter()
-                .chain(&program.wide_fields)
-                .any(|field| field.four_state)
-                || expressions(program))
-        {
-            return std::borrow::Cow::Borrowed(program);
-        }
-        let mut program = program.clone();
-        for field in program.fields.iter_mut().chain(&mut program.wide_fields) {
-            field.four_state = false;
-        }
-        let mut two_state = |expr: &mut Expr| {
-            if let Expr::Power { two_state, .. } = expr {
-                *two_state = true;
-            }
-        };
-        for expr in program
-            .constraints
-            .iter_mut()
-            .chain(&mut program.arguments)
-            .chain(program.argument_guards.iter_mut().flatten())
-        {
-            expr.rewrite(&mut two_state);
-        }
-        std::borrow::Cow::Owned(program)
     }
 
     /// A 4-state property holds the complement of its value and mask planes,
@@ -942,4 +882,64 @@ impl Ff<'_, '_> {
         ));
         masked
     }
+}
+
+/// Constraint program `program` as the simulation holds its fields: a
+/// 4-state field holds the complements of its planes only in 4-state
+/// simulation, and is a plain field in 2-state
+/// simulation, where a power that is X in 4-state simulation is 0.
+pub(in crate::lowering) fn two_state_program<'p>(
+    four_state: bool,
+    program: &'p celox_heap::randomization::Program,
+) -> std::borrow::Cow<'p, celox_heap::randomization::Program> {
+    use celox_heap::randomization::Expr;
+    // A power that may be X (see `Expr::Power`) is 0 there instead.
+    let x_power = |expr: &Expr| {
+        expr.any(&mut |expr| {
+            matches!(
+                expr,
+                Expr::Power {
+                    exponent_signed: true,
+                    two_state: false,
+                    ..
+                }
+            )
+        })
+    };
+    let expressions = |program: &celox_heap::randomization::Program| {
+        program
+            .constraints
+            .iter()
+            .chain(&program.arguments)
+            .chain(program.argument_guards.iter().flatten())
+            .any(x_power)
+    };
+    if four_state
+        || !(program
+            .fields
+            .iter()
+            .chain(&program.wide_fields)
+            .any(|field| field.four_state)
+            || expressions(program))
+    {
+        return std::borrow::Cow::Borrowed(program);
+    }
+    let mut program = program.clone();
+    for field in program.fields.iter_mut().chain(&mut program.wide_fields) {
+        field.four_state = false;
+    }
+    let mut two_state = |expr: &mut Expr| {
+        if let Expr::Power { two_state, .. } = expr {
+            *two_state = true;
+        }
+    };
+    for expr in program
+        .constraints
+        .iter_mut()
+        .chain(&mut program.arguments)
+        .chain(program.argument_guards.iter_mut().flatten())
+    {
+        expr.rewrite(&mut two_state);
+    }
+    std::borrow::Cow::Owned(program)
 }

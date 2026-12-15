@@ -38,10 +38,20 @@ pub struct Plan {
     pub startup: Vec<Vec<Action>>,
     /// Source and preponed copy of each sampled static signal.
     pub sample_shadows: Vec<(usize, usize)>,
+    /// Source and history registers initialized before the first time slot.
+    pub initial_copies: Vec<(usize, usize)>,
+    /// Single procedural assignments can look like net copies. Their
+    /// outputs change only when the procedure actually executes.
+    pub procedural_outputs: Vec<usize>,
+    /// The frontend supplies the default value of undriven lanes
+    /// (including Z for unconnected portions of an SV net).
+    pub allow_undriven_parts: bool,
     pub comb: Vec<Stmt>,
     pub ff: Vec<(usize, Vec<Stmt>)>,
     pub reset_clock_map: HashMap<usize, usize>,
     pub sites: Vec<RuntimeEventSite>,
+    /// Lexical owners of reports emitted outside their declaring scope.
+    pub report_homes: Vec<(usize, celox_design::SiteHome)>,
     pub processes: Vec<Process>,
     /// Automatic functions keyed by a local signal unique to the declaration.
     pub functions: HashMap<usize, Function>,
@@ -52,12 +62,11 @@ pub struct Plan {
 #[derive(Debug)]
 pub struct Function {
     pub locals: Vec<usize>,
-    pub parameters: Vec<usize>,
     pub result: Option<usize>,
     pub body: Vec<FunctionStep>,
 }
 
-/// Control flow within an automatic call. A return crosses all enclosing
+/// Control flow within a synchronous call. A return crosses all enclosing
 /// loops, while break and continue belong to the innermost loop only.
 #[derive(Debug)]
 pub enum FunctionStep {
@@ -73,7 +82,7 @@ pub enum FunctionStep {
     Continue,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum LoopTest {
     Before(Expr),
     After(Expr),
@@ -165,7 +174,7 @@ impl Process {
         std::iter::once(0).chain(self.actions.iter().enumerate().flat_map(|(pc, action)| {
             let entries = match action {
                 Action::Fork { count, .. } => usize::from(*count) + 1,
-                Action::Probe(..) => 1,
+                Action::Probe(..) | Action::Postponed(_) => 1,
                 // SV reserves both staged and queued NBA entries.
                 Action::Nonblocking(..) if self.sv_index.is_some() => 2,
                 Action::Yield
@@ -179,6 +188,7 @@ impl Process {
                 | Action::Pause(..)
                 | Action::Wait(_)
                 | Action::LevelWait(_)
+                | Action::Pending(_)
                 | Action::Nonblocking(..)
                 | Action::Testbench(_) => 1,
                 _ => 0,
@@ -205,6 +215,10 @@ impl Process {
 
 #[derive(Debug)]
 pub enum Action {
+    /// Skip the following display body during normal execution. The
+    /// scheduler resumes at the body in the postponed region.
+    Postponed(usize),
+    EndPostponed,
     /// Evaluate a call for its effects, discarding the result.
     Eval(Expr),
     Assign(usize, Expr),
@@ -215,7 +229,8 @@ pub enum Action {
     /// Delay in ticks, resuming in the inactive region on zero when true.
     Pause(Expr, bool),
     /// Destination, bit position, width, value, delay in ticks and
-    /// optional character index for byte updates on a string.
+    /// optional character index for byte updates on a string. The final
+    /// flag directs clocking drives to the Re-NBA region.
     Nonblocking(
         usize,
         Sample<usize>,
@@ -223,6 +238,7 @@ pub enum Action {
         Expr,
         Sample<u64>,
         Option<Box<Expr>>,
+        bool,
     ),
     Finish,
     Exit,
@@ -250,6 +266,9 @@ pub enum Action {
     Wait(usize),
     /// Retest the predicate on process::resume, even if no new event arrives.
     LevelWait(usize),
+    /// The predicate is still false after a wake. Re-arm the same wait
+    /// without announcing another process status transition.
+    Pending(usize),
     Execute(Stmt),
     IfFalse(Expr, usize),
     Jump(usize),
@@ -332,6 +351,15 @@ pub enum Stmt {
     /// Destination, bit offset, write width and RHS.
     Store(usize, Expr, usize, Expr),
     Block(Vec<Stmt>),
+    /// Private random stream shared by the procedure and its callees.
+    /// Its state persists between activations, including reset edges.
+    RandomStream {
+        state: usize,
+        /// The initial seed of $urandom. None selects the independent
+        /// signed $random stream, whose initial value is zero.
+        seed: Option<u32>,
+        body: Vec<Stmt>,
+    },
     /// Nonlocal writes are visible inside the call during FF sampling.
     Call(Vec<Stmt>),
     /// A display or write issued while sampling a clocked procedure.
@@ -350,7 +378,19 @@ pub enum Stmt {
     Parallel(Vec<Stmt>),
     If(Expr, Vec<Stmt>, Vec<Stmt>),
     For(Box<ForLoop>),
+    /// Runtime condition, body and step. A continue still runs the step.
+    Loop {
+        test: Box<LoopTest>,
+        body: Vec<Stmt>,
+        step: Vec<Stmt>,
+        /// Induction variable and diagnostic site for a stalled counted loop.
+        progress: Option<(usize, usize)>,
+    },
+    /// The prefix before the first possible disable can establish coverage.
+    Named(u64, usize, Vec<Stmt>),
+    Disable(u64),
     Break,
+    Continue,
 }
 
 /// A loop with a signed 32-bit induction variable. A subtract
@@ -384,17 +424,25 @@ pub enum StringPattern {
 /// returned by a heap method is frozen within the same expression.
 #[derive(Clone, Debug)]
 pub enum StringMethod {
+    /// The packed array is evaluated once before inspecting its handles.
+    ArrayBits(usize),
     Inside(Box<[StringPattern]>),
     FromHandle,
     FromBits,
     Concat,
-    Call { code: u64, freeze: bool },
+    Call {
+        code: u64,
+        freeze: bool,
+    },
 }
 
 /// A container operation bound to the element layout used by the heap.
 /// Updates produce a new handle, which the issuing statement writes back.
 #[derive(Clone, Copy, Debug)]
 pub enum ContainerMethod {
+    /// Evaluate and size-check a handle once, then unpack the elements.
+    Fixed(u32),
+    FixedSource,
     Call(u64),
     Literal,
     Keyed {
@@ -406,15 +454,26 @@ pub enum ContainerMethod {
         case: bool,
     },
     Slice,
+    Conditional,
     Update {
         opcode: u64,
         back: bool,
         pop: bool,
     },
+    /// An integral associative key stored as a numerically ordered heap string.
+    IntegralKey {
+        signed: bool,
+        wildcard: bool,
+    },
+    KeyBound {
+        opcode: u64,
+        key_width: usize,
+    },
     Traverse {
         opcode: u64,
         signed: bool,
-        key_width: usize,
+        /// Wildcard indices use the cursor's own width.
+        key_width: Option<usize>,
     },
     Position {
         left: i128,
@@ -424,6 +483,7 @@ pub enum ContainerMethod {
         op: BinaryOp,
         empty_zero: bool,
         associative: bool,
+        field: Option<Field>,
     },
 }
 
@@ -461,12 +521,43 @@ pub enum Coverage {
     },
 }
 
+/// Streaming concatenations with a runtime length use the simulator heap.
+/// A packed item consumes one operand, plus two bounds for a selected range.
+#[derive(Clone, Debug)]
+pub enum StreamItem {
+    Bits,
+    Append(u64),
+    Range(u64),
+}
+
+#[derive(Clone, Debug)]
+pub enum HeapStream {
+    Pack {
+        items: Vec<StreamItem>,
+        finish: Vec<u64>,
+    },
+    Peek {
+        width: usize,
+        check: Option<u64>,
+    },
+    Take {
+        opcode: u64,
+        reserve: u64,
+        free: bool,
+    },
+    TakeRange(u64),
+}
+
 #[derive(Clone, Debug)]
 pub enum ObjectMethod {
+    Stream(HeapStream),
     Coverage(Coverage),
     Heap(u64),
     Register(u32, celox_heap::randomization::Registered),
     StaticBlocks(u32, Vec<(u32, u32)>),
+    /// The first operands are the writable variables in field order.
+    /// The remaining operands supply the constraint inputs.
+    ScopeSolve(celox_heap::randomization::Program),
     Solve {
         inputs: usize,
         program: celox_heap::randomization::Program,
@@ -481,8 +572,16 @@ pub enum ObjectMethod {
     Store(Field),
     Copy,
     ClassOf,
+    /// $random or $dist_uniform. The first operand, when supplied, is
+    /// the seed variable. A pair of bounds selects $dist_uniform.
+    Uniform,
     Random {
         range: bool,
+    },
+    /// Plain arguments are destinations. For an enum the first argument
+    /// is the destination and the remaining arguments are its members.
+    Randomize {
+        enumeration: bool,
     },
     Box {
         size: usize,
@@ -494,15 +593,26 @@ pub enum ObjectMethod {
 #[derive(Clone, Debug)]
 pub struct Invocation {
     pub function: usize,
-    /// Reference formals and the caller's storage. Multiple formals may
-    /// alias the same slot, including through intervening calls.
-    pub references: Vec<(usize, usize)>,
+    /// Destinations in the same order as the actual expressions at this call.
+    pub parameters: Vec<usize>,
+    /// Bind each reference to the caller's storage at entry. The owner of
+    /// a property is captured once, while its contents stay live.
+    pub references: Vec<(usize, Expr)>,
     pub arguments: Vec<Expr>,
     /// Destination and value conversion for each output or inout formal.
     pub outputs: Vec<(usize, Expr)>,
     /// Free variables and time read by the function, including nested calls.
     /// These participate in sensitivity and are never evaluated as arguments.
     pub dependencies: Vec<Expr>,
+}
+
+impl Invocation {
+    pub fn inputs(&self) -> impl Iterator<Item = &Expr> {
+        self.arguments
+            .iter()
+            .chain(self.references.iter().map(|(_, place)| place))
+            .chain(&self.dependencies)
+    }
 }
 
 /// A range in a streaming concatenation, in most significant first order.
@@ -514,8 +624,86 @@ pub struct StreamPart {
     pub two_state: bool,
 }
 
+/// A fixed array supplies an element expression indexed by the current
+/// position. A heap array supplies one snapshot handle for the whole walk.
+#[derive(Clone, Copy, Debug)]
+pub enum ArraySource {
+    Fixed {
+        left: i128,
+        right: i128,
+    },
+    Container {
+        layout: u64,
+        associative: bool,
+        encoded_key: Option<(usize, bool, bool)>,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum ArrayKey {
+    Integral,
+    Real,
+    String,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Selection {
+    Find { first: bool, backward: bool },
+    Extremum { key: ArrayKey, minimum: bool },
+    Unique(ArrayKey),
+}
+
+#[derive(Clone, Debug)]
+pub enum ArrayMethod {
+    Reduce {
+        op: BinaryOp,
+        empty_zero: bool,
+    },
+    Locate {
+        selection: Selection,
+        queue: u64,
+        result: Expr,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct ArrayCall {
+    pub source: ArraySource,
+    pub method: ArrayMethod,
+    pub array: Expr,
+    pub projection: Expr,
+    pub item: usize,
+    pub position: usize,
+    pub index: usize,
+    /// Row selectors are evaluated once before reading the array.
+    pub captures: Vec<(usize, Expr)>,
+}
+
+impl ArrayCall {
+    pub fn locals(&self) -> impl Iterator<Item = usize> + '_ {
+        [self.item, self.position]
+            .into_iter()
+            .chain((self.index != self.position).then_some(self.index))
+            .chain(self.captures.iter().map(|(i, _)| *i))
+    }
+
+    pub fn expressions(&self) -> impl Iterator<Item = &Expr> {
+        self.captures
+            .iter()
+            .map(|(_, expr)| expr)
+            .chain([&self.array, &self.projection])
+            .chain(match &self.method {
+                ArrayMethod::Locate { result, .. } => Some(result),
+                ArrayMethod::Reduce { .. } => None,
+            })
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Op {
+    Array(Box<ArrayCall>),
+    /// Raise a diagnostic only if this branch is evaluated.
+    Error(&'static str),
     Gather(Vec<StreamPart>, Vec<Expr>),
     /// Selector, alternating keys and values, then the default.
     Lookup(Vec<Expr>),
@@ -529,10 +717,21 @@ pub enum Op {
     Object(Box<ObjectMethod>, Vec<Expr>),
     Container(ContainerMethod, u64, Vec<Expr>),
     Read(usize),
+    /// Guard an access before evaluating its value. The site describes
+    /// the fatal report for a failed check, even inside a nested call.
+    Checked(usize, Box<Expr>, Box<Expr>),
     Const(BigUint, BigUint),
     /// Intern the bytes in the running simulator's heap.
     String(Vec<u8>),
     StringMethod(StringMethod, Vec<Expr>),
+    /// Pack a validated $timeformat update. True denotes a string suffix,
+    /// false a packed integral suffix with leading zero padding.
+    TimeFormat(bool, Vec<Expr>),
+    /// Inline memory data and the current array, start and finish.
+    ReadMemory(Box<(celox_design::MemoryFileLoad, String)>, Vec<Expr>),
+    /// Each wire driver starts at a bit offset and supplies a separate
+    /// strength for zero and one. Resolve only the lanes it covers.
+    Resolve(Vec<(usize, u8, u8)>, Vec<Expr>),
     StringCompare(BinaryOp, Box<Expr>, Box<Expr>),
     /// Rounded unsigned time in the calling scope. Operand is ticks per unit.
     Time(u64),
@@ -540,11 +739,21 @@ pub enum Op {
     Unary(UnaryOp, Box<Expr>),
     /// A positive rounded real repeat count can exceed a machine word.
     RealCount(Box<Expr>),
+    /// A flattened index can repeat a call in its address and its
+    /// bounds checks. None opens a fresh evaluation, Some identifies
+    /// one syntactic call. Untaken arms never evaluate their calls.
+    Index(Option<usize>, Box<Expr>),
+    /// Store offset guarded by a fixed window. The guard proves that
+    /// the entire write fits inside these lanes, even for a dynamic index.
+    Window(Box<Expr>, usize, usize),
     Binary(BinaryOp, Box<Expr>, Box<Expr>),
     Power(Box<Expr>, Box<Expr>),
     Mux(Box<Expr>, Box<Expr>, Box<Expr>),
     Select(Box<Expr>, usize),
     Slice(Box<Expr>, Box<Expr>),
+    /// Count bits matching any control. Evaluate the data and controls
+    /// once each, even when a control repeats or calls a function.
+    CountBits(Vec<Expr>),
     Concat(Vec<Expr>),
 }
 
@@ -557,6 +766,18 @@ pub enum Input {
 }
 
 impl Expr {
+    /// Conservative (first bit, length) for ownership checks. Only an
+    /// unconditional constant store establishes definite assignment.
+    fn store_range(&self, width: usize) -> Option<(usize, usize)> {
+        match &self.op {
+            Op::Const(start, mask) if mask.bits() == 0 => {
+                Some((usize::try_from(start).ok()?, width))
+            }
+            Op::Window(_, start, len) => Some((*start, *len)),
+            _ => None,
+        }
+    }
+
     pub fn reads(&self, f: &mut impl FnMut(usize)) {
         self.inputs(&mut |input| {
             if let Input::Signal(i) = input {
@@ -571,11 +792,11 @@ impl Expr {
 
     /// A constant selection reads only that range. A dynamic selection
     /// still depends on the whole source, as well as its index.
-    fn input_ranges(&self, f: &mut impl FnMut(Input, Option<(usize, usize)>)) {
+    fn input_ranges(&self, f: &mut dyn FnMut(Input, Option<(usize, usize)>)) {
         match &self.op {
             Op::Read(i) => f(Input::Signal(*i), None),
             Op::Time(_) => f(Input::Time, None),
-            Op::String(..) | Op::Const(..) => {}
+            Op::Error(_) | Op::String(..) | Op::Const(..) => {}
             Op::Select(a, start) => {
                 if let Op::Read(i) = a.op {
                     f(Input::Signal(i), Some((*start, self.width)));
@@ -583,8 +804,11 @@ impl Expr {
                     a.input_ranges(f);
                 }
             }
-            Op::Unary(_, a) | Op::RealCount(a) => a.input_ranges(f),
+            Op::Unary(_, a) | Op::Index(_, a) | Op::Window(a, ..) | Op::RealCount(a) => {
+                a.input_ranges(f)
+            }
             Op::Binary(_, a, b)
+            | Op::Checked(_, a, b)
             | Op::StringCompare(_, a, b)
             | Op::Power(a, b)
             | Op::Slice(a, b) => {
@@ -596,11 +820,17 @@ impl Expr {
                 a.input_ranges(f);
                 b.input_ranges(f);
             }
-            Op::Invoke(call) => call
-                .arguments
-                .iter()
-                .chain(&call.dependencies)
-                .for_each(|e| e.input_ranges(f)),
+            Op::Array(call) => {
+                for expr in call.expressions() {
+                    expr.input_ranges(&mut |input, range| {
+                        if !matches!(input, Input::Signal(i) if call.locals().any(|slot| slot == i))
+                        {
+                            f(input, range);
+                        }
+                    });
+                }
+            }
+            Op::Invoke(call) => call.inputs().for_each(|e| e.input_ranges(f)),
             Op::Channel {
                 endpoints: parts, ..
             }
@@ -608,7 +838,11 @@ impl Expr {
             | Op::Lookup(parts)
             | Op::Object(_, parts)
             | Op::Container(_, _, parts)
+            | Op::Resolve(_, parts)
+            | Op::TimeFormat(_, parts)
+            | Op::ReadMemory(_, parts)
             | Op::StringMethod(_, parts)
+            | Op::CountBits(parts)
             | Op::Concat(parts) => parts.iter().for_each(|p| p.input_ranges(f)),
         }
     }
@@ -626,12 +860,18 @@ impl Stmt {
                     stmt.locals(local);
                 }
             }
-            Self::If(_, a, b) => {
+            Self::If(_, a, b)
+            | Self::Loop {
+                body: a, step: b, ..
+            } => {
                 for stmt in a.iter().chain(b) {
                     stmt.locals(local);
                 }
             }
-            Self::Block(body) | Self::Call(body) => {
+            Self::Named(_, _, body)
+            | Self::RandomStream { body, .. }
+            | Self::Block(body)
+            | Self::Call(body) => {
                 for stmt in body {
                     stmt.locals(local);
                 }
@@ -644,11 +884,16 @@ impl Stmt {
     pub fn commits_in_active(&self) -> bool {
         match self {
             Self::Active(_) => true,
-            Self::If(_, a, b) => a.iter().chain(b).any(Self::commits_in_active),
+            Self::If(_, a, b)
+            | Self::Loop {
+                body: a, step: b, ..
+            } => a.iter().chain(b).any(Self::commits_in_active),
             Self::For(spec) => spec.body.iter().any(Self::commits_in_active),
-            Self::Block(body) | Self::Call(body) | Self::Parallel(body) => {
-                body.iter().any(Self::commits_in_active)
-            }
+            Self::Named(_, _, body)
+            | Self::RandomStream { body, .. }
+            | Self::Block(body)
+            | Self::Call(body)
+            | Self::Parallel(body) => body.iter().any(Self::commits_in_active),
             _ => false,
         }
     }
@@ -717,12 +962,28 @@ impl Stmt {
             }
             Self::Eval(e) => inspect(e),
             Self::Emit(_, args) => args.iter().for_each(inspect),
-            Self::Break => {}
+            Self::Continue | Self::Disable(_) | Self::Break => {}
+            Self::Named(_, prefix, body) => {
+                for s in &body[..*prefix] {
+                    s.coverage(vars, bits, external);
+                }
+                // A disable can bypass every store in the suffix.
+                // Still account for reads after local initialization.
+                let mut conditional = bits.clone();
+                for s in &body[*prefix..] {
+                    s.coverage(vars, &mut conditional, external);
+                }
+            }
             Self::Blocking(stmt) | Self::Active(stmt) => stmt.coverage(vars, bits, external),
             // The body may not run. Its inputs and event expression
             // determine evaluation order, but no store is unconditional.
-            Self::OnChange(..) => self.visit(&mut |i| read(i, None), &mut |_| {}),
-            Self::Block(stmts) | Self::Call(stmts) | Self::Parallel(stmts) => {
+            Self::Loop { .. } | Self::OnChange(..) => {
+                self.visit(&mut |i| read(i, None), &mut |_| {})
+            }
+            Self::RandomStream { body: stmts, .. }
+            | Self::Block(stmts)
+            | Self::Call(stmts)
+            | Self::Parallel(stmts) => {
                 if matches!(self, Self::Parallel(_)) {
                     self.visit(&mut |i| read(i, None), &mut |_| {});
                 }
@@ -751,6 +1012,23 @@ impl Stmt {
         }
     }
 
+    /// A partially driven variable can have untouched lanes, but each
+    /// lane written on any path must be defined on every path. An indexed
+    /// write without a static bound cannot establish that property.
+    fn covered_stores(&self, dest: usize, mask: &BigUint) -> bool {
+        let covers = |s: &Self| s.covered_stores(dest, mask);
+        match self {
+            Self::Store(i, offset, width, _) if *i == dest => offset
+                .store_range(*width)
+                .is_some_and(|(lsb, len)| (mask >> lsb).trailing_ones() >= len as u64),
+            Self::Assign(i, _) => *i != dest,
+            Self::Store(..) | Self::Eval(_) | Self::Emit(..) => true,
+            Self::If(_, yes, no) => yes.iter().chain(no).all(covers),
+            Self::Block(body) | Self::Parallel(body) => body.iter().all(covers),
+            _ => false,
+        }
+    }
+
     /// Does this process use a previous activation's output, either
     /// explicitly or on a path that leaves some bits unchanged?
     pub fn retains(&self, vars: &[VariableInfo]) -> bool {
@@ -758,11 +1036,18 @@ impl Stmt {
         let mut reads = Vec::new();
         self.coverage(vars, &mut bits, &mut reads);
         let mut retained = false;
+        let mut locals = crate::HashSet::default();
+        self.locals(&mut |v| {
+            locals.insert(v);
+        });
         self.visit(&mut |_| {}, &mut |v| {
+            if locals.contains(&v) {
+                return;
+            }
             retained |= reads.contains(&v)
-                || !bits
-                    .get(&v)
-                    .is_some_and(|mask| mask.trailing_ones() >= vars[v].width as u64);
+                || !bits.get(&v).is_some_and(|mask| {
+                    mask.trailing_ones() >= vars[v].width as u64 || self.covered_stores(v, mask)
+                });
         });
         retained
     }
@@ -799,9 +1084,29 @@ impl Stmt {
             }
             Self::Eval(e) => e.inputs(read),
             Self::Emit(_, args) => args.iter().for_each(|expr| expr.inputs(read)),
-            Self::Break => {}
+            Self::Continue | Self::Disable(_) | Self::Break => {}
+            Self::Loop {
+                test, body, step, ..
+            } => {
+                match test.as_ref() {
+                    LoopTest::Before(e) | LoopTest::After(e) | LoopTest::Repeat(e) => {
+                        e.inputs(read)
+                    }
+                    LoopTest::Always => {}
+                }
+                for s in body.iter().chain(step) {
+                    s.accesses(read, write);
+                }
+            }
             Self::Blocking(stmt) | Self::Active(stmt) => stmt.accesses(read, write),
-            Self::Block(stmts)
+            Self::RandomStream { state, body, .. } => {
+                write(*state);
+                for s in body {
+                    s.accesses(read, write);
+                }
+            }
+            Self::Named(_, _, stmts)
+            | Self::Block(stmts)
             | Self::Call(stmts)
             | Self::Parallel(stmts)
             | Self::OnChange(_, stmts, _) => {
@@ -859,7 +1164,66 @@ impl Plan {
             let Stmt::Parallel(parts) = &mut result[*slot] else {
                 unreachable!()
             };
-            parts.push(stmt);
+            // Keep array output connections visible to output_slice,
+            // including ports that already group several element stores.
+            if let Stmt::Parallel(stores) = stmt {
+                parts.extend(stores);
+            } else {
+                parts.push(stmt);
+            }
+        }
+        // A procedure can also drive other outputs after reading a
+        // neighbouring lane. Place disjoint continuous parts before it
+        // so coverage and the normal dependency check see those writes.
+        if slots.is_empty() {
+            self.comb = result;
+            return Some(());
+        }
+        let mut consumed = crate::HashSet::default();
+        for i in 0..result.len() {
+            if !matches!(result[i], Stmt::Block(_) | Stmt::OnChange(_, _, Some(_))) {
+                continue;
+            }
+            let mut shared = crate::HashSet::default();
+            result[i].visit(&mut |_| {}, &mut |v| {
+                if slots.contains_key(&v) {
+                    shared.insert(v);
+                }
+            });
+            if shared.is_empty() {
+                continue;
+            }
+            // Reading another driver's lanes can look like feedback at
+            // module scope. Discard an inferred observer only when the
+            // combined block proves it retains no state.
+            let inferred = if let Stmt::OnChange(_, body, Some(_)) = &mut result[i] {
+                let [Stmt::Block(inner)] = body.as_mut_slice() else {
+                    return None;
+                };
+                result[i] = Stmt::Block(std::mem::take(inner));
+                true
+            } else {
+                false
+            };
+            for v in shared {
+                let (slot, used) = &slots[&v];
+                let available = ((BigUint::from(1u8) << self.variables[v].width) - 1u8) ^ used;
+                if !result[i].covered_stores(v, &available) || !consumed.insert(*slot) {
+                    return None;
+                }
+                let parts = std::mem::replace(&mut result[*slot], Stmt::Parallel(Vec::new()));
+                let Stmt::Block(body) = &mut result[i] else {
+                    unreachable!()
+                };
+                body.insert(0, parts);
+            }
+            if inferred && result[i].retains(&self.variables) {
+                return None;
+            }
+        }
+        if !consumed.is_empty() {
+            let mut indices = 0..result.len();
+            result.retain(|_| !consumed.contains(&indices.next().unwrap()));
         }
         self.comb = result;
         Some(())
@@ -911,9 +1275,12 @@ impl Plan {
                 }
                 conflict |= driver[v].replace(i).is_some_and(|previous| previous != i);
                 if !matches!(stmt, Stmt::OnChange(..))
-                    && !coverage
-                        .get(&v)
-                        .is_some_and(|mask| mask.trailing_ones() >= self.variables[v].width as u64)
+                    && !coverage.get(&v).is_some_and(|mask| {
+                        mask.trailing_ones() >= self.variables[v].width as u64
+                            || (self.allow_undriven_parts && matches!(stmt, Stmt::Parallel(_))
+                                || self.procedural_outputs.contains(&v))
+                                && stmt.covered_stores(v, mask)
+                    })
                 {
                     incomplete = Some(v);
                 }
@@ -941,7 +1308,7 @@ impl Plan {
             } else {
                 &mut driven
             };
-            writers.add(index, body, &driver, &self.variables)?;
+            writers.add(index, body, &driver, &self.comb, &self.variables)?;
         }
         if self
             .call_writes
@@ -951,13 +1318,17 @@ impl Plan {
             return None;
         }
         for p in &self.processes {
+            let mut startup = !p.repeats && p.kind == ProcessKind::Regular;
             for a in &p.actions {
+                startup &= matches!(a, Action::Assign(..) | Action::Execute(_));
                 let mut conflict = false;
                 // Startup writes complete before the first clock sample.
                 // A register can therefore have an explicit initial value.
                 let mut check = |v: usize| {
-                    conflict |= driver[v].is_some()
-                        || (p.kind != ProcessKind::Initializer && driven.contains(v))
+                    let initializer = p.kind == ProcessKind::Initializer;
+                    conflict |= driver[v].is_some_and(|d| {
+                        !initializer || !matches!(self.comb[d], Stmt::OnChange(..))
+                    }) || (!initializer && !startup && driven.contains(v))
                 };
                 match a {
                     Action::Assign(v, _) | Action::NewEvent(v) | Action::Nonblocking(v, ..) => {

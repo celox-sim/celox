@@ -434,6 +434,52 @@ pub(crate) fn project_id_map(
         .collect()
 }
 
+/// Reflect one declaration for both the interpreter and symbolic lowering.
+pub(crate) fn project_variable(
+    ir: &veryl_analyzer::ir::Module,
+    id: VarId,
+    variable: &Variable,
+    source_id: SourceVarId,
+    config: &BuildConfig,
+) -> Result<crate::VariableInfo, ParserError> {
+    let (dimensions, _, _) = bitaccess::get_dimensions_and_strides(ir, id)?;
+    let packed_dims = dimensions
+        .into_iter()
+        .skip(variable.r#type.array.iter().count())
+        .collect();
+    Ok(crate::VariableInfo {
+        id: source_id,
+        path: variable
+            .path
+            .0
+            .iter()
+            .map(|part| veryl_parser::resource_table::get_str_value(*part).unwrap_or_default())
+            .collect(),
+        var_kind: variable_kind(variable.kind),
+        signed: variable.r#type.signed,
+        metadata: VariableMetadata {
+            width: resolve_total_width(ir, variable)?,
+            is_4state: is_4state(&variable.r#type.kind),
+            kind: domain_kind(&variable.r#type.kind, config),
+            type_kind: port_kind(&variable.r#type.kind, config),
+            array_dims: variable
+                .r#type
+                .array
+                .iter()
+                .filter_map(|value| *value)
+                .collect(),
+            value_kind: if variable.r#type.is_string() {
+                celox_design::ValueKind::StrRef
+            } else {
+                celox_design::ValueKind::Bits
+            },
+        },
+        packed_ranges: Vec::new(),
+        packed_dims,
+        unpacked_ranges: Vec::new(),
+    })
+}
+
 pub(crate) fn project_module_with_ids(
     module: &VerylSimModule,
     ir: &veryl_analyzer::ir::Module,
@@ -455,44 +501,17 @@ pub(crate) fn project_module_with_ids(
     let mut variables = source_variables
         .into_iter()
         .map(|(id, variable)| {
-            let (dimensions, _, _) = bitaccess::get_dimensions_and_strides(ir, *id)?;
-            let packed_dims = dimensions
-                .into_iter()
-                .skip(variable.r#type.array.iter().count())
-                .collect();
+            let info = project_variable(ir, *id, variable, ids[id], config)?;
             Ok((
-                ids[id],
+                info.id,
                 crate::symbolic::artifact::SymbolicVariable {
-                    path: variable
-                        .path
-                        .0
-                        .iter()
-                        .map(|part| {
-                            veryl_parser::resource_table::get_str_value(*part).unwrap_or_default()
-                        })
-                        .collect(),
-                    kind: variable_kind(variable.kind),
-                    signed: variable.r#type.signed,
-                    metadata: VariableMetadata {
-                        width: resolve_total_width(ir, variable)?,
-                        is_4state: is_4state(&variable.r#type.kind),
-                        kind: domain_kind(&variable.r#type.kind, config),
-                        type_kind: port_kind(&variable.r#type.kind, config),
-                        array_dims: variable
-                            .r#type
-                            .array
-                            .iter()
-                            .filter_map(|value| *value)
-                            .collect(),
-                        value_kind: if variable.r#type.is_string() {
-                            celox_design::ValueKind::StrRef
-                        } else {
-                            celox_design::ValueKind::Bits
-                        },
-                    },
-                    packed_ranges: Vec::new(),
-                    packed_dims,
-                    unpacked_ranges: Vec::new(),
+                    path: info.path,
+                    kind: info.var_kind,
+                    signed: info.signed,
+                    metadata: info.metadata,
+                    packed_ranges: info.packed_ranges,
+                    packed_dims: info.packed_dims,
+                    unpacked_ranges: info.unpacked_ranges,
                     source: Some(celox_frontend_core::SourceLocation {
                         path: variable.token.beg.source.to_string(),
                         text: source_texts

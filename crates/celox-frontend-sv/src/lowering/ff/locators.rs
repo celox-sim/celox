@@ -124,112 +124,6 @@ impl Ff<'_, '_> {
         Ok(ident(&sum))
     }
 
-    /// Measure nested record members and sum over the actual elements of
-    /// each container. Default (null) record handles have empty dynamic fields.
-    pub(super) fn record_array_bits(
-        &mut self,
-        size: &sv::ir::BitStreamSize,
-        value: &Expr,
-    ) -> Result<Expr, sv::AnalyzerError> {
-        let mut stmts = Vec::new();
-        let result = self.bit_size_value(size, value.clone(), &mut stmts);
-        if !self.exec_block(&stmts)? {
-            return Err(unsupported(
-                "$bits of a record array that does not complete",
-            ));
-        }
-        Ok(result)
-    }
-
-    fn bit_size_value(
-        &mut self,
-        size: &sv::ir::BitStreamSize,
-        value: Expr,
-        stmts: &mut Vec<Stmt>,
-    ) -> Expr {
-        use sv::ir::BitStreamSize as Size;
-        let fixed = |bits: u32| literal(&format!("32'sh{bits:x}"));
-        match size {
-            Size::Fixed(width) => fixed(*width),
-            Size::String => Expr::Call {
-                callee: Callee::String(sv::ir::StringOp::BitSize { elements: 1 }),
-                args: vec![Some(value)],
-                arg_order: Vec::new(),
-            },
-            Size::Record {
-                fixed: width,
-                fields,
-            } => {
-                let (id, item) = self.m.temp("record_bits_item", 32, false, false);
-                self.m.variables.get_mut(&id).unwrap().value_kind = celox_design::ValueKind::ObjRef;
-                stmts.push(local(&item, Some(value)));
-                fields.iter().fold(fixed(*width), |sum, (field, size)| {
-                    let member = Expr::Call {
-                        callee: Callee::Object(Box::new(ObjectOp::Load(*field))),
-                        args: vec![Some(ident(&item))],
-                        arg_order: Vec::new(),
-                    };
-                    binary(sum, BinaryOp::Add, self.bit_size_value(size, member, stmts))
-                })
-            }
-            Size::Array(layout, element) => {
-                let width = match **element {
-                    Size::Fixed(bits) => Some(Some(bits)),
-                    Size::String => Some(None),
-                    _ => None,
-                };
-                if let Some(element_bits) = width {
-                    return container(
-                        ContainerOp::BitSize {
-                            depth: 0,
-                            element_bits,
-                        },
-                        layout.clone(),
-                        vec![value],
-                    );
-                }
-                let (width, signed, kind) = match layout.kind {
-                    ContainerKind::Associative { string: true, .. } => {
-                        (32, false, celox_design::ValueKind::StrRef)
-                    }
-                    ContainerKind::Associative { object: true, .. } => {
-                        (32, false, celox_design::ValueKind::ObjRef)
-                    }
-                    ContainerKind::Associative {
-                        key_width, signed, ..
-                    } => (
-                        key_width.unwrap_or(64) as usize,
-                        signed,
-                        celox_design::ValueKind::Bits,
-                    ),
-                    _ => (32, true, celox_design::ValueKind::Bits),
-                };
-                let (id, index) = self.m.temp("record_bits_index", width, signed, false);
-                self.m.variables.get_mut(&id).unwrap().value_kind = kind;
-                let (_, sum) = self.m.temp("record_bits_sum", 32, true, false);
-                stmts.push(local(&sum, Some(fixed(0))));
-                let (item, init, condition, step, _) = self.traversal(
-                    LocatorSource::Container(layout.clone()),
-                    &value,
-                    &index,
-                    false,
-                    stmts,
-                );
-                let mut body = Vec::new();
-                let bits = self.bit_size_value(element, item, &mut body);
-                body.push(assign(&sum, binary(ident(&sum), BinaryOp::Add, bits)));
-                stmts.push(Stmt::Loop {
-                    kind: LoopKind::For,
-                    init,
-                    condition: Some(condition),
-                    step,
-                    body,
-                });
-                ident(&sum)
-            }
-        }
-    }
-
     /// The queue that locator call `locator` returns, as a temporary. The
     /// arguments are the array, the `with` expression, and the element and
     /// index locals it reads.
@@ -595,6 +489,229 @@ impl Ff<'_, '_> {
         Ok(ident(acc))
     }
 
+    /// A temporary for a value of the `with` expression of `min`, `max` or
+    /// `unique`.
+    fn locator_key(&mut self, key: LocatorKey) -> Result<String, sv::AnalyzerError> {
+        Ok(match key {
+            LocatorKey::Real => self.m.temp("locator_key", 64, false, false).1,
+            LocatorKey::Integral { width, signed } => {
+                self.m
+                    .temp("locator_key", width as usize, signed, self.m.four_state)
+                    .1
+            }
+            LocatorKey::String => {
+                let (id, name) =
+                    self.m
+                        .temp("locator_key", celox_design::HANDLE_WIDTH, false, false);
+                self.m.variables.get_mut(&id).unwrap().value_kind = celox_design::ValueKind::StrRef;
+                name
+            }
+        })
+    }
+
+    /// A temporary of the type of local `name`.
+    fn locator_copy(&mut self, name: &str) -> Result<String, sv::AnalyzerError> {
+        let original = self
+            .m
+            .id(name)
+            .ok_or_else(|| unsupported(format!("array locator local `{name}`")))?;
+        let variable = self.m.var(original).clone();
+        let (copy, copy_name) = self.m.temp(
+            "locator_chosen",
+            variable.width,
+            variable.signed,
+            variable.is_4state,
+        );
+        self.m.variables.insert(
+            copy,
+            SvVariable {
+                path: vec![copy_name.clone()],
+                activation_scratch: true,
+                ..variable
+            },
+        );
+        Ok(copy_name)
+    }
+
+    pub(super) fn container_concat(
+        &mut self,
+        concat: &sv::ir::ContainerConcat,
+        args: &[Option<Expr>],
+    ) -> Result<Expr, sv::AnalyzerError> {
+        self.hoist(&concat_expression(concat, args)?)
+    }
+}
+
+/// The container that unpacked array concatenation `concat` builds: a
+/// queue that takes each run of element items, as a literal, and each
+/// array item in turn, converted to the result (IEEE 1800-2023 10.10).
+/// Each step concatenates whole sequences, so the queue is copied once
+/// per item rather than once per element.
+pub(in crate::lowering) fn concat_expression(
+    concat: &sv::ir::ContainerConcat,
+    args: &[Option<Expr>],
+) -> Result<Expr, sv::AnalyzerError> {
+    if args.len() != concat.parts.len() || args.iter().any(Option::is_none) {
+        return Err(unsupported("invalid unpacked array concatenation"));
+    }
+    let queue = ContainerLayout {
+        kind: ContainerKind::Queue { capacity: 0 },
+        ..concat.result.clone()
+    };
+    let mut result: Option<Expr> = None;
+    let mut elements = Vec::new();
+    let append = |result: Option<Expr>, item: Expr| match result {
+        None => item,
+        Some(result) => container(ContainerOp::Concat, queue.clone(), vec![result, item]),
+    };
+    for (part, arg) in concat.parts.iter().zip(args) {
+        let value = arg.clone().expect("checked above");
+        if part.is_none() {
+            elements.push(value);
+            continue;
+        }
+        if !elements.is_empty() {
+            let run = container(
+                ContainerOp::Literal,
+                queue.clone(),
+                std::mem::take(&mut elements),
+            );
+            result = Some(append(result, run));
+        }
+        result = Some(append(result, value));
+    }
+    if !elements.is_empty() {
+        let run = container(ContainerOp::Literal, queue.clone(), elements);
+        result = Some(append(result, run));
+    }
+    let result = result.unwrap_or_else(|| container(ContainerOp::Literal, queue, Vec::new()));
+    // The conversion makes a new container, also of a lone array item.
+    Ok(container(
+        ContainerOp::Convert,
+        concat.result.clone(),
+        vec![result],
+    ))
+}
+
+/// Build source-level loops before either executor binds their statements.
+pub(in crate::lowering) trait Traversal {
+    fn scratch(
+        &mut self,
+        name: &str,
+        width: usize,
+        signed: bool,
+        kind: celox_design::ValueKind,
+    ) -> String;
+    fn run_traversal(&mut self, stmts: &[Stmt]) -> Result<bool, sv::AnalyzerError>;
+    /// Measure nested record members and sum over the actual elements of
+    /// each container. Default (null) record handles have empty dynamic fields.
+    fn record_array_bits(
+        &mut self,
+        size: &sv::ir::BitStreamSize,
+        value: &Expr,
+    ) -> Result<Expr, sv::AnalyzerError> {
+        let mut stmts = Vec::new();
+        let result = self.bit_size_value(size, value.clone(), &mut stmts);
+        if !self.run_traversal(&stmts)? {
+            return Err(unsupported(
+                "$bits of a record array that does not complete",
+            ));
+        }
+        Ok(result)
+    }
+
+    fn bit_size_value(
+        &mut self,
+        size: &sv::ir::BitStreamSize,
+        value: Expr,
+        stmts: &mut Vec<Stmt>,
+    ) -> Expr {
+        use sv::ir::BitStreamSize as Size;
+        let fixed = |bits: u32| literal(&format!("32'sh{bits:x}"));
+        match size {
+            Size::Fixed(width) => fixed(*width),
+            Size::String => Expr::Call {
+                callee: Callee::String(sv::ir::StringOp::BitSize { elements: 1 }),
+                args: vec![Some(value)],
+                arg_order: Vec::new(),
+            },
+            Size::Record {
+                fixed: width,
+                fields,
+            } => {
+                let item = self.scratch(
+                    "record_bits_item",
+                    32,
+                    false,
+                    celox_design::ValueKind::ObjRef,
+                );
+                stmts.push(local(&item, Some(value)));
+                fields.iter().fold(fixed(*width), |sum, (field, size)| {
+                    let member = Expr::Call {
+                        callee: Callee::Object(Box::new(ObjectOp::Load(*field))),
+                        args: vec![Some(ident(&item))],
+                        arg_order: Vec::new(),
+                    };
+                    binary(sum, BinaryOp::Add, self.bit_size_value(size, member, stmts))
+                })
+            }
+            Size::Array(layout, element) => {
+                let width = match **element {
+                    Size::Fixed(bits) => Some(Some(bits)),
+                    Size::String => Some(None),
+                    _ => None,
+                };
+                if let Some(element_bits) = width {
+                    return container(
+                        ContainerOp::BitSize {
+                            depth: 0,
+                            element_bits,
+                        },
+                        layout.clone(),
+                        vec![value],
+                    );
+                }
+                let (width, signed, kind) = match layout.kind {
+                    ContainerKind::Associative { string: true, .. } => {
+                        (32, false, celox_design::ValueKind::StrRef)
+                    }
+                    ContainerKind::Associative { object: true, .. } => {
+                        (32, false, celox_design::ValueKind::ObjRef)
+                    }
+                    ContainerKind::Associative {
+                        key_width, signed, ..
+                    } => (
+                        key_width.unwrap_or(64) as usize,
+                        signed,
+                        celox_design::ValueKind::Bits,
+                    ),
+                    _ => (32, true, celox_design::ValueKind::Bits),
+                };
+                let index = self.scratch("record_bits_index", width, signed, kind);
+                let sum = self.scratch("record_bits_sum", 32, true, celox_design::ValueKind::Bits);
+                stmts.push(local(&sum, Some(fixed(0))));
+                let (item, init, condition, step, _) = self.traversal(
+                    LocatorSource::Container(layout.clone()),
+                    &value,
+                    &index,
+                    false,
+                    stmts,
+                );
+                let mut body = Vec::new();
+                let bits = self.bit_size_value(element, item, &mut body);
+                body.push(assign(&sum, binary(ident(&sum), BinaryOp::Add, bits)));
+                stmts.push(Stmt::Loop {
+                    kind: LoopKind::For,
+                    init,
+                    condition: Some(condition),
+                    step,
+                    body,
+                });
+                ident(&sum)
+            }
+        }
+    }
+
     /// The loop that visits the elements of the array of a locator call or
     /// an [`AggregatePattern`] in order, or backward from the last: the
     /// element at the index local, the loop's initialization, condition and
@@ -613,12 +730,8 @@ impl Ff<'_, '_> {
             LocatorSource::Container(layout) => {
                 // Contents are immutable: the loop reads the array as the
                 // call found it.
-                let source = {
-                    let (id, name) = self.m.temp("locator_array", 32, false, false);
-                    self.m.variables.get_mut(&id).unwrap().value_kind =
-                        celox_design::ValueKind::ObjRef;
-                    name
-                };
+                let source =
+                    { self.scratch("locator_array", 32, false, celox_design::ValueKind::ObjRef) };
                 stmts.push(local(&source, Some(array.clone())));
                 // A value locator (and aggregate %p) traverses wildcard keys
                 // without converting them to any fixed-width SV index.
@@ -638,7 +751,8 @@ impl Ff<'_, '_> {
                 );
                 let element = layout.decode_element(element, system);
                 if matches!(layout.kind, ContainerKind::Associative { .. }) {
-                    let (_, status) = self.m.temp("locator_status", 32, true, false);
+                    let status =
+                        self.scratch("locator_status", 32, true, celox_design::ValueKind::Bits);
                     let traverse =
                         |op| container(op, layout.clone(), vec![ident(&source), ident(index)]);
                     let (start, next) = if backward {
@@ -715,7 +829,7 @@ impl Ff<'_, '_> {
     /// [`AggregatePattern`]. The arguments are the array, the element, index
     /// and text locals, and the texts that start the pattern, append the
     /// first and each later element, and finish it.
-    pub(super) fn aggregate_pattern(
+    fn aggregate_pattern(
         &mut self,
         pattern: AggregatePattern,
         args: &[Option<Expr>],
@@ -734,7 +848,7 @@ impl Ff<'_, '_> {
             return Err(unsupported("invalid %p of a container of structures"));
         };
         let mut stmts = vec![local(text, Some(start.clone()))];
-        let (_, empty) = self.m.temp("pattern_empty", 1, false, false);
+        let empty = self.scratch("pattern_empty", 1, false, celox_design::ValueKind::Bits);
         stmts.push(local(&empty, Some(literal("1'b1"))));
         let (element, init, condition, step, last) =
             self.traversal(pattern.source, array, index, false, &mut stmts);
@@ -755,105 +869,26 @@ impl Ff<'_, '_> {
             body,
         });
         stmts.push(assign(text, finish.clone()));
-        if !self.exec_block(&stmts)? {
+        if !self.run_traversal(&stmts)? {
             return Err(unsupported("%p of a container that does not complete"));
         }
         Ok(ident(text))
     }
+}
 
-    /// A temporary for a value of the `with` expression of `min`, `max` or
-    /// `unique`.
-    fn locator_key(&mut self, key: LocatorKey) -> Result<String, sv::AnalyzerError> {
-        Ok(match key {
-            LocatorKey::Real => self.m.temp("locator_key", 64, false, false).1,
-            LocatorKey::Integral { width, signed } => {
-                self.m
-                    .temp("locator_key", width as usize, signed, self.m.four_state)
-                    .1
-            }
-            LocatorKey::String => {
-                let (id, name) =
-                    self.m
-                        .temp("locator_key", celox_design::HANDLE_WIDTH, false, false);
-                self.m.variables.get_mut(&id).unwrap().value_kind = celox_design::ValueKind::StrRef;
-                name
-            }
-        })
-    }
-
-    /// A temporary of the type of local `name`.
-    fn locator_copy(&mut self, name: &str) -> Result<String, sv::AnalyzerError> {
-        let original = self
-            .m
-            .id(name)
-            .ok_or_else(|| unsupported(format!("array locator local `{name}`")))?;
-        let variable = self.m.var(original).clone();
-        let (copy, copy_name) = self.m.temp(
-            "locator_chosen",
-            variable.width,
-            variable.signed,
-            variable.is_4state,
-        );
-        self.m.variables.insert(
-            copy,
-            SvVariable {
-                path: vec![copy_name.clone()],
-                activation_scratch: true,
-                ..variable
-            },
-        );
-        Ok(copy_name)
-    }
-
-    /// The container that unpacked array concatenation `concat` builds: a
-    /// queue that takes each run of element items, as a literal, and each
-    /// array item in turn, converted to the result (IEEE 1800-2023 10.10).
-    /// Each step concatenates whole sequences, so the queue is copied once
-    /// per item rather than once per element.
-    pub(super) fn container_concat(
+impl Traversal for Ff<'_, '_> {
+    fn scratch(
         &mut self,
-        concat: &sv::ir::ContainerConcat,
-        args: &[Option<Expr>],
-    ) -> Result<Expr, sv::AnalyzerError> {
-        if args.len() != concat.parts.len() || args.iter().any(Option::is_none) {
-            return Err(unsupported("invalid unpacked array concatenation"));
-        }
-        let queue = ContainerLayout {
-            kind: ContainerKind::Queue { capacity: 0 },
-            ..concat.result.clone()
-        };
-        let mut result: Option<Expr> = None;
-        let mut elements = Vec::new();
-        let append = |result: Option<Expr>, item: Expr| match result {
-            None => item,
-            Some(result) => container(ContainerOp::Concat, queue.clone(), vec![result, item]),
-        };
-        for (part, arg) in concat.parts.iter().zip(args) {
-            let value = arg.clone().expect("checked above");
-            if part.is_none() {
-                elements.push(value);
-                continue;
-            }
-            if !elements.is_empty() {
-                let run = container(
-                    ContainerOp::Literal,
-                    queue.clone(),
-                    std::mem::take(&mut elements),
-                );
-                result = Some(append(result, run));
-            }
-            result = Some(append(result, value));
-        }
-        if !elements.is_empty() {
-            let run = container(ContainerOp::Literal, queue.clone(), elements);
-            result = Some(append(result, run));
-        }
-        let result = result.unwrap_or_else(|| container(ContainerOp::Literal, queue, Vec::new()));
-        // The conversion makes a new container, also of a lone array item.
-        self.hoist(&container(
-            ContainerOp::Convert,
-            concat.result.clone(),
-            vec![result],
-        ))
+        name: &str,
+        width: usize,
+        signed: bool,
+        kind: celox_design::ValueKind,
+    ) -> String {
+        let (id, name) = self.m.temp(name, width, signed, false);
+        self.m.variables.get_mut(&id).unwrap().value_kind = kind;
+        name
+    }
+    fn run_traversal(&mut self, stmts: &[Stmt]) -> Result<bool, sv::AnalyzerError> {
+        self.exec_block(stmts)
     }
 }

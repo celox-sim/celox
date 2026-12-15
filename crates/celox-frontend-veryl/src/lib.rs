@@ -7,6 +7,7 @@ pub(crate) mod artifact;
 mod component;
 mod config;
 mod constant_loops;
+pub mod direct;
 mod dynamic_for_check;
 mod error;
 mod float;

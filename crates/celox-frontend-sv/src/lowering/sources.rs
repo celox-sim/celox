@@ -5,6 +5,7 @@ use super::*;
 pub(super) fn analyze_sources(
     sources: &[(&str, &Path)],
     roots: &[&str],
+    parsed: Option<Vec<sv::ParsedSource>>,
     analysis_options: sv::AnalysisOptions,
 ) -> Result<(HashMap<String, AnalyzedSvModule>, HashMap<String, String>), sv::AnalyzerError> {
     analyze_sources_with_requests(
@@ -13,6 +14,7 @@ pub(super) fn analyze_sources(
         &[],
         &[],
         Some(roots),
+        parsed,
         analysis_options,
     )
 }
@@ -23,6 +25,7 @@ pub(super) fn analyze_sources_with_requests(
     declarations: &[(&str, &Path)],
     requests: &[SvModuleRequest],
     roots: Option<&[&str]>,
+    parsed: Option<Vec<sv::ParsedSource>>,
     analysis_options: sv::AnalysisOptions,
 ) -> Result<(HashMap<String, AnalyzedSvModule>, HashMap<String, String>), sv::AnalyzerError> {
     if !declarations.is_empty() {
@@ -94,20 +97,26 @@ pub(super) fn analyze_sources_with_requests(
     } else {
         None
     };
-    let sources: Vec<_> =
-        sv::ParsedSource::parse_units(sources, analysis_options.first_duplicate_module)?
-            .into_iter()
-            .zip(sources)
-            .map(|(mut parsed, (code, path))| {
-                if let Some(plan) = &analysis_options.configuration
-                    && !generated_root
-                        .is_some_and(|root| parsed.module_names().iter().any(|name| name == root))
-                {
-                    parsed.bind_configuration(plan)?;
-                }
-                Ok((std::sync::Arc::new(parsed), *code, *path))
-            })
-            .collect::<Result<_, sv::AnalyzerError>>()?;
+    let parsed = match parsed {
+        Some(parsed) => {
+            debug_assert!(declarations.is_empty() && parsed.len() == sources.len());
+            parsed
+        }
+        None => sv::ParsedSource::parse_units(sources, analysis_options.first_duplicate_module)?,
+    };
+    let sources: Vec<_> = parsed
+        .into_iter()
+        .zip(sources)
+        .map(|(mut parsed, (code, path))| {
+            if let Some(plan) = &analysis_options.configuration
+                && !generated_root
+                    .is_some_and(|root| parsed.module_names().iter().any(|name| name == root))
+            {
+                parsed.bind_configuration(plan)?;
+            }
+            Ok((std::sync::Arc::new(parsed), *code, *path))
+        })
+        .collect::<Result<_, sv::AnalyzerError>>()?;
     step("parse");
     let parsed: Vec<&sv::ParsedSource> = sources.iter().map(|(source, ..)| &**source).collect();
     let (mut elaboration, mut interface_member_paths) =
@@ -211,11 +220,23 @@ pub(super) fn analyze_sources_with_requests(
         return Err(error.clone());
     }
     let packages = std::sync::Arc::new(packages);
+    // A unit with only line and timescale directives uses the default
+    // wire rule throughout. If later duplicate declarations are dropped,
+    // tracking their names is necessary only when some unit has other
+    // directives or macros that might affect net permissions.
+    let default_nets = |code: &str| {
+        code.split('`')
+            .skip(1)
+            .all(|s| s.starts_with("timescale ") || s.starts_with("line "))
+    };
+    let track_duplicates =
+        first_duplicate_module && sources.iter().any(|(_, code, _)| !default_nets(code));
     let mut net_declared_modules = HashSet::default();
     for (source, code, path) in &sources {
-        // The first declaration of a module name is the one analyzed.
-        let permissions = if first_duplicate_module {
+        let permissions = if track_duplicates {
             sv::source_first_module_implicit_net_permissions(code, path, &mut net_declared_modules)?
+        } else if first_duplicate_module || default_nets(code) {
+            Vec::new()
         } else {
             sv::source_module_implicit_net_permissions(code, path)?
         };

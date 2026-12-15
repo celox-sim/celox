@@ -428,7 +428,7 @@ enum Destination {
 
 /// Whether `op` is a method of a process handle, its first argument (IEEE
 /// 1800-2023 9.7).
-fn is_process_method(op: ProcessOp) -> bool {
+pub(in crate::lowering) fn is_process_method(op: ProcessOp) -> bool {
     matches!(
         op,
         ProcessOp::Status

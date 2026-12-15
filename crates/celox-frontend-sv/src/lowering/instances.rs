@@ -359,6 +359,25 @@ pub(super) fn const_expr_from_i128(value: i128) -> sv::ir::ConstExpr {
     }
 }
 
+/// Position is in declaration order. Unpacked elements are laid out
+/// first-to-last, whereas a packed vector starts with its low bits.
+pub(super) fn element_lsb(
+    array_dims: &[usize],
+    packed_ranges: &[(i128, i128)],
+    position: usize,
+    count: usize,
+    port_width: usize,
+) -> Option<usize> {
+    let index = if array_dims == [count] {
+        position
+    } else if array_dims.is_empty() && matches!(packed_ranges, [] | [(_, 0)]) {
+        count - 1 - position
+    } else {
+        return None;
+    };
+    index.checked_mul(port_width)
+}
+
 /// The port connections of element `position` of an array of `count`
 /// instances. A connection as wide as the port is shared by every element; one
 /// `count` times as wide is divided between them, the first element taking the
@@ -366,7 +385,7 @@ pub(super) fn const_expr_from_i128(value: i128) -> sv::ir::ConstExpr {
 pub(super) fn array_element_connections(
     connections: &[LoweredSvPortConnection],
     design: Option<&sv::Design>,
-    child: &LoweredSvModule,
+    child: (&VariableNames, &HashMap<SourceVarId, SvVariable>),
     position: usize,
     count: usize,
     parent_variables: &HashMap<SourceVarId, SvVariable>,
@@ -389,10 +408,8 @@ pub(super) fn array_element_connections(
             let Some(actual_expr) = connection.actual_expr.as_ref() else {
                 return Ok(connection.clone());
             };
-            let Some(port_var) = child
-                .signal_names
-                .get(&connection.formal)
-                .and_then(|id| child.variables.get(id))
+            let Some(port_var) = child.0.get(&connection.formal)
+                .and_then(|id| child.1.get(id))
             else {
                 return Ok(connection.clone());
             };
@@ -461,15 +478,9 @@ pub(super) fn array_element_connections(
             let variable = parent_signal_names
                 .get(name)
                 .and_then(|id| parent_variables.get(id));
-            let lsb = if variable.is_some_and(|variable| variable.array_dims == [count]) {
-                // Each instance takes the corresponding element of the array.
-                position * port_width
-            } else if variable.is_some_and(|variable| {
-                variable.array_dims.is_empty()
-                    && matches!(variable.packed_ranges.as_slice(), [] | [(_, 0)])
-            }) {
-                (count - 1 - position) * port_width
-            } else {
+            let Some(lsb) = variable.and_then(|var| {
+                element_lsb(&var.array_dims, &var.packed_ranges, position, count, port_width)
+            }) else {
                 return Err(unsupported(format!(
                     "`{}` is split between the elements only from a vector declared [N-1:0]",
                     connection.formal
@@ -744,7 +755,7 @@ pub(super) fn expand_structure_connections<'a>(
 
 pub(super) fn bind_port_patterns(
     connections: &mut [LoweredSvPortConnection],
-    child: &LoweredSvModule,
+    child: &sv::ir::Module,
     design: &mut sv::Design,
 ) -> Result<(), ParserError> {
     for connection in connections {
@@ -752,7 +763,6 @@ pub(super) fn bind_port_patterns(
             continue;
         };
         let port = child
-            .source
             .ports()
             .iter()
             .find(|port| port.name() == connection.formal)

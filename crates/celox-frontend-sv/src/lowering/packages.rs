@@ -66,17 +66,7 @@ pub(super) fn package_states(
     // The format of `%t` of a design that calls `$timeformat` (see
     // `ff::TIME_FORMAT`), which the packages' sites read too.
     if time_format {
-        let names = [ff::TIME_FORMAT.to_string()];
-        let width = celox_design::time_format::WIDTH;
-        states = states
-            .into_iter()
-            .map(|state| state.with_shared_variables(ff::TIME_FORMAT, &names, width))
-            .collect();
-        states.push(sv::ir::Module::shared_variables(
-            ff::TIME_FORMAT,
-            &names,
-            width,
-        ));
+        states = share_time_format(states);
     }
     states.sort_by(|left, right| left.name().cmp(right.name()));
     PackageStates {
@@ -343,6 +333,21 @@ pub(super) fn bind_package_variables<'a>(
         }
     }
     Ok(())
+}
+
+pub(super) fn share_time_format(mut states: Vec<sv::ir::Module>) -> Vec<sv::ir::Module> {
+    let names = [ff::TIME_FORMAT.to_string()];
+    let width = celox_design::time_format::WIDTH;
+    states = states
+        .into_iter()
+        .map(|state| state.with_shared_variables(ff::TIME_FORMAT, &names, width))
+        .collect();
+    states.push(sv::ir::Module::shared_variables(
+        ff::TIME_FORMAT,
+        &names,
+        width,
+    ));
+    states
 }
 
 #[cfg(test)]
