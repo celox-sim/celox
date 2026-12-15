@@ -4,11 +4,15 @@
 use super::*;
 
 mod activity;
+#[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+mod schedule;
 use activity::{Activity, Readers};
 
 #[derive(Default)]
 pub(in crate::backend::interp) struct Cache {
     waits: Activity,
+    #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+    native: schedule::NativePass,
     pending: Vec<u64>,
     dirty: Vec<usize>,
     rescan: bool,

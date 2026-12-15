@@ -657,7 +657,37 @@ impl HotspotRuntime {
         self.stats.interpreted_calls = self.stats.interpreted_calls.saturating_add(1);
     }
 
-    #[cfg(all(test, target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
+    pub(super) fn scalar_action(
+        &self,
+        id: usize,
+    ) -> Option<celox_backend_x86::native::scalar_driver::schedule::Action<'_>> {
+        let Driver::Native(code) = self.drivers.get(id)? else {
+            return None;
+        };
+        code.scalar_action()
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(super) fn pass_budget(&self) -> usize {
+        if self.requests.is_none() {
+            return 0;
+        }
+        MAX_CODE_BYTES.saturating_sub(self.stats.code_bytes)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(super) fn record_pass(&mut self, bytes: usize, time: Duration) {
+        self.stats.code_bytes += bytes;
+        self.stats.compile_time += time;
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(super) fn record_driver_calls(&mut self, calls: usize) {
+        self.stats.compiled_calls = self.stats.compiled_calls.saturating_add(calls as u64);
+    }
+
+    #[cfg(target_arch = "x86_64")]
     pub(super) fn scalar_driver_count(&self) -> usize {
         self.scalar_drivers
     }
