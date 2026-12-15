@@ -4290,3 +4290,64 @@ fn direct_sparse_process_runs_the_body_only_on_wakeup() {
     }
     assert!(sim.hotspot_stats().unwrap().compiled_calls >= before + 20);
 }
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn direct_sparse_scalar_edges_keep_the_guard_and_merge_at_publication() {
+    let mut src = String::from(
+        "module Top(input bit clk, input bit cold, input logic sel, input logic [7:0] d,
+                    output logic [7:0] q);
+         always_ff @(posedge clk) begin
+             if (sel) q[3:0] <= d[7:4];
+             else q[7:4] <= d[3:0];
+         end ",
+    );
+    for i in 0..4096 {
+        src.push_str(&format!("wire w{i} = ~cold;"));
+    }
+    for i in 0..64 {
+        src.push_str(&format!(
+            "bit r{i}; initial begin @(posedge cold); r{i} = 1; end "
+        ));
+    }
+    src.push_str("endmodule");
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(src.as_str(), std::path::Path::new("sparse_edge_pair.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_tiered()
+    .unwrap();
+    let clk = sim.simulator.event("clk");
+    let d = sim.signal("d");
+    let q = sim.signal("q");
+    let sel = sim.signal("sel");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        sim.simulator.set(sel, 1u8);
+        sim.simulator
+            .set_four_state(d, 0xb7u8.into(), 0x30u8.into());
+        sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+        sim.simulator.set_four_state(sel, 1u8.into(), 1u8.into());
+        sim.simulator.set_four_state(d, 9u8.into(), 6u8.into());
+        sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+        sim.simulator.set(sel, 1u8);
+        sim.simulator.set(d, 0xffu8);
+        sim.simulator.set(q, 0x41u8);
+        sim.simulator.backend.apply_ff_at(clk).unwrap();
+        assert_eq!(sim.get_four_state(q), (0x4bu8.into(), 3u8.into()));
+        sim.simulator.backend.apply_ff_at(clk).unwrap();
+        assert_eq!(sim.get_four_state(q), (0x9bu8.into(), 0x63u8.into()));
+        let Phase::Interpreting(Some(interp)) = &sim.simulator.backend.phase else {
+            panic!("expected sparse scheduler")
+        };
+        if interp.scalar_edges() > 0 && sim.hotspot_stats().unwrap().compiled_calls >= 8 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?}",
+            sim.hotspot_stats()
+        );
+    }
+}

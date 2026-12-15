@@ -1,6 +1,7 @@
 //! Bind a pure assignment from the direct plan to a native scalar entry.
 //! Driver order, wakeups and dirty-word propagation stay with the scheduler.
 use super::*;
+use crate::backend::native::scalar_driver::block::Step;
 use crate::backend::native::{
     backend::HotspotCode,
     scalar_driver::{Counter, Operation as Emit, Output},
@@ -266,5 +267,40 @@ fn plain(signal: SignalRef) -> Option<Output> {
     })
 }
 
+// Form {old_high, rhs, old_low} before the single observed write. This
+// preserves both planes of untouched bits even when rhs aliases the slice.
+fn slice(p: &Program, i: usize, pos: &Expr, width: usize, rhs: Vec<Emit>) -> Option<Step> {
+    let out = destination(&p.signals, i, &p.observer)?;
+    let Op::Const(value, mask) = &pos.op else {
+        return None;
+    };
+    if !mask.is_zero() || pos.width == 0 || (pos.signed && value.bit(pos.width as u64 - 1)) {
+        return None;
+    }
+    let lo = value.to_usize()?;
+    let end = lo.checked_add(width)?;
+    let hi = usize::from(out.width).checked_sub(end)?;
+    let mut e = Expression {
+        signals: &p.signals,
+        ops: Vec::with_capacity(16),
+    };
+    if hi > 0 {
+        e.read(i, hi, end)?;
+        e.ops.push(Emit::Save);
+    }
+    e.ops.extend(rhs);
+    if hi > 0 {
+        e.ops.push(Emit::Concat(width as u8));
+    }
+    if lo > 0 {
+        e.ops.push(Emit::Save);
+        e.read(i, lo, 0)?;
+        e.ops.push(Emit::Concat(lo as u8));
+    }
+    Some(Step::Write(e.ops, out))
+}
+
+mod edge;
+pub(super) use edge::compile as edge;
 mod process;
 pub(super) use process::compile as process;

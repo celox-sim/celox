@@ -110,7 +110,7 @@ struct Sparse {
     job: Arc<Job>,
     requested: crate::HashSet<EntryKey>,
     #[cfg(target_arch = "x86_64")]
-    tried_process: crate::HashSet<usize>,
+    tried_scalar: crate::HashSet<EntryKey>,
     pending: Option<std::sync::mpsc::Receiver<Units>>,
 }
 
@@ -122,6 +122,8 @@ pub(crate) struct Units {
     processes: Vec<Option<Arc<HotspotCode>>>,
     #[cfg(all(test, target_arch = "x86_64"))]
     scalar_processes: usize,
+    #[cfg(all(test, target_arch = "x86_64"))]
+    scalar_edges: usize,
     edges: Vec<Option<Arc<Edge>>>,
     paired: HashMap<usize, Arc<Vec<AbsoluteAddr>>>,
     services: std::collections::BTreeMap<EntryKey, Arc<Services>>,
@@ -1684,7 +1686,7 @@ impl InterpBackend {
                             job: Arc::new(job),
                             requested: Default::default(),
                             #[cfg(target_arch = "x86_64")]
-                            tried_process: Default::default(),
+                            tried_scalar: Default::default(),
                             pending: None,
                         })),
                         ..Units::default()
@@ -1705,6 +1707,14 @@ impl InterpBackend {
     pub(in crate::backend) fn scalar_processes(&self) -> usize {
         match self.direct_units.as_deref() {
             Some(Compilation::Ready(units)) => units.scalar_processes,
+            _ => 0,
+        }
+    }
+
+    #[cfg(all(test, target_arch = "x86_64"))]
+    pub(in crate::backend) fn scalar_edges(&self) -> usize {
+        match self.direct_units.as_deref() {
+            Some(Compilation::Ready(units)) => units.scalar_edges,
             _ => 0,
         }
     }
@@ -1775,8 +1785,9 @@ impl InterpBackend {
             && self.layout.settle.is_none()
             && let Some(sparse) = units.sparse.as_mut()
             && !sparse.requested.contains(&key)
-            && sparse.tried_process.insert(id)
-            && let Some(code) = runtime.compile_scalar(size, || driver::process(program, id, size))
+            && sparse.tried_scalar.insert(key)
+            && let Some([code]) =
+                runtime.compile_scalars(size, || Some([driver::process(program, id, size)?]))
         {
             runtime.run_cached(size);
             if units.processes.len() <= id {
@@ -1788,6 +1799,37 @@ impl InterpBackend {
                 units.scalar_processes += 1;
             }
             return Some(code.run(self.memory.as_mut_slice()));
+        }
+        #[cfg(target_arch = "x86_64")]
+        if let EntryKey::EvalOnly(id) = key
+            && program.comb_warmup != 0
+            && self.emit_triggers
+            && self.four_state
+            && self.layout.trace.is_none()
+            && self.layout.settle.is_none()
+            && let Some(sparse) = units.sparse.as_mut()
+            && !sparse.requested.contains(&key)
+            && sparse.tried_scalar.insert(key)
+            && let Some(slots) = sparse.job.source.shadows.get(id)
+            && let Some([sample, publish]) = runtime.compile_scalars(size, || {
+                driver::edge(program, id, slots, &self.layout, size)
+            })
+        {
+            let slots = Arc::new(slots.clone());
+            if units.edges.len() <= id {
+                units.edges.resize_with(id + 1, || None);
+            }
+            units.edges[id] = Some(Arc::new(Edge {
+                sample,
+                publish,
+                slots: slots.clone(),
+            }));
+            units.paired.insert(id, slots);
+            sparse.requested.insert(key);
+            #[cfg(test)]
+            {
+                units.scalar_edges += 1;
+            }
         }
         if let EntryKey::EvalOnly(id) = key
             && let Some(slots) = units.paired.get(&id)
