@@ -49,6 +49,7 @@ pub(in crate::backend::interp::direct::jit) fn compile(
     for action in actions[wait + 1..].iter().chain(&actions[..wait]) {
         let step = match action {
             Action::Assign(i, e) => write(e, destination(&p.signals, *i, &p.observer)?)?,
+            Action::Execute(Stmt::Store(i, pos, width, e)) => slice(p, *i, pos, *width, e)?,
             // Sampling a baseline must not publish a value change.
             Action::Sample(i, e) => write(e, plain(*p.signals.get(*i)?)?)?,
             Action::Jump(to) if *to <= actions.len() => Step::Jump(to.checked_sub(wait)?),
@@ -67,4 +68,41 @@ pub(in crate::backend::interp::direct::jit) fn compile(
         steps.push(Step::Write(vec![Emit::Constant(u64::from(value), 0)], to));
     }
     HotspotCode::scalar_block(&steps, size)
+}
+
+// Form {old_high, rhs, old_low} before the single observed write. This
+// preserves both planes of untouched bits even when rhs aliases the slice.
+fn slice(p: &Program, i: usize, pos: &Expr, width: usize, rhs: &Expr) -> Option<Step> {
+    let out = destination(&p.signals, i, &p.observer)?;
+    let Op::Const(value, mask) = &pos.op else {
+        return None;
+    };
+    if !mask.is_zero()
+        || pos.width == 0
+        || (pos.signed && value.bit(pos.width as u64 - 1))
+        || width != rhs.width
+    {
+        return None;
+    }
+    let lo = value.to_usize()?;
+    let end = lo.checked_add(width)?;
+    let hi = usize::from(out.width).checked_sub(end)?;
+    let mut e = Expression {
+        signals: &p.signals,
+        ops: Vec::with_capacity(16),
+    };
+    if hi > 0 {
+        e.read(i, hi, end)?;
+        e.ops.push(Emit::Save);
+    }
+    e.expression(rhs, 0)?;
+    if hi > 0 {
+        e.ops.push(Emit::Concat(width as u8));
+    }
+    if lo > 0 {
+        e.ops.push(Emit::Save);
+        e.read(i, lo, 0)?;
+        e.ops.push(Emit::Concat(lo as u8));
+    }
+    Some(Step::Write(e.ops, out))
 }
