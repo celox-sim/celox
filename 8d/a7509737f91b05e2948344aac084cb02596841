@@ -1,1 +1,6 @@
-Normalize the four-state guard for blocking assignments during sampling as well as publication.
+Revision history for #5709:
+
+rev 2 (content) 2026-12-15 07:18 UTC — Normalize the four-state guard for blocking assignments during sampling as well as publication.
+rev 1 (initial) 2026-12-15 07:18 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5709,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"103ac30a1ebb345fd00b37901aea5ecb41d26913","timestamp_iso":"2026-12-15T07:18:45Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"103ac30a1ebb345fd00b37901aea5ecb41d26913","new_sha":"8da7509737f91b05e2948344aac084cb02596841","timestamp_iso":"2026-12-15T07:18:45Z","reason":"Normalize the four-state guard for blocking assignments during sampling as well as publication.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/103ac30a1ebb345fd00b37901aea5ecb41d26913...8da7509737f91b05e2948344aac084cb02596841"}]} -->
