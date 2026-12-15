@@ -233,16 +233,16 @@ pub(in crate::lowering) type LoopValues = Vec<LoopVariable>;
 /// The variable of a `for` loop, its type and the values it takes in the
 /// iterations of the loop's body.
 pub(in crate::lowering) struct LoopVariable {
-    name: String,
+    pub(in crate::lowering) name: String,
     width: usize,
     signed: bool,
-    values: Vec<i128>,
+    pub(in crate::lowering) values: Vec<i128>,
 }
 
 impl LoopVariable {
     /// `value` as a literal of the variable's type, which an expression
     /// that reads the variable sizes as it sizes the variable.
-    fn literal(&self, value: i128) -> Option<sv::ir::ConstExpr> {
+    pub(in crate::lowering) fn literal(&self, value: i128) -> Option<sv::ir::ConstExpr> {
         let bits = u128::try_from(value.rem_euclid(1i128 << self.width)).ok()?;
         Some(sv::ir::ConstExpr::Literal(typed_literal(
             &BigUint::from(bits),
@@ -347,7 +347,7 @@ impl LoopBounds<'_> {
     /// and its bounds are constant: the loop runs them in order whatever
     /// other processes do (IEEE 1800-2023 12.7.1). The values wrap as the
     /// variable's type does.
-    fn values(
+    pub(in crate::lowering) fn values(
         &self,
         init: &[sv::ir::Stmt],
         condition: Option<&sv::ir::Expr>,

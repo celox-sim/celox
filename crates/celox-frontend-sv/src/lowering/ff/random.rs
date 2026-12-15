@@ -4,6 +4,19 @@
 
 use super::*;
 
+pub(in crate::lowering) fn distribution_operation(function: sv::ir::SystemFunction) -> Option<u32> {
+    use sv::ir::SystemFunction as F;
+    Some(match function {
+        F::DistNormal => 0,
+        F::DistExponential => 1,
+        F::DistPoisson => 2,
+        F::DistChiSquare => 3,
+        F::DistT => 4,
+        F::DistErlang => 5,
+        _ => return None,
+    })
+}
+
 /// The random number streams of a process.
 pub(super) struct Rng {
     /// One persistent RNG of `$urandom` and `$urandom_range` shared by every
@@ -105,10 +118,10 @@ impl Ff<'_, '_> {
                 left: Box::new(Expr::Binary {
                     left: Box::new(self.int_formal(initial)),
                     op: BinaryOp::Mul,
-                    right: Box::new(Expr::Literal("32'd1664525".into())),
+                    right: Box::new(Expr::Literal(format!("32'd{URANDOM_MULTIPLIER}"))),
                 }),
                 op: BinaryOp::Add,
-                right: Box::new(Expr::Literal("32'd1013904223".into())),
+                right: Box::new(Expr::Literal(format!("32'd{URANDOM_INCREMENT}"))),
             }),
         };
         let result = self.hidden("urandom_result", &next, false)?;
@@ -544,22 +557,14 @@ impl Ff<'_, '_> {
         args: &[Option<sv::ir::Expr>],
     ) -> Result<sv::ir::Expr, sv::AnalyzerError> {
         use celox_design::{HostRequestKind, HostRequestSite, HostRequestValue};
-        use sv::ir::{Expr, SystemFunction as F};
+        use sv::ir::Expr;
         if !self.can_request() {
             return Err(unsupported(format!(
                 "{} outside a timed process",
                 function.name()
             )));
         }
-        let operation = match function {
-            F::DistNormal => 0,
-            F::DistExponential => 1,
-            F::DistPoisson => 2,
-            F::DistChiSquare => 3,
-            F::DistT => 4,
-            F::DistErlang => 5,
-            _ => unreachable!(),
-        };
+        let operation = distribution_operation(function).expect("distribution function");
         let seed = args
             .first()
             .and_then(Option::as_ref)

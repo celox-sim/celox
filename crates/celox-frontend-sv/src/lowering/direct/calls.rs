@@ -1,0 +1,1058 @@
+//! Functions and class methods run within one process activation.
+//! Bind the body once per instance and evaluate actual arguments at the call.
+use super::*;
+use celox_frontend_core::direct::{Function, FunctionStep as Step, Input, Invocation, LoopTest};
+use sv::ir::{ParamDirection, Subroutine};
+
+struct Effects {
+    // External effects covered by an earlier full assignment in the caller.
+    // Recheck these on every use of a cached function body.
+    owned: Vec<usize>,
+    random: Option<bool>,
+    signed_random: bool,
+    dependencies: Vec<Expr>,
+}
+
+#[derive(Default)]
+pub(super) struct Calls {
+    pub(super) functions: HashMap<usize, Function>,
+    // Include draws made in nested calls when binding another caller.
+    effects: HashMap<usize, Effects>,
+    active: Vec<usize>,
+    // Argument binding precedes the call body, so body recursion checks
+    // alone cannot detect a cycle through omitted arguments.
+    defaults: Vec<(usize, bool)>,
+    pub(super) writes: Vec<usize>,
+    // A copy-out into a variable already fully assigned in this block
+    // changes neither its driver nor the block's input dependencies.
+    pub(super) initialized: Vec<usize>,
+    pub(super) in_index: bool,
+    pub(super) index_values: HashMap<SourceVarId, Expr>,
+    pub(super) continuous: bool,
+    // A retained result in a continuous driver must not be shared
+    // with another call site, including clocked and timed callers.
+    retained: HashSet<usize>,
+}
+
+pub(in crate::lowering) struct Arguments {
+    pub(in crate::lowering) inputs: Vec<SourceStmt>,
+    pub(in crate::lowering) outputs: Vec<SourceStmt>,
+    pub(in crate::lowering) refs: HashMap<String, String>,
+    /// Number of input assignments preceding each captured actual.
+    pub(in crate::lowering) captures: Vec<(usize, String, SourceExpr)>,
+}
+
+// The analyzer inserts member copies in the body for by-value arguments
+// and results. A reference instead aliases each member of the actual.
+fn reference_members<'a>(
+    param: &'a sv::ir::SubroutineParam,
+    actual: &'a SourceExpr,
+) -> Option<impl Iterator<Item = (&'a String, &'a SourceExpr)>> {
+    let (names, parts) = if param.leaves.is_empty() {
+        (
+            std::slice::from_ref(&param.name),
+            std::slice::from_ref(actual),
+        )
+    } else {
+        let SourceExpr::Concat(parts) = actual else {
+            return None;
+        };
+        (param.leaves.as_slice(), parts.as_slice())
+    };
+    (names.len() == parts.len()).then(|| names.iter().zip(parts))
+}
+
+impl<'a> Context<'a> {
+    pub(in crate::lowering) fn bind_arguments(
+        &self,
+        task: &Subroutine,
+        args: &[Option<SourceExpr>],
+        order: &[usize],
+    ) -> Option<Arguments> {
+        use sv::ir::LValue;
+        if args.len() > task.params.len() || (!order.is_empty() && order.len() != task.params.len())
+        {
+            return None;
+        }
+        let mut inputs = Vec::new();
+        let mut outputs = Vec::new();
+        let mut refs = HashMap::default();
+        let mut captures = Vec::new();
+        for position in 0..task.params.len() {
+            let i = order.get(position).copied().unwrap_or(position);
+            let param = task.params.get(i)?;
+            use ParamDirection::*;
+            let actual = task
+                .actual(
+                    i,
+                    args,
+                    task.class_member
+                        && args
+                            .first()
+                            .is_some_and(|v| matches!(v, Some(SourceExpr::Ident(_)))),
+                )
+                .ok()?;
+            let arg = actual.as_ref();
+            let init = match param.direction {
+                Input | Inout => Some(arg?.clone()),
+                Output => None,
+                Ref | ConstRef => {
+                    for (name, part) in reference_members(param, arg?)? {
+                        if let SourceExpr::Ident(actual) = part {
+                            refs.insert(name.clone(), actual.clone());
+                        } else {
+                            captures.push((inputs.len(), name.clone(), part.clone()));
+                        }
+                    }
+                    continue;
+                }
+            };
+            // Only automatic formals acquire a private activation. Static
+            // output formals keep their previous value if the task leaves
+            // them unwritten, including across overlapping suspended calls.
+            if task.automatic_locals.contains(&param.name) {
+                inputs.push(SourceStmt::Local {
+                    name: param.name.clone(),
+                    init,
+                });
+            } else if let Some(rhs) = init {
+                inputs.push(SourceStmt::Assign {
+                    lhs: LValue::Ident(param.name.clone()),
+                    rhs,
+                    nonblocking: false,
+                });
+            }
+            if matches!(param.direction, Output | Inout)
+                && let Some(actual) = arg
+            {
+                if let Some(store) = self.place_output(actual, &param.name) {
+                    outputs.push(SourceStmt::Eval(store));
+                    continue;
+                }
+                let parts = procedural::lvalue_from_expr(actual)?;
+                let guards = procedural::tagged_actual_guards(actual);
+                if !guards.is_empty() {
+                    outputs.push(SourceStmt::Eval(actual.clone()));
+                }
+                if parts.len() > 1
+                    || !param.leaves.is_empty()
+                        && parts.len() == param.leaves.len()
+                        && parts.iter().all(|p| matches!(p, LValue::Ident(_)))
+                {
+                    outputs.push(SourceStmt::AssignConcat {
+                        parts,
+                        rhs: SourceExpr::Ident(param.name.clone()),
+                        nonblocking: false,
+                    });
+                    continue;
+                }
+                let [lhs] = parts.as_slice() else {
+                    return None;
+                };
+                if let LValue::Select { msb, lsb, .. } = lhs {
+                    self.constant(msb)?;
+                    self.constant(lsb)?;
+                }
+                outputs.push(SourceStmt::Assign {
+                    lhs: lhs.clone(),
+                    rhs: SourceExpr::Ident(param.name.clone()),
+                    nonblocking: false,
+                });
+            }
+        }
+        Some(Arguments {
+            inputs,
+            outputs,
+            refs,
+            captures,
+        })
+    }
+
+    // Resolve output actuals at return, including a receiver or index
+    // changed by the callee. Real elements cross the heap as raw bits.
+    fn place_output(&self, actual: &SourceExpr, formal: &str) -> Option<SourceExpr> {
+        use sv::ir::{Callee, ContainerOp, ObjectOp, SystemFunction as F};
+        let mut rhs = SourceExpr::Ident(formal.to_owned());
+        let mut target = actual;
+        if let SourceExpr::Call {
+            callee: Callee::System(f @ (F::Bitstoreal | F::Bitstoshortreal)),
+            args,
+            ..
+        } = actual
+        {
+            target = args.first()?.as_ref()?;
+            rhs = SourceExpr::Call {
+                callee: Callee::System(if *f == F::Bitstoreal {
+                    F::Realtobits
+                } else {
+                    F::Shortrealtobits
+                }),
+                args: vec![Some(rhs)],
+                arg_order: vec![],
+            };
+        }
+        if let SourceExpr::Select { expr, msb, lsb, .. } = target {
+            let width = self.natural(expr)?.0;
+            let low = usize::try_from(self.constant(lsb)?).ok()?;
+            let high = usize::try_from(self.constant(msb)?).ok()?;
+            if high < low || high >= width {
+                return None;
+            }
+            let slice = |a: usize, b: usize| SourceExpr::Select {
+                expr: expr.clone(),
+                msb: sv::ir::ConstExpr::Literal(a.to_string()),
+                lsb: sv::ir::ConstExpr::Literal(b.to_string()),
+                signed: false,
+            };
+            let mut parts = Vec::new();
+            if high + 1 < width {
+                parts.push(slice(width - 1, high + 1));
+            }
+            parts.push(SourceExpr::Resize {
+                expr: Box::new(rhs),
+                width: high - low + 1,
+                signed: false,
+            });
+            if low > 0 {
+                parts.push(slice(low - 1, 0));
+            }
+            rhs = SourceExpr::Concat(parts);
+            target = expr;
+        }
+        let SourceExpr::Call {
+            callee: Callee::Object(op),
+            args,
+            ..
+        } = target
+        else {
+            return None;
+        };
+        let store = match op.as_ref() {
+            ObjectOp::Load(field) => ObjectOp::Store(*field),
+            ObjectOp::Container {
+                op: ContainerOp::Get,
+                layout,
+            } => ObjectOp::Container {
+                op: ContainerOp::Set,
+                layout: layout.clone(),
+            },
+            _ => return None,
+        };
+        let mut args = args.clone();
+        args.push(Some(rhs));
+        Some(SourceExpr::Call {
+            callee: Callee::Object(Box::new(store)),
+            args,
+            arg_order: vec![],
+        })
+    }
+
+    pub(in crate::lowering) fn function_decl(&self, name: &str) -> Option<&'a Subroutine> {
+        self.module
+            .subroutines()
+            .iter()
+            .find(|sub| sub.name == name && !sub.is_task)
+            .map(AsRef::as_ref)
+    }
+
+    // A combinational block can evaluate a function repeatedly while
+    // settling. Its only visible result must be the value it returns.
+    pub(super) fn expression_function(&self, sub: &Subroutine) -> bool {
+        !sub.class_member
+            && (sub.persistent_locals.is_empty()
+                || self.calls.continuous
+                    && self.calls.active.is_empty()
+                    && sub.persistent_locals.as_slice() == sub.return_var.as_slice())
+            && sub.return_var.is_some()
+            && sub.params.iter().all(|p| {
+                matches!(
+                    p.direction,
+                    ParamDirection::Input | ParamDirection::ConstRef
+                )
+            })
+    }
+
+    /// Only whole, unconditional assignments establish ownership. A
+    /// conditional assignment cannot prove that an older value is dead.
+    pub(in crate::lowering) fn owned_assignment(
+        &mut self,
+        statement: &SourceStmt,
+        driver: Driver,
+        initialized: &mut Vec<usize>,
+    ) -> Option<Stmt> {
+        std::mem::swap(&mut self.calls.initialized, initialized);
+        let stmt = self.statement(statement, driver);
+        std::mem::swap(&mut self.calls.initialized, initialized);
+        stmt
+    }
+
+    pub(super) fn ordered_body(
+        &mut self,
+        body: &[SourceStmt],
+        driver: Driver,
+    ) -> Option<Vec<Stmt>> {
+        let mut statements = Vec::with_capacity(body.len());
+        let mut initialized = Vec::new();
+        for statement in body {
+            // Permit index copy-outs only where the caller evaluates
+            // that position once. Case selectors and split right-hand
+            // sides can appear more than once in the bound statements.
+            if driver == Driver::Comb
+                && let SourceStmt::Assign {
+                    lhs: sv::ir::LValue::Ident(dest),
+                    rhs:
+                        SourceExpr::Call {
+                            callee: sv::ir::Callee::Subroutine(name),
+                            args,
+                            arg_order,
+                        },
+                    nonblocking: false,
+                } = statement
+                && args
+                    .iter()
+                    .flatten()
+                    .any(|a| !procedural::tagged_actual_guards(a).is_empty())
+                && let Some(sub) = self.function_decl(name)
+                && sub
+                    .params
+                    .iter()
+                    .any(|p| p.direction == ParamDirection::Output)
+                && let [body @ .., SourceStmt::Return(Some(result))] = sub.body.as_slice()
+            {
+                let bound = self.bind_arguments(sub, args, arg_order)?;
+                if !bound.refs.is_empty() || !bound.captures.is_empty() {
+                    return None;
+                }
+                statements.extend(self.body(&bound.inputs, driver)?);
+                statements.extend(self.body(body, driver)?);
+                let (slot, value) = self.assignment(dest, result, driver)?;
+                statements.extend(self.body(&bound.outputs, driver)?);
+                statements.push(Stmt::Assign(slot, value));
+                initialized.push(slot);
+                continue;
+            }
+            let once = match statement {
+                SourceStmt::Assign {
+                    lhs: sv::ir::LValue::Ident(_),
+                    rhs:
+                        SourceExpr::Select { .. }
+                        | SourceExpr::Binary { .. }
+                        | SourceExpr::Call {
+                            callee:
+                                sv::ir::Callee::System(
+                                    sv::ir::SystemFunction::Random
+                                    | sv::ir::SystemFunction::DistUniform,
+                                ),
+                            ..
+                        },
+                    ..
+                } => true,
+                SourceStmt::Assign {
+                    lhs: sv::ir::LValue::Select { .. },
+                    rhs,
+                    ..
+                }
+                | SourceStmt::AssignConcat { rhs, .. } => {
+                    !procedural::expr_calls(rhs, &mut |_| true)
+                }
+                _ => false,
+            };
+            let stmt = if once {
+                self.owned_assignment(statement, driver, &mut initialized)?
+            } else {
+                self.statement_after(statement, driver, statements.last())?
+            };
+            // NBA destinations are not defined until the update region.
+            let immediate = match &stmt {
+                Stmt::Active(inner) => Some(inner.as_ref()),
+                s if driver == Driver::Comb => Some(s),
+                _ => None,
+            };
+            if let Some(Stmt::Assign(id, _)) = immediate {
+                initialized.push(*id);
+            }
+            self.append_branch(&mut statements, stmt, driver);
+        }
+        Some(statements)
+    }
+
+    pub(super) fn index_function(&self, sub: &Subroutine) -> bool {
+        self.calls.in_index
+            && self.calls.active.is_empty()
+            && !self.calls.initialized.is_empty()
+            && !sub.class_member
+            && sub.persistent_locals.is_empty()
+            && sub.return_var.is_some()
+            && sub.params.iter().all(|p| {
+                matches!(
+                    p.direction,
+                    ParamDirection::Input | ParamDirection::Output | ParamDirection::Inout
+                )
+            })
+    }
+
+    pub(super) fn result_shape(&self, name: &str) -> Option<(usize, bool)> {
+        let sub = self.function_decl(name)?;
+        let id = self.names.get(sub.return_var.as_ref()?)?;
+        let storage = self.variables.get(id)?;
+        Some((storage.width, storage.signed))
+    }
+
+    /// Keep automatic argument temporaries private to the block. Only
+    /// the copy-outs are drivers in the caller, including selected slices.
+    pub(super) fn call_statement(
+        &mut self,
+        name: &str,
+        args: &[Option<SourceExpr>],
+        order: &[usize],
+        driver: Driver,
+    ) -> Option<Stmt> {
+        let sub = self.task(name).or_else(|| self.function_decl(name))?;
+        if driver == Driver::Ff && !sub.is_task && !sub.persistent_locals.is_empty() {
+            return Some(Stmt::Eval(self.invoke(name, args, order)?));
+        }
+        if sub.class_member
+            || !sub.persistent_locals.is_empty()
+            || self.active_tasks.len() >= procedural::MAX_CALL_DEPTH
+            || self.active_tasks.contains(&sub.name.as_str())
+        {
+            return None;
+        }
+        self.active_tasks.push(&sub.name);
+        let args = self.bind_arguments(sub, args, order)?;
+        if !args.refs.is_empty() || !args.captures.is_empty() {
+            return None;
+        }
+        let mut body = self.body(&args.inputs, Driver::Comb)?;
+        body.extend(self.body(&sub.body, Driver::Comb)?);
+        let mut private = true;
+        for stmt in &body {
+            stmt.visit(&mut |_| {}, &mut |i| {
+                private &= self
+                    .variables
+                    .get(&SourceVarId(i as u32))
+                    .is_some_and(|v| v.hidden);
+            });
+        }
+
+        self.active_tasks.pop();
+        // Only private stores can be hidden from the combinational
+        // dependency graph. Imported functions may drive interface nets.
+        let mut statements = if private {
+            vec![Stmt::Blocking(Box::new(Stmt::Block(body)))]
+        } else if driver == Driver::Ff {
+            vec![Stmt::Active(Box::new(Stmt::Block(body)))]
+        } else {
+            body
+        };
+        statements.extend(self.body(&args.outputs, driver)?);
+        Some(Stmt::Call(statements))
+    }
+
+    fn bind_references(
+        &mut self,
+        param: &sv::ir::SubroutineParam,
+        arg: &SourceExpr,
+        references: &mut Vec<(usize, Expr)>,
+    ) -> Option<()> {
+        for (member, part) in reference_members(param, arg)? {
+            let formal = self.lookup(member)?;
+            let b = self.variables.get(&SourceVarId(formal as u32))?;
+            let SourceExpr::Ident(name) = part else {
+                self.process_random?;
+                let width = b.width;
+                let place = self.operand(part)?;
+                let mut target = &place;
+                while let Op::Checked(_, _, inner) = &target.op {
+                    target = inner;
+                }
+                if place.width != width {
+                    return None;
+                }
+                match &target.op {
+                    Op::Object(method, _)
+                        if matches!(
+                            **method,
+                            celox_frontend_core::direct::ObjectMethod::Load(_)
+                        ) => {}
+                    Op::Slice(base, _) | Op::Select(base, _) if matches!(base.op, Op::Read(_)) => {}
+                    _ => return None,
+                }
+                references.push((formal, place));
+                continue;
+            };
+            let actual = self.lookup(name)?;
+            let a = self.variables.get(&SourceVarId(actual as u32))?;
+            if a.width != b.width
+                || a.value_kind != b.value_kind
+                || a.array_dims != b.array_dims
+                || a.is_4state != b.is_4state
+            {
+                return None;
+            }
+            if param.direction == ParamDirection::Ref {
+                self.target(name, Driver::Comb)?;
+                self.calls.writes.push(actual);
+            }
+            references.push((
+                formal,
+                Expr {
+                    width: a.width,
+                    signed: a.signed,
+                    op: Op::Read(actual),
+                },
+            ));
+        }
+        Some(())
+    }
+
+    fn copy_out(
+        &mut self,
+        param: &sv::ir::SubroutineParam,
+        actual: &SourceExpr,
+        combinational: bool,
+        outputs: &mut Vec<(usize, Expr)>,
+    ) -> Option<()> {
+        let source = SourceExpr::Ident(param.name.clone());
+        let start = outputs.len();
+        if let SourceExpr::Ident(name) = actual {
+            outputs.push(self.assignment(name, &source, Driver::Comb)?);
+        } else if !param.leaves.is_empty() {
+            // The callee assembled the result in declaration order.
+            // Stage all slices before restoring the caller's locals.
+            let value = self.operand(&source)?;
+            let mut high = value.width;
+            for (_, part) in reference_members(param, actual)? {
+                let SourceExpr::Ident(name) = part else {
+                    return None;
+                };
+                let (dest, width) = self.target(name, Driver::Comb)?;
+                high = high.checked_sub(width)?;
+                outputs.push((
+                    dest,
+                    Expr {
+                        width,
+                        signed: false,
+                        op: Op::Select(Box::new(value.clone()), high),
+                    },
+                ));
+            }
+            if high != 0 {
+                return None;
+            }
+        } else {
+            return None;
+        }
+        for (dest, _) in &outputs[start..] {
+            if combinational {
+                if !self.calls.initialized.contains(dest) {
+                    return None;
+                }
+            } else {
+                self.calls.writes.push(*dest);
+            }
+        }
+        Some(())
+    }
+
+    fn default_input(
+        &mut self,
+        param: &sv::ir::SubroutineParam,
+        default: &SourceExpr,
+        only_argument: bool,
+    ) -> Option<(usize, Expr)> {
+        let formal = self.lookup(&param.name)?;
+
+        // A chain of unconditional calls with no other operands
+        // cannot terminate or change state before the next call.
+        // Report it only when this argument is actually evaluated.
+        let unconditional = matches!(default, SourceExpr::Call {
+                        callee: sv::ir::Callee::Subroutine(_), args, ..
+                    } if args.iter().all(Option::is_none))
+            && only_argument;
+        if let Some(start) = self
+            .calls
+            .defaults
+            .iter()
+            .position(|&(slot, _)| slot == formal)
+        {
+            if !self.calls.defaults[start..]
+                .iter()
+                .all(|&(_, direct)| direct)
+            {
+                return None;
+            }
+            let v = self.variables.get(&SourceVarId(formal as u32))?;
+            return Some((
+                formal,
+                Expr {
+                    width: v.width,
+                    signed: v.signed,
+                    op: Op::Error("call depth exceeds the limit in a recursive default argument"),
+                },
+            ));
+        }
+        self.calls.defaults.push((formal, unconditional));
+        let result = self.assignment(&param.name, default, Driver::Comb);
+        self.calls.defaults.pop();
+        result
+    }
+
+    pub(in crate::lowering) fn invoke(
+        &mut self,
+        name: &str,
+        args: &[Option<SourceExpr>],
+        order: &[usize],
+    ) -> Option<Expr> {
+        let sub = self.function_decl(name)?;
+        // A clock edge evaluates each call once, so static locals may
+        // retain their values between calls and between edges.
+        let combinational = self.process_random.is_none() && !self.clocked;
+        if combinational && !self.expression_function(sub) && !self.index_function(sub) {
+            return None;
+        }
+        if args.len() > sub.params.len() || (!order.is_empty() && order.len() != sub.params.len()) {
+            return None;
+        }
+        let id = self.lookup(
+            sub.automatic_locals
+                .first()
+                .or(sub.return_var.as_ref())
+                .or_else(|| sub.params.first().map(|p| &p.name))?,
+        )?;
+        let retained = combinational && !sub.persistent_locals.is_empty();
+        if self.calls.retained.contains(&id) || retained && self.calls.functions.contains_key(&id) {
+            return None;
+        }
+        if retained {
+            self.calls.retained.insert(id);
+        }
+        let mut references = Vec::new();
+        let mut outputs = Vec::new();
+        let mut actuals = Vec::new();
+        let mut parameters = Vec::new();
+        // Named actuals are bound by formal index but evaluated in source
+        // order. Different callers of the same body can use different orders.
+        for position in 0..sub.params.len() {
+            let i = order.get(position).copied().unwrap_or(position);
+            let param = sub.params.get(i)?;
+            use ParamDirection::*;
+            let default;
+            let arg = if let Some(expr) = args.get(i).and_then(Option::as_ref) {
+                Some(expr)
+            } else {
+                default = sub
+                    .actual(
+                        i,
+                        args,
+                        sub.class_member
+                            && args
+                                .first()
+                                .is_some_and(|v| matches!(v, Some(SourceExpr::Ident(_)))),
+                    )
+                    .ok()?;
+                default.as_ref()
+            };
+            if matches!(param.direction, Output | Inout)
+                && let Some(actual) = arg
+            {
+                self.copy_out(param, actual, combinational, &mut outputs)?;
+            }
+            let (slot, value) = match param.direction {
+                Input if args.get(i).is_none_or(Option::is_none) => {
+                    self.default_input(param, arg?, sub.params.len() == 1)?
+                }
+                Input | Inout => self.assignment(&param.name, arg?, Driver::Comb)?,
+                // Static output formals keep their last value between calls.
+                Output if sub.persistent_locals.contains(&param.name) => continue,
+                Output => {
+                    let Stmt::Assign(slot, value) = self.statement(
+                        &SourceStmt::Local {
+                            name: param.name.clone(),
+                            init: None,
+                        },
+                        Driver::Comb,
+                    )?
+                    else {
+                        return None;
+                    };
+                    (slot, value)
+                }
+                Ref | ConstRef => {
+                    self.bind_references(param, arg?, &mut references)?;
+                    continue;
+                }
+            };
+            parameters.push(slot);
+            actuals.push(value);
+        }
+        if sub.body.iter().any(|s| {
+            matches!(
+                s,
+                SourceStmt::Fork {
+                    join: celox_design::ForkJoin::None,
+                    ..
+                }
+            )
+        }) {
+            if self.process_random.is_none()
+                || !sub.automatic
+                || !order.is_sorted()
+                || !outputs.is_empty()
+                || !references.is_empty()
+                || !self.calls.active.is_empty()
+                || self.expanding.contains(&id)
+            {
+                return None;
+            }
+            let (width, signed) = self.result_shape(name)?;
+            self.detached.insert(id, sub);
+            self.pending_forks += 1;
+            return Some(Expr {
+                width,
+                signed,
+                op: Op::Invoke(Box::new(Invocation {
+                    function: id,
+                    parameters,
+                    references,
+                    arguments: actuals,
+                    outputs,
+                    dependencies: Vec::new(),
+                })),
+            });
+        }
+        if !self.calls.functions.contains_key(&id) {
+            {
+                let active = &mut self.calls.active;
+                if active.contains(&id) || active.len() >= procedural::MAX_CALL_DEPTH {
+                    return None;
+                }
+                active.push(id);
+            }
+            let locals = sub
+                .automatic_locals
+                .iter()
+                .map(|name| self.lookup(name))
+                .collect::<Option<Vec<_>>>()?;
+            let writes = self.calls.writes.len();
+            let caller_draws = std::mem::take(&mut self.rtl_random);
+            let caller_signed = std::mem::take(&mut self.signed_random);
+            let caller_random = self.process_random;
+            self.process_random = caller_random.map(|_| false);
+            let mut body = Vec::new();
+            let mut result = None;
+            if let Some(name) = &sub.return_var {
+                let slot = self.lookup(name)?;
+                result = Some(slot);
+                if !sub.persistent_locals.contains(name) {
+                    body.push(Step::Execute(self.statement(
+                        &SourceStmt::Local {
+                            name: name.clone(),
+                            init: None,
+                        },
+                        Driver::Comb,
+                    )?));
+                }
+            }
+            self.call_body(&sub.body, sub.return_var.as_deref(), &mut body)?;
+            self.calls.active.pop();
+            // Account for nonlocal stores in the same driver checks as
+            // assignments issued by the caller.
+            // Static formals and scratch variables which the analyzer
+            // proved unobservable on entry belong to this invocation for
+            // dependency analysis. Their storage still has static lifetime.
+            let mut scratch = Vec::new();
+            if !sub.automatic {
+                for name in out_of_line::static_names(sub) {
+                    if !sub.persistent_locals.contains(name)
+                        && let Some(slot) = self.lookup(name)
+                    {
+                        scratch.push(slot);
+                    }
+                }
+            }
+            let private = |slot| locals.contains(&slot) || scratch.contains(&slot);
+            let mut owned = Vec::new();
+            let mut signals = std::collections::BTreeSet::new();
+            let mut time = false;
+            for stmt in &body {
+                stmt.accesses(
+                    &mut |input| match input {
+                        Input::Signal(slot) if !private(slot) => {
+                            signals.insert(slot);
+                        }
+                        Input::Time => time = true,
+                        _ => {}
+                    },
+                    &mut |slot| {
+                        if !private(slot) {
+                            if self.calls.active.is_empty()
+                                && self.calls.initialized.contains(&slot)
+                            {
+                                owned.push(slot);
+                            } else {
+                                self.calls.writes.push(slot);
+                            }
+                        }
+                    },
+                );
+            }
+            // A partial store may keep bits of the preceding result. An
+            // explicit read could instead accumulate on every settle pass.
+            if retained && signals.contains(&result?) {
+                return None;
+            }
+            let mut dependencies = Vec::new();
+            for slot in signals {
+                let width = self
+                    .variables
+                    .get(&SourceVarId(slot as u32))
+                    .map_or(32, |v| v.width);
+                dependencies.push(Expr {
+                    width,
+                    signed: false,
+                    op: Op::Read(slot),
+                });
+            }
+            if time {
+                dependencies.push(Expr {
+                    width: 64,
+                    signed: false,
+                    op: Op::Time(1),
+                });
+            }
+            if self.process_random.is_none()
+                && self.calls.writes[writes..].iter().any(|i| {
+                    combinational && !retained
+                        || (result != Some(*i)
+                            && !sub
+                                .persistent_locals
+                                .iter()
+                                .any(|name| self.lookup(name) == Some(*i)))
+                })
+            {
+                return None;
+            }
+            let random = std::mem::replace(&mut self.process_random, caller_random);
+            let draws = std::mem::replace(&mut self.rtl_random, caller_draws);
+            let signed_random = std::mem::replace(&mut self.signed_random, caller_signed);
+            self.calls.effects.insert(
+                id,
+                Effects {
+                    owned,
+                    random: random.or(draws.then_some(true)),
+                    signed_random,
+                    dependencies,
+                },
+            );
+            self.calls.functions.insert(
+                id,
+                Function {
+                    locals,
+                    result,
+                    body,
+                },
+            );
+        }
+        let (width, signed) = if sub.return_var.is_some() {
+            self.result_shape(name)?
+        } else {
+            (1, false)
+        };
+        let effects = &self.calls.effects;
+        let Effects {
+            owned,
+            random,
+            signed_random,
+            dependencies,
+        } = effects.get(&id)?;
+        if !owned.is_empty()
+            && (!self.calls.active.is_empty()
+                || owned
+                    .iter()
+                    .any(|slot| !self.calls.initialized.contains(slot)))
+        {
+            return None;
+        }
+        if *signed_random {
+            if !self.clocked {
+                return None;
+            }
+            self.signed_random = true;
+        }
+        if combinational && random.is_some() && !self.comb_random {
+            return None;
+        }
+        if *random == Some(true) {
+            if self.clocked || self.comb_random {
+                self.rtl_random = true;
+            } else {
+                self.process_random = Some(true);
+            }
+        }
+        Some(Expr {
+            width,
+            signed,
+            op: Op::Invoke(Box::new(Invocation {
+                function: id,
+                parameters,
+                arguments: actuals,
+                references,
+                outputs,
+                dependencies: dependencies.clone(),
+            })),
+        })
+    }
+
+    pub(super) fn loop_test(
+        &mut self,
+        kind: &sv::ir::LoopKind<SourceExpr>,
+        condition: Option<&SourceExpr>,
+    ) -> Option<LoopTest> {
+        use sv::ir::LoopKind;
+        Some(match kind {
+            LoopKind::Repeat(e) => LoopTest::Repeat(self.repeat_count(e)?),
+            LoopKind::DoWhile => LoopTest::After(self.condition(condition?)?),
+            _ => match condition {
+                Some(e) => LoopTest::Before(self.condition(e)?),
+                None => LoopTest::Always,
+            },
+        })
+    }
+
+    fn call_body(
+        &mut self,
+        stmts: &[SourceStmt],
+        ret: Option<&str>,
+        out: &mut Vec<Step>,
+    ) -> Option<()> {
+        for s in stmts {
+            let statement = match s {
+                SourceStmt::Return(value) => {
+                    if let Some(value) = value {
+                        let (slot, value) = self.assignment(ret?, value, Driver::Comb)?;
+                        out.push(Step::Execute(Stmt::Assign(slot, value)));
+                    }
+                    out.push(Step::Return);
+                    continue;
+                }
+                SourceStmt::SystemTask {
+                    task:
+                        task @ (sv::ir::SystemTask::Display(_)
+                        | sv::ir::SystemTask::Write(_)
+                        | sv::ir::SystemTask::Severity(_)
+                        | sv::ir::SystemTask::Fatal),
+                    args,
+                    site,
+                    assertion: None,
+                    home,
+                } => {
+                    if !self.clocked {
+                        self.process_random?;
+                    }
+                    let celox_frontend_core::direct::Action::Emit(index, operands) =
+                        super::super::direct_process::event(
+                            self,
+                            *task,
+                            args,
+                            site.as_ref(),
+                            home.as_ref(),
+                        )?
+                    else {
+                        return None;
+                    };
+                    Stmt::Emit(index, operands)
+                }
+                SourceStmt::Eval(e) => Stmt::Eval(self.expr(e, None)?),
+                SourceStmt::Call {
+                    name,
+                    args,
+                    arg_order,
+                } => Stmt::Eval(self.invoke(name, args, arg_order)?),
+                SourceStmt::Block { id, body } => {
+                    let mut steps = Vec::new();
+                    self.call_body(body, ret, &mut steps)?;
+                    out.push(Step::Named(*id, steps));
+                    continue;
+                }
+                SourceStmt::DisableBlock(id) => {
+                    out.push(Step::Disable(*id));
+                    continue;
+                }
+                SourceStmt::If {
+                    condition,
+                    then_body,
+                    else_body,
+                } => {
+                    let mut yes = Vec::new();
+                    let mut no = Vec::new();
+                    self.call_body(then_body, ret, &mut yes)?;
+                    self.call_body(else_body, ret, &mut no)?;
+                    out.push(Step::If(self.condition(condition)?, yes, no));
+                    continue;
+                }
+                SourceStmt::Case {
+                    kind,
+                    selector,
+                    items,
+                    default,
+                } => {
+                    if *kind == sv::ir::CaseKind::Exact {
+                        let (selector, labels) = self.case_operands(selector, items, false)?;
+                        let mut arms = Vec::with_capacity(items.len());
+                        for (item, labels) in items.iter().zip(labels) {
+                            let mut body = Vec::new();
+                            self.call_body(&item.body, ret, &mut body)?;
+                            arms.push((labels, body));
+                        }
+                        let mut otherwise = Vec::new();
+                        self.call_body(
+                            default.as_deref().unwrap_or_default(),
+                            ret,
+                            &mut otherwise,
+                        )?;
+                        out.push(Step::Case(selector, arms, otherwise));
+                        continue;
+                    }
+                    let conditions = self.case_conditions(*kind, selector, items, false, Some)?;
+                    let mut tail = Vec::new();
+                    self.call_body(default.as_deref().unwrap_or_default(), ret, &mut tail)?;
+                    for (item, condition) in items.iter().zip(conditions).rev() {
+                        let mut yes = Vec::new();
+                        self.call_body(&item.body, ret, &mut yes)?;
+                        tail = vec![Step::If(condition, yes, tail)];
+                    }
+                    out.extend(tail);
+                    continue;
+                }
+                SourceStmt::Loop {
+                    kind,
+                    init,
+                    condition,
+                    body,
+                    step,
+                } => {
+                    self.call_body(init, ret, out)?;
+                    let test = self.loop_test(kind, condition.as_ref())?;
+                    let mut iterations = Vec::new();
+                    let mut advance = Vec::new();
+                    self.call_body(body, ret, &mut iterations)?;
+                    self.call_body(step, ret, &mut advance)?;
+                    out.push(Step::Loop(test, iterations, advance));
+                    continue;
+                }
+                SourceStmt::Break | SourceStmt::Continue => {
+                    out.push(if matches!(s, SourceStmt::Break) {
+                        Step::Break
+                    } else {
+                        Step::Continue
+                    });
+                    continue;
+                }
+                _ => self.statement(s, Driver::Comb)?,
+            };
+            out.push(Step::Execute(statement));
+        }
+        Some(())
+    }
+}

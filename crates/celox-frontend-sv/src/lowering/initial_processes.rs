@@ -2,14 +2,16 @@
 
 use super::*;
 
+pub(super) use celox_frontend_core::direct::{URANDOM_INCREMENT, URANDOM_MULTIPLIER};
+
+/// The seed of a process of the analysis, which calls nothing random.
+pub(super) const UNSEEDED_PROCESS: u32 = 0x4d59_5df4;
+
 /// Process kind and index identify a thread without merging the lowering paths.
 /// Each instance owns an initialization RNG seeded with the same default
 /// (IEEE 1800-2023 18.14.1); relocation keeps sibling RNG states independent.
 /// A process of the analysis draws no seed (see [`UNSEEDED_PROCESS`]), so
 /// that it does not change the seeds of the processes of the source.
-/// The seed of a process of the analysis, which calls nothing random.
-pub(super) const UNSEEDED_PROCESS: u32 = 0x4d59_5df4;
-
 pub(super) fn process_random_seeds(module: &sv::ir::Module) -> HashMap<(u8, usize), u32> {
     let mut processes: Vec<_> = module
         .ff_processes()
@@ -38,7 +40,9 @@ pub(super) fn process_random_seeds(module: &sv::ir::Module) -> HashMap<(u8, usiz
     processes
         .into_iter()
         .map(|(_, kind, index)| {
-            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            state = state
+                .wrapping_mul(URANDOM_MULTIPLIER)
+                .wrapping_add(URANDOM_INCREMENT);
             ((kind, index), state)
         })
         .collect()
@@ -164,7 +168,7 @@ fn waits_after_startup(body: &[sv::ir::Stmt], module: &sv::ir::Module) -> bool {
             .all(|stmt| !stmt_may_suspend(module, stmt))
 }
 
-fn process_origin(process: &sv::ir::InitialProcess) -> celox_design::ProcessOrigin {
+pub(super) fn process_origin(process: &sv::ir::InitialProcess) -> celox_design::ProcessOrigin {
     let construct = match process.site() {
         Some(site) => site.construct,
         None if process.is_initializer() => "declaration initializer",

@@ -208,7 +208,7 @@ pub(in crate::lowering) fn literal_text(format: &sv::ir::Expr) -> Option<String>
 
 /// Scale each value that a `%t` of `template` converts by `ticks_per_unit`,
 /// as the analyzer scales the values of a `$display` (IEEE 1800-2023 20.4.3).
-fn scale_time_values(
+pub(in crate::lowering) fn scale_time_values(
     template: &str,
     values: &mut [sv::ir::SystemTaskArg<sv::ir::Expr>],
     ticks_per_unit: u64,

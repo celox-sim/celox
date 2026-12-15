@@ -26,9 +26,15 @@ impl Plan {
         }
         let n = self.variables.len();
         let top = self.instances.first().map_or(n, |instance| instance.first);
+        let mut procedural = vec![false; n];
+        for &i in &self.procedural_outputs {
+            procedural[i] = true;
+        }
         let mut roots: Vec<_> = (0..n).collect();
         for stmt in &self.comb {
-            if let Stmt::Assign(i, rhs) = stmt {
+            if let Stmt::Assign(i, rhs) = stmt
+                && !procedural[*i]
+            {
                 let width = self.variables[*i].width;
                 let mut expr = rhs;
                 while expr.width == width
@@ -45,7 +51,6 @@ impl Plan {
                 }
             }
         }
-        let mut procedural = vec![false; n];
         for stmt in &self.comb {
             stmt.visit(&mut |_| {}, &mut |i| procedural[i] = true);
         }
@@ -62,11 +67,11 @@ impl Plan {
         }
         let mut waited = vec![false; n];
         for process in &mut self.processes {
-            let levels: HashSet<_> = process
+            let edge_waits: HashSet<_> = process
                 .actions
                 .iter()
                 .filter_map(|a| match a {
-                    super::Action::LevelWait(site) => Some(*site),
+                    super::Action::Wait(site) => Some(*site),
                     _ => None,
                 })
                 .collect();
@@ -78,9 +83,9 @@ impl Plan {
                     // A procedural combinational output, on the other hand,
                     // publishes only its settled value through the port.
                     let root = roots[*signal];
-                    // A level predicate instead reads the settled copy. The
-                    // initial propagation into that copy can satisfy the wait.
-                    if !procedural[root] && !levels.contains(&site) {
+                    // Level waits read the settled copy. Monitor registrations
+                    // also need the counter on the variable passed to the host.
+                    if !procedural[root] && edge_waits.contains(&site) {
                         *signal = root;
                     }
                     waited[root] = true;

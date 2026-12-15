@@ -1,6 +1,6 @@
 //! A whole-signal dependency cycle can be acyclic at the bit level.
-//! Follow constant selects through copies and concatenations until the
-//! entire selection comes from one field. Keep the original drivers so
+//! Follow constant selects through copies, concatenations and bitwise
+//! operations that preserve lane independence. Keep the original drivers so
 //! the complete values remain observable.
 
 use super::*;
@@ -13,11 +13,15 @@ impl Plan {
                 continue;
             }
             let mut resolve = |part, rhs: &Expr| {
-                if let Op::Select(src, offset) = &rhs.op
-                    && let Op::Read(signal) = src.op
-                    && let Some(mut value) = self.field(driver, signal, *offset, rhs.width)
-                {
-                    value.signed = rhs.signed;
+                let mut value = rhs.clone();
+                let mut projection = Projection {
+                    plan: self,
+                    driver,
+                    degree,
+                    width: rhs.width,
+                    budget: 64,
+                };
+                if projection.rewrite(&mut value) {
                     rewrites.push((i, part, value));
                 }
             };
@@ -44,6 +48,27 @@ impl Plan {
                 _ => unreachable!(),
             }
         }
+        // A masked prefix dependency may read several previous lanes.
+        // Execute stores in order only if every read of the destination
+        // has already been defined by the preceding stores.
+        if changed {
+            for (i, stmt) in self.comb.iter_mut().enumerate() {
+                if degree[i] != 0
+                    && let Stmt::Parallel(parts) = stmt
+                    && parts.iter().all(|s| matches!(s, Stmt::Store(..)))
+                {
+                    let block = Stmt::Block(std::mem::take(parts));
+                    if block.retains(&self.variables) {
+                        let Stmt::Block(body) = block else {
+                            unreachable!()
+                        };
+                        *parts = body;
+                    } else {
+                        *stmt = block;
+                    }
+                }
+            }
+        }
         if !self.processes.is_empty() || self.comb.iter().any(|s| matches!(s, Stmt::OnChange(..))) {
             return changed;
         }
@@ -66,68 +91,148 @@ impl Plan {
         self.comb.extend(extra);
         changed || split
     }
+}
 
-    fn field(
-        &self,
-        driver: &[Option<usize>],
-        mut signal: usize,
-        mut offset: usize,
-        width: usize,
-    ) -> Option<Expr> {
+/// Project only unresolved drivers. Bound the number of expanded branches
+/// so a shared expression graph cannot become an exponential expression tree.
+struct Projection<'a> {
+    plan: &'a Plan,
+    driver: &'a [Option<usize>],
+    degree: &'a [usize],
+    width: usize,
+    budget: usize,
+}
+
+impl Projection<'_> {
+    // A child can consume just one lane of a port in an expression.
+    // Project that read without duplicating or reordering its neighbours.
+    fn rewrite(&mut self, expr: &mut Expr) -> bool {
+        match &mut expr.op {
+            Op::Select(src, offset) if matches!(src.op, Op::Read(_)) => {
+                let Op::Read(signal) = src.op else {
+                    unreachable!()
+                };
+                if !self.driver[signal].is_some_and(|index| self.degree[index] != 0) {
+                    return false;
+                }
+                self.width = expr.width;
+                let Some(mut value) = self.field(signal, *offset) else {
+                    return false;
+                };
+                value.signed = expr.signed;
+                *expr = value;
+                true
+            }
+            Op::Unary(_, operand) => self.rewrite(operand),
+            Op::StringMethod(_, parts) | Op::Concat(parts) => {
+                let mut changed = false;
+                for part in parts {
+                    changed |= self.rewrite(part);
+                }
+                changed
+            }
+            Op::Mux(c, a, b) => self.rewrite(c) | self.rewrite(a) | self.rewrite(b),
+            Op::Binary(BinaryOp::And, a, b) => {
+                narrow_masked_read(a, b)
+                    || narrow_masked_read(b, a)
+                    || (self.rewrite(a) | self.rewrite(b))
+            }
+            Op::Binary(_, a, b) => self.rewrite(a) | self.rewrite(b),
+            _ => false,
+        }
+    }
+
+    fn field(&mut self, mut signal: usize, mut offset: usize) -> Option<Expr> {
         let mut visited = crate::HashSet::default();
         while visited.insert(signal) {
-            let end = offset.checked_add(width)?;
-            let variable = &self.variables[signal];
+            let end = offset.checked_add(self.width)?;
+            let variable = &self.plan.variables[signal];
             if end > variable.width {
                 return None;
             }
-            let stmt = &self.comb[driver[signal]?];
+            let stmt = &self.plan.comb[self.driver[signal]?];
             let mut selected = None;
             last_store(stmt, signal, variable.width, offset..end, &mut selected)?;
-            let (low, mut field) = selected?;
+            let (low, field) = selected?;
             offset -= low;
+            // Keep chains of simple port aliases iterative.
             if let Op::Read(source) = field.op
                 && matches!(stmt, Stmt::Assign(..))
             {
-                if variable.is_4state != self.variables[source].is_4state {
+                if variable.is_4state != self.plan.variables[source].is_4state {
                     return None;
                 }
                 signal = source;
                 continue;
             }
-            // A store to a slice can itself concatenate several fields.
-            // The low bit belongs to the rightmost operand.
-            while let Op::Concat(parts) = &field.op {
-                field = parts.iter().rev().find(|part| {
-                    if offset < part.width {
-                        true
-                    } else {
-                        offset -= part.width;
-                        false
-                    }
-                })?;
-                if offset.checked_add(width)? > field.width {
-                    return None;
-                }
-            }
-            match &field.op {
-                Op::Read(source)
-                    if *source != signal
-                        && variable.is_4state == self.variables[*source].is_4state => {}
-                Op::Const(_, mask) if mask.bits() == 0 => {}
-                _ => return None,
-            }
-            return Some(if field.width == width {
-                field.clone()
-            } else {
-                Expr {
-                    width,
-                    signed: false,
-                    op: Op::Select(Box::new(field.clone()), offset),
-                }
-            });
+            return self.project(field, offset, variable.is_4state);
         }
         None
+    }
+
+    fn project(&mut self, mut field: &Expr, mut offset: usize, four_state: bool) -> Option<Expr> {
+        self.budget = self.budget.checked_sub(1)?;
+        while let Op::Concat(parts) = &field.op {
+            field = parts.iter().rev().find(|part| {
+                if offset < part.width {
+                    true
+                } else {
+                    offset -= part.width;
+                    false
+                }
+            })?;
+        }
+        if offset.checked_add(self.width)? > field.width {
+            return None;
+        }
+        let operand = |this: &mut Self, arg: &Expr| {
+            if arg.width != field.width {
+                return None;
+            }
+            this.project(arg, offset, four_state).map(Box::new)
+        };
+        let op = match &field.op {
+            Op::Read(source) if four_state == self.plan.variables[*source].is_4state => {
+                if self.driver[*source].is_some_and(|i| self.degree[i] != 0)
+                    && self.width < field.width
+                {
+                    return self.field(*source, offset);
+                }
+                return Some(self.slice(field, offset));
+            }
+            Op::Const(_, mask) if mask.bits() == 0 => return Some(self.slice(field, offset)),
+            Op::String(_) | Op::StringMethod(_, _) if offset == 0 && field.width == self.width => {
+                return Some(field.clone());
+            }
+            Op::Select(src, start) => {
+                return self.project(src, start.checked_add(offset)?, four_state);
+            }
+            // A simple control can be read again without repeating effects.
+            Op::Mux(c, a, b) if matches!(c.op, Op::Read(i) if four_state || !self.plan.variables[i].is_4state) => {
+                Op::Mux(c.clone(), operand(self, a)?, operand(self, b)?)
+            }
+            Op::Binary(op @ (BinaryOp::And | BinaryOp::Or | BinaryOp::Xor), a, b) => {
+                Op::Binary(*op, operand(self, a)?, operand(self, b)?)
+            }
+            _ => return None,
+        };
+        Some(Expr {
+            width: self.width,
+            signed: false,
+            op,
+        })
+    }
+
+    fn slice(&self, field: &Expr, offset: usize) -> Expr {
+        if field.width == self.width {
+            field.clone()
+        } else {
+            Expr {
+                width: self.width,
+                signed: false,
+                op: Op::Select(Box::new(field.clone()), offset),
+            }
+        }
     }
 }
 
@@ -162,6 +267,43 @@ fn last_store<'a>(
     Some(())
 }
 
+// Only evaluate fully known, non-overflowing words. The mask itself
+// stays in the expression, including any holes below its highest bit.
+fn mask_word(expr: &Expr) -> Option<usize> {
+    let value = match &expr.op {
+        Op::Unary(UnaryOp::Ident, a) if !a.signed => mask_word(a)?,
+        Op::Binary(BinaryOp::Sub, a, b) => mask_word(a)?.checked_sub(mask_word(b)?)?,
+        Op::Binary(BinaryOp::Shr, a, b) => {
+            mask_word(a)?.checked_shr(mask_word(b)?.try_into().ok()?)?
+        }
+        _ => constant(expr)?,
+    };
+    ((usize::BITS - value.leading_zeros()) as usize <= expr.width).then_some(value)
+}
+
+fn narrow_masked_read(value: &mut Expr, mask: &Expr) -> bool {
+    let Some(bits) = mask_word(mask) else {
+        return false;
+    };
+    let width = (usize::BITS - bits.leading_zeros()) as usize;
+    let Op::Unary(UnaryOp::Ident, src) = &mut value.op else {
+        return false;
+    };
+    if src.signed || !matches!(src.op, Op::Read(_)) || width >= src.width {
+        return false;
+    }
+    if width == 0 {
+        value.op = Op::Const(BigUint::default(), BigUint::default());
+    } else {
+        **src = Expr {
+            width,
+            signed: false,
+            op: Op::Select(src.clone(), 0),
+        };
+    }
+    true
+}
+
 fn constant(expr: &Expr) -> Option<usize> {
     if let Op::Const(value, mask) = &expr.op
         && mask.bits() == 0
@@ -190,7 +332,7 @@ fn written_parts(
             }
             *bits |= ((BigUint::from(1u8) << *width) - 1u8) << start;
         }
-        Stmt::Block(body) => {
+        Stmt::Block(body) | Stmt::Parallel(body) => {
             for s in body {
                 written_parts(s, vars, dest, bits)?;
             }
@@ -203,6 +345,13 @@ fn written_parts(
         _ => return None,
     }
     Some(())
+}
+
+pub(super) fn written_mask(stmt: &Stmt, vars: &[VariableInfo], signal: usize) -> Option<BigUint> {
+    let mut mask = BigUint::default();
+    let mut dest = None;
+    written_parts(stmt, vars, &mut dest, &mut mask)?;
+    (dest == Some(signal)).then_some(mask)
 }
 
 pub(super) fn static_parts(stmt: &Stmt, vars: &[VariableInfo]) -> Option<(usize, BigUint)> {

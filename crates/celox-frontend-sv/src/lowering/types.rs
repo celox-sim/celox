@@ -264,7 +264,7 @@ pub(super) fn expr_is_unknown_literal(expr: &sv::ir::Expr) -> bool {
         .is_some_and(|literal| literal.mask != BigUint::default())
 }
 
-fn unbased_fill_value(fill: char, width: usize) -> Option<(BigUint, BigUint)> {
+pub(super) fn unbased_fill_value(fill: char, width: usize) -> Option<(BigUint, BigUint)> {
     let all_ones = if width == 0 {
         BigUint::default()
     } else {

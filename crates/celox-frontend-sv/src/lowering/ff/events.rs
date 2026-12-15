@@ -95,19 +95,26 @@ impl Ff<'_, '_> {
             celox_design::ValueKind::default()
         }
     }
+}
 
+pub(in crate::lowering) struct ImplicitSensitivity {
+    pub terms: Vec<(SourceVarId, CounterKind)>,
+    pub selected: Vec<sv::ir::EventItem>,
+    has_cells: bool,
+}
+
+impl ProcModule<'_> {
     fn queue_event(&self, id: SourceVarId) -> Option<sv::ir::EventItem> {
         let declaration = self
-            .m
             .activation_copies
             .iter()
             .rev()
             .find_map(|(_, original, copy)| (*copy == id).then_some(*original))
             .unwrap_or(id);
-        if !self.m.queue_events.contains(&declaration) {
+        if !self.queue_events.contains(&declaration) {
             return None;
         }
-        let name = self.m.var(id).path[0].clone();
+        let name = self.var(id).path[0].clone();
         Some(sv::ir::EventItem {
             expr: sv::ir::Expr::Ident(name).container_value(),
             edge: sv::ir::EventEdge::Any,
@@ -115,52 +122,46 @@ impl Ff<'_, '_> {
         })
     }
 
-    /// `@*` (IEEE 1800-2023 9.4.2.2): wait for a change of a variable that
-    /// `reads` read. The module variables are those a combinational
-    /// `always @*` is sensitive to, from the same analysis, so folded
-    /// branches and the defaults of omitted subroutine arguments count. A
-    /// process-local variable it reads is sampled like an operand of an
-    /// event expression.
-    pub(super) fn wait_implicit(
-        &mut self,
+    /// Bind the signal counters and selected expressions of an implicit
+    /// event control before either backend emits its wait operation.
+    pub(in crate::lowering) fn implicit_sensitivity(
+        &self,
         reads: &[sv::ir::Stmt],
         always_comb: bool,
-    ) -> Result<(), sv::AnalyzerError> {
+    ) -> Result<ImplicitSensitivity, sv::AnalyzerError> {
         // The expressions of timing controls are not part of the event list.
         let reads = without_timing_controls(reads);
         let reads = reads.as_slice();
         let mut cells = Vec::new();
         let mut handles = HashSet::default();
-        let sources = self
-            .m
-            .implicit_reads_observing(reads, always_comb, &mut |expr| {
-                if let sv::ir::Expr::Call {
-                    callee: sv::ir::Callee::Object(op),
-                    args,
-                    ..
-                } = expr
-                    && let sv::ir::ObjectOp::Load(field) = op.as_ref()
-                    && field.key == sv::ir::ChangeKey::Property(super::waits::QUEUE_CELL_CHANGES)
-                    && let [Some(sv::ir::Expr::Ident(handle))] = args.as_slice()
-                    && handles.insert(handle.clone())
-                {
-                    let expr = if field.handle == Some(sv::ir::HandleProperty::Object) {
-                        expr.clone().container_value()
-                    } else {
-                        expr.clone()
-                    };
-                    cells.push(sv::ir::EventItem {
-                        edge: sv::ir::EventEdge::Any,
-                        expr,
-                        iff: None,
-                    });
-                }
-            });
+        let sources = self.implicit_reads_observing(reads, always_comb, &mut |expr| {
+            if let sv::ir::Expr::Call {
+                callee: sv::ir::Callee::Object(op),
+                args,
+                ..
+            } = expr
+                && let sv::ir::ObjectOp::Load(field) = op.as_ref()
+                && field.key == sv::ir::ChangeKey::Property(super::waits::QUEUE_CELL_CHANGES)
+                && let [Some(sv::ir::Expr::Ident(handle))] = args.as_slice()
+                && handles.insert(handle.clone())
+            {
+                let expr = if field.handle == Some(sv::ir::HandleProperty::Object) {
+                    expr.clone().container_value()
+                } else {
+                    expr.clone()
+                };
+                cells.push(sv::ir::EventItem {
+                    edge: sv::ir::EventEdge::Any,
+                    expr,
+                    iff: None,
+                });
+            }
+        });
         let has_cells = !cells.is_empty();
         if always_comb {
             let mut writes = Vec::new();
             super::super::comb::static_writes(
-                self.m,
+                self,
                 reads,
                 &mut HashSet::default(),
                 &mut writes,
@@ -174,7 +175,7 @@ impl Ff<'_, '_> {
             let sources = super::super::comb::subtract_written_sensitivity(sources, &writes);
             let mut sources: Vec<_> = sources
                 .into_iter()
-                .filter(|atom| !self.m.is_hidden(atom.id))
+                .filter(|atom| !self.is_hidden(atom.id))
                 .collect();
             sources.sort_by_key(|atom| (atom.id.0, atom.access.lsb, atom.access.msb));
             let mut terms = Vec::new();
@@ -184,12 +185,11 @@ impl Ff<'_, '_> {
                     selected.push(item);
                     continue;
                 }
-                if source.access.lsb == 0 && source.access.msb + 1 == self.m.var(source.id).width {
+                if source.access.lsb == 0 && source.access.msb + 1 == self.var(source.id).width {
                     terms.push((source.id, CounterKind::Changes));
                     continue;
                 }
                 let name = self
-                    .m
                     .name_to_id
                     .iter()
                     .filter_map(|(name, id)| (*id == source.id).then_some(name))
@@ -210,7 +210,11 @@ impl Ff<'_, '_> {
                     iff: None,
                 });
             }
-            return self.implicit_events(terms, selected, has_cells);
+            return Ok(ImplicitSensitivity {
+                terms,
+                selected,
+                has_cells,
+            });
         }
         let mut ids: Vec<SourceVarId> = sources.into_iter().map(|atom| atom.id).collect();
         ids.sort_unstable();
@@ -239,15 +243,14 @@ impl Ff<'_, '_> {
         let mut locals: Vec<String> = names
             .into_iter()
             .filter(|name| {
-                !handles.contains(name) && self.m.id(name).is_some_and(|id| self.m.is_hidden(id))
+                !handles.contains(name) && self.id(name).is_some_and(|id| self.is_hidden(id))
             })
             .collect();
         locals.sort_unstable();
         let locals: Vec<_> = locals
             .into_iter()
             .map(|name| {
-                self.m
-                    .id(&name)
+                self.id(&name)
                     .and_then(|id| self.queue_event(id))
                     .unwrap_or(sv::ir::EventItem {
                         edge: sv::ir::EventEdge::Any,
@@ -257,7 +260,28 @@ impl Ff<'_, '_> {
             })
             .collect();
         queues.extend(locals);
-        self.implicit_events(terms, queues, has_cells)
+        Ok(ImplicitSensitivity {
+            terms,
+            selected: queues,
+            has_cells,
+        })
+    }
+}
+
+impl Ff<'_, '_> {
+    /// `@*` (IEEE 1800-2023 9.4.2.2): wait for a change of a variable that
+    /// `reads` read. The module variables are those a combinational
+    /// `always @*` is sensitive to, from the same analysis, so folded
+    /// branches and the defaults of omitted subroutine arguments count. A
+    /// process-local variable it reads is sampled like an operand of an
+    /// event expression.
+    pub(super) fn wait_implicit(
+        &mut self,
+        reads: &[sv::ir::Stmt],
+        always_comb: bool,
+    ) -> Result<(), sv::AnalyzerError> {
+        let events = self.m.implicit_sensitivity(reads, always_comb)?;
+        self.implicit_events(events.terms, events.selected, events.has_cells)
     }
 
     fn implicit_events(
@@ -886,14 +910,20 @@ pub(super) fn without_timing_controls(stmts: &[sv::ir::Stmt]) -> Vec<sv::ir::Stm
 /// simulation, directly or through the functions it calls: an event
 /// expression must be a value of the variables it reads.
 pub(super) fn impure_call(pm: &ProcModule<'_>, expr: &sv::ir::Expr) -> Option<String> {
-    impure_call_reading(pm, expr, |_| false)
+    impure_call_reading(
+        pm,
+        expr,
+        |name| pm.id(name).is_some_and(|id| pm.is_hidden(id)),
+        |_| false,
+    )
 }
 
 /// [`impure_call`], where object operation `op` is a value of what it
 /// reads when `reads(op)`, besides container element reads.
-pub(super) fn impure_call_reading(
-    pm: &ProcModule<'_>,
+pub(in crate::lowering) fn impure_call_reading(
+    pm: &impl CallDefinitions,
     expr: &sv::ir::Expr,
+    hidden: impl Fn(&str) -> bool,
     reads: impl Fn(&sv::ir::ObjectOp) -> bool,
 ) -> Option<String> {
     let mut pending = vec![expr.clone()];
@@ -952,7 +982,7 @@ pub(super) fn impure_call_reading(
             if !visited.insert(name.clone()) {
                 continue;
             }
-            if let Some(import) = pm.dpi_imports.get(&name) {
+            if let Some(import) = pm.dpi_import(&name) {
                 if !import.is_pure() {
                     return Some(name);
                 }
@@ -976,8 +1006,7 @@ pub(super) fn impure_call_reading(
                     .filter_map(|param| param.default.clone()),
             );
             // Only the function's own variables may be written.
-            let local =
-                |lvalue: &sv::ir::LValue| pm.id(lvalue.name()).is_some_and(|id| pm.is_hidden(id));
+            let local = |lvalue: &sv::ir::LValue| hidden(lvalue.name());
             let mut effect = false;
             for stmt in &subroutine.body {
                 stmt.walk(&mut |stmt| match stmt {

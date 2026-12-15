@@ -244,17 +244,12 @@ impl Ff<'_, '_> {
                 // The process evaluates the item, and its `iff`, again at
                 // each resume: only reads of what they denote may recur.
                 for read in std::iter::once(&expr).chain(iff.iter()) {
-                    if let Some(name) = impure_call_reading(self.m, read, |op| {
-                        matches!(
-                            op,
-                            sv::ir::ObjectOp::Load(_)
-                                | sv::ir::ObjectOp::ClassOf
-                                | sv::ir::ObjectOp::Box(_)
-                                | sv::ir::ObjectOp::Locator(_)
-                                | sv::ir::ObjectOp::ProjectedReduction { .. }
-                                | sv::ir::ObjectOp::Concat(_)
-                        ) || matches!(op, sv::ir::ObjectOp::Container { op, .. } if !op.mutates())
-                    }) {
+                    if let Some(name) = impure_call_reading(
+                        self.m,
+                        read,
+                        |name| self.m.id(name).is_some_and(|id| self.m.is_hidden(id)),
+                        property_read,
+                    ) {
                         return Err(unsupported(format!(
                             "{name} in an event control on a class property"
                         )));

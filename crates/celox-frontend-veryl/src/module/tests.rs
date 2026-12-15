@@ -284,3 +284,310 @@ fn for_fold_group_port_sources_keep_initial_but_hide_scoped_updates() {
     assert!(sources.contains(&VarAtomBase::new(external_addr, 0, 7)));
     assert!(!sources.iter().any(|atom| atom.id == loop_addr));
 }
+
+#[test]
+fn direct_interpreter_preserves_veryl_reset_and_clock_configuration() {
+    use celox_design::{DomainKind, PortTypeKind};
+    use celox_frontend_core::direct::{Op, Stmt};
+    use veryl_metadata::{ClockType, ResetType};
+
+    let module = parse_top_module(
+        "module Top (clk: input clock, rst: input reset, q: output logic<8>, y: output logic<8>) {
+            always_ff { if_reset { q = '0; } else { q = q + 1; } }
+            assign y = {q[3:0], q[7:4]};
+        }",
+    );
+    let top = module.name;
+    let ir = Ir {
+        components: vec![Component::Module(module)],
+    };
+    for (reset_type, kind, edge_count) in [
+        (ResetType::AsyncLow, PortTypeKind::ResetAsyncLow, 2),
+        (ResetType::SyncHigh, PortTypeKind::ResetSyncHigh, 1),
+    ] {
+        let config = crate::BuildConfig {
+            clock_type: ClockType::NegEdge,
+            reset_type,
+            ..Default::default()
+        };
+        let plan = crate::direct::lower(&ir, &top, &config, true)
+            .unwrap()
+            .schedule()
+            .unwrap();
+        let (&reset, &clock) = plan.reset_clock_map.iter().next().unwrap();
+        assert_eq!(plan.variables[clock].kind, DomainKind::ClockNegedge);
+        assert_eq!(plan.variables[reset].type_kind, kind);
+        assert_eq!(plan.ff.len(), edge_count);
+        let [Stmt::Assign(_, value)] = plan.comb.as_slice() else {
+            panic!("expected a single combinational assignment");
+        };
+        assert!(matches!(&value.op, Op::Concat(parts) if parts.len() == 2));
+    }
+}
+
+#[test]
+fn direct_interpreter_reads_a_dynamic_bit_after_a_comb_dependency() {
+    use celox_frontend_core::direct::{Op, Stmt};
+
+    let module = parse_top_module(
+        "module Top (a: input logic<8>, i: input logic<3>, b: output logic<8>, q: output logic) {
+            assign b = ~a;
+            assign q = b[i];
+        }",
+    );
+    let top = module.name;
+    let ir = Ir {
+        components: vec![Component::Module(module)],
+    };
+    let plan = crate::direct::lower(&ir, &top, &crate::BuildConfig::default(), true)
+        .unwrap()
+        .schedule()
+        .unwrap();
+    let [Stmt::Assign(source, _), Stmt::Assign(_, value)] = plan.comb.as_slice() else {
+        panic!("expected two assignments");
+    };
+    assert!(
+        matches!(&value.op, Op::Slice(src, _) if matches!(src.op, Op::Read(v) if v == *source))
+    );
+}
+
+#[test]
+fn direct_interpreter_keeps_wide_array_elements_and_nested_selects_separate() {
+    use celox_frontend_core::direct::{Op, Stmt};
+
+    let module = parse_top_module(
+        "module Top (clk: input clock, d: input logic<70>[3], i: input logic<2>,
+                j: input logic<7>, q: output logic<70>[3], y: output logic<4>) {
+            always_ff (clk) { q[i] = d[i]; }
+            assign y = q[i][j-:4];
+        }",
+    );
+    let top = module.name;
+    let ir = Ir {
+        components: vec![Component::Module(module)],
+    };
+    let plan = crate::direct::lower(&ir, &top, &crate::BuildConfig::default(), true)
+        .unwrap()
+        .schedule()
+        .unwrap();
+    let [Stmt::Store(target, _, 70, rhs)] = plan.ff[0].1.as_slice() else {
+        panic!("expected one element write");
+    };
+    assert_eq!(plan.variables[*target].width, 210);
+    assert_eq!(plan.variables[*target].array_dims, [3]);
+    assert!(matches!(rhs.op, Op::Slice(..)));
+    let [Stmt::Assign(_, value)] = plan.comb.as_slice() else {
+        panic!("expected one indexed read");
+    };
+    assert!(matches!(&value.op, Op::Concat(parts) if parts.len() == 4
+        && parts.iter().all(|part| matches!(part.op, Op::Slice(..)))));
+}
+
+#[test]
+fn direct_interpreter_orders_blocking_assignments_and_static_part_writes() {
+    use celox_frontend_core::direct::Stmt;
+
+    let module = parse_top_module(
+        "module Top (d: input logic<8>, i: input logic<3>, q: output logic<8>, y: output logic) {
+            always_comb {
+                q[7:4] = d[3:0];
+                q[3:0] = d[7:4];
+                q[i] = 1'b1;
+                y = q[0];
+            }
+        }",
+    );
+    let top = module.name;
+    let ir = Ir {
+        components: vec![Component::Module(module)],
+    };
+    let plan = crate::direct::lower(&ir, &top, &crate::BuildConfig::default(), true)
+        .unwrap()
+        .schedule()
+        .unwrap();
+    let [Stmt::Block(body)] = plan.comb.as_slice() else {
+        panic!("expected a sequential block");
+    };
+    assert!(matches!(
+        body.as_slice(),
+        [
+            Stmt::Store(_, _, 4, _),
+            Stmt::Store(_, _, 4, _),
+            Stmt::Store(_, _, 1, _),
+            Stmt::Assign(..)
+        ]
+    ));
+}
+
+#[test]
+fn direct_interpreter_keeps_local_ff_assignments_visible_within_the_edge() {
+    use celox_frontend_core::direct::Stmt;
+    let module = parse_top_module(
+        "module Top (clk: input clock, d: input logic<8>, q: output logic<8>) {
+            always_ff (clk) {
+                let next_value: logic<8> = d + 1;
+                q = next_value;
+            }
+        }",
+    );
+    let top = module.name;
+    let ir = Ir {
+        components: vec![Component::Module(module)],
+    };
+    let plan = crate::direct::lower(&ir, &top, &crate::BuildConfig::default(), true)
+        .unwrap()
+        .schedule()
+        .unwrap();
+    assert!(matches!(
+        plan.ff[0].1.as_slice(),
+        [Stmt::Blocking(_), Stmt::Assign(..)]
+    ));
+}
+
+#[test]
+fn direct_interpreter_supports_constant_loop_induction_variables() {
+    use celox_frontend_core::direct::Stmt;
+    let module = parse_top_module(
+        "module Top (d: input logic<8>[4], q: output logic<8>[4]) {
+            always_comb {
+                for i in 0..4 {
+                    q[i] = ~d[i];
+                }
+            }
+        }",
+    );
+    let top = module.name;
+    let mut ir = Ir {
+        components: vec![Component::Module(module)],
+    };
+    crate::lower_constant_loops(&mut ir);
+    let plan = crate::direct::lower(&ir, &top, &crate::BuildConfig::default(), true)
+        .unwrap()
+        .schedule()
+        .unwrap();
+    assert!(matches!(plan.comb.as_slice(), [Stmt::Block(body)] if body.len() == 4));
+}
+
+#[test]
+fn direct_interpreter_binds_clock_fanout_and_cross_instance_dependencies() {
+    use celox_frontend_core::direct::Stmt;
+    let module = parse_top_module(
+        "module Stage (clk: input clock, d: input logic<8>, q: output logic<8>) {
+            always_ff (clk) { q = d; }
+        }
+        module Top (clk: input clock, d: input logic<8>, q: output logic<8>) {
+            var middle: logic<8>;
+            inst first: Stage (clk, d: d + 1, q: middle);
+            inst second: Stage (clk, d: middle, q);
+        }",
+    );
+    let top = module.name;
+    let ir = Ir {
+        components: vec![Component::Module(module)],
+    };
+    let plan = crate::direct::lower(&ir, &top, &crate::BuildConfig::default(), true)
+        .unwrap()
+        .schedule()
+        .unwrap();
+    assert_eq!(plan.instances.len(), 2);
+    assert_eq!(plan.ff.len(), 2);
+    assert_eq!(plan.ff[0].0, plan.ff[1].0);
+    assert_eq!(plan.aliases.len(), 2);
+    assert!(plan.ff[0].0 < plan.instances[0].first);
+    assert!(
+        plan.comb
+            .iter()
+            .all(|stmt| matches!(stmt, Stmt::Assign(..)))
+    );
+}
+
+#[test]
+fn direct_interpreter_compiles_clock_waits_without_expanding_the_cycles() {
+    use celox_design::RuntimeEventKind;
+    use celox_frontend_core::direct::Action;
+    let module = parse_top_module(
+        "module Counter (clk: input clock, rst: input reset, count: output logic<8>) {
+            always_ff {
+                if_reset { count = 0; }
+                else { count += 1; }
+            }
+        }
+        #[test(Top)]
+        module Top {
+            inst clk: $tb::clock_gen;
+            inst rst: $tb::reset_gen(clk);
+            var count: logic<8>;
+            inst dut: Counter (clk, rst, count);
+            initial {
+                rst.assert(2);
+                clk.next(1000000);
+                $assert(count == 8'd64);
+                $finish();
+            }
+        }",
+    );
+    let top = module.name;
+    let ir = Ir {
+        components: vec![Component::Module(module)],
+    };
+    let plan = crate::direct::lower(&ir, &top, &crate::BuildConfig::default(), true)
+        .unwrap()
+        .schedule()
+        .unwrap();
+    assert_eq!(plan.processes.len(), 1);
+    assert!(plan.processes[0].actions.len() < 32);
+    assert!(
+        plan.processes[0]
+            .actions
+            .iter()
+            .any(|action| matches!(action, Action::Jump(_)))
+    );
+    assert_eq!(plan.sites.len(), 2);
+    assert!(plan.sites[0].kind.is_fatal());
+    assert_eq!(plan.sites[1].kind, RuntimeEventKind::Finish);
+
+    use celox_frontend_core::direct::Request;
+    let host = crate::direct::lower_rtl(&ir, &top, &crate::BuildConfig::default(), true)
+        .unwrap()
+        .schedule()
+        .unwrap();
+    assert_eq!(host.processes[0].kind, celox_design::ProcessKind::Callable);
+    assert_eq!(host.sites.len(), 1);
+    assert!(host.sites[0].kind.is_fatal());
+    assert!(matches!(
+        host.processes[0].actions.as_slice(),
+        [
+            Action::Testbench(Request::Reset { cycles: 2, .. }),
+            Action::Testbench(Request::Next {
+                cycles: 1_000_000,
+                ..
+            }),
+            Action::Testbench(Request::Settle),
+            Action::Testbench(Request::Assert {
+                keep_going: false,
+                ..
+            }),
+            Action::Testbench(Request::Finish)
+        ]
+    ));
+}
+
+#[test]
+fn direct_interpreter_function_returns_do_not_retain_local_values() {
+    let module = parse_top_module(
+        "module Top (a: input logic<8>, y: output logic<8>) {
+            function add (x: input logic<8>) -> logic<8> {
+                if x == 8'd255 { return 0; }
+                return x + 1;
+            }
+            always_comb { y = add(a); }
+        }",
+    );
+    let top = module.name;
+    let ir = Ir {
+        components: vec![Component::Module(module)],
+    };
+    let plan = crate::direct::lower_rtl(&ir, &top, &crate::BuildConfig::default(), true)
+        .expect("function binding");
+    assert!(plan.schedule().is_some());
+}

@@ -380,6 +380,30 @@ impl Module {
     /// process, `Some(false)` converts it, and `Some(true)` additionally lets
     /// other Active work run between its body and its next implicit wait (4.7).
     pub fn run_comb_processes_with_deferred_rearm(
+        self,
+        run_at_time_zero: bool,
+        mut select: impl FnMut(usize, &CombProcess) -> Option<bool>,
+    ) -> Self {
+        self.run_implicit_processes(run_at_time_zero, |i, p| {
+            (p.kind == CombProcessKind::AlwaysStar)
+                .then(|| select(i, p))
+                .flatten()
+        })
+    }
+
+    /// Run selected always_comb and always_latch blocks at time zero and
+    /// suspend on their implicit sensitivity between activations.
+    pub fn run_comb_and_latch_processes(self, select: impl Fn(&CombProcess) -> bool) -> Self {
+        self.run_implicit_processes(true, |_, p| {
+            (matches!(
+                p.kind,
+                CombProcessKind::AlwaysComb | CombProcessKind::AlwaysLatch
+            ) && select(p))
+            .then_some(false)
+        })
+    }
+
+    fn run_implicit_processes(
         mut self,
         run_at_time_zero: bool,
         mut select: impl FnMut(usize, &CombProcess) -> Option<bool>,
@@ -389,9 +413,7 @@ impl Module {
             .into_iter()
             .enumerate()
         {
-            let selection = (process.kind == CombProcessKind::AlwaysStar)
-                .then(|| select(index, &process))
-                .flatten();
+            let selection = select(index, &process);
             let Some(defer_rearm) = selection else {
                 retained.push(process);
                 continue;
@@ -408,7 +430,7 @@ impl Module {
                     .collect();
                 Stmt::WaitImplicit {
                     reads,
-                    always_comb: false,
+                    always_comb: process.kind != CombProcessKind::AlwaysStar,
                 }
             };
             let mut body = Vec::new();

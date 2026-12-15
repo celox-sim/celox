@@ -392,7 +392,10 @@ fn merge(
 
 /// The parts of `module`'s variables that `expr` connects to, with the
 /// root name of each.
-fn actual_roots(expr: &sv::ir::Expr, module: &LoweredSvModule) -> Vec<(String, Option<RootRange>)> {
+fn actual_roots(
+    expr: &sv::ir::Expr,
+    module: &NetModule<impl Clone>,
+) -> Vec<(String, Option<RootRange>)> {
     match expr {
         sv::ir::Expr::Ident(name) => vec![(name.clone(), None)],
         sv::ir::Expr::Concat(parts) => parts
@@ -825,10 +828,10 @@ fn concat_contributions(
 /// original module, so the fixed point merges each elaborated net
 /// separately. Runs before the fixed point, and again for the
 /// children a split leaves shared between clones.
-fn split_shared_interconnect_specializations(
+fn split_shared_interconnect_specializations<M: Clone>(
     module_ids: &mut HashMap<LoweredSvModuleKey, ModuleId>,
-    modules: &mut HashMap<ModuleId, LoweredSvModule>,
-    clones: &mut HashMap<LoweredSvModuleKey, LoweredSvModule>,
+    modules: &mut HashMap<ModuleId, NetModule<M>>,
+    clones: &mut HashMap<LoweredSvModuleKey, NetModule<M>>,
     contributions: &mut HashMap<VarKey, Vec<Contribution>>,
     externals: &mut Vec<InstanceExternal>,
     edges: &mut Vec<Edge>,
@@ -996,15 +999,124 @@ fn split_shared_interconnect_specializations(
     }
 }
 
+/// The interconnect graph needs only declarations and instance connections.
+/// The compiled path carries its already lowered module through specialization.
+/// The interpreter resolves the same graph before it binds any expressions.
+#[derive(Clone)]
+pub(super) struct NetModule<M> {
+    pub(super) source: std::sync::Arc<sv::ir::Module>,
+    pub(super) variables: HashMap<SourceVarId, SvVariable>,
+    pub(super) signal_names: VariableNames,
+    pub(super) instances: Vec<LoweredSvInstance>,
+    pub(super) constants: HashMap<String, i128>,
+    pub(super) parameter_types: HashMap<String, (usize, bool)>,
+    pub(super) interconnect_names: HashSet<String>,
+    pub(super) interconnect_resolutions: HashMap<String, NetResolution>,
+    pub(super) interconnect_element_resolutions: HashMap<String, HashMap<usize, NetResolution>>,
+    pub(super) inout_driven_inside: HashSet<String>,
+    pub(super) body: M,
+}
+
+impl NetModule<LoweredSvModule> {
+    fn take(mut m: LoweredSvModule) -> Self {
+        Self {
+            source: m.source.clone(),
+            variables: std::mem::take(&mut m.variables),
+            signal_names: std::mem::take(&mut m.signal_names),
+            instances: std::mem::take(&mut m.instances),
+            constants: std::mem::take(&mut m.constants),
+            parameter_types: std::mem::take(&mut m.parameter_types),
+            interconnect_names: std::mem::take(&mut m.interconnect_names),
+            interconnect_resolutions: std::mem::take(&mut m.interconnect_resolutions),
+            interconnect_element_resolutions: std::mem::take(
+                &mut m.interconnect_element_resolutions,
+            ),
+            inout_driven_inside: std::mem::take(&mut m.inout_driven_inside),
+            body: m,
+        }
+    }
+
+    fn finish(self) -> LoweredSvModule {
+        let mut m = self.body;
+        m.variables = self.variables;
+        m.signal_names = self.signal_names;
+        m.instances = self.instances;
+        m.constants = self.constants;
+        m.parameter_types = self.parameter_types;
+        m.interconnect_names = self.interconnect_names;
+        m.interconnect_resolutions = self.interconnect_resolutions;
+        m.interconnect_element_resolutions = self.interconnect_element_resolutions;
+        m.inout_driven_inside = self.inout_driven_inside;
+        for name in m.interconnect_resolutions.keys() {
+            let Some(&id) = m.signal_names.get(name) else {
+                continue;
+            };
+            let Some(var) = m.variables.get(&id) else {
+                continue;
+            };
+            m.sim_module
+                .variables
+                .insert(id, var.to_symbolic_variable());
+            resize_initials(
+                id,
+                var.width,
+                m.sim_module
+                    .initial_memory_values
+                    .iter_mut()
+                    .chain(&mut m.sim_module.declaration_initial_memory_values),
+            );
+        }
+        m
+    }
+}
+
+pub(super) fn resize_initials<'a>(
+    id: SourceVarId,
+    width: usize,
+    initials: impl IntoIterator<Item = &'a mut InitialStateValue<SourceVarId>>,
+) {
+    let full = (BigUint::from(1u8) << width) - BigUint::from(1u8);
+    for initial in initials.into_iter().filter(|initial| initial.address == id) {
+        if let InitialStateData::Packed {
+            mask, written_mask, ..
+        } = &mut initial.data
+        {
+            *mask = full.clone();
+            *written_mask = full.clone();
+        }
+    }
+}
+
+pub(super) fn resolve_interconnects(
+    module_ids: &mut HashMap<LoweredSvModuleKey, ModuleId>,
+    modules: &mut HashMap<ModuleId, LoweredSvModule>,
+    clones: HashMap<LoweredSvModuleKey, LoweredSvModule>,
+) -> Result<(), sv::AnalyzerError> {
+    if modules.values().all(|m| m.interconnect_names.is_empty()) {
+        return Ok(());
+    }
+    let mut graph = modules
+        .drain()
+        .map(|(id, m)| (id, NetModule::take(m)))
+        .collect();
+    let clones = clones
+        .into_iter()
+        .map(|(key, m)| (key, NetModule::take(m)))
+        .collect();
+    resolve_types(module_ids, &mut graph, clones)?;
+    modules.extend(graph.into_iter().map(|(id, m)| (id, m.finish())));
+    Ok(())
+}
+
 /// Resolve every interconnect of the design to the type of its
 /// connections, rewriting the variables in place. See the module
 /// documentation. A clone of a specialization that `clones` has a lowering
 /// for, by its key, takes that lowering instead of a copy of the module it
 /// is made from.
-pub(super) fn resolve_interconnects(
+pub(super) fn resolve_types<M: Clone>(
     module_ids: &mut HashMap<LoweredSvModuleKey, ModuleId>,
-    modules: &mut HashMap<ModuleId, LoweredSvModule>,
-    mut clones: HashMap<LoweredSvModuleKey, LoweredSvModule>,
+    modules: &mut HashMap<ModuleId, NetModule<M>>,
+    mut clones: HashMap<LoweredSvModuleKey, NetModule<M>>,
 ) -> Result<(), sv::AnalyzerError> {
     if modules
         .values()
@@ -1035,7 +1147,7 @@ pub(super) fn resolve_interconnects(
         })
         .collect();
     let variable_of =
-        |modules: &HashMap<ModuleId, LoweredSvModule>, key: &VarKey| -> Option<SvVariable> {
+        |modules: &HashMap<ModuleId, NetModule<M>>, key: &VarKey| -> Option<SvVariable> {
             let module = modules.get(&key.0)?;
             let id = module.signal_names.get(&key.1)?;
             module.variables.get(id).cloned()
@@ -1105,7 +1217,7 @@ pub(super) fn resolve_interconnects(
                 Some((position, count)) => match array_element_connections(
                     &authored_connections,
                     None,
-                    child,
+                    (&child.signal_names, &child.variables),
                     position,
                     count,
                     &parent.variables,
@@ -1387,7 +1499,7 @@ pub(super) fn resolve_interconnects(
     }
     // Fixed point: an interconnect connected to another interconnect
     // contributes the type it has merged so far, and takes its peer's.
-    let elements_of = |modules: &HashMap<ModuleId, LoweredSvModule>, key: &VarKey| {
+    let elements_of = |modules: &HashMap<ModuleId, NetModule<M>>, key: &VarKey| {
         variable_of(modules, key).map_or(1, |variable| {
             variable.array_dims.iter().product::<usize>().max(1)
         })
@@ -1484,29 +1596,6 @@ pub(super) fn resolve_interconnects(
             } else {
                 ty.packed_ranges.clone()
             };
-            let symbolic = variable.to_symbolic_variable();
-            module.sim_module.variables.insert(var_id, symbolic);
-            let full = (BigUint::from(1u8) << ty.width) - BigUint::from(1u8);
-            for initial in module
-                .sim_module
-                .initial_memory_values
-                .iter_mut()
-                .chain(
-                    module
-                        .sim_module
-                        .declaration_initial_memory_values
-                        .iter_mut(),
-                )
-                .filter(|initial| initial.address == var_id)
-            {
-                if let InitialStateData::Packed {
-                    mask, written_mask, ..
-                } = &mut initial.data
-                {
-                    *mask = full.clone();
-                    *written_mask = full.clone();
-                }
-            }
         }
         if !scales.is_empty() {
             for instance in &mut module.instances {
@@ -1524,4 +1613,18 @@ pub(super) fn resolve_interconnects(
         }
     }
     Ok(())
+}
+
+/// Whether `expr` reads a generic interconnect variable of the parent
+/// (6.6.8): its bits already carry the connected port's type, so a real
+/// port connected through it exchanges raw bits, not a converted value.
+pub(super) fn reads_interconnect(expr: &sv::ir::Expr, connected: &impl Fn(&str) -> bool) -> bool {
+    match expr {
+        sv::ir::Expr::Ident(name) => connected(name),
+        sv::ir::Expr::Select { expr, .. }
+        | sv::ir::Expr::Resize { expr, .. }
+        | sv::ir::Expr::Unary { expr, .. } => reads_interconnect(expr, connected),
+        sv::ir::Expr::Concat(parts) => parts.iter().any(|part| reads_interconnect(part, connected)),
+        _ => false,
+    }
 }
