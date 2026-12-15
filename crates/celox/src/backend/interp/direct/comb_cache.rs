@@ -52,6 +52,8 @@ pub(in crate::backend::interp) struct Cache {
     native: schedule::NativePass,
     #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
     clocks: Vec<Option<clock::Clock>>,
+    #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+    ports: Vec<clock::port::Port>,
     pending: Vec<u64>,
     dirty: Vec<usize>,
     rescan: bool,
@@ -644,6 +646,8 @@ impl Cache {
     }
 
     pub(super) fn bind_writes(program: &mut Program) {
+        #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+        Self::bind_ports(program);
         let cache = &program.cache;
         if cache.words.is_empty() {
             return;
@@ -791,6 +795,8 @@ impl Cache {
 
     fn track_range(&mut self, offset: usize, len: usize) {
         self.waits.written(offset, len);
+        #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+        self.mark_ports(offset, len);
         if self.rescan || len == 0 || self.words.last().is_none_or(|last| offset / 8 > last.index) {
             return;
         }
@@ -841,6 +847,8 @@ impl Cache {
     }
 
     pub(super) fn refresh(&mut self, memory: &MemoryImage) {
+        #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+        self.mark_ports(0, usize::MAX);
         self.waits.record(Readers::ALL);
         let image = memory.as_slice();
         for range in &self.runs {
