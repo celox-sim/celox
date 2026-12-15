@@ -1322,6 +1322,39 @@ fn queued_nonblocking_pulses_trigger_flip_flops() {
     }
 }
 
+#[test]
+fn indexed_nbas_preserve_a_clock_pulse_among_unrelated_writes() {
+    for four_state in [false, true] {
+        let mut d = Design::new("IndexedNbaPulse", four_state);
+        let clk = d.internal("clk", 1, 0);
+        let ffs = d.output("ffs", 8, 0);
+        d.counter(ffs, clk);
+        let one = d.constant(1, 1);
+        let zero = d.constant(0, 1);
+        // Cross the static wait index threshold with simultaneous NBA producers.
+        for i in 0..32 {
+            let data = d.internal(&format!("data{i}"), 1, 0);
+            let body = vec![d.delay(1), d.nonblocking(data, one)];
+            d.module.process(body).unwrap();
+        }
+        let side = d.output("side", 1, 0);
+        let body = vec![
+            d.delay(1),
+            d.nonblocking(clk, one),
+            d.nonblocking(side, one),
+            d.nonblocking(clk, zero),
+        ];
+        d.module.process(body).unwrap();
+        let artifact = d.finish();
+        on_every_backend!(builder(&artifact, four_state), |sim| {
+            sim.run_until(2).unwrap();
+            assert_eq!(value(&mut sim, "side"), 1);
+            assert_eq!(value(&mut sim, "clk"), 0);
+            assert_eq!(value(&mut sim, "ffs"), 1);
+        });
+    }
+}
+
 /// A combinational process overwrites part of what it assigned.
 fn comb_override(four_state: bool) -> FrontendArtifact {
     let mut d = Design::new("CombOverride", four_state);
