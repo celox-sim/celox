@@ -5206,3 +5206,91 @@ fn direct_sparse_driver_compiles_parallel_slices_as_one_assignment() {
         }
     }
 }
+
+#[test]
+#[cfg(target_arch = "x86_64")]
+fn direct_sparse_staged_nbas_preserve_site_order_and_rearm_after_restore() {
+    let mut source = String::from(
+        "`timescale 1ns/1ns
+        module Top(input logic cold, enable, input logic [7:0] d, output logic [7:0] q, prev);
+          bit clk;
+          always #1 clk = ~clk;
+          always @(posedge clk or negedge clk) begin
+            prev <= q;
+            q <= d;
+            if (enable) q[3:0] <= ~d[3:0];
+            else q[7:4] <= d[3:0];
+          end ",
+    );
+    for i in 0..4096 {
+        source.push_str(&format!("wire w{i} = ~cold;"));
+    }
+    for i in 0..64 {
+        source.push_str(&format!(
+            "bit r{i}; initial begin @(posedge cold); r{i}=1; end "
+        ));
+    }
+    source.push_str("endmodule");
+    let make = || {
+        crate::Simulation::from_sv_sources(
+            vec![(source.as_str(), std::path::Path::new("staged_nbas.sv"))],
+            "Top",
+        )
+        .four_state(true)
+    };
+    let mut sim = make().build_tiered().unwrap();
+    let mut reference = make().build_interpreter().unwrap();
+    let calls = |sim: &crate::Simulation<TieredBackend>| {
+        let Phase::Interpreting(Some(interp)) = &sim.simulator.backend.phase else {
+            panic!("expected sparse scheduler");
+        };
+        interp.staged_calls()
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let mut time = 0u64;
+    while calls(&sim) < 2 {
+        time += 8;
+        sim.run_until(time).unwrap();
+        reference.run_until(time).unwrap();
+        assert!(
+            time < 100000 && std::time::Instant::now() < deadline,
+            "{:?}",
+            sim.hotspot_stats()
+        );
+    }
+    let saved = sim.checkpoint().unwrap();
+    let plain = reference.checkpoint().unwrap();
+    for _ in 0..2 {
+        let before = calls(&sim);
+        for (i, (sel, data, mask)) in [
+            (0u8, 0x3cu8, 0u8),
+            (1, 0xa5, 0xf0),
+            (1, 0, 0x0f),
+            (0, 0x19, 0xf1),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            sim.simulator.set(sim.signal("enable"), sel);
+            sim.simulator
+                .set_four_state(sim.signal("d"), data.into(), mask.into());
+            reference.simulator.set(reference.signal("enable"), sel);
+            reference
+                .simulator
+                .set_four_state(reference.signal("d"), data.into(), mask.into());
+            let now = time + i as u64 + 1;
+            sim.run_until(now).unwrap();
+            reference.run_until(now).unwrap();
+            for name in ["prev", "q"] {
+                assert_eq!(
+                    sim.get_four_state(sim.signal(name)),
+                    reference.get_four_state(reference.signal(name)),
+                    "{name} at {now}"
+                );
+            }
+        }
+        assert!(calls(&sim) >= before + 4);
+        sim.restore(&saved).unwrap();
+        reference.restore(&plain).unwrap();
+    }
+}

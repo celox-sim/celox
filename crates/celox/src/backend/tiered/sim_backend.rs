@@ -240,6 +240,17 @@ impl SimBackend for TieredBackend {
         }
     }
 
+    fn stage_wait_updates(&mut self, index: usize) -> Option<Result<u64, SimulatorErrorCode>> {
+        let Phase::Interpreting(Some(i)) = &mut self.phase else {
+            return None;
+        };
+        let result = i.stage_wait_updates(index)?;
+        // The whole iteration ran in the current image. Adoption is safe
+        // again between scheduler evaluations.
+        self.count_evaluation_for_current_tier();
+        Some(result)
+    }
+
     fn process_rearms_first_wait(&self, index: usize) -> bool {
         matches!(&self.phase,Phase::Interpreting(Some(i)) if i.process_rearms_first_wait(index))
     }
