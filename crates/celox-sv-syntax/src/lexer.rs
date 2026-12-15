@@ -63,13 +63,52 @@ pub(crate) fn lex_quoted(sources: &SourceMap, file: FileId) -> Result<Vec<Token>
 fn lex_with_context(
     sources: &SourceMap,
     file: FileId,
-    mut macro_quote: bool,
+    macro_quote: bool,
 ) -> Result<Vec<Token>, Error> {
     let source = &sources.file(file).text;
+    // Large generated files contain hundreds of thousands of tokens. A
+    // count-only pass avoids copying the whole array during growth and
+    // doesn't over-reserve for comments, strings or whitespace.
+    let capacity = if !macro_quote && source.len() >= 256 * 1024 {
+        check(sources, file)?
+    } else {
+        (source.len() / 2).min(16_384)
+    };
+    let mut tokens = Vec::with_capacity(capacity);
+    scan(sources, file, macro_quote, |kind, start, at| {
+        tokens.push(Token {
+            kind,
+            text: source[start..at].to_owned(),
+            origin: Origin {
+                spelling: Span {
+                    file,
+                    start,
+                    end: at,
+                },
+                expansion: None,
+            },
+            contributors: Vec::new(),
+            disabled_macros: Vec::new(),
+        });
+    })?;
+    Ok(tokens)
+}
+
+/// Check even discarded input with exactly the same lexical rules.
+pub(crate) fn check(sources: &SourceMap, file: FileId) -> Result<usize, Error> {
+    let mut count = 0;
+    scan(sources, file, false, |_, _, _| count += 1)?;
+    Ok(count)
+}
+
+fn scan(
+    sources: &SourceMap,
+    file: FileId,
+    mut macro_quote: bool,
+    mut emit: impl FnMut(TokenKind, usize, usize),
+) -> Result<(), Error> {
+    let source = &sources.file(file).text;
     let bytes = source.as_bytes();
-    // Punctuation and whitespace each occupy a token. Bound the initial
-    // reservation for sources dominated by comments or long literals.
-    let mut tokens = Vec::with_capacity((bytes.len() / 2).min(16_384));
     let mut at = 0;
     while at < bytes.len() {
         let start = at;
@@ -306,22 +345,9 @@ fn lex_with_context(
                 ));
             }
         };
-        tokens.push(Token {
-            kind,
-            text: source[start..at].to_owned(),
-            origin: Origin {
-                spelling: Span {
-                    file,
-                    start,
-                    end: at,
-                },
-                expansion: None,
-            },
-            contributors: Vec::new(),
-            disabled_macros: Vec::new(),
-        });
+        emit(kind, start, at);
     }
-    Ok(tokens)
+    Ok(())
 }
 
 fn based_number(bytes: &[u8], apostrophe: usize) -> usize {

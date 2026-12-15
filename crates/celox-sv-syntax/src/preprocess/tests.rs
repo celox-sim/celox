@@ -36,6 +36,10 @@ fn parser_tokens_preserve_spelling_expansions_and_source_locations() {
             "/* `timescale 1ns/1ns */ \"`timescale text\"",
             "`timescale\t1ps/1ps\n`default_nettype none\n`resetall\n",
             "`line 42 \"logical.sv\" 0\nmodule m; endmodule",
+            "/* `line 2 */ \"inside `line text\" \n// `line bad\n",
+            "`line 10 \"a.sv\" 0\r\nwire x;\n  `line 2 \"b.sv\" 1\nwire y;\n",
+            "wire x; // end\rwire y;\n",
+            "module plain; wire \\data ; /* keep */ endmodule // EOF",
             "`include \"ignored.svh\"\n`define W 8\n",
             "`ifdef W\nmodule n; wire [`W-1:0] data; endmodule\n`endif",
         ] {
@@ -67,10 +71,20 @@ fn parser_tokens_preserve_lexical_and_directive_errors() {
         "`timescale 1ns/1ns\n/* unterminated",
         "`timescale_unknown 1ns/1ps",
         "`line 0 \"bad.sv\" 0",
+        "wire a; `line 2 \"b.sv\" 0",
+        "`line 6 \"b.sv\" 2 /* bad */",
+        "module broken; /* missing end",
         "`pragma // missing name",
         "`ifdef UNFINISHED\n",
         "``",
     ] {
+        assert_eq!(
+            Preprocessor::default()
+                .preprocess_text(code, path)
+                .unwrap_err(),
+            Preprocessor::default().preprocess(code, path).unwrap_err(),
+            "{code}"
+        );
         assert_eq!(
             Preprocessor::default()
                 .parser_tokens(code, path)
@@ -651,4 +665,18 @@ fn includes_ignore_trailing_semicolons_with_a_warning() {
             .contains("expected only an include filename"),
         "{error}"
     );
+}
+
+#[test]
+fn large_plain_source_preserves_comments_and_tokens() {
+    let code = format!(
+        "/* {} */\nmodule m; wire w; endmodule",
+        "text".repeat(65536)
+    );
+    let path = Path::new("generated.sv");
+    let mut pp = Preprocessor::default();
+    let tokens = pp.parser_tokens(&code, path).unwrap();
+    assert_eq!(tokens[0].kind, TokenKind::Comment);
+    assert_eq!(tokens.last().unwrap().text, "endmodule");
+    assert_eq!(pp.preprocess_text(&code, path).unwrap().0, code);
 }
