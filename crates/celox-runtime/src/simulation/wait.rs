@@ -932,7 +932,8 @@ impl Waiters {
 /// Neither this index nor its snapshots are part of checkpoint state.
 #[derive(Default)]
 pub(super) struct WaitScan {
-    words: Vec<(usize, u64)>,
+    runs: Vec<(usize, usize)>,
+    previous: Vec<[u8; 8]>,
     starts: Vec<usize>,
     users: Vec<(usize, u64)>,
     pending: Vec<u64>,
@@ -977,8 +978,29 @@ impl WaitScan {
             }
         }
         subscriptions.sort_unstable();
+        let mut end = 0;
         for word in subscriptions.chunk_by(|a, b| a.0 == b.0) {
-            scan.words.push((word[0].0 * 8, 0));
+            // Resolve the partial tail once. All other comparisons can
+            // read whole words, regardless of the backend's alignment.
+            if word[0].0 >= state.storage_words().len() {
+                for &(_, block, mask) in word {
+                    scan.always[block] |= mask;
+                }
+                continue;
+            }
+            // Adjacent sources are sampled together. Bound the amount
+            // of work needed to locate a change within one run.
+            let index = word[0].0;
+            if end != index
+                || scan
+                    .runs
+                    .last()
+                    .is_none_or(|&(start, _)| index - start == 32)
+            {
+                scan.runs.push((index, scan.previous.len()));
+            }
+            end = index + 1;
+            scan.previous.push([0; 8]);
             scan.starts.push(scan.users.len());
             for block in word.chunk_by(|a, b| a.1 == b.1) {
                 scan.users
@@ -986,6 +1008,7 @@ impl WaitScan {
             }
         }
         scan.starts.push(scan.users.len());
+        scan.runs.push((end, scan.previous.len()));
         scan
     }
 
@@ -1000,12 +1023,22 @@ impl WaitScan {
     }
 
     fn visit(&mut self, state: &StateView<'_>, driven_only: bool, mut visit: impl FnMut(usize)) {
-        for (i, (offset, last)) in self.words.iter_mut().enumerate() {
-            let current = state.storage_word(*offset);
-            if *last != current {
-                *last = current;
-                for &(block, mask) in &self.users[self.starts[i]..self.starts[i + 1]] {
-                    self.pending[block] |= mask;
+        let image = state.storage_words();
+        for pair in self.runs.windows(2) {
+            let (offset, start) = pair[0];
+            let end = pair[1].1;
+            let current = &image[offset..offset + (end - start)];
+            let previous = &mut self.previous[start..end];
+            if current == previous {
+                continue;
+            }
+            for (index, (last, &value)) in previous.iter_mut().zip(current).enumerate() {
+                if *last != value {
+                    *last = value;
+                    let i = start + index;
+                    for &(block, mask) in &self.users[self.starts[i]..self.starts[i + 1]] {
+                        self.pending[block] |= mask;
+                    }
                 }
             }
         }

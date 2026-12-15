@@ -1157,3 +1157,27 @@ fn direct_sv_recursive_children_capture_each_return_at_runtime() {
         sim.restore(&checkpoint).unwrap();
     }
 }
+
+#[test]
+fn direct_wait_rearms_between_coincident_nba_and_clocked_update() {
+    let source = "`timescale 1ns/1ns
+        module Top(output bit [7:0] wakes);
+          bit clk, pending, q;
+          always #2 clk <= ~clk;
+          always_ff @(posedge clk) q <= ~q;
+          initial #17 pending <= #1 1;
+          initial forever begin @(pending or q); wakes++; end
+        endmodule";
+    let mut sim =
+        crate::Simulation::from_sv_sources(vec![(source, std::path::Path::new("rearm.sv"))], "Top")
+            .four_state(true)
+            .build_interpreter()
+            .unwrap();
+    let wakes = sim.signal("wakes");
+    sim.run_until(17).unwrap();
+    assert_eq!(sim.get(wakes), 4u8.into());
+    // At 18 the pending write and clock publish together. The wait
+    // runs and rearms before q publishes in the next NBA iteration.
+    sim.run_until(19).unwrap();
+    assert_eq!(sim.get(wakes), 6u8.into());
+}
