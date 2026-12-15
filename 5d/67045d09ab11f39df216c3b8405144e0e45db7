@@ -1,6 +1,1 @@
-Revision history for #5680:
-
-rev 2 (content) 2026-12-15 07:18 UTC — Preserve wide integer bits and round once in the new master floating-point cases.
-rev 1 (initial) 2026-12-15 07:18 UTC
-
-<!-- mergify-revision-data: {"schema_version":1,"pull_number":5680,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"9a62b70e9633caec1ca464fe8399af47973b27af","timestamp_iso":"2026-12-15T07:18:45Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"9a62b70e9633caec1ca464fe8399af47973b27af","new_sha":"5d67045d09ab11f39df216c3b8405144e0e45db7","timestamp_iso":"2026-12-15T07:18:45Z","reason":"Preserve wide integer bits and round once in the new master floating-point cases.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/9a62b70e9633caec1ca464fe8399af47973b27af...5d67045d09ab11f39df216c3b8405144e0e45db7"}]} -->
+Publish celox-frontend-core after the new celox-testbench dependency as required by the CI publication-order test.
