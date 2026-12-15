@@ -238,7 +238,7 @@ impl Schedule {
         drivers: impl Iterator<Item = (usize, &'a Driver<'b>)> + Clone,
         budget: usize,
     ) -> Option<usize> {
-        let page = self.builder().build(drivers, budget)?;
+        let page = self.builder().build(drivers, budget, false)?;
         self.install(page, budget)
     }
 
@@ -294,12 +294,24 @@ pub struct PreparedPage {
 
 impl PageBuilder {
     pub fn prepare(self, drivers: &[(usize, Driver<'_>)], budget: usize) -> Option<PreparedPage> {
-        self.build(drivers.iter().map(|(i, d)| (*i, d)), budget)
+        self.build(drivers.iter().map(|(i, d)| (*i, d)), budget, false)
+    }
+    /// Prepare assignments whose neighbors have their own write barriers.
+    /// When a single snapshot covers an entire packed output, update just
+    /// its bytes and notify listeners of those bits. Other bytes retain
+    /// their previous values until their writer reconciles them.
+    pub fn prepare_assignments(
+        self,
+        drivers: &[(usize, Driver<'_>)],
+        budget: usize,
+    ) -> Option<PreparedPage> {
+        self.build(drivers.iter().map(|(i, d)| (*i, d)), budget, true)
     }
     fn build<'a, 'b: 'a>(
         self,
         drivers: impl Iterator<Item = (usize, &'a Driver<'b>)> + Clone,
         budget: usize,
+        assignments: bool,
     ) -> Option<PreparedPage> {
         let mut previous = None;
         for (i, d) in drivers.clone() {
@@ -313,7 +325,7 @@ impl PageBuilder {
             bytes,
             miss: stop,
             offsets,
-        } = assemble(drivers).ok()?;
+        } = assemble(drivers, assignments).ok()?;
         if bytes.len() > budget {
             return None;
         }
@@ -338,6 +350,7 @@ struct Page {
 
 fn assemble<'a, 'b: 'a>(
     drivers: impl Iterator<Item = (usize, &'a Driver<'b>)>,
+    assignments: bool,
 ) -> Result<Page, encode::Error> {
     let mut a = encode::assembler()?;
     let mut search = a.create_label();
@@ -408,8 +421,11 @@ fn assemble<'a, 'b: 'a>(
         for &(block, bits) in d.activity {
             update(&mut a, qword_ptr(r15 + (block * 8) as i32), bits)?;
         }
+        // The scalar emitter leaves the packed store in rax. Clearing
+        // the selected bit and marking waiters use rdx as scratch.
+        let packed = if assignments { Packed::bind(d) } else { None };
         for w in &d.writes {
-            observe(&mut a, w, i)?;
+            observe(&mut a, w, i, packed)?;
         }
         if drivers.peek().is_some_and(|(next, _)| *next == i + 1) {
             a.cmp(rbx, limit)?;
@@ -451,14 +467,89 @@ fn update(a: &mut CodeAssembler, word: AsmMemoryOperand, bits: u64) -> Result<()
     }
 }
 
-fn observe(a: &mut CodeAssembler, w: &Watch, index: usize) -> Result<(), IcedError> {
+#[derive(Clone, Copy)]
+struct Packed {
+    offset: usize,
+    bytes: usize,
+}
+
+impl Packed {
+    fn bind(driver: &Driver<'_>) -> Option<Self> {
+        let [watch] = driver.writes.as_slice() else {
+            return None;
+        };
+        let out = match &driver.action.0 {
+            Body::Scalar(..) => return None,
+            Body::Expression(_, out) | Body::Wire(_, out) => out,
+        };
+        let bytes = usize::from(out.width.div_ceil(8)) * (1 + usize::from(out.four_state));
+        let offset = out.offset % 8;
+        if !bytes.is_power_of_two() || out.offset / 8 != watch.word || offset + bytes > 8 {
+            return None;
+        }
+        // A transition counter can be adjacent to the signal. In that
+        // case the whole-word comparison must include it as well.
+        let start = watch.word * 8;
+        if [out.changes, out.rises, out.falls]
+            .into_iter()
+            .flatten()
+            .any(|c| c.offset < start + 8 && c.offset + if c.four_state { 8 } else { 4 } > start)
+        {
+            return None;
+        }
+        Some(Self { offset, bytes })
+    }
+}
+
+fn observe(
+    a: &mut CodeAssembler,
+    w: &Watch,
+    index: usize,
+    packed: Option<Packed>,
+) -> Result<(), IcedError> {
     let mut same = a.create_label();
-    let prior = qword_ptr(r14 + (w.snapshot * 8) as i32);
-    a.mov(rax, qword_ptr(r12 + (w.word * 8) as i32))?;
-    a.mov(rdx, rax)?;
-    a.xor(rax, prior)?;
-    a.jz(same)?;
-    a.mov(prior, rdx)?;
+    let base = r14 + (w.snapshot * 8) as i32;
+    let (shift, cover) = if let Some(Packed { offset, bytes }) = packed
+        && bytes < 8
+    {
+        let prior = base + offset as i32;
+        // Read the previous value at exactly the width just stored.
+        // The xor leaves a zero-extended delta in edx.
+        match bytes {
+            1 => {
+                a.movzx(edx, byte_ptr(prior))?;
+                a.xor(dl, al)?;
+            }
+            2 => {
+                a.movzx(edx, word_ptr(prior))?;
+                a.xor(dx, ax)?;
+            }
+            4 => {
+                a.mov(edx, dword_ptr(prior))?;
+                a.xor(edx, eax)?;
+            }
+            _ => unreachable!(),
+        }
+        a.jz(same)?;
+        match bytes {
+            1 => a.mov(byte_ptr(prior), al)?,
+            2 => a.mov(word_ptr(prior), ax)?,
+            4 => a.mov(dword_ptr(prior), eax)?,
+            _ => unreachable!(),
+        }
+        a.mov(eax, edx)?;
+        (offset * 8, (1u64 << (bytes * 8)) - 1)
+    } else {
+        let prior = qword_ptr(base);
+        if packed.is_none() {
+            a.mov(rax, qword_ptr(r12 + (w.word * 8) as i32))?;
+        }
+        a.mov(rdx, rax)?;
+        a.xor(rax, prior)?;
+        a.jz(same)?;
+        a.mov(prior, rdx)?;
+        (0, u64::MAX)
+    };
     for s in &w.listeners {
         // A driver which reads its own output is never admitted by the
         // scheduler. Preserve other producers of the same destination.
@@ -466,17 +557,22 @@ fn observe(a: &mut CodeAssembler, w: &Watch, index: usize) -> Result<(), IcedErr
         if s.block == index / 64 {
             bits &= !(1u64 << (index % 64));
         }
-        if bits == 0 {
+        let mask = (s.mask >> shift) & cover;
+        if bits == 0 || mask == 0 {
             continue;
         }
         let mut skip = a.create_label();
-        if s.mask != u64::MAX {
-            a.mov(rdx, s.mask)?;
-            a.test(rax, rdx)?;
+        if mask != cover {
+            if mask <= u32::MAX as u64 {
+                a.test(eax, mask as u32)?;
+            } else {
+                a.mov(rdx, mask)?;
+                a.test(rax, rdx)?;
+            }
             a.jz(skip)?;
         }
         update(a, qword_ptr(r13 + (s.block * 8) as i32), bits)?;
-        if s.mask != u64::MAX {
+        if mask != cover {
             a.set_label(&mut skip)?;
             a.nop()?;
         }
@@ -571,6 +667,61 @@ mod tests {
             // All set bits are outside the destination. Neither the data
             // nor the X/Z mask should change or notify a listener.
             assert_eq!(state, [0; 2], "width {width}");
+            assert_eq!(pending, [0]);
+        }
+    }
+
+    #[test]
+    fn packed_comparison_keeps_neighboring_snapshots_and_shifts_listener_masks() {
+        for (width, offset, four) in [
+            (1, 7, false),
+            (8, 5, true),
+            (13, 3, true),
+            (32, 0, true),
+            (64, 0, false),
+        ] {
+            let out = Output {
+                offset: 8 + offset,
+                width,
+                four_state: four,
+                ..bit(8)
+            };
+            let plane = width.div_ceil(8);
+            let shift = 8 * offset;
+            let mask = if four { 1u64 << (8 * plane) } else { 0 };
+            let expected = (mask | 1) << shift;
+            let action = Action::expression(vec![Constant(1, u64::from(four))], out);
+            let mut d = driver(0, action, expected, 0, 2);
+            d.writes[0].listeners.extend([
+                Listener {
+                    mask: 2 << shift,
+                    block: 0,
+                    bits: 4,
+                },
+                Listener {
+                    mask: 1,
+                    block: 0,
+                    bits: 8,
+                },
+            ]);
+            let mut pass = Schedule::new(4, image(1)).unwrap();
+            let page = pass
+                .builder()
+                .prepare_assignments(&[(0, d)], 16384)
+                .unwrap();
+            pass.install(page, 16384).unwrap();
+            let mut state = [0, if offset == 0 { 0 } else { 1 }];
+            let mut previous = [0];
+            let mut pending = [1];
+            let progress = pass
+                .run(&mut state, &mut pending, &mut previous, &mut [0], 0, 4)
+                .unwrap();
+            assert_eq!((progress.calls, progress.cursor), (1, 1));
+            assert_eq!(pending, [if offset == 0 { 10 } else { 2 }]);
+            assert_eq!(previous, [expected]);
+            pending = [1];
+            pass.run(&mut state, &mut pending, &mut previous, &mut [0], 0, 4)
+                .unwrap();
             assert_eq!(pending, [0]);
         }
     }
