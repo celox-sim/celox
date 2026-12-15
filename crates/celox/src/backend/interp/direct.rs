@@ -2985,6 +2985,25 @@ impl Program {
     }
 
     pub(super) fn active_writes(&self, index: usize) -> Option<Vec<SignalRef>> {
+        // The scheduler also needs to cover the effects of the host
+        // request before the process resumes.
+        if self
+            .kernels
+            .get(index)?
+            .process
+            .actions
+            .iter()
+            .any(|a| matches!(a, Action::Host(_)))
+        {
+            return None;
+        }
+        self.kernel_writes(index)
+    }
+
+    // The direct cache tracks writes of the kernel itself. A host request
+    // returns control to the scheduler with the program reinstalled in
+    // the backend. Its subsequent writes go through the host barriers.
+    fn kernel_writes(&self, index: usize) -> Option<Vec<SignalRef>> {
         use comb_cache::{pure, statement};
         fn sampled<T>(operand: &Sample<T>) -> bool {
             match operand {
@@ -3005,7 +3024,8 @@ impl Program {
                     if sampled(pos) && sampled(delay) && pure(e) => {}
                 Action::IfFalse(e, _) if pure(e) => {}
                 Action::Emit(_, args) if args.iter().all(pure) => {}
-                Action::Wait(_)
+                Action::Host(_)
+                | Action::Wait(_)
                 | Action::Jump(_)
                 | Action::Delay(_)
                 | Action::DeferActive
