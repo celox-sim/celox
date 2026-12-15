@@ -355,8 +355,8 @@ impl<B: SimBackend> SimulationState<B> {
             let mut values = num_bigint::BigUint::default();
             let mut unknowns = num_bigint::BigUint::default();
             for (bit, &id) in scheduler.events.iter().enumerate() {
-                values.set_bit(bit as u64, self.last_clock_values.contains(id));
-                unknowns.set_bit(bit as u64, self.last_clock_unknown.contains(id));
+                values.set_bit(bit as u64, self.last_level(id) & 1 != 0);
+                unknowns.set_bit(bit as u64, self.last_level(id) & LEVEL_UNKNOWN != 0);
             }
             backend.set_wide(scheduler.levels, values);
             backend.set_wide(scheduler.unknown_levels, unknowns);

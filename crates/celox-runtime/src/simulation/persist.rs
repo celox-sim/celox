@@ -3,6 +3,7 @@
 use std::{cmp::Reverse, collections::BinaryHeap};
 
 use bit_set::BitSet;
+use celox_design::edges::LEVEL_UNKNOWN;
 
 use super::{ProcessWakeup, SimulationState};
 use crate::{
@@ -12,6 +13,34 @@ use crate::{
 };
 
 impl<B: SimBackend> SimulationState<B> {
+    // Snapshots and schedule files still carry two sets of event IDs.
+    fn sampled_events(&self, bit: u8) -> impl Iterator<Item = usize> + '_ {
+        self.last_levels
+            .iter()
+            .enumerate()
+            .filter_map(move |(id, level)| (level & bit != 0).then_some(id))
+    }
+
+    fn restore_samples(
+        &mut self,
+        high: impl Iterator<Item = usize>,
+        unknown: impl Iterator<Item = usize>,
+    ) {
+        self.last_levels.fill(0);
+        for id in high {
+            if let Some(level) = self.last_levels.get_mut(id) {
+                *level = 1;
+            }
+        }
+        if self.four_state {
+            for id in unknown {
+                if let Some(level) = self.last_levels.get_mut(id) {
+                    *level |= LEVEL_UNKNOWN;
+                }
+            }
+        }
+    }
+
     /// Capture the mutable scheduling state: time, pending events, clocks and
     /// the clock values edge detection compares against.
     pub fn snapshot(&self) -> SimulationSnapshot<B> {
@@ -19,8 +48,8 @@ impl<B: SimBackend> SimulationState<B> {
             time: self.scheduler.time,
             clocks: self.scheduler.clocks.clone(),
             event_queue: self.scheduler.event_queue.clone(),
-            last_clock_values: self.last_clock_values.clone(),
-            last_clock_unknown: self.last_clock_unknown.clone(),
+            last_clock_values: self.sampled_events(1).collect(),
+            last_clock_unknown: self.sampled_events(LEVEL_UNKNOWN).collect(),
             process_wakeups: self.process_wakeups.clone(),
             process_state: self.process_state.clone(),
             declarations_pending: self.declarations_pending,
@@ -55,10 +84,10 @@ impl<B: SimBackend> SimulationState<B> {
         self.scheduler.time = snapshot.time;
         self.scheduler.clocks.clone_from(&snapshot.clocks);
         self.scheduler.event_queue = event_queue;
-        self.last_clock_values
-            .clone_from(&snapshot.last_clock_values);
-        self.last_clock_unknown
-            .clone_from(&snapshot.last_clock_unknown);
+        self.restore_samples(
+            snapshot.last_clock_values.iter(),
+            snapshot.last_clock_unknown.iter(),
+        );
         self.process_wakeups.clone_from(&snapshot.process_wakeups);
         self.process_state.clone_from(&snapshot.process_state);
         self.rebuild_activation_models();
@@ -132,10 +161,9 @@ impl<B: SimBackend> SimulationState<B> {
                 }
                 periodic
             },
-            high_events: self.last_clock_values.iter().map(|id| events[id]).collect(),
+            high_events: self.sampled_events(1).map(|id| events[id]).collect(),
             unknown_events: self
-                .last_clock_unknown
-                .iter()
+                .sampled_events(LEVEL_UNKNOWN)
                 .map(|id| events[id])
                 .collect(),
             process_wakeups: {
@@ -181,16 +209,10 @@ impl<B: SimBackend> SimulationState<B> {
             }
         }
         self.scheduler.event_queue = events.into_iter().collect();
-        self.last_clock_values.make_empty();
-        for event in parts.high_events {
-            self.last_clock_values.insert(event.id());
-        }
-        self.last_clock_unknown.make_empty();
-        if self.four_state {
-            for event in parts.unknown_events {
-                self.last_clock_unknown.insert(event.id());
-            }
-        }
+        self.restore_samples(
+            parts.high_events.into_iter().map(|e| e.id()),
+            parts.unknown_events.into_iter().map(|e| e.id()),
+        );
         self.process_wakeups = parts
             .process_wakeups
             .into_iter()
@@ -290,8 +312,8 @@ impl<B: SimBackend> SimulationState<B> {
                 .map(|clock| clock.as_ref().map(|clock| clock.period))
                 .collect(),
             events,
-            high_events: self.last_clock_values.iter().collect(),
-            unknown_events: self.last_clock_unknown.iter().collect(),
+            high_events: self.sampled_events(1).collect(),
+            unknown_events: self.sampled_events(LEVEL_UNKNOWN).collect(),
             process_wakeups,
             waiters: state
                 .waiters
