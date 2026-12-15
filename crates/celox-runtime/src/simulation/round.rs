@@ -569,7 +569,7 @@ impl<B: SimBackend> SimulationState<B> {
         let mut round = self.scratch.take().unwrap_or_default();
         round.reset(events_to_process.is_empty(), reactive);
         round.begin_scan(self.model.domain_kinds.len());
-        self.process_state.ready.extend(ready_processes);
+        self.queues.ready.extend(ready_processes);
         executor.backend_mut().clear_triggered_bits();
         // An external drive may already have been combinationally evaluated
         // by a testbench read. Compare against our saved baseline even if that
@@ -664,7 +664,7 @@ impl<B: SimBackend> SimulationState<B> {
                     // publishes. Pure comb changes still keep the domains
                     // of a wave set together.
                     let woke_on_pending = woke_on_publication
-                        || self.process_state.ready.iter().any(|&process| {
+                        || self.queues.ready.iter().any(|process| {
                             self.process_state
                                 .waiters
                                 .last_site(process)
@@ -711,9 +711,9 @@ impl<B: SimBackend> SimulationState<B> {
                             executor.stage_external_event(event, current_time)?;
                             executor.eval_apply_ff_at(event)?;
                             executor.fire_external_event(event, current_time)?;
-                            let ready = self.process_state.ready.len();
+                            let ready = self.queues.ready.len();
                             self.publish_nba(executor, &mut round)?;
-                            woke_on_publication = self.process_state.ready.len() > ready;
+                            woke_on_publication = self.queues.ready.len() > ready;
                             self.report_update(executor)?;
                             executor.eval_comb()?;
                             if round.track_stable_edges {
@@ -809,9 +809,9 @@ impl<B: SimBackend> SimulationState<B> {
                 }
                 // The NBA region still publishes the processes' assignments,
                 // which may trigger further domains.
-                let ready = self.process_state.ready.len();
+                let ready = self.queues.ready.len();
                 if self.publish_nba(executor, &mut round)? || published {
-                    woke_on_publication = self.process_state.ready.len() > ready;
+                    woke_on_publication = self.queues.ready.len() > ready;
                     self.report_update(executor)?;
                     self.settle_marked(executor, &mut round)?;
                     continue;

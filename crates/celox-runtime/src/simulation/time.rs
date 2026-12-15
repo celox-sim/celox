@@ -208,12 +208,12 @@ impl<B: SimBackend> SimulationState<B> {
         loop {
             let ready = self.take_ready_processes(current_time);
             if ready.is_empty()
-                && self.process_state.ready.is_empty()
+                && self.queues.ready.is_empty()
                 && self.process_state.nba_queue.is_empty()
                 && self.process_state.nba_events.is_empty()
             {
                 executor.try_observed_deferred_assertions(current_time)?;
-                let observed = !self.process_state.observed.is_empty();
+                let observed = !self.queues.observed.is_empty();
                 self.run_observed_assertions(executor, current_time)?;
                 // What the Observed region's processes wrote, such as the
                 // values a clocking block samples there (14.13), settles and
@@ -228,7 +228,7 @@ impl<B: SimBackend> SimulationState<B> {
                 // that wait for a clocking block event (14.10), run in the
                 // active region set before the reactive region set does
                 // (IEEE 1800-2023 4.5).
-                if !self.process_state.ready.is_empty() {
+                if !self.queues.ready.is_empty() {
                     continue;
                 }
                 // The active region set is empty: the reactive region set
@@ -262,7 +262,7 @@ impl<B: SimBackend> SimulationState<B> {
     #[inline]
     pub(super) fn reactive_pending(&self) -> bool {
         let state = &self.process_state;
-        !state.reactive.is_empty()
+        !self.queues.reactive.is_empty()
             || !state.re_inactive.is_empty()
             || !state.re_nba_queue.is_empty()
     }
@@ -346,7 +346,7 @@ impl<B: SimBackend> SimulationState<B> {
                 self.process_state.waiters.remove(process);
             }
             if self.model.processes[process].program.is_some() {
-                self.process_state.reactive.insert(process);
+                self.queues.reactive.insert(process);
             } else {
                 ready.push(process);
             }
@@ -377,10 +377,10 @@ impl<B: SimBackend> SimulationState<B> {
             return None;
         }
         if self.finalizing.is_some()
-            || !self.process_state.observed.is_empty()
-            || !self.process_state.ready.is_empty()
+            || !self.queues.observed.is_empty()
+            || !self.queues.ready.is_empty()
             || !self.process_state.deferred_ready.is_empty()
-            || !self.process_state.reactive.is_empty()
+            || !self.queues.reactive.is_empty()
             || !self.process_state.inactive.is_empty()
             || !self.process_state.nba_queue.is_empty()
             || !self.process_state.nba_events.is_empty()

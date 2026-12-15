@@ -1,10 +1,8 @@
 //! Waiting processes: registering waits and testing them against writes.
 
-use std::collections::BTreeSet;
-
 use celox_design::CounterKind;
 
-use super::SimulationState;
+use super::{SimulationState, ready::Queues};
 mod compact;
 use crate::{
     SignalRef, SimulatorErrorCode, TermRefs,
@@ -314,8 +312,6 @@ impl<B: SimBackend> SimulationState<B> {
             let processes = &self.model.processes;
             let ProcessState {
                 waiters,
-                ready,
-                reactive,
                 activations,
                 ..
             } = &mut self.process_state;
@@ -351,7 +347,7 @@ impl<B: SimBackend> SimulationState<B> {
                 if let Some(activation) = activations.get_mut(id) {
                     activation.control.named_match = false;
                 }
-                wake_in_region(processes, ready, reactive, id);
+                wake_in_region(processes, &mut self.queues, id);
             };
             if listeners.is_some() || only.is_some() {
                 let mut observe = |id: usize, mask: u64| {
@@ -434,8 +430,6 @@ impl<B: SimBackend> SimulationState<B> {
         let processes = &self.model.processes;
         let ProcessState {
             waiters,
-            ready,
-            reactive,
             activations,
             cells,
             ..
@@ -601,7 +595,7 @@ impl<B: SimBackend> SimulationState<B> {
                 if let Some(activation) = activations.get_mut(process) {
                     activation.control.named_match = named.is_some();
                 }
-                wake_in_region(processes, ready, reactive, process);
+                wake_in_region(processes, &mut self.queues, process);
             }
             !wake
         });
@@ -787,8 +781,6 @@ impl<B: SimBackend> SimulationState<B> {
         let gates = &self.model.wait_gates;
         let ProcessState {
             waiters,
-            ready,
-            reactive,
             activations,
             cells,
             ..
@@ -841,7 +833,7 @@ impl<B: SimBackend> SimulationState<B> {
                 }
             }
             if wake {
-                wake_in_region(processes, ready, reactive, process);
+                wake_in_region(processes, &mut self.queues, process);
             }
             !wake
         });
@@ -853,14 +845,13 @@ impl<B: SimBackend> SimulationState<B> {
 #[inline]
 pub(super) fn wake_in_region(
     processes: &[std::sync::Arc<ProcessRefs>],
-    ready: &mut BTreeSet<usize>,
-    reactive: &mut BTreeSet<usize>,
+    queues: &mut Queues,
     process: usize,
 ) {
     if processes[process].program.is_some() {
-        reactive.insert(process);
+        queues.reactive.insert(process);
     } else {
-        ready.insert(process);
+        queues.ready.insert(process);
     }
 }
 
