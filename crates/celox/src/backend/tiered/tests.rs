@@ -4918,3 +4918,47 @@ fn direct_sparse_publishes_a_wide_observed_word_once() {
     sim.run_until(1).unwrap();
     assert_eq!(sim.get(n), before + 1u8);
 }
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn direct_sparse_packed_rows_keep_the_sampled_address_and_both_planes() {
+    let mut sim = sparse_clock_pair(
+        "module Top(input bit clk, cold, we, input logic [2:0] row, input logic [127:0] d,
+                    output logic [127:0] q);
+           logic [7:0][127:0] mem;
+           always_ff @(posedge clk) begin
+             if (we) mem[row] <= d;
+             q <= mem[row];
+           end "
+            .into(),
+    );
+    let clk = sim.simulator.event("clk");
+    let (d, we, row, q) = (
+        sim.signal("d"),
+        sim.signal("we"),
+        sim.signal("row"),
+        sim.signal("q"),
+    );
+    let a = ((1u128 << 127) + 5, 1u128 << 63);
+    let b = ((1u128 << 55) + 7, 1u128 << 119);
+    let mut issue = |idx: u8, unknown: u8, write: Option<(u128, u128)>| {
+        let (data, mask) = write.unwrap_or_default();
+        sim.simulator.set(we, u8::from(write.is_some()));
+        sim.simulator
+            .set_four_state(row, idx.into(), unknown.into());
+        sim.simulator.set_four_state(d, data.into(), mask.into());
+        sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+        sim.simulator.set(we, 0u8);
+        sim.simulator.set(row, 3u8);
+        sim.simulator.set(d, 0u128);
+        sim.simulator.backend.apply_ff_at(clk).unwrap();
+        sim.get_four_state(q)
+    };
+    issue(0, 0, Some(a));
+    issue(7, 0, Some(b));
+    assert_eq!(issue(0, 0, Some(b)), (a.0.into(), a.1.into()));
+    assert_eq!(issue(7, 0, Some(a)), (b.0.into(), b.1.into()));
+    assert_eq!(issue(0, 1, Some(a)), (u128::MAX.into(), u128::MAX.into()));
+    assert_eq!(issue(0, 0, None), (b.0.into(), b.1.into()));
+    assert_eq!(issue(7, 0, None), (a.0.into(), a.1.into()));
+}
