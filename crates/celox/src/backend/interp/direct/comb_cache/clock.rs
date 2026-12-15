@@ -3,6 +3,8 @@
 //! another process writes a destination before the NBA region.
 use super::*;
 
+pub(super) mod port;
+
 pub(in crate::backend::interp::direct) const GROUP: usize = 2;
 
 pub(super) struct Clock {
@@ -170,13 +172,32 @@ impl Cache {
             uses.sort_unstable();
             uses.dedup();
             let before = subscriptions.len();
+            let begin_ports = self.ports.len();
             if timed
                 || uses.iter().any(|&(i, selection)| {
                     let range = span(signals[i]);
-                    active.iter().any(|&j| {
+                    if active.iter().any(|&j| {
                         let other = span(signals[j]);
                         other.start < range.end && range.start < other.end
-                    }) || !subscribe_words(
+                    }) {
+                        return true;
+                    }
+                    if selection.is_none()
+                        && signals[i].array_layout.is_some()
+                        && range.len() > 64
+                        && !observer.observed(i)
+                        && let Some(port) = port::Port::bind(
+                            signals[i],
+                            chunk,
+                            signals,
+                            self.clocks.len(),
+                            start * 64 + bit,
+                        )
+                    {
+                        self.ports.push(port);
+                        return false;
+                    }
+                    !subscribe_words(
                         signals[i],
                         true,
                         selection,
@@ -186,6 +207,7 @@ impl Cache {
                 })
             {
                 subscriptions.truncate(before);
+                self.ports.truncate(begin_ports);
                 always[bit / 64] |= 1u64 << (bit % 64);
             }
         }
