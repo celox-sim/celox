@@ -108,6 +108,27 @@ impl Pair<'_> {
     }
 
     pub(super) fn store_element(&mut self, i: usize, pos: &Expr, e: &Expr) -> Option<()> {
+        let signal = self.p.signals[i];
+        if e.width == 1 && !pos.signed && signal.array_layout.is_none() && signal.width <= 64 {
+            // The index and value are sampled at the edge. Read the other
+            // bits at publication to retain intervening and earlier writes.
+            let mut word = Expression {
+                signals: &self.p.signals,
+                ops: Vec::new(),
+            };
+            word.read(i, signal.width, 0)?;
+            let mut ops = word.ops;
+            ops.push(Emit::Save);
+            ops.extend(self.sample(pos)?);
+            ops.push(Emit::Save);
+            ops.extend(self.sample(e)?);
+            ops.push(Emit::InsertBit(signal.width as u8));
+            self.steps[1].push(Step::Write(
+                ops,
+                destination(&self.p.signals, i, &self.p.observer)?,
+            ));
+            return Some(());
+        }
         if self.p.observer.observed(i) || self.p.observer.needs_service(i) {
             return None;
         }
