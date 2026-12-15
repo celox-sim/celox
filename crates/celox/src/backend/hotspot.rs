@@ -33,7 +33,7 @@ const LARGE_HOT_COST: Duration = Duration::from_millis(500);
 const MAX_CODE_BYTES: usize = 64 * 1024 * 1024;
 const HOT_COST: Duration = Duration::from_millis(2);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum EntryKey {
     Comb,
     CombApply(usize),
@@ -129,7 +129,7 @@ enum SchedulerState {
 }
 
 pub(crate) struct HotspotRuntime {
-    entries: BTreeMap<EntryKey, Entry>,
+    entries: crate::HashMap<EntryKey, Entry>,
     requests: Option<mpsc::SyncSender<Request>>,
     completed: mpsc::Receiver<Completed>,
     worker: Option<JoinHandle<()>>,
@@ -257,7 +257,7 @@ impl HotspotRuntime {
                 }
             })?;
         Ok(Self {
-            entries: BTreeMap::new(),
+            entries: crate::HashMap::default(),
             requests: Some(requests),
             completed,
             worker: Some(worker),

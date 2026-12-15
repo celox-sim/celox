@@ -145,20 +145,21 @@ pub(super) fn observed_comb(
     observer(plan, inputs, body)
 }
 
+pub(super) fn pure(expr: &Expr) -> bool {
+    match &expr.op {
+        Op::Const(..) | Op::Read(_) => true,
+        Op::Unary(_, a) | Op::Select(a, _) => pure(a),
+        Op::Binary(_, a, b) | Op::Slice(a, b) => pure(a) && pure(b),
+        Op::Mux(c, a, b) => pure(c) && pure(a) && pure(b),
+        Op::Concat(parts) => parts.iter().all(pure),
+        _ => false,
+    }
+}
+
 // Independent outputs can feed different points of the same combinational
 // graph. Project only pure assignment trees, never duplicate calls or split
 // a read after a procedural write.
 pub(super) fn partition(stmt: &Stmt) -> Option<Vec<Stmt>> {
-    fn pure(expr: &Expr) -> bool {
-        match &expr.op {
-            Op::Const(..) | Op::Read(_) => true,
-            Op::Unary(_, a) | Op::Select(a, _) => pure(a),
-            Op::Binary(_, a, b) | Op::Slice(a, b) => pure(a) && pure(b),
-            Op::Mux(c, a, b) => pure(c) && pure(a) && pure(b),
-            Op::Concat(parts) => parts.iter().all(pure),
-            _ => false,
-        }
-    }
     fn project(body: &[Stmt], dest: usize) -> Option<Vec<Stmt>> {
         let mut result = Vec::new();
         for s in body {

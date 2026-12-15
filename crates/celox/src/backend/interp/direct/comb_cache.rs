@@ -91,31 +91,88 @@ fn disjoint_scatter(stmt: &Stmt) -> bool {
     let Some(Stmt::Store(target, ..)) = parts.first() else {
         return false;
     };
+    scatter_ranges(parts, *target).is_some()
+}
+
+// Return disjoint lanes in bit order, retaining the source order index.
+fn scatter_ranges(parts: &[Stmt], target: usize) -> Option<Vec<(usize, usize, usize)>> {
     let mut ranges = Vec::with_capacity(parts.len());
-    for part in parts {
+    for (index, part) in parts.iter().enumerate() {
         let Stmt::Store(id, pos, width, _) = part else {
-            return false;
+            return None;
         };
         let Op::Const(value, mask) = &pos.op else {
-            return false;
+            return None;
         };
-        if id != target
+        if *id != target
             || !mask.is_zero()
             || pos.width == 0
             || pos.signed && value.bit(pos.width as u64 - 1)
         {
-            return false;
+            return None;
         }
-        let Some(start) = value.to_usize() else {
-            return false;
-        };
-        let Some(end) = start.checked_add(*width) else {
-            return false;
-        };
-        ranges.push((start, end));
+        let start = value.to_usize()?;
+        ranges.push((start, start.checked_add(*width)?, index));
     }
     ranges.sort_unstable();
-    ranges.windows(2).all(|w| w[0].1 <= w[1].0)
+    ranges
+        .windows(2)
+        .all(|w| w[0].1 <= w[1].0)
+        .then_some(ranges)
+}
+
+// Publish a complete parallel assignment to a narrow packed signal with
+// one store. Preserve the original stores for watched destinations and
+// expressions whose evaluation order matters, including captured indices.
+pub(super) fn pack(stmt: &mut Stmt, signals: &[SignalRef], observer: &Observer) -> Option<()> {
+    let Stmt::Parallel(parts) = stmt else {
+        return None;
+    };
+    let Stmt::Store(dest, ..) = parts.first()? else {
+        return None;
+    };
+    let dest = *dest;
+    let signal = signals[dest];
+    if !(1..=64).contains(&signal.width)
+        || signal.array_layout.is_some()
+        || observer.observed(dest)
+        || parts.len() > signal.width
+    {
+        return None;
+    }
+    let ranges = scatter_ranges(parts, dest)?;
+    let mut next = 0;
+    for &(start, end, index) in &ranges {
+        let Stmt::Store(_, _, width, rhs) = &parts[index] else {
+            unreachable!()
+        };
+        if start != next || *width == 0 || *width != rhs.width || !pure_with_indices(rhs, false) {
+            return None;
+        }
+        next = end;
+    }
+    if next != signal.width {
+        return None;
+    }
+    let mut fields = ranges.into_iter().rev().map(|(_, _, index)| {
+        let Stmt::Store(_, _, _, rhs) =
+            std::mem::replace(&mut parts[index], Stmt::Block(Vec::new()))
+        else {
+            unreachable!()
+        };
+        rhs
+    });
+    let rhs = if fields.len() == 1 {
+        fields.next()?
+    } else {
+        Expr {
+            width: signal.width,
+            signed: false,
+            op: Op::Concat(fields.collect()),
+        }
+    };
+    *stmt = Stmt::Assign(dest, rhs);
+    Some(())
 }
 
 struct Word {
@@ -256,6 +313,19 @@ impl Cache {
                     mask: uses.iter().fold(0, |bits, item| bits | item.2),
                 });
             }
+            // Compare across holes of at most half a cache line. A padding
+            // word participates in the snapshot but cannot wake a driver.
+            const MAX_GAP: usize = 4;
+            if let Some(last) = cache.words.last().map(|w| w.index)
+                && group[0].0 - last - 1 <= MAX_GAP
+            {
+                for index in last + 1..group[0].0 {
+                    cache.words.push(Word {
+                        index,
+                        listeners: 0..0,
+                    });
+                }
+            }
             cache.words.push(Word {
                 index: group[0].0,
                 listeners: start..cache.listeners.len(),
@@ -324,7 +394,8 @@ impl Cache {
         cache.previous.resize(cache.words.len(), 0);
         let mut start = 0;
         for words in cache.words.chunk_by(|a, b| b.index == a.index + 1) {
-            for chunk in words.chunks(32) {
+            // Limit rescanning after a mismatch to one KiB.
+            for chunk in words.chunks(128) {
                 cache.runs.push(start..start + chunk.len());
                 start += chunk.len();
             }
@@ -475,13 +546,17 @@ impl Word {
 // Even an RHS can call a function with nonlocal writes. Only
 // classify expressions whose effects we know completely.
 pub(super) fn pure(e: &Expr) -> bool {
+    pure_with_indices(e, true)
+}
+
+fn pure_with_indices(e: &Expr, allow_indices: bool) -> bool {
+    let pure = |e: &Expr| pure_with_indices(e, allow_indices);
     match &e.op {
         Op::Read(_) | Op::Const(..) | Op::Time(_) => true,
-        Op::Unary(_, a)
-        | Op::Select(a, _)
-        | Op::ElementOffset(a, ..)
-        | Op::Window(a, ..)
-        | Op::Index(_, a) => pure(a),
+        Op::Unary(_, a) | Op::Select(a, _) | Op::ElementOffset(a, ..) | Op::Window(a, ..) => {
+            pure(a)
+        }
+        Op::Index(_, a) => allow_indices && pure(a),
         Op::Binary(_, a, b) | Op::Slice(a, b) => pure(a) && pure(b),
         Op::Mux(a, b, c) => pure(a) && pure(b) && pure(c),
         Op::Concat(parts) | Op::Lookup(parts) => parts.iter().all(pure),

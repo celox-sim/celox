@@ -414,7 +414,12 @@ impl<'a> StateView<'a> {
 
     /// The value of a 32-bit two-state counter.
     pub fn counter(&self, counter: SignalRef) -> u32 {
-        let bytes = &self.memory[counter.offset..counter.offset + 4];
+        self.counter_at(counter.offset)
+    }
+
+    #[inline]
+    pub(crate) fn counter_at(&self, offset: usize) -> u32 {
+        let bytes = &self.memory[offset..offset + 4];
         u32::from_le_bytes(bytes.try_into().expect("four bytes"))
     }
 

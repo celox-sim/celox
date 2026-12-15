@@ -706,6 +706,8 @@ impl Scope {
 pub(super) struct ElaboratedItems {
     pub items: Vec<Item>,
     pub parameters: crate::ir::GeneratedParameterLiterals,
+    // No retained literals distinguish a full walk from a subroutine walk.
+    numeric_only: bool,
 }
 
 type NestedBlocks = HashMap<Vec<String>, HashSet<String>>;
@@ -821,16 +823,18 @@ fn elaborate(
     literal_use: LiteralUse,
 ) -> Result<ElaboratedItems, AnalyzerError> {
     let parameters = parameters_from_scope(tree, session, aliases, env, &tree.parameter_overrides)?;
-    // The reference walk indexes expressions throughout the scope, even
-    // though it can only retain names declared in `parameters`.
-    let mut literals = if parameters.is_empty() {
+    let flat = flat_without_parameters(tree);
+    let needs_functions = !flat && elaboration::needs_functions(tree)?;
+    // Literal bindings for numeric parameters are dropped below. When no
+    // generate control needs a function, nothing reads them before that.
+    let numeric_only = !needs_functions && parameters.iter().all(|p| env.contains_key(p.name()));
+    let mut literals = if parameters.is_empty() || numeric_only {
         HashMap::default()
     } else {
         let references = parameter_literal_references(tree, literal_use)?;
         parameters::parameter_value_env_for_references(tree, session, &parameters, env, &references)
     };
-    let flat = flat_without_parameters(tree);
-    let functions = if !flat && elaboration::needs_functions(tree)? {
+    let functions = if needs_functions {
         module_constant_functions(tree, session, env, aliases, &literals)?
     } else {
         HashMap::default()
@@ -873,6 +877,7 @@ fn elaborate(
     Ok(ElaboratedItems {
         items: elaborator.items,
         parameters: Arc::new(elaborator.scopes),
+        numeric_only,
     })
 }
 

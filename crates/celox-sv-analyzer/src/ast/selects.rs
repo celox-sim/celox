@@ -84,6 +84,104 @@ fn select_error(
     unsupported(format!("{what} of `{name}`"))
 }
 
+/// A generate loop can instantiate the same selection thousands of times.
+/// Form the two flat bounds before building guard, stride and direction
+/// expressions. Limit this to known, nonnegative signed int coordinates:
+/// each intermediate must fit the generated arithmetic's original width.
+/// Unpacked coordinates count from the left, packed bits from the right.
+fn fixed_array_select(
+    tree: &AnalysisContext<'_>,
+    name: &str,
+    indices: &[ConstExpr],
+    dims: &PackedDimensions,
+) -> Option<(i32, i32, bool)> {
+    let d = dims.get(name)?;
+    let unpacked = d.unpacked.len();
+    // Ordinary single packed ranges still use declared coordinates.
+    if indices.is_empty()
+        || indices.len() < unpacked
+        || indices.len() > unpacked + d.packed.len()
+        || (unpacked == 0 && d.packed.len() == 1 && !d.packed[0].normalize_single)
+        || d.dpi_open.is_some()
+    {
+        return None;
+    }
+    let literal = |expr: &ConstExpr| match expr {
+        ConstExpr::Literal(text) => {
+            let (value, width, signed) = typecheck::parse_small_bits(text)?;
+            if !signed || width != 32 {
+                return None;
+            }
+            i32::try_from(value).ok()
+        }
+        _ => None,
+    };
+    let endpoint = |value: &ConstExpr| {
+        if let Some(x) = literal(value) {
+            return Some(x);
+        }
+        let ConstExpr::Binary {
+            left,
+            op: BinaryOp::Sub,
+            right,
+        } = value
+        else {
+            return None;
+        };
+        let hi = if let ConstExpr::Ident(n) = left.as_ref() {
+            // A default can be overridden later. Only substitute a
+            // parameter already bound for this specialization.
+            if !tree.parameter_overrides.contains_key(n) {
+                return None;
+            }
+            let ty = parameter_type_from_const_env(&dims.const_env, n)?;
+            if !ty.signed || ty.width != 32 {
+                return None;
+            }
+            let value = dims.const_env.get(n)?;
+            if dims.const_env.get(&parameter_marker(n)) != Some(value) {
+                return None;
+            }
+            i32::try_from(*value).ok().filter(|i| *i >= 0)?
+        } else {
+            literal(left)?
+        };
+        hi.checked_sub(literal(right)?).filter(|i| *i >= 0)
+    };
+    let mut total = 1i32;
+    let mut offset = 0i32;
+    let mut width = 1i32;
+    for (i, (left, right)) in d
+        .unpacked
+        .iter()
+        .map(|r| (&r.left, &r.right))
+        .chain(d.packed.iter().map(|r| (&r.left, &r.right)))
+        .enumerate()
+    {
+        let left = endpoint(left)?;
+        let right = endpoint(right)?;
+        let size = (left - right).abs().checked_add(1)?;
+        total = total.checked_mul(size)?;
+        offset = offset.checked_mul(size)?;
+        if let Some(expr) = indices.get(i) {
+            let value = literal(expr)?;
+            if !(left.min(right)..=left.max(right)).contains(&value) {
+                return None;
+            }
+            offset = offset.checked_add((value - if i < unpacked { left } else { right }).abs())?;
+        } else {
+            width = width.checked_mul(size)?;
+        }
+    }
+    let signed = if indices.len() == unpacked {
+        d.signed
+    } else {
+        selects_signed_element(name, indices.len() - unpacked, dims)
+    };
+    debug_assert!(offset + width <= total);
+    Some((offset + width - 1, offset, signed))
+}
+
 /// Syntax-independent index-only assignment target flattening.
 pub(super) fn lvalue_from_indices(
     tree: &AnalysisContext<'_>,
@@ -91,6 +189,18 @@ pub(super) fn lvalue_from_indices(
     indices: Vec<ConstExpr>,
     packed_dimensions: &PackedDimensions,
 ) -> Converted<LValue> {
+    if let Some((msb, lsb, signed)) = fixed_array_select(tree, &name, &indices, packed_dimensions) {
+        return Ok(LValue::Select {
+            name,
+            msb: ConstExpr::Literal(msb.to_string()),
+            lsb: ConstExpr::Literal(lsb.to_string()),
+            signed,
+            array_slice_width: None,
+            array_slice_reversed: false,
+            window: None,
+            is_2state: false,
+        });
+    }
     if let Some((array_offset, packed_indices)) =
         flatten_variable_select(&name, &indices, packed_dimensions)
     {

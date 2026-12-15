@@ -100,11 +100,10 @@ pub struct RuntimeDesign {
     /// Source-declared lexical scopes used only by reflection. Keep the
     /// real-instance display path unchanged for lookup and VCD bookkeeping.
     reflection_instance_paths: std::collections::BTreeMap<InstanceId, Vec<String>>,
-    /// The state object and source variable ids the next testbench slot
-    /// takes, once one is allocated: only those slots add ids after
-    /// projection, each past every id before it.
+    /// The root instance and next state object and source variable IDs.
+    /// Projection fixes the hierarchy. Only testbench slots add IDs later.
     #[serde(skip)]
-    next_testbench_ids: Option<(u32, u32)>,
+    next_testbench_ids: Option<(InstanceId, u32, u32)>,
 }
 
 impl std::ops::Deref for RuntimeDesign {
@@ -132,12 +131,12 @@ impl RuntimeDesign {
         width: usize,
         is_string: bool,
     ) -> AbsoluteAddr {
-        let instance_id = *self
-            .instances
-            .keys()
-            .min()
-            .expect("testbench root instance");
-        let (object, source) = self.next_testbench_ids.unwrap_or_else(|| {
+        let (instance_id, object, source) = self.next_testbench_ids.unwrap_or_else(|| {
+            let instance_id = *self
+                .instances
+                .keys()
+                .min()
+                .expect("testbench root instance");
             let object = self
                 .semantic
                 .state_objects
@@ -153,9 +152,9 @@ impl RuntimeDesign {
                 .max()
                 .unwrap_or(0)
                 + 1;
-            (object, source)
+            (instance_id, object, source)
         });
-        self.next_testbench_ids = Some((object + 1, source + 1));
+        self.next_testbench_ids = Some((instance_id, object + 1, source + 1));
         let address = AbsoluteAddr {
             instance_id,
             var_id: celox_design::StateObjectId(object),
@@ -182,7 +181,7 @@ impl RuntimeDesign {
             RuntimeVariable {
                 address,
                 source_id,
-                path: path.clone(),
+                path,
                 var_kind: VariableKind::Variable,
                 signed: false,
                 packed_ranges: Vec::new(),

@@ -71,14 +71,16 @@ pub struct PreprocessWarning {
 }
 
 impl Preprocessed {
-    fn push(&mut self, token: Token) {
-        self.observations.push(token.clone());
+    fn push(&mut self, token: Token, observe: bool) {
+        if observe {
+            self.observations.push(token.clone());
+        }
         self.tokens.push(token);
     }
 
-    fn extend(&mut self, tokens: impl IntoIterator<Item = Token>) {
+    fn extend(&mut self, tokens: impl IntoIterator<Item = Token>, observe: bool) {
         for token in tokens {
-            self.push(token);
+            self.push(token, observe);
         }
     }
 
@@ -260,7 +262,19 @@ impl Preprocessor {
         code: &str,
         path: impl AsRef<Path>,
     ) -> Result<Preprocessed, Error> {
-        self.preprocess_file(code, path.as_ref(), 0)
+        self.preprocess_file(code, path.as_ref(), 0, true)
+    }
+
+    /// Expand a source for a text consumer without retaining a second
+    /// token stream for inspection. Keep warnings and macro state just as
+    /// in [`Self::preprocess`].
+    pub fn preprocess_text(
+        &mut self,
+        code: &str,
+        path: &Path,
+    ) -> Result<(String, Vec<PreprocessWarning>), Error> {
+        let source = self.preprocess_file(code, path, 0, false)?;
+        Ok((source.text(), source.warnings))
     }
 
     /// The token stream for a parser that needs no source observations
@@ -274,7 +288,8 @@ impl Preprocessor {
             let file = self.sources.add(path, code);
             return lex(&self.sources, file);
         }
-        self.preprocess(code, path).map(|source| source.tokens)
+        self.preprocess_file(code, path, 0, false)
+            .map(|source| source.tokens)
     }
 
     fn preprocess_file(
@@ -282,13 +297,19 @@ impl Preprocessor {
         code: &str,
         path: &Path,
         depth: usize,
+        observe: bool,
     ) -> Result<Preprocessed, Error> {
         let file = self.sources.add(path, code);
         let tokens = lex(&self.sources, file)?;
-        self.process(tokens, depth)
+        self.process(tokens, depth, observe)
     }
 
-    fn process(&mut self, input: Vec<Token>, include_depth: usize) -> Result<Preprocessed, Error> {
+    fn process(
+        &mut self,
+        input: Vec<Token>,
+        include_depth: usize,
+        observe: bool,
+    ) -> Result<Preprocessed, Error> {
         if self.context_depth >= MAX_CONTEXT_DEPTH
             && let Some(first) = input.first()
         {
@@ -298,7 +319,7 @@ impl Preprocessor {
             ));
         }
         self.context_depth += 1;
-        let result = self.process_inner(input, include_depth);
+        let result = self.process_inner(input, include_depth, observe);
         self.context_depth -= 1;
         result
     }
@@ -307,6 +328,7 @@ impl Preprocessor {
         &mut self,
         input: Vec<Token>,
         include_depth: usize,
+        observe: bool,
     ) -> Result<Preprocessed, Error> {
         // Replacements are pushed onto the front of a queue. Rescanning can
         // consume following original tokens without shifting the remaining
@@ -324,9 +346,9 @@ impl Preprocessor {
                         );
                     }
                     if self.options.strip_comments && token.kind == TokenKind::Comment {
-                        output.push(space(&token));
+                        output.push(space(&token), observe);
                     } else {
-                        output.push(token);
+                        output.push(token, observe);
                     }
                 } else {
                     output.push_line_breaks(&token);
@@ -387,8 +409,10 @@ impl Preprocessor {
                     }
                     if active {
                         self.define_source(&line, origin)?;
-                        output.observations.extend([token, name_token]);
-                        output.observations.extend(original);
+                        if observe {
+                            output.observations.extend([token, name_token]);
+                            output.observations.extend(original);
+                        }
                     }
                 }
                 "undef" => {
@@ -404,14 +428,18 @@ impl Preprocessor {
                     };
                     if active {
                         self.defines.remove(name);
-                        original.push(identifier);
-                        output.observations.extend(original);
+                        if observe {
+                            original.push(identifier);
+                            output.observations.extend(original);
+                        }
                     }
                 }
                 "undefineall" => {
                     if active {
                         self.defines.clear();
-                        output.observations.extend([token, name_token]);
+                        if observe {
+                            output.observations.extend([token, name_token]);
+                        }
                     }
                 }
                 "include" => {
@@ -440,7 +468,7 @@ impl Preprocessor {
                         if include_depth >= MAX_INCLUDE_DEPTH {
                             return Err(self.error(origin, "include nesting limit exceeded"));
                         }
-                        let expanded = self.process(line, include_depth)?;
+                        let expanded = self.process(line, include_depth, false)?;
                         let argument = significant(&expanded.tokens);
                         let filename = match argument.as_slice() {
                             [token] if token.kind == TokenKind::String => {
@@ -488,9 +516,14 @@ impl Preprocessor {
                                 format!("cannot read include `{}`: {error}", path.display()),
                             )
                         })?;
-                        output.merge(self.preprocess_file(&code, &path, include_depth + 1)?);
+                        output.merge(self.preprocess_file(
+                            &code,
+                            &path,
+                            include_depth + 1,
+                            observe,
+                        )?);
                     } else if active {
-                        output.push(space(&token));
+                        output.push(space(&token), observe);
                     }
                 }
                 "line" if active => {
@@ -528,8 +561,8 @@ impl Preprocessor {
                         line,
                         filename.into(),
                     )?;
-                    output.extend([token, name_token]);
-                    output.extend(line_tokens);
+                    output.extend([token, name_token], observe);
+                    output.extend(line_tokens, observe);
                 }
                 name if passthrough(name) => {
                     if active {
@@ -543,7 +576,7 @@ impl Preprocessor {
                         {
                             return Err(self.error(origin, "expected a name after `pragma"));
                         }
-                        output.extend([token, name_token]);
+                        output.extend([token, name_token], observe);
                     }
                 }
                 "__FILE__" | "__LINE__" if active => {
@@ -562,13 +595,16 @@ impl Preprocessor {
                     } else {
                         (TokenKind::Number, line.to_string())
                     };
-                    output.push(Token {
-                        kind,
-                        text,
-                        origin,
-                        contributors: vec![origin],
-                        disabled_macros: token.disabled_macros,
-                    });
+                    output.push(
+                        Token {
+                            kind,
+                            text,
+                            origin,
+                            contributors: vec![origin],
+                            disabled_macros: token.disabled_macros,
+                        },
+                        observe,
+                    );
                 }
                 _ if !active => {}
                 _ => {
@@ -598,7 +634,7 @@ impl Preprocessor {
                                 expansion: Some(expansion),
                             };
                             generated.contributors = vec![origin];
-                            output.push(generated);
+                            output.push(generated, observe);
                         }
                         continue;
                     }
@@ -976,7 +1012,7 @@ impl Preprocessor {
                 if !quoted && self.ends_with_macro_usage(&result) {
                     let name = result.pop().unwrap();
                     let tick = result.pop().unwrap();
-                    result.extend(self.process(vec![tick, name], include_depth)?.tokens);
+                    result.extend(self.process(vec![tick, name], include_depth, false)?.tokens);
                     continue;
                 }
                 let left = result.pop().unwrap();
@@ -1120,7 +1156,7 @@ impl Preprocessor {
                     token
                 })
                 .collect::<Vec<_>>();
-            let expanded = self.process(content, include_depth)?;
+            let expanded = self.process(content, include_depth, false)?;
             let text: String = expanded
                 .tokens
                 .iter()

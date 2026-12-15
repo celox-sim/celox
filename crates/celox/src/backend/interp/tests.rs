@@ -609,6 +609,61 @@ fn direct_veryl_samples_registers_before_publishing_and_settles_afterward() {
 }
 
 #[test]
+fn direct_sv_folds_replicated_initializers_with_the_runtime_cast_width() {
+    let source = "module Top;
+        logic [7:0] q = {8{1'b1}};
+        logic [71:0] x = {70{1'bx}};
+        logic [71:0] z = {70{1'bz}};
+        endmodule";
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(source, std::path::Path::new("repeat_init.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_interpreter()
+    .unwrap();
+    assert!(sim.simulator.backend.direct.is_some());
+    sim.run_until(0).unwrap();
+    assert_eq!(
+        sim.get_four_state(sim.signal("q")),
+        (255u8.into(), 0u8.into())
+    );
+    let mask = (BigUint::from(1u8) << 70usize) - 1u8;
+    assert_eq!(
+        sim.get_four_state(sim.signal("x")),
+        (mask.clone(), mask.clone())
+    );
+    assert_eq!(sim.get_four_state(sim.signal("z")), (0u8.into(), mask));
+}
+
+#[test]
+fn direct_sv_replicates_both_planes_and_keeps_unsigned_padding() {
+    let source = "module Top(input logic a, output wire [9:0] wide, output wire [7:0] parts);
+        assign wide = {8{a}};
+        assign parts[3:0] = {4{a}};
+        assign parts[7:4] = 4'ha;
+        endmodule";
+    let mut sim =
+        crate::Simulator::from_sv_sources(vec![(source, std::path::Path::new("repeat.sv"))], "Top")
+            .four_state(true)
+            .build_interpreter()
+            .unwrap();
+    assert!(sim.backend.direct.is_some());
+    let (a, wide, parts) = (sim.signal("a"), sim.signal("wide"), sim.signal("parts"));
+    for (data, mask) in [(0u8, 0u8), (1, 0), (0, 1), (1, 1)] {
+        sim.set_four_state(a, data.into(), mask.into());
+        assert_eq!(
+            sim.get_four_state(wide),
+            ((255 * data).into(), (255 * mask).into())
+        );
+        assert_eq!(
+            sim.get_four_state(parts),
+            ((0xa0 | (15 * data)).into(), (15 * mask).into())
+        );
+    }
+}
+
+#[test]
 fn direct_sv_sorts_drivers_and_preserves_wide_four_state_planes() {
     let source = "module Top(input logic [129:0] a, output logic [129:0] y);
         wire [129:0] tmp;
