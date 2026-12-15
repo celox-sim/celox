@@ -219,6 +219,13 @@ impl SimBackend for TieredBackend {
         }
     }
 
+    fn take_wait_changes(&mut self, pending: &mut [u64], processes: usize) -> bool {
+        match &mut self.phase {
+            Phase::Interpreting(Some(i)) => i.take_wait_changes(pending, processes),
+            _ => false,
+        }
+    }
+
     fn process_rearms_first_wait(&self, index: usize) -> bool {
         matches!(&self.phase,Phase::Interpreting(Some(i)) if i.process_rearms_first_wait(index))
     }

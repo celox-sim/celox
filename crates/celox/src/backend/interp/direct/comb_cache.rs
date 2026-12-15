@@ -3,8 +3,12 @@
 //! could have changed. Unknown writers reconcile the full snapshot.
 use super::*;
 
+mod activity;
+use activity::{Activity, Readers};
+
 #[derive(Default)]
 pub(in crate::backend::interp) struct Cache {
+    waits: Activity,
     pending: Vec<u64>,
     dirty: Vec<usize>,
     rescan: bool,
@@ -567,6 +571,7 @@ impl Cache {
         if cache.words.is_empty() {
             return;
         }
+        let waits = Activity::new(program);
         let processes = (0..program.kernels.len())
             .map(|i| {
                 let mut signals = program.active_writes(i)?;
@@ -589,12 +594,20 @@ impl Cache {
                 Some(cache.slots(writes.into_iter().map(|i| program.signals[i])))
             })
             .collect();
+        program.cache.waits = waits;
         program.cache.domains = domains;
         program.cache.processes = processes;
         program.cache.invalidate();
     }
 
     pub(in crate::backend::interp) fn process(&mut self, index: usize) {
+        self.waits.record(
+            self.waits
+                .process
+                .get(index)
+                .copied()
+                .unwrap_or(Readers::ALL),
+        );
         if self.rescan || self.words.is_empty() {
             return;
         }
@@ -616,6 +629,13 @@ impl Cache {
     }
 
     pub(in crate::backend::interp) fn domain(&mut self, index: usize) {
+        self.waits.record(
+            self.waits
+                .domain
+                .get(index)
+                .copied()
+                .unwrap_or(Readers::ALL),
+        );
         if self.rescan || self.words.is_empty() {
             return;
         }
@@ -628,12 +648,22 @@ impl Cache {
         }
     }
 
+    pub(in crate::backend::interp) fn take_wait_changes(
+        &mut self,
+        pending: &mut [u64],
+        processes: usize,
+    ) -> bool {
+        !self.untracked && self.waits.take(pending, processes)
+    }
+
     pub(in crate::backend::interp) fn invalidate(&mut self) {
+        self.waits.record(Readers::ALL);
         self.rescan = true;
         self.dirty.clear();
     }
 
     pub(in crate::backend::interp) fn written(&mut self, offset: usize, len: usize) {
+        self.waits.written(offset, len);
         if self.rescan || len == 0 || self.words.last().is_none_or(|last| offset / 8 > last.index) {
             return;
         }
@@ -675,6 +705,7 @@ impl Cache {
     }
 
     pub(super) fn refresh(&mut self, backend: &mut InterpBackend) {
+        self.waits.record(Readers::ALL);
         let image = backend.memory.as_mut_slice();
         for range in &self.runs {
             let index = self.words[range.start].index;
@@ -781,6 +812,9 @@ impl Cache {
                 dst[bytes..bytes * 2].copy_from_slice(&mask.to_le_bytes()[..bytes]);
             }
         }
+        if copy.output.is_some() {
+            self.waits.driver(index);
+        }
         if let Some(output) = copy.output {
             let id = output.get() - 1;
             let word = &self.words[id];
@@ -798,6 +832,7 @@ impl Cache {
     }
 
     pub(super) fn completed(&mut self, index: usize, backend: &mut InterpBackend) {
+        self.waits.driver(index);
         let Some(entry) = self.entries.get(index) else {
             return;
         };
