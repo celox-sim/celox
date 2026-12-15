@@ -52,7 +52,13 @@ fn compiled_scheduler_coverage() {
                             .allow_inferred_latches(design.allow_inferred_latches),
                         |builder, (name, value)| builder.param(name, *value),
                     );
-                    let Ok(sim) = builder.build_interpreter() else {
+                    // Inspect the compiler's scheduler plan without starting a
+                    // worker. The direct interpreter has no compiled scheduler.
+                    let Ok(sim) = builder
+                        .hotspot_jit(true)
+                        .tier_promotion(celox::TierPromotion::Never)
+                        .build_tiered()
+                    else {
                         continue;
                     };
                     let kernels = sim.scheduler_stats().kernels;

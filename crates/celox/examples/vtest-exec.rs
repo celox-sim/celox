@@ -52,6 +52,14 @@ enum Command {
 
 #[allow(clippy::disallowed_macros)] // The listings are this command's output.
 fn main() {
+    // Keep listings machine-readable when a developer enables plan tracing.
+    if let Ok(filter) = tracing_subscriber::EnvFilter::try_from_default_env() {
+        tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_writer(std::io::stderr)
+            .with_ansi(false)
+            .init();
+    }
     match Args::parse().command {
         Command::Run {
             language,

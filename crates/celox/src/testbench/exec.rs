@@ -113,12 +113,14 @@ pub(super) fn exec_testbench<B: SimBackend>(
         sim.heap_safepoint();
         return result;
     }
-    // One process on one clock spends time only in that clock's periods, so
-    // stepping them in place is the whole schedule.
     if blocks.is_empty() {
         return ExecResult::Continue;
     }
-    if !free_running && blocks.len() == 1 && clocks <= 1 {
+    // A single process on one clock reports time in cycles. In compiled
+    // mode a direct kernel still needs the queue's previous signal levels
+    // to detect asynchronous edges such as a reset moving from 1 to X.
+    let report_cycles = !free_running && blocks.len() == 1 && clocks <= 1;
+    if report_cycles && (clocks == 0 || !sim.scheduled_tb_edges) {
         let mut process = match native::Process::<B>::compile(blocks[0], &testbench.kernels()[0]) {
             Ok(process) => process,
             Err(error) => return ExecResult::Fail(format!("testbench compilation: {error}")),
@@ -133,7 +135,7 @@ pub(super) fn exec_testbench<B: SimBackend>(
     // Suspended processes keep their temporaries outside state memory, so
     // only the scheduler loop collects, with those temporaries as roots.
     let blocked = std::mem::replace(&mut sim.heap.safepoints_blocked, true);
-    let result = exec_processes(sim, testbench, ctx, &blocks);
+    let result = exec_processes(sim, testbench, ctx, &blocks, report_cycles);
     sim.heap.safepoints_blocked = blocked;
     result
 }
@@ -143,6 +145,7 @@ pub(super) fn exec_processes<B: SimBackend>(
     testbench: &CompiledTestbench<B>,
     ctx: &mut DetailedExecContext,
     blocks: &[&[TestbenchStatement<B>]],
+    report_cycles: bool,
 ) -> ExecResult {
     // The compiler's function slots are shared by inline call sites. Keep
     // only these temporaries private; design variables remain shared between
@@ -194,7 +197,7 @@ pub(super) fn exec_processes<B: SimBackend>(
     let mut events = Vec::with_capacity(clocks.len() + waits.len());
     let mut moves = Vec::with_capacity(clocks.len());
     loop {
-        ctx.scheduler_time = Some(now);
+        ctx.scheduler_time = (!report_cycles).then_some(now);
         let draining = ctx.at_tick_limit();
         if draining {
             ctx.tick_limit_reached = true;
@@ -334,6 +337,14 @@ pub(super) fn exec_processes<B: SimBackend>(
             );
             if !matches!(result, ExecResult::Continue) {
                 return result;
+            }
+            if report_cycles
+                && !fired.is_empty()
+                && let Some(every) = sim.diagnostics.testbench_progress_every
+                && every != 0
+                && ctx.current_time.is_multiple_of(every)
+            {
+                tracing::debug!("[testbench-progress] tick={}", ctx.current_time);
             }
             for clock in &mut clocks {
                 if fired.iter().any(|event| event.id() == clock.event.id()) {
@@ -888,7 +899,10 @@ pub(super) fn exec_one_detailed<B: SimBackend>(
                         )
                     }
                 } else {
-                    (eval_expr(sim, value).to_biguint(), value_mask.clone())
+                    // Direct expressions carry the mask in their result slot.
+                    // Constant bytecode may bind it separately at the call site.
+                    let (bits, mask) = eval_expr_four_state(sim, value);
+                    (bits.to_biguint(), mask | value_mask)
                 };
                 let bits =
                     resize_component_return(bits, *value_width, *value_signed, *width as usize);

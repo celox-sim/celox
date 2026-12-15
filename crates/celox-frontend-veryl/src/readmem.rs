@@ -97,7 +97,7 @@ fn prepare_statements(
     Ok(())
 }
 
-fn statically_empty_range(range: &ForRange) -> bool {
+pub(crate) fn statically_empty_range(range: &ForRange) -> bool {
     let (ForRange::Forward {
         start,
         end,

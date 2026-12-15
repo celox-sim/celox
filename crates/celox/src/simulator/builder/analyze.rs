@@ -208,8 +208,9 @@ pub(super) fn analyze(
     recover_comb_loops: bool,
     allow_always_ff_function_effects: bool,
     _allow_inferred_latches: bool,
+    interpretation: Interpretation,
 ) -> (
-    Result<OptimizedSir, SimulatorError>,
+    Result<Lowered<OptimizedSir>, SimulatorError>,
     Vec<AnalyzerError>,
     Vec<FrontendDiagnostic>,
     Vec<CompilationWarning>,
@@ -438,6 +439,37 @@ pub(super) fn analyze(
         build_config.reset_type = rt;
     }
     build_config.parallel_lanes = optimize_options.parallel_lanes();
+    // Retain inferred state for all policies. The common diagnostic pass
+    // decides whether a retained value is allowed, warned about, or rejected.
+    if interpretation != Interpretation::Disabled {
+        let result = if errors.iter().any(AnalyzerError::is_error) {
+            let (fatal, warnings) = errors.into_iter().partition(AnalyzerError::is_error);
+            errors = warnings;
+            Err(SimulatorError::new(crate::SimulatorErrorKind::Analyzer(
+                fatal,
+            )))
+        } else {
+            celox_frontend_veryl::direct::interpret(
+                &ir,
+                &top,
+                &build_config,
+                interpretation == Interpretation::Timed,
+            )
+            .map(|(mut plan, diagnostics)| {
+                frontend_diagnostics.extend(diagnostics);
+                finalize_branch_diagnostics(&mut errors, &mut frontend_diagnostics);
+                plan.testbench_random_seed = testbench_random_seed;
+                Lowered::Direct(Box::new(plan))
+            })
+            .map_err(Into::into)
+        };
+        return (
+            result,
+            errors,
+            frontend_diagnostics,
+            sv_compilation_warnings(sv_probe_warnings),
+        );
+    }
     let mut sv_warnings = Vec::new();
     let sir = if let Some(external) = external_frontend {
         parser::parse_with_external_hierarchy(
@@ -553,7 +585,7 @@ pub(super) fn analyze(
     let sir = sir
         .map(|(sir, mut elaborated_diagnostics)| {
             frontend_diagnostics.append(&mut elaborated_diagnostics);
-            sir
+            Lowered::Scheduled(sir)
         })
         .map_err(SimulatorError::from);
     let elaboration_warnings = {
@@ -576,11 +608,20 @@ pub(super) fn analyze(
         });
         sv_compilation_warnings(sv_warnings)
     };
+    finalize_branch_diagnostics(&mut errors, &mut frontend_diagnostics);
+    (sir, errors, frontend_diagnostics, elaboration_warnings)
+}
+
+// Coverage proofs suppress the analyzer's warning about unmatched labels.
+// Only an actual retained value should emit an inferred-latch diagnostic.
+fn finalize_branch_diagnostics(
+    errors: &mut Vec<AnalyzerError>,
+    frontend_diagnostics: &mut Vec<FrontendDiagnostic>,
+) {
     errors.retain(|error| {
         !frontend_diagnostics
             .iter()
             .any(|diagnostic| diagnostic.covers_uncovered_branch(error))
     });
     frontend_diagnostics.retain(|diagnostic| !diagnostic.proven_binary_combinational());
-    (sir, errors, frontend_diagnostics, elaboration_warnings)
 }

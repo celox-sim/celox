@@ -11,7 +11,7 @@ detailed delta-cycle emulation.
 Veryl source ──────────┐
                       ├─► frontend analysis and hierarchy elaboration
 SystemVerilog source ──┘
-    │
+    ├──► direct interpreter plan ──► physical state layout ──► event-driven runtime
     ▼
 symbolic logic (SLT) and dependency scheduling
     │
@@ -21,6 +21,7 @@ Simulator IR (SIR) and backend-independent optimization
     ▼
 physical state layout
     │
+    ├──► SIR interpreter
     ├──► native x86-64 code
     ├──► native AArch64 code
     ├──► Cranelift JIT code
@@ -35,14 +36,149 @@ not leak into optimization or code generation, and target-specific IR does not
 leak back into SIR. See [Compiler Components](./compiler-crate-architecture.md)
 for the crate and artifact boundaries.
 
+## Direct interpretation
+
+`SimulatorBuilder::build_interpreter` and the timed simulation builder
+ask the frontend to bind the design to a `celox_frontend_core::direct::Plan`.
+The plan contains typed expressions, source-ordered statements, clock domains
+and resumable processes. Each instance owns a range of signal indices.
+Connecting instances relocates local references and binds event aliases.
+The plan checks driver ownership and orders combinational blocks by their
+dependencies. This path skips SLT construction, SIR lowering and optimization.
+
+The interpreter evaluates blocks on the simulation memory image. A clock
+edge samples the right-hand sides before publishing register writes. A
+blocking assignment in an input clock domain makes its result visible
+in the active region, before a process suspended by `#0` runs.
+Timed processes save their continuation in the image and use the runtime's
+delay, event and nonblocking assignment queues. A delayed assignment samples
+its value, destination range and delay together at issue time.
+
+SystemVerilog fork branches have separate resume points. The runtime keeps
+automatic locals alive for children that outlive their parent task. Named
+events and guarded waits use the same activation records as the scheduler,
+so checkpointing preserves both pending updates and the values captured
+by suspended children. String expressions use the simulator heap. A
+nonblocking character assignment captures the byte and index when issued
+and updates the current string when the assignment takes effect.
+
+Declaration initializers run before ordinary time-zero processes. The
+interpreter folds a leading sequence of constant assignments into the
+initial memory image. Once an initializer needs runtime evaluation, later
+stores stay in order so they cannot change what that initializer reads.
+
+A direct function call evaluates arguments in source order, including
+named arguments. It saves automatic locals before binding the formals.
+Static locals keep their values across calls. On return, the interpreter
+captures the result and output arguments, restores the locals and copies
+the outputs to the caller. A wait on a function observes the signals read by
+its body, including calls to other functions. A `ref` argument keeps the
+identity of the caller's storage, even if the function passes the argument
+on to another function. A function that launches detached children saves
+the surrounding expression's operands in the calling process.
+
+Static tasks share their formals across overlapping calls. Each suspended
+caller keeps its own return point and output destinations. An automatic
+task gives each call separate storage for its automatic formals.
+
+The linker resolves hierarchical names after laying out the instance tree.
+This lets two instances of the same module refer to different signals in
+their respective parents. A package has one instance shared by its importers.
+Reads, writes and event controls all use the owning instance's storage.
+The linker follows chains of `ref` and `const ref` ports to that same storage.
+It binds input patterns to the specialized port types and uses the child's
+parameter values for defaults on open or omitted inputs.
+Static interface members use ordinary signal and port connections. Virtual
+interface handles select members by instance identity. The interpreter
+checks for a null handle before accessing the selected member. Reports in
+function bodies use the event sites of the instance that owns the function.
+
+The RTL interpreter follows clock and reset connections through scalar
+assignments to the external input. Module arrays preserve their declared
+indices in signal paths. The declaration order determines which part of a
+connected vector or unpacked array each instance receives.
+
+Class instances and dynamic containers use the simulator heap. Object
+handles can alias the same property. Each watched property has a change
+counter so a write through one alias wakes a reader of another. Queue and
+array updates publish a replacement handle to the receiver, preserving
+previous copies. Randomization uses the heap's constraint solver and the
+calling process keeps its random state in the simulation image. Process
+control, formatting, scans and file operations suspend at a host call and
+resume with the result in a private slot. A function that issues a request
+runs in its caller's activation. Conditional branches and short-circuit
+operators guard requests in their operands. An imported function resolves
+`%m` relative to the instance that defines it.
+
+A formatted scan captures the inputs and destination indices before the
+host call. The process writes only the fields that matched, in argument
+order. A blocked mailbox operation retries with the same message or
+destination. A failed receive leaves the destination unchanged.
+
+For `$strobe` and `$monitor`, the process registers a continuation that
+evaluates the arguments at the end of the time slot. A file descriptor is
+captured at registration. Monitors track change counters so that a signal
+returning to its original value within a slot still triggers output.
+
+Covergroups use the heap's coverage descriptors. The interpreter evaluates
+each sampled operand once, then passes its value and unknown bits to the
+heap in 64-bit words.
+
+Array locators and reductions bind their iterator variables for the
+duration of the call. A fixed array uses its declared bounds and evaluates
+row selectors once. A dynamic array or queue uses the handle captured on
+entry. The interpreter evaluates the projection for each visited element
+and preserves the unknown bits when comparing keys for `unique`.
+
+Each program instance groups its initial processes under a common status
+slot. The scheduler runs them in the reactive region and uses the group
+to terminate the right processes on `$exit`. A deferred assertion captures
+its arguments when issued. Each child owns its pending reports, so a wait
+that resumes in one child leaves its siblings' reports alone.
+
+The direct plan must cover the whole design. If binding or scheduling cannot
+represent it, the builder still compiles it for the SIR interpreter. Examples
+include non-tail-recursive tasks, bidirectional ports and mixed-language
+designs. Builds that request SIR diagnostics or transformations require
+the scheduled path as well. Tiered execution uses the SIR program for
+migration to native code. Check `sim.backend_ref().is_direct()` on an
+interpreter simulator, or set `RUST_LOG=celox::interpreter=debug` when using the CLI.
+
+Run `python3 scripts/check-interpreter-plans.py` to check the interpreter
+cases selected by `crates/celox/vtest.toml`. Add `--all-sv` to include the
+remaining SystemVerilog cases and `--output work/routes.tsv` to record the
+build counts for each case. The check fails for any test failure or scheduled
+build. Cases that stop before producing a plan, such as expected compilation
+errors, appear separately as `no-plan-observed`. A case that builds multiple
+designs counts as scheduled if any one of them takes that path.
+
+On Linux, the interpreter CLI asks mimalloc to keep transparent huge pages
+intact when purging memory. Explicit allocator settings take precedence.
+For GNU/Linux targets the CLI build also probes the target headers and linker
+for packed relative relocations (DT_RELR). When supported, the loader has
+a smaller relocation table to process at startup. Neither setting changes
+the allocator or linker flags of applications embedding the library.
+
+To compare startup with the pinned xezim release, run these commands from the
+repository root.
+
+```sh
+cargo build --release --locked -p celox --bin celox
+nix develop .#xezim --command python3 scripts/bench-interpreter-startup.py --samples 41
+```
+
+The benchmark verifies direct execution before timing each design. It reports
+median elapsed and CPU times for fresh processes, including parsing, setup
+and the short simulation through `$finish`. Each simulation checks its result.
+
 ## Frontend and scheduling
 
 The shared frontend owns language adapters, hierarchy elaboration, and the source
 lookup information needed by diagnostics and public signal paths. The reusable
 SystemVerilog parser and semantic analyzer remain isolated in
 `celox-sv-analyzer`; its Celox lowering adapter lives beside the shared assembly
-instead of depending on the Veryl adapter. Combinational expressions from either
-language are represented as symbolic logic trees (SLT).
+instead of depending on the Veryl adapter. For SIR compilation, combinational
+expressions from either language are represented as symbolic logic trees (SLT).
 
 The scheduler then:
 

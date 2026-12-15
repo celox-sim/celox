@@ -112,8 +112,8 @@ pub struct NapiOptions {
     /// Compile threads (see `SimulatorBuilder::compile_threads`). Default:
     /// the available parallelism of the host.
     pub compile_threads: Option<u32>,
-    /// Tiered handles compile hot execution groups incrementally (hotspot
-    /// JIT). Default: true; `false` selects whole-image tiered compilation.
+    /// Tiered handles use automatic JIT selection by default, including
+    /// direct execution on supported hosts. Set `false` for whole-image tiering.
     pub hotspot_jit: Option<bool>,
 }
 
@@ -554,7 +554,10 @@ pub(super) fn apply_options<'a, T>(
         builder = builder.param(name, *value);
     }
     builder = builder.dead_store_policy(opts.dead_store_policy);
-    // Only tiered builds read it; compiled images are unaffected.
-    builder = builder.hotspot_jit(opts.hotspot_jit);
+    // Preserve automatic selection for both the default and explicit true.
+    // Calling hotspot_jit(true) would force the scheduled hotspot compiler.
+    if !opts.hotspot_jit {
+        builder = builder.hotspot_jit(false);
+    }
     builder
 }

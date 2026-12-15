@@ -10,6 +10,8 @@ use num_bigint::BigUint;
 
 mod array_link;
 mod edges;
+mod feedback;
+pub use feedback::Feedback;
 mod instance;
 mod wiring;
 mod writers;
@@ -21,12 +23,17 @@ pub const URANDOM_INCREMENT: u32 = 1_013_904_223;
 
 #[derive(Default, Debug)]
 pub struct Plan {
+    /// A synthetic parent for independent top modules has no user-visible name.
+    pub hidden_root: bool,
     pub name: String,
     pub testbench_random_seed: Option<u64>,
     pub precision: TimePrecision,
     pub scale: TimeScale,
     pub variables: Vec<VariableInfo>,
     pub instances: Vec<Instance>,
+    /// Only for designs using $dumpports. Root first, then instance order.
+    /// Addresses are declaration indices local to each instance.
+    pub evcd_ports: Vec<Vec<celox_design::EvcdPort<crate::SourceVarId>>>,
     pub aliases: HashMap<usize, usize>,
     /// Package imports waiting for the design's shared storage to be linked.
     pub imports: Vec<(usize, String, String)>,
@@ -47,12 +54,18 @@ pub struct Plan {
     /// (including Z for unconnected portions of an SV net).
     pub allow_undriven_parts: bool,
     pub comb: Vec<Stmt>,
+    /// Independent observed lanes can require multiple settle passes.
+    pub reactive_comb: bool,
+    pub feedback: Vec<Feedback>,
     pub ff: Vec<(usize, Vec<Stmt>)>,
     pub reset_clock_map: HashMap<usize, usize>,
     pub sites: Vec<RuntimeEventSite>,
+    pub extern_functions: Vec<celox_design::ExternFunction>,
     /// Lexical owners of reports emitted outside their declaring scope.
     pub report_homes: Vec<(usize, celox_design::SiteHome)>,
     pub processes: Vec<Process>,
+    /// Automatic function slots saved per concurrent host initial block.
+    pub testbench_locals: Vec<usize>,
     /// Automatic functions keyed by a local signal unique to the declaration.
     pub functions: HashMap<usize, Function>,
     /// Non-local destinations written by functions invoked from timed processes.
@@ -138,6 +151,7 @@ impl FunctionStep {
 
 #[derive(Debug)]
 pub struct Frame {
+    pub signed_random: Option<usize>,
     pub observe_writes: bool,
     /// Wait site and term positions that carry a sampled event handle.
     pub named: Vec<(usize, usize)>,
@@ -177,7 +191,9 @@ impl Process {
                 Action::Probe(..) | Action::Postponed(_) => 1,
                 // SV reserves both staged and queued NBA entries.
                 Action::Nonblocking(..) if self.sv_index.is_some() => 2,
-                Action::Yield
+                Action::Stop
+                | Action::Yield
+                | Action::PublishOutput
                 | Action::DeferActive
                 | Action::AssertionRegion { .. }
                 | Action::Host(_)
@@ -241,6 +257,7 @@ pub enum Action {
         bool,
     ),
     Finish,
+    Stop,
     Exit,
     /// The next count actions jump to child bodies, followed by the
     /// parent's jump past the bodies. These are adjacent resume points.
@@ -251,6 +268,8 @@ pub enum Action {
     },
     EndChild,
     Yield,
+    /// Show an output write to event controls before continuing the caller.
+    PublishOutput,
     DeferActive,
     AssertionRegion {
         reactive: bool,
@@ -291,6 +310,11 @@ pub enum Request {
     NonProgressingLoop,
     Settle,
     Written(usize),
+    DynamicNext {
+        clock: usize,
+        count: Expr,
+        period: u64,
+    },
     Next {
         clock: usize,
         cycles: u64,
@@ -342,6 +366,11 @@ pub enum ResourceMethod {
         range: Option<(Expr, Expr)>,
     },
     RandomGetSeed,
+    RuntimeArg {
+        name: Expr,
+        default: Option<Expr>,
+        string: bool,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -376,6 +405,9 @@ pub enum Stmt {
     Active(Box<Stmt>),
     /// Evaluate the complete RHS of a concatenated assignment before writing.
     Parallel(Vec<Stmt>),
+    /// A dynamic output argument commits at the edge without changing the
+    /// calling function's current view of nonlocal variables.
+    CopyOut(Box<Stmt>),
     If(Expr, Vec<Stmt>, Vec<Stmt>),
     For(Box<ForLoop>),
     /// Runtime condition, body and step. A continue still runs the step.
@@ -397,6 +429,8 @@ pub enum Stmt {
 /// step starts at the upper bound and counts down to the lower bound.
 #[derive(Clone, Debug)]
 pub struct ForLoop {
+    pub variable_name: String,
+    pub clocked: bool,
     pub counter: usize,
     pub start: Expr,
     pub end: Expr,
@@ -548,8 +582,21 @@ pub enum HeapStream {
     TakeRange(u64),
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum DpiValue {
+    Scalar(celox_sir::extern_abi::ExternValue),
+    String,
+}
+
 #[derive(Clone, Debug)]
 pub enum ObjectMethod {
+    /// Evaluate actuals in source order, then call the linked C entry
+    /// with integer words in formal order.
+    Extern {
+        function: u32,
+        actuals: Vec<(usize, DpiValue)>,
+        result: Option<DpiValue>,
+    },
     Stream(HeapStream),
     Coverage(Coverage),
     Heap(u64),
@@ -699,6 +746,59 @@ impl ArrayCall {
     }
 }
 
+/// Memory input for a fixed array. The reader reports errors
+/// after returning the valid prefix, which must still update the destination.
+#[derive(Clone, Debug)]
+pub struct FixedLoad {
+    pub descriptor: celox_design::MemoryFileLoad,
+    pub text: Option<String>,
+    pub reports: [usize; 2],
+}
+
+/// A read can report a short file or a malformed word after a valid prefix.
+pub fn memory_reports(
+    sites: &mut Vec<RuntimeEventSite>,
+    scope: &str,
+    location: Option<celox_design::ReportLocation>,
+) -> [usize; 2] {
+    [
+        celox_design::Severity::Warning,
+        celox_design::Severity::Error,
+    ]
+    .map(|severity| {
+        let id = sites.len();
+        sites.push(RuntimeEventSite {
+            kind: celox_design::RuntimeEventKind::Report(severity),
+            template: Some("%s".into()),
+            sizing: celox_design::DisplaySizing::Ieee,
+            scope: Some(scope.to_owned()),
+            location: location.clone(),
+            assertion: None,
+            deferred: None,
+            timestamp_arg: false,
+            time_format_arg: false,
+            arg_float_precision: vec![None],
+            arg_is_handle: vec![true],
+            arg_widths: vec![32],
+            arg_signed: vec![false],
+            arg_is_string: vec![false],
+            home: None,
+        });
+        id
+    })
+}
+
+/// Memory input for a queue or dynamic array.
+#[derive(Clone, Debug)]
+pub struct SequenceLoad {
+    pub descriptor: Vec<u8>,
+    pub source: String,
+    pub inline: bool,
+    pub layout: u64,
+    pub four_state: bool,
+    pub reports: [usize; 2],
+}
+
 #[derive(Clone, Debug)]
 pub enum Op {
     Array(Box<ArrayCall>),
@@ -727,8 +827,9 @@ pub enum Op {
     /// Pack a validated $timeformat update. True denotes a string suffix,
     /// false a packed integral suffix with leading zero padding.
     TimeFormat(bool, Vec<Expr>),
-    /// Inline memory data and the current array, start and finish.
-    ReadMemory(Box<(celox_design::MemoryFileLoad, String)>, Vec<Expr>),
+    ReadSequence(Box<SequenceLoad>, Vec<Expr>),
+    /// Fixed memory load and the current array, start and finish.
+    ReadMemory(Box<FixedLoad>, Vec<Expr>),
     /// Each wire driver starts at a bit offset and supplies a separate
     /// strength for zero and one. Resolve only the lanes it covers.
     Resolve(Vec<(usize, u8, u8)>, Vec<Expr>),
@@ -746,6 +847,9 @@ pub enum Op {
     /// Store offset guarded by a fixed window. The guard proves that
     /// the entire write fits inside these lanes, even for a dynamic index.
     Window(Box<Expr>, usize, usize),
+    /// Flat position, element stride in bits and constant lane within
+    /// every possible element of a dynamically indexed array.
+    ElementOffset(Box<Expr>, usize, usize),
     Binary(BinaryOp, Box<Expr>, Box<Expr>),
     Power(Box<Expr>, Box<Expr>),
     Mux(Box<Expr>, Box<Expr>, Box<Expr>),
@@ -804,9 +908,11 @@ impl Expr {
                     a.input_ranges(f);
                 }
             }
-            Op::Unary(_, a) | Op::Index(_, a) | Op::Window(a, ..) | Op::RealCount(a) => {
-                a.input_ranges(f)
-            }
+            Op::Unary(_, a)
+            | Op::Index(_, a)
+            | Op::ElementOffset(a, ..)
+            | Op::Window(a, ..)
+            | Op::RealCount(a) => a.input_ranges(f),
             Op::Binary(_, a, b)
             | Op::Checked(_, a, b)
             | Op::StringCompare(_, a, b)
@@ -840,6 +946,7 @@ impl Expr {
             | Op::Container(_, _, parts)
             | Op::Resolve(_, parts)
             | Op::TimeFormat(_, parts)
+            | Op::ReadSequence(_, parts)
             | Op::ReadMemory(_, parts)
             | Op::StringMethod(_, parts)
             | Op::CountBits(parts)
@@ -974,7 +1081,9 @@ impl Stmt {
                     s.coverage(vars, &mut conditional, external);
                 }
             }
-            Self::Blocking(stmt) | Self::Active(stmt) => stmt.coverage(vars, bits, external),
+            Self::Blocking(stmt) | Self::Active(stmt) | Self::CopyOut(stmt) => {
+                stmt.coverage(vars, bits, external)
+            }
             // The body may not run. Its inputs and event expression
             // determine evaluation order, but no store is unconditional.
             Self::Loop { .. } | Self::OnChange(..) => {
@@ -1010,6 +1119,13 @@ impl Stmt {
                 });
             }
         }
+    }
+
+    /// A group of simultaneous continuous assignments can wake itself
+    /// through a neighbouring lane. A procedural body is disarmed while
+    /// running and consumes changes from its own writes on completion.
+    pub fn disarms_during_execution(&self) -> bool {
+        matches!(self, Self::OnChange(_, body, slots) if slots.is_some() || !matches!(body.as_slice(), [Self::Parallel(_)]))
     }
 
     /// A partially driven variable can have untouched lanes, but each
@@ -1098,7 +1214,9 @@ impl Stmt {
                     s.accesses(read, write);
                 }
             }
-            Self::Blocking(stmt) | Self::Active(stmt) => stmt.accesses(read, write),
+            Self::Blocking(stmt) | Self::Active(stmt) | Self::CopyOut(stmt) => {
+                stmt.accesses(read, write)
+            }
             Self::RandomStream { state, body, .. } => {
                 write(*state);
                 for s in body {
@@ -1133,18 +1251,35 @@ impl Plan {
     /// Disjoint static part assignments have a single value after all
     /// parts settle. Schedule their dependencies together. Overlaps still
     /// require net resolution or a multiple-driver diagnostic.
-    fn collect_parts(&mut self) -> Option<()> {
-        if !self
-            .comb
-            .iter()
-            .any(|s| matches!(s, Stmt::Store(..) | Stmt::If(..) | Stmt::Block(..)))
-        {
+    fn collect_parts(&mut self, observed: bool) -> Option<()> {
+        if !self.comb.iter().any(|s| {
+            matches!(
+                s,
+                Stmt::Store(..) | Stmt::If(..) | Stmt::Block(..) | Stmt::Call(..)
+            )
+        }) {
             return Some(());
         }
         let mut slots = HashMap::default();
         let mut result = Vec::with_capacity(self.comb.len());
         for stmt in self.comb.drain(..) {
-            let Some((dest, bits)) = wiring::static_parts(&stmt, &self.variables) else {
+            // An inlined function can drive one element of an array. Its
+            // automatic temporaries have to execute before that store.
+            let part = if let Stmt::Call(body) = &stmt
+                && let Some((store @ Stmt::Store(dest, ..), locals)) = body.split_last()
+                && locals.iter().all(|s| matches!(s, Stmt::Blocking(_)))
+            {
+                let mut feedback = false;
+                stmt.visit(&mut |v| feedback |= v == *dest, &mut |_| {});
+                if feedback {
+                    None
+                } else {
+                    wiring::static_parts(store, &self.variables)
+                }
+            } else {
+                wiring::static_parts(&stmt, &self.variables)
+            };
+            let Some((dest, bits)) = part else {
                 if let Stmt::Store(_, pos, _, _) = &stmt
                     && matches!(pos.op, Op::Const(..))
                 {
@@ -1161,7 +1296,12 @@ impl Plan {
                 return None;
             }
             *used |= bits;
-            let Stmt::Parallel(parts) = &mut result[*slot] else {
+            if matches!(stmt, Stmt::Call(_))
+                && let Stmt::Parallel(parts) = &mut result[*slot]
+            {
+                result[*slot] = Stmt::Block(std::mem::take(parts));
+            }
+            let (Stmt::Parallel(parts) | Stmt::Block(parts)) = &mut result[*slot] else {
                 unreachable!()
             };
             // Keep array output connections visible to output_slice,
@@ -1181,12 +1321,15 @@ impl Plan {
         }
         let mut consumed = crate::HashSet::default();
         for i in 0..result.len() {
+            if observed && matches!(result[i], Stmt::OnChange(..)) {
+                continue;
+            }
             if !matches!(result[i], Stmt::Block(_) | Stmt::OnChange(_, _, Some(_))) {
                 continue;
             }
             let mut shared = crate::HashSet::default();
             result[i].visit(&mut |_| {}, &mut |v| {
-                if slots.contains_key(&v) {
+                if slots.get(&v).is_some_and(|(slot, _)| *slot != i) {
                     shared.insert(v);
                 }
             });
@@ -1230,23 +1373,77 @@ impl Plan {
     }
 
     /// Order combinational drivers once, with no recursive walk of a chain
-    /// of nets. Leave cycles and competing drivers to the
-    /// full scheduler, including its source diagnostics.
-    pub fn schedule(mut self) -> Option<Self> {
-        if !self.imports.is_empty() {
-            return None;
+    /// of nets.
+    pub fn schedule(self) -> Option<Self> {
+        self.try_schedule().ok()
+    }
+
+    pub fn try_schedule(self) -> Result<Self, String> {
+        self.schedule_comb(false)
+    }
+
+    /// Veryl's analyzer validates disjoint writers at bit granularity.
+    /// An observable procedure can both start and finish a path through
+    /// other lanes of the same signal. Such a path has no single block order.
+    pub fn schedule_observed(self) -> Option<Self> {
+        self.try_schedule_observed().ok()
+    }
+
+    pub fn try_schedule_observed(self) -> Result<Self, String> {
+        let observed = !self.sites.is_empty()
+            && self.processes.is_empty()
+            && self.comb.iter().any(|s| matches!(s, Stmt::OnChange(..)));
+        self.schedule_comb(observed)
+    }
+
+    fn schedule_comb(mut self, observed: bool) -> Result<Self, String> {
+        if let Some((_, package, name)) = self.imports.first() {
+            return Err(format!("unresolved package reference `{package}::{name}`"));
         }
         // The resume slot also addresses loop back edges, child entries
         // and optional NBA flushes. Its size is independent of the PC.
         for process in &self.processes {
             let last = process.continuations().count() - 1 + process.loop_entries().count();
-            u16::try_from(last).ok()?;
+            u16::try_from(last).map_err(|_| {
+                format!(
+                    "{} needs {last} continuation slots, exceeding the 16-bit process limit",
+                    process.origin
+                )
+            })?;
         }
-        self.collect_parts()?;
-        self.order(true)
+        self.collect_parts(observed).ok_or_else(|| {
+            format!(
+                "overlapping or incomplete partial drivers in `{}`",
+                self.name
+            )
+        })?;
+        // A statement with observable effects can run on an intermediate
+        // value of a chain of continuous assignments. Keep those delta cycles.
+        if let Err(reason) = self.order(!observed) {
+            if !observed {
+                return Err(reason);
+            }
+            self.reactive_comb = true;
+            for stmt in &mut self.comb {
+                if !matches!(stmt, Stmt::OnChange(..)) {
+                    let mut terms = Vec::new();
+                    stmt.visit(
+                        &mut |i| terms.push((i, 0, self.variables[i].width)),
+                        &mut |_| {},
+                    );
+                    terms.sort_unstable();
+                    terms.dedup();
+                    let body = std::mem::replace(stmt, Stmt::Block(Vec::new()));
+                    *stmt = Stmt::OnChange(terms, vec![body], None);
+                }
+            }
+            self.declare_waited_inputs();
+        }
+        Ok(self)
     }
 
-    fn order(mut self, resolve_wiring: bool) -> Option<Self> {
+    fn order(&mut self, resolve_wiring: bool) -> Result<(), String> {
+        let name = |slot: usize| self.variables[slot].path.join(".");
         let n = self.variables.len();
         let mut driver = vec![None; n];
         let mut block_reads = HashMap::default();
@@ -1254,7 +1451,7 @@ impl Plan {
         for (i, stmt) in self.comb.iter().enumerate() {
             if let Stmt::Assign(v, _) = stmt {
                 if driver[*v].replace(i).is_some() {
-                    return None;
+                    return Err(format!("multiple combinational drivers for `{}`", name(*v)));
                 }
                 continue;
             }
@@ -1267,13 +1464,15 @@ impl Plan {
             stmt.coverage(&self.variables, &mut coverage, &mut reads);
             reads.retain(|v| !locals.contains(v));
             block_reads.insert(i, reads);
-            let mut conflict = false;
+            let mut conflict = None;
             let mut incomplete = None;
             stmt.visit(&mut |_| {}, &mut |v| {
                 if locals.contains(&v) {
                     return;
                 }
-                conflict |= driver[v].replace(i).is_some_and(|previous| previous != i);
+                if driver[v].replace(i).is_some_and(|previous| previous != i) {
+                    conflict = Some(v);
+                }
                 if !matches!(stmt, Stmt::OnChange(..))
                     && !coverage.get(&v).is_some_and(|mask| {
                         mask.trailing_ones() >= self.variables[v].width as u64
@@ -1285,17 +1484,25 @@ impl Plan {
                     incomplete = Some(v);
                 }
             });
-            if conflict {
-                return None;
+            if let Some(v) = conflict {
+                return Err(format!("conflicting combinational writes to `{}`", name(v)));
             }
             if let Some(v) = incomplete {
                 // output_slice requires all stores to target the same array.
-                self.output_slice(stmt, v)?;
-                slices.insert(v, coverage.remove(&v)?);
+                let bits = self
+                    .output_slice(stmt, v)
+                    .and_then(|()| coverage.remove(&v))
+                    .ok_or_else(|| {
+                        format!("incomplete combinational assignment to `{}`", name(v))
+                    })?;
+                slices.insert(v, bits);
             }
         }
         if !slices.is_empty() && !self.covered_reads(&slices) {
-            return None;
+            return Err(format!(
+                "read of an undriven array slice in `{}`",
+                self.name
+            ));
         }
         // The same process can be reached by its clock and by its
         // asynchronous reset. Require a unique writer on each, regardless
@@ -1308,19 +1515,47 @@ impl Plan {
             } else {
                 &mut driven
             };
-            writers.add(index, body, &driver, &self.comb, &self.variables)?;
+            writers
+                .add(index, body, &driver, &self.comb, &self.variables)
+                .ok_or_else(|| {
+                    format!(
+                        "clocked process {} on `{}` has overlapping writers",
+                        index + 1,
+                        name(*event)
+                    )
+                })?;
         }
         if self
             .call_writes
             .iter()
             .any(|&v| driver[v].is_some() || driven.contains(v))
         {
-            return None;
+            return Err(format!(
+                "a function writes an already driven signal in `{}`",
+                self.name
+            ));
         }
-        for p in &self.processes {
+        for (index, p) in self.processes.iter().enumerate() {
+            if p.sv_index.is_some() && p.origin.construct == "always_ff" {
+                for action in &p.actions {
+                    driven
+                        .action(
+                            self.ff.len() + index,
+                            action,
+                            &driver,
+                            &self.comb,
+                            &self.variables,
+                        )
+                        .ok_or_else(|| format!("multiple variable drivers in {}", p.origin))?;
+                }
+                continue;
+            }
             let mut startup = !p.repeats && p.kind == ProcessKind::Regular;
             for a in &p.actions {
-                startup &= matches!(a, Action::Assign(..) | Action::Execute(_));
+                // SV one-shot initial blocks can deposit values even
+                // after suspension. They are not repeating edge drivers.
+                startup &=
+                    p.sv_index.is_some() || matches!(a, Action::Assign(..) | Action::Execute(_));
                 let mut conflict = false;
                 // Startup writes complete before the first clock sample.
                 // A register can therefore have an explicit initial value.
@@ -1328,22 +1563,51 @@ impl Plan {
                     let initializer = p.kind == ProcessKind::Initializer;
                     conflict |= driver[v].is_some_and(|d| {
                         !initializer || !matches!(self.comb[d], Stmt::OnChange(..))
-                    }) || (!initializer && !startup && driven.contains(v))
+                        // A host callable runs between clock edges. It can deposit
+                        // a register value without introducing a second clock driver.
+                    }) || (!initializer
+                        && !startup
+                        && p.kind != ProcessKind::Callable
+                        && driven.contains(v))
                 };
                 match a {
                     Action::Assign(v, _) | Action::NewEvent(v) | Action::Nonblocking(v, ..) => {
                         check(*v)
                     }
                     Action::Sample(v, _) => {
-                        if !matches!(&self.comb[driver[*v]?], Stmt::Assign(..)) {
-                            return None;
+                        if !matches!(driver[*v].map(|d| &self.comb[d]), Some(Stmt::Assign(..))) {
+                            return Err(format!(
+                                "event sample `{}` needs a continuous driver",
+                                name(*v)
+                            ));
                         }
                     }
-                    Action::Execute(s) => s.visit(&mut |_| {}, &mut check),
+                    Action::Execute(s) => s.visit(&mut |_| {}, &mut |v| {
+                        if self.allow_undriven_parts
+                            && let Some(i) = driver[v]
+                            && let Stmt::Parallel(parts) = &self.comb[i]
+                        {
+                            let mut used = HashMap::default();
+                            self.comb[i].coverage(&self.variables, &mut used, &mut Vec::new());
+                            if !parts.is_empty()
+                                && let Some(mask) = used.get(&v)
+                            {
+                                let available =
+                                    ((BigUint::from(1u8) << self.variables[v].width) - 1u8) ^ mask;
+                                if s.covered_stores(v, &available) {
+                                    return;
+                                }
+                            }
+                        }
+                        check(v)
+                    }),
                     _ => {}
                 }
                 if conflict {
-                    return None;
+                    return Err(format!(
+                        "{} writes a signal driven by another process",
+                        p.origin
+                    ));
                 }
             }
         }
@@ -1385,15 +1649,21 @@ impl Plan {
             if resolve_wiring && self.resolve_wiring(&driver, &degree) {
                 return self.order(false);
             }
-            return None;
+            if self.processes.is_empty() {
+                return Err(format!("combinational dependency cycle in `{}`", self.name));
+            }
+            self.order_feedback(&users, &degree, &mut order);
         }
-        let mut stmts: Vec<_> = self.comb.into_iter().map(Some).collect();
+        let mut stmts: Vec<_> = std::mem::take(&mut self.comb)
+            .into_iter()
+            .map(Some)
+            .collect();
         self.comb = order
             .into_iter()
             .map(|i| stmts[i].take().unwrap())
             .collect();
         self.declare_waited_inputs();
-        Some(self)
+        Ok(())
     }
 }
 

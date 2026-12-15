@@ -91,11 +91,36 @@ impl Distribution {
     }
 }
 
-fn uniform(seed: &mut i32, start: f64, end: f64) -> f64 {
+fn advance(seed: &mut i32) {
     if *seed == 0 {
         *seed = 259_341_593;
     }
     *seed = seed.wrapping_mul(69_069).wrapping_add(1);
+}
+
+/// Integer uniform distribution, including the full signed range used
+/// by $random. Keep the 23-bit fraction exact through multiplication, as
+/// in the SystemVerilog frontend's integer lowering of Annex N.
+pub fn uniform_int(seed: &mut i32, start: i32, end: i32) -> i32 {
+    if start >= end {
+        return start;
+    }
+    advance(seed);
+    let m = i128::from((*seed as u32) >> 9);
+    let fraction = (m + 1) * (1 << 23) + m;
+    let span = i128::from(end) - i128::from(start) + 1;
+    let numerator = (i128::from(start) << 46) + span * fraction;
+    // Annex N subtracts one before truncation for negative numbers,
+    // including exact negative integers.
+    let value = (numerator >> 46) - i128::from(numerator < 0 && numerator & ((1 << 46) - 1) == 0);
+    if start == i32::MIN && end == i32::MAX && value > i128::from(end) {
+        return i32::MIN;
+    }
+    value.clamp(i128::from(start), i128::from(end)) as i32
+}
+
+fn uniform(seed: &mut i32, start: f64, end: f64) -> f64 {
+    advance(seed);
     let base = f64::from(f32::from_bits(((*seed as u32) >> 9) | 0x3f80_0000));
     let adjusted = base + base * (1.0 / 8_388_608.0);
     (end - start) * (adjusted - 1.0) + start
@@ -143,6 +168,22 @@ fn chi_square(seed: &mut i32, degrees: i32) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::Distribution::*;
+
+    #[test]
+    fn uniform_int_seed_and_signed_boundaries() {
+        for (mut seed, expected, next) in [
+            (0, 303_379_748, -1_844_104_698),
+            (-1_752_523_756, -2_147_483_137, 5),
+            (-1_271_221_770, i32::MIN, -1),
+            (-635_610_885, 768, i32::MIN),
+        ] {
+            assert_eq!(super::uniform_int(&mut seed, i32::MIN, i32::MAX), expected);
+            assert_eq!(seed, next);
+            assert_eq!(super::uniform_int(&mut seed, 7, 7), 7);
+            assert_eq!(super::uniform_int(&mut seed, 5, -2), 5);
+            assert_eq!(seed, next);
+        }
+    }
 
     #[test]
     fn annex_n_fixed_seed_vectors() {

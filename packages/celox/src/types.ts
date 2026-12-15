@@ -621,11 +621,11 @@ export interface SimulatorOptions {
 	 */
 	tier?: boolean;
 	/**
-	 * With `tier`, compile hot execution groups incrementally (hotspot JIT)
-	 * and keep cold work interpreted, on native x86-64 and AArch64 hosts.
-	 * Default: true. `false` selects whole-image tiered compilation, whose
-	 * adoption `tierCompiled()` reports. Configurations hotspot JIT does not
-	 * support (other hosts, `threads` > 1) use whole-image tiering.
+	 * With `tier`, enable automatic JIT selection (default true). Eligible
+	 * single-threaded designs start on the direct interpreter on native
+	 * x86-64 and AArch64 hosts. The compiler can promote hot execution
+	 * groups or the entire scheduler. Set `false` for whole-image tiering,
+	 * whose adoption `tierCompiled()` reports.
 	 */
 	hotspotJit?: boolean;
 }

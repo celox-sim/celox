@@ -199,15 +199,7 @@ impl<B: SimBackend> Simulator<B> {
             }
             let design = &self.program.design;
             let owner = self
-                .program
-                .runtime_schema
-                .processes
-                .get(site.process.index())
-                .and_then(|slots| {
-                    design
-                        .instances()
-                        .find(|i| i.state_addresses().contains(&slots.resume))
-                })
+                .dump_owner(site)
                 .ok_or("$dumpports process has no owning instance")?;
             let root = design
                 .instances()

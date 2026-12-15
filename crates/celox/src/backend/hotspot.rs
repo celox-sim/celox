@@ -101,7 +101,7 @@ enum Work {
     Group(Vec<ExecutionUnit<RegionedAbsoluteAddr>>),
     Block(BlockRequest),
     /// A scheduler, and the inline budget of one still to be prepared.
-    Scheduler(SchedulerState, Arc<HotspotCode>, Option<usize>),
+    Scheduler(SchedulerState, Option<Arc<HotspotCode>>, Option<usize>),
 }
 
 struct Request {
@@ -138,6 +138,8 @@ pub(crate) struct HotspotRuntime {
     stats: HotspotStats,
     scheduler: Option<SchedulerState>,
     scheduler_index: Option<usize>,
+    /// Direct startup can compile a scheduler before any other entry.
+    standalone_scheduler: bool,
     /// The program of the scheduler, while a later stage may still replace it.
     scheduler_program: Option<Arc<crate::ir::LaidOutProgram>>,
     preparer: Option<JoinHandle<()>>,
@@ -155,6 +157,15 @@ impl HotspotRuntime {
         layout: &crate::backend::MemoryLayout,
         options: &SimulatorOptions,
     ) -> std::io::Result<Self> {
+        Self::with_setup(layout, options, |_, _| {})
+    }
+
+    /// Prepare input on the same worker that will compile the entries.
+    pub(crate) fn with_setup(
+        layout: &crate::backend::MemoryLayout,
+        options: &SimulatorOptions,
+        setup: impl FnOnce(&crate::backend::MemoryLayout, &CompileCancel) + Send + 'static,
+    ) -> std::io::Result<Self> {
         let (requests, receiver) = mpsc::sync_channel::<Request>(1);
         let (sender, completed) = mpsc::channel();
         let cancel = CompileCancel::new();
@@ -165,6 +176,9 @@ impl HotspotRuntime {
         let worker = std::thread::Builder::new()
             .name("celox-jit-hotspot".into())
             .spawn(move || {
+                if !worker_cancel.is_cancelled() {
+                    setup(&layout, &worker_cancel);
+                }
                 let options = worker_options;
                 let mut uses = RegionUses::default();
                 while let Ok(request) = receiver.recv() {
@@ -181,6 +195,7 @@ impl HotspotRuntime {
                                     &options,
                                     &worker_cancel,
                                     inline_budget,
+                                    comb.is_some(),
                                 )
                                 .map(Box::new),
                                 SchedulerState::Prepared(prepared) => Ok(prepared),
@@ -238,6 +253,7 @@ impl HotspotRuntime {
             stats: HotspotStats::default(),
             scheduler: None,
             scheduler_index: None,
+            standalone_scheduler: false,
             scheduler_program: None,
             preparer: None,
             finished: false,
@@ -364,7 +380,8 @@ impl HotspotRuntime {
             return;
         }
         let start = Instant::now();
-        let prepared = PreparedHotspotScheduler::new(program, &self.options, &self.cancel, budget);
+        let prepared =
+            PreparedHotspotScheduler::new(program, &self.options, &self.cancel, budget, true);
         let elapsed = start.elapsed();
         self.stats.compile_time += elapsed;
         match prepared {
@@ -398,6 +415,7 @@ impl HotspotRuntime {
         // The final stage is an optimization of running code. On a single
         // CPU it must not halve the speed of the stage it replaces.
         let background = inline_budget.is_none() && single_cpu();
+        let share_comb = !self.standalone_scheduler;
         let spawned = std::thread::Builder::new()
             .name("celox-jit-hotspot-scheduler".into())
             .spawn(move || {
@@ -405,8 +423,13 @@ impl HotspotRuntime {
                     lower_priority();
                 }
                 let start = Instant::now();
-                let prepared =
-                    PreparedHotspotScheduler::new(program, &options, &cancel, inline_budget);
+                let prepared = PreparedHotspotScheduler::new(
+                    program,
+                    &options,
+                    &cancel,
+                    inline_budget,
+                    share_comb,
+                );
                 let _ = sender.send((prepared, start.elapsed()));
             });
         match spawned {
@@ -476,11 +499,15 @@ impl HotspotRuntime {
         {
             return;
         }
-        let Some(EntryCode::Group(comb)) = self
+        let comb = if self.standalone_scheduler {
+            None
+        } else if let Some(EntryCode::Group(comb)) = self
             .entries
             .get(&EntryKey::Comb)
             .and_then(|entry| entry.code.as_ref())
-        else {
+        {
+            Some(Arc::clone(comb))
+        } else {
             return;
         };
         let Some(sender) = &self.requests else {
@@ -490,7 +517,7 @@ impl HotspotRuntime {
             key: EntryKey::Process(self.scheduler_index.unwrap()),
             work: Work::Scheduler(
                 self.scheduler.take().unwrap(),
-                Arc::clone(comb),
+                comb,
                 Some(self.inline_budget),
             ),
         };
@@ -505,6 +532,29 @@ impl HotspotRuntime {
             Err(mpsc::TrySendError::Disconnected(_)) => {
                 self.cancel();
             }
+        }
+    }
+
+    /// Prioritize the full time loop. A direct program need not have a
+    /// combinational entry, and its scheduler can inline or outline its own.
+    pub(crate) fn start_scheduler(&mut self, program: &Arc<crate::ir::LaidOutProgram>) {
+        self.standalone_scheduler = true;
+        self.prepare_scheduler(program, Some(program));
+        self.request_scheduler();
+    }
+
+    pub(crate) fn submit_direct(
+        &mut self,
+        key: EntryKey,
+        groups: &mut BTreeMap<EntryKey, Vec<ExecutionUnit<RegionedAbsoluteAddr>>>,
+    ) {
+        self.stats.interpreted_calls = self.stats.interpreted_calls.saturating_add(1);
+        if self.busy || self.requests.is_none() {
+            return;
+        }
+        if let Some(group) = groups.remove(&key) {
+            self.entries.entry(key).or_default();
+            self.finish(key, None, Some(group));
         }
     }
 

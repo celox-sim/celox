@@ -92,6 +92,8 @@ impl Adapter<'_> {
             limit.width = limit.width.max(start.width);
         }
         let stmt = Stmt::For(Box::new(ForLoop {
+            variable_name: stmt.var_name.to_string(),
+            clocked: self.module.variables[&stmt.var_id].affiliation == Affiliation::AlwaysFf,
             counter,
             start,
             end: limit,

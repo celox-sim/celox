@@ -23,6 +23,7 @@ impl PreparedHotspotScheduler {
         options: &SimulatorOptions,
         cancel: &CompileCancel,
         inline_budget: Option<usize>,
+        share_comb: bool,
     ) -> Result<Self, SimulatorError> {
         let crate::scheduler::HotspotScheduler {
             mut unit,
@@ -40,7 +41,9 @@ impl PreparedHotspotScheduler {
         let base = program.runtime().runtime_schema.extern_functions.len();
         let shared: Vec<_> = outlined
             .iter()
-            .map(|unit| matches!(&program.sir.updates.observe[..], [comb] if unit == comb))
+            .map(|unit| {
+                share_comb && matches!(&program.sir.updates.observe[..], [comb] if unit == comb)
+            })
             .collect();
         let calls = shared
             .iter()
@@ -221,7 +224,7 @@ impl HotspotCode {
 
     pub(crate) fn compile_scheduler(
         prepared: PreparedHotspotScheduler,
-        comb: Arc<HotspotCode>,
+        comb: Option<Arc<HotspotCode>>,
         options: &SimulatorOptions,
         cancel: &CompileCancel,
     ) -> Result<Self, SimulatorError> {
@@ -241,7 +244,7 @@ impl HotspotCode {
                 additional_bytes = additional_bytes.saturating_add(code.code_size);
                 code
             } else {
-                Arc::clone(&comb)
+                Arc::clone(comb.as_ref().expect("shared settle was requested"))
             };
             callees.push(code);
         }

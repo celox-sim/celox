@@ -31,7 +31,14 @@ pub(crate) fn layout(
     program: &crate::ir::OptimizedSir,
     layout: &crate::backend::MemoryLayout,
 ) -> Option<SettleLayout> {
-    let settle = program.runtime.runtime_schema.settle_partitions.as_ref()?;
+    runtime_layout(&program.runtime.runtime_schema, layout)
+}
+
+pub(crate) fn runtime_layout(
+    schema: &celox_design::RuntimeSchema<crate::ir::AbsoluteAddr>,
+    layout: &crate::backend::MemoryLayout,
+) -> Option<SettleLayout> {
+    let settle = schema.settle_partitions.as_ref()?;
     let planes = |address| {
         if layout.four_state && layout.is_4states.get(address).copied().unwrap_or(false) {
             2

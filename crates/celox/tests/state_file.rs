@@ -129,6 +129,37 @@ cross_load!(
 );
 
 #[test]
+fn nested_ff_call_temporaries_do_not_prevent_native_restore() {
+    let design = r#"
+        module Top(clk: input clock, d: input logic<8>, q: output logic<8>) {
+            function sum(x: input logic<8>, y: input logic<8>) -> logic<8> {
+                return x + y;
+            }
+            always_ff (clk) { q = sum(q, sum(d, 8'd1)); }
+        }
+    "#;
+    let mut source = Simulator::builder(design, "Top")
+        .build_interpreter()
+        .unwrap();
+    assert!(source.backend_ref().is_direct());
+    let d = source.signal("d");
+    source.modify(|io| io.set(d, 3u8)).unwrap();
+    source.tick(source.event("clk")).unwrap();
+    let file = through_bytes(&source.save_state().unwrap());
+
+    // The outer call saves its first argument while evaluating the inner
+    // call. Only q has to carry the result into the next clock cycle.
+    let mut target = Simulator::builder(design, "Top").build_native().unwrap();
+    target.load_state(&file).unwrap();
+    let q = target.signal("q");
+    assert_eq!(target.get_as::<u8>(q), 4);
+    let d = target.signal("d");
+    target.modify(|io| io.set(d, 7u8)).unwrap();
+    target.tick(target.event("clk")).unwrap();
+    assert_eq!(target.get_as::<u8>(q), 12);
+}
+
+#[test]
 fn diff_hides_values_left_stale_by_dead_store_elimination() {
     let mut optimized = Simulator::builder(DESIGN, "Top")
         .opt_level(OptLevel::O2)

@@ -40,7 +40,7 @@ pub(super) fn lower_module(
     )
 }
 
-fn needs_host_request(
+pub(super) fn needs_host_request(
     module: &sv::ir::Module,
     body: &[sv::ir::Stmt],
     visited: &mut HashSet<String>,

@@ -718,7 +718,9 @@ pub fn parse_sv(
     warnings: &mut Vec<celox_frontend_sv::FrontendWarning>,
     force_signals: &[String],
     tops: &[String],
-) -> Result<crate::ir::OptimizedSir, ParserError> {
+    interpretation: celox_frontend_core::direct::Interpretation,
+) -> Result<celox_frontend_core::direct::Lowered<crate::ir::OptimizedSir>, ParserError> {
+    use celox_frontend_core::direct::Lowered;
     let mut analysis_options = celox_frontend_sv::AnalysisOptions {
         recursion_report: diagnostics
             .sv_recursion_report
@@ -797,44 +799,51 @@ pub fn parse_sv(
     };
     let frontend_trace_options = trace_opts.frontend(diagnostics);
     let mut frontend_trace = celox_frontend_core::FrontendTrace::default();
-    let mut schedule_options = crate::optimizer::parallel_schedule_options(optimize_options);
-    if !force_signals.is_empty() {
-        // Native code applies explicit forces to reads the SLT has already
-        // folded, outside any partition's dependencies.
-        schedule_options.settle = celox_frontend_core::SettlePartitionMode::Off;
-    } else {
-        // Every reader of a pure SystemVerilog design is one of its own
-        // units, which the frontend sees; a host testbench compiled after
-        // it could read any signal.
-        schedule_options.unobserved_nets = optimize_options.unobserved_nets();
-    }
+    let schedule_options = || {
+        let mut schedule_options = crate::optimizer::parallel_schedule_options(optimize_options);
+        if !force_signals.is_empty() {
+            // Native code applies explicit forces to reads the SLT has already
+            // folded, outside any partition's dependencies.
+            schedule_options.settle = celox_frontend_core::SettlePartitionMode::Off;
+        } else {
+            // Every reader of a pure SystemVerilog design is one of its own
+            // units, which the frontend sees; a host testbench compiled after
+            // it could read any signal.
+            schedule_options.unobserved_nets = optimize_options.unobserved_nets();
+        }
+        schedule_options
+    };
     let frontend_start = diagnostics.phase_timing.then(crate::timing::now);
-    let scheduled =
-        celox_frontend_sv::schedule_sources_with_parameter_expressions_and_latch_policy(
-            sources,
-            top,
-            parameter_overrides,
-            ignored_loops,
-            true_loops,
-            four_state,
-            &schedule_options,
-            &frontend_trace_options,
-            trace.is_some().then_some(&mut frontend_trace),
-            config.allow_inferred_latches,
-            warnings,
-            analysis_options,
-            force_signals,
-        )
-        .map_err(|error| match error {
-            celox_frontend_sv::FrontendError::Lowering(error) => error.into(),
-            celox_frontend_sv::FrontendError::Analyzer(error) => sv_analysis_error(error),
-        })?;
+    let scheduled = celox_frontend_sv::lower_sources(
+        sources,
+        top,
+        parameter_overrides,
+        ignored_loops,
+        true_loops,
+        four_state,
+        schedule_options,
+        &frontend_trace_options,
+        trace.is_some().then_some(&mut frontend_trace),
+        config.allow_inferred_latches,
+        warnings,
+        analysis_options,
+        force_signals,
+        interpretation,
+    )
+    .map_err(|error| match error {
+        celox_frontend_sv::FrontendError::Lowering(error) => error.into(),
+        celox_frontend_sv::FrontendError::Analyzer(error) => sv_analysis_error(error),
+    })?;
     if let Some(start) = frontend_start {
         tracing::debug!("[phase-timing] sv_frontend: {:?}", start.elapsed());
     }
     if let Some(trace) = trace.as_deref_mut() {
         trace.absorb_frontend(frontend_trace);
     }
+    let scheduled = match scheduled {
+        Lowered::Direct(plan) => return Ok(Lowered::Direct(plan)),
+        Lowered::Scheduled(scheduled) => scheduled,
+    };
     let mut program = finalize_scheduled_rtl(
         scheduled,
         None,
@@ -848,17 +857,22 @@ pub fn parse_sv(
         component_libraries,
         component_file_base,
     )?;
-    let paths = program
-        .runtime
-        .design
+    set_sv_reflection_paths(&mut program.runtime.design);
+    Ok(Lowered::Scheduled(program))
+}
+
+/// SV generate scopes can share a display path component with their child
+/// instance. Expose each scope separately without changing instance lookup.
+pub(crate) fn set_sv_reflection_paths(design: &mut crate::ir::RuntimeDesign) {
+    let paths = design
         .instances()
+        .filter(|instance| instance.display_path.iter().any(|part| part.contains('.')))
         .filter_map(|instance| {
             let scopes = sv_reflection_scope_segments(&instance.display_path);
             (scopes != instance.display_path).then_some((instance.id, scopes))
         })
         .collect();
-    program.runtime.design.set_reflection_instance_paths(paths);
-    Ok(program)
+    design.set_reflection_instance_paths(paths);
 }
 
 /// Split only SystemVerilog hierarchy separators. Escaped identifiers retain
@@ -1382,6 +1396,41 @@ mod fused_hint_tests {
 #[cfg(test)]
 mod sv_scope_tests {
     use super::sv_reflection_scope_segments;
+
+    #[cfg(all(
+        feature = "host-runtime",
+        any(
+            target_arch = "x86_64",
+            feature = "arm64-codegen",
+            target_arch = "aarch64"
+        )
+    ))]
+    #[test]
+    fn direct_sv_reflection_keeps_generated_parent_scopes() {
+        let source = r#"
+            module Child(input logic x, output logic y);
+                assign y = x;
+            endmodule
+            module Top(input logic x, output logic y);
+                if (1) begin : g
+                    Child u(.x(x), .y(y));
+                end
+            endmodule
+        "#;
+        let sim = crate::Simulator::from_sv_sources(
+            vec![(source, std::path::Path::new("gen.sv"))],
+            "Top",
+        )
+        .build_interpreter()
+        .unwrap();
+        assert!(sim.backend_ref().is_direct());
+        let reflection = sim.program().build_design_reflection(sim.layout());
+        let (group, _) = reflection.scope_by_name("Top.g").unwrap();
+        let (id, child) = reflection.scope_by_name("Top.g.u").unwrap();
+        assert_eq!(child.name, "u");
+        assert_eq!(child.parent, Some(group));
+        assert_eq!(reflection.signal_by_name("Top.g.u.x").unwrap().1.parent, id);
+    }
 
     #[test]
     fn lexical_scopes_preserve_escaped_dots_and_instance_paths() {

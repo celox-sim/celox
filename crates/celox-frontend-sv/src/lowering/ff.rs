@@ -78,7 +78,7 @@ pub(super) use monitors::vacuous_two_state_monitor;
 use monitors::*;
 use nba_stage::*;
 pub(super) use rewrite::*;
-pub(super) use time_format::{TIME_FORMAT, calls_time_format};
+pub(super) use time_format::{TIME_FORMAT, calls_time_format, shared_tasks};
 pub(in crate::lowering) use time_format::{converts_time, time_format_operand};
 pub(super) use waits::*;
 

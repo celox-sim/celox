@@ -1,7 +1,29 @@
 //! Check clocked ownership per bit. Multiple statements in the same process
 //! can update the same bits. Distinct processes must own disjoint ranges.
 
-use super::{BigUint, HashMap, Stmt};
+use super::{BigUint, Expr, HashMap, Op, Stmt};
+
+fn written_bits(offset: &Expr, width: usize, total: usize) -> Option<BigUint> {
+    let ones = |n| (BigUint::from(1u8) << n) - 1u8;
+    if let Op::ElementOffset(_, stride, lane) = offset.op {
+        if width == stride
+            || stride == 0
+            || !total.is_multiple_of(stride)
+            || lane.checked_add(width)? > stride
+        {
+            return None;
+        }
+        let mut bits = ones(width) << lane;
+        let mut span = stride;
+        while span < total {
+            bits |= &bits << span;
+            span = span.checked_mul(2)?;
+        }
+        return Some(bits & ones(total));
+    }
+    let (start, len) = offset.store_range(width)?;
+    (start.checked_add(len)? <= total).then(|| ones(len) << start)
+}
 
 pub(super) struct Writers {
     owners: Vec<Option<usize>>,
@@ -60,6 +82,16 @@ impl Writers {
                     self.add(process, &spec.body, comb, comb_body, variables)?;
                     continue;
                 }
+                Stmt::CopyOut(store) => {
+                    self.add(
+                        process,
+                        std::slice::from_ref(store.as_ref()),
+                        comb,
+                        comb_body,
+                        variables,
+                    )?;
+                    continue;
+                }
                 Stmt::Active(store) => {
                     let mut conflict = false;
                     store.visit(&mut |_| {}, &mut |i| {
@@ -87,54 +119,102 @@ impl Writers {
                 | Stmt::Break
                 | Stmt::Emit(..) => continue,
             };
-            if comb[signal].is_some() && !matches!(stmt, Stmt::Store(..))
-                || self
-                    .active
-                    .get(&signal)
-                    .is_some_and(|&owner| owner != process)
-            {
-                return None;
-            }
-            let previous = self.owners[signal].replace(process);
-            if let Stmt::Store(_, offset, width, _) = stmt
-                && let Some((start, len)) = offset.store_range(*width)
-                && start
-                    .checked_add(len)
-                    .is_some_and(|end| end <= variables[signal].width)
-            {
-                if previous.is_none() {
-                    self.parts.insert(signal, Default::default());
-                }
-                if let Some((earlier, current)) = self.parts.get_mut(&signal) {
-                    if previous != Some(process) {
-                        *earlier |= std::mem::take(current);
-                    }
-                    let bits = ((BigUint::from(1u8) << len) - 1u8) << start;
-                    if let Some(d) = comb[signal]
-                        && !super::wiring::written_mask(&comb_body[d], variables, signal)
-                            .is_some_and(|mask| (mask & &bits).bits() == 0)
+            let bits = if let Stmt::Store(_, offset, width, _) = stmt {
+                written_bits(offset, *width, variables[signal].width)
+            } else {
+                None
+            };
+            self.record(process, signal, bits, comb, comb_body, variables)?;
+        }
+        Some(())
+    }
+
+    // Host requests turn an edge process into actions. Keep the exact
+    // range for a staged NBA, including when another process owns the
+    // remaining bits of the same destination.
+    pub(super) fn action(
+        &mut self,
+        process: usize,
+        action: &super::Action,
+        comb: &[Option<usize>],
+        comb_body: &[Stmt],
+        variables: &[super::VariableInfo],
+    ) -> Option<()> {
+        use super::{Action, Sample};
+        match action {
+            Action::Nonblocking(i, pos, width, ..) => {
+                let total = variables[*i].width;
+                let bits = match pos {
+                    Sample::Fixed(start)
+                        if *width < total && start.checked_add(*width)? <= total =>
                     {
-                        return None;
+                        Some(((BigUint::from(1u8) << *width) - 1u8) << *start)
                     }
-                    if (&*earlier & &bits).bits() > 0 {
-                        return None;
-                    }
-                    *current |= bits;
-                    continue;
+                    Sample::Dynamic(expr) => written_bits(expr, *width, total),
+                    _ => None,
+                };
+                self.record(process, *i, bits, comb, comb_body, variables)
+            }
+            Action::Assign(i, _) | Action::NewEvent(i) => {
+                self.record(process, *i, None, comb, comb_body, variables)
+            }
+            Action::Execute(s) => {
+                self.add(process, std::slice::from_ref(s), comb, comb_body, variables)
+            }
+            _ => Some(()),
+        }
+    }
+
+    fn record(
+        &mut self,
+        process: usize,
+        signal: usize,
+        bits: Option<BigUint>,
+        comb: &[Option<usize>],
+        comb_body: &[Stmt],
+        variables: &[super::VariableInfo],
+    ) -> Option<()> {
+        if self
+            .active
+            .get(&signal)
+            .is_some_and(|&owner| owner != process)
+        {
+            return None;
+        }
+        let previous = self.owners[signal].replace(process);
+        if let Some(bits) = bits {
+            if previous.is_none() {
+                self.parts.insert(signal, Default::default());
+            }
+            if let Some((earlier, current)) = self.parts.get_mut(&signal) {
+                if previous != Some(process) {
+                    *earlier |= std::mem::take(current);
                 }
+
+                if let Some(d) = comb[signal]
+                    && !super::wiring::written_mask(&comb_body[d], variables, signal)
+                        .is_some_and(|mask| (mask & &bits).bits() == 0)
+                {
+                    return None;
+                }
+                if (&*earlier & &bits).bits() > 0 {
+                    return None;
+                }
+                *current |= bits;
+                return Some(());
             }
-            if comb[signal].is_some() {
-                return None;
-            }
-            // A dynamic or whole-variable write may overlap every lane.
-            if previous.is_some_and(|i| i != process)
-                || self
-                    .parts
-                    .remove(&signal)
-                    .is_some_and(|(earlier, _)| earlier.bits() != 0)
-            {
-                return None;
-            }
+        }
+        if comb[signal].is_some() {
+            return None;
+        }
+        // A dynamic or whole-variable write may overlap every lane.
+        if previous.is_some_and(|i| i != process)
+            || self
+                .parts
+                .remove(&signal)
+                .is_some_and(|(earlier, _)| earlier.bits() != 0)
+        {
+            return None;
         }
         Some(())
     }

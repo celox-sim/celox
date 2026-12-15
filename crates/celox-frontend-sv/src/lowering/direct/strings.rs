@@ -97,12 +97,16 @@ impl Context<'_> {
             SourceExpr::Call {
                 callee: Callee::Subroutine(name),
                 ..
-            } => self
-                .function_decl(name)
-                .and_then(|s| s.return_type.as_ref())
-                .is_some_and(|ty| {
-                    ty.kind() == sv::ir::TypeKind::String && ty.container().is_none()
-                }),
+            } => {
+                self.dpi_import(name)
+                    .is_some_and(|i| i.return_type() == Some(sv::ir::DpiType::String))
+                    || self
+                        .function_decl(name)
+                        .and_then(|s| s.return_type.as_ref())
+                        .is_some_and(|ty| {
+                            ty.kind() == sv::ir::TypeKind::String && ty.container().is_none()
+                        })
+            }
             SourceExpr::Mux {
                 then_expr,
                 else_expr,

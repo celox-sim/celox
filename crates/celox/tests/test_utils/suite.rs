@@ -141,7 +141,7 @@ pub fn backends() -> Vec<&'static str> {
         all(target_arch = "x86_64", not(feature = "arm64-codegen")),
         all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
     ))]
-    backends.push("hotspot");
+    backends.extend(["hotspot", "tiered"]);
     #[cfg(feature = "cranelift")]
     backends.extend(["cranelift", "cranelift-parallel"]);
     #[cfg(feature = "wasm-runtime")]
@@ -179,6 +179,9 @@ pub fn build(design: &Design, backend: &str) -> Result<Box<dyn Backend>> {
         |builder, (name, value)| builder.param(name, *value),
     );
     Ok(match backend {
+        "tiered" => Box::new(CeloxBackend(
+            builder.build_tiered().map_err(classify_build_error)?,
+        )),
         #[cfg(any(
             all(target_arch = "x86_64", not(feature = "arm64-codegen")),
             all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
@@ -228,9 +231,15 @@ pub fn build(design: &Design, backend: &str) -> Result<Box<dyn Backend>> {
         "wasm" => Box::new(CeloxBackend(
             builder.build_wasm().map_err(classify_build_error)?,
         )),
-        "interp" => Box::new(CeloxBackend(
-            builder.build_interpreter().map_err(classify_build_error)?,
-        )),
+        "interp" => {
+            let sim = builder.build_interpreter().map_err(classify_build_error)?;
+            assert!(
+                sim.backend_ref().is_direct(),
+                "Veryl interpreter built a scheduled program for {}",
+                design.top
+            );
+            Box::new(CeloxBackend(sim))
+        }
         _ => return Err(format!("unknown suite backend: {backend}").into()),
     })
 }

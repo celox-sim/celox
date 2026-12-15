@@ -106,8 +106,26 @@ celox run tb.sv --top tb --dpi-lib model.so
 celox run tb.sv --top tb --coverage-report coverage.json
 ```
 
-両言語とも`--backend native|tiered|interpreter|cranelift|wasm`で実行方式を選べます（既定native）。
-tieredはインタープリターで開始し、待機中のイベントを保ちながら生成コードへ移行します。
+両言語とも `--backend native|tiered|interpreter|cranelift|wasm` で実行方式を選べます。
+既定は `tiered` です。`--compile-only`、ネイティブイメージ、ビルドキャッシュ、IR ダンプを
+指定した場合は `native` が既定になります。
+
+既定の `--jit auto` では、x86-64 と AArch64 の対象となるシングルスレッド実行で、
+フロントエンドの実行計画を直接解釈します。16 回の評価後にバックグラウンドで
+スケジューラー全体のコンパイルを優先し、待機中のイベントを保ったまま生成コードへ移行します。
+設計によっては、頻繁に実行する処理を個別にコンパイルします。生成コードから
+ヒープ操作や書き込み予約などでランタイムを呼び出し、そこで式を評価する場合もあります。
+短い実行はコンパイル前に終わることがあります。時刻付き SV の実行では、
+`--report` の最終 `CELOX_SCHEDULER` レコードの `compiled_slots` から、
+コンパイル済みのスケジューラーで実行したスロット数を確認できます。
+
+直接実行の計画を構築できない場合はエラーを返します。混合言語のリンク、外部 DPI、
+ネイティブの強制駆動、プロファイリング、並列実行などの設定では、最初からコンパイラーを使います。
+`--jit direct` で直接実行、`--jit hotspot` でスケジュール済みの処理の個別コンパイル、
+`--jit whole-image` で設計全体のコンパイルを選択できます。
+Rust の `build_tiered()` も既定で自動選択します。`hotspot_jit(true)` は `--jit hotspot`、
+`hotspot_jit(false)` は `--jit whole-image` に対応します。
+
 両言語とも`--threads N`（1〜64、既定1）で並列度を指定できます。
 `--unlimited`で実行ステップ・tick数の上限を解除します。
 

@@ -4,7 +4,7 @@ use super::*;
 
 // Output connections are implicit continuous assignments (IEEE 1800-2023
 // 23.3.3.2); their destination selections must be constant (10.2, Table 10-1).
-pub(super) fn check_output_destination(dst: &AssignDestination) -> Result<(), ParserError> {
+pub(crate) fn check_output_destination(dst: &AssignDestination) -> Result<(), ParserError> {
     if !is_static_access(&dst.index, &dst.select) {
         return Err(ParserError::illegal_context(
             "output port connection",

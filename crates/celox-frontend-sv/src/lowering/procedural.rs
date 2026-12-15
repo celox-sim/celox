@@ -638,6 +638,12 @@ impl<'a> ProcModule<'a> {
     /// of one C name with different prototypes get separate entries, which
     /// design assembly reports as a conflict.
     pub fn extern_function(&mut self, import: &sv::ir::DpiImport) -> u32 {
+        self.externs.extern_function(import)
+    }
+}
+
+impl Externs {
+    pub(super) fn extern_function(&mut self, import: &sv::ir::DpiImport) -> u32 {
         let extern_type = |r#type: sv::ir::DpiType| match r#type {
             sv::ir::DpiType::Bit => ExternType::Bit,
             sv::ir::DpiType::Logic => ExternType::Logic,
@@ -711,13 +717,12 @@ impl<'a> ProcModule<'a> {
                 }),
         };
         let index = self
-            .externs
             .functions
             .iter()
             .position(|known| *known == function)
             .unwrap_or_else(|| {
-                self.externs.functions.push(function);
-                self.externs.functions.len() - 1
+                self.functions.push(function);
+                self.functions.len() - 1
             });
         u32::try_from(index).expect("extern function count fits u32")
     }

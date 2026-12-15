@@ -26,20 +26,24 @@ fn literal(value: u64, width: usize) -> Expr {
 }
 
 fn slot_info(index: usize) -> Option<VariableInfo> {
+    sized_slot(index, 64)
+}
+
+fn sized_slot(index: usize, width: usize) -> Option<VariableInfo> {
     Some(VariableInfo {
         id: SourceVarId(u32::try_from(index).ok()?),
         path: vec![format!("$cycles[{index}]")],
         var_kind: VariableKind::Variable,
         signed: false,
         metadata: VariableMetadata {
-            width: 64,
+            width,
             is_4state: false,
             kind: DomainKind::Other,
             type_kind: PortTypeKind::Bit,
             array_dims: Vec::new(),
             value_kind: celox_design::ValueKind::Bits,
         },
-        packed_dims: vec![64],
+        packed_dims: vec![width],
         packed_ranges: Vec::new(),
         unpacked_ranges: Vec::new(),
     })
@@ -83,17 +87,42 @@ pub(super) fn reserve_loop_slots(
     module: &Module,
     variables: &mut Vec<VariableInfo>,
 ) -> Option<std::ops::Range<usize>> {
-    fn reserve(body: &[Statement], vars: &mut Vec<VariableInfo>) -> Option<()> {
+    fn reserve(
+        module: &Module,
+        body: &[Statement],
+        vars: &mut Vec<VariableInfo>,
+        calls: &mut Vec<VarId>,
+    ) -> Option<()> {
         for statement in body {
             match statement {
+                Statement::For(stmt) if crate::readmem::statically_empty_range(&stmt.range) => (),
                 Statement::For(stmt) if clock_wait(stmt).is_none() => {
-                    vars.push(slot_info(vars.len())?);
-                    vars.push(slot_info(vars.len())?);
-                    reserve(&stmt.body, vars)?;
+                    let (first, last) = stmt.range.bounds();
+                    let bits = |b: &ir::ForBound| match b {
+                        ir::ForBound::Const(..) => Some(64),
+                        ir::ForBound::Expression(e) => width(e),
+                    };
+                    let bits = bits(first)?.max(bits(last)?).max(64);
+                    vars.push(sized_slot(vars.len(), bits)?);
+                    vars.push(sized_slot(vars.len(), bits)?);
+                    if bits > 64 {
+                        vars.push(sized_slot(vars.len(), 1)?);
+                    }
+                    reserve(module, &stmt.body, vars, calls)?;
                 }
                 Statement::If(stmt) => {
-                    reserve(&stmt.true_side, vars)?;
-                    reserve(&stmt.false_side, vars)?;
+                    reserve(module, &stmt.true_side, vars, calls)?;
+                    reserve(module, &stmt.false_side, vars, calls)?;
+                }
+                Statement::FunctionCall(call) => {
+                    if calls.contains(&call.id) {
+                        return None;
+                    }
+                    let function = module.functions.get(&call.id)?;
+                    let body = function.get_function(call.index.as_deref().unwrap_or_default())?;
+                    calls.push(call.id);
+                    reserve(module, &body.statements, vars, calls)?;
+                    calls.pop();
                 }
                 _ => {}
             }
@@ -103,10 +132,76 @@ pub(super) fn reserve_loop_slots(
     let start = variables.len();
     for declaration in &module.declarations {
         if let Declaration::Initial(block) = declaration {
-            reserve(&block.statements, variables)?;
+            reserve(module, &block.statements, variables, &mut Vec::new())?;
         }
     }
     Some(start..variables.len())
+}
+
+// Check a continuation against the elaborated instance, before its slots
+// are relocated into the parent. Two instances can have different clocks.
+pub(super) struct Bounds<'a> {
+    pub comb: &'a [Stmt],
+    pub ff: &'a [(usize, Vec<Stmt>)],
+    pub diagnostics: &'a mut Vec<crate::FrontendDiagnostic>,
+}
+
+impl Bounds<'_> {
+    fn check(&mut self, stmt: &ir::ForStatement, limit: &Expr, body: &[Action]) {
+        let mut events = crate::HashSet::default();
+        for action in body {
+            match action {
+                Action::Testbench(
+                    Request::Next { clock, .. } | Request::DynamicNext { clock, .. },
+                ) => {
+                    events.insert(*clock);
+                }
+                Action::Testbench(Request::Reset { clock, signal, .. }) => {
+                    events.extend([*clock, *signal]);
+                }
+                _ => (),
+            }
+        }
+        if events.is_empty() {
+            return;
+        }
+        // Propagate changes across port connections and combinational logic.
+        let propagate = |changed: &mut crate::HashSet<usize>| {
+            loop {
+                let before = changed.len();
+                for driver in self.comb {
+                    let mut depends = false;
+                    driver.visit(&mut |id| depends |= changed.contains(&id), &mut |_| {});
+                    if depends {
+                        driver.visit(&mut |_| {}, &mut |id| {
+                            changed.insert(id);
+                        });
+                    }
+                }
+                if changed.len() == before {
+                    break;
+                }
+            }
+        };
+        propagate(&mut events);
+        let mut written = crate::HashSet::default();
+        for (event, updates) in self.ff {
+            if events.contains(event) {
+                for update in updates {
+                    update.visit(&mut |_| {}, &mut |id| {
+                        written.insert(id);
+                    });
+                }
+            }
+        }
+        propagate(&mut written);
+        let mut conflict = false;
+        limit.reads(&mut |id| conflict |= written.contains(&id));
+        if conflict {
+            self.diagnostics.push(crate::FrontendDiagnostic::time_advancing_for_bound(&stmt.token,
+                "the loop body advances an event that may update state read by the continuation bound"));
+        }
+    }
 }
 
 pub(super) fn lower(
@@ -116,7 +211,49 @@ pub(super) fn lower(
     initial: &mut Vec<InitialStateValue<usize>>,
     processes: &mut Vec<Process>,
     sites: &mut Vec<RuntimeEventSite>,
+    bounds: Bounds<'_>,
 ) -> Option<Vec<VariableInfo>> {
+    // The untimed host initializes local RAMs when each simulator starts.
+    // Hierarchical writes remain in the callable, in statement order.
+    if mode == Mode::Rtl {
+        for decl in &adapter.module.declarations {
+            let Declaration::Initial(block) = decl else {
+                continue;
+            };
+            if !block
+                .statements
+                .iter()
+                .any(crate::module::has_initial_memory_effect)
+            {
+                continue;
+            }
+            let mut context = veryl_analyzer::Context::default();
+            context.variables = adapter.module.variables.clone();
+            for statement in &block.statements {
+                crate::module::visit_initial_statement(
+                    statement,
+                    &mut context,
+                    &mut |filename, output, ctx| {
+                        if let ir::SystemFunctionOutput::Local(destinations) = output {
+                            let (var, load) = crate::module::readmem_load(
+                                adapter.module,
+                                filename,
+                                destinations,
+                                16,
+                                |dst| dst.index.eval_value(ctx),
+                            )?;
+                            initial.push(InitialStateValue {
+                                address: adapter.ids[&var],
+                                data: InitialStateData::MemoryFile(load),
+                            });
+                        }
+                        Ok(())
+                    },
+                )
+                .ok()?;
+            }
+        }
+    }
     let periods = crate::schedule::configured_clock_periods(adapter.module).ok()?;
     let signals: HashMap<_, _> = adapter
         .module
@@ -142,6 +279,7 @@ pub(super) fn lower(
     }
     let mut slots = Vec::new();
     let mut builder = Builder {
+        bounds,
         adapter,
         mode,
         signals: &signals,
@@ -170,7 +308,15 @@ pub(super) fn lower(
         }
         return builder.reserved.is_empty().then_some(slots);
     }
-    let first = blocks.next()?;
+    for declaration in &adapter.module.declarations {
+        if let Declaration::Final(block) = declaration {
+            builder.body(&block.statements)?;
+            processes.push(builder.process(ProcessKind::Final)?);
+        }
+    }
+    let Some(first) = blocks.next() else {
+        return Some(slots);
+    };
     if blocks.peek().is_none() {
         builder.body(first)?;
     } else {
@@ -185,6 +331,7 @@ pub(super) fn lower(
 }
 
 struct Builder<'a> {
+    bounds: Bounds<'a>,
     mode: Mode,
     adapter: &'a Adapter<'a>,
     signals: &'a HashMap<StrId, usize>,
@@ -209,7 +356,12 @@ impl Builder<'_> {
             actions: std::mem::take(&mut self.actions),
             kind,
             origin: ProcessOrigin {
-                construct: "initial".to_owned(),
+                construct: if kind == ProcessKind::Final {
+                    "final"
+                } else {
+                    "initial"
+                }
+                .to_owned(),
                 location: None,
                 scope: Some(self.adapter.module.name.to_string()),
             },
@@ -242,19 +394,26 @@ impl Builder<'_> {
         };
         let result = lower(self.adapter, &mut effects)?;
         if !effects.before.is_empty() {
-            let mut local = true;
             let calls = Stmt::Block(effects.before);
+            let mut writes = std::collections::BTreeSet::new();
             calls.visit(&mut |_| {}, &mut |i| {
-                local &= self.adapter.ids.iter().any(|(id, &slot)| {
+                if !self.adapter.ids.iter().any(|(id, &slot)| {
                     i == slot
                         && self.adapter.module.variables[id].affiliation == Affiliation::Function
-                });
+                }) {
+                    writes.insert(i);
+                }
             });
-            if !local || self.mode != Mode::Rtl {
+            if self.mode != Mode::Rtl {
                 return None;
             }
             self.actions.push(Action::Testbench(Request::Settle));
             self.actions.push(Action::Execute(calls));
+            self.actions.extend(
+                writes
+                    .into_iter()
+                    .map(|i| Action::Testbench(Request::Written(i))),
+            );
         }
         Some(result)
     }
@@ -289,7 +448,9 @@ impl Builder<'_> {
                     }
                 }
                 Statement::If(branch) => {
-                    let test = self.adapter.expression(&branch.cond, None)?;
+                    let test = self.with_calls(|adapter, effects| {
+                        adapter.value(&branch.cond, None, Some(effects))
+                    })?;
                     self.settle_before_read(&test);
                     let guard = self.actions.len();
                     self.actions.push(Action::Jump(0));
@@ -300,11 +461,13 @@ impl Builder<'_> {
                     self.body(&branch.false_side)?;
                     self.actions[end] = Action::Jump(self.actions.len());
                 }
+                Statement::For(stmt) if crate::readmem::statically_empty_range(&stmt.range) => (),
                 Statement::For(stmt) if self.mode == Mode::Rtl => self.for_loop(stmt)?,
                 Statement::Break => {
                     self.breaks.as_mut()?.push(self.actions.len());
                     self.actions.push(Action::Jump(0));
                 }
+                Statement::FunctionCall(call) if self.mode == Mode::Rtl => self.helper(call)?,
                 Statement::TbMethodCall(method) => self.wait(method)?,
                 Statement::SystemFunctionCall(call) => self.event(call)?,
                 Statement::Null => (),
@@ -314,27 +477,85 @@ impl Builder<'_> {
         Some(())
     }
 
-    /// A host wait can suspend inside a loop. Keep both the counter and
-    /// sampled upper bound in the process image across resumptions.
+    // A helper can suspend at a clock or resource request. Expand the
+    // body into this continuation and preserve its automatic variables
+    // across the host's switches between concurrent initial blocks.
+    fn helper(&mut self, call: &ir::FunctionCall) -> Option<()> {
+        let adapter = self.adapter;
+        let function = adapter.module.functions.get(&call.id)?;
+        let body = function.get_function(call.index.as_deref().unwrap_or_default())?;
+        let mut calls = Calls::default();
+        let mut input = adapter.call_inputs(call, &mut calls)?;
+        let name = function.name.to_string();
+        let fresh: Vec<_> = adapter
+            .variables
+            .iter()
+            .enumerate()
+            .filter_map(|(i, v)| {
+                (matches!(v.var_kind, VariableKind::Variable | VariableKind::Output)
+                    && matches!(v.path.as_slice(),[..,owner,_] if *owner==name))
+                .then_some(i)
+            })
+            .collect();
+        adapter.clear_locals(&fresh, &mut input);
+        self.actions.push(Action::Testbench(Request::Settle));
+        self.actions.push(Action::Execute(Stmt::Call(input)));
+        let outer = self.breaks.take();
+        self.body(&body.statements)?;
+        self.breaks = outer;
+        for (path, actual) in &call.outputs {
+            let id = *body.arg_map.get(path)?;
+            let mut output = Vec::new();
+            adapter.copy_out(id, actual, &fresh, &mut calls, &mut output)?;
+            let block = Stmt::Call(output);
+            let mut writes = std::collections::BTreeSet::new();
+            block.visit(&mut |_| {}, &mut |i| {
+                writes.insert(i);
+            });
+            self.actions.push(Action::Execute(block));
+            self.actions.extend(
+                writes
+                    .into_iter()
+                    .map(|i| Action::Testbench(Request::Written(i))),
+            );
+        }
+        Some(())
+    }
+
+    // Save each endpoint before evaluating the next one. Either expression
+    // can call a helper or read a combinational output.
+    fn capture_bound(&mut self, bound: &ir::ForBound, slot: usize, bits: usize) -> Option<Expr> {
+        let mut expr = match bound {
+            ir::ForBound::Const(n, signed) => {
+                let mut value = literal(*n as u64, bits);
+                value.signed = *signed;
+                value
+            }
+            ir::ForBound::Expression(e) => {
+                let value = self.with_calls(|a, effects| a.value(e, None, Some(effects)))?;
+                self.settle_before_read(&value);
+                let signed = expression_signed(e);
+                let value = unary(UnaryOp::ToTwoState, value, signed);
+                unary(UnaryOp::Ident, value, signed)
+            }
+        };
+        expr.width = bits;
+        let signed = expr.signed;
+        self.actions.push(Action::Assign(slot, expr));
+        Some(Expr {
+            width: bits,
+            signed,
+            op: Op::Read(slot),
+        })
+    }
+
+    // A wait can suspend the body. The sampled limit and the induction
+    // variable live in the image and survive switches between processes.
     fn for_loop(&mut self, stmt: &ir::ForStatement) -> Option<()> {
         use ir::{ForBound, ForRange};
-        let ForRange::Forward {
-            start: ForBound::Const(start, _),
-            end,
-            inclusive,
-            step,
-        } = &stmt.range
-        else {
-            return None;
-        };
         let index = *self.adapter.ids.get(&stmt.var_id)?;
         let variable = &self.adapter.variables[index];
-        if variable.width != 32
-            || !variable.signed
-            || *start > i32::MAX as usize
-            || *step == 0
-            || *step > i32::MAX as usize
-        {
+        if variable.width != 32 || !variable.signed {
             return None;
         }
         if let Some((method, iterations)) = clock_wait(stmt) {
@@ -348,76 +569,196 @@ impl Builder<'_> {
             }
             return Some(());
         }
-        let max = i32::MAX as u64;
-        let limit = match end {
-            ForBound::Const(end, _) if *end <= max as usize => literal(*end as u64, 64),
-            ForBound::Expression(end) => {
-                let value = self.adapter.expression(end, None)?;
-                if value.width > 32 {
-                    return None;
-                }
-                self.settle_before_read(&value);
-                let signed = expression_signed(end);
-                let value = unary(UnaryOp::ToTwoState, value, signed);
-                Expr {
-                    width: 64,
-                    signed,
-                    op: Op::Unary(UnaryOp::Ident, Box::new(value)),
-                }
+        let (inclusive, step, op) = match &stmt.range {
+            ForRange::Forward {
+                inclusive, step, ..
+            } => (*inclusive, *step, BinaryOp::Add),
+            ForRange::Reverse {
+                inclusive, step, ..
+            } => (*inclusive, *step, BinaryOp::Sub),
+            ForRange::Stepped {
+                inclusive,
+                op,
+                step,
+                ..
+            } => {
+                let op = match op {
+                    ir::Op::Mul => BinaryOp::Mul,
+                    ir::Op::BitOr => BinaryOp::Or,
+                    ir::Op::BitXor => BinaryOp::Xor,
+                    ir::Op::LogicShiftL | ir::Op::ArithShiftL => BinaryOp::Shl,
+                    _ => return None,
+                };
+                (*inclusive, *step, op)
             }
-            _ => return None,
         };
+        let reverse = op == BinaryOp::Sub;
+        let (start, end) = stmt.range.bounds();
         let counter = self.slot()?;
         let bound = self.slot()?;
-        let current = Expr {
-            width: 64,
-            signed: false,
-            op: Op::Read(counter),
+        let bits = self.adapter.variables[counter].width;
+        let first = self.capture_bound(start, if reverse { bound } else { counter }, bits)?;
+        let start_capture = self.actions.len() - 1;
+        let last = self.capture_bound(end, if reverse { counter } else { bound }, bits)?;
+        let (limit, limit_expr, capture) = if reverse {
+            (first.clone(), start, start_capture)
+        } else {
+            (last.clone(), end, self.actions.len() - 1)
         };
-        let upper = Expr {
-            width: 64,
-            signed: limit.signed,
-            op: Op::Read(bound),
+        let cmp = match (inclusive, limit.signed) {
+            (true, true) => BinaryOp::LeS,
+            (true, false) => BinaryOp::LeU,
+            (false, true) => BinaryOp::LtS,
+            (false, false) => BinaryOp::LtU,
         };
-        self.actions.push(Action::Assign(bound, limit));
-        self.actions
-            .push(Action::Assign(counter, literal(*start as u64, 64)));
-        // Preserve the existing error for unsigned endpoints outside int.
-        let overflow = binary(
-            BinaryOp::GtS,
-            upper.clone(),
-            literal(max + u64::from(!*inclusive), 64),
+        // Empty ranges need no representable induction variable.
+        let initial_check = self.actions.len();
+        self.actions.push(Action::Jump(0));
+        let nonempty = binary(cmp, first.clone(), last.clone(), 1);
+        let single = if bits > 64 {
+            let id = self.slot()?;
+            let equal = binary(BinaryOp::Eq, first.clone(), last.clone(), 1);
+            let wide = binary(BinaryOp::GtU, first.clone(), literal(u64::MAX, bits), 1);
+            self.actions
+                .push(Action::Assign(id, binary(BinaryOp::And, equal, wide, 1)));
+            Some(Expr {
+                width: 1,
+                signed: false,
+                op: Op::Read(id),
+            })
+        } else {
+            None
+        };
+        let overflows = |value: Expr, extra: bool| {
+            let max = literal(i32::MAX as u64 + u64::from(extra), bits);
+            if value.signed {
+                let min = Expr {
+                    width: bits,
+                    signed: true,
+                    op: Op::Const(
+                        (num_bigint::BigUint::from(1u8) << bits)
+                            - (num_bigint::BigUint::from(1u8) << 31usize),
+                        Default::default(),
+                    ),
+                };
+                let too_low = binary(BinaryOp::LtS, value.clone(), min, 1);
+                let too_high = binary(BinaryOp::GtS, value, max, 1);
+                binary(BinaryOp::Or, too_low, too_high, 1)
+            } else {
+                binary(BinaryOp::GtU, value, max, 1)
+            }
+        };
+        let invalid = binary(
+            BinaryOp::Or,
+            overflows(first.clone(), false),
+            overflows(last.clone(), !inclusive),
             1,
         );
+        let invalid = if let Some(single) = &single {
+            binary(
+                BinaryOp::And,
+                invalid,
+                binary(BinaryOp::Xor, single.clone(), literal(1, 1), 1),
+                1,
+            )
+        } else {
+            invalid
+        };
         self.actions
-            .push(Action::IfFalse(overflow, self.actions.len() + 2));
+            .push(Action::IfFalse(invalid, self.actions.len() + 2));
         self.actions
             .push(Action::Testbench(Request::NonProgressingLoop));
-        let check = self.actions.len();
-        self.actions.push(Action::Jump(0));
+        if reverse && !inclusive {
+            self.actions.push(Action::Assign(
+                counter,
+                binary(BinaryOp::Sub, last, literal(1, bits), bits),
+            ));
+        }
+        let current = Expr {
+            width: 32,
+            signed: true,
+            op: Op::Select(
+                Box::new(Expr {
+                    width: bits,
+                    signed: false,
+                    op: Op::Read(counter),
+                }),
+                0,
+            ),
+        };
+        let body = self.actions.len();
         self.actions.push(Action::Assign(index, current.clone()));
         self.actions
             .push(Action::Testbench(Request::Written(index)));
         let outer = self.breaks.replace(Vec::new());
+        let begin = self.actions.len();
         self.body(&stmt.body)?;
-        let next = binary(
-            BinaryOp::Add,
-            current.clone(),
-            literal(*step as u64, 64),
-            64,
+        if matches!(limit_expr, ForBound::Expression(_))
+            && let Action::Assign(_, limit) = &self.actions[capture]
+        {
+            self.bounds.check(stmt, limit, &self.actions[begin..]);
+        }
+        // Check for wrap and zero progress before the continuation test,
+        // including after the last iteration of a singleton range.
+        let step = if op == BinaryOp::Shl {
+            step.min(32)
+        } else {
+            step
+        };
+        let mut next = binary(op, current.clone(), literal(step as u32 as u64, 32), 32);
+        next.signed = true;
+        let progress = binary(
+            if reverse {
+                BinaryOp::LtS
+            } else {
+                BinaryOp::GtS
+            },
+            next.clone(),
+            current,
+            1,
         );
-        self.actions.push(Action::Assign(counter, next));
-        let overflow = binary(BinaryOp::GtU, current.clone(), literal(max, 64), 1);
-        self.actions.push(Action::IfFalse(overflow, check));
+        self.actions
+            .push(Action::IfFalse(progress, self.actions.len() + 2));
+        self.actions.push(Action::Jump(self.actions.len() + 2));
         self.actions
             .push(Action::Testbench(Request::NonProgressingLoop));
-        let exit = self.actions.len();
-        let op = if *inclusive {
-            BinaryOp::LeS
-        } else {
-            BinaryOp::LtS
+        let mut extended = unary(UnaryOp::Ident, next, true);
+        extended.width = bits;
+        self.actions.push(Action::Assign(counter, extended));
+        let current = Expr {
+            width: bits,
+            signed: true,
+            op: Op::Read(counter),
         };
-        self.actions[check] = Action::IfFalse(binary(op, current, upper, 1), exit);
+        let cont = if reverse {
+            binary(
+                if limit.signed {
+                    BinaryOp::GeS
+                } else {
+                    BinaryOp::GeU
+                },
+                current,
+                limit,
+                1,
+            )
+        } else {
+            binary(cmp, current, limit, 1)
+        };
+        let cont = if let Some(single) = single {
+            binary(
+                BinaryOp::And,
+                cont,
+                binary(BinaryOp::Xor, single, literal(1, 1), 1),
+                1,
+            )
+        } else {
+            cont
+        };
+        self.actions
+            .push(Action::IfFalse(cont, self.actions.len() + 2));
+        self.actions.push(Action::Jump(body));
+        let exit = self.actions.len();
+        self.actions[initial_check] = Action::IfFalse(nonempty, exit);
         for site in std::mem::replace(&mut self.breaks, outer)? {
             self.actions[site] = Action::Jump(exit);
         }
@@ -488,6 +829,23 @@ impl Builder<'_> {
                     self.adapter.expression(max, None)?,
                 )),
             },
+            TbMethod::RuntimeArg { name, op } => {
+                use veryl_analyzer::ir::RuntimeArgOp;
+                let (default, string) = match op {
+                    RuntimeArgOp::Exists => (None, false),
+                    RuntimeArgOp::GetString { default } => {
+                        (Some(self.adapter.expression(default, None)?), true)
+                    }
+                    RuntimeArgOp::GetInt { default } => {
+                        (Some(self.adapter.expression(default, None)?), false)
+                    }
+                };
+                ResourceMethod::RuntimeArg {
+                    name: self.adapter.expression(name, None)?,
+                    default,
+                    string,
+                }
+            }
             TbMethod::RandomGetSeed => ResourceMethod::RandomGetSeed,
             _ => return None,
         };
@@ -514,6 +872,20 @@ impl Builder<'_> {
                     Some(expr) => crate::bitaccess::eval_constexpr(expr)?.to_u64()?,
                     None => *self.periods.get(&call.inst).unwrap_or(&2),
                 };
+                if self.mode == Mode::Rtl
+                    && let Some(expr) = n
+                    && count(n, 1).is_none()
+                {
+                    let count = self
+                        .with_calls(|adapter, effects| adapter.value(expr, None, Some(effects)))?;
+                    self.settle_before_read(&count);
+                    self.actions.push(Action::Testbench(Request::DynamicNext {
+                        clock: *self.signals.get(&call.inst)?,
+                        period: period.max(2),
+                        count,
+                    }));
+                    return Some(());
+                }
                 (call.inst, count(n, 1)?, period, None)
             }
             TbMethod::ResetAssert { clock, duration } => {
@@ -600,9 +972,29 @@ impl Builder<'_> {
         Some(())
     }
 
+    fn readmem(
+        &mut self,
+        filename: &ir::SystemFunctionInput,
+        output: &ir::SystemFunctionOutput,
+    ) -> Option<()> {
+        if matches!(output, ir::SystemFunctionOutput::Local(_)) && self.mode == Mode::Rtl {
+            return Some(());
+        }
+        let (slot, value) = self.adapter.memory_value(filename, output, self.sites)?;
+        self.actions
+            .push(Action::Execute(Stmt::Assign(slot, value)));
+        self.actions.push(if self.mode == Mode::Rtl {
+            Action::Testbench(Request::Written(slot))
+        } else {
+            Action::Delay(0)
+        });
+        Some(())
+    }
+
     fn event(&mut self, call: &SystemFunctionCall) -> Option<()> {
         use SystemFunctionKind as S;
         let (kind, args) = match &call.kind {
+            S::Readmemh(filename, output) => return self.readmem(filename, output),
             S::Assert { kind, args, .. } => (*kind, args.as_slice()),
             S::Display(args) | S::Write(args) => (AssertKind::Continue, args.as_slice()),
             S::Finish if self.mode == Mode::Rtl => {

@@ -83,6 +83,10 @@ pub enum DpiError {
 }
 
 impl DpiSymbols {
+    pub(crate) fn has_imports(&self) -> bool {
+        !self.functions.is_empty() || !self.libraries.is_empty() || self.allow_unlinked
+    }
+
     /// Registers `address` for `name`, replacing an earlier registration.
     pub(crate) fn add_function(&mut self, name: String, address: usize) {
         self.resolved = None;

@@ -139,10 +139,14 @@ fn complete_binary_case_retains_no_comb_state() {
                 always_comb {{ case s {{ {arms} }} }}
             }}"
     );
-    let sim = Simulator::builder(&source, "Top")
-        .build_interpreter()
-        .unwrap();
-    assert!(sim.program.runtime_schema.persistent_comb_state.is_empty());
+    for allow in [false, true] {
+        let sim = Simulator::builder(&source, "Top")
+            .allow_inferred_latches(allow)
+            .build_interpreter()
+            .unwrap();
+        assert!(sim.backend.is_direct());
+        assert!(sim.program.runtime_schema.persistent_comb_state.is_empty());
+    }
 }
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -864,7 +868,9 @@ fn unknown_tb_reset_levels_survive_host_edges_natively() {
 /// A four-state design's TB edges run in the generated scheduler, as
 /// the edge engine runs them: a reset, a clock enable and so a gated
 /// clock that the TB sets to x or z, and flip-flops that start at x.
-fn four_state_tb_edges<B: SimBackend>(build: impl Fn(crate::SchedulerMode) -> Simulator<B>) {
+fn four_state_tb_edges<B: SimBackend>(
+    build: impl Fn(crate::SchedulerMode) -> Simulator<B>,
+) -> usize {
     let names = [
         "count", "gated", "c0", "c1", "c2", "c3", "c4", "g1", "g2", "g3", "g4",
     ];
@@ -900,9 +906,9 @@ fn four_state_tb_edges<B: SimBackend>(build: impl Fn(crate::SchedulerMode) -> Si
     // or from x or z: its writes from its initial x to 0, from 1 to x,
     // from x to z and from z to 1 go to the host, and so does the first
     // step.
-    assert_eq!(results[1].1, 5, "host edge batches");
     let (value, mask) = &results[1].0[2];
     assert!(*mask != 0u8.into(), "count starts at x: {value}/{mask}");
+    results[1].1
 }
 
 const FOUR_STATE_TB: &str = r#"
@@ -950,50 +956,57 @@ const FOUR_STATE_TB: &str = r#"
     "#;
 
 #[test]
-fn four_state_tb_edges_run_in_the_generated_scheduler_on_the_interpreter() {
-    four_state_tb_edges(|mode| {
-        Simulator::builder(FOUR_STATE_TB, "Top")
+fn four_state_tb_edges_run_directly_on_the_interpreter() {
+    let batches = four_state_tb_edges(|mode| {
+        let sim = Simulator::builder(FOUR_STATE_TB, "Top")
             .four_state(true)
             .scheduler_mode(mode)
             .build_interpreter()
-            .unwrap()
+            .unwrap();
+        assert!(sim.backend.is_direct());
+        sim
     });
+    // Direct execution never crosses the generated scheduler boundary.
+    assert_eq!(batches, 0);
 }
 
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn four_state_tb_edges_run_in_the_generated_scheduler_natively() {
-    four_state_tb_edges(|mode| {
+    let batches = four_state_tb_edges(|mode| {
         Simulator::builder(FOUR_STATE_TB, "Top")
             .four_state(true)
             .scheduler_mode(mode)
             .build_native()
             .unwrap()
     });
+    assert_eq!(batches, 5, "host edge batches");
 }
 
 #[cfg(feature = "cranelift")]
 #[test]
 fn four_state_tb_edges_run_in_the_generated_scheduler_with_cranelift() {
-    four_state_tb_edges(|mode| {
+    let batches = four_state_tb_edges(|mode| {
         Simulator::builder(FOUR_STATE_TB, "Top")
             .four_state(true)
             .scheduler_mode(mode)
             .build_cranelift()
             .unwrap()
     });
+    assert_eq!(batches, 5, "host edge batches");
 }
 
 #[cfg(feature = "wasm-runtime")]
 #[test]
 fn four_state_tb_edges_run_in_the_generated_scheduler_on_wasm() {
-    four_state_tb_edges(|mode| {
+    let batches = four_state_tb_edges(|mode| {
         Simulator::builder(FOUR_STATE_TB, "Top")
             .four_state(true)
             .scheduler_mode(mode)
             .build_wasm()
             .unwrap()
     });
+    assert_eq!(batches, 5, "host edge batches");
 }
 
 const UNKNOWN_WRITES_TB: &str = r#"
@@ -1136,11 +1149,13 @@ fn tb_writes_keep_unknown_bits<B: SimBackend>(
 #[test]
 fn tb_writes_keep_unknown_bits_on_the_interpreter() {
     tb_writes_keep_unknown_bits(|four_state, mode| {
-        Simulator::builder(UNKNOWN_WRITES_TB, "Top")
+        let sim = Simulator::builder(UNKNOWN_WRITES_TB, "Top")
             .four_state(four_state)
             .scheduler_mode(mode)
             .build_interpreter()
-            .unwrap()
+            .unwrap();
+        assert!(sim.backend.is_direct());
+        sim
     });
 }
 
@@ -1324,6 +1339,7 @@ fn concurrent_tb_preserves_low_phase_latch_updates() {
         .allow_inferred_latches(true)
         .build_interpreter()
         .unwrap();
+    assert!(sim.backend.is_direct());
     assert!(!sim.program.runtime_schema.persistent_comb_state.is_empty());
     let tb = compile_initial_testbench(&sim).unwrap();
     assert_eq!(
@@ -1420,26 +1436,36 @@ fn wide_tb_clock_handoff_preserves_every_edge() {
             reset: bool,
             four_state: bool,
         ) {
-            let scheduler = sim.program.runtime_schema.scheduler.as_ref().unwrap();
-            assert!(
-                scheduler.clocks.len() > 64,
-                "reset={reset}: {} slots",
-                scheduler.clocks.len()
-            );
-            assert_eq!(sim.backend.resolve_signal(&scheduler.slots.ready).width, 64);
-            let meta = sim.program.testbench.as_ref().unwrap().scheduler().unwrap();
-            let clock_signals: Vec<_> = meta
-                .events
-                .iter()
-                .map(|event| sim.backend.resolve_signal(event))
-                .collect();
-            assert!(
-                scheduler.clocks.iter().enumerate().any(|(bit, clock)| {
-                    bit >= 64 && clock_signals.contains(&sim.backend.resolve_signal(clock)) != reset
-                }),
-                "the fixture must exercise an upper {} bit",
-                if reset { "reset" } else { "clock" }
-            );
+            if generated {
+                let scheduler = sim.program.runtime_schema.scheduler.as_ref().unwrap();
+                assert!(
+                    scheduler.clocks.len() > 64,
+                    "reset={reset}: {} slots",
+                    scheduler.clocks.len()
+                );
+                assert_eq!(sim.backend.resolve_signal(&scheduler.slots.ready).width, 64);
+                let meta = sim.program.testbench.as_ref().unwrap().scheduler().unwrap();
+                let clock_signals: Vec<_> = meta
+                    .events
+                    .iter()
+                    .map(|event| sim.backend.resolve_signal(event))
+                    .collect();
+                assert!(
+                    scheduler.clocks.iter().enumerate().any(|(bit, clock)| {
+                        bit >= 64
+                            && clock_signals.contains(&sim.backend.resolve_signal(clock)) != reset
+                    }),
+                    "the fixture must exercise an upper {} bit",
+                    if reset { "reset" } else { "clock" }
+                );
+            } else {
+                // The direct interpreter uses event IDs, without the
+                // generated scheduler's packed ready and clock masks.
+                assert!(sim.program.runtime_schema.scheduler.is_none());
+                let clocks = sim.program.testbench.as_ref().unwrap().clocks();
+                assert_eq!(clocks.len(), if reset { 33 } else { 65 });
+                assert!(sim.program.design.events.ordered_events.len() > 64);
+            }
             let tb = compile_initial_testbench(&sim).unwrap();
             compiled::take_counters(&mut sim);
             assert_eq!(
@@ -1619,6 +1645,7 @@ fn constant_clock_wait_loop_binds_as_one_wait() {
     let mut sim = Simulator::builder(source, "Top")
         .build_interpreter()
         .unwrap();
+    assert!(sim.backend.is_direct());
     let tb = compile_initial_testbench(&sim).unwrap();
     assert!(matches!(
         tb.statements().first(),

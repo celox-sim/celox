@@ -24,16 +24,28 @@ pub(crate) const TIME_FORMAT: &str = "$timeformat";
 /// Whether `module` calls `$timeformat`, which makes the design share the
 /// [`TIME_FORMAT`] variable.
 pub(crate) fn calls_time_format(module: &sv::ir::Module) -> bool {
-    let mut found = false;
+    shared_tasks(module).time_format
+}
+
+/// Both tasks need information from modules other than the caller. Collect
+/// them in the same traversal even for large hierarchies.
+#[derive(Default)]
+pub(in crate::lowering) struct SharedTasks {
+    pub time_format: bool,
+    pub dump_ports: bool,
+}
+
+pub(in crate::lowering) fn shared_tasks(module: &sv::ir::Module) -> SharedTasks {
+    let mut found = SharedTasks::default();
     let mut visit = |stmts: &[sv::ir::Stmt]| {
         for stmt in stmts {
             stmt.walk(&mut |stmt| {
-                if let sv::ir::Stmt::SystemTask {
-                    task: sv::ir::SystemTask::Timeformat,
-                    ..
-                } = stmt
-                {
-                    found = true;
+                if let sv::ir::Stmt::SystemTask { task, .. } = stmt {
+                    match task {
+                        sv::ir::SystemTask::Timeformat => found.time_format = true,
+                        sv::ir::SystemTask::Vcd(sv::ir::VcdTask::Ports) => found.dump_ports = true,
+                        _ => {}
+                    }
                 }
             });
         }

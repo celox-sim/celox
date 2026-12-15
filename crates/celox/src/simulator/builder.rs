@@ -1,3 +1,4 @@
+use celox_frontend_core::direct::{Interpretation, Lowered};
 use std::path::{Path, PathBuf};
 
 use veryl_analyzer::conv::utils::{TypePosition, eval_const_assign, eval_expr, get_component};

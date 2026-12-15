@@ -8,6 +8,7 @@ struct Effects {
     // External effects covered by an earlier full assignment in the caller.
     // Recheck these on every use of a cached function body.
     owned: Vec<usize>,
+    observable: bool,
     random: Option<bool>,
     signed_random: bool,
     dependencies: Vec<Expr>,
@@ -16,12 +17,13 @@ struct Effects {
 #[derive(Default)]
 pub(super) struct Calls {
     pub(super) functions: HashMap<usize, Function>,
+    pub(super) nullary: HashMap<String, usize>,
     // Include draws made in nested calls when binding another caller.
     effects: HashMap<usize, Effects>,
     active: Vec<usize>,
     // Argument binding precedes the call body, so body recursion checks
     // alone cannot detect a cycle through omitted arguments.
-    defaults: Vec<(usize, bool)>,
+    defaults: Vec<(usize, usize, bool)>,
     pub(super) writes: Vec<usize>,
     // A copy-out into a variable already fully assigned in this block
     // changes neither its driver nor the block's input dependencies.
@@ -29,6 +31,7 @@ pub(super) struct Calls {
     pub(super) in_index: bool,
     pub(super) index_values: HashMap<SourceVarId, Expr>,
     pub(super) continuous: bool,
+    pub(super) observable: bool,
     // A retained result in a continuous driver must not be shared
     // with another call site, including clocked and timed callers.
     retained: HashSet<usize>,
@@ -357,6 +360,18 @@ impl<'a> Context<'a> {
                 }
                 _ => false,
             };
+            let once = once
+                || matches!(
+                    statement,
+                    SourceStmt::Assign {
+                        lhs: sv::ir::LValue::Ident(_),
+                        rhs: SourceExpr::Call {
+                            callee: sv::ir::Callee::System(_),
+                            ..
+                        },
+                        ..
+                    }
+                );
             let stmt = if once {
                 self.owned_assignment(statement, driver, &mut initialized)?
             } else {
@@ -392,6 +407,10 @@ impl<'a> Context<'a> {
     }
 
     pub(super) fn result_shape(&self, name: &str) -> Option<(usize, bool)> {
+        if let Some(import) = self.dpi_import(name) {
+            let ty = import.return_type()?;
+            return Some((ty.width(), ty.is_signed()));
+        }
         let sub = self.function_decl(name)?;
         let id = self.names.get(sub.return_var.as_ref()?)?;
         let storage = self.variables.get(id)?;
@@ -461,7 +480,12 @@ impl<'a> Context<'a> {
             let SourceExpr::Ident(name) = part else {
                 self.process_random?;
                 let width = b.width;
-                let place = self.operand(part)?;
+                let mut place = self.operand(part)?;
+                // A four-state read of a two-state element carries a coercion.
+                // A reference binds the place underneath it.
+                if let Op::Unary(UnaryOp::ToTwoState, inner) = place.op {
+                    place = *inner;
+                }
                 let mut target = &place;
                 while let Op::Checked(_, _, inner) = &target.op {
                     target = inner;
@@ -574,11 +598,12 @@ impl<'a> Context<'a> {
             .calls
             .defaults
             .iter()
-            .position(|&(slot, _)| slot == formal)
+            .position(|&(slot, depth, _)| slot == formal && depth == self.calls.active.len())
         {
             if !self.calls.defaults[start..]
                 .iter()
-                .all(|&(_, direct)| direct)
+                .all(|&(_, _, direct)| direct)
+                && self.process_random.is_some()
             {
                 return None;
             }
@@ -592,7 +617,9 @@ impl<'a> Context<'a> {
                 },
             ));
         }
-        self.calls.defaults.push((formal, unconditional));
+        self.calls
+            .defaults
+            .push((formal, self.calls.active.len(), unconditional));
         let result = self.assignment(&param.name, default, Driver::Comb);
         self.calls.defaults.pop();
         result
@@ -604,6 +631,12 @@ impl<'a> Context<'a> {
         args: &[Option<SourceExpr>],
         order: &[usize],
     ) -> Option<Expr> {
+        if let Some(import) = self.module.dpi_imports().iter().find(|i| i.name() == name) {
+            if import.builtin().is_none() {
+                return self.external_call(import, args, order);
+            }
+            return self.heap_builtin(import, args, order);
+        }
         let sub = self.function_decl(name)?;
         // A clock edge evaluates each call once, so static locals may
         // retain their values between calls and between edges.
@@ -614,12 +647,15 @@ impl<'a> Context<'a> {
         if args.len() > sub.params.len() || (!order.is_empty() && order.len() != sub.params.len()) {
             return None;
         }
-        let id = self.lookup(
-            sub.automatic_locals
-                .first()
-                .or(sub.return_var.as_ref())
-                .or_else(|| sub.params.first().map(|p| &p.name))?,
-        )?;
+        let id = match sub
+            .automatic_locals
+            .first()
+            .or(sub.return_var.as_ref())
+            .or_else(|| sub.params.first().map(|p| &p.name))
+        {
+            Some(local) => self.lookup(local)?,
+            None => *self.calls.nullary.get(name)?,
+        };
         let retained = combinational && !sub.persistent_locals.is_empty();
         if self.calls.retained.contains(&id) || retained && self.calls.functions.contains_key(&id) {
             return None;
@@ -721,10 +757,34 @@ impl<'a> Context<'a> {
                 })),
             });
         }
+        // Bind a recursive edge to the enclosing declaration. The outer
+        // invocation collects the reads and stores of the complete body.
+        if self.calls.active.contains(&id) {
+            if !sub.automatic {
+                return None;
+            }
+            let (width, signed) = if sub.return_var.is_some() {
+                self.result_shape(name)?
+            } else {
+                (1, false)
+            };
+            return Some(Expr {
+                width,
+                signed,
+                op: Op::Invoke(Box::new(Invocation {
+                    function: id,
+                    parameters,
+                    references,
+                    arguments: actuals,
+                    outputs,
+                    dependencies: Vec::new(),
+                })),
+            });
+        }
         if !self.calls.functions.contains_key(&id) {
             {
                 let active = &mut self.calls.active;
-                if active.contains(&id) || active.len() >= procedural::MAX_CALL_DEPTH {
+                if active.len() >= procedural::MAX_CALL_DEPTH {
                     return None;
                 }
                 active.push(id);
@@ -735,6 +795,7 @@ impl<'a> Context<'a> {
                 .map(|name| self.lookup(name))
                 .collect::<Option<Vec<_>>>()?;
             let writes = self.calls.writes.len();
+            let caller_observable = std::mem::take(&mut self.calls.observable);
             let caller_draws = std::mem::take(&mut self.rtl_random);
             let caller_signed = std::mem::take(&mut self.signed_random);
             let caller_random = self.process_random;
@@ -822,6 +883,8 @@ impl<'a> Context<'a> {
                 });
             }
             if self.process_random.is_none()
+                && !(self.clocked && self.calls.in_index)
+                && !self.comb_random
                 && self.calls.writes[writes..].iter().any(|i| {
                     combinational && !retained
                         || (result != Some(*i)
@@ -836,10 +899,13 @@ impl<'a> Context<'a> {
             let random = std::mem::replace(&mut self.process_random, caller_random);
             let draws = std::mem::replace(&mut self.rtl_random, caller_draws);
             let signed_random = std::mem::replace(&mut self.signed_random, caller_signed);
+            let observable = std::mem::replace(&mut self.calls.observable, caller_observable)
+                || self.calls.writes.len() != writes;
             self.calls.effects.insert(
                 id,
                 Effects {
                     owned,
+                    observable,
                     random: random.or(draws.then_some(true)),
                     signed_random,
                     dependencies,
@@ -862,10 +928,12 @@ impl<'a> Context<'a> {
         let effects = &self.calls.effects;
         let Effects {
             owned,
+            observable,
             random,
             signed_random,
             dependencies,
         } = effects.get(&id)?;
+        self.calls.observable |= *observable;
         if !owned.is_empty()
             && (!self.calls.active.is_empty()
                 || owned
@@ -875,7 +943,7 @@ impl<'a> Context<'a> {
             return None;
         }
         if *signed_random {
-            if !self.clocked {
+            if !self.clocked && self.process_random.is_none() {
                 return None;
             }
             self.signed_random = true;
@@ -944,10 +1012,10 @@ impl<'a> Context<'a> {
                         | sv::ir::SystemTask::Fatal),
                     args,
                     site,
-                    assertion: None,
+                    assertion,
                     home,
                 } => {
-                    if !self.clocked {
+                    if !self.clocked && !self.comb_random {
                         self.process_random?;
                     }
                     let celox_frontend_core::direct::Action::Emit(index, operands) =
@@ -961,6 +1029,17 @@ impl<'a> Context<'a> {
                     else {
                         return None;
                     };
+                    if let Some(assertion) = assertion {
+                        let report = &mut self.sites[index];
+                        report.assertion = Some(assertion.clone());
+                        if assertion.deferral != celox_design::AssertionDeferral::None {
+                            self.flush_site?;
+                            report.deferred = Some(celox_design::DeferredSite::ProcessAction {
+                                region: assertion.deferral,
+                            });
+                        }
+                    }
+                    self.calls.observable = true;
                     Stmt::Emit(index, operands)
                 }
                 SourceStmt::Eval(e) => Stmt::Eval(self.expr(e, None)?),
