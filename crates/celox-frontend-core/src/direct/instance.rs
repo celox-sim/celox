@@ -459,7 +459,7 @@ impl Process {
 
 // Combining domains must not move a visible action, a blocking update,
 // or an evaluation with side effects past another process.
-fn simple_nba(stmt: &Stmt) -> bool {
+fn sample_count(stmt: &Stmt) -> Option<usize> {
     fn pure(e: &Expr) -> bool {
         match &e.op {
             Op::Read(_) | Op::Const(..) => true,
@@ -473,12 +473,68 @@ fn simple_nba(stmt: &Stmt) -> bool {
         }
     }
     match stmt {
-        Stmt::Assign(_, e) => pure(e),
-        Stmt::Store(_, pos, _, e) => pure(pos) && pure(e),
-        Stmt::Block(body) | Stmt::Parallel(body) => body.iter().all(simple_nba),
-        Stmt::If(c, a, b) => pure(c) && a.iter().chain(b).all(simple_nba),
-        _ => false,
+        Stmt::Assign(_, e) if pure(e) => Some(1),
+        Stmt::Store(_, pos, _, e) if pure(pos) && pure(e) => {
+            Some(1 + usize::from(!matches!(pos.op, Op::Const(..))))
+        }
+        Stmt::Block(body) | Stmt::Parallel(body) => body.iter().map(sample_count).sum(),
+        Stmt::If(c, a, b) if pure(c) => {
+            Some(1 + a.iter().chain(b).map(sample_count).sum::<Option<usize>>()?)
+        }
+        _ => None,
     }
+}
+
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+enum ClockSource {
+    Wire(usize),
+    Broadcast { bus: usize, start: usize },
+}
+
+// The last driver of a clock bus may replicate one bit across a range
+// of lanes. A signed extension from width one repeats both the payload
+// and X/Z bits. Check all neighboring writes before relying on it.
+fn broadcasts(stmt: &Stmt, bus: usize, width: usize) -> Option<Vec<std::ops::Range<usize>>> {
+    let Stmt::Parallel(parts) = stmt else {
+        return None;
+    };
+    let mut stores = Vec::with_capacity(parts.len());
+    for part in parts {
+        let Stmt::Store(i, pos, n, value) = part else {
+            return None;
+        };
+        let Op::Const(bits, mask) = &pos.op else {
+            return None;
+        };
+        let start = usize::try_from(bits).ok()?;
+        let end = start.checked_add(*n)?;
+        if *i != bus || mask.bits() != 0 || *n == 0 || end > width || value.width != *n {
+            return None;
+        }
+        let mut cast = value;
+        while let Op::Unary(UnaryOp::Ident, inner) = &cast.op {
+            if inner.width != cast.width {
+                break;
+            }
+            cast = inner;
+        }
+        let replicated =
+            cast.signed && matches!(&cast.op,Op::Unary(UnaryOp::Ident,inner) if inner.width==1);
+        stores.push((start..end, replicated));
+    }
+    stores.sort_unstable_by_key(|(r, _)| r.start);
+    if stores
+        .windows(2)
+        .any(|pair| pair[0].0.end > pair[1].0.start)
+    {
+        return None;
+    }
+    Some(
+        stores
+            .into_iter()
+            .filter_map(|(r, repeat)| repeat.then_some(r))
+            .collect(),
+    )
 }
 
 impl Plan {
@@ -507,12 +563,14 @@ impl Plan {
         // actual level is read. Keep the full walk of the clocked bodies.
         let mut domains = std::mem::take(&mut self.ff);
         self.relocate(&mut mark, 0, None);
-        let mut clocks = vec![false; n];
+        let mut clocks = HashMap::<usize, usize>::default();
         let mut active_writes = crate::HashSet::default();
         for (clock, stmts) in &mut domains {
-            clocks[*clock] = true;
+            let samples = clocks.entry(*clock).or_default();
             for stmt in stmts {
-                if !simple_nba(stmt) {
+                if let Some(count) = sample_count(stmt) {
+                    *samples += count;
+                } else {
                     mark.referenced[*clock] = true;
                     if stmt.commits_in_active() {
                         stmt.visit(&mut |_| {}, &mut |i| {
@@ -533,7 +591,7 @@ impl Plan {
         // copy the clock just to give the same edge another name. Actual
         // value reads in processes, waits and clocked code still pin it.
         for (&alias, &owner) in &self.aliases {
-            mark.referenced[owner] |= !clocks[owner];
+            mark.referenced[owner] |= !clocks.contains_key(&owner);
             if self.variables[owner].kind == celox_design::DomainKind::Other
                 || self.variables[owner].kind != self.variables[alias].kind
             {
@@ -569,35 +627,69 @@ impl Plan {
         let mut aliases: Vec<_> = (0..n).collect();
         let mut removed = Vec::new();
         let mut candidates = Vec::new();
+        let mut buses = HashMap::default();
         for (id, stmt) in body.iter().enumerate() {
-            if let Stmt::Assign(i, expr) = stmt
-                && let Op::Read(j) = expr.op
-                && *i >= top
-                && !used[*i]
-                && !indirect[j]
-                && first_read[*i] > id
-                && written[j].is_none_or(|last| last < id)
-                && expr.width == 1
-                && self.variables[*i].width == 1
-                && self.variables[j].width == 1
-                && self.variables[*i].is_4state == self.variables[j].is_4state
-                && self.variables[*i].array_dims.is_empty()
-                && self.variables[j].array_dims.is_empty()
+            let Stmt::Assign(i, expr) = stmt else {
+                continue;
+            };
+            let target = &self.variables[*i];
+            if *i < top
+                || used[*i]
+                || first_read[*i] <= id
+                || expr.width != 1
+                || target.width != 1
+                || !target.array_dims.is_empty()
             {
-                if clocks[*i] {
-                    if matches!(
-                        self.variables[*i].kind,
-                        celox_design::DomainKind::ClockPosedge
-                            | celox_design::DomainKind::ClockNegedge
-                    ) && !self.aliases.contains_key(i)
-                    {
-                        candidates.push((*i, aliases[j]));
-                    }
-                } else {
-                    aliases[*i] = aliases[j];
-                    removed.push(*i);
-                }
+                continue;
             }
+            let (j, bit) = match &expr.op {
+                Op::Read(j) if self.variables[*j].width == 1 => (*j, None),
+                Op::Select(base, bit) if clocks.contains_key(i) => {
+                    let Op::Read(j) = base.op else { continue };
+                    if base.width != self.variables[j].width || *bit >= base.width {
+                        continue;
+                    }
+                    (j, Some(*bit))
+                }
+                _ => continue,
+            };
+            let source = &self.variables[j];
+            if indirect[j]
+                || written[j].is_some_and(|last| last >= id)
+                || target.is_4state != source.is_4state
+                || !source.array_dims.is_empty()
+            {
+                continue;
+            }
+            let Some(&count) = clocks.get(i) else {
+                aliases[*i] = aliases[j];
+                removed.push(*i);
+                continue;
+            };
+            if !matches!(
+                target.kind,
+                celox_design::DomainKind::ClockPosedge | celox_design::DomainKind::ClockNegedge
+            ) || self.aliases.contains_key(i)
+            {
+                continue;
+            }
+            let key = if let Some(bit) = bit {
+                let Some(driver) = written[j] else { continue };
+                let ranges = buses.entry(j).or_insert_with(|| {
+                    broadcasts(&body[driver], j, source.width).unwrap_or_default()
+                });
+                let pos = ranges.partition_point(|range| range.end <= bit);
+                let Some(range) = ranges.get(pos).filter(|range| range.contains(&bit)) else {
+                    continue;
+                };
+                ClockSource::Broadcast {
+                    bus: j,
+                    start: range.start,
+                }
+            } else {
+                ClockSource::Wire(aliases[j])
+            };
+            candidates.push((*i, key, count.max(1)));
         }
         if candidates.len() > 1 {
             // Sampling an NBA earlier or later must not cross a blocking
@@ -655,7 +747,7 @@ impl Plan {
     /// the copies settle. The first copy retains that update boundary.
     fn share_private_clocks(
         &mut self,
-        candidates: Vec<(usize, usize)>,
+        candidates: Vec<(usize, ClockSource, usize)>,
         used: &mut [bool],
         aliases: &mut [usize],
         removed: &mut Vec<usize>,
@@ -671,34 +763,34 @@ impl Plan {
                 used[init.address] = true;
             }
         }
-        // Large process sets defer compilation of the time loop. Limit
-        // how much clocked code must compile before the first group can
-        // run natively. With a small scheduler, keep a single shared edge.
-        const CLOCKS_PER_GROUP: usize = 4;
-        let batch = if self.processes.len() >= 64 {
-            CLOCKS_PER_GROUP
+        // Bound compilation latency by the number of values sampled,
+        // including guards and dynamic addresses. This lets many small
+        // siblings reuse one trigger without building a single large entry
+        // for unrelated register banks.
+        let budget = if self.processes.len() >= 64 {
+            1024
         } else {
             usize::MAX
         };
         let mut groups = HashMap::default();
         let before = removed.len();
-        for (clock, source) in candidates {
+        for (clock, source, cost) in candidates {
             if used[clock] {
                 continue;
             }
             let var = &self.variables[clock];
             let group = groups.entry((source, var.kind)).or_insert((clock, 0));
-            if group.1 == batch {
+            if group.1 > budget.saturating_sub(cost) {
                 *group = (clock, 0);
             }
             let owner = group.0;
             if owner == clock {
-                group.1 = 1;
+                group.1 = cost;
             } else if self.variables[owner].var_kind == var.var_kind
                 && self.variables[owner].type_kind == var.type_kind
                 && initial.get(&owner) == initial.get(&clock)
             {
-                group.1 += 1;
+                group.1 += cost;
                 aliases[clock] = owner;
                 removed.push(clock);
             }
