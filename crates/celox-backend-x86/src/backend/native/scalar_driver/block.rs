@@ -8,6 +8,14 @@ use iced_x86::code_asm::*;
 
 pub enum Step {
     Write(Vec<Operation>, Output),
+    /// Write one lane of a larger four-state value. Each destination
+    /// receives exactly ceil(width / 8) bytes, including zero padding.
+    WritePlanes {
+        ops: Vec<Operation>,
+        data: usize,
+        mask: usize,
+        width: u8,
+    },
     /// Jump unless the expression contains at least one known one.
     Unless(Vec<Operation>, usize),
     Jump(usize),
@@ -36,6 +44,22 @@ fn checked(steps: &[Step], first_write: usize, size: usize) -> bool {
                         .into_iter()
                         .flatten()
                         .any(|c| c.offset < first_write)
+                {
+                    return false;
+                }
+                ops
+            }
+            Step::WritePlanes {
+                ops,
+                data,
+                mask,
+                width,
+            } => {
+                let bytes = usize::from(width.div_ceil(8));
+                if !(1..=64).contains(width)
+                    || *data < first_write
+                    || data.checked_add(bytes).is_none_or(|end| end > *mask)
+                    || mask.checked_add(bytes).is_none_or(|end| end > size)
                 {
                     return false;
                 }
@@ -73,6 +97,18 @@ fn build(steps: &[Step]) -> Result<Vec<u8>, encode::Error> {
         a.set_label(&mut labels[i])?;
         match step {
             Step::Write(ops, to) => super::emit_assignment(&mut a, ops, *to)?,
+            Step::WritePlanes {
+                ops,
+                data,
+                mask,
+                width,
+            } => {
+                super::emit_truncated(&mut a, ops, *width)?;
+                let bytes = width.div_ceil(8);
+                super::output::store_bytes(&mut a, *data as i32, bytes)?;
+                a.mov(rax, rdx)?;
+                super::output::store_bytes(&mut a, *mask as i32, bytes)?;
+            }
             Step::Unless(ops, to) => {
                 match ops.as_slice() {
                     // These two-state tests need no value or unknown
@@ -158,6 +194,41 @@ mod tests {
                 let expected = u8::from(bits != 0) + ((bits >> bit) & 1) as u8;
                 assert_eq!(state[9..], [expected, 0]);
             }
+        }
+    }
+
+    #[test]
+    fn split_planes_preserve_neighbors_at_every_width() {
+        let data = 0xfedc_ba98_7654_3210u64;
+        let mask = 0xa5c8_6582_4776_2391u64;
+        let write = |data_at, mask_at, width| Step::WritePlanes {
+            ops: vec![Constant(data, mask)],
+            data: data_at,
+            mask: mask_at,
+            width,
+        };
+        for width in 1..=64u8 {
+            let code = compile(&[write(3, 17, width)], 3, 25).unwrap();
+            let mut image = [0x5a; 25];
+            let mut expected = image;
+            let valid = u64::MAX >> (64 - width);
+            let bytes = usize::from(width.div_ceil(8));
+            expected[3..3 + bytes].copy_from_slice(&(data & valid).to_le_bytes()[..bytes]);
+            expected[17..17 + bytes].copy_from_slice(&(mask & valid).to_le_bytes()[..bytes]);
+            // SAFETY: This is the full, exclusively owned image.
+            assert_eq!(unsafe { code.call(&mut image) }, 0);
+            assert_eq!(image, expected, "width {width}");
+        }
+        for step in [
+            write(3, 17, 0),
+            write(3, 17, 65),
+            write(2, 17, 8),
+            write(3, 10, 64),
+            write(3, 18, 64),
+            write(usize::MAX, 17, 8),
+            write(3, usize::MAX, 8),
+        ] {
+            assert!(compile(&[Step::Jump(2), step], 3, 25).is_none());
         }
     }
 

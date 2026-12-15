@@ -17,6 +17,33 @@ pub struct Output {
     pub falls: Option<Counter>,
 }
 
+// Store precisely the low bytes in rax, preserving rdx for a second
+// (possibly non-adjacent) plane. No assumptions about padding.
+pub(super) fn store_bytes(a: &mut CodeAssembler, offset: i32, size: u8) -> Result<(), IcedError> {
+    if size == 8 {
+        return a.mov(qword_ptr(rdi + offset), rax);
+    }
+    let mut at = offset;
+    if size >= 4 {
+        a.mov(dword_ptr(rdi + at), eax)?;
+        if size > 4 {
+            a.shr(rax, 32)?;
+        }
+        at += 4;
+    }
+    if size & 2 != 0 {
+        a.mov(word_ptr(rdi + at), ax)?;
+        if size & 1 != 0 {
+            a.shr(eax, 16)?;
+            at += 2;
+        }
+    }
+    if size & 1 != 0 {
+        a.mov(byte_ptr(rdi + at), al)?;
+    }
+    Ok(())
+}
+
 impl Output {
     fn counters(self) -> [Option<Counter>; 3] {
         [self.changes, self.rises, self.falls]
@@ -62,27 +89,10 @@ impl Output {
         }
         let dst = rdi + offset;
         if !size.is_power_of_two() {
-            // Exact writes. Padding between the planes is not guaranteed.
-            for plane in 0..=i32::from(self.four_state) {
-                if plane != 0 {
-                    a.mov(rax, rdx)?;
-                }
-                let mut at = offset + plane * i32::from(size);
-                if size >= 4 {
-                    a.mov(dword_ptr(rdi + at), eax)?;
-                    a.shr(rax, 32)?;
-                    at += 4;
-                }
-                if size & 2 != 0 {
-                    a.mov(word_ptr(rdi + at), ax)?;
-                    if size & 1 != 0 {
-                        a.shr(eax, 16)?;
-                        at += 2;
-                    }
-                }
-                if size & 1 != 0 {
-                    a.mov(byte_ptr(rdi + at), al)?;
-                }
+            store_bytes(a, offset, size)?;
+            if self.four_state {
+                a.mov(rax, rdx)?;
+                store_bytes(a, offset + i32::from(size), size)?;
             }
             return Ok(());
         }
