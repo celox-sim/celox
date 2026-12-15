@@ -438,6 +438,23 @@ impl<'a> StateView<'a> {
         u32::from_le_bytes(bytes.try_into().expect("four bytes"))
     }
 
+    /// Read the low bits of both planes from a contiguous narrow object.
+    /// A two-state source contributes a zero mask.
+    #[inline]
+    pub(crate) fn plane_words(&self, signal: SignalRef) -> Option<(u64, u64)> {
+        if !(1..=64).contains(&signal.width) {
+            return None;
+        }
+        let image = self.planes(signal)?;
+        let (data, mask) = image.split_at(signal.width.div_ceil(8));
+        let word = |bytes: &[u8]| {
+            let mut raw = [0; 8];
+            raw[..bytes.len()].copy_from_slice(bytes);
+            u64::from_le_bytes(raw) & (u64::MAX >> (64 - signal.width))
+        };
+        Some((word(data), word(mask)))
+    }
+
     /// See [`planes`].
     pub fn planes(&self, signal: SignalRef) -> Option<&'a [u8]> {
         let bytes = signal.width.div_ceil(8);
@@ -751,6 +768,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn scalar_words_preserve_unknowns_and_discard_padding() {
+        for width in 1usize..=64 {
+            let bytes = width.div_ceil(8);
+            let mut memory = vec![0x55; 1 + bytes * 2];
+            memory[1 + bytes..].fill(0xaa);
+            let signal = SignalRef {
+                offset: 1,
+                width,
+                is_4state: true,
+                array_layout: None,
+            };
+            let mut state = StateView {
+                memory: &memory,
+                four_state: true,
+            };
+            let bits = u64::MAX >> (64 - width);
+            let data = 0x5555_5555_5555_5555 & bits;
+            let mask = 0xaaaa_aaaa_aaaa_aaaa & bits;
+            assert_eq!(state.plane_words(signal), Some((data, mask)));
+            assert_eq!(
+                state.plane_words(SignalRef {
+                    is_4state: false,
+                    ..signal
+                }),
+                Some((data, 0))
+            );
+            state.four_state = false;
+            assert_eq!(state.plane_words(signal), Some((data, 0)));
+        }
+    }
+
+    #[test]
     fn strided_subarray_scan_uses_the_original_mask_stride() {
         let signal = SignalRef {
             offset: 16,
@@ -768,6 +817,7 @@ mod tests {
             four_state: true,
         };
         assert_eq!(state.storage_planes(signal), (5, Some(80)));
+        assert_eq!(state.plane_words(signal), None);
         state.four_state = false;
         assert_eq!(state.storage_planes(signal), (5, None));
     }

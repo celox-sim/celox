@@ -436,9 +436,8 @@ impl<B: SimBackend> SimulationState<B> {
         Ok(())
     }
 
-    /// Write `update`, whose value is `new`, into its target. An update
-    /// inside a target of at most 64 bits with one state plane is merged as
-    /// `u64`; any other as [`Value`].
+    /// Write `update`, whose value is `new`, into its target. Merge each
+    /// contiguous plane of a narrow scalar as a machine word.
     fn publish_update(
         &mut self,
         backend: &mut B,
@@ -474,6 +473,31 @@ impl<B: SimBackend> SimulationState<B> {
         } else {
             new
         };
+        if self.four_state
+            && target.is_4state
+            && target.array_layout.is_none()
+            && target.width <= 64
+            && update.width != 0
+            && update.lsb + update.width <= target.width
+        {
+            let state = crate::timing::StateView::new(backend);
+            let words = match new {
+                NbaValue::Queued(value) => Some((
+                    value.0.iter_u64_digits().next().unwrap_or(0),
+                    value.1.iter_u64_digits().next().unwrap_or(0),
+                )),
+                NbaValue::Staged(signal) => state.plane_words(signal),
+            };
+            if let Some((value, mask)) = words
+                && let Some(old) = state.plane_words(target)
+            {
+                let value = update.merge_narrow(old.0, value);
+                let mask = update.merge_narrow(old.1, mask);
+                return self.write_signal(backend, target, |backend| {
+                    backend.set_four_state_word(target, value, mask)
+                });
+            }
+        }
         let narrow = |signal: SignalRef| {
             signal.width <= 64
                 && signal.array_layout.is_none()
@@ -689,8 +713,7 @@ impl NbaUpdate {
         )
     }
 
-    /// [`Self::merge_into`] for a target of at most 64 bits with one state
-    /// plane: the bits of the target's value `old` with `new` written in.
+    /// Apply [`Self::merge_into`] to one plane of a target of at most 64 bits.
     fn merge_narrow(&self, old: u64, new: u64) -> u64 {
         let all = low_bits(self.target.width);
         let range = (low_bits(self.width) << self.lsb) & all;
