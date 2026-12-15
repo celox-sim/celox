@@ -1,1 +1,6 @@
-Use a slice in the clock alias regression to pass CI Clippy.
+Revision history for #5714:
+
+rev 2 (content) 2026-12-15 07:18 UTC — Use a slice in the clock alias regression to pass CI Clippy.
+rev 1 (initial) 2026-12-15 07:18 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5714,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"b6bbdc4a0b285640fbbfd04a8dd051150dfea1b7","timestamp_iso":"2026-12-15T07:18:45Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"b6bbdc4a0b285640fbbfd04a8dd051150dfea1b7","new_sha":"bbd3b482c301652d8ccf12811206d8a406d670c0","timestamp_iso":"2026-12-15T07:18:45Z","reason":"Use a slice in the clock alias regression to pass CI Clippy.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/b6bbdc4a0b285640fbbfd04a8dd051150dfea1b7...bbd3b482c301652d8ccf12811206d8a406d670c0"}]} -->
