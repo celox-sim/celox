@@ -3941,9 +3941,12 @@ fn direct_scheduler_rechecks_long_waits_on_publication_and_reentry() {
 #[test]
 fn direct_sparse_drivers_compile_without_running_cold_fanout() {
     let mut src = String::from(
-        "module Top(input logic [7:0] data, input logic cold, output logic [7:0] result);
+        "module Top(input logic [7:0] data, input logic cold,
+         input logic choose, input logic [7:0] other,
+         output logic [7:0] result, output logic [7:0] selected);
          wire [7:0] mid = data ^ 8'h5a;
-         assign result = mid & 8'hf3;",
+         assign result = mid & 8'hf3;
+         assign selected = choose ? data : other;",
     );
     for i in 0..4096 {
         src.push_str(&format!("wire w{i} = ~cold;"));
@@ -3964,6 +3967,18 @@ fn direct_sparse_drivers_compile_without_running_cold_fanout() {
     let mut sim = make().build_tiered().unwrap();
     let data = sim.signal("data");
     let result = sim.signal("result");
+    let choose = sim.signal("choose");
+    let other = sim.signal("other");
+    let selected = sim.signal("selected");
+    // The two branches agree on Z. An ambiguous integral conditional
+    // yields X on that bit, both before and after scalar compilation.
+    for port in [other, data] {
+        sim.simulator
+            .set_four_state(port, 0u8.into(), 0xffu8.into());
+    }
+    sim.simulator.set_four_state(choose, 1u8.into(), 1u8.into());
+    sim.simulator.eval_comb().unwrap();
+    assert_eq!(sim.get_four_state(selected), (0xffu8.into(), 0xffu8.into()));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     loop {
         for value in 0..=255u8 {
@@ -3972,11 +3987,29 @@ fn direct_sparse_drivers_compile_without_running_cold_fanout() {
             assert_eq!(sim.simulator.get_as::<u8>(result), (value ^ 0x5a) & 0xf3);
         }
         let stats = sim.hotspot_stats().unwrap();
-        if stats.compiled_entries >= 2 {
-            assert_eq!(stats.compiled_entries, 2, "{stats:?}");
+        if stats.compiled_entries >= 3 {
+            assert_eq!(stats.compiled_entries, 3, "{stats:?}");
             break;
         }
         assert!(std::time::Instant::now() < deadline, "{stats:?}");
+    }
+    // Installing the direct plan is asynchronous. Check the published
+    // tier once all three assignments have been selected, independent of how
+    // many settle passes elapsed before installation.
+    #[cfg(target_arch = "x86_64")]
+    {
+        let Phase::Interpreting(Some(interp)) = &sim.simulator.backend.phase else {
+            panic!("expected a sparse interpreter");
+        };
+        assert_eq!(interp.scalar_driver_count(), 3);
+    }
+    sim.simulator
+        .set_four_state(data, 0u8.into(), 0xffu8.into());
+    for (value, mask, want) in [(1u8, 1u8, 0xffu8), (0, 1, 0xff), (0, 0, 0), (1, 0, 0)] {
+        sim.simulator
+            .set_four_state(choose, value.into(), mask.into());
+        sim.simulator.eval_comb().unwrap();
+        assert_eq!(sim.get_four_state(selected), (want.into(), 0xffu8.into()));
     }
     let mut reference = make().build_interpreter().unwrap();
     let before = sim.hotspot_stats().unwrap().compiled_calls;
@@ -3993,9 +4026,9 @@ fn direct_sparse_drivers_compile_without_running_cold_fanout() {
             reference.get_four_state(reference.signal("result"))
         );
     }
-    assert_eq!(sim.hotspot_stats().unwrap().compiled_calls - before, 8);
+    assert_eq!(sim.hotspot_stats().unwrap().compiled_calls - before, 12);
     sim.simulator.eval_comb().unwrap();
-    assert_eq!(sim.hotspot_stats().unwrap().compiled_calls - before, 8);
+    assert_eq!(sim.hotspot_stats().unwrap().compiled_calls - before, 12);
 }
 
 #[cfg(hotspot_jit)]
