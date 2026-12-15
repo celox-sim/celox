@@ -6,6 +6,7 @@
 //!
 //! These entries have no calls, branches out of the expression, or relocations.
 mod output;
+pub mod schedule;
 use super::jit_mem::JitCode;
 use iced_x86::{IcedError, code_asm::*};
 pub use output::{Counter, Output};
@@ -140,7 +141,9 @@ pub fn compile_to(ops: &[Operation], output: Output, size: usize) -> Option<JitC
         return None;
     }
     let code = build(ops, output).ok()?;
-    JitCode::new_named_profiled(&code, "celox_scalar_driver", false).ok()
+    let mut mapped = JitCode::new_named_profiled(&code, "celox_scalar_driver", false).ok()?;
+    mapped.scalar_extent = Some(size);
+    Some(mapped)
 }
 
 fn build(ops: &[Operation], output: Output) -> Result<Vec<u8>, IcedError> {

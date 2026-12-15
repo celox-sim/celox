@@ -1,0 +1,610 @@
+//! Execute selected drivers and propagate changes in the same native loop.
+//!
+//! A bit in the pending set names a driver in source order. A pass starts
+//! at a cursor and stops before a feedback region or an unpublished driver.
+//! New work at or behind the cursor belongs to the next pass. The same
+//! bitset and snapshots remain authoritative across a return to the caller.
+
+use super::{JitCode, Operation, Output};
+use iced_x86::{BlockEncoderOptions, IcedError, code_asm::*};
+use std::mem::offset_of;
+
+/// Dimensions in u64 words, including pending bits for consumers that
+/// do not themselves occur in the driver list.
+#[derive(Clone, Copy)]
+pub struct Layout {
+    pub state: usize,
+    pub pending: usize,
+    pub previous: usize,
+    pub activity: usize,
+}
+
+/// A masked word change schedules the corresponding consumer bits.
+pub struct Listener {
+    pub mask: u64,
+    pub block: usize,
+    pub bits: u64,
+}
+pub struct Watch {
+    pub word: usize,
+    pub snapshot: usize,
+    pub listeners: Vec<Listener>,
+}
+
+pub struct Driver<'a> {
+    pub action: Action<'a>,
+    pub writes: Vec<Watch>,
+    pub activity: &'a [(usize, u64)],
+}
+
+impl Driver<'_> {
+    /// Check every access before adding this driver to a batch. A single
+    /// ineligible lane need not prevent the other drivers from compiling.
+    pub fn valid(&self, l: Layout) -> bool {
+        l.state <= i32::MAX as usize / 8
+            && self.action.valid(l.state * 8)
+            && self.writes.iter().all(|w| {
+                w.word < l.state
+                    && w.snapshot < l.previous
+                    && w.listeners.iter().all(|s| s.block < l.pending)
+            })
+            && self.activity.iter().all(|&(b, _)| b < l.activity)
+    }
+}
+
+// Keep construction private so only self-contained scalar entries may
+// be inlined. General JIT images can contain calls and relocations.
+pub struct Action<'a>(Body<'a>);
+
+enum Body<'a> {
+    Scalar(&'a [u8], usize),
+    Wire([Operation; 2], Output),
+}
+
+impl<'a> Action<'a> {
+    pub fn scalar(code: &'a JitCode) -> Option<Self> {
+        let size = code.scalar_extent?;
+        // The scalar emitter ends each standalone driver in ret. All
+        // internal branches stay inside its body. Read the mapping, never
+        // the public entry pointer which may refer to a different function.
+        let body = code.image().strip_suffix(&[0xc3])?;
+        Some(Self(Body::Scalar(body, size)))
+    }
+    pub fn wire(source: usize, plane: usize, shift: u8, target: Output) -> Option<Self> {
+        let ops = [
+            Operation::Read(source.try_into().ok()?, plane.try_into().ok()?, shift),
+            Operation::Truncate(target.width),
+        ];
+        Some(Self(Body::Wire(ops, target)))
+    }
+    fn valid(&self, size: usize) -> bool {
+        match &self.0 {
+            Body::Scalar(_, extent) => *extent <= size,
+            Body::Wire(ops, out) => super::valid(ops, size) && out.within(size),
+        }
+    }
+    fn emit(&self, a: &mut CodeAssembler) -> Result<(), IcedError> {
+        a.mov(rdi, r12)?;
+        match &self.0 {
+            Body::Scalar(bytes, _) => {
+                a.db(bytes)?;
+                a.inc(qword_ptr(rbp + offset_of!(Frame, calls) as i32))?;
+            }
+            Body::Wire(ops, out) => {
+                super::emit(a, ops)?;
+                out.store(a)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[repr(C)]
+struct Frame {
+    state: *mut u64,
+    pending: *mut u64,
+    previous: *mut u64,
+    activity: *mut u64,
+    jumps: *const usize,
+    cursor: usize,
+    end: usize,
+    calls: usize,
+    processed: usize,
+}
+
+pub struct Progress {
+    pub cursor: usize,
+    pub calls: usize,
+    pub processed: usize,
+}
+
+pub struct Schedule {
+    layout: Layout,
+    pages: Vec<JitCode>,
+    miss: usize,
+    jumps: Vec<usize>,
+}
+
+impl Schedule {
+    pub fn new(len: usize, layout: Layout) -> Option<Self> {
+        // Cursor arithmetic uses 32-bit instructions. All memory
+        // displacements are nonnegative signed 32-bit byte offsets.
+        if len == 0
+            || len > 1_000_000
+            || len.div_ceil(64) > layout.pending
+            || [
+                layout.state,
+                layout.pending,
+                layout.previous,
+                layout.activity,
+            ]
+            .into_iter()
+            .any(|n| n > i32::MAX as usize / 8)
+        {
+            return None;
+        }
+        Some(Self {
+            layout,
+            pages: vec![],
+            miss: 0,
+            jumps: vec![0; len],
+        })
+    }
+    pub fn has(&self, i: usize) -> bool {
+        self.jumps.get(i).is_some_and(|&entry| entry != self.miss)
+    }
+    pub fn run(
+        &self,
+        state: &mut [u64],
+        pending: &mut [u64],
+        previous: &mut [u64],
+        activity: &mut [u64],
+        cursor: usize,
+        end: usize,
+    ) -> Option<Progress> {
+        let entry = self.pages.first()?;
+        let l = self.layout;
+        if cursor > end
+            || end > self.jumps.len()
+            || state.len() < l.state
+            || pending.len() < l.pending
+            || previous.len() < l.previous
+            || activity.len() < l.activity
+        {
+            return None;
+        }
+        let mut f = Frame {
+            state: state.as_mut_ptr(),
+            pending: pending.as_mut_ptr(),
+            previous: previous.as_mut_ptr(),
+            activity: activity.as_mut_ptr(),
+            jumps: self.jumps.as_ptr(),
+            cursor,
+            end,
+            calls: 0,
+            processed: 0,
+        };
+        // SAFETY: only checked code can enter pages. All four exclusive
+        // arrays cover the offsets checked at publication. The pending
+        // scan checks end before indexing jumps. Entries cannot call out,
+        // and all pages and the immutable table outlive this invocation.
+        unsafe {
+            (entry.fn_ptr)((&mut f as *mut Frame).cast());
+        }
+        Some(Progress {
+            cursor: f.cursor,
+            calls: f.calls,
+            processed: f.processed,
+        })
+    }
+
+    /// Publish one batch without moving any old entry point. A failed
+    /// compilation leaves the existing table and executable pages intact.
+    pub fn extend(&mut self, drivers: &[Option<Driver<'_>>], budget: usize) -> Option<usize> {
+        let l = self.layout;
+        if drivers.len() != self.jumps.len() || !drivers.iter().any(Option::is_some) {
+            return None;
+        }
+        for (i, d) in drivers.iter().enumerate() {
+            let Some(d) = d else {
+                continue;
+            };
+            if self.has(i) || !d.valid(l) {
+                return None;
+            }
+        }
+        let Page {
+            bytes,
+            miss: stop,
+            offsets,
+        } = assemble(drivers).ok()?;
+        if bytes.len() > budget {
+            return None;
+        }
+        let page = JitCode::new_named_profiled(&bytes, "celox_sparse_pass", false).ok()?;
+        if stop >= bytes.len() || offsets.iter().any(|&(_, p)| p >= bytes.len()) {
+            return None;
+        }
+        // Every offset names an instruction in the immutable new mapping.
+        // Do not modify the dispatch table until all offsets are known.
+        let base = page.image().as_ptr() as usize;
+        if self.pages.is_empty() {
+            self.miss = base + stop;
+            self.jumps.fill(self.miss);
+        }
+        for (i, offset) in offsets {
+            self.jumps[i] = base + offset;
+        }
+        self.pages.push(page);
+        Some(bytes.len())
+    }
+}
+
+struct Page {
+    bytes: Vec<u8>,
+    miss: usize,
+    offsets: Vec<(usize, usize)>,
+}
+
+fn assemble(drivers: &[Option<Driver<'_>>]) -> Result<Page, IcedError> {
+    let mut a = CodeAssembler::new(64)?;
+    let mut search = a.create_label();
+    let mut next_word = a.create_label();
+    let mut hit = a.create_label();
+    let mut miss = a.create_label();
+    let mut done = a.create_label();
+
+    // All pages share this register convention. rbx is the cursor,
+    // rbp points to the frame and r12..r15 hold the four arrays.
+    for r in [rbp, rbx, r12, r13, r14, r15] {
+        a.push(r)?;
+    }
+    a.mov(rbp, rdi)?;
+    a.mov(r12, qword_ptr(rbp + offset_of!(Frame, state) as i32))?;
+    a.mov(r13, qword_ptr(rbp + offset_of!(Frame, pending) as i32))?;
+    a.mov(r14, qword_ptr(rbp + offset_of!(Frame, previous) as i32))?;
+    a.mov(r15, qword_ptr(rbp + offset_of!(Frame, activity) as i32))?;
+    a.mov(rbx, qword_ptr(rbp + offset_of!(Frame, cursor) as i32))?;
+    let limit = qword_ptr(rbp + offset_of!(Frame, end) as i32);
+    let jumps = qword_ptr(rbp + offset_of!(Frame, jumps) as i32);
+
+    a.set_label(&mut search)?;
+    a.cmp(rbx, limit)?;
+    a.jae(done)?;
+    a.mov(ecx, ebx)?;
+    a.shr(ebx, 6)?;
+    a.mov(rax, -1i64)?;
+    a.shl(rax, cl)?;
+    a.and(rax, qword_ptr(r13 + rbx * 8))?;
+    a.jnz(hit)?;
+    a.set_label(&mut next_word)?;
+    a.inc(ebx)?;
+    a.mov(edx, ebx)?;
+    a.shl(edx, 6)?;
+    a.cmp(rdx, limit)?;
+    a.jae(done)?;
+    a.mov(rax, qword_ptr(r13 + rbx * 8))?;
+    a.test(rax, rax)?;
+    a.jz(next_word)?;
+    a.set_label(&mut hit)?;
+    a.bsf(rax, rax)?;
+    a.shl(ebx, 6)?;
+    a.add(ebx, eax)?;
+    a.cmp(rbx, limit)?;
+    a.jae(done)?;
+    a.mov(rdx, jumps)?;
+    a.jmp(qword_ptr(rdx + rbx * 8))?;
+    a.set_label(&mut done)?;
+    a.mov(rbx, limit)?;
+    a.set_label(&mut miss)?;
+    a.mov(qword_ptr(rbp + offset_of!(Frame, cursor) as i32), rbx)?;
+    a.xor(eax, eax)?;
+    for r in [r15, r14, r13, r12, rbx, rbp] {
+        a.pop(r)?;
+    }
+    a.ret()?;
+
+    let mut labels = Vec::new();
+    for (i, d) in drivers.iter().enumerate() {
+        let Some(d) = d else {
+            continue;
+        };
+        let mut entry = a.create_label();
+        a.set_label(&mut entry)?;
+        labels.push((i, entry));
+        d.action.emit(&mut a)?;
+        a.inc(qword_ptr(rbp + offset_of!(Frame, processed) as i32))?;
+        let selected = qword_ptr(r13 + (i / 64 * 8) as i32);
+        clear(&mut a, selected, 1u64 << (i % 64))?;
+        a.inc(ebx)?;
+        for &(block, bits) in d.activity {
+            update(&mut a, qword_ptr(r15 + (block * 8) as i32), bits)?;
+        }
+        for w in &d.writes {
+            observe(&mut a, w, i)?;
+        }
+        if drivers.get(i + 1).is_some_and(Option::is_some) {
+            a.cmp(rbx, limit)?;
+            a.jae(done)?;
+            a.test(byte_ptr(r13 + ((i + 1) / 8) as i32), 1u32 << ((i + 1) % 8))?;
+            a.jz(search)?;
+        } else {
+            a.jmp(search)?;
+        }
+    }
+    let encoded = a.assemble_options(0, BlockEncoderOptions::RETURN_NEW_INSTRUCTION_OFFSETS)?;
+    let miss = encoded.label_ip(&miss)? as usize;
+    let offsets = labels
+        .into_iter()
+        .map(|(i, label)| Ok((i, encoded.label_ip(&label)? as usize)))
+        .collect::<Result<_, IcedError>>()?;
+    Ok(Page {
+        bytes: encoded.inner.code_buffer,
+        miss,
+        offsets,
+    })
+}
+
+fn clear(a: &mut CodeAssembler, word: AsmMemoryOperand, bit: u64) -> Result<(), IcedError> {
+    if bit <= i32::MAX as u64 {
+        a.and(word, !(bit as i32))
+    } else {
+        a.mov(rdx, !bit)?;
+        a.and(word, rdx)
+    }
+}
+
+fn update(a: &mut CodeAssembler, word: AsmMemoryOperand, bits: u64) -> Result<(), IcedError> {
+    if bits <= i32::MAX as u64 {
+        a.or(word, bits as i32)
+    } else {
+        a.mov(rdx, bits)?;
+        a.or(word, rdx)
+    }
+}
+
+fn observe(a: &mut CodeAssembler, w: &Watch, index: usize) -> Result<(), IcedError> {
+    let mut same = a.create_label();
+    let prior = qword_ptr(r14 + (w.snapshot * 8) as i32);
+    a.mov(rax, qword_ptr(r12 + (w.word * 8) as i32))?;
+    a.mov(rdx, rax)?;
+    a.xor(rax, prior)?;
+    a.jz(same)?;
+    a.mov(prior, rdx)?;
+    for s in &w.listeners {
+        // A driver which reads its own output is never admitted by the
+        // scheduler. Preserve other producers of the same destination.
+        let mut bits = s.bits;
+        if s.block == index / 64 {
+            bits &= !(1u64 << (index % 64));
+        }
+        if bits == 0 {
+            continue;
+        }
+        let mut skip = a.create_label();
+        if s.mask != u64::MAX {
+            a.mov(rdx, s.mask)?;
+            a.test(rax, rdx)?;
+            a.jz(skip)?;
+        }
+        update(a, qword_ptr(r13 + (s.block * 8) as i32), bits)?;
+        if s.mask != u64::MAX {
+            a.set_label(&mut skip)?;
+            a.nop()?;
+        }
+    }
+    a.set_label(&mut same)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::native::scalar_driver::{self, Operation::*};
+
+    fn image(n: usize) -> Layout {
+        Layout {
+            state: n + 1,
+            pending: n.div_ceil(64),
+            previous: n,
+            activity: 1,
+        }
+    }
+
+    fn bit(offset: usize) -> Output {
+        Output {
+            offset,
+            width: 1,
+            four_state: true,
+            changes: None,
+            rises: None,
+            falls: None,
+        }
+    }
+
+    fn driver(i: usize, action: Action<'_>, mask: u64, block: usize, bits: u64) -> Driver<'_> {
+        Driver {
+            action,
+            writes: vec![Watch {
+                word: i + 1,
+                snapshot: i,
+                listeners: vec![Listener { mask, block, bits }],
+            }],
+            activity: &[(0, 1 << 63)],
+        }
+    }
+
+    #[test]
+    fn resume_at_unpublished_driver_and_cross_pages() {
+        let mut pass = Schedule::new(3, image(3)).unwrap();
+        let copy = |i: usize| Action::wire(i * 8, 1, 0, bit((i + 1) * 8)).unwrap();
+        let mut d = [
+            Some(driver(0, copy(0), 0x101, 0, 3)),
+            None,
+            Some(driver(2, copy(2), 0x101, 0, 5)),
+        ];
+        assert!(pass.extend(&d, 0).is_none());
+        assert!(!pass.has(0));
+        pass.extend(&d, 16 * 1024).unwrap();
+        let mut p = [1];
+        let mut state = [0x100, 0, 0, 0];
+        let mut previous = [0; 3];
+        let mut activity = [0];
+        let stop = pass
+            .run(&mut state, &mut p, &mut previous, &mut activity, 0, 3)
+            .unwrap();
+        assert_eq!((stop.cursor, stop.processed, stop.calls), (1, 1, 0));
+        assert_eq!(p, [2]);
+        assert_eq!(state, [0x100, 0x100, 0, 0]);
+        // Changing only the mask must schedule the next driver.
+        assert_eq!(activity, [1 << 63]);
+        assert!(!pass.has(1));
+        assert!(pass.extend(&d, 16 * 1024).is_none());
+        let code =
+            scalar_driver::compile_to(&[Read(8, 1, 0), Truncate(1), Not], bit(16), 32).unwrap();
+        d = [
+            None,
+            Some(driver(1, Action::scalar(&code).unwrap(), 0x101, 0, 4)),
+            None,
+        ];
+        assert!(pass.extend(&d, 16 * 1024).is_some());
+        drop(code);
+        let stop = pass
+            .run(&mut state, &mut p, &mut previous, &mut activity, 1, 3)
+            .unwrap();
+        assert_eq!((stop.cursor, stop.processed, stop.calls), (3, 2, 1));
+        assert_eq!(state, [0x100, 0x100, 0x101, 0x101]);
+        assert_eq!(previous, [0x100, 0x101, 0x101]);
+        assert_eq!(p, [1], "an earlier consumer stays pending");
+        activity.fill(0);
+        let stop = pass
+            .run(&mut state, &mut p, &mut previous, &mut activity, 0, 3)
+            .unwrap();
+        assert_eq!(stop.processed, 1);
+        assert_eq!(p, [0], "unchanged values do not propagate");
+        assert_ne!(activity, [0], "the assignment still ran");
+    }
+
+    #[test]
+    fn masked_propagation_matches_an_ordered_walk() {
+        const N: usize = 133;
+        let mut pass = Schedule::new(N, image(N)).unwrap();
+        for range in [0..65, 65..N] {
+            let entries = (0..N)
+                .map(|i| {
+                    if !range.contains(&i) {
+                        return None;
+                    }
+                    let mut d = driver(
+                        i,
+                        Action::wire(i * 8, 1, 0, bit((i + 1) * 8))?,
+                        1,
+                        (i + 1) / 64,
+                        1 << ((i + 1) % 64),
+                    );
+                    d.writes[0].listeners.push(Listener {
+                        mask: 256,
+                        block: 0,
+                        bits: 1 << 63,
+                    });
+                    d.writes[0].listeners.push(Listener {
+                        mask: u64::MAX,
+                        block: i / 64,
+                        bits: 1 << (i % 64),
+                    });
+                    Some(d)
+                })
+                .collect::<Vec<_>>();
+            pass.extend(&entries, 1024 * 1024).unwrap();
+        }
+        let mut seed = 41u64;
+        let mut random = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            seed
+        };
+        for end in [0, 1, 63, 64, 65, 66, 127, 128, 129, N] {
+            for start in 0..=end {
+                let mut pending = [random(), random(), random()];
+                let mut state = [0; N + 1];
+                for v in &mut state {
+                    *v = random() & 0x101;
+                }
+                let mut prev = [0; N];
+                prev.copy_from_slice(&state[1..]);
+                let (mut expected, mut todo) = (state, pending);
+                let mut count = 0;
+                for i in start..end {
+                    if todo[i / 64] >> (i % 64) & 1 == 0 {
+                        continue;
+                    }
+                    count += 1;
+                    let delta = expected[i] ^ expected[i + 1];
+                    expected[i + 1] = expected[i];
+                    if delta & 1 != 0 {
+                        todo[(i + 1) / 64] |= 1 << ((i + 1) % 64);
+                    }
+                    if delta & 256 != 0 {
+                        todo[0] |= 1 << 63;
+                    }
+                    todo[i / 64] &= !(1 << (i % 64));
+                }
+                let done = pass
+                    .run(&mut state, &mut pending, &mut prev, &mut [0], start, end)
+                    .unwrap();
+                assert_eq!((done.cursor, done.processed), (end, count));
+                assert_eq!(pending, todo);
+                assert_eq!(expected, state);
+                assert_eq!(prev, expected[1..]);
+            }
+        }
+    }
+
+    #[test]
+    fn reject_foreign_code_and_out_of_bounds_layouts() {
+        let other = JitCode::new(&[0xc3]).unwrap();
+        assert!(Action::scalar(&other).is_none());
+        let mut pass = Schedule::new(1, image(1)).unwrap();
+        let install = |pass: &mut Schedule, src, offset, block, word, snapshot| {
+            let mut d = driver(
+                0,
+                Action::wire(src, 1, 0, bit(offset)).unwrap(),
+                1,
+                block,
+                1,
+            );
+            d.writes[0].word = word;
+            d.writes[0].snapshot = snapshot;
+            pass.extend(&[Some(d)], 1024)
+        };
+        for (src, offset, block, word, snapshot) in [
+            (15, 8, 0, 1, 0),
+            (0, 15, 0, 1, 0),
+            (0, 8, 1, 1, 0),
+            (0, 8, 0, 2, 0),
+            (0, 8, 0, 1, 1),
+        ] {
+            assert!(install(&mut pass, src, offset, block, word, snapshot).is_none());
+        }
+        assert!(install(&mut pass, 0, 8, 0, 1, 0).is_some());
+        assert!(
+            pass.run(&mut [0], &mut [1], &mut [0], &mut [0], 0, 1)
+                .is_none()
+        );
+        assert!(
+            pass.run(&mut [0, 0], &mut [], &mut [0], &mut [0], 0, 1)
+                .is_none()
+        );
+        assert!(
+            pass.run(&mut [0, 0], &mut [1], &mut [], &mut [0], 0, 1)
+                .is_none()
+        );
+        assert!(
+            pass.run(&mut [0, 0], &mut [1], &mut [0], &mut [], 0, 1)
+                .is_none()
+        );
+        assert!(
+            pass.run(&mut [0, 0], &mut [1], &mut [0], &mut [0], 0, 2)
+                .is_none()
+        );
+    }
+}
