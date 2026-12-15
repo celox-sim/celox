@@ -274,7 +274,9 @@ impl Cache {
                     })
                     .collect::<Vec<_>>();
                 if !cancel.is_cancelled() {
-                    let page = target.prepare(&drivers, budget);
+                    // Each driver has one assignment. The cache reconciles
+                    // unrelated stores before running the next pass.
+                    let page = target.prepare_assignments(&drivers, budget);
                     let _ = tx.send(Compiled {
                         page,
                         assignments,
