@@ -1287,6 +1287,9 @@ pub(super) struct ForeignWrites {
     /// The number of module specializations whose processes that run
     /// repeatedly (all but `initial` ones) write the signal.
     pub repeating: usize,
+    /// A one-shot writer can suspend or publish after the initial
+    /// Active region. Repeating writers are counted separately.
+    pub deferred: bool,
     /// Overlapping foreign repeating writers for whole-variable validation of
     /// hierarchical and virtual-interface drivers.
     pub overlapping_repeating: usize,
@@ -1308,6 +1311,62 @@ pub(super) struct ForeignWrites {
     pub overlapping_non_exclusive: bool,
 }
 
+// A plain module initializer can fill an unpacked memory through a
+// hierarchical reference without making its clocked port a second
+// timed process. Require the entire initializer to finish its blocking
+// stores in the initial Active region. A subroutine can hide a delayed
+// or nonblocking write even when the call itself does not suspend.
+fn immediate_initializer(process: &sv::ir::InitialProcess) -> bool {
+    use sv::ir::{Callee, Stmt, SystemTask};
+    if process.is_scheduled_edge()
+        || process.runs_assertion_actions()
+        || process.deadline().is_some()
+        || !matches!(
+            process.kind(),
+            celox_design::ProcessKind::Regular | celox_design::ProcessKind::Initializer
+        )
+    {
+        return false;
+    }
+    let mut calls = Vec::new();
+    for statement in process.body() {
+        let mut immediate = true;
+        statement.walk(&mut |s| {
+            immediate &= matches!(
+                s,
+                Stmt::Assign {
+                    nonblocking: false,
+                    ..
+                } | Stmt::AssignConcat {
+                    nonblocking: false,
+                    ..
+                } | Stmt::If { .. }
+                    | Stmt::Case { .. }
+                    | Stmt::Loop { .. }
+                    | Stmt::Block { .. }
+                    | Stmt::Local { .. }
+                    | Stmt::Break
+                    | Stmt::Continue
+                    | Stmt::SystemTask {
+                        task: SystemTask::Display(_)
+                            | SystemTask::Write(_)
+                            | SystemTask::Readmem(_)
+                            | SystemTask::Sreadmem(_),
+                        assertion: None,
+                        ..
+                    }
+            );
+            super::procedural::stmt_calls(s, &mut calls);
+        });
+        if !immediate {
+            return false;
+        }
+    }
+    calls
+        .iter()
+        .all(|(callee, _)| matches!(callee, Callee::System(_)))
+}
+
 /// Add the signals that the hierarchical names of `module` (`module_id`),
 /// which denote `references`, write to `writes`, by specialization and local
 /// name.
@@ -1316,7 +1375,11 @@ pub(super) fn collect_foreign_writes(
     references: &[HierarchicalReference],
     writes: &mut HashMap<ModuleId, HashMap<String, ForeignWrites>>,
 ) {
+    if references.is_empty() {
+        return;
+    }
     let mut once = HashSet::default();
+    let mut deferred = HashSet::default();
     let mut repeatedly = HashSet::default();
     let mut always_ff = HashSet::default();
     let mut exclusive = HashSet::default();
@@ -1327,7 +1390,11 @@ pub(super) fn collect_foreign_writes(
             .site()
             .is_none_or(|site| site.construct != "always_ff");
         let written = if !process.repeats() {
-            &mut once
+            if module.is_program() || !immediate_initializer(process) {
+                &mut deferred
+            } else {
+                &mut once
+            }
         } else if ordinary {
             &mut repeatedly
         } else {
@@ -1353,7 +1420,7 @@ pub(super) fn collect_foreign_writes(
         let by_always_ff = always_ff.contains(name);
         let by_exclusive = by_always_ff || exclusive.contains(name);
         let repeating = by_exclusive || repeatedly.contains(name);
-        if !repeating && !once.contains(name) {
+        if !repeating && !once.contains(name) && !deferred.contains(name) {
             continue;
         }
         for (target_module, target) in &reference.targets {
@@ -1362,6 +1429,7 @@ pub(super) fn collect_foreign_writes(
                 .or_default()
                 .entry(target.clone())
                 .or_default();
+            entry.deferred |= deferred.contains(name);
             entry.repeating += usize::from(repeating);
             entry.overlapping_repeating += usize::from(repeating);
             entry.always_ff |= by_always_ff;
@@ -1391,6 +1459,8 @@ pub(super) fn collect_virtual_writes(
                 .or_default()
                 .entry(target)
                 .or_default();
+            // Virtual dispatch may select this target at run time.
+            entry.deferred = true;
             entry.repeating += foreign.repeating.min(1);
             entry.overlapping_repeating += foreign.overlapping_repeating.min(1);
             entry.always_ff |= foreign.always_ff;
