@@ -2869,6 +2869,56 @@ fn direct_tier_reads_the_clock_copy_that_woke_a_process() {
 }
 
 #[test]
+fn direct_scheduler_reads_single_bit_elements_and_rejects_missing_addresses() {
+    let source = r#"`timescale 1fs/1fs
+        module Top(output wire q);
+            bit clk;
+            bit [2:0] phase;
+            wire [2:0] addr = phase == 5 ? 3'b0x1 : phase == 6 ? 3'b00z : phase;
+            logic mem [0:3];
+            always #1 clk = !clk;
+            always @(posedge clk) begin
+                phase <= phase + 1;
+                mem[addr] <= phase < 4 ? phase[0] : !phase[0];
+            end
+            assign q = mem[addr];
+        endmodule"#;
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(source, std::path::Path::new("bit_ram.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_tiered()
+    .unwrap();
+    assert!(sim.simulator.backend.is_direct());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut time = 0;
+    while sim.scheduler_stats().compiled_slots < 256 {
+        time += 256;
+        sim.run_until(time).unwrap();
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?}",
+            sim.scheduler_stats()
+        );
+    }
+    for phase in 0..12u64 {
+        sim.run_until(time + 2 * phase).unwrap();
+        let expected = if phase % 8 < 4 {
+            (phase & 1, 0u8)
+        } else {
+            (1, 1)
+        };
+        assert_eq!(
+            sim.get_four_state(sim.signal("q")),
+            (expected.0.into(), expected.1.into()),
+            "phase {phase}"
+        );
+    }
+    assert_eq!(sim.hotspot_stats().unwrap().failed_entries, 0);
+}
+
+#[test]
 fn direct_scheduler_bounds_unaligned_ram_lanes() {
     let src = r#"`timescale 1fs/1fs
         module Top(output wire [12:0] y);
