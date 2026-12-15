@@ -91,8 +91,18 @@ impl Publication {
     }
 }
 
+/// Keep the immutable, already bound design on large simulators. Lower
+/// only live entries until sustained dense activity justifies the cost of
+/// building the whole scheduler. There is at most one plan in flight.
+struct Sparse {
+    job: Arc<Job>,
+    requested: crate::HashSet<EntryKey>,
+    pending: Option<std::sync::mpsc::Receiver<Units>>,
+}
+
+#[derive(Default)]
 pub(crate) struct Units {
-    sparse: Option<Box<Source>>,
+    sparse: Option<Box<Sparse>>,
     paired: HashMap<usize, Arc<Vec<AbsoluteAddr>>>,
     services: std::collections::BTreeMap<EntryKey, Arc<Services>>,
     groups: std::collections::BTreeMap<EntryKey, Vec<Unit>>,
@@ -1283,10 +1293,14 @@ impl Job {
         result
     }
 
+    /// A selected entry retains its original process or event ordinal.
+    /// Its units and private services are installed together. Only a full
+    /// build can publish a scheduler or a dense combinational entry.
     fn prepare(
-        self,
+        &self,
         layout: &MemoryLayout,
         cancel: &crate::backend::compile_cancel::CompileCancel,
+        selected: Option<EntryKey>,
     ) -> Units {
         let runtime = self.runtime.as_ref();
         let compiler = || Compiler {
@@ -1303,13 +1317,11 @@ impl Job {
             services: Some(Vec::new()),
             ..compiler()
         };
-        let mut units = Units {
-            sparse: None,
-            paired: Default::default(),
-            services: Default::default(),
-            groups: Default::default(),
-            schedule: None,
-            pending_scheduler: None,
+        let mut units = Units::default();
+        let range = |index: Option<usize>, len: usize| match (selected, index) {
+            (None, _) => 0..len,
+            (_, Some(i)) if i < len => i..i + 1,
+            _ => 0..0,
         };
         let mut sir = SirProgram {
             updates: Default::default(),
@@ -1319,7 +1331,8 @@ impl Job {
         };
         let schema = &runtime.runtime_schema;
         let mut runtime_processes = crate::HashSet::default();
-        let mut complete = self.expressions.is_empty()
+        let mut complete = selected.is_none()
+            && self.expressions.is_empty()
             && schema.scheduler.is_some()
             && schema.sample_shadows.iter().all(|(src, _)| {
                 layout.widths[src] <= 4096 && !layout.unpacked_arrays.contains_key(src)
@@ -1331,7 +1344,8 @@ impl Job {
         let split_drivers =
             complete && (64..=1024).contains(&self.comb.len()) && schema.processes.len() < 64;
         let mut comb = compiler();
-        let pure = self.feedback.is_empty()
+        let pure = selected.is_none()
+            && self.feedback.is_empty()
             && self.comb.iter().enumerate().all(|(i, s)| {
                 if cancel.is_cancelled() {
                     return false;
@@ -1355,14 +1369,19 @@ impl Job {
             });
         if pure {
             sir.updates.observe.extend(comb.finish_unit());
-        } else if !cancel.is_cancelled() {
+        } else if selected.is_none() && !cancel.is_cancelled() {
             complete = false;
             sir.updates.observe.clear();
             let mut c = linked();
             let group = c.runtime_comb(&self.comb, &self.feedback);
             units.link_group(EntryKey::Comb, group, c);
         }
-        for (id, domain) in self.domains.iter().enumerate() {
+        let event = match selected {
+            Some(EntryKey::EvalOnly(id) | EntryKey::EvalApply(id)) => Some(id),
+            _ => None,
+        };
+        for id in range(event, self.domains.len()) {
+            let domain = &self.domains[id];
             if cancel.is_cancelled() {
                 return units;
             }
@@ -1370,11 +1389,19 @@ impl Job {
             // The scheduler and the direct time loop share exactly the
             // same sample and publish entries. A different domain or a
             // feedback group cannot force this one through per-write calls.
-            let transition = compiler().edge(id, domain, UpdateEntry::Transition);
+            let transition = if matches!(selected, Some(EntryKey::EvalOnly(_))) {
+                // A split edge never needs a combined transition.
+                Some(Vec::new())
+            } else {
+                compiler().edge(id, domain, UpdateEntry::Transition)
+            };
             let needs_transition = transition.is_none();
             if let Some(body) = transition {
                 if !body.is_empty() {
                     units.groups.insert(EntryKey::EvalApply(id), body.clone());
+                }
+                if matches!(selected, Some(EntryKey::EvalApply(_))) {
+                    continue;
                 }
                 if let Some(slots) = self.source.shadows.get(id)
                     && let Some(sample) = compiler().edge(id, domain, UpdateEntry::Sample)
@@ -1401,6 +1428,10 @@ impl Job {
             for s in domain.iter() {
                 sample.runtime_statement(s, true);
             }
+            if matches!(selected, Some(EntryKey::EvalApply(_))) {
+                units.link(EntryKey::EvalApply(id), sample);
+                continue;
+            }
             let key = EntryKey::EvalOnly(id);
             units.link(key, sample);
             if needs_transition && let Some(code) = units.groups.get(&key) {
@@ -1409,7 +1440,11 @@ impl Job {
                 units.services.insert(entry, units.services[&key].clone());
             }
         }
-        for id in 0..self.kernels.len() {
+        let process = match selected {
+            Some(EntryKey::Process(id)) => Some(id),
+            _ => None,
+        };
+        for id in range(process, self.kernels.len()) {
             if cancel.is_cancelled() {
                 return units;
             }
@@ -1431,7 +1466,9 @@ impl Job {
                 units.insert(EntryKey::Process(id), unit, c);
             }
         }
-        for (index, (dst, expr)) in self.expressions.iter().enumerate() {
+        let expression = process.and_then(|id| id.checked_sub(self.kernels.len()));
+        for index in range(expression, self.expressions.len()) {
+            let (dst, expr) = &self.expressions[index];
             let mut c = linked();
             let (dst, expr) = (*dst, expr.clone());
             c.service(move |e, _| {
@@ -1462,9 +1499,6 @@ impl Job {
                 units.pending_scheduler = Some(Arc::new(laid_out));
             }
         }
-        if comb_warmup(self.comb.len(), self.kernels.len()) != 0 {
-            units.sparse = Some(Box::new(self.source));
-        }
         units
     }
 }
@@ -1480,7 +1514,7 @@ impl Eval<'_> {
         let Compilation::Ready(units) = self.backend.direct_units.as_deref()? else {
             return None;
         };
-        let source = units.sparse.as_deref()?;
+        let source = &units.sparse.as_ref()?.job.source;
         let runtime = self.backend.hotspots.as_mut()?;
         runtime.run_driver(index, self.backend.memory.as_mut_slice(), || {
             if self.observer.sensitive(index) || !comb_cache::pure_with_indices(expr, false) {
@@ -1503,6 +1537,58 @@ impl Eval<'_> {
 }
 
 impl Units {
+    fn request(&mut self, key: EntryKey, runtime: &HotspotRuntime) {
+        let Some(sparse) = &mut self.sparse else {
+            return;
+        };
+        if sparse.pending.is_some() || sparse.requested.contains(&key) {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let job = sparse.job.clone();
+        if runtime.plan_direct(
+            key,
+            Box::new(move |layout, cancel| {
+                let selected = (key != EntryKey::Comb).then_some(key);
+                let mut units = job.prepare(layout, cancel, selected);
+                if selected.is_none() {
+                    // Promotion must not replace services or shadows of active
+                    // entries. They can have uncommitted samples in the image.
+                    units.groups.retain(|k, _| *k == EntryKey::Comb);
+                    units.services.retain(|k, _| *k == EntryKey::Comb);
+                    units.paired.clear();
+                }
+                let _ = tx.send(units);
+            }),
+        ) {
+            sparse.requested.insert(key);
+            sparse.pending = Some(rx);
+        }
+    }
+
+    fn install_ready(&mut self) {
+        let Some(sparse) = &mut self.sparse else {
+            return;
+        };
+        let Some(rx) = &sparse.pending else { return };
+        let plan = match rx.try_recv() {
+            Ok(plan) => plan,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                sparse.pending = None;
+                return;
+            }
+        };
+        sparse.pending = None;
+        self.groups.extend(plan.groups);
+        self.paired.extend(plan.paired);
+        self.services.extend(plan.services);
+        if plan.pending_scheduler.is_some() {
+            self.schedule = plan.schedule;
+            self.pending_scheduler = plan.pending_scheduler;
+        }
+    }
+
     fn link(&mut self, key: EntryKey, mut c: Compiler<'_>) {
         if let Some(unit) = c.finish_unit() {
             self.insert(key, unit, c);
@@ -1554,7 +1640,19 @@ impl InterpBackend {
             .with_native_callees([self.memory.len_words() * 8]);
         self.hotspots = Some(
             HotspotRuntime::with_setup(&self.layout, &options, move |layout, cancel| {
-                let _ = tx.send(job.prepare(layout, cancel));
+                let units = if comb_warmup(job.comb.len(), job.kernels.len()) == 0 {
+                    job.prepare(layout, cancel, None)
+                } else {
+                    Units {
+                        sparse: Some(Box::new(Sparse {
+                            job: Arc::new(job),
+                            requested: Default::default(),
+                            pending: None,
+                        })),
+                        ..Units::default()
+                    }
+                };
+                let _ = tx.send(units);
             })
             .map_err(|error| crate::CodegenError::message(format!("hotspot worker: {error}")))?,
         );
@@ -1596,6 +1694,7 @@ impl InterpBackend {
         let Compilation::Ready(units) = state else {
             unreachable!()
         };
+        units.install_ready();
         if program.comb_warmup == 0
             && let Some(scheduler) = units.pending_scheduler.take()
         {
@@ -1636,6 +1735,7 @@ impl InterpBackend {
             runtime.note_direct_interpretation();
             return None;
         }
+        units.request(key, runtime);
         runtime.submit_direct(key, &mut units.groups);
         None
     }
