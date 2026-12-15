@@ -5151,3 +5151,58 @@ fn direct_wait_term_bits_survive_process_scans_and_cover_the_high_bit() {
         assert_eq!(sim.get(hits), (1 + i).into());
     }
 }
+
+#[test]
+fn direct_sparse_driver_compiles_parallel_slices_as_one_assignment() {
+    let mut source = String::from(
+        "module Top(input logic cold, input logic [7:0] d, output logic [7:0] hi, lo);
+         assign {hi[6:3], lo[4:1]} = d;",
+    );
+    // Keep the sparse scheduler active with one hot driver.
+    for i in 0..4096 {
+        source.push_str(&format!("wire w{i} = ~cold;"));
+    }
+    for i in 0..64 {
+        source.push_str(&format!(
+            "bit r{i}; initial begin @(posedge cold); r{i}=1; end "
+        ));
+    }
+    source.push_str("endmodule");
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(source.as_str(), std::path::Path::new("parallel_driver.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_tiered()
+    .unwrap();
+    let input = sim.signal("d");
+    let hi = sim.signal("hi");
+    let lo = sim.signal("lo");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    for i in (0..=u8::MAX).cycle() {
+        sim.simulator.set(input, i);
+        sim.simulator.eval_comb().unwrap();
+        let stats = sim.hotspot_stats().unwrap();
+        if stats.compiled_entries != 0 {
+            assert_eq!(stats.compiled_entries, 1, "{stats:?}");
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{stats:?}");
+    }
+    for (value, mask) in [(0xa5u8, 0x33u8), (0, 0xff), (0xf2, 0x04), (0x11, 0)] {
+        sim.simulator
+            .set_four_state(input, value.into(), mask.into());
+        sim.simulator.eval_comb().unwrap();
+        for (signal, offset, shift) in [(hi, 3usize, 4), (lo, 1, 0)] {
+            let (d, m) = sim.get_four_state(signal);
+            let lane = |n: num_bigint::BigUint| (n >> offset) & num_bigint::BigUint::from(15u8);
+            assert_eq!(
+                (lane(d), lane(m)),
+                (
+                    ((value >> shift) & 15u8).into(),
+                    ((mask >> shift) & 15u8).into()
+                )
+            );
+        }
+    }
+}
