@@ -12,6 +12,9 @@ struct Range {
     start: usize,
     end: usize,
     process: usize,
+    // For a single static site the bit position is the schema term
+    // ordinal, including duplicates and edge counters.
+    term: u64,
     // Maximum end address through this entry. A subview can overlap
     // several earlier entries, including a larger array.
     through: usize,
@@ -22,7 +25,10 @@ pub(super) struct Activity {
     ranges: Vec<Range>,
     readers: Vec<std::ops::Range<usize>>,
     blocks: Vec<(usize, u64)>,
+    // Process blocks followed by one term mask per process. Native
+    // scheduling pages and interpreted writes OR into the same buffer.
     pending: Vec<u64>,
+    process_words: usize,
     pub(super) process: Vec<Readers>,
     drivers: Vec<Readers>,
 }
@@ -34,12 +40,16 @@ impl Activity {
             return activity;
         }
         for (process, kernel) in p.kernels.iter().enumerate() {
-            for &(signal, kind) in kernel.process.waits.iter().flatten() {
+            let sites = &kernel.process.waits;
+            let selective = matches!(sites.as_slice(), [site] if (4..=64).contains(&site.len()));
+            for (index, &(signal, kind)) in sites.iter().flatten().enumerate() {
+                let term = if selective { 1u64 << index } else { 0 };
                 let (start, len) = extent(p.signals[signal]);
                 activity.ranges.push(Range {
                     start,
                     end: start + len,
                     process,
+                    term,
                     through: 0,
                 });
                 if let Some(c) = p.observer.counters(signal).and_then(|c| c.counter(kind)) {
@@ -47,6 +57,7 @@ impl Activity {
                         start: c.offset,
                         end: c.offset + 4,
                         process,
+                        term,
                         through: 0,
                     });
                 }
@@ -57,16 +68,17 @@ impl Activity {
         }
         activity
             .ranges
-            .sort_unstable_by_key(|r| (r.start, r.end, r.process));
+            .sort_unstable_by_key(|r| (r.start, r.end, r.process, r.term));
         activity
             .ranges
-            .dedup_by_key(|r| (r.start, r.end, r.process));
+            .dedup_by_key(|r| (r.start, r.end, r.process, r.term));
         let mut high = 0;
         for r in &mut activity.ranges {
             high = high.max(r.end);
             r.through = high;
         }
-        activity.pending = vec![u64::MAX; p.kernels.len().div_ceil(64)];
+        activity.process_words = p.kernels.len().div_ceil(64);
+        activity.pending = vec![u64::MAX; activity.process_words + p.kernels.len()];
         // Deferred updates go through the host write barrier on publication.
         // A process can otherwise reach only its active outputs.
         for i in 0..p.kernels.len() {
@@ -99,6 +111,9 @@ impl Activity {
         for r in &self.ranges[range] {
             if r.end > offset {
                 self.pending[r.process / 64] |= 1u64 << (r.process % 64);
+                if r.term != 0 {
+                    self.pending[self.process_words + r.process] |= r.term;
+                }
             }
         }
     }
@@ -112,6 +127,9 @@ impl Activity {
             for r in &self.ranges[self.overlapping(offset, len)] {
                 if r.end > offset {
                     self.blocks.push((r.process / 64, 1u64 << (r.process % 64)));
+                    if r.term != 0 {
+                        self.blocks.push((self.process_words + r.process, r.term));
+                    }
                 }
             }
         }
@@ -170,10 +188,20 @@ impl Activity {
         }
     }
 
+    pub(super) fn terms(&self) -> &[u64] {
+        &self.pending[self.process_words..]
+    }
+
+    pub(super) fn take_terms(&mut self, id: usize) -> u64 {
+        self.pending[self.process_words..]
+            .get_mut(id)
+            .map_or(u64::MAX, std::mem::take)
+    }
+
     pub(super) fn take(&mut self, pending: &mut [u64], processes: usize) -> bool {
         if self.process.is_empty()
             || self.process.len() != processes
-            || self.pending.len() != pending.len()
+            || self.process_words != pending.len()
         {
             return false;
         }

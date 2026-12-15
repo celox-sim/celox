@@ -161,6 +161,22 @@ pub trait SimBackend {
         false
     }
 
+    /// For static single-site waits with 4..=64 terms, the bit set for
+    /// each process covers writes to signals and counters since its last
+    /// rearm. A process scan never clears these bits. An absent entry
+    /// requests a check of every term.
+    #[doc(hidden)]
+    fn wait_term_changes(&self) -> &[u64] {
+        &[]
+    }
+
+    /// Start a new term interval for one process and return the old mask.
+    /// Called only while the backend provides complete write coverage.
+    #[doc(hidden)]
+    fn take_wait_terms(&mut self, _process: usize) -> u64 {
+        u64::MAX
+    }
+
     /// A successful invocation of this repeating root always returns at its
     /// only plain event wait. It has no frame, deferred reports, deadline or
     /// other suspension. Used when resolving the schedule, before tier changes.
