@@ -45,6 +45,12 @@ impl Expression<'_> {
                 self.ops
                     .push(Emit::Constant(v.to_u64()? & mask, m.to_u64()? & mask));
             }
+            Op::Slice(a, index) if w == 1 && !index.signed && a.width <= 64 => {
+                self.expression(a, depth + 1)?;
+                self.ops.push(Emit::Save);
+                self.expression(index, depth + 1)?;
+                self.ops.push(Emit::BitSelect(a.width as u8));
+            }
             Op::Select(a, bit) if bit.checked_add(w)? <= a.width => {
                 if let Op::Read(i) = a.op {
                     if a.width != self.signals.get(i)?.width {
@@ -62,6 +68,7 @@ impl Expression<'_> {
             Op::Unary(op, a) => {
                 self.expression(a, depth + 1)?;
                 match op {
+                    UnaryOp::Xor if w == 1 => self.ops.push(Emit::Parity),
                     UnaryOp::And | UnaryOp::Or if w == 1 => {
                         // Reduce by comparing against all ones or all zeroes.
                         // Equality resolves a known mismatch even with unknown bits.
