@@ -985,6 +985,51 @@ fn strength_format_mos_array_reads_part_selects() {
     }
 }
 
+/// An implicit one-bit input assignment takes the low bit of the
+/// rounded integer, including on a switch control (4.9.6, 6.12.1).
+#[test]
+fn scalar_primitive_inputs_use_assignment_conversion() {
+    let source = r#"`timescale 1ns/1ns
+      module Top;
+        logic [1:0] a;
+        real data, ctrl;
+        wire b, y, z, n, p, c;
+        buf (b, a[1:0]);
+        and (y, 1, a, 2'b01);
+        not (z, data);
+        bufif0 (n, data, ctrl);
+        pmos (p, data, ctrl);
+        cmos (c, data, ctrl, 2.49);
+        initial begin
+          a = 2'b10; data = 2.49; ctrl = 2.49;
+          #1 $display("%b", {b,y,z,n,p,c});
+          a = 2'b01; data = 2.5;
+          #1 $display("%b", {b,y,z,n,p,c});
+          data = -1.5;
+          #1 $display("%b", {b,y,z,n,p,c});
+        end
+      endmodule"#;
+    for state in [false, true] {
+        assert_eq!(display(source, state), ["001000", "110111", "111000"]);
+    }
+}
+
+#[test]
+fn scalar_mos_wide_input_has_implicit_net_strength() {
+    let source = r#"`timescale 1ns/1ns
+      module Top;
+        wire [1:0] data;
+        wire direct, converted;
+        assign (weak0, weak1) data = 2'b01;
+        nmos (direct, data[0], 1'b1);
+        nmos (converted, data, 1'b1);
+        initial #1 $display("%v %v", direct, converted);
+      endmodule"#;
+    for state in [false, true] {
+        assert_eq!(display(source, state), ["We1 St1"]);
+    }
+}
+
 #[test]
 fn scalar_mos_concatenations_preserve_the_drive_in_every_instance() {
     let source = r#"`timescale 1ns/1ns
