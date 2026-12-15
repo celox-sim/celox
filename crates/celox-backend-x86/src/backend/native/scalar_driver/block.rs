@@ -72,15 +72,7 @@ fn build(steps: &[Step]) -> Result<Vec<u8>, encode::Error> {
     for (i, step) in steps.iter().enumerate() {
         a.set_label(&mut labels[i])?;
         match step {
-            Step::Write(ops, to) => {
-                emit(&mut a, ops)?;
-                if to.width < 64
-                    && !matches!(ops.last(),Some(Operation::Truncate(w)) if *w<=to.width)
-                {
-                    emit(&mut a, &[Operation::Truncate(to.width)])?;
-                }
-                to.store(&mut a)?;
-            }
+            Step::Write(ops, to) => super::emit_assignment(&mut a, ops, *to)?,
             Step::Unless(ops, to) => {
                 emit(&mut a, ops)?;
                 a.not(rdx)?;
