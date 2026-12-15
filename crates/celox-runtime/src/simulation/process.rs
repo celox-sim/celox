@@ -134,6 +134,28 @@ impl<B: SimBackend> SimulationState<B> {
             self.slot_resumed.pop_front();
         }
         self.slot_resumed.push_back(process);
+        // A static root without handles or children needs only its event
+        // baselines rearmed. Its backend still executes the body, including
+        // the stores to continuation, status and delay used by checkpoints.
+        if !self.shows_updates
+            && self.kernel_count == self.model.processes.len()
+            && self.model.rearms_first_wait[process]
+            && self
+                .process_state
+                .activations
+                .get(process)
+                .map_or(self.frame_kernels.is_empty(), |a| {
+                    a.kernel == process && a.live && a.pending.is_empty() && !a.control.exposed
+                })
+        {
+            if let Some(a) = self.process_state.activations.get_mut(process) {
+                a.control.level_wait = false;
+            }
+            self.continued = None;
+            executor.run_process(process)?;
+            self.register_waiter(executor.backend(), process, 0)?;
+            return Ok(false);
+        }
         // Its wait or its deadline resumed it: neither holds any more, and it
         // arms both again when it waits again.
         if self.model.processes[process].deadline.is_some() {

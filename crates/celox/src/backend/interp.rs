@@ -2720,6 +2720,12 @@ impl SimBackend for InterpBackend {
         None
     }
 
+    fn process_rearms_first_wait(&self, index: usize) -> bool {
+        self.direct
+            .as_ref()
+            .is_some_and(|p| p.rearms_first_wait(index))
+    }
+
     fn process_active_writes(&self, index: usize) -> Option<Vec<SignalRef>> {
         self.direct.as_ref()?.active_writes(index)
     }
