@@ -52,6 +52,8 @@ pub(super) struct Source {
     wait_flags: HashMap<usize, AbsoluteAddr>,
     addresses: Vec<AbsoluteAddr>,
     shadows: Vec<Vec<AbsoluteAddr>>,
+    #[cfg(target_arch = "x86_64")]
+    pub(super) masks: Vec<Vec<AbsoluteAddr>>,
     pub(super) counters: HashMap<usize, AbsoluteAddr>,
     pub(super) gates: HashMap<usize, observer::Sensitivity<AbsoluteAddr>>,
     pub(super) watches:
@@ -66,6 +68,8 @@ pub(crate) enum Compilation {
 use crate::backend::native::backend::HotspotCode;
 
 struct Edge {
+    #[cfg(target_arch = "x86_64")]
+    masked: bool,
     sample: Arc<HotspotCode>,
     publish: Arc<HotspotCode>,
     slots: Arc<Vec<AbsoluteAddr>>,
@@ -88,7 +92,20 @@ impl Publication {
         }));
     }
 
-    pub(super) fn run(mut self, backend: &mut InterpBackend) -> Exec {
+    pub(super) fn run(
+        mut self,
+        backend: &mut InterpBackend,
+        cache: &mut comb_cache::Cache,
+        id: usize,
+    ) -> Exec {
+        #[cfg(target_arch = "x86_64")]
+        if self.edge.masked {
+            cache.publish_mask(id, &mut backend.memory, !self.saved.is_empty());
+        } else {
+            cache.domain(id);
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        cache.domain(id);
         for (slot, data, mask) in &mut self.saved {
             let newer = backend.get_four_state(*slot);
             backend.set_four_state(*slot, std::mem::take(data), std::mem::take(mask));
@@ -178,9 +195,12 @@ impl Source {
         schema: &mut RuntimeSchema<AbsoluteAddr>,
         addresses: &[AbsoluteAddr],
         domains: &[Domain],
+        #[cfg(target_arch = "x86_64")] drivers: usize,
         options: &SimulatorOptions,
     ) -> Self {
         let mut shadows = Vec::new();
+        #[cfg(target_arch = "x86_64")]
+        let mut masks = Vec::new();
         let mut wait_flags = HashMap::default();
         if options.emit_triggers && options.scheduler != crate::SchedulerMode::Reference {
             let slots = celox_design::SchedulerSlots::declare(
@@ -284,6 +304,20 @@ impl Source {
                     slots.push(slot);
                     Some(())
                 });
+                #[cfg(target_arch = "x86_64")]
+                if options.four_state && comb_warmup(drivers, schema.processes.len()) != 0 {
+                    let mut words = Vec::new();
+                    // A few independent groups must fit before guards
+                    // and publication bookkeeping begin to pay off.
+                    if !slots.is_empty() && domain.body.len() >= 4 * comb_cache::GROUP {
+                        for _ in 0..domain.body.len().div_ceil(comb_cache::GROUP * 64) {
+                            let slot = design.allocate_testbench_slot(64, false);
+                            schema.comb_writes.insert(slot);
+                            words.push(slot);
+                        }
+                    }
+                    masks.push(words);
+                }
                 shadows.push(slots);
             }
         }
@@ -297,6 +331,8 @@ impl Source {
             watches: Default::default(),
             addresses: addresses.to_vec(),
             shadows,
+            #[cfg(target_arch = "x86_64")]
+            masks,
         }
     }
 }
@@ -1721,6 +1757,11 @@ impl InterpBackend {
         }
     }
 
+    #[cfg(all(test, target_arch = "x86_64"))]
+    pub(in crate::backend) fn skipped_clock_words(&self) -> usize {
+        self.direct.as_ref().unwrap().cache.skipped_clock_words()
+    }
+
     #[cfg(test)]
     pub(in crate::backend) fn requested_edge_plans(&self) -> usize {
         let Some(Compilation::Ready(units)) = self.direct_units.as_deref() else {
@@ -1822,6 +1863,7 @@ impl InterpBackend {
                 units.edges.resize_with(id + 1, || None);
             }
             units.edges[id] = Some(Arc::new(Edge {
+                masked: !program.cache.masks(id).is_empty(),
                 sample,
                 publish,
                 slots: slots.clone(),
@@ -1852,6 +1894,8 @@ impl InterpBackend {
                         }
                     };
                     let edge = Arc::new(Edge {
+                        #[cfg(target_arch = "x86_64")]
+                        masked: false,
                         sample: sample.clone(),
                         publish: publish.clone(),
                         slots: slots.clone(),
@@ -1861,6 +1905,14 @@ impl InterpBackend {
                 }
             };
             runtime.run_cached(size);
+            #[cfg(target_arch = "x86_64")]
+            if edge.masked {
+                program.cache.sample_mask(
+                    id,
+                    &mut self.memory,
+                    !program.domains[id].superseded.is_empty(),
+                );
+            }
             let result = edge.sample.run(self.memory.as_mut_slice());
             if result.is_ok() {
                 program.domains[id].native = Some(Publication {

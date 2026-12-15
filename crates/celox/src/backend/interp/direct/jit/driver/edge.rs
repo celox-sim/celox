@@ -19,7 +19,26 @@ pub(in crate::backend::interp::direct::jit) fn compile(
         layout,
         steps: [Vec::new(), Vec::new()],
     };
-    pair.body(&p.domains.get(id)?.body, 0, false)?;
+    let body = &p.domains.get(id)?.body;
+    let masks = p.cache.masks(id);
+    if masks.is_empty() {
+        pair.body(body, 0, false)?;
+    } else {
+        let words = body.chunks(comb_cache::GROUP * 64);
+        if masks.len() != words.len() {
+            return None;
+        }
+        for (&offset, word) in masks.iter().zip(words) {
+            let offset = i32::try_from(offset).ok()?;
+            let first = pair.guard(vec![Emit::Read(offset, 0, 0)]);
+            for (bit, group) in word.chunks(comb_cache::GROUP).enumerate() {
+                let start = pair.guard(vec![Emit::Read(offset, 0, bit as u8), Emit::Truncate(1)]);
+                pair.body(group, 0, false)?;
+                pair.close_guard(start);
+            }
+            pair.close_guard(first);
+        }
+    }
     if pair.slots.next().is_some() {
         return None;
     }
@@ -76,6 +95,23 @@ impl Pair<'_> {
         ])
     }
 
+    fn guard(&mut self, test: Vec<Emit>) -> [usize; 2] {
+        let begin = self.steps.each_ref().map(Vec::len);
+        self.steps[0].push(Step::Unless(test.clone(), 0));
+        self.steps[1].push(Step::Unless(test, 0));
+        begin
+    }
+
+    fn close_guard(&mut self, begin: [usize; 2]) {
+        for (block, from) in self.steps.iter_mut().zip(begin) {
+            let to = block.len();
+            let Step::Unless(_, target) = &mut block[from] else {
+                unreachable!()
+            };
+            *target = to;
+        }
+    }
+
     fn branch(
         &mut self,
         cond: &Expr,
@@ -85,10 +121,7 @@ impl Pair<'_> {
         parallel: bool,
     ) -> Option<()> {
         let test = self.sample(cond)?;
-        let begin = self.steps.each_ref().map(Vec::len);
-        for block in &mut self.steps {
-            block.push(Step::Unless(test.clone(), 0));
-        }
+        let begin = self.guard(test);
         self.body(yes, depth + 1, parallel)?;
         if !no.is_empty() {
             for block in &mut self.steps {
@@ -96,13 +129,7 @@ impl Pair<'_> {
             }
         }
         let otherwise = self.steps.each_ref().map(Vec::len);
-        for (block, from) in self.steps.iter_mut().zip(begin) {
-            let to = block.len();
-            let Step::Unless(_, target) = &mut block[from] else {
-                unreachable!()
-            };
-            *target = to;
-        }
+        self.close_guard(begin);
         if !no.is_empty() {
             self.body(no, depth + 1, parallel)?;
             for (block, from) in self.steps.iter_mut().zip(otherwise) {

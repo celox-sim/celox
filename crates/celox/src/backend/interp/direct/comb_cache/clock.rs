@@ -1,0 +1,230 @@
+//! The same bit guards sampling and publication. Skipped groups retain
+//! their last complete set of sample slots. They can still publish it if
+//! another process writes a destination before the NBA region.
+use super::*;
+
+pub(in crate::backend::interp::direct) const GROUP: usize = 2;
+
+pub(super) struct Clock {
+    pub(super) blocks: std::ops::Range<usize>,
+    offsets: Vec<usize>,
+    always: Vec<u64>,
+    selected: Vec<u64>,
+    #[cfg(test)]
+    skipped: usize,
+}
+
+fn inputs(stmt: &Stmt, visit: &mut dyn FnMut(Input, Option<(usize, usize)>)) {
+    match stmt {
+        Stmt::Assign(_, e) => e.input_ranges(visit),
+        Stmt::Store(_, pos, _, e) => {
+            pos.input_ranges(visit);
+            e.input_ranges(visit);
+        }
+        Stmt::If(cond, yes, no) => {
+            cond.input_ranges(visit);
+            for s in yes.iter().chain(no) {
+                inputs(s, visit);
+            }
+        }
+        Stmt::Block(body) | Stmt::Parallel(body) => {
+            for s in body {
+                inputs(s, visit);
+            }
+        }
+        _ => stmt.accesses(&mut |input| visit(input, None), &mut |_| {}),
+    }
+}
+
+fn span(signal: SignalRef) -> std::ops::Range<usize> {
+    let (offset, len) = extent(signal);
+    offset..offset + len
+}
+
+impl Cache {
+    pub(super) fn bind_clock(
+        &mut self,
+        domain: &Domain,
+        offsets: Vec<usize>,
+        signals: &[SignalRef],
+        observer: &Observer,
+        subscriptions: &mut Vec<(usize, usize, u64)>,
+    ) -> Option<Clock> {
+        if offsets.is_empty() {
+            return None;
+        }
+        let start = self.pending.len();
+        let blocks = start..start + offsets.len();
+        let mut always = vec![0; offsets.len()];
+        let mut force = |bit: usize| always[bit / 64] |= 1u64 << (bit % 64);
+        let mut active = Vec::new();
+        let mut outputs = Vec::new();
+        let mut destinations = Vec::new();
+        for (bit, chunk) in domain.body.chunks(GROUP).enumerate() {
+            let before = active.len();
+            outputs.clear();
+            for stmt in chunk {
+                clock_statement(stmt, &mut active, &mut outputs)?;
+            }
+            if active.len() != before {
+                force(bit);
+            }
+            for &i in &outputs {
+                let range = span(signals[i]);
+                destinations.push((range.start, range.end, bit, observer.observed(i)));
+            }
+        }
+        // Preserve ordered writes across groups, and any intermediate
+        // pulses on watched signals within a group. Include storage aliases.
+        destinations.sort_unstable();
+        let mut rest = destinations.as_slice();
+        while let Some(&(_, mut end, bit, _)) = rest.first() {
+            let mut n = 1;
+            while n < rest.len() && rest[n].0 < end {
+                end = end.max(rest[n].1);
+                n += 1;
+            }
+            let (overlap, tail) = rest.split_at(n);
+            if n > 1
+                && overlap
+                    .iter()
+                    .any(|&(_, _, group, watched)| group != bit || watched)
+            {
+                for &(_, _, group, _) in overlap {
+                    force(group);
+                }
+            }
+            rest = tail;
+        }
+        // Limit both fanout per group and the span of a single read.
+        // A dynamic RAM address must not turn an entire memory into
+        // watched words just to skip a small piece of clocked logic.
+        const GROUP_BUDGET: usize = 256;
+        const SIGNAL_BUDGET: usize = 16;
+        let mut uses = Vec::new();
+        let mut writes = Vec::new();
+        for (bit, chunk) in domain.body.chunks(GROUP).enumerate() {
+            if always[bit / 64] & (1u64 << (bit % 64)) != 0 {
+                continue;
+            }
+            let mut timed = false;
+            uses.clear();
+            writes.clear();
+            for stmt in chunk {
+                inputs(stmt, &mut |input, selection| match input {
+                    Input::Signal(i) => uses.push((i, selection)),
+                    Input::Time => timed = true,
+                });
+                stmt.accesses(&mut |_| {}, &mut |i| writes.push((i, None)));
+            }
+            // A destination changed by the host or a different domain
+            // must also be restored, even when the RHS never changes.
+            uses.append(&mut writes);
+            uses.sort_unstable();
+            uses.dedup();
+            let before = subscriptions.len();
+            if timed
+                || uses.iter().any(|&(i, selection)| {
+                    let range = span(signals[i]);
+                    active.iter().any(|&j| {
+                        let other = span(signals[j]);
+                        other.start < range.end && range.start < other.end
+                    }) || !subscribe_words(
+                        signals[i],
+                        true,
+                        selection,
+                        (GROUP_BUDGET - (subscriptions.len() - before)).min(SIGNAL_BUDGET),
+                        |word, mask| subscriptions.push((word, start * 64 + bit, mask)),
+                    )
+                })
+            {
+                subscriptions.truncate(before);
+                always[bit / 64] |= 1u64 << (bit % 64);
+            }
+        }
+        // Until a complete native sample has run the shadow image is cold.
+        self.pending.resize(blocks.end, u64::MAX);
+        Some(Clock {
+            selected: vec![0; blocks.len()],
+            blocks,
+            offsets,
+            always,
+            #[cfg(test)]
+            skipped: 0,
+        })
+    }
+
+    pub(in crate::backend::interp::direct) fn masks(&self, id: usize) -> &[usize] {
+        self.clocks
+            .get(id)
+            .and_then(Option::as_ref)
+            .map_or(&[], |c| &c.offsets)
+    }
+
+    pub(in crate::backend::interp::direct) fn sample_mask(
+        &mut self,
+        id: usize,
+        memory: &mut MemoryImage,
+        superseded: bool,
+    ) {
+        let full_scan = !self.flush(memory);
+        let clock = self.clocks[id].as_mut().unwrap();
+        let full = superseded || full_scan;
+        for (i, bits) in self.pending[clock.blocks.clone()].iter_mut().enumerate() {
+            let selected = std::mem::take(bits) | clock.always[i];
+            let value = if full { u64::MAX } else { selected };
+            clock.selected[i] = value;
+            memory.write_bytes(clock.offsets[i], &value.to_le_bytes());
+            #[cfg(test)]
+            if value == 0 {
+                clock.skipped += 1;
+            }
+        }
+    }
+
+    pub(in crate::backend::interp::direct) fn publish_mask(
+        &mut self,
+        id: usize,
+        memory: &mut MemoryImage,
+        saved: bool,
+    ) {
+        let full_scan = !self.flush(memory);
+        let clock = self.clocks[id].as_ref().unwrap();
+        let full = saved || full_scan;
+        let groups = &self.domains[id].as_ref().unwrap().groups;
+        if full {
+            for &offset in &clock.offsets {
+                memory.write_bytes(offset, &u64::MAX.to_le_bytes());
+            }
+            self.domain(id);
+            return;
+        }
+        for (i, &pending) in self.pending[clock.blocks.clone()].iter().enumerate() {
+            // Keep intervening changes pending for the next sample. This
+            // publication must still read the original sampled operands.
+            let mut bits = clock.selected[i] | pending;
+            memory.write_bytes(clock.offsets[i], &bits.to_le_bytes());
+            while bits != 0 && !self.rescan {
+                let bit = bits.trailing_zeros() as usize;
+                let Some(writes) = groups.get(i * 64 + bit) else {
+                    break;
+                };
+                self.waits.record(writes.readers);
+                if self.dirty.len().saturating_add(writes.slots.len()) > self.words.len() / 4 {
+                    // All remaining mask words still need to be published.
+                    self.rescan = true;
+                    self.dirty.clear();
+                    self.waits.record(Readers::ALL);
+                } else {
+                    self.dirty.extend_from_slice(&writes.slots);
+                }
+                bits &= bits - 1;
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::backend) fn skipped_clock_words(&self) -> usize {
+        self.clocks.iter().flatten().map(|c| c.skipped).sum()
+    }
+}

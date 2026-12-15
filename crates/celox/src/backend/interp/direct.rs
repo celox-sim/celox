@@ -824,8 +824,15 @@ impl InterpBackend {
         }
         #[cfg(hotspot_jit)]
         let jit = _tiered.then(|| {
-            let mut source =
-                jit::Source::reserve(&mut design, &mut schema, &addresses, &domains, options);
+            let mut source = jit::Source::reserve(
+                &mut design,
+                &mut schema,
+                &addresses,
+                &domains,
+                #[cfg(target_arch = "x86_64")]
+                plan.comb.len(),
+                options,
+            );
             source.gates.clone_from(&observation.sensitivity);
             for (_, watch) in &observation.counters {
                 if watch.counters().next().is_some() {
@@ -991,8 +998,9 @@ impl InterpBackend {
             &plan.feedback,
             &signals,
             &observer,
-            backend.four_state,
-            backend.layout.settle.is_some(),
+            &backend,
+            #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+            jit.as_ref().map(|source| (domains.as_slice(), source)),
         );
         backend.direct = Some(Box::new(Program {
             #[cfg(hotspot_jit)]
@@ -2705,7 +2713,7 @@ impl Program {
         };
         #[cfg(hotspot_jit)]
         let mut evaluated = 0;
-        self.cache.begin(eval.backend);
+        self.cache.begin(&eval.backend.memory);
         #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
         if self.comb_warmup != 0 {
             self.cache
@@ -2781,7 +2789,7 @@ impl Program {
                 self.cache
                     .completed_group(group.range.clone(), eval.backend);
             } else {
-                self.cache.refresh(eval.backend);
+                self.cache.refresh(&eval.backend.memory);
             }
             #[cfg(hotspot_jit)]
             {
@@ -2852,7 +2860,6 @@ impl Program {
     }
 
     pub(super) fn sample(&mut self, backend: &mut InterpBackend, id: usize) -> Exec {
-        self.cache.sample(id);
         let domain = &mut self.domains[id];
         // The timed scheduler publishes every edge, even if a second
         // sample superseded it before the NBA region. An untimed host
@@ -2871,8 +2878,10 @@ impl Program {
         domain.sampled = true;
         #[cfg(hotspot_jit)]
         if let Some(result) = backend.dispatch_direct(self, EntryKey::EvalOnly(id)) {
+            self.cache.sample(id);
             return result;
         }
+        self.cache.sample(id);
         self.sample_body(backend, id)
     }
 
@@ -2900,20 +2909,20 @@ impl Program {
     }
 
     pub(super) fn publish(&mut self, backend: &mut InterpBackend, id: usize) -> Exec {
-        self.cache.domain(id);
         let domain = &mut self.domains[id];
         let older = domain.superseded.pop_front();
         #[cfg(hotspot_jit)]
         if let Some(Batch::Native(native)) = older {
-            return native.run(backend);
+            return native.run(backend, &mut self.cache, id);
         }
         if older.is_none() {
             domain.sampled = false;
             #[cfg(hotspot_jit)]
             if let Some(native) = domain.native.take() {
-                return native.run(backend);
+                return native.run(backend, &mut self.cache, id);
             }
         }
+        self.cache.domain(id);
         let mut eval = Eval {
             index_values: Vec::new(),
             fixed_source: None,
