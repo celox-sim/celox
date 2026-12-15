@@ -4,6 +4,7 @@
 use super::*;
 
 mod lane;
+mod memory;
 
 pub(in crate::backend::interp::direct::jit) fn compile(
     p: &Program,
@@ -80,8 +81,12 @@ impl Pair<'_> {
         self.layout.offsets.get(addr).copied()
     }
 
-    fn sample(&mut self, e: &Expr) -> Option<Vec<Emit>> {
+    fn sample_to(&mut self, e: &Expr) -> Option<usize> {
         let offset = self.slot(e)?;
+        if let Some(read) = self.read_element(e, offset) {
+            self.steps[0].push(read);
+            return Some(offset);
+        }
         let ops = self.expression(e)?;
         let width = u8::try_from(e.width).ok()?;
         self.steps[0].push(Step::Write(
@@ -95,6 +100,12 @@ impl Pair<'_> {
                 falls: None,
             },
         ));
+        Some(offset)
+    }
+
+    fn sample(&mut self, e: &Expr) -> Option<Vec<Emit>> {
+        let offset = self.sample_to(e)?;
+        let width = u8::try_from(e.width).ok().filter(|&w| w <= 64)?;
         Some(vec![
             Emit::Read(offset.try_into().ok()?, i32::from(width.div_ceil(8)), 0),
             Emit::Truncate(width),
@@ -175,7 +186,9 @@ impl Pair<'_> {
                 Stmt::Assign(i, e) => (*i, e, false),
                 Stmt::Store(i, pos, w, e) if *w == e.width => {
                     let signal = self.p.signals[*i];
-                    if signal.width > 64 || signal.array_layout.is_some() {
+                    if !matches!(pos.op, Op::Const(..)) {
+                        self.store_element(*i, pos, e)?;
+                    } else if signal.width > 64 || signal.array_layout.is_some() {
                         let Op::Const(n, m) = &pos.op else {
                             return None;
                         };
