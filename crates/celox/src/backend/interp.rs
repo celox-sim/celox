@@ -2404,6 +2404,38 @@ impl InterpBackend {
         self.direct.is_some()
     }
 
+    fn run_uncached_process(&mut self, index: usize) -> Result<(), SimulatorErrorCode> {
+        if let Some(result) = self.run_direct(|p, backend| p.process(backend, index)) {
+            return result;
+        }
+        #[cfg(hotspot_jit)]
+        if let Some(result) = self.run_hotspot(EntryKey::Process(index)) {
+            return result;
+        }
+        let unit = self
+            .process_units
+            .get_mut(index)
+            .ok_or(SimulatorErrorCode::InternalError)?;
+        // Process kernels carry no trigger stores; the runtime finds the
+        // edges they cause by comparing event values.
+        run_units(
+            self.memory.as_mut_slice(),
+            &self.layout,
+            &self.extern_functions,
+            self.four_state,
+            &mut self.comb_capture_enabled,
+            &mut self.heap,
+            std::iter::once(unit),
+            TriggerAddrs::default(),
+            &mut self.trigger_snapshots,
+            false,
+            &mut self.calls,
+            &self.scheduler_callees,
+            #[cfg(hotspot_jit)]
+            (&mut self.hotspots, EntryKey::Process(index)),
+        )
+    }
+
     fn run_direct(
         &mut self,
         run: impl FnOnce(&mut direct::Program, &mut Self) -> Result<(), SimulatorErrorCode>,
@@ -2732,36 +2764,13 @@ impl SimBackend for InterpBackend {
         self.direct.as_ref()?.active_writes(index)
     }
 
+    #[inline]
     fn run_process(&mut self, index: usize) -> Result<(), SimulatorErrorCode> {
-        if let Some(result) = self.run_direct(|p, backend| p.process(backend, index)) {
-            return result;
-        }
         #[cfg(hotspot_jit)]
-        if let Some(result) = self.run_hotspot(EntryKey::Process(index)) {
+        if let Some(result) = self.run_cached_process(index) {
             return result;
         }
-        let unit = self
-            .process_units
-            .get_mut(index)
-            .ok_or(SimulatorErrorCode::InternalError)?;
-        // Process kernels carry no trigger stores; the runtime finds the
-        // edges they cause by comparing event values.
-        run_units(
-            self.memory.as_mut_slice(),
-            &self.layout,
-            &self.extern_functions,
-            self.four_state,
-            &mut self.comb_capture_enabled,
-            &mut self.heap,
-            std::iter::once(unit),
-            TriggerAddrs::default(),
-            &mut self.trigger_snapshots,
-            false,
-            &mut self.calls,
-            &self.scheduler_callees,
-            #[cfg(hotspot_jit)]
-            (&mut self.hotspots, EntryKey::Process(index)),
-        )
+        self.run_uncached_process(index)
     }
 
     fn resolve_signal(&self, addr: &AbsoluteAddr) -> SignalRef {
