@@ -201,18 +201,45 @@ impl Schedule {
     /// Publish one batch without moving any old entry point. A failed
     /// compilation leaves the existing table and executable pages intact.
     pub fn extend(&mut self, drivers: &[Option<Driver<'_>>], budget: usize) -> Option<usize> {
-        let l = self.layout;
-        if drivers.len() != self.jumps.len() || !drivers.iter().any(Option::is_some) {
+        if drivers.len() != self.jumps.len() {
             return None;
         }
-        for (i, d) in drivers.iter().enumerate() {
-            let Some(d) = d else {
-                continue;
-            };
-            if self.has(i) || !d.valid(l) {
+        self.publish(
+            drivers
+                .iter()
+                .enumerate()
+                .filter_map(|(i, d)| d.as_ref().map(|driver| (i, driver))),
+            budget,
+        )
+    }
+
+    /// Append a batch of newly active driver indices in source order.
+    /// Gaps refer to the same dispatch table as in the dense interface.
+    pub fn extend_sparse(
+        &mut self,
+        drivers: &[(usize, Driver<'_>)],
+        budget: usize,
+    ) -> Option<usize> {
+        self.publish(drivers.iter().map(|(i, d)| (*i, d)), budget)
+    }
+
+    fn publish<'a, 'b: 'a>(
+        &mut self,
+        drivers: impl Iterator<Item = (usize, &'a Driver<'b>)> + Clone,
+        budget: usize,
+    ) -> Option<usize> {
+        let mut previous = None;
+        for (i, d) in drivers.clone() {
+            if i >= self.jumps.len()
+                || previous.is_some_and(|p| p >= i)
+                || self.has(i)
+                || !d.valid(self.layout)
+            {
                 return None;
             }
+            previous = Some(i);
         }
+        previous?;
         let Page {
             bytes,
             miss: stop,
@@ -246,7 +273,9 @@ struct Page {
     offsets: Vec<(usize, usize)>,
 }
 
-fn assemble(drivers: &[Option<Driver<'_>>]) -> Result<Page, encode::Error> {
+fn assemble<'a, 'b: 'a>(
+    drivers: impl Iterator<Item = (usize, &'a Driver<'b>)>,
+) -> Result<Page, encode::Error> {
     let mut a = encode::assembler()?;
     let mut search = a.create_label();
     let mut next_word = a.create_label();
@@ -304,10 +333,8 @@ fn assemble(drivers: &[Option<Driver<'_>>]) -> Result<Page, encode::Error> {
     a.ret()?;
 
     let mut indices = Vec::new();
-    for (i, d) in drivers.iter().enumerate() {
-        let Some(d) = d else {
-            continue;
-        };
+    let mut drivers = drivers.peekable();
+    while let Some((i, d)) = drivers.next() {
         indices.push(i);
         entries.push(a.instructions().len());
         d.action.emit(&mut a)?;
@@ -321,7 +348,7 @@ fn assemble(drivers: &[Option<Driver<'_>>]) -> Result<Page, encode::Error> {
         for w in &d.writes {
             observe(&mut a, w, i)?;
         }
-        if drivers.get(i + 1).is_some_and(Option::is_some) {
+        if drivers.peek().is_some_and(|(next, _)| *next == i + 1) {
             a.cmp(rbx, limit)?;
             a.jae(done)?;
             a.test(byte_ptr(r13 + ((i + 1) / 8) as i32), 1u32 << ((i + 1) % 8))?;
@@ -430,6 +457,33 @@ mod tests {
             }],
             activity: &[(0, 1 << 63)],
         }
+    }
+
+    #[test]
+    fn sparse_publication_validates_all_indices_before_installing_code() {
+        let mut pass = Schedule::new(130, image(130)).unwrap();
+        let copy = |i: usize| {
+            let action = Action::wire(0, 1, 0, bit(8)).unwrap();
+            (i, driver(0, action, 0x101, 0, 0))
+        };
+        for invalid in [[copy(4), copy(4)], [copy(4), copy(3)], [copy(4), copy(130)]] {
+            assert!(pass.extend_sparse(&invalid, 16 * 1024).is_none());
+            assert!(!pass.has(4));
+        }
+        let batch = [copy(4), copy(67), copy(68)];
+        assert!(pass.extend_sparse(&batch, 0).is_none());
+        pass.extend_sparse(&batch, 16 * 1024).unwrap();
+        assert!(pass.extend_sparse(&[copy(1), copy(4)], 16 * 1024).is_none());
+        assert!(!pass.has(1));
+        let mut pending = [1 << 4, 0b1_1000, 2];
+        let mut state = [0; 131];
+        state[0] = 0x101;
+        let stop = pass
+            .run(&mut state, &mut pending, &mut [0; 130], &mut [0], 0, 130)
+            .unwrap();
+        assert_eq!((stop.cursor, stop.processed), (129, 3));
+        assert_eq!(pending, [0, 0, 2]);
+        assert_eq!(state[1], 0x101);
     }
 
     #[test]
