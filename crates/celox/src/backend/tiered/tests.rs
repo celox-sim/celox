@@ -4353,3 +4353,52 @@ fn direct_sparse_scalar_edges_keep_the_guard_and_merge_at_publication() {
         );
     }
 }
+
+#[test]
+fn direct_clock_tracks_active_and_deferred_writes_at_separate_boundaries() {
+    let mut src = String::from(
+        "module Top(input bit clk, input bit enable, input bit [7:0] d, input bit cold,
+                output bit [7:0] a, output bit [7:0] q,
+                output wire [7:0] active_copy, output wire [7:0] nba_copy);
+        always @(posedge clk) if (enable) begin
+            a = d;
+            q <= a ^ 8'h55;
+        end
+        assign active_copy = a;
+        assign nba_copy = q; ",
+    );
+    for i in 0..192 {
+        src.push_str(&format!("wire w{i} = ~cold;"));
+    }
+    src.push_str("endmodule");
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(src.as_str(), std::path::Path::new("clock_writes.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_interpreter()
+    .unwrap();
+    let clock = sim.simulator.event("clk");
+    let (data, enable) = (sim.signal("d"), sim.signal("enable"));
+    let (a, q) = (sim.signal("active_copy"), sim.signal("nba_copy"));
+    sim.simulator.set(enable, 1u8);
+    sim.simulator.eval_comb().unwrap();
+    let mut previous = 0u8;
+    for value in [1u8, 2, 17, 0, 255] {
+        sim.simulator.set(data, value);
+        sim.simulator.backend.eval_only_ff_at(clock).unwrap();
+        sim.simulator.eval_comb().unwrap();
+        assert_eq!(sim.get(a), value.into());
+        assert_eq!(sim.get(q), previous.into());
+        sim.simulator.set(data, !value);
+        sim.simulator.backend.apply_ff_at(clock).unwrap();
+        sim.simulator.eval_comb().unwrap();
+        previous = value ^ 0x55;
+        assert_eq!(sim.get(q), previous.into());
+    }
+    sim.simulator.set(data, 0xbau8);
+    sim.simulator.backend.eval_apply_ff_at(clock).unwrap();
+    sim.simulator.eval_comb().unwrap();
+    assert_eq!(sim.get(a), 0xbau8.into());
+    assert_eq!(sim.get(q), 0xefu8.into());
+}

@@ -8,6 +8,37 @@ mod activity;
 mod schedule;
 use activity::{Activity, Readers};
 
+struct Writes {
+    readers: Readers,
+    slots: Vec<usize>,
+}
+
+struct ClockWrites {
+    active: Writes,
+    deferred: Writes,
+}
+
+// Follow Eval::statement. A blocking assignment is visible at the
+// sampling boundary, even when nested in the guard of a deferred write.
+// Only classify a body when every expression and destination is known.
+fn clock_statement(s: &Stmt, active: &mut Vec<usize>, deferred: &mut Vec<usize>) -> Option<()> {
+    match s {
+        Stmt::Blocking(inner) | Stmt::Active(inner) => statement(inner, active)?,
+        Stmt::Block(parts) => {
+            for part in parts {
+                clock_statement(part, active, deferred)?;
+            }
+        }
+        Stmt::If(cond, yes, no) if pure(cond) => {
+            for part in yes.iter().chain(no) {
+                clock_statement(part, active, deferred)?;
+            }
+        }
+        _ => statement(s, deferred)?,
+    }
+    Some(())
+}
+
 #[derive(Default)]
 pub(in crate::backend::interp) struct Cache {
     waits: Activity,
@@ -18,7 +49,7 @@ pub(in crate::backend::interp) struct Cache {
     rescan: bool,
     pub(in crate::backend::interp) untracked: bool,
     processes: Vec<Option<Vec<usize>>>,
-    domains: Vec<Option<Vec<usize>>>,
+    domains: Vec<Option<ClockWrites>>,
     copies: Vec<Option<WireCopy>>,
     entries: Vec<Option<Entry>>,
     outputs: Vec<usize>,
@@ -575,7 +606,7 @@ impl Cache {
         if cache.words.is_empty() {
             return;
         }
-        let waits = Activity::new(program);
+        let mut waits = Activity::new(program);
         let processes = (0..program.kernels.len())
             .map(|i| {
                 let mut signals = program.active_writes(i)?;
@@ -587,15 +618,26 @@ impl Cache {
                 Some(cache.slots(signals))
             })
             .collect();
+        let mut bind = |ids: &[usize]| {
+            let signals = ids.iter().map(|&i| program.signals[i]);
+            Writes {
+                readers: waits.bind(signals.clone()),
+                slots: cache.slots(signals),
+            }
+        };
         let domains = program
             .domains
             .iter()
             .map(|domain| {
-                let mut writes = Vec::new();
+                let mut active = Vec::new();
+                let mut deferred = Vec::new();
                 for stmt in domain.body.iter() {
-                    statement(stmt, &mut writes)?;
+                    clock_statement(stmt, &mut active, &mut deferred)?;
                 }
-                Some(cache.slots(writes.into_iter().map(|i| program.signals[i])))
+                Some(ClockWrites {
+                    active: bind(&active),
+                    deferred: bind(&deferred),
+                })
             })
             .collect();
         program.cache.waits = waits;
@@ -625,28 +667,26 @@ impl Cache {
     }
 
     pub(super) fn sample(&mut self, index: usize) {
-        // The classified statements only stage NBAs. A blocking store or a
-        // call can change a live signal during sampling, before publication.
-        if matches!(self.domains.get(index), Some(None)) {
-            self.invalidate();
-        }
+        self.clock_writes(index, |d| &d.active);
     }
 
-    pub(in crate::backend::interp) fn domain(&mut self, index: usize) {
-        self.waits.record(
-            self.waits
-                .domain
-                .get(index)
-                .copied()
-                .unwrap_or(Readers::ALL),
-        );
-        if self.rescan || self.words.is_empty() {
+    pub(super) fn domain(&mut self, index: usize) {
+        self.clock_writes(index, |d| &d.deferred);
+    }
+
+    #[inline]
+    fn clock_writes(&mut self, index: usize, phase: impl FnOnce(&ClockWrites) -> &Writes) {
+        let Some(Some(domain)) = self.domains.get(index) else {
+            self.invalidate();
+            return;
+        };
+        let writes = phase(domain);
+        self.waits.record(writes.readers);
+        if self.rescan || writes.slots.is_empty() {
             return;
         }
-        if let Some(Some(slots)) = self.domains.get(index)
-            && self.dirty.len().saturating_add(slots.len()) <= self.words.len() / 4
-        {
-            self.dirty.extend_from_slice(slots);
+        if self.dirty.len().saturating_add(writes.slots.len()) <= self.words.len() / 4 {
+            self.dirty.extend_from_slice(&writes.slots);
         } else {
             self.invalidate();
         }
