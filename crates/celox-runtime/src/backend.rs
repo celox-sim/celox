@@ -177,6 +177,15 @@ pub trait SimBackend {
         u64::MAX
     }
 
+    /// Run a static event loop from its sole wait back to the same wait.
+    /// Only private samples and NBA operands may be written. Each set
+    /// bit identifies one prepared update, in increasing issue order.
+    /// None leaves the process and the image untouched.
+    #[doc(hidden)]
+    fn stage_wait_updates(&mut self, _process: usize) -> Option<Result<u64, SimulatorErrorCode>> {
+        None
+    }
+
     /// A successful invocation of this repeating root always returns at its
     /// only plain event wait. It has no frame, deferred reports, deadline or
     /// other suspension. Used when resolving the schedule, before tier changes.

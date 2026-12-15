@@ -176,6 +176,24 @@ impl<B: SimBackend> UnitExecutor for Simulator<B> {
         self.runtime_finish()
     }
 
+    fn stage_wait_updates(&mut self, process: usize) -> Result<Option<u64>, Halt> {
+        if self
+            .observation
+            .value_change_kernels
+            .get(process)
+            .copied()
+            .unwrap_or(false)
+        {
+            return Ok(None);
+        }
+        let Some(staged) = self.backend.stage_wait_updates(process) else {
+            return Ok(None);
+        };
+        let mask = staged.map_err(|error| self.decorate_runtime_error(error))?;
+        self.runtime_finish()?;
+        Ok(Some(mask))
+    }
+
     fn run_process(&mut self, index: usize) -> Result<(), Halt> {
         self.run_process_checked(index)?;
         self.runtime_finish()

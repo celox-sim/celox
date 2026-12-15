@@ -20,6 +20,13 @@ pub trait UnitExecutor {
     -> Result<(), Halt>;
     fn eval_only_ff_at(&mut self, event: <Self::Backend as SimBackend>::Event) -> Result<(), Halt>;
     fn apply_ff_at(&mut self, event: <Self::Backend as SimBackend>::Event) -> Result<(), Halt>;
+    /// Stage one iteration of a nonblocking event loop without
+    /// publishing the updates or running an observation callback.
+    #[doc(hidden)]
+    fn stage_wait_updates(&mut self, _process: usize) -> Result<Option<u64>, Halt> {
+        Ok(None)
+    }
+
     fn run_process(&mut self, index: usize) -> Result<(), Halt> {
         Ok(self.backend_mut().run_process(index)?)
     }

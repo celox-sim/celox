@@ -139,7 +139,6 @@ impl<B: SimBackend> SimulationState<B> {
         // the stores to continuation, status and delay used by checkpoints.
         if !self.shows_updates
             && self.kernel_count == self.model.processes.len()
-            && self.model.rearms_first_wait[process]
             && self
                 .process_state
                 .activations
@@ -148,13 +147,18 @@ impl<B: SimBackend> SimulationState<B> {
                     a.kernel == process && a.live && a.pending.is_empty() && !a.control.exposed
                 })
         {
-            if let Some(a) = self.process_state.activations.get_mut(process) {
-                a.control.level_wait = false;
+            let plain = self.model.rearms_first_wait[process];
+            if plain || self.stage_updates(executor, process, returns)? {
+                if let Some(a) = self.process_state.activations.get_mut(process) {
+                    a.control.level_wait = false;
+                }
+                self.continued = None;
+                if plain {
+                    executor.run_process(process)?;
+                }
+                self.register_waiter(executor.backend_mut(), process, 0)?;
+                return Ok(false);
             }
-            self.continued = None;
-            executor.run_process(process)?;
-            self.register_waiter(executor.backend_mut(), process, 0)?;
-            return Ok(false);
         }
         // Its wait or its deadline resumed it: neither holds any more, and it
         // arms both again when it waits again.
@@ -213,6 +217,44 @@ impl<B: SimBackend> SimulationState<B> {
             }
         }
         result
+    }
+
+    // Keep NBA publication, sampling order and return accounting in the
+    // scheduler. The backend only captures private values between waits.
+    fn stage_updates<E: SimulationExecutor<Backend = B>>(
+        &mut self,
+        executor: &mut E,
+        process: usize,
+        returns: &mut u64,
+    ) -> Result<bool, Halt> {
+        let refs = &self.model.processes[process];
+        if refs.nba_sites.is_empty()
+            || refs.nba_sites.len() > 64
+            || self.return_budget.saturating_sub(*returns) < refs.nba_sites.len() as u64
+            || !self.process_state.nba_observers.is_empty()
+            || self.model.waits_by_offset.is_none()
+            || refs.frame.is_some()
+            || refs.call_top.is_some()
+            || refs.deadline.is_some()
+            || refs.program.is_some()
+            || !refs.host_requests.is_empty()
+        {
+            return Ok(false);
+        }
+        let Some(mut bits) = executor.stage_wait_updates(process)? else {
+            return Ok(false);
+        };
+        while bits != 0 {
+            let site = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            self.queue_nba(executor.backend_mut(), process, site)?;
+            *returns += 1;
+            if self.slot_resumed.len() == RESUMED_PROCESSES {
+                self.slot_resumed.pop_front();
+            }
+            self.slot_resumed.push_back(process);
+        }
+        Ok(true)
     }
 
     /// Give `process`, resumed after a process request parked it, the result
