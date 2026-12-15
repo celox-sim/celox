@@ -3138,7 +3138,12 @@ impl Program {
                     break ProcessStatus::InactiveDelay;
                 }
                 Action::IfFalse(e, target) => {
-                    if !eval.test(e)? {
+                    if let Some(count) =
+                        eval.fill_loop(&k.process.actions, pc - 1, *target, (1 << 16) - iterations)
+                    {
+                        iterations += count - 1;
+                        pc = *target - 1;
+                    } else if !eval.test(e)? {
                         pc = *target;
                     }
                 }
