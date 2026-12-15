@@ -4850,3 +4850,37 @@ fn direct_sparse_indexed_bit_keeps_other_bits_and_unknown_states() {
         );
     }
 }
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn direct_sparse_publication_crosses_native_blocks_in_order() {
+    // Three slots per conditional put the last write well beyond
+    // the first block. Earlier and later writes share the same word.
+    let mut source=String::from("module Top(input bit clk, cold, enable, input logic [7:0] d, output logic [7:0] first, last);
+        always_ff @(posedge clk) begin first <= d; ");
+    for i in 0..1542 {
+        source.push_str(&format!(
+            "if(enable) last <= d + 8'd{}; else last <= 8'd0; ",
+            i % 256
+        ));
+    }
+    source.push_str("last[7:4] <= first[3:0]; end ");
+    let mut sim = sparse_clock_pair(source);
+    let clk = sim.simulator.event("clk");
+    let first = sim.signal("first");
+    let last = sim.signal("last");
+    let enable = sim.signal("enable");
+    let d = sim.signal("d");
+    for (guard, expected) in [(1u8, 0x9au8), (0, 0x90)] {
+        sim.simulator.set(first, 9u8);
+        sim.simulator.set(d, 5u8);
+        sim.simulator.set(enable, guard);
+        sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+        sim.simulator.set(first, 0u8);
+        sim.simulator.set(enable, 1u8 - guard);
+        sim.simulator.set(d, 0u8);
+        sim.simulator.backend.apply_ff_at(clk).unwrap();
+        assert_eq!(sim.get(first), 5u8.into());
+        assert_eq!(sim.get(last), expected.into());
+    }
+}

@@ -13,7 +13,7 @@ pub(in crate::backend::interp::direct::jit) fn compile(
     layout: &MemoryLayout,
     size: usize,
 ) -> Option<[HotspotCode; 2]> {
-    if slots.is_empty() || slots.len() > 4096 {
+    if slots.is_empty() || slots.len() > 16_384 {
         return None;
     }
     let mut pair = Pair {
@@ -24,14 +24,17 @@ pub(in crate::backend::interp::direct::jit) fn compile(
     };
     let body = &p.domains.get(id)?.body;
     let masks = p.cache.masks(id);
-    if masks.is_empty() {
-        pair.body(body, 0, false)?;
-    } else {
-        let words = body.chunks(comb_cache::GROUP * 64);
-        if masks.len() != words.len() {
-            return None;
-        }
-        for (&offset, word) in masks.iter().zip(words) {
+    // Cut only between complete top-level groups. A mask word and all
+    // of its forward branches must stay within a single mapping. Sample
+    // slots span mappings, and the scheduler still publishes the two
+    // phases as one pair.
+    let words = body.chunks(comb_cache::GROUP * 64);
+    if !masks.is_empty() && masks.len() != words.len() {
+        return None;
+    }
+    let mut blocks = Vec::new();
+    for (i, word) in words.enumerate() {
+        if let Some(&offset) = masks.get(i) {
             let offset = i32::try_from(offset).ok()?;
             let first = pair.guard(vec![Emit::Read(offset, 0, 0)]);
             for (bit, group) in word.chunks(comb_cache::GROUP).enumerate() {
@@ -40,15 +43,31 @@ pub(in crate::backend::interp::direct::jit) fn compile(
                 pair.close_guard(start);
             }
             pair.close_guard(first);
+        } else {
+            pair.body(word, 0, false)?;
+        }
+        // Bound the total work on first use, in addition to the
+        // emitter's instruction and image checks for each mapping.
+        if pair.steps.iter().any(|v| v.len() >= 3072) {
+            blocks.push(std::mem::take(&mut pair.steps));
+            if blocks.len() > 8 {
+                return None;
+            }
         }
     }
     if pair.slots.next().is_some() {
         return None;
     }
-    Some([
-        HotspotCode::scalar_block(&pair.steps[0], size)?,
-        HotspotCode::scalar_block(&pair.steps[1], size)?,
-    ])
+    if pair.steps.iter().any(|v| !v.is_empty()) {
+        blocks.push(pair.steps);
+    }
+    if blocks.len() > 8 {
+        return None;
+    }
+    let emit = |phase: usize| {
+        HotspotCode::scalar_blocks(blocks.iter().map(|block| block[phase].as_slice()), size)
+    };
+    Some([emit(0)?, emit(1)?])
 }
 
 struct Pair<'a> {
