@@ -1187,7 +1187,7 @@ fn lower_port_connections(
         };
         match direction {
             VariableKind::Input => {
-                let collapse_unknown_literal = !four_state
+                let mut collapse_unknown_literal = !four_state
                     && connection
                         .and_then(|item| item.actual_expr.as_ref())
                         .is_some_and(expr_is_unknown_literal);
@@ -1296,6 +1296,9 @@ fn lower_port_connections(
                             None,
                         )
                     })?;
+                    // As for an explicit literal, collapse unknown bits only
+                    // after the typed default has been evaluated.
+                    collapse_unknown_literal = !four_state && literal.mask != BigUint::default();
                     (
                         arena.alloc(SLTNode::Constant(
                             literal.value,
