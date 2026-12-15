@@ -99,7 +99,10 @@ impl EntryCode {
     }
 }
 
+type Preparation = Box<dyn FnOnce(&crate::backend::MemoryLayout, &CompileCancel) + Send>;
+
 enum Work {
+    Prepare(Preparation),
     DirectComb(Vec<ExecutionUnit<RegionedAbsoluteAddr>>),
     Group(Vec<ExecutionUnit<RegionedAbsoluteAddr>>),
     Block(BlockRequest),
@@ -208,7 +211,9 @@ impl HotspotRuntime {
         options: &SimulatorOptions,
         setup: impl FnOnce(&crate::backend::MemoryLayout, &CompileCancel) + Send + 'static,
     ) -> std::io::Result<Self> {
-        let (requests, receiver) = mpsc::sync_channel::<Request>(1);
+        // One native compilation (tracked by busy) and one direct input
+        // preparation (tracked by the sparse planner) can be outstanding.
+        let (requests, receiver) = mpsc::sync_channel::<Request>(2);
         let (sender, completed) = mpsc::channel();
         let cancel = CompileCancel::new();
         let worker_cancel = cancel.clone();
@@ -230,6 +235,10 @@ impl HotspotRuntime {
                     let start = Instant::now();
                     let mut budgeted = false;
                     let code = match request.work {
+                        Work::Prepare(build) => {
+                            build(&layout, &worker_cancel);
+                            continue;
+                        }
                         Work::Scheduler(state, comb, inline_budget) => {
                             let prepared = match state {
                                 SchedulerState::Pending(program) => PreparedHotspotScheduler::new(
@@ -672,6 +681,19 @@ impl HotspotRuntime {
             self.finish(key, None, Some(vec![unit]));
         }
         None
+    }
+
+    /// Prepare input on the compiler thread. The planner receives the
+    /// result on its own channel, independently of native entry completion.
+    pub(crate) fn plan_direct(&self, key: EntryKey, build: Preparation) -> bool {
+        self.requests.as_ref().is_some_and(|queue| {
+            queue
+                .try_send(Request {
+                    key,
+                    work: Work::Prepare(build),
+                })
+                .is_ok()
+        })
     }
 
     pub(crate) fn submit_direct(
