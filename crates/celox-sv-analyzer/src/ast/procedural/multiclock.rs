@@ -15,6 +15,19 @@
 use super::*;
 use celox_sv_syntax::{SequenceExpr, TimingControlId};
 
+/// Decisions on clock ticks, and any attempts to resolve at end of simulation.
+pub(super) struct Monitor {
+    pub decisions: Multiclock,
+    pub unresolved: Option<Unresolved>,
+}
+
+pub(super) struct Unresolved {
+    pub count: Expr,
+    /// The disabling condition holds now or has held since the last tick.
+    pub disabled: Option<Expr>,
+    pub outcome: celox_design::AssertionOutcome,
+}
+
 /// The decisions of a multiclocked sequence at an activation of its process.
 pub(super) struct Multiclock {
     /// The statements that wait for a clock of the sequence to tick.

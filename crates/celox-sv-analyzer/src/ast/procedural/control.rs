@@ -200,6 +200,7 @@ enum Job {
 /// last one matches.
 struct ExpectAttempt {
     clock: Stmt,
+    negated: bool,
     /// The steps by offset: whether each matches at its tick, sampled, and
     /// whether it is an antecedent step, whose miss succeeds vacuously.
     steps: Vec<(u32, Expr, bool)>,
@@ -969,6 +970,7 @@ impl BodyBuilder<'_, '_, '_> {
                                     celox_sv_syntax::PropertySpec {
                                         clock,
                                         disable,
+                                        negations,
                                         antecedent,
                                         condition,
                                         equivalent,
@@ -996,13 +998,37 @@ impl BodyBuilder<'_, '_, '_> {
                                 let sequence =
                                     sequence.map(|id| self.bind_sequence(id)).transpose()?;
                                 let sequence = sequence.as_ref();
-                                if let Some(until) = until {
-                                    let monitor = self.until_monitor(
+                                let negated = !negations.is_multiple_of(2);
+                                if negated
+                                    && (until.is_some()
+                                        || antecedent.is_some()
+                                        || sequence.is_some_and(|s| s.antecedent.is_some()))
+                                {
+                                    return Err(unsupported(
+                                        "negation of an implication or until property",
+                                    ));
+                                }
+                                // A bare sequence is weak under assert/assume, strong
+                                // under cover (16.12.2). Negation reverses the verdict
+                                // of incomplete attempts at the end of a finite trace.
+                                let pending = negated.then_some(if keyword == "cover" {
+                                    celox_design::AssertionOutcome::Pass
+                                } else {
+                                    celox_design::AssertionOutcome::Fail
+                                });
+                                let monitor = if let Some(until) = until {
+                                    Some(self.until_monitor(
                                         *antecedent,
                                         *condition,
                                         *until,
                                         *disable,
-                                    )?;
+                                    )?)
+                                } else if let Some(sequence) = sequence {
+                                    self.bounded_monitor(sequence, *disable, pending)?
+                                } else {
+                                    None
+                                };
+                                if let Some(monitor) = monitor {
                                     stages = Some(assertions::SequenceMonitor {
                                         stages: Vec::new(),
                                         ticks: None,
@@ -1013,20 +1039,8 @@ impl BodyBuilder<'_, '_, '_> {
                                         unresolved: monitor.unresolved,
                                     });
                                     (Expr::Literal("1'b1".into()), &None, Some(None))
-                                } else if let Some(sequence) = sequence
-                                    && let Some(decisions) =
-                                        self.bounded_monitor(sequence, *disable)?
-                                {
-                                    stages = Some(assertions::SequenceMonitor {
-                                        stages: Vec::new(),
-                                        ticks: None,
-                                        updates: Vec::new(),
-                                        start: Vec::new(),
-                                        disabled: None,
-                                        multiclock: Some(decisions),
-                                        unresolved: None,
-                                    });
-                                    (Expr::Literal("1'b1".into()), &None, Some(None))
+                                } else if negated && sequence.is_some() {
+                                    return Err(unsupported("negation of this sequence property"));
                                 } else if let Some(sequence) = sequence
                                     && multiclock::clocked(&sequence.consequent)
                                 {
@@ -1084,6 +1098,14 @@ impl BodyBuilder<'_, '_, '_> {
                                             left: Box::new(procedural_truth_condition(operand)),
                                             op: BinaryOp::Eq,
                                             right: Box::new(procedural_truth_condition(equivalent)),
+                                        };
+                                    }
+                                    if negated {
+                                        // Negate the Boolean result, not the four-state
+                                        // expression: an X or Z did not match (16.6).
+                                        operand = Expr::Unary {
+                                            op: UnaryOp::LogicNot,
+                                            expr: Box::new(procedural_truth_condition(operand)),
                                         };
                                     }
                                     if let Some(antecedent) = antecedent {
@@ -1406,15 +1428,19 @@ impl BodyBuilder<'_, '_, '_> {
                         .as_mut()
                         .and_then(|monitor| monitor.multiclock.take())
                     {
-                        // The attempts of a strong until property still
-                        // pending fail when the simulation ends.
+                        // A strong until or a negated sequence can have
+                        // attempts decided only when the simulation ends.
                         if let Some(unresolved) = stages
                             .as_mut()
                             .and_then(|monitor| monitor.unresolved.take())
                         {
                             let index = self.declare(assertions::ACTION_LOOP, int_type());
                             let count = unresolved.count;
-                            let fail = Stmt::Loop {
+                            let action = match unresolved.outcome {
+                                celox_design::AssertionOutcome::Pass => &then_body,
+                                celox_design::AssertionOutcome::Fail => &else_body,
+                            };
+                            let finish = Stmt::Loop {
                                 kind: LoopKind::For,
                                 init: vec![Stmt::Local {
                                     name: index.clone(),
@@ -1434,16 +1460,16 @@ impl BodyBuilder<'_, '_, '_> {
                                     },
                                     nonblocking: false,
                                 }],
-                                body: else_body.iter().skip(1).cloned().collect(),
+                                body: action.iter().skip(1).cloned().collect(),
                             };
                             // Those that are disabled neither pass nor fail.
                             self.assertion_finals.push(vec![match unresolved.disabled {
                                 Some(disabled) => Stmt::If {
                                     condition: disabled,
                                     then_body: Vec::new(),
-                                    else_body: vec![fail],
+                                    else_body: vec![finish],
                                 },
-                                None => fail,
+                                None => finish,
                             }]);
                         }
                         // The wait for a tick of a clock, then in the
@@ -3007,6 +3033,7 @@ impl BodyBuilder<'_, '_, '_> {
                 resolved = celox_sv_syntax::PropertySpec {
                     clock: body.clock.or(property.clock),
                     disable: body.disable.or(property.disable),
+                    negations: body.negations + property.negations,
                     ..body
                 };
                 &resolved
@@ -3049,7 +3076,11 @@ impl BodyBuilder<'_, '_, '_> {
         } else {
             self.native_timing_control(clock)?
         };
-        Ok(ExpectAttempt { clock, steps })
+        Ok(ExpectAttempt {
+            clock,
+            steps,
+            negated: !property.negations.is_multiple_of(2),
+        })
     }
 
     /// The steps of `property` by offset, each with whether it matches,
@@ -3171,9 +3202,12 @@ impl BodyBuilder<'_, '_, '_> {
     fn expect_statements(
         &mut self,
         attempt: ExpectAttempt,
-        then_body: Vec<Stmt>,
-        else_body: Vec<Stmt>,
+        mut then_body: Vec<Stmt>,
+        mut else_body: Vec<Stmt>,
     ) -> Vec<Stmt> {
+        if attempt.negated {
+            std::mem::swap(&mut then_body, &mut else_body);
+        }
         let alive = self.declare("$expect_alive", super::int_type());
         let passed = self.declare("$expect_passed", super::int_type());
         let assign = |name: &str, value: &str| Stmt::Assign {

@@ -117,9 +117,8 @@ pub(super) struct SequenceMonitor {
     /// For a multiclocked sequence (16.13) or an until property
     /// (16.12.12), its decisions instead of the stages of one clock.
     pub multiclock: Option<super::multiclock::Multiclock>,
-    /// For a strong until property, its attempts still pending, which fail
-    /// when the simulation ends (see `until`).
-    pub unresolved: Option<super::until::Unresolved>,
+    /// Attempts that are decided only when simulation ends.
+    pub unresolved: Option<super::multiclock::Unresolved>,
 }
 
 /// The prefix of the name of the index of a loop that runs an assertion's

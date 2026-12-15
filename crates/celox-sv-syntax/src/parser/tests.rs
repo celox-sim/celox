@@ -4172,6 +4172,33 @@ fn until_properties_of_boolean_operands_parse_into_their_form() {
 }
 
 #[test]
+fn property_negation_binds_below_concatenation_and_above_or() {
+    for (operand, count, sequence) in [
+        ("not a", 1, false),
+        ("not (not a)", 2, false),
+        ("(not a ##1 b)", 1, true),
+        ("not (a or b)", 1, true),
+    ] {
+        let syntax = parse(&format!(
+            "module M; property p; {operand}; endproperty endmodule"
+        ));
+        let [declaration] = syntax.assertion_declarations.as_slice() else {
+            panic!("{operand}")
+        };
+        let body = declaration.body;
+        assert_eq!(body.negations, count, "{operand}");
+        assert_eq!(body.sequence.is_some(), sequence, "{operand}");
+    }
+    // Do not silently read this as `not (a or b)`.
+    let error = Declarations::parse(
+        "module M; assert property (@(posedge clk) not a or b); endmodule",
+        Path::new("precedence.sv"),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("compound property"), "{error}");
+}
+
+#[test]
 fn named_assertion_declarations_outside_the_subset_keep_their_boundary() {
     for declaration in [
         "sequence s; a ##1 b[+]; endsequence",
@@ -4189,7 +4216,6 @@ fn named_assertion_declarations_outside_the_subset_keep_their_boundary() {
     // also after a clock using event operators.
     for property in [
         "a within b",
-        "not a",
         "@(posedge clk or negedge rst) a within b",
         "@(posedge clk) a |-> b |-> c",
     ] {
@@ -4570,6 +4596,10 @@ fn long_named_assertion_chains_substitute_without_recursion() {
 #[test]
 fn named_assertion_instances_follow_clock_and_disable_rules() {
     for (source, expected) in [
+        (
+            "module M; property p; disable iff (r) a; endproperty assert property (@(posedge clk) not not p); endmodule",
+            "has `disable iff` and is instantiated in a property expression",
+        ),
         (
             "module M; property p; disable iff (r) a; endproperty assert property (@(posedge clk) c |-> p); endmodule",
             "has `disable iff` and is instantiated in a property expression",

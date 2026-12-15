@@ -1482,3 +1482,94 @@ endmodule"#;
         }
     }
 }
+
+#[test]
+fn property_not_negates_the_match_including_unknown_operands() {
+    let source = r#"`timescale 1ns/1ns
+module Top(output int missed, matched, covered, expected, unknown);
+ bit clk, ping = 1, pong;
+ localparam int N = 2;
+ property no_timeout;
+   not (ping ##1 !pong [*N]);
+ endproperty
+ assert property (@(posedge clk) no_timeout) missed++; else matched++;
+ cover property (@(posedge clk) not no_timeout) covered++;
+ assume property (@(posedge clk) (not (1'bx))) unknown++;
+ initial expect (@(posedge clk) not (1'bz)) expected++;
+ initial begin
+   repeat (3) begin #1 clk = 1; #1 clk = 0; end
+   ping = 0; pong = 1;
+   #1 clk = 1;
+ end
+endmodule"#;
+    for four_state in [false, true] {
+        let mut sim =
+            celox::Simulation::from_sv_sources(vec![(source, Path::new("property_not.sv"))], "Top")
+                .four_state(four_state)
+                .build()
+                .unwrap();
+        sim.run_until(7).unwrap();
+        for (name, value) in [
+            ("missed", 3u32),
+            ("matched", 1),
+            ("covered", 1),
+            ("expected", 1),
+            ("unknown", 4),
+        ] {
+            assert_eq!(
+                sim.get(sim.signal(name)),
+                value.into(),
+                "{name}, four-state {four_state}"
+            );
+        }
+    }
+}
+
+#[test]
+fn property_not_resolves_only_live_attempts_at_the_end() {
+    let source = r#"`timescale 1ns/1ns
+module Top(output int failed, repeated, disabled, covered);
+ bit clk, reset;
+ assert property (@(posedge clk) not 1 ##3 1) else failed++;
+ assume property (@(posedge clk) not (1 ##1 1[*3])) else repeated++;
+ assert property (@(posedge clk) disable iff (reset) not (1 ##[2:4] 1))
+   else disabled++;
+ cover property (@(posedge clk) not (1 ##3 1)) covered++;
+ initial begin
+   repeat (2) begin #1 clk = 1; #1 clk = 0; end
+   #1 reset = 1; #1 reset = 0;
+   #1 $finish;
+ end
+endmodule"#;
+    for four_state in [false, true] {
+        let mut sim = celox::Simulation::from_sv_sources(
+            vec![(source, Path::new("property_not_end.sv"))],
+            "Top",
+        )
+        .four_state(four_state)
+        .build()
+        .unwrap();
+        sim.run_until(4).unwrap();
+        for name in ["failed", "repeated", "disabled", "covered"] {
+            assert_eq!(
+                sim.get(sim.signal(name)),
+                0u32.into(),
+                "{name} before finish"
+            );
+        }
+        sim.run_until(8).unwrap();
+        assert!(sim.is_finished());
+        for (name, value) in [
+            ("failed", 2u32),
+            ("repeated", 2),
+            ("disabled", 0),
+            ("covered", 2),
+        ] {
+            assert_eq!(
+                sim.get(sim.signal(name)),
+                value.into(),
+                "{name}, four-state {four_state}"
+            );
+        }
+    }
+}
