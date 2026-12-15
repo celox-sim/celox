@@ -163,19 +163,20 @@ impl HotspotCode {
     #[cfg(target_arch = "x86_64")]
     pub(crate) fn scalar_driver(
         ops: &[celox_backend_x86::native::scalar_driver::Operation],
-        offset: usize,
-        bytes: usize,
+        output: celox_backend_x86::native::scalar_driver::Output,
         required_state_size: usize,
     ) -> Option<Self> {
-        if offset < celox_state_layout::STATE_HEADER_SIZE {
+        let header = celox_state_layout::STATE_HEADER_SIZE;
+        if output.offset < header
+            || [output.changes, output.rises, output.falls]
+                .into_iter()
+                .flatten()
+                .any(|c| c.offset < header)
+        {
             return None;
         }
-        let code = celox_backend_x86::native::scalar_driver::compile(
-            ops,
-            offset,
-            bytes,
-            required_state_size,
-        )?;
+        let code =
+            celox_backend_x86::native::scalar_driver::compile_to(ops, output, required_state_size)?;
         Some(Self {
             code_size: code.image().len(),
             code,
