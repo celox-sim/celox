@@ -158,13 +158,18 @@ fn emit_assignment(
     ops: &[Operation],
     output: Output,
 ) -> Result<(), IcedError> {
+    emit_truncated(a, ops, output.width)?;
+    output.store(a)
+}
+
+fn emit_truncated(a: &mut CodeAssembler, ops: &[Operation], width: u8) -> Result<(), IcedError> {
     emit(a, ops)?;
     // Keep high data bits out of the packed X/Z mask and padding
     // out of comparisons against the previous value.
-    if output.width < 64 && !matches!(ops.last(),Some(Operation::Truncate(w)) if *w<=output.width) {
-        emit(a, &[Operation::Truncate(output.width)])?;
+    if width < 64 && !matches!(ops.last(), Some(Operation::Truncate(w)) if *w <= width) {
+        emit(a, &[Operation::Truncate(width)])?;
     }
-    output.store(a)
+    Ok(())
 }
 
 fn build(ops: &[Operation], output: Output) -> Result<Vec<u8>, encode::Error> {
