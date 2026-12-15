@@ -53,10 +53,11 @@ impl BodyBuilder<'_, '_, '_> {
         &mut self,
         sequence: &Sequence,
         disable: Option<ExprId>,
-    ) -> Converted<Option<multiclock::Multiclock>> {
-        match self.window_monitor(sequence, disable)? {
+        negated: Option<celox_design::AssertionOutcome>,
+    ) -> Converted<Option<multiclock::Monitor>> {
+        match self.window_monitor(sequence, disable, negated)? {
             Some(monitor) => Ok(Some(monitor)),
-            None => self.repetition_monitor(sequence, disable),
+            None => self.repetition_monitor(sequence, disable, negated),
         }
     }
 
@@ -64,7 +65,8 @@ impl BodyBuilder<'_, '_, '_> {
         &mut self,
         sequence: &Sequence,
         disable: Option<ExprId>,
-    ) -> Converted<Option<multiclock::Multiclock>> {
+        negated: Option<celox_design::AssertionOutcome>,
+    ) -> Converted<Option<multiclock::Monitor>> {
         let expr = &sequence.consequent;
         let (head, tail) = match adjacent(expr) {
             Some((left, right)) if right.boolean().is_some() => (left, right.boolean()),
@@ -220,13 +222,16 @@ impl BodyBuilder<'_, '_, '_> {
         }
         run.push(assign(&active, ident(&pending)));
         let mut observed = vec![assign(&passes, lit("0")), assign(&fails, lit("0"))];
+        let mut disabled = None;
         if let Some(id) = disable {
             let disable = procedural_truth_condition(self.native_scalar_value(id)?);
             self.concurrent_operand(&disable)?;
             assertions::concurrent_disable(&disable)?;
             let seen = self.disable_history(&disable, 1).seen;
+            let reset = binary(ident(&seen), BinaryOp::LogicOr, disable.clone());
+            disabled = Some(reset.clone());
             observed.push(when(
-                binary(ident(&seen), BinaryOp::LogicOr, disable.clone()),
+                reset,
                 vec![assign(&active, call(ContainerOp::Literal, Vec::new()))],
                 Vec::new(),
             ));
@@ -235,10 +240,22 @@ impl BodyBuilder<'_, '_, '_> {
         } else {
             observed.extend(run);
         }
-        Ok(Some(multiclock::Multiclock {
-            wake: Vec::new(),
-            observed,
-            outcomes: multiclock::Outcomes::Counts { passes, fails },
+        let (passes, fails) = if negated.is_some() {
+            (fails, passes)
+        } else {
+            (passes, fails)
+        };
+        Ok(Some(multiclock::Monitor {
+            unresolved: negated.map(|outcome| multiclock::Unresolved {
+                count: call(ContainerOp::Size, vec![ident(&active)]),
+                disabled,
+                outcome,
+            }),
+            decisions: multiclock::Multiclock {
+                wake: Vec::new(),
+                observed,
+                outcomes: multiclock::Outcomes::Counts { passes, fails },
+            },
         }))
     }
 }

@@ -1460,6 +1460,8 @@ impl AssertionHeader {
 pub struct PropertySpec {
     pub clock: Option<TimingControlId>,
     pub disable: Option<ExprId>,
+    /// Number of leading `not` operators on this property (16.12.3).
+    pub negations: usize,
     /// A single-cycle antecedent for overlapped implication (`|->`).
     pub antecedent: Option<ExprId>,
     pub condition: ExprId,

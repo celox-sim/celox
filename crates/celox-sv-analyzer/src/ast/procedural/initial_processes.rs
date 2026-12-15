@@ -604,13 +604,12 @@ pub(in crate::ast) fn initial_processes_of_classes(
                 deadline: None,
             });
         }
-        // The final procedures that fail the attempts of its strong until
-        // properties still pending when the simulation ends.
+        // Resolve pending concurrent assertions when the simulation ends.
         for body in finals {
             processes.push(InitialProcess {
                 creation_order,
                 site: process_site(
-                    "until property",
+                    "concurrent assertion",
                     tree.declarations().body_item(item.id).tokens,
                     tree,
                 ),
