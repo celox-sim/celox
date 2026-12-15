@@ -9519,7 +9519,9 @@ fn gate_delays_and_local_switch_terminal_limits() {
         "{error}"
     );
     for source in [
-        "module Top(input logic [1:0] a,b,output wire y); and (y,a,b); endmodule",
+        "module Top(input logic [1:0] a,b,output wire y); and g[0:0](y,a,b); endmodule",
+        "module Top(input logic a[1:0],output wire y); buf (y,a); endmodule",
+        "module Top(input a,output wire [1:0] y); buf (y,a); endmodule",
         "module Top(input a,b,output wire [1:0] y); and ({y},a,b); endmodule",
         "module Top(input a,b,output wire [1:0] y); and ({y[0],y[1]},a,b); endmodule",
     ] {
