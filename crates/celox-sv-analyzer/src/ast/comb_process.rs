@@ -18,7 +18,32 @@ pub(super) fn comb_processes_from_scope(
         const_env,
         &packed_dimensions.type_aliases,
     )?;
-    let mut views = generate::ScopeViews::with_literals(packed_dimensions, parameter_literals);
+    // The caller substitutes these same literals in the finished processes.
+    // Make them available before a generate loop expands an array selection
+    // into a tree of guards, directions and strides for each iteration.
+    let mut bound;
+    let dimensions = if syntax_tree.parameter_overrides.is_empty()
+        || parameter_literals.is_empty()
+        || !active.iter().any(|item| !item.blocks().is_empty())
+    {
+        packed_dimensions
+    } else {
+        bound = packed_dimensions.clone();
+        bound.bound_ints = Some(
+            parameter_literals
+                .iter()
+                .filter_map(|(name, expr)| {
+                    let Expr::Literal(text) = expr else {
+                        return None;
+                    };
+                    let value = selects::fixed_int_text(text)?;
+                    Some((name.clone(), value))
+                })
+                .collect(),
+        );
+        &bound
+    };
+    let mut views = generate::ScopeViews::with_literals(dimensions, parameter_literals);
     for (creation_order, item) in active.iter().enumerate() {
         let syntax_tree = &item.scoped(syntax_tree);
         if !matches!(

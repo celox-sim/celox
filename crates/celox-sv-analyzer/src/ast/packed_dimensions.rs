@@ -19,6 +19,9 @@ pub(super) struct PackedDimensions {
     pub(super) function_return_types: SharedMap<FunctionReturnMetadata>,
     pub(super) functions: Arc<HashMap<String, Function>>,
     pub(super) parameter_values: SharedMap<Expr>,
+    /// Signed-int literals that this body substitutes for parameter names.
+    /// Declarations can still be instantiated at other widths.
+    pub(super) bound_ints: Option<SharedMap<i32>>,
     /// Constant array initializers for binding child parameter values.
     pub(super) array_parameter_values: SharedMap<Expr>,
     pub(super) expression_signedness: ScopedMap<bool>,
@@ -149,6 +152,7 @@ impl PackedDimensions {
             function_return_types: SharedMap::default(),
             functions: Arc::default(),
             parameter_values: SharedMap::default(),
+            bound_ints: None,
             array_parameter_values: SharedMap::default(),
             expression_signedness: ScopedMap::default(),
             constant_indexed_base: false,

@@ -88,6 +88,10 @@ fn fixed_int_literal(expr: &ConstExpr) -> Option<i32> {
     let ConstExpr::Literal(text) = expr else {
         return None;
     };
+    fixed_int_text(text)
+}
+
+pub(super) fn fixed_int_text(text: &str) -> Option<i32> {
     let (value, width, signed) = typecheck::parse_small_bits(text)?;
     if !signed || width != 32 {
         return None;
@@ -110,15 +114,24 @@ fn fixed_dimension_bound(
     }
     match expr {
         ConstExpr::Ident(n) => {
-            // A default may still be overridden when instantiating this module.
-            if !tree.parameter_overrides.contains_key(n) {
+            // Uninstantiated defaults remain symbolic. A selected generate
+            // block in a specialization already substitutes the literal for
+            // every occurrence, including parameters derived from overrides.
+            let value = dims.const_env.get(n)?;
+            if dims
+                .generate_shadowed
+                .as_ref()
+                .is_some_and(|names| names.contains(n))
+                || !tree.parameter_overrides.contains_key(n)
+                    && (tree.generate_scope.is_none()
+                        || i128::from(*dims.bound_ints.as_ref()?.get(n)?) != *value)
+            {
                 return None;
             }
             let ty = parameter_type_from_const_env(&dims.const_env, n)?;
             if !ty.signed || ty.width != 32 {
                 return None;
             }
-            let value = dims.const_env.get(n)?;
             if dims.const_env.get(&parameter_marker(n)) != Some(value) {
                 return None;
             }
