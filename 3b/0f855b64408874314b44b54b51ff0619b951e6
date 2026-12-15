@@ -1,1 +1,6 @@
-Use the direct wide conversion for real operands beyond the native instruction width.
+Revision history for #5682:
+
+rev 2 (content) 2026-12-15 07:18 UTC — Use the direct wide conversion for real operands beyond the native instruction width.
+rev 1 (initial) 2026-12-15 07:18 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5682,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"8d622b29dd20c6a654a988c73253c472de1a9e19","timestamp_iso":"2026-12-15T07:18:45Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"8d622b29dd20c6a654a988c73253c472de1a9e19","new_sha":"3b0f855b64408874314b44b54b51ff0619b951e6","timestamp_iso":"2026-12-15T07:18:45Z","reason":"Use the direct wide conversion for real operands beyond the native instruction width.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/8d622b29dd20c6a654a988c73253c472de1a9e19...3b0f855b64408874314b44b54b51ff0619b951e6"}]} -->
