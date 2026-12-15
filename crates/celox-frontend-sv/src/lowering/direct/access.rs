@@ -74,9 +74,11 @@ fn fold_position(expr: &mut Expr) -> Option<Position> {
                 _ => return None,
             }
         }
-        Op::Unary(UnaryOp::Ident, child) if child.width == expr.width => {
+        Op::Unary(UnaryOp::Ident, child) => {
             match fold_position(child)? {
-                Fixed(value) => value,
+                Fixed(value) if child.width == expr.width => value,
+                Fixed(_) => return None,
+                // Resizing a signal changes its bits but keeps its sensitivity.
                 signal => return Some(signal),
             }
         }
@@ -84,6 +86,88 @@ fn fold_position(expr: &mut Expr) -> Option<Position> {
     };
     expr.op = Op::Const(result.into(), BigUint::default());
     Some(Fixed(result))
+}
+
+// Recognize the two range tests generated for an unpacked dimension.
+// Read one zero-extended input throughout. In particular, two separately
+// captured calls with the same spelling need not return the same index.
+fn full_address_range(test: &Expr, width: usize) -> Option<(usize, usize)> {
+    let Op::Binary(BinaryOp::LogicAnd, lower, upper) = &test.op else {
+        return None;
+    };
+    let Op::Binary(BinaryOp::GeU, l, lo) = &lower.op else {
+        return None;
+    };
+    let Op::Binary(BinaryOp::LeU, r, hi) = &upper.op else {
+        return None;
+    };
+    if test.width != 1 || lower.width != 1 || upper.width != 1 {
+        return None;
+    }
+    let (id, bits) = extended_input(l, width)?;
+    let first = known_offset(lo, width)?;
+    let last = known_offset(hi, width)?;
+    (first == 0 && extended_input(r, width)? == (id, bits) && last >= (1u64 << bits) - 1)
+        .then_some((id, bits))
+}
+
+fn known_offset(expr: &Expr, width: usize) -> Option<u64> {
+    use num_traits::{ToPrimitive, Zero};
+    match &expr.op {
+        Op::Const(n, m) if m.is_zero() && expr.width == width && n.bits() <= width as u64 => {
+            n.to_u64()
+        }
+        _ => None,
+    }
+}
+
+fn extended_input(expr: &Expr, width: usize) -> Option<(usize, usize)> {
+    if let Op::Unary(UnaryOp::Ident, child) = &expr.op
+        && !expr.signed
+        && expr.width == width
+        && (1..width).contains(&child.width)
+        && let Op::Read(id) = child.op
+    {
+        Some((id, child.width))
+    } else {
+        None
+    }
+}
+
+// For a descending array the flat element number is left - index. If the
+// declared range covers every value of the address, the bounds check
+// always passes on known inputs. With any X/Z address bit the subtraction
+// gives all X. Merging that result with the invalid offset still gives
+// all X, which suppresses writes and preserves the invalid read.
+fn simplify_array_address(expr: &mut Expr) {
+    let width = expr.width;
+    if !(2..=64).contains(&width) {
+        return;
+    }
+    if let Op::Mux(test, yes, no) = &mut expr.op
+        && let Some((id, bits)) = full_address_range(test, width)
+        && known_offset(no, width).is_some()
+        && yes.width == width
+        && yes.signed == expr.signed
+    {
+        // A parameterized element width may only have become one here.
+        let position = match &mut yes.op {
+            Op::Binary(BinaryOp::Mul, diff, stride)
+                if diff.width == width
+                    && diff.signed == expr.signed
+                    && known_offset(stride, width) == Some(1) =>
+            {
+                &mut diff.op
+            }
+            op => op,
+        };
+        if let Op::Binary(BinaryOp::Sub, base, index) = position
+            && known_offset(base, width).is_some()
+            && extended_input(index, width) == Some((id, bits))
+        {
+            expr.op = std::mem::replace(position, Op::Read(id));
+        }
+    }
 }
 
 fn select(value: Expr, lsb: usize, width: usize) -> Expr {
@@ -254,6 +338,7 @@ impl Context<'_> {
                 value?
             };
         fold_position(&mut index);
+        simplify_array_address(&mut index);
 
         // An indexed part-select can produce a negative low coordinate
         // even when its base was unsigned (e.g. v[base -: 8]). For a
