@@ -145,7 +145,7 @@ pub(super) fn hotspot_pipeline_error(source: emit::ChainedEmitError) -> Simulato
 #[cfg(hotspot_jit)]
 pub(crate) struct HotspotCode {
     pub(super) code: jit_mem::JitCode,
-    // Direct combinational entries alone can span multiple mappings.
+    // Direct combinational and clocked entries can span multiple mappings.
     // Scheduler callees always have a single native entry point.
     following: Vec<HotspotCode>,
     // Keep every linked mapping and its immutable address table alive until
@@ -182,6 +182,24 @@ impl HotspotCode {
             required_state_size,
         )?;
         Some(Self::scalar(code, required_state_size))
+    }
+
+    fn append(&mut self, next: Self) {
+        self.code_size += next.code_size;
+        self.required_state_size = self.required_state_size.max(next.required_state_size);
+        self.following.push(next);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) fn scalar_blocks<'a>(
+        mut blocks: impl Iterator<Item = &'a [celox_backend_x86::native::scalar_driver::block::Step]>,
+        size: usize,
+    ) -> Option<Self> {
+        let mut entry = Self::scalar_block(blocks.next()?, size)?;
+        for block in blocks {
+            entry.append(Self::scalar_block(block, size)?);
+        }
+        Some(entry)
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -233,9 +251,7 @@ impl HotspotCode {
             }
             let next = Self::compile(&units[start..=i], layout, options, cancel)?;
             if let Some(entry) = &mut first {
-                entry.code_size += next.code_size;
-                entry.required_state_size = entry.required_state_size.max(next.required_state_size);
-                entry.following.push(next);
+                entry.append(next);
             } else {
                 first = Some(next);
             }
