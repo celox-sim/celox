@@ -44,6 +44,7 @@ pub(super) struct ElaboratedModule {
     /// among `constants`, with the sized literal of the value of each that
     /// the specialization gives one.
     parameters: HashMap<String, ParameterValue>,
+    enum_literals: sv::ir::EnumLiterals,
     generated_parameters: sv::ir::GeneratedParameterLiterals,
 }
 
@@ -73,6 +74,7 @@ impl ElaboratedModule {
             instances,
             constants,
             parameter_types,
+            enum_literals: source.enum_literals().clone(),
             generated_parameters: source.generated_parameters().clone(),
             parameters: source
                 .parameters()
@@ -240,7 +242,7 @@ struct Found {
     /// followed by a member as part of the component, as it does those of
     /// instance arrays and generate blocks.
     selects: bool,
-    /// The typed literal of the value of the parameter the name denotes,
+    /// The typed literal of the named constant the path denotes,
     /// which no signal holds.
     constant: Option<String>,
     target: String,
@@ -425,7 +427,7 @@ impl<'a> Hierarchy<'a> {
             })
         else {
             return Ok(
-                parameter(elaborated, &components[at..])?.map(|(constant, r#type)| Found {
+                constant(elaborated, &components[at..])?.map(|(constant, r#type)| Found {
                     rooted: false,
                     levels: 0,
                     path,
@@ -866,7 +868,7 @@ pub(super) fn resolve_name(
     {
         return Ok(false);
     }
-    // A parameter is read as its value, which no signal holds (23.6).
+    // A named constant is read as its value, which no signal holds (23.6).
     if let Some(constant) = found.constant {
         references.push(HierarchicalReference {
             signal: sv::ast::HierarchicalSignal {
@@ -1452,10 +1454,10 @@ fn find_instance<'a>(
     None
 }
 
-/// The selected specialization's parameter value and declared type. Integral
+/// The selected specialization's constant value and declared type. Integral
 /// values use their packed coordinates and floating-point values carry the
 /// IEEE representation used by the corresponding bit conversion function.
-fn parameter(
+fn constant(
     module: &ElaboratedModule,
     name: &[String],
 ) -> Result<Option<(String, sv::ast::Type)>, sv::AnalyzerError> {
@@ -1473,6 +1475,9 @@ fn parameter(
         };
         return Ok(typed_literal(None, Some(literal), width, signed, layout));
     };
+    if let Some((literal, ty)) = module.enum_literals.get(name) {
+        return Ok(Some((literal.clone(), (**ty).clone())));
+    }
     let Some(value) = module.parameters.get(name) else {
         return Ok(None);
     };

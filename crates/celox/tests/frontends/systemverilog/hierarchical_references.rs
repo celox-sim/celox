@@ -988,6 +988,55 @@ fn members_of_elements_of_arrays_of_other_instances() {
     }
 }
 
+// Each instance supplies the named constants of its own enumerations
+// (IEEE 1800-2023 6.19, 23.6), even in the absence of a variable of the type.
+#[test]
+fn enumeration_members_of_other_instances() {
+    let source = r#"
+        `timescale 1ns/1ns
+        module Child #(parameter int W = 3);
+            typedef enum logic [2:0] { Idle, Run } state_t;
+            state_t state = Idle;
+            typedef enum logic [W-1:0] { Last = '1 } code_t;
+            enum logic [2:0] { First = 3'd4, Next } index;
+        endmodule
+        module Top;
+            Child u();
+            Child #(.W(5)) v();
+            logic clk = 0;
+            int failures = 0;
+            a_idle: assert property (@(posedge clk) u.state == u.Idle) else failures++;
+            initial begin
+                #1 clk = 1;
+                #1 $display("%0d %0d %0d %0d %0d", failures, u.Run, u.Next, u.Last, v.Last);
+            end
+        endmodule
+    "#;
+    assert_eq!(displayed(source), ["0 1 5 7 31"]);
+}
+
+#[test]
+fn a_variable_of_a_package_enum_does_not_declare_its_enumerators() {
+    let error = build_error(
+        r#"
+        package p;
+            typedef enum { Idle, Run } state_t;
+        endpackage
+        module Child;
+            p::state_t state;
+        endmodule
+        module Top;
+            Child u();
+            initial $display("%0d", u.Idle);
+        endmodule
+    "#,
+    );
+    assert!(
+        error.contains("unresolved hierarchical reference `u.Idle`"),
+        "{error}"
+    );
+}
+
 // A hierarchical name of a parameter or local parameter of another
 // instance reads its value in that instance (IEEE 1800-2023 23.6): of each
 // specialization, typed or not, signed, inside a select index and an

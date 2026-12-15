@@ -144,6 +144,10 @@ pub fn check_carried(module: &str, pruned: &[String], name: &str) {
     }
 }
 
+/// Module-scope enumeration members with their sized values and frozen
+/// declaration types, shared with the hierarchical name resolver.
+pub type EnumLiterals = Arc<crate::HashMap<String, (String, Arc<ast::Type>)>>;
+
 /// Integral parameter literals of the active generate blocks, by their
 /// qualified names within one specialization (IEEE 1800-2023 27.2, 27.4).
 pub type GeneratedParameterLiterals = Arc<GenerateScopes>;
@@ -246,6 +250,7 @@ pub struct Module {
     declaration_subroutines: Vec<Subroutine>,
     dpi_imports: Vec<DpiImport>,
     imported_parameters: Vec<Parameter>,
+    enum_literals: EnumLiterals,
     generated_parameters: GeneratedParameterLiterals,
     interface_scope_names: Vec<String>,
     interface_handles: Vec<InterfaceHandle>,
@@ -532,6 +537,7 @@ impl Module {
             dpi_imports: Vec::new(),
             imported_parameters: Vec::new(),
             program: false,
+            enum_literals: Default::default(),
             generated_parameters: Default::default(),
             interface_scope_names: Vec::new(),
             interface_handles: Vec::new(),
@@ -585,15 +591,21 @@ impl Module {
         &self.interface_scope_names
     }
 
+    pub fn enum_literals(&self) -> &EnumLiterals {
+        &self.enum_literals
+    }
+
     pub fn generated_parameters(&self) -> &GeneratedParameterLiterals {
         &self.generated_parameters
     }
 
-    pub(crate) fn with_generated_parameters(
+    pub(crate) fn with_hierarchical_constants(
         mut self,
-        parameters: GeneratedParameterLiterals,
+        enum_literals: EnumLiterals,
+        generated_parameters: GeneratedParameterLiterals,
     ) -> Self {
-        self.generated_parameters = parameters;
+        self.enum_literals = enum_literals;
+        self.generated_parameters = generated_parameters;
         self
     }
 

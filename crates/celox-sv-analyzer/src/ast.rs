@@ -338,7 +338,7 @@ pub struct HierarchicalSignal {
     /// The module's own signal that the names of an interface body alias,
     /// when `local`.
     pub aliased: Option<String>,
-    /// The typed literal of the value of the parameter of another instance
+    /// The typed literal of a named constant of another instance
     /// that the names denote (IEEE 1800-2023 23.6). A floating-point parameter
     /// carries its IEEE bits, interpreted according to `r#type`.
     pub constant: Option<String>,
@@ -373,6 +373,7 @@ pub struct Module {
     /// The package parameters the module sees, by qualified name and by the
     /// names its imports bind.
     imported_parameters: Vec<Parameter>,
+    enum_literals: crate::ir::EnumLiterals,
     generated_parameters: crate::ir::GeneratedParameterLiterals,
     /// Elaborated interface scopes, including those without data members.
     interface_scope_names: Vec<String>,
