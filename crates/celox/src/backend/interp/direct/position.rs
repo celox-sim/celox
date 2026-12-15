@@ -1,6 +1,8 @@
 //! Word-sized dynamic array positions in the direct interpreter.
 use super::*;
 
+mod transfer;
+
 impl Eval<'_> {
     pub(super) fn position_word(&self, position: &Expr) -> Option<u64> {
         // Constant, irregular and wide positions use the ordinary expression
@@ -103,6 +105,30 @@ fn reads_index(e: &Expr, index: usize) -> bool {
 
 impl ArrayPosition {
     fn parse(position: &Expr) -> Option<Self> {
+        let (pos, add) = Self::decode(position, false)?;
+        (add == 0).then_some(pos)
+    }
+
+    // The transfer loop also accepts (i + constant) and unsigned bounds.
+    // Its caller proves that all the indices are nonnegative and in range.
+    fn decode(position: &Expr, transfer: bool) -> Option<(Self, u32)> {
+        fn operand(e: &Expr) -> Option<(usize, u32)> {
+            if e.width != 32 {
+                return None;
+            }
+            let (value, add) = if let Op::Binary(BinaryOp::Add, x, y) = &e.op {
+                (x.as_ref(), literal(y)?)
+            } else {
+                (e, 0)
+            };
+            let Op::Read(id) = value.op else {
+                return None;
+            };
+            (value.width == 32).then_some((id, add))
+        }
+        if position.width != 32 {
+            return None;
+        }
         let position = match &position.op {
             Op::ElementOffset(inner, ..) if inner.width == 32 => inner.as_ref(),
             _ => position,
@@ -119,15 +145,20 @@ impl ArrayPosition {
         let Op::Binary(BinaryOp::LogicAnd, low, high) = &test.op else {
             return None;
         };
-        let Op::Binary(BinaryOp::GeS, first, lower) = &low.op else {
+        let Op::Binary(ge, first, lower) = &low.op else {
             return None;
         };
-        let Op::Binary(BinaryOp::LeS, second, upper) = &high.op else {
+        let Op::Binary(le, second, upper) = &high.op else {
             return None;
         };
-        let Op::Read(index) = first.op else {
+        if !matches!((ge, le), (BinaryOp::GeS, BinaryOp::LeS))
+            && !(transfer
+                && matches!(ge, BinaryOp::GeS | BinaryOp::GeU)
+                && matches!(le, BinaryOp::LeS | BinaryOp::LeU))
+        {
             return None;
-        };
+        }
+        let (index, add) = operand(first)?;
         let Op::Binary(BinaryOp::Mul, distance, stride) = &element.op else {
             return None;
         };
@@ -135,8 +166,7 @@ impl ArrayPosition {
             return None;
         };
         if position.width != 32
-            || !reads_index(first, index)
-            || !reads_index(second, index)
+            || operand(second)? != (index, add)
             || test.width != 1
             || low.width != 1
             || high.width != 1
@@ -145,23 +175,30 @@ impl ArrayPosition {
         {
             return None;
         }
-        let (origin, descending) = if reads_index(a, index) {
+        let (origin, descending) = if operand(a) == Some((index, add)) {
             (literal(b)?, true)
-        } else if reads_index(b, index) {
+        } else if operand(b) == Some((index, add)) {
             (literal(a)?, false)
         } else {
             return None;
         };
-        Some(Self {
-            index,
-            lower: literal(lower)? as i32,
-            upper: literal(upper)? as i32,
-            origin,
-            descending,
-            stride: literal(stride)?,
-            lane,
-            invalid: literal(invalid)?,
-        })
+        Some((
+            Self {
+                index,
+                lower: literal(lower)? as i32,
+                upper: literal(upper)? as i32,
+                origin,
+                descending,
+                stride: literal(stride)?,
+                lane,
+                invalid: if transfer && invalid.width == 32 && matches!(invalid.op, Op::Const(..)) {
+                    0 // Unreachable after checking the bounds of the entire run.
+                } else {
+                    literal(invalid)?
+                },
+            },
+            add,
+        ))
     }
     fn displacement(&self, index: u32) -> u32 {
         if self.descending {
@@ -259,9 +296,9 @@ impl Eval<'_> {
         })
     }
 
-    /// Fill whole, adjacent elements while execution cannot suspend. The
+    /// Batch RAM fills and copies while execution cannot suspend. The
     /// caller executes the last backedge, including a possible budget yield.
-    pub(super) fn fill_loop(
+    pub(super) fn memory_loop(
         &mut self,
         actions: &[Action],
         pc: usize,
@@ -301,11 +338,7 @@ impl Eval<'_> {
         let Action::Assign(dest, step) = &actions[end - 2] else {
             return None;
         };
-        let Op::Binary(BinaryOp::Add, old, add) = &step.op else {
-            return None;
-        };
-        if *dest != index || step.width != 32 || !reads_index(old, index) || literal(add) != Some(1)
-        {
+        if *dest != index || step.width != 32 {
             return None;
         }
         let (start, mask) = self.lane_bits(index, 0, 32)?;
@@ -317,9 +350,29 @@ impl Eval<'_> {
         if count < 16 {
             return None;
         }
+        let body = &actions[pc + 1..end - 2];
+        if let Op::Binary(BinaryOp::Add, old, add) = &step.op
+            && reads_index(old, index)
+            && literal(add) == Some(1)
+            && self.try_zero_fill(body, index, start, count).is_some()
+        {
+            self.advance_index(index, start, count);
+            return Some(count);
+        }
+        self.copy_bytes(body, index, start, count, step)?;
+        self.advance_index(index, start, count);
+        Some(count)
+    }
+    fn try_zero_fill(
+        &mut self,
+        body: &[Action],
+        index: usize,
+        start: u32,
+        count: u32,
+    ) -> Option<()> {
         let last = start + count - 1;
         // Check the complete body before mutating even its first destination.
-        let fills = actions[pc + 1..end - 2]
+        let fills = body
             .iter()
             .map(|a| self.zero_fill(a, index, start, last))
             .collect::<Option<Vec<_>>>()?;
@@ -331,6 +384,9 @@ impl Eval<'_> {
                 bytes[mask].fill(0);
             }
         }
+        Some(())
+    }
+    fn advance_index(&mut self, index: usize, start: u32, count: u32) {
         // Every step changes the counter and toggles its least significant
         // bit. Gated and part-select observers were excluded above.
         if let Some(c) = self.observer.counters(index) {
@@ -346,8 +402,7 @@ impl Eval<'_> {
                 }
             }
         }
-        self.backend.set(counter, start + count);
-        Some(count)
+        self.backend.set(self.signals[index], start + count);
     }
 }
 

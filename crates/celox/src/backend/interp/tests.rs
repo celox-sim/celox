@@ -1307,3 +1307,101 @@ fn direct_zero_fill_checks_every_store_before_writing_a_range() {
         (0xac00ffu32.into(), 255u8.into())
     );
 }
+
+#[test]
+fn direct_ram_transfer_preserves_both_planes_and_restarts_after_a_yield() {
+    let src = r#"`timescale 1fs/1fs
+        module Top(output wire [31:0] position, output wire [47:0] probe);
+            integer i;
+            logic [7:0] src [0:65540];
+            logic [7:0] dst [65540:0];
+            initial begin
+                src[1]=8'hz6; src[2]=8'hxa; src[65536]=8'ha2; src[65537]=8'hbf;
+                dst[0]=8'h5b; dst[65538]=8'h73;
+                for(i=1; i<65538; i=i+1) dst[i]=src[i];
+            end
+            assign position=i;
+            assign probe={dst[0],dst[1],dst[2],dst[65536],dst[65537],dst[65538]};
+        endmodule"#;
+    let mut sim =
+        crate::Simulation::from_sv_sources(vec![(src, std::path::Path::new("ram_copy.sv"))], "Top")
+            .four_state(true)
+            .build_interpreter()
+            .unwrap();
+    sim.run_until(1).unwrap();
+    assert_eq!(
+        sim.get_four_state(sim.signal("position")),
+        (65538u32.into(), 0u8.into())
+    );
+    assert_eq!(
+        sim.get_four_state(sim.signal("probe")),
+        (0x5b06_faa2_bf73u64.into(), 0x00f0_f000_0000u64.into())
+    );
+}
+
+#[test]
+fn direct_ram_transfer_packs_bytes_and_preserves_both_indices() {
+    let src = r#"`timescale 1fs/1fs
+        module Top(output wire [63:0] position, output wire [47:0] probe);
+            integer i,j;
+            logic [7:0] src[127:0];
+            logic [15:0] dst[0:63];
+            initial begin
+                src[0]=8'hz5; src[1]=8'h97;
+                src[2]=8'h2a; src[3]=8'hx4;
+                src[126]=8'h81; src[127]=8'hb7;
+                j=0;
+                for(i=0; i<64; i=j/2) begin
+                    dst[i][7:0]=(^src[j] === 1'bx) ? 8'h00 : src[j];
+                    j=j+1;
+                    dst[i][15:8]=src[j];
+                    j=j+1;
+                end
+            end
+            assign position={i,j};
+            assign probe={dst[0],dst[1],dst[63]};
+        endmodule"#;
+    let mut sim =
+        crate::Simulation::from_sv_sources(vec![(src, std::path::Path::new("ram_pack.sv"))], "Top")
+            .four_state(true)
+            .build_interpreter()
+            .unwrap();
+    sim.run_until(1).unwrap();
+    assert_eq!(
+        sim.get_four_state(sim.signal("position")),
+        ((64u64 << 32 | 128).into(), 0u8.into())
+    );
+    assert_eq!(
+        sim.get_four_state(sim.signal("probe")),
+        (0x9700_f42a_b781u64.into(), 0xf000_0000u32.into())
+    );
+}
+
+#[test]
+fn direct_ram_transfer_respects_aliases_and_clipped_ranges() {
+    let src = r#"`timescale 1fs/1fs
+        module Top(output wire [31:0] probe);
+            integer i;
+            logic [7:0] src[0:63],dst[0:64];
+            initial begin
+                src[0]=8'h67; src[63]=8'h59;
+                for(i=0; i<65; i=i+1) begin
+                    dst[i]=src[i];
+                    src[i+1]=src[i];
+                end
+            end
+            assign probe={dst[0],dst[63],dst[64],src[63]};
+        endmodule"#;
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(src, std::path::Path::new("ram_alias.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_interpreter()
+    .unwrap();
+    sim.run_until(1).unwrap();
+    assert_eq!(
+        sim.get_four_state(sim.signal("probe")),
+        (0x6767_ff67u32.into(), 0xff00u32.into())
+    );
+}
