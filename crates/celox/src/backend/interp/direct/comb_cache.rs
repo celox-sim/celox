@@ -23,6 +23,8 @@ struct ScalarCopy {
     counters: Option<Box<celox_runtime::timing::CountedRefs>>,
     source: usize,
     target: usize,
+    // One snapshot word covers most scalar stores, including their mask.
+    output: Option<std::num::NonZeroUsize>,
     four_state: bool,
 }
 
@@ -54,6 +56,7 @@ impl ScalarCopy {
             counters: observer.counters(*i).map(Box::new),
             source: source.offset,
             target: target.offset,
+            output: None,
             four_state: four_state && target.is_4state,
         })
     }
@@ -183,7 +186,8 @@ struct Word {
 
 struct Listener {
     mask: u64,
-    statement: usize,
+    block: usize,
+    statements: u64,
 }
 
 struct Entry {
@@ -308,10 +312,25 @@ impl Cache {
         for group in subscriptions.chunk_by(|a, b| a.0 == b.0) {
             let start = cache.listeners.len();
             for uses in group.chunk_by(|a, b| a.1 == b.1) {
-                cache.listeners.push(Listener {
-                    statement: uses[0].1,
-                    mask: uses.iter().fold(0, |bits, item| bits | item.2),
-                });
+                // Fanout from a clock or input port often occupies a run
+                // of adjacent drivers. Set their pending bits together if
+                // they subscribe to exactly the same bytes of this word.
+                let id = uses[0].1;
+                let block = id / 64;
+                let bit = 1u64 << (id % 64);
+                let mask = uses.iter().fold(0, |bits, item| bits | item.2);
+                if let Some(last) = cache.listeners[start..].last_mut()
+                    && last.block == block
+                    && last.mask == mask
+                {
+                    last.statements |= bit;
+                } else {
+                    cache.listeners.push(Listener {
+                        mask,
+                        block,
+                        statements: bit,
+                    });
+                }
             }
             // Compare across holes of at most half a cache line. A padding
             // word participates in the snapshot but cannot wake a driver.
@@ -333,6 +352,14 @@ impl Cache {
         }
         for word in &mut cache.outputs {
             *word = cache.words.binary_search_by_key(word, |w| w.index).unwrap();
+        }
+        for (copy, entry) in cache.copies.iter_mut().zip(&cache.entries) {
+            if let (Some(copy), Some(entry)) = (copy, entry)
+                && !entry.self_read
+                && let [id] = &cache.outputs[entry.outputs.clone()]
+            {
+                copy.output = std::num::NonZeroUsize::new(id + 1);
+            }
         }
         // A guarded driver or a large read may need to execute on every
         // pass. If its writes are bounded, still propagate only those.
@@ -467,7 +494,7 @@ impl Cache {
     }
 
     #[inline]
-    pub(super) fn copy_scalar(&self, index: usize, backend: &mut InterpBackend) -> bool {
+    pub(super) fn copy_scalar(&mut self, index: usize, backend: &mut InterpBackend) -> bool {
         let Some(Some(copy)) = self.copies.get(index) else {
             return false;
         };
@@ -486,6 +513,19 @@ impl Cache {
             let new = (data != 0, copy.four_state && image[copy.target + 1] != 0);
             counters.bump_scalar(backend, old, new);
         }
+        if let Some(output) = copy.output {
+            let id = output.get() - 1;
+            let word = &self.words[id];
+            word.observe(
+                backend.memory.as_slice()[word.index],
+                &mut self.previous[id],
+                &self.listeners,
+                &mut self.pending,
+            );
+            self.pending[index / 64] &= !(1u64 << (index % 64));
+        } else {
+            self.completed(index, backend);
+        }
         true
     }
 
@@ -500,7 +540,9 @@ impl Cache {
             return;
         };
         let bit = 1u64 << (index % 64);
-        self.pending[index / 64] &= !bit;
+        if entry.self_read && !entry.always {
+            self.pending[index / 64] &= !bit;
+        }
         let image = backend.memory.as_mut_slice();
         for &id in &self.outputs[entry.outputs.clone()] {
             let word = &self.words[id];
@@ -513,9 +555,7 @@ impl Cache {
         }
         // Other drivers of this destination must run. The producer itself
         // only needs another pass if it may have changed one of its inputs.
-        if entry.always {
-            self.pending[index / 64] |= bit;
-        } else if !entry.self_read {
+        if !entry.always && !entry.self_read {
             self.pending[index / 64] &= !bit;
         }
     }
@@ -535,8 +575,7 @@ impl Word {
             *previous = current;
             for listener in &listeners[self.listeners.clone()] {
                 if listener.mask & delta != 0 {
-                    let id = listener.statement;
-                    pending[id / 64] |= 1u64 << (id % 64);
+                    pending[listener.block] |= listener.statements;
                 }
             }
         }

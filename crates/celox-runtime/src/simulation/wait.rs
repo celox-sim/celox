@@ -618,7 +618,7 @@ impl<B: SimBackend> SimulationState<B> {
         if planes_equal(last, now, width) {
             return false;
         }
-        let hit = planes_occur(kind, last, now, width);
+        let hit = kind == CounterKind::Changes || planes_occur(kind, last, now, width);
         copy_planes(last, now, width);
         hit
     }
@@ -962,16 +962,23 @@ impl WaitScan {
                 if !term.driven {
                     scan.undriven[id / 64] |= bit;
                 }
-                let Some(image) = state.planes(term.signal).filter(|raw| raw.len() <= 64) else {
+                // Subscribe to the physical slots, including any padding.
+                // A padding change can only cause an extra exact check.
+                // Bound the index size for waits on large memories.
+                let (extent, mask) = state.storage_planes(term.signal);
+                if extent > 128 {
                     scan.always[id / 64] |= bit;
                     break;
-                };
+                }
                 let mut add = |offset: usize, len: usize| {
                     for word in offset / 8..(offset + len).div_ceil(8) {
                         subscriptions.push((word, id / 64, bit));
                     }
                 };
-                add(term.signal.offset, image.len());
+                add(term.signal.offset, extent);
+                if let Some(offset) = mask {
+                    add(offset, extent);
+                }
                 if let Some(counter) = term.counter {
                     add(counter.offset, 4);
                 }

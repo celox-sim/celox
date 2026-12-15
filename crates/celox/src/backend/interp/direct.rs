@@ -13,6 +13,8 @@ mod frame;
 mod loops;
 mod objects;
 mod observer;
+#[cfg(target_endian = "little")]
+mod position;
 mod streams;
 mod testbench;
 use loops::Flow;
@@ -1293,7 +1295,7 @@ impl Eval<'_> {
             }));
         }
         #[cfg(target_endian = "little")]
-        if let Some(n) = self.word(lsb)
+        if let Some(n) = self.position_word(lsb)
             && (!lsb.signed || n >> (lsb.width - 1) == 0)
         {
             return Ok(usize::try_from(n)
@@ -1643,6 +1645,11 @@ impl Eval<'_> {
                 data
             }
             Op::Const(value, mask) if mask.is_zero() => value.to_u64()?,
+            Op::Binary(op @ (BinaryOp::EqCase | BinaryOp::NeCase), a, b)
+                if let Some(unknown) = self.parity_unknown(a, b) =>
+            {
+                u64::from(unknown == (*op == BinaryOp::EqCase))
+            }
             Op::Binary(op, a, b) => {
                 let lhs = self.word(a)?;
                 let rhs = self.word(b)?;
@@ -1673,7 +1680,7 @@ impl Eval<'_> {
             Op::ElementOffset(a, ..) | Op::Window(a, ..) if e.width == a.width => self.word(a)?,
             Op::Select(a, start) => self.selected_word(a, *start, e.width)?,
             Op::Slice(a, index) => {
-                let n = self.word(index)?;
+                let n = self.position_word(index)?;
                 if index.signed && n >> (index.width - 1) != 0 {
                     return None;
                 }
@@ -2379,7 +2386,37 @@ impl Eval<'_> {
         Ok(())
     }
 
-    /// True propagates a break through enclosing blocks and branches.
+    // Return None if the assignment needs ordinary expression evaluation.
+    // A wire or constant part-select can copy X/Z bits without building
+    // big integer planes. Read both planes before writing either of them.
+    #[cfg(target_endian = "little")]
+    fn copy_lane(&mut self, target: SignalRef, e: &Expr) -> Option<()> {
+        if e.width != target.width || target.array_layout.is_some() {
+            return None;
+        }
+        let (src, bit) = match &e.op {
+            Op::Select(src, bit) => (src.as_ref(), *bit),
+            Op::Read(_) => (e, 0),
+            _ => return None,
+        };
+        let Op::Read(i) = src.op else { return None };
+        if self.signals[i].width != src.width {
+            return None;
+        }
+        let (value, mask) = self.lane_bits(i, bit, e.width)?;
+        let bytes = get_byte_size(e.width);
+        celox_runtime::backend::SimBackend::mark_vcd_range(self.backend, target.offset, bytes);
+        let image = &mut self.backend.memory.as_mut_bytes()[target.offset..];
+        let data = if target.is_4state && self.backend.four_state {
+            image[bytes..bytes * 2].copy_from_slice(&mask.to_le_bytes()[..bytes]);
+            value
+        } else {
+            value & !mask
+        };
+        image[..bytes].copy_from_slice(&data.to_le_bytes()[..bytes]);
+        Some(())
+    }
+
     fn statement(&mut self, stmt: &Stmt, mut pending: Option<&mut Vec<Write>>) -> Exec<Flow> {
         match stmt {
             #[cfg(target_endian = "little")]
@@ -2389,6 +2426,9 @@ impl Eval<'_> {
                     && self.references.is_empty()
                     && self.signals[*i].width <= 64 =>
             {
+                if self.copy_lane(self.signals[*i], e).is_some() {
+                    return Ok(Flow::Next);
+                }
                 if let Some(value) = self.word(e) {
                     self.backend.set(self.signals[*i], value);
                 } else {
@@ -2633,14 +2673,15 @@ impl Program {
                 .peek()
                 .map_or(self.comb.len(), |(_, group)| group.range.start);
             while let Some(index) = self.cache.next(cursor, end) {
-                if self.cache.copy_scalar(index, eval.backend)
-                    || eval.combinational(index, &self.comb[index])?
-                {
+                let copied = self.cache.copy_scalar(index, eval.backend);
+                if copied || eval.combinational(index, &self.comb[index])? {
                     #[cfg(hotspot_jit)]
                     {
                         evaluated += 1;
                     }
-                    self.cache.completed(index, eval.backend);
+                    if !copied {
+                        self.cache.completed(index, eval.backend);
+                    }
                 }
                 cursor = index + 1;
             }
