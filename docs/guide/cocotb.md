@@ -129,16 +129,32 @@ celox run tb.sv --top tb --coverage-report coverage.json
 languages. Both languages support `--backend native|tiered|interpreter|cranelift|wasm`
 (default: tiered; native when `--compile-only`, a native image, `--build-cache-dir` or an
 IR dump is requested). Tiered starts interpreted and adopts compiled code at a scheduler
-safe point while preserving pending events. The default `--jit auto` selects
-hotspot JIT for native x86-64 and AArch64 tiered runs with one simulation thread and no force targets
-or native block profiling. It compiles frequently executed groups and keeps cold
-work interpreted. Other configurations retain whole-image tiering.
+safe point while preserving pending events. The default `--jit auto` uses direct startup for eligible
+single-thread tiered runs on native x86-64 and AArch64. The interpreter starts
+from the frontend plan. After 16 interpreted evaluations, a background worker
+prioritizes compiling the entire time loop, including the scheduler and its
+kernels, when it can run on the live state layout. For designs that need
+host services, the worker can compile individual entries. Generated code
+controls branches, loop exits and suspension points. It calls the simulation
+runtime for operations such as heap access, observed writes and queued
+updates. These calls can still evaluate expressions in the direct runtime.
 
-Use `--jit whole-image` to select the previous compilation strategy, or
-`--jit hotspot` to require a supported hotspot configuration. The existing
-`--hotspot-jit` flag is an alias for `--jit hotspot`. Rust builders also default to
-hotspot JIT on the tiered backend (`SimulatorBuilder::hotspot_jit(false)` selects
-whole-image tiering).
+A direct build reports a binding failure without retrying the scheduled
+frontend. Explicit compiler features such as mixed-language linking,
+external DPI imports, native force targets, profiling and parallel simulation
+select a compiler-backed build up front. A short run can finish before
+the worker publishes code. Cancellation or a native compilation error
+leaves the current direct plan live.
+
+Use `--jit direct` to select direct startup on supported hotspot configurations,
+`--jit hotspot` for scheduled hotspot compilation, or `--jit whole-image` to
+compile the entire design. The `--hotspot-jit` flag aliases `--jit hotspot`.
+Rust's `build_tiered()` uses the same automatic policy. Explicit
+`hotspot_jit(true)` selects scheduled hotspots and `hotspot_jit(false)`
+selects whole-image compilation. For timed SystemVerilog, check
+`compiled_slots` in the final `CELOX_SCHEDULER` record from `--report` to see
+how many slots ran in the compiled scheduler.
+
 For example:
 
 ```sh

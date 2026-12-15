@@ -143,6 +143,14 @@ impl Context<'_> {
     /// Compute a signed distance from bit zero. Keep the index at its own
     /// width until after evaluation, then leave room for the subtraction.
     fn offset(&mut self, id: Option<SourceVarId>, lsb: &ConstExpr) -> Option<Expr> {
+        let mut saved;
+        let lsb = if self.sampling.enabled {
+            saved = lsb.clone();
+            self.sampled_index(&mut saved, &mut Vec::new())?;
+            &saved
+        } else {
+            lsb
+        };
         let var = id.and_then(|id| self.variables.get(&id));
         if let Some(index) = self.constant(lsb) {
             let bit = match var {
@@ -411,6 +419,29 @@ impl Context<'_> {
             }
             return Some(Stmt::Parallel(writes));
         }
+        // Preserve the analyzer's stride proof so independent byte enables
+        // in different clocked processes can share a memory.
+        if let Some((_, stride, _, access)) = dynamic_array_element_lvalue(
+            lhs,
+            self.variables,
+            self.names,
+            self.constants,
+            self.parameters,
+        ) && access.msb - access.lsb + 1 == width
+            // A power-of-two stride preserves the lane even on wraparound.
+            // For other strides the flattened position must also fit the
+            // analyzer's out-of-bounds sentinel plus this lane.
+            && (stride.is_power_of_two()
+                || (!offset.signed && var.width.checked_add(access.lsb).is_some_and(|last| {
+                    offset.width >= (usize::BITS - last.leading_zeros()) as usize
+                })))
+        {
+            offset = Expr {
+                width: offset.width,
+                signed: offset.signed,
+                op: Op::ElementOffset(Box::new(offset), stride, access.lsb),
+            };
+        }
         Some(Stmt::Store(index, offset, width, value))
     }
 
@@ -538,7 +569,7 @@ impl Context<'_> {
     }
 }
 
-fn capture_bound(
+pub(in crate::lowering) fn capture_bound(
     e: &mut ConstExpr,
     capture: &mut impl FnMut(&ConstExpr) -> Option<ConstExpr>,
 ) -> Option<()> {
@@ -546,7 +577,9 @@ fn capture_bound(
     match e {
         Literal(_) | Ident(_) => {}
         Function {
-            callee: sv::ir::Callee::Subroutine(_),
+            callee:
+                sv::ir::Callee::Subroutine(_)
+                | sv::ir::Callee::System(sv::ir::SystemFunction::TestPlusargs),
             ..
         } => *e = capture(e)?,
         Function { args, .. } => {

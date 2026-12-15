@@ -237,6 +237,22 @@ impl<'a> SimulatorBuilder<'a, crate::Simulation> {
 
     /// Builds a timed simulation using the interpreter backend.
     pub fn build_interpreter(
+        mut self,
+    ) -> Result<crate::Simulation<crate::backend::InterpBackend>, SimulatorError> {
+        if !matches!(
+            self.options.scheduler,
+            crate::SchedulerMode::Differential | crate::SchedulerMode::DifferentialRuns
+        ) {
+            self.options.emit_triggers = true;
+            self.options.host_edges = false;
+            let (backend, runtime, warnings, options, path, components) = self.interpreter(true)?;
+            return Self::start_simulation(backend, runtime, warnings, &options, path, components);
+        }
+        self.build_sir_interpreter()
+    }
+
+    /// Differential scheduling and hotspot tests need the compiled SIR units.
+    pub(crate) fn build_sir_interpreter(
         self,
     ) -> Result<crate::Simulation<crate::backend::InterpBackend>, SimulatorError> {
         self.build_with_backend(
@@ -252,11 +268,16 @@ impl<'a> SimulatorBuilder<'a, crate::Simulation> {
     pub fn build_tiered(
         mut self,
     ) -> Result<crate::Simulation<crate::backend::TieredBackend>, SimulatorError> {
-        let layout = crate::backend::tiered::tiered_layout_mode(self.vcd_path.is_some());
         self.native_file_calls = true;
-        // The interpreted tier shows the updates of its units when they
-        // end; the compiled one does too, so that both show the same.
         self.value_change_points = false;
+        if self.use_direct_jit() {
+            self.options.emit_triggers = true;
+            self.options.host_edges = false;
+            let (backend, runtime, warnings, options, path, components) =
+                self.tiered_backend(true)?;
+            return Self::start_simulation(backend, runtime, warnings, &options, path, components);
+        }
+        let layout = crate::backend::tiered::tiered_layout_mode(self.vcd_path.is_some());
         // The interpreter and hotspot tiers walk derived-tick plans, and
         // only a native image runs derived-edge units; it expands deferred
         // ones itself. Expanding every unit here copies the comb settle

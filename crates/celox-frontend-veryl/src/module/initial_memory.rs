@@ -71,7 +71,7 @@ pub(crate) fn visit_initial_statement(
     }
 }
 
-pub(super) fn has_initial_memory_effect(stmt: &Statement) -> bool {
+pub(crate) fn has_initial_memory_effect(stmt: &Statement) -> bool {
     let mut pending = vec![stmt];
     while let Some(stmt) = pending.pop() {
         match stmt {

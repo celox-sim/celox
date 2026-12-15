@@ -22,7 +22,7 @@ pub(super) fn append_children(
     config: &BuildConfig,
     four_state: bool,
     mode: Mode,
-    diagnostics: &mut Vec<crate::FrontendDiagnostic>,
+    diagnostics: &mut Binding,
 ) -> Option<()> {
     let mut resets = HashMap::default();
     let mut counts = HashMap::<StrId, (usize, usize)>::default();
@@ -30,6 +30,7 @@ pub(super) fn append_children(
         let Declaration::Inst(inst) = declaration else {
             continue;
         };
+        diagnostics.enter(inst.name, "instance");
         let Component::Module(child) = inst.component.as_ref() else {
             return None;
         };
@@ -37,6 +38,7 @@ pub(super) fn append_children(
             return None;
         }
         let (program, ports) = lower_module(child, config, four_state, mode, diagnostics)?;
+        diagnostics.enter(inst.name, "port connections");
         let first = plan.instances.len();
         let base = plan.append(&inst.name.to_string(), program);
         // Repeated names from generate blocks are addressed by their
@@ -65,8 +67,14 @@ pub(super) fn append_children(
                 width: plan.variables[target].width,
                 signed: expression_signed(&input.expr),
             };
+            let start = plan.sites.len();
+            let mut calls = Calls {
+                allow_events: true,
+                sites: std::mem::take(&mut plan.sites),
+                ..Default::default()
+            };
             let mut effects = Effects {
-                active: &mut Calls::default(),
+                active: &mut calls,
                 before: Vec::new(),
             };
             let value = adapter.coerce(
@@ -102,17 +110,27 @@ pub(super) fn append_children(
                     return None;
                 }
             }
+            plan.sites = std::mem::take(&mut effects.active.sites);
             let assignment = Stmt::Assign(target, value);
             plan.comb.push(if effects.before.is_empty() {
                 assignment
             } else {
                 effects.before.push(assignment);
-                adapter.connection(&input.expr, Stmt::Call(effects.before))?
+                adapter.connection(
+                    &input.expr,
+                    Stmt::Call(effects.before),
+                    plan.sites.len() != start,
+                )?
             });
         }
         for output in &inst.outputs {
             if output.dst.is_empty() {
                 continue;
+            }
+            // Port connections must stay static even when a neighbouring
+            // procedural driver uses runtime selection.
+            for dst in &output.dst {
+                crate::module::ports::check_output_destination(dst).ok()?;
             }
             let source = base + *ports.get(&output.id)?;
             let elements = child
@@ -152,15 +170,10 @@ impl Adapter<'_> {
     /// A dynamic function output in a connection writes only the selected
     /// lanes on each activation. Other lanes retain their previous values.
     /// Never exempt a connection with explicit feedback from cycle checks.
-    fn connection(&self, expr: &Expression, driver: Stmt) -> Option<Stmt> {
-        if !self.four_state
-            && let Expression::Term(f) = expr
-            && let Factor::FunctionCall(call) = f.as_ref()
-            && call
-                .outputs
-                .values()
-                .flatten()
-                .any(|dst| !crate::bitaccess::is_static_access(&dst.index, &dst.select))
+    fn connection(&self, expr: &Expression, driver: Stmt, emits: bool) -> Option<Stmt> {
+        if emits
+            || (!self.four_state
+                && matches!(expr,Expression::Term(f) if matches!(f.as_ref(),Factor::FunctionCall(call) if call.outputs.values().flatten().any(|dst| !crate::bitaccess::is_static_access(&dst.index, &dst.select)))))
         {
             let mut reads = crate::HashSet::default();
             let mut writes = crate::HashSet::default();

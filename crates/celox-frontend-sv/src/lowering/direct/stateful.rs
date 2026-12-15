@@ -102,12 +102,12 @@ pub(super) fn lower(
     observer(plan, inputs, body)
 }
 
-pub(super) fn random_comb(
+pub(super) fn observed_comb(
     ctx: &mut Context<'_>,
     plan: &mut Plan,
     process: &sv::ir::CombProcess,
     body: Stmt,
-    seed: u32,
+    seed: Option<u32>,
 ) -> Option<Stmt> {
     let tables = procedural::ModuleTables::new(ctx.module, SharedAlways::default());
     let mut warnings = Vec::new();
@@ -133,12 +133,71 @@ pub(super) fn random_comb(
         })
         .collect();
     inputs.sort_unstable();
-    let stream = Stmt::RandomStream {
-        state: slot(plan, "urandom_state", 33, false)?,
-        seed: Some(seed),
-        body: vec![body],
+    let body = if seed.is_some() {
+        Stmt::RandomStream {
+            state: slot(plan, "urandom_state", 33, false)?,
+            seed,
+            body: vec![body],
+        }
+    } else {
+        body
     };
-    observer(plan, inputs, stream)
+    observer(plan, inputs, body)
+}
+
+// Independent outputs can feed different points of the same combinational
+// graph. Project only pure assignment trees, never duplicate calls or split
+// a read after a procedural write.
+pub(super) fn partition(stmt: &Stmt) -> Option<Vec<Stmt>> {
+    fn pure(expr: &Expr) -> bool {
+        match &expr.op {
+            Op::Const(..) | Op::Read(_) => true,
+            Op::Unary(_, a) | Op::Select(a, _) => pure(a),
+            Op::Binary(_, a, b) | Op::Slice(a, b) => pure(a) && pure(b),
+            Op::Mux(c, a, b) => pure(c) && pure(a) && pure(b),
+            Op::Concat(parts) => parts.iter().all(pure),
+            _ => false,
+        }
+    }
+    fn project(body: &[Stmt], dest: usize) -> Option<Vec<Stmt>> {
+        let mut result = Vec::new();
+        for s in body {
+            match s {
+                Stmt::Assign(i, e) if pure(e) => {
+                    if *i == dest {
+                        result.push(s.clone());
+                    }
+                }
+                Stmt::Block(b) => result.extend(project(b, dest)?),
+                Stmt::If(c, a, b) if pure(c) => {
+                    let a = project(a, dest)?;
+                    let b = project(b, dest)?;
+                    if !a.is_empty() || !b.is_empty() {
+                        result.push(Stmt::If(c.clone(), a, b));
+                    }
+                }
+                _ => return None,
+            }
+        }
+        Some(result)
+    }
+    let mut reads = HashSet::default();
+    let mut writes = std::collections::BTreeSet::new();
+    stmt.visit(
+        &mut |i| {
+            reads.insert(i);
+        },
+        &mut |i| {
+            writes.insert(i);
+        },
+    );
+    if writes.len() < 2 || writes.iter().any(|v| reads.contains(v)) {
+        return None;
+    }
+    writes
+        .into_iter()
+        .map(|dest| project(std::slice::from_ref(stmt), dest).map(Stmt::Block))
+        .collect()
 }
 
 pub(super) fn observer(
@@ -158,7 +217,12 @@ pub(super) fn observer(
     Some(Stmt::OnChange(inputs, vec![body], Some(base)))
 }
 
-pub(super) fn slot(plan: &mut Plan, name: &str, width: usize, is_4state: bool) -> Option<usize> {
+pub(in crate::lowering) fn slot(
+    plan: &mut Plan,
+    name: &str,
+    width: usize,
+    is_4state: bool,
+) -> Option<usize> {
     let index = plan.variables.len();
     plan.variables.push(VariableInfo {
         id: SourceVarId(index.try_into().ok()?),

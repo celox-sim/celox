@@ -305,6 +305,38 @@ impl Ff<'_, '_> {
     }
 }
 
+/// Collect calls in the process, including defaults evaluated at the call
+/// site and subroutines that inherit its clock (IEEE 1800-2023 16.14.6).
+pub(in crate::lowering) fn history_calls(
+    module: &ProcModule<'_>,
+    body: &[sv::ir::Stmt],
+) -> (Vec<(sv::ir::Callee, Vec<Option<sv::ir::Expr>>)>, usize) {
+    let mut calls = Vec::new();
+    for stmt in body {
+        stmt.walk(&mut |stmt| stmt_calls(stmt, &mut calls));
+    }
+    // The calls after these are in subroutines the body calls.
+    let body_calls = calls.len();
+    let mut visited = HashSet::default();
+    let mut index = 0;
+    let mut seen_defaults = super::super::procedural::SeenDefaults::default();
+    while index < calls.len() {
+        if let (sv::ir::Callee::Subroutine(name), args) = calls[index].clone()
+            && let Some(subroutine) = module.subroutine(&name).cloned()
+        {
+            // The defaults of omitted arguments run at the call.
+            default_calls(&subroutine, &args, &mut calls, &mut seen_defaults);
+            if visited.insert(name) {
+                for stmt in &subroutine.body {
+                    stmt.walk(&mut |stmt| stmt_calls(stmt, &mut calls));
+                }
+            }
+        }
+        index += 1;
+    }
+    (calls, body_calls)
+}
+
 /// The depth and the gate of a `$past` call, or of the comparison a
 /// value change function makes with the previous tick.
 pub(in crate::lowering) fn past_depth_and_gate(
@@ -341,29 +373,7 @@ pub(in crate::lowering) fn allocate_history(
     let mut history: Vec<History> = Vec::new();
     let mut registers = Vec::new();
     use sv::ir::SystemFunction;
-    let mut calls = Vec::new();
-    for stmt in body {
-        stmt.walk(&mut |stmt| stmt_calls(stmt, &mut calls));
-    }
-    // The calls after these are in subroutines the body calls.
-    let body_calls = calls.len();
-    let mut visited = HashSet::default();
-    let mut index = 0;
-    let mut seen_defaults = super::super::procedural::SeenDefaults::default();
-    while index < calls.len() {
-        if let (sv::ir::Callee::Subroutine(name), args) = calls[index].clone()
-            && let Some(subroutine) = module.subroutine(&name).cloned()
-        {
-            // The defaults of omitted arguments run at the call.
-            default_calls(&subroutine, &args, &mut calls, &mut seen_defaults);
-            if visited.insert(name) {
-                for stmt in &subroutine.body {
-                    stmt.walk(&mut |stmt| stmt_calls(stmt, &mut calls));
-                }
-            }
-        }
-        index += 1;
-    }
+    let (calls, body_calls) = history_calls(module, body);
     for (position, (callee, args)) in calls.into_iter().enumerate() {
         let sv::ir::Callee::System(
             function @ (SystemFunction::Past

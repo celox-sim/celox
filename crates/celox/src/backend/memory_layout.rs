@@ -66,8 +66,8 @@ impl LayoutSource<AbsoluteAddr> for OptimizedSir {
     }
 }
 
-fn declared_strided_array_layouts(
-    program: &OptimizedSir,
+pub(crate) fn declared_strided_array_layouts(
+    program: &crate::ir::RuntimeProgram,
 ) -> HashMap<AbsoluteAddr, UnpackedArrayLayout> {
     let mut layouts = HashMap::default();
     for (&address, metadata) in &program.design.state_objects {
@@ -89,10 +89,6 @@ fn declared_strided_array_layouts(
                 plane_size: element_stride * element_count,
             },
         );
-    }
-    for (&alias, &canonical) in program.layout_requirements.state_aliases() {
-        layouts.remove(&alias);
-        layouts.remove(&canonical);
     }
     layouts
 }
@@ -147,7 +143,11 @@ fn supports_strided_access(
 pub(crate) fn collect_strided_array_layouts(
     program: &OptimizedSir,
 ) -> HashMap<AbsoluteAddr, UnpackedArrayLayout> {
-    let mut candidates = declared_strided_array_layouts(program);
+    let mut candidates = declared_strided_array_layouts(&program.runtime);
+    for (&alias, &canonical) in program.layout_requirements.state_aliases() {
+        candidates.remove(&alias);
+        candidates.remove(&canonical);
+    }
 
     // Testbench bytecode addresses state through packed logical bit offsets.
     // Keep every directly observed array packed so dynamic indices do not

@@ -331,15 +331,19 @@ impl<B: SimBackend> SimulationState<B> {
             native: None,
             shows_updates: false,
         };
-        state.stats.kernels = (0..state.model.processes.len())
-            .map(|index| match state.model.kernel_fallback.get(index) {
-                Some(None) if state.model.scheduler.is_some() => KernelSchedule::Compiled,
+        state.refresh_kernel_stats();
+        state.synchronize_event_values(backend);
+        state
+    }
+
+    fn refresh_kernel_stats(&mut self) {
+        self.stats.kernels = (0..self.model.processes.len())
+            .map(|index| match self.model.kernel_fallback.get(index) {
+                Some(None) if self.model.scheduler.is_some() => KernelSchedule::Compiled,
                 Some(Some(reason)) => KernelSchedule::Reference(reason.clone()),
                 _ => KernelSchedule::Reference("the design has no compiled scheduler".into()),
             })
             .collect();
-        state.synchronize_event_values(backend);
-        state
     }
 
     /// Settle host writes at the current time, then advance to the next time
@@ -351,6 +355,22 @@ impl<B: SimBackend> SimulationState<B> {
         E: SimulationExecutor<Backend = B>,
     {
         self.step_until(executor, u64::MAX)
+    }
+
+    // Install only the scheduler bindings. The event queue, waiters,
+    // clock state and pending updates still belong to the live simulation.
+    fn adopt_scheduler(&mut self, backend: &B) -> bool {
+        if self.model.scheduler.is_some() {
+            return false;
+        }
+        let Some(model) = backend.published_schedule() else {
+            return false;
+        };
+        let resolved = ResolvedSchedule::resolve(backend, model);
+        self.model.scheduler = resolved.scheduler;
+        self.model.kernel_fallback = resolved.kernel_fallback;
+        self.refresh_kernel_stats();
+        self.model.scheduler.is_some()
     }
 
     /// Like [`Self::step`], but run no time after `limit`: settle host
@@ -370,6 +390,7 @@ impl<B: SimBackend> SimulationState<B> {
         let mut native_rounds = 0u64;
         let mut host_only = false;
         // The observed signals do not change during the loop.
+        self.adopt_scheduler(executor.backend());
         let observable = !self.observation_needs_reference();
         while self.compiles_slots()
             && observable
@@ -539,10 +560,12 @@ impl<B: SimBackend> SimulationState<B> {
         E: SimulationExecutor<Backend = B>,
         O: StepObserver<E>,
     {
-        let resident = !observer.reads_scheduling_state() && self.may_stay_resident();
-        // The observed signals do not change during the loop.
-        let compiles = self.compiles_slots() && !self.observation_needs_reference();
-        let waiting_kernels = self
+        // Observations remain fixed, but a newly published scheduler may
+        // let the run keep its queues resident across multiple slots.
+        self.adopt_scheduler(executor.backend());
+        let mut resident = !observer.reads_scheduling_state() && self.may_stay_resident();
+        let mut compiles = self.compiles_slots() && !self.observation_needs_reference();
+        let mut waiting_kernels = self
             .model
             .scheduler
             .as_ref()
@@ -553,6 +576,11 @@ impl<B: SimBackend> SimulationState<B> {
             }
             if observer.interrupts(self) {
                 return self.leave_resident(executor, Ok(false));
+            }
+            if !compiles && self.adopt_scheduler(executor.backend()) {
+                compiles = self.compiles_slots() && !self.observation_needs_reference();
+                waiting_kernels = self.model.scheduler.as_ref().unwrap().wait_kernels;
+                resident = !observer.reads_scheduling_state() && self.may_stay_resident();
             }
             // A process the scheduler does not run waits: the slot stays in
             // the reference loop. Test that first, as designs with such

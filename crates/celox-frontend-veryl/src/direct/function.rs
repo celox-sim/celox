@@ -116,12 +116,23 @@ impl Adapter<'_> {
         value: &mut Expr,
     ) -> Option<()> {
         if effects.preserve(from, value).is_none() {
-            let Op::Read(slot) = value.op else {
-                return None;
+            // The operand can be a slice, a comparison, or a computed
+            // multidimensional address. Capture the value at its own width.
+            let slot = latch::temporary(
+                self,
+                effects.active.locals.as_mut()?,
+                value.width,
+                self.four_state,
+            );
+            let old = std::mem::replace(&mut value.op, Op::Read(slot));
+            let sampled = Expr {
+                width: value.width,
+                signed: value.signed,
+                op: old,
             };
-            let (save, saved) = self.snapshot(effects.active, slot)?;
-            effects.before.insert(from, save);
-            *value = saved;
+            effects
+                .before
+                .insert(from, Stmt::Blocking(Box::new(Stmt::Assign(slot, sampled))));
         }
         Some(())
     }
@@ -339,7 +350,7 @@ impl Adapter<'_> {
         })
     }
 
-    fn copy_out(
+    pub(super) fn copy_out(
         &self,
         source: VarId,
         dst: &[AssignDestination],
@@ -394,22 +405,24 @@ impl Adapter<'_> {
             let width = access.width;
             self.writes(vec![(slot, access)], width, resize(width)?)?
         } else {
-            self.drive(dst, false, resize)?
+            if dst.len() > 1 && self.ordered_selects(dst) {
+                self.drive_ordered(dst, active, |w, _| Some((Vec::new(), resize(w)?)))?
+            } else {
+                self.drive(dst, false, resize)?
+            }
         };
-        block.push(self.store(dst, stmt)?);
+        let store = self.store(dst, stmt)?;
+        let deferred = matches!(dst,[d] if !self.local(d.id) && !crate::bitaccess::is_static_access(&d.index,&d.select));
+        block.push(if deferred {
+            Stmt::CopyOut(Box::new(store))
+        } else {
+            store
+        });
         block.extend(restore);
         Some(())
     }
 
-    pub(super) fn call(
-        &self,
-        call: &FunctionCall,
-        destination: Option<&[AssignDestination]>,
-        active: &mut Calls,
-    ) -> Option<Stmt> {
-        if active.stack.contains(&call.id) {
-            return None;
-        }
+    pub(super) fn call_inputs(&self, call: &FunctionCall, active: &mut Calls) -> Option<Vec<Stmt>> {
         let function = self.module.functions.get(&call.id)?;
         let body = function.get_function(call.index.as_deref().unwrap_or_default())?;
         let mut inputs = Effects {
@@ -446,7 +459,38 @@ impl Adapter<'_> {
                 .before
                 .push(Stmt::Blocking(Box::new(Stmt::Assign(slot, rhs))));
         }
-        let mut block = self.protect_inputs(inputs.active, inputs.before)?;
+        self.protect_inputs(inputs.active, inputs.before)
+    }
+
+    pub(super) fn clear_locals(&self, fresh: &[usize], block: &mut Vec<Stmt>) {
+        for &slot in fresh {
+            let variable = &self.variables[slot];
+            let bits = if variable.is_4state && self.four_state {
+                (num_bigint::BigUint::from(1u8) << variable.width) - 1u8
+            } else {
+                Default::default()
+            };
+            let initial = Expr {
+                width: variable.width,
+                signed: variable.signed,
+                op: Op::Const(bits.clone(), bits),
+            };
+            block.push(Stmt::Blocking(Box::new(Stmt::Assign(slot, initial))));
+        }
+    }
+
+    pub(super) fn call(
+        &self,
+        call: &FunctionCall,
+        destination: Option<&[AssignDestination]>,
+        active: &mut Calls,
+    ) -> Option<Stmt> {
+        if active.stack.contains(&call.id) {
+            return None;
+        }
+        let function = self.module.functions.get(&call.id)?;
+        let body = function.get_function(call.index.as_deref().unwrap_or_default())?;
+        let mut block = self.call_inputs(call, active)?;
         // Re-entry from an actual is finite syntax. Re-entry from the
         // function body would recursively inline the same declaration.
         active.stack.push(call.id);
@@ -478,20 +522,7 @@ impl Adapter<'_> {
         }
         fresh.sort_unstable();
         fresh.dedup();
-        for &slot in &fresh {
-            let variable = &self.variables[slot];
-            let bits = if variable.is_4state && self.four_state {
-                (num_bigint::BigUint::from(1u8) << variable.width) - 1u8
-            } else {
-                Default::default()
-            };
-            let initial = Expr {
-                width: variable.width,
-                signed: variable.signed,
-                op: Op::Const(bits.clone(), bits),
-            };
-            block.push(Stmt::Blocking(Box::new(Stmt::Assign(slot, initial))));
-        }
+        self.clear_locals(&fresh, &mut block);
         block.extend(statements);
         for (path, actual) in &call.outputs {
             let id = *body.arg_map.get(path)?;

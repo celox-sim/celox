@@ -198,6 +198,15 @@ endmodule"#;
     let mut target = Simulation::from_sv_sources(vec![(source, Path::new("strings.sv"))], "Top")
         .build_native()
         .unwrap();
+    // The two children are suspended at distinct iterations of a counted
+    // loop. A native resume point must identify the same child in the
+    // interpreter, including its own captured string.
+    target.run_until(1).unwrap();
+    source_sim
+        .load_state(&bytes(&target.save_state().unwrap()))
+        .unwrap();
+    source_sim.run_until(6).unwrap();
+    assert_eq!(source_sim.get(source_sim.signal("q")), 7u8.into());
     for _ in 0..3 {
         target.load_state(&file).unwrap();
         target.run_until(6).unwrap();
@@ -280,9 +289,12 @@ endmodule"#;
     restored.load_state(&file).unwrap();
     let captured = bytes(&restored.save_state().unwrap());
     assert_eq!(
-        captured.schedule.unwrap().processes.nba_queue,
+        captured.schedule.as_ref().unwrap().processes.nba_queue,
         file.schedule.as_ref().unwrap().processes.nba_queue
     );
+    source_sim.load_state(&captured).unwrap();
+    source_sim.run_until(3).unwrap();
+    assert_eq!(source_sim.get(source_sim.signal("same")), 1u8.into());
     let snapshot = restored.checkpoint().unwrap().to_bytes().unwrap();
     let mut rebound = build().build_native().unwrap();
     // SAFETY: snapshot is the complete, unmodified checkpoint of this design and build.
@@ -401,12 +413,12 @@ endmodule"#;
 #[test]
 fn wide_four_state_locals_and_child_random_streams_cross_to_interpreter() {
     let source = r#"`timescale 1ns/1ns
-module Top(output int q, output int r);
+module Top(output int q, output int r, output int bounded);
  initial begin
    automatic logic [69:0] value=70'bx;
    fork
      begin #3; q=(value === 70'bx); end
-     begin #4; r=$urandom; end
+     begin #4; r=$urandom; bounded=$urandom_range(42, 10); end
    join
  end
 endmodule"#;
@@ -424,6 +436,10 @@ endmodule"#;
     target.load_state(&file).unwrap();
     target.run_until(5).unwrap();
     assert_eq!(target.get(target.signal("q")), 1u8.into());
+    assert_eq!(
+        target.get(target.signal("bounded")),
+        origin.get(origin.signal("bounded"))
+    );
     assert_eq!(
         target.get(target.signal("r")),
         origin.get(origin.signal("r"))

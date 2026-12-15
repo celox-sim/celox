@@ -97,6 +97,8 @@ pub struct Simulator<B: SimBackend = crate::DefaultBackend> {
     // Temporarily detached while advancing the simulator. Keep the queue
     // in place instead of copying its entire state at every clock edge.
     pub(crate) component_simulation: Option<Box<celox_runtime::SimulationState<B>>>,
+    /// Direct TB kernels use the host event queue for compiled-mode edges.
+    pub(crate) scheduled_tb_edges: bool,
     /// Generated TB scheduler unit runs, host edge batches and host
     /// statement services, which tests take.
     #[cfg(test)]
@@ -181,6 +183,14 @@ impl<B: SimBackend> Simulator<B> {
         program: RuntimeProgram,
         warnings: Vec<CompilationWarning>,
     ) -> Self {
+        Self::with_shared_program(backend, program.into(), warnings)
+    }
+
+    pub(crate) fn with_shared_program(
+        backend: B,
+        program: crate::ir::SharedRuntime,
+        warnings: Vec<CompilationWarning>,
+    ) -> Self {
         let mut sim = Self::with_backend_and_program_for_simulation(backend, program, warnings);
         // Simulator does not execute initial kernels. Release combinational
         // time-zero gates that would otherwise wait forever for them.
@@ -259,6 +269,7 @@ impl<B: SimBackend> Simulator<B> {
             timestamped_reports,
             components: Default::default(),
             component_simulation: None,
+            scheduled_tb_edges: false,
             #[cfg(test)]
             tb_counters: (0, 0, 0),
             runtime_events,

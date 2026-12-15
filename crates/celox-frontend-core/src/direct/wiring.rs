@@ -37,7 +37,7 @@ impl Plan {
                 _ => {}
             }
         }
-        let changed = !rewrites.is_empty();
+        let mut changed = !rewrites.is_empty();
         for (i, part, value) in rewrites {
             let stmt = match (&mut self.comb[i], part) {
                 (Stmt::Parallel(parts), Some(j)) => &mut parts[j],
@@ -51,22 +51,35 @@ impl Plan {
         // A masked prefix dependency may read several previous lanes.
         // Execute stores in order only if every read of the destination
         // has already been defined by the preceding stores.
-        if changed {
-            for (i, stmt) in self.comb.iter_mut().enumerate() {
-                if degree[i] != 0
-                    && let Stmt::Parallel(parts) = stmt
-                    && parts.iter().all(|s| matches!(s, Stmt::Store(..)))
-                {
-                    let block = Stmt::Block(std::mem::take(parts));
-                    if block.retains(&self.variables) {
-                        let Stmt::Block(body) = block else {
-                            unreachable!()
-                        };
-                        *parts = body;
-                    } else {
-                        *stmt = block;
+        for (i, stmt) in self.comb.iter_mut().enumerate() {
+            if degree[i] != 0
+                && let Stmt::Parallel(parts) = stmt
+                && parts.iter().all(|s| matches!(s, Stmt::Store(..)))
+            {
+                // Generated prefix chains can propagate from either end.
+                // The stores cover disjoint constant ranges. Only serialize
+                // them if each read sees a fully defined range.
+                let mut block = Stmt::Block(std::mem::take(parts));
+                if block.retains(&self.variables) {
+                    let Stmt::Block(body) = &mut block else {
+                        unreachable!()
+                    };
+                    let mut descending = body.clone();
+                    descending.sort_by_cached_key(|s| {
+                        std::cmp::Reverse(match s {
+                            Stmt::Store(_, expr, width, _) => expr.store_range(*width),
+                            _ => unreachable!(),
+                        })
+                    });
+                    let candidate = Stmt::Block(descending);
+                    if candidate.retains(&self.variables) {
+                        *parts = std::mem::take(body);
+                        continue;
                     }
+                    block = candidate;
                 }
+                *stmt = block;
+                changed = true;
             }
         }
         if !self.processes.is_empty() || self.comb.iter().any(|s| matches!(s, Stmt::OnChange(..))) {

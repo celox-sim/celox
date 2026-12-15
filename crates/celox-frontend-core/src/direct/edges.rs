@@ -66,7 +66,29 @@ impl Plan {
             }
         }
         let mut waited = vec![false; n];
-        for process in &mut self.processes {
+        let mut aliases: Vec<_> = (0..n).collect();
+        let mut copies = Vec::new();
+        let mut listeners = HashMap::<_, Vec<(usize, bool)>>::default();
+        for (id, process) in self.processes.iter_mut().enumerate() {
+            // Collapsing a net copy must retain the source clock's priority
+            // over its fanout. Group only ordinary single-edge listeners.
+            if process.program.is_none()
+                && process.kind == celox_design::ProcessKind::Regular
+                && matches!(process.actions.first(), Some(super::Action::Wait(0)))
+                && let [terms] = process.waits.as_slice()
+                && let [(signal, edge)] = terms.as_slice()
+                && *edge != celox_design::CounterKind::Changes
+                // A collapsed input port already denotes the caller's net.
+                // Only local continuous copies introduce another update.
+                && (*signal == roots[*signal] || !self.variables[*signal].var_kind.is_port())
+                && !procedural[roots[*signal]]
+            {
+                let root = roots[*signal];
+                listeners
+                    .entry((root, *edge))
+                    .or_default()
+                    .push((id, *signal != root));
+            }
             let edge_waits: HashSet<_> = process
                 .actions
                 .iter()
@@ -86,9 +108,47 @@ impl Plan {
                     // Level waits read the settled copy. Monitor registrations
                     // also need the counter on the variable passed to the host.
                     if !procedural[root] && edge_waits.contains(&site) {
-                        *signal = root;
+                        if root != *signal {
+                            copies.push(*signal);
+                            aliases[*signal] = root;
+                            *signal = root;
+                        }
                     }
                     waited[root] = true;
+                }
+            }
+            // Another ready process can wake this one before the next
+            // settle copies the driver to the port. Its reads must see
+            // the value that woke it, even for a pulse between settles.
+            if !copies.is_empty() {
+                process.bind_wait_sources(&aliases);
+                for i in copies.drain(..) {
+                    aliases[i] = i;
+                }
+            }
+        }
+        // Keep declaration order within each tier and leave all unrelated
+        // slots (including program and callable indices) untouched.
+        for group in listeners.values() {
+            if !group.windows(2).any(|pair| pair[0].1 && !pair[1].1) {
+                continue;
+            }
+            let mut source = 0;
+            let mut copy = group.iter().filter(|(_, copied)| !copied).count();
+            let mut dest: Vec<_> = group
+                .iter()
+                .map(|&(_, copied)| {
+                    let next = if copied { &mut copy } else { &mut source };
+                    let slot = *next;
+                    *next += 1;
+                    slot
+                })
+                .collect();
+            for i in 0..group.len() {
+                while dest[i] != i {
+                    let j = dest[i];
+                    self.processes.swap(group[i].0, group[j].0);
+                    dest.swap(i, j);
                 }
             }
         }
@@ -416,6 +476,36 @@ mod tests {
             width: 1,
             signed: false,
             op: Op::Read(i),
+        }
+    }
+
+    #[test]
+    fn collapsing_clock_copies_keeps_port_listeners_in_place() {
+        use crate::direct::{Action, Process};
+        use celox_design::CounterKind;
+
+        let mut plan = plan(3);
+        plan.variables[1].var_kind = VariableKind::Input;
+        plan.comb = vec![Stmt::Assign(1, read(0)), Stmt::Assign(2, read(0))];
+        for signal in [1, 2, 0] {
+            plan.processes.push(Process {
+                sv_index: Some(signal),
+                deadline: None,
+                assertion: false,
+                program: None,
+                frame: None,
+                origin: Default::default(),
+                kind: Default::default(),
+                actions: vec![Action::Wait(0)],
+                repeats: true,
+                waits: vec![vec![(signal, CounterKind::Rises)]],
+            });
+        }
+        plan.declare_waited_inputs();
+        let order: Vec<_> = plan.processes.iter().map(|p| p.sv_index.unwrap()).collect();
+        assert_eq!(order, [1, 0, 2]);
+        for process in &plan.processes {
+            assert_eq!(process.waits[0], [(0, CounterKind::Rises)]);
         }
     }
 

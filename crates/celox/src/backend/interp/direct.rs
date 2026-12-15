@@ -1,0 +1,2693 @@
+//! Execute typed frontend expressions against the normal simulation image.
+//! Processes keep their continuation in the image, so the runtime can use
+//! its existing delay queue, event detection and checkpoint machinery.
+
+#[cfg(hotspot_jit)]
+mod jit;
+#[cfg(hotspot_jit)]
+pub(super) use jit::Compilation;
+mod arrays;
+mod containers;
+mod frame;
+mod loops;
+mod objects;
+mod observer;
+mod streams;
+mod testbench;
+use loops::Flow;
+
+use super::*;
+use crate::ir::{FrontendLookup, InstancePath, RuntimeDesign, RuntimeProgram, SourceAddr};
+use celox_design::{
+    BinaryOp, ElaboratedDesign, InitialStateValue, InstanceId, ModuleId, ProcessSlots,
+    ProcessStatus, RuntimeEventKind, RuntimeSchema, StateObjectId, UnaryOp, VarAtomBase,
+};
+use celox_frontend_core::direct::{Action, Expr, Input, Op, Plan, Process, Sample, Stmt};
+use celox_state_layout::{LayoutInput, LayoutSource, MemoryLayoutMode, StateObjectLayout};
+use observer::Observer;
+
+// Keep every significant bit through rounding. The ordinary floating
+// point ALU accepts and returns only a single machine word.
+fn wide_real(
+    value: SIRValue,
+    op: celox_design::FloatUnaryOp,
+    precision: celox_design::FloatPrecision,
+) -> SIRValue {
+    use celox_design::{FloatPrecision as P, FloatUnaryOp as U};
+    use num_bigint::BigInt;
+    use num_traits::FromPrimitive;
+    let known = &value.payload ^ (&value.payload & value.mask);
+    match op {
+        U::FromSigned { width } | U::FromUnsigned { width } => {
+            let negative = matches!(op, U::FromSigned { .. }) && known.bit(width as u64 - 1);
+            let mut integer = BigInt::from(known);
+            if negative {
+                integer -= BigInt::from(1u8) << width;
+            }
+            // num-bigint handles midpoint ties and overflow to infinity.
+            // Convert directly to the requested precision to avoid double rounding.
+            match precision {
+                P::F32 => SIRValue::new(integer.to_f32().unwrap().to_bits()),
+                P::F64 => SIRValue::new(integer.to_f64().unwrap().to_bits()),
+            }
+        }
+        U::ToSigned { width, round } | U::ToUnsigned { width, round } => {
+            let bits = known.iter_u64_digits().next().unwrap_or_default();
+            let real = match precision {
+                P::F32 => f64::from(f32::from_bits(bits as u32)),
+                P::F64 => f64::from_bits(bits),
+            };
+            let rounded = if round { real.round() } else { real.trunc() };
+            let integer = BigInt::from_f64(rounded).unwrap_or_default();
+            // Mask after rounding so negatives wrap at the destination width.
+            let bits = integer & BigInt::from(low_mask(width));
+            SIRValue::new(bits.into_parts().1)
+        }
+        _ => unreachable!("only integer conversions have a wide floating point operand"),
+    }
+}
+
+/// Retain the range of possible levels on either side of a bidirectional
+/// switch whose strength is at least the other side's weakest drive.
+fn resolve_channel(a: (u8, u8), b: (u8, u8)) -> (u8, u8) {
+    let weakest = |(lo, hi): (u8, u8)| {
+        if hi < 8 {
+            hi
+        } else if lo >= 8 {
+            15 - lo
+        } else {
+            7
+        }
+    };
+    let survivors = |(lo, hi): (u8, u8), limit: u8| {
+        let zeros = lo <= limit;
+        let ones = hi >= 15 - limit;
+        (
+            if zeros {
+                lo
+            } else if ones {
+                lo.max(15 - limit)
+            } else {
+                15
+            },
+            if ones {
+                hi
+            } else if zeros {
+                hi.min(limit)
+            } else {
+                0
+            },
+        )
+    };
+    let left = survivors(a, weakest(b));
+    let right = survivors(b, weakest(a));
+    (left.0.min(right.0), left.1.max(right.1))
+}
+
+struct Storage<'a>(&'a RuntimeProgram);
+
+impl LayoutSource<AbsoluteAddr> for Storage<'_> {
+    fn layout_input(&self, mode: MemoryLayoutMode) -> LayoutInput<AbsoluteAddr> {
+        LayoutInput {
+            state_objects: self
+                .0
+                .design
+                .state_objects
+                .iter()
+                .map(|(&address, var)| StateObjectLayout {
+                    address,
+                    width: var.width,
+                    is_4state: var.is_4state,
+                })
+                .collect(),
+            num_events: self.0.design.events.ordered_events.len(),
+            runtime_event_sites: self.0.runtime_schema.runtime_event_sites.clone(),
+            working_addresses: Vec::new(),
+            sparse_addresses: Vec::new(),
+            unpacked_arrays: if mode == MemoryLayoutMode::ElementStrided {
+                let mut arrays =
+                    crate::backend::memory_layout::declared_strided_array_layouts(self.0);
+                // Small densely packed arrays fit in one native value. Leave
+                // padded or large RAMs in the element-addressable layout.
+                arrays.retain(|_, a| a.element_width != a.element_stride * 8 || a.plane_size > 512);
+                arrays
+            } else {
+                Default::default()
+            },
+            requirements: Default::default(),
+            ff_referenced_addresses: Default::default(),
+            lane_writers: Default::default(),
+            access_rank: Default::default(),
+            call_stack: None,
+        }
+    }
+}
+
+pub(super) struct Domain {
+    body: Arc<Vec<Stmt>>,
+    pending: Vec<Write>,
+    pub(super) sampled: bool,
+    superseded: std::collections::VecDeque<Vec<Write>>,
+}
+
+struct Nba {
+    site: usize,
+    value: SignalRef,
+    pending: Option<SignalRef>,
+    position: Option<celox_design::NbaPosition<SignalRef>>,
+    delay: Option<SignalRef>,
+    string_index: Option<SignalRef>,
+}
+
+// A single writer to an unobserved internal variable can stage its NBA
+// inline. A port or a second writer requires ordered publication. Include
+// combinational readers since they may feed a wait or a clock.
+fn inline_nbas(plan: &Plan) -> Vec<bool> {
+    use celox_frontend_core::VariableKind;
+    let mut flags: Vec<bool> = plan
+        .variables
+        .iter()
+        .map(|var| var.var_kind == VariableKind::Variable)
+        .collect();
+    let mut seen = vec![false; flags.len()];
+    for stmt in &plan.comb {
+        stmt.visit(&mut |v| flags[v] = false, &mut |_| {});
+    }
+    for &(clock, _) in &plan.ff {
+        flags[clock] = false;
+    }
+    for p in &plan.processes {
+        for &(signal, _) in p.waits.iter().flatten() {
+            flags[signal] = false;
+        }
+        if let Some(frame) = &p.frame {
+            for &(_, _, gate) in &frame.gates {
+                flags[gate] = false;
+            }
+        }
+        for action in &p.actions {
+            match action {
+                Action::Nonblocking(i, pos, _, _, delay, character, _) => {
+                    flags[*i] &= p.program.is_none()
+                        && p.frame.is_none()
+                        && character.is_none()
+                        && matches!((pos, delay), (Sample::Fixed(_), Sample::Fixed(0)))
+                        && !seen[*i];
+                    seen[*i] = true;
+                }
+                Action::Assign(i, _) => flags[*i] = false,
+                Action::Execute(stmt) => stmt.visit(&mut |_| {}, &mut |v| flags[v] = false),
+                _ => {}
+            }
+        }
+    }
+    flags
+}
+
+struct Kernel {
+    process: Process,
+    signed_random: Option<SignalRef>,
+    random: Option<(SignalRef, u32)>,
+    resume: SignalRef,
+    delay: SignalRef,
+    status: SignalRef,
+    nonblocking: HashMap<usize, Nba>,
+    continuations: Vec<usize>,
+    loop_entries: Vec<usize>,
+    loop_count: Option<SignalRef>,
+}
+
+impl Kernel {
+    fn entry(&self, pc: usize) -> usize {
+        // An NBA's optional flush entry shares its PC with a preceding
+        // suspension. That suspension must resume at the earlier entry.
+        let index = self.continuations.partition_point(|&entry| entry < pc);
+        debug_assert_eq!(self.continuations[index], pc);
+        index
+    }
+}
+
+pub(super) struct Program {
+    functions: Arc<HashMap<usize, celox_frontend_core::direct::Function>>,
+    #[cfg(hotspot_jit)]
+    jit: Option<jit::Source>,
+    signals: Vec<SignalRef>,
+    observer: Arc<Observer>,
+    startup: Vec<Vec<Action>>,
+    comb: Arc<Vec<Stmt>>,
+    reactive_comb: bool,
+    feedback: Vec<celox_frontend_core::direct::Feedback>,
+    pub(super) domains: Vec<Domain>,
+    kernels: Arc<Vec<Kernel>>,
+    expressions: Arc<Vec<(SignalRef, Expr)>>,
+    sites: Vec<(RuntimeEventKind, bool, bool)>,
+    time: Option<SignalRef>,
+}
+
+impl InterpBackend {
+    pub(crate) fn initialize_direct(&mut self) -> Exec {
+        self.run_direct(Program::initialize).unwrap_or(Ok(()))
+    }
+
+    /// Arm four-state level-sensitive blocks against the declaration
+    /// values before continuous drivers or the host can change them.
+    pub(crate) fn arm_direct(&mut self) {
+        if !self.four_state {
+            return;
+        }
+        if let Some(program) = self.direct.take() {
+            for (index, stmt) in program.comb.iter().enumerate() {
+                if matches!(stmt, Stmt::OnChange(_, _, None)) {
+                    program.observer.changed(self, index);
+                }
+            }
+            self.direct = Some(program);
+        }
+    }
+
+    pub(crate) fn direct(
+        mut plan: Plan,
+        options: &SimulatorOptions,
+        record_waveforms: bool,
+        _tiered: bool,
+    ) -> Result<(Self, RuntimeProgram), SimulatorError> {
+        frame::fold_initializers(&mut plan);
+        let inline = inline_nbas(&plan);
+        let mut design = ElaboratedDesign {
+            time_precision: plan.precision,
+            hidden_root: plan.hidden_root,
+            ..Default::default()
+        };
+        let mut lookup = FrontendLookup::default();
+        let count = plan.variables.len();
+        let mut addresses = Vec::with_capacity(count);
+        let root = celox_frontend_core::direct::Instance {
+            path: Vec::new(),
+            first: 0,
+            indexed: false,
+            name: std::mem::take(&mut plan.name),
+            scale: plan.scale,
+        };
+        let mut port_groups = Vec::new();
+        let mut evcd_ports = std::mem::take(&mut plan.evcd_ports).into_iter();
+        let mut instances = std::iter::once(root)
+            .chain(std::mem::take(&mut plan.instances))
+            .enumerate()
+            .peekable();
+        while let Some((id, instance)) = instances.next() {
+            let owner = InstanceId(id);
+            let module = ModuleId(id);
+            if matches!(instance.path.as_slice(), [(name, 0)] if name.strip_suffix("::") == Some(instance.name.as_str()))
+            {
+                lookup.package_instances.insert(owner);
+            }
+            if instance.indexed {
+                lookup.indexed_instances.insert(owner);
+            }
+            let end = instances.peek().map_or(count, |(_, next)| next.first);
+            design.instance_time_scales.insert(owner, instance.scale);
+            if let Some(ports) = evcd_ports.next() {
+                port_groups.push((owner, instance.first, ports));
+            }
+            lookup
+                .instance_ids
+                .insert(InstancePath(instance.path), owner);
+            lookup.instance_module.insert(owner, module);
+            lookup.module_names.insert(module, instance.name);
+            lookup.module_var_path_index.entry(module).or_default();
+            lookup.module_variables.entry(module).or_default();
+            addresses.extend((instance.first..end).map(|index| AbsoluteAddr {
+                instance_id: owner,
+                var_id: StateObjectId((index - instance.first) as u32),
+            }));
+        }
+        let addr = |index: usize| addresses[index];
+        plan.populate_edges(&mut design.events, addr);
+        for (i, info) in plan.variables.into_iter().enumerate() {
+            let address = addr(i);
+            let instance_id = address.instance_id;
+            let module = lookup.instance_module[&instance_id];
+            let paths = lookup.module_var_path_index.get_mut(&module).unwrap();
+            let vars = lookup.module_variables.get_mut(&module).unwrap();
+            // An import is an analyzer placeholder. The owning instance
+            // supplies the sole state object and its public source path.
+            if plan.bindings.contains_key(&i) {
+                continue;
+            }
+            design.state_objects.insert(address, info.metadata.clone());
+            lookup.source_to_state.insert(
+                SourceAddr {
+                    instance_id,
+                    var_id: info.id,
+                },
+                address,
+            );
+            paths
+                .entry(info.path.clone())
+                .and_modify(|id| *id = None)
+                .or_insert(Some(info.id));
+            vars.insert(info.id, info);
+        }
+        for (alias, owner) in plan.bindings {
+            addresses[alias] = addresses[owner];
+        }
+        let addr = |index: usize| addresses[index];
+        for (owner, base, ports) in port_groups {
+            design.evcd_ports.insert(
+                owner,
+                ports
+                    .into_iter()
+                    .map(|port| celox_design::EvcdPort {
+                        address: addr(base + port.address.0 as usize),
+                        name: port.name,
+                        range: port.range,
+                        output: port.output,
+                        strengths: port.strengths,
+                    })
+                    .collect(),
+            );
+        }
+        design.initial_state = plan
+            .initial
+            .into_iter()
+            .map(|init| InitialStateValue {
+                address: addr(init.address),
+                data: init.data,
+            })
+            .collect();
+        design.events.aliases = plan
+            .aliases
+            .into_iter()
+            .map(|(alias, event)| (addr(alias), addr(event)))
+            .collect();
+        design.events.reset_clocks = plan
+            .reset_clock_map
+            .into_iter()
+            .map(|(r, c)| (addr(r), addr(c)))
+            .collect();
+        let mut handles = HashMap::default();
+        let mut domains = Vec::new();
+        let mut schema = RuntimeSchema {
+            runtime_event_sites: plan.sites,
+            extern_functions: plan.extern_functions,
+            initial_copies: plan
+                .initial_copies
+                .into_iter()
+                .map(|(src, copy)| (addr(src), addr(copy)))
+                .collect(),
+            sample_shadows: plan
+                .sample_shadows
+                .into_iter()
+                .map(|(src, copy)| (addr(src), addr(copy)))
+                .collect(),
+            dead_store_policy: options.dead_store_policy,
+            ..Default::default()
+        };
+        let mut write = |i| {
+            let address = addr(i);
+            schema.rtl_writes.insert(VarAtomBase::new(
+                address,
+                0,
+                design.state_objects[&address].width - 1,
+            ));
+        };
+        let mut rtl_accesses = crate::HashSet::default();
+        let mut reads_time = false;
+        let mut read = |input| match input {
+            Input::Signal(i) => {
+                rtl_accesses.insert(addr(i));
+            }
+            Input::Time => reads_time = true,
+        };
+        for stmt in &plan.comb {
+            stmt.accesses(&mut read, &mut |i| {
+                if matches!(stmt, Stmt::OnChange(_, _, Some(_))) {
+                    // The low phase can change a latch before the next
+                    // sample. The testbench must settle both phases.
+                    schema.persistent_comb_state.insert(addr(i));
+                } else {
+                    schema.comb_writes.insert(addr(i));
+                }
+                write(i);
+            });
+        }
+        let mut watched = vec![false; count];
+        for &address in &design.events.ordered_events {
+            let event = InterpEventRef::from_parts(address, domains.len());
+            let mut entries = celox_sir::EventEntries::default();
+            for at in [
+                UpdateEntry::Transition,
+                UpdateEntry::Sample,
+                UpdateEntry::Publish,
+            ] {
+                entries.set(at, event);
+            }
+            handles.insert(address, entries);
+            domains.push(Domain {
+                body: Arc::default(),
+                pending: Vec::new(),
+                sampled: false,
+                superseded: Default::default(),
+            });
+        }
+        for (i, body) in plan.ff {
+            watched[i] = true;
+            let id = handles[&addr(i)]
+                .entry(UpdateEntry::Transition)
+                .unwrap()
+                .id();
+            for stmt in &body {
+                stmt.accesses(&mut read, &mut write);
+                // Automatic call temporaries and induction variables are
+                // recomputed within the clock edge. A state file must be
+                // loadable by a backend that keeps them in registers.
+                stmt.locals(&mut |local| {
+                    schema.comb_writes.insert(addr(local));
+                });
+            }
+            if body.iter().any(Stmt::commits_in_active) && !schema.active_commits.contains(&addr(i))
+            {
+                schema.active_commits.push(addr(i));
+            }
+            Arc::get_mut(&mut domains[id].body).unwrap().extend(body);
+        }
+        for p in &plan.processes {
+            if p.kind == celox_design::ProcessKind::Callable {
+                continue;
+            }
+            for &(i, _) in p.waits.iter().flatten() {
+                watched[i] = true;
+            }
+            for action in &p.actions {
+                match action {
+                    Action::Nonblocking(i, pos, _, e, delay, character, _) => {
+                        if let Some(index) = character {
+                            index.inputs(&mut read);
+                        }
+                        if let Sample::Dynamic(expr) = pos {
+                            expr.inputs(&mut read);
+                        }
+                        if let Sample::Dynamic(expr) = delay {
+                            expr.inputs(&mut read);
+                        }
+                        e.inputs(&mut read);
+                        write(*i);
+                    }
+                    Action::NewEvent(i) => write(*i),
+                    Action::Probe(i, e) | Action::Assign(i, e) | Action::Sample(i, e) => {
+                        e.inputs(&mut read);
+                        write(*i);
+                    }
+                    Action::Eval(e) => e.inputs(&mut read),
+                    Action::Execute(s) => s.accesses(&mut read, &mut write),
+                    Action::IfFalse(e, _) | Action::Pause(e, _) => e.inputs(&mut read),
+                    Action::Emit(_, args) => args.iter().for_each(|e| e.inputs(&mut read)),
+                    _ => {}
+                }
+            }
+        }
+        let mut design = RuntimeDesign::from_projection(design, lookup)
+            .map_err(|err| crate::CodegenError::message(err.to_string()))?;
+        rtl_accesses.extend(schema.rtl_writes.iter().map(|atom| atom.id));
+
+        for (process, p) in plan.processes.iter().enumerate() {
+            for (site, terms) in p.waits.iter().enumerate() {
+                let mut named = Vec::new();
+                let mut gates = Vec::new();
+                if let Some(frame) = &p.frame {
+                    named.extend(
+                        frame
+                            .named
+                            .iter()
+                            .filter_map(|&(s, i)| (s == site).then_some(i)),
+                    );
+                    for &(s, i, signal) in &frame.gates {
+                        if s == site {
+                            gates.resize(terms.len(), None);
+                            // A module signal has one gate for every writer.
+                            // An automatic gate must instead be sampled in
+                            // the frame of the individual waiting activation.
+                            let shared = |v| {
+                                !frame.locals.iter().any(|(id, _)| *id == v)
+                                    && !frame.private.contains(&v)
+                            };
+                            let counters = (shared(signal) && shared(terms[i].0)).then(|| {
+                                celox_design::GateCounters {
+                                    gated: design.allocate_testbench_slot(
+                                        celox_design::EVENT_COUNTER_WIDTH,
+                                        false,
+                                    ),
+                                    all: design.allocate_testbench_slot(
+                                        celox_design::EVENT_COUNTER_WIDTH,
+                                        false,
+                                    ),
+                                }
+                            });
+                            gates[i] = Some(celox_design::WaitGate {
+                                signal: addr(signal),
+                                // Expression probes are evaluated after writes settle.
+                                at_write: !frame.private.contains(&signal)
+                                    && !frame.private.contains(&terms[i].0)
+                                    && !named.contains(&i),
+                                counters,
+                            });
+                        }
+                    }
+                }
+                schema.wait_sites.push(celox_design::WaitSite {
+                    process,
+                    terms: terms.iter().map(|&(i, kind)| (addr(i), kind)).collect(),
+                    gates,
+                    named,
+                });
+            }
+            let mut slot = |name, width| design.allocate_process_slot(process, name, width);
+            schema.processes.push(ProcessSlots {
+                kind: p.kind,
+                requires_timed_simulation: p.frame.is_some()
+                    || p.kind == celox_design::ProcessKind::Final,
+                const_delays: p.frame.is_none()
+                    && !p.actions.iter().any(|a| {
+                        matches!(
+                            a,
+                            Action::Pause(..)
+                                | Action::Delay(0)
+                                | Action::DeferActive
+                                | Action::AssertionRegion { .. }
+                        )
+                    }),
+                program: None,
+                assertion: p.assertion,
+                resume: slot("resume", celox_design::PROCESS_RESUME_WIDTH),
+                status: slot("status", celox_design::PROCESS_STATUS_WIDTH),
+                delay: slot("delay", celox_design::PROCESS_DELAY_WIDTH),
+                call_top: None,
+                deadline: p.deadline.map(addr),
+            });
+            if let Some(first) = p.program {
+                schema.processes[process].program = Some(schema.processes[first].status);
+            }
+            schema.process_origins.push(p.origin.clone());
+            schema.process_frames.push(p.frame.as_ref().map(|frame| {
+                for request in &frame.requests {
+                    let mut site = request.map(addr);
+                    site.process = celox_design::SiteProcess::own(process);
+                    // Direct process state lives on the root instance. Requests
+                    // with no explicit home use the executing process's scope.
+                    use celox_design::{FormatScope, HostRequestKind};
+                    if matches!(
+                        site.kind,
+                        HostRequestKind::FileIo
+                            | HostRequestKind::Format
+                            | HostRequestKind::Scan
+                            | HostRequestKind::Vcd
+                    ) && site.home.is_none()
+                        && let Some(instance) = &p.origin.scope
+                    {
+                        match &site.scope {
+                            Some(FormatScope::Absolute(_)) => (),
+                            Some(FormatScope::Relative(path)) => {
+                                site.scope =
+                                    Some(FormatScope::Absolute(format!("{instance}.{path}")))
+                            }
+                            None => site.scope = Some(FormatScope::Absolute(instance.clone())),
+                        }
+                    }
+                    schema.host_request_sites.push(site);
+                }
+                let entries = p.continuations().collect::<Vec<_>>();
+                let resume_count = entries.len() + p.loop_entries().count();
+                let mut event_probes = Vec::new();
+                for (pc, action) in p.actions.iter().enumerate() {
+                    if let Action::Probe(i, e) = action {
+                        let mut inputs = Vec::new();
+                        e.reads(&mut |v| inputs.push(addr(v)));
+                        event_probes.push(celox_design::ProcessEventProbe {
+                            result: addr(*i),
+                            resume: entries.partition_point(|&entry| entry <= pc) as u32,
+                            inputs,
+                            scratch: Vec::new(),
+                        });
+                    }
+                }
+                let random = slot("random", 33);
+                let slots = &schema.processes[process];
+                let private = frame
+                    .private
+                    .iter()
+                    .copied()
+                    .map(addr)
+                    .chain([random, slots.resume, slots.status, slots.delay])
+                    .collect();
+                celox_design::ProcessFrame {
+                    private,
+                    random,
+                    seed: frame.seed,
+                    locals: frame.locals.iter().map(|(id, _)| addr(*id)).collect(),
+                    resume_count,
+                    starts_with_event_wait: matches!(p.actions.first(), Some(Action::Wait(_))),
+                    event_probes,
+                }
+            }));
+            schema.process_call_resumes.push(Vec::new());
+        }
+        if reads_time || schema.runtime_event_sites.iter().any(|s| s.timestamp_arg) {
+            schema
+                .time_slots
+                .push(design.allocate_testbench_slot(celox_design::TIME_SLOT_WIDTH, false));
+        }
+        let mut staging = vec![Vec::new(); plan.processes.len()];
+        for (process, p) in plan.processes.iter().enumerate() {
+            for (pc, action) in p.actions.iter().enumerate() {
+                let Action::Nonblocking(dest, ref pos, width, _, ref time, ref character, re_nba) =
+                    *action
+                else {
+                    continue;
+                };
+                use celox_frontend_core::process::NBA_POSITION_WIDTH;
+                let (lsb, position) = match pos {
+                    Sample::Fixed(lsb) => (*lsb, None),
+                    Sample::Dynamic(_) => (
+                        0,
+                        Some(celox_design::NbaPosition {
+                            offset: design.allocate_testbench_slot(NBA_POSITION_WIDTH, false),
+                            width: design.allocate_testbench_slot(NBA_POSITION_WIDTH, false),
+                        }),
+                    ),
+                };
+                let (delay, delay_slot) = match time {
+                    Sample::Fixed(ticks) => (*ticks, None),
+                    Sample::Dynamic(_) => (
+                        0,
+                        Some(
+                            design
+                                .allocate_testbench_slot(celox_design::PROCESS_DELAY_WIDTH, false),
+                        ),
+                    ),
+                };
+                let target = addr(dest);
+                let string_index = character
+                    .as_ref()
+                    .map(|index| design.allocate_testbench_logic_slot(index.width));
+                let metadata = &design.state_objects[&target];
+                let value = if string_index.is_none()
+                    && metadata.value_kind == celox_design::ValueKind::StrRef
+                    && metadata.width == width
+                {
+                    design.allocate_testbench_copy(target)
+                } else if metadata.is_4state {
+                    design.allocate_testbench_logic_slot(width)
+                } else {
+                    design.allocate_testbench_slot(width, false)
+                };
+                let pending = inline[dest].then(|| design.allocate_testbench_slot(1, false));
+                staging[process].push((pc, schema.nba_sites.len()));
+                schema.nba_sites.push(celox_design::NbaSite {
+                    process,
+                    target,
+                    lsb,
+                    width,
+                    value,
+                    delay,
+                    delay_slot,
+                    string_index,
+                    position,
+                    pending,
+                    unit: false,
+                    re_nba,
+                });
+            }
+        }
+        let loop_counts = frame::bind(
+            &mut design,
+            &mut schema,
+            &plan.processes,
+            &addresses,
+            &staging,
+        );
+        let observation = observer::declare(
+            &plan.comb,
+            &domains,
+            &plan.processes,
+            &watched,
+            &addresses,
+            &mut design,
+            &mut schema,
+        );
+        let bindings = testbench::bind(
+            &plan.processes,
+            &plan.testbench_locals,
+            &schema,
+            &mut design,
+            &addresses,
+            options.four_state,
+        );
+        // Host assertions, displays and assignments read these signals
+        // through expression kernels, outside the RTL access walk.
+        for (_, expr) in &bindings.expressions {
+            expr.reads(&mut |i| {
+                schema.testbench_read_roots.insert(addresses[i]);
+            });
+        }
+        #[cfg(hotspot_jit)]
+        let jit = _tiered.then(|| {
+            let mut source =
+                jit::Source::reserve(&mut design, &mut schema, &addresses, &domains, options);
+            source.gates.clone_from(&observation.sensitivity);
+            for (_, watch) in &observation.counters {
+                if watch.counters().next().is_some() {
+                    source.watches.insert(
+                        watch.signal,
+                        celox_frontend_core::watch::WatchCode::new(
+                            watch,
+                            options.four_state,
+                            jit::stable,
+                        ),
+                    );
+                }
+            }
+            for (index, process) in plan.processes.iter().enumerate() {
+                if let Some(&count) = loop_counts.get(&index) {
+                    source.counters.insert(index, count);
+                } else if process.loop_entries().next().is_some()
+                    || (process.repeats
+                        && !matches!(
+                            process.actions.first(),
+                            Some(Action::Wait(_) | Action::Delay(_))
+                        ))
+                {
+                    let counter = design.allocate_testbench_slot(16, false);
+                    // Reset at every entry. This scratch slot is not part of
+                    // the state required to load a portable checkpoint.
+                    schema.comb_writes.insert(counter);
+                    source.counters.insert(index, counter);
+                }
+            }
+            source
+        });
+        if options.optimize_options.settle_partition() == crate::SettlePartition::Always
+            && !plan.comb.is_empty()
+        {
+            // Direct execution uses each driver as its scheduling unit.
+            // Give host writes the same per-driver activity map as the
+            // interpreter, including overwrites of a driven destination.
+            let mut by_slot = vec![Vec::new(); addresses.len()];
+            for (index, stmt) in plan.comb.iter().enumerate() {
+                let mut slots = Vec::new();
+                stmt.visit(&mut |i| slots.push(i), &mut |i| {
+                    by_slot[i].push(index as u32)
+                });
+                for i in slots {
+                    by_slot[i].push(index as u32);
+                }
+            }
+            let marks = by_slot
+                .into_iter()
+                .enumerate()
+                .filter_map(|(i, mut readers)| {
+                    readers.dedup();
+                    (!readers.is_empty()).then(|| (addr(i), readers))
+                })
+                .collect();
+            let count = plan.comb.len();
+            let width = celox_design::settle_flag_count(count, 0) * 8;
+            let flags = design.allocate_testbench_slot(width, false);
+            design.name_frame_slot(flags, "$settle.flags".to_owned());
+            let mut initial = design.take_initial_state();
+            initial.push(InitialStateValue {
+                address: flags,
+                data: celox_design::InitialStateData::Packed {
+                    value: BigUint::from_bytes_le(&vec![1; count]),
+                    mask: BigUint::default(),
+                    written_mask: low_mask(width),
+                },
+            });
+            design.restore_initial_state(initial);
+            schema.comb_writes.insert(flags);
+            schema.settle_partitions = Some(celox_design::SettlePartitions {
+                flags,
+                partitions: count.try_into().expect("direct driver count fits u32"),
+                marks,
+                read_bits: Vec::new(),
+                waits: 0,
+                copies: Vec::new(),
+                profile: false,
+            });
+        }
+        let runtime = RuntimeProgram {
+            design,
+            runtime_schema: schema,
+            rtl_accesses,
+            testbench: bindings
+                .program
+                .map(|program| program.with_random_seed_option(plan.testbench_random_seed)),
+            activation_sites: Vec::new(),
+        };
+        let mode = if record_waveforms {
+            MemoryLayoutMode::Packed
+        } else {
+            MemoryLayoutMode::ElementStrided
+        };
+        let mut layout = MemoryLayout::build(&Storage(&runtime), options.four_state, mode);
+        layout.settle = crate::settle::runtime_layout(&runtime.runtime_schema, &layout);
+        if record_waveforms {
+            // The activity map is part of the image allocated below.
+            layout.enable_trace();
+        }
+        let mut backend = Self::allocate(
+            layout,
+            &runtime,
+            options,
+            Functions::default(),
+            handles,
+            runtime.design.events.ordered_events.clone(),
+        )?;
+        let schema = &runtime.runtime_schema;
+        let kernels = plan
+            .processes
+            .into_iter()
+            .zip(&schema.processes)
+            .zip(staging)
+            .enumerate()
+            .map(|(index, ((process, slots), values))| Kernel {
+                signed_random: process
+                    .frame
+                    .as_ref()
+                    .and_then(|f| f.signed_random)
+                    .map(|i| backend.resolve_signal(&addresses[i])),
+                random: schema.process_frames[index]
+                    .as_ref()
+                    .map(|f| (backend.resolve_signal(&f.random), f.seed)),
+                loop_entries: process.loop_entries().collect(),
+                loop_count: loop_counts.get(&index).map(|a| backend.resolve_signal(a)),
+                continuations: process.continuations().collect(),
+                nonblocking: values
+                    .into_iter()
+                    .enumerate()
+                    .map(|(site, (pc, index))| {
+                        let slots = schema.nba_sites[index].map(|a| backend.resolve_signal(&a));
+                        (
+                            pc,
+                            Nba {
+                                site,
+                                value: slots.value,
+                                pending: slots.pending,
+                                string_index: slots.string_index,
+                                position: slots.position,
+                                delay: slots.delay_slot,
+                            },
+                        )
+                    })
+                    .collect(),
+                process,
+                resume: backend.resolve_signal(&slots.resume),
+                delay: backend.resolve_signal(&slots.delay),
+                status: backend.resolve_signal(&slots.status),
+            })
+            .collect();
+        let signals: Vec<_> = (0..count)
+            .map(|i| backend.resolve_signal(&addr(i)))
+            .collect();
+        backend.direct = Some(Box::new(Program {
+            #[cfg(hotspot_jit)]
+            jit,
+            functions: Arc::new(plan.functions),
+            observer: Arc::new(observation.resolve(&backend, &signals)),
+            signals,
+            startup: plan.startup,
+            comb: Arc::new(plan.comb),
+            reactive_comb: plan.reactive_comb,
+            feedback: plan.feedback,
+            domains,
+            kernels: Arc::new(kernels),
+            expressions: Arc::new(
+                bindings
+                    .expressions
+                    .into_iter()
+                    .map(|(result, expr)| (backend.resolve_signal(&result), expr))
+                    .collect(),
+            ),
+            sites: schema
+                .runtime_event_sites
+                .iter()
+                .map(|s| (s.kind, s.timestamp_arg, s.deferred.is_some()))
+                .collect(),
+            time: schema.time_slots.first().map(|t| backend.resolve_signal(t)),
+        }));
+        #[cfg(hotspot_jit)]
+        let runtime = if _tiered {
+            let mut runtime = runtime;
+            jit::bind_static_frames(
+                &mut runtime.runtime_schema,
+                &backend.direct.as_ref().unwrap().kernels,
+            );
+            runtime
+        } else {
+            runtime
+        };
+        Ok((backend, runtime))
+    }
+}
+
+type Exec<T = ()> = Result<T, SimulatorErrorCode>;
+
+#[derive(Clone)]
+struct Write {
+    dest: usize,
+    offset: usize,
+    width: usize,
+    value: SIRValue,
+}
+
+/// Intersection of the selected interval with the object. Both ends can
+/// be outside the object. A signed negative base skips low bits of the part.
+#[derive(Clone, Copy)]
+struct Window {
+    object: usize,
+    part: usize,
+    width: usize,
+}
+
+#[derive(Clone, Copy)]
+enum Reference {
+    Slot(usize),
+    Element {
+        array: usize,
+        window: Option<Window>,
+    },
+    Property {
+        owner: u32,
+        field: celox_frontend_core::direct::Field,
+        counter: Option<usize>,
+    },
+}
+
+struct Eval<'a> {
+    index_values: Vec<Option<SIRValue>>,
+    fixed_source: Option<u64>,
+    sites: &'a [(RuntimeEventKind, bool, bool)],
+    depth: usize,
+    references: Vec<(usize, Reference)>,
+    functions: &'a HashMap<usize, celox_frontend_core::direct::Function>,
+    backend: &'a mut InterpBackend,
+    signals: &'a [SignalRef],
+    observer: &'a Observer,
+    time: Option<SignalRef>,
+    // A clocked function observes its own stores, including while resolving
+    // copy-out destinations. Other processes still sample the old image.
+    working: Option<HashMap<usize, SIRValue>>,
+    random: Option<(SignalRef, u32)>,
+    signed_random: Option<SignalRef>,
+}
+
+impl Eval<'_> {
+    fn reference(&self, slot: usize) -> Reference {
+        self.references
+            .iter()
+            .rev()
+            .find_map(|&(formal, actual)| (formal == slot).then_some(actual))
+            .unwrap_or(Reference::Slot(slot))
+    }
+
+    fn capture_reference(&mut self, place: &Expr) -> Exec<Reference> {
+        match &place.op {
+            Op::Read(i) => Ok(self.reference(*i)),
+            Op::Slice(base, _) | Op::Select(base, _) => {
+                let Op::Read(array) = base.op else {
+                    return Err(SimulatorErrorCode::InternalError);
+                };
+                let window = match &place.op {
+                    Op::Slice(_, index) => self.window(index, base.width, place.width)?,
+                    Op::Select(_, start) => Some(Window {
+                        object: *start,
+                        part: 0,
+                        width: place.width,
+                    }),
+                    _ => unreachable!(),
+                };
+                Ok(Reference::Element { array, window })
+            }
+            Op::Checked(site, test, inner) => {
+                if !self.test(test)? {
+                    self.emit(*site, &[])?;
+                }
+                self.capture_reference(inner)
+            }
+            Op::Object(method, args) => {
+                let celox_frontend_core::direct::ObjectMethod::Load(field) = &**method else {
+                    return Err(SimulatorErrorCode::InternalError);
+                };
+                let owner = objects::known(&self.expr(&args[0])?);
+                let counter = args.get(1).and_then(|e| match e.op {
+                    Op::Read(i) => Some(i),
+                    _ => None,
+                });
+                Ok(Reference::Property {
+                    owner,
+                    field: *field,
+                    counter,
+                })
+            }
+            _ => Err(SimulatorErrorCode::InternalError),
+        }
+    }
+
+    fn store(&mut self, i: usize, value: SIRValue) {
+        self.store_reference(self.reference(i), value)
+    }
+    fn store_reference(&mut self, reference: Reference, value: SIRValue) {
+        let i = match reference {
+            Reference::Slot(i) => i,
+            Reference::Element { array, window } => {
+                if let Some(w) = window {
+                    self.apply(Write {
+                        dest: array,
+                        offset: w.object,
+                        width: w.width,
+                        value: SIRValue::new_four_state(
+                            value.payload >> w.part,
+                            value.mask >> w.part,
+                        ),
+                    });
+                }
+                return;
+            }
+            Reference::Property {
+                owner,
+                field,
+                counter,
+            } => {
+                self.store_field(owner, &field, &value);
+                if let Some(i) = counter {
+                    self.bump_property(i);
+                }
+                return;
+            }
+        };
+        let before = self.observer.before(self.backend, i, self.signals[i]);
+        self.store_signal(self.signals[i], value);
+        self.observer
+            .after(self.backend, i, self.signals[i], before);
+    }
+
+    fn store_signal(&mut self, signal: SignalRef, value: SIRValue) {
+        #[cfg(target_endian = "little")]
+        if signal.width <= 64
+            && value.mask.is_zero()
+            && let Some(word) = value.payload.to_u64()
+        {
+            self.backend.set(signal, word);
+            return;
+        }
+        let mask = low_mask(signal.width);
+        let mut payload = value.payload & &mask;
+        if !signal.is_4state || !self.backend.four_state {
+            payload &= &mask ^ (&value.mask & &mask);
+        }
+        self.backend
+            .set_four_state(signal, payload, value.mask & mask);
+    }
+
+    fn window(&mut self, lsb: &Expr, object: usize, width: usize) -> Exec<Option<Window>> {
+        let index = self.expr(lsb)?;
+        if !index.mask.is_zero() {
+            return Ok(None);
+        }
+        if lsb.signed && index.payload.bit(lsb.width as u64 - 1) {
+            let skip = (low_mask(lsb.width) - index.payload + 1u8).to_usize();
+            Ok(skip.filter(|&skip| skip < width).map(|part| Window {
+                object: 0,
+                part,
+                width: object.min(width - part),
+            }))
+        } else {
+            Ok(index
+                .payload
+                .to_usize()
+                .filter(|&i| i < object)
+                .map(|i| Window {
+                    object: i,
+                    part: 0,
+                    width: width.min(object - i),
+                }))
+        }
+    }
+
+    fn selected(&self, value: Option<SIRValue>, window: Option<Window>, width: usize) -> SIRValue {
+        let mut result = SIRValue::new(0u8);
+        let mut missing = if self.backend.four_state {
+            low_mask(width)
+        } else {
+            BigUint::zero()
+        };
+        if let (Some(value), Some(window)) = (value, window) {
+            let lanes = low_mask(window.width);
+            result.payload = ((value.payload >> window.object) & &lanes) << window.part;
+            result.mask = ((value.mask >> window.object) & &lanes) << window.part;
+            if self.backend.four_state {
+                missing ^= lanes << window.part;
+            }
+        }
+        result.payload |= &missing;
+        result.mask |= missing;
+        result
+    }
+
+    fn slice_write(
+        &mut self,
+        dest: usize,
+        lsb: &Expr,
+        width: usize,
+        rhs: &Expr,
+    ) -> Exec<Option<Write>> {
+        let Some(w) = self.window(lsb, self.signals[dest].width, width)? else {
+            return Ok(None);
+        };
+        let v = self.expr(rhs)?;
+        Ok(Some(Write {
+            dest,
+            offset: w.object,
+            width: w.width,
+            value: SIRValue::new_four_state(v.payload >> w.part, v.mask >> w.part),
+        }))
+    }
+
+    fn read(&mut self, i: usize) -> SIRValue {
+        self.read_reference(self.reference(i), self.signals[i].width)
+    }
+    fn read_reference(&mut self, reference: Reference, width: usize) -> SIRValue {
+        let i = match reference {
+            Reference::Slot(i) => i,
+            Reference::Property { owner, field, .. } => return self.load_field(owner, &field),
+            Reference::Element { array, window } => {
+                let value = window.map(|_| self.read(array));
+                return self.selected(value, window, width);
+            }
+        };
+        if let Some(value) = self.working.as_ref().and_then(|slots| slots.get(&i)) {
+            return value.clone();
+        }
+        let (data, mask) = self.backend.get_four_state(self.signals[i]);
+        SIRValue::new_four_state(data, mask)
+    }
+
+    fn merged(&mut self, write: Write) -> SIRValue {
+        let Write {
+            dest,
+            offset,
+            width,
+            value,
+        } = write;
+        let signal = self.signals[dest];
+        if width == signal.width {
+            return value;
+        }
+        // Merge at publication so consecutive NBAs to the same register
+        // preserve all lanes, including those written earlier in the slot.
+        Self::merge_bits(self.read(dest), signal.width, offset, width, value)
+    }
+
+    fn merge_bits(
+        old: SIRValue,
+        total: usize,
+        offset: usize,
+        width: usize,
+        value: SIRValue,
+    ) -> SIRValue {
+        let lanes = low_mask(width);
+        let keep = low_mask(total) ^ (&lanes << offset);
+        SIRValue::new_four_state(
+            (old.payload & &keep) | ((value.payload & &lanes) << offset),
+            (old.mask & keep) | ((value.mask & lanes) << offset),
+        )
+    }
+
+    // Restrict gathering and scattering to the elements touched by a select.
+    // Keep the plane distance of the original RAM, even for a one-word view.
+    fn subword(&self, i: usize, bit: usize, width: usize) -> Option<(SignalRef, usize)> {
+        let signal = self.signals[i];
+        let mut layout = signal.array_layout?;
+        let end = bit.checked_add(width)?;
+        if !self.references.is_empty() || self.working.is_some() || width == 0 || end > signal.width
+        {
+            return None;
+        }
+        let first = bit / layout.element_width;
+        let last = end.div_ceil(layout.element_width);
+        if last > layout.element_count {
+            return None;
+        }
+        let within = bit % layout.element_width;
+        let offset = signal.offset + first * layout.element_stride;
+        if !(self.backend.four_state && signal.is_4state)
+            && within.is_multiple_of(8)
+            && get_byte_size(width) * 8 == width
+            && last == first + 1
+        {
+            return Some((
+                SignalRef {
+                    offset: offset + within / 8,
+                    width,
+                    is_4state: false,
+                    array_layout: None,
+                },
+                0,
+            ));
+        }
+        layout.element_count = last - first;
+        Some((
+            SignalRef {
+                offset,
+                width: layout.element_count * layout.element_width,
+                array_layout: Some(layout),
+                ..signal
+            },
+            within,
+        ))
+    }
+
+    fn read_part(&self, i: usize, bit: usize, width: usize) -> Option<SIRValue> {
+        let (signal, start) = self.subword(i, bit, width)?;
+        let (payload, mask) = self.backend.get_four_state(signal);
+        if signal.width == width {
+            return Some(SIRValue::new_four_state(payload, mask));
+        }
+        let keep = low_mask(width);
+        Some(SIRValue::new_four_state(
+            (payload >> start) & &keep,
+            (mask >> start) & keep,
+        ))
+    }
+
+    fn apply(&mut self, write: Write) {
+        if let Some((part, start)) = self.subword(write.dest, write.offset, write.width)
+            && !self.observer.observed(write.dest)
+        {
+            let value = if part.width == write.width {
+                write.value
+            } else {
+                let (data, mask) = self.backend.get_four_state(part);
+                Self::merge_bits(
+                    SIRValue::new_four_state(data, mask),
+                    part.width,
+                    start,
+                    write.width,
+                    write.value,
+                )
+            };
+            celox_runtime::backend::SimBackend::mark_vcd_signal(
+                self.backend,
+                self.signals[write.dest],
+            );
+            self.store_signal(part, value);
+            return;
+        }
+        let dest = write.dest;
+        let value = self.merged(write);
+        self.store(dest, value);
+    }
+
+    // False means the write was staged inline or missed its destination.
+    // A true result suspends the process to let the scheduler queue it.
+    fn stage_nba(&mut self, action: &Action, nba: &Nba) -> Exec<bool> {
+        let Action::Nonblocking(dest, pos, width, rhs, time, character, _) = action else {
+            unreachable!()
+        };
+        if !nba
+            .pending
+            .is_some_and(|flag| self.backend.get_as::<u8>(flag) != 0)
+        {
+            if let Sample::Dynamic(delay) = time {
+                let ticks = self.delay_ticks(delay)?;
+                self.backend
+                    .set(nba.delay.expect("variable delay slot"), ticks);
+            }
+            if let Some(index) = character {
+                let value = self.expr(index)?;
+                self.store_signal(nba.string_index.expect("character index slot"), value);
+            }
+            let value = if let Sample::Dynamic(offset) = pos {
+                // Capture the intersection now, before later statements
+                // change the index. A zero-width update has no effect.
+                let slots = nba.position.expect("variable position slots");
+                let Some(write) = self.slice_write(*dest, offset, *width, rhs)? else {
+                    return Ok(false);
+                };
+                self.backend.set(slots.offset, write.offset as u64);
+                self.backend.set(slots.width, write.width as u64);
+                write.value
+            } else {
+                self.expr(rhs)?
+            };
+            self.store_signal(nba.value, value);
+            if let Some(flag) = nba.pending {
+                self.backend.set(flag, 1u8);
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn delay_ticks(&mut self, duration: &Expr) -> Exec<u64> {
+        let value = self.expr(duration)?;
+        let amount = if value.mask.is_zero() {
+            value
+                .payload
+                .to_u64()
+                .ok_or_else(|| SimulatorErrorCode::Runtime {
+                    message: "simulation delay overflows the simulation time range".into(),
+                    signals: Vec::new(),
+                })?
+        } else {
+            0
+        };
+        Ok(amount)
+    }
+
+    // Evaluate pure scalar trees without constructing a BigUint for every
+    // node. This never executes a call, changes state or consumes an index.
+    #[cfg(target_endian = "little")]
+    fn word(&self, e: &Expr) -> Option<u64> {
+        if !(1..=64).contains(&e.width) {
+            return None;
+        }
+        let bits = match &e.op {
+            Op::Read(i) => {
+                let signal = self.signals[*i];
+                if signal.array_layout.is_some()
+                    || signal.width != e.width
+                    || self.working.is_some()
+                    || !self.references.is_empty()
+                {
+                    return None;
+                }
+                self.backend.get_as::<u64>(signal)
+            }
+            Op::Const(value, mask) if mask.is_zero() => value.to_u64()?,
+            Op::Binary(op, a, b) => crate::interpreter::alu_binary_u64(
+                op,
+                self.word(a)?,
+                self.word(b)?,
+                a.width,
+                b.width,
+                e.width,
+                a.signed,
+            ),
+            Op::Unary(UnaryOp::Ident, a) if !e.signed || a.width >= e.width => self.word(a)?,
+            Op::Select(a, start) => self.word(a)?.checked_shr(u32::try_from(*start).ok()?)?,
+            Op::Mux(test, a, b) => self.word(if self.word(test)? != 0 { a } else { b })?,
+            _ => return None,
+        };
+        Some(bits & (u64::MAX >> (64 - e.width)))
+    }
+
+    fn expr(&mut self, e: &Expr) -> Exec<SIRValue> {
+        #[cfg(target_endian = "little")]
+        if !self.backend.four_state
+            && matches!(e.op, Op::Binary(..))
+            && let Some(value) = self.word(e)
+        {
+            return Ok(SIRValue::new(value));
+        }
+        use crate::interpreter::{alu_binary, alu_unary, eval_mux};
+        let w = e.width;
+        Ok(match &e.op {
+            Op::Read(i) => self.read(*i),
+            Op::Checked(site, condition, value) => {
+                if !self.test(condition)? {
+                    self.emit(*site, &[])?;
+                }
+                self.expr(value)?
+            }
+            Op::Time(unit) => {
+                let ticks = self
+                    .backend
+                    .get(self.time.ok_or(SimulatorErrorCode::InternalError)?)
+                    .to_u64()
+                    .ok_or(SimulatorErrorCode::InternalError)?;
+                // Split quotient and remainder to avoid overflowing at u64::MAX.
+                let rounded = ticks / unit + u64::from(ticks % unit >= unit.div_ceil(2));
+                SIRValue::new(if w == 32 {
+                    rounded & u64::from(u32::MAX)
+                } else {
+                    rounded
+                })
+            }
+            Op::Error(message) => {
+                return Err(SimulatorErrorCode::Runtime {
+                    message: (*message).into(),
+                    signals: Vec::new(),
+                });
+            }
+            Op::Array(call) => self.array(call, w)?,
+            Op::Invoke(call) => self.invoke(call)?,
+            Op::Object(method, args) => self.object(method, args)?,
+            Op::Container(method, layout, args) => self.container(*method, *layout, args, w)?,
+            Op::Resolve(drives, args) => {
+                let mut levels = vec![(7, 8); w];
+                for (&(offset, zero, one), arg) in drives.iter().zip(args) {
+                    let value = self.expr(arg)?;
+                    for (bit, level) in levels[offset..offset + arg.width].iter_mut().enumerate() {
+                        let bit = bit as u64;
+                        let drive = match (value.mask.bit(bit), value.payload.bit(bit)) {
+                            (true, false) => continue,
+                            (true, true) => (7 - zero, 8 + one),
+                            (false, true) => (8 + one, 8 + one),
+                            (false, false) => (7 - zero, 7 - zero),
+                        };
+                        *level = resolve_channel(*level, drive);
+                    }
+                }
+                let mut value = BigUint::zero();
+                let mut mask = BigUint::zero();
+                for (bit, (lo, hi)) in levels.into_iter().enumerate() {
+                    if lo >= 9 {
+                        value.set_bit(bit as u64, true);
+                    } else if hi > 6 && self.backend.four_state {
+                        mask.set_bit(bit as u64, true);
+                        value.set_bit(bit as u64, lo < 7 || hi > 8);
+                    }
+                }
+                SIRValue::new_four_state(value, mask)
+            }
+            Op::ReadSequence(load, args) => self.read_sequence(load, args)?,
+            Op::ReadMemory(load, args) => self.read_memory(load, args)?,
+            Op::TimeFormat(string, args) => self.time_format(*string, args)?,
+            Op::String(bytes) => SIRValue::new(self.backend.heap.intern(bytes)),
+            Op::StringMethod(method, args) => self.string_method(method, args, w)?,
+            Op::StringCompare(op, a, b) => {
+                let a = self
+                    .expr(a)?
+                    .payload
+                    .to_u32()
+                    .ok_or(SimulatorErrorCode::InternalError)?;
+                let b = self
+                    .expr(b)?
+                    .payload
+                    .to_u32()
+                    .ok_or(SimulatorErrorCode::InternalError)?;
+                let a = self.backend.heap.string(a);
+                let b = self.backend.heap.string(b);
+                let result = match op {
+                    BinaryOp::Eq => a == b,
+                    BinaryOp::Ne => a != b,
+                    BinaryOp::LtU => a < b,
+                    BinaryOp::LeU => a <= b,
+                    BinaryOp::GtU => a > b,
+                    BinaryOp::GeU => a >= b,
+                    _ => return Err(SimulatorErrorCode::InternalError),
+                };
+                SIRValue::new(u8::from(result))
+            }
+            Op::Const(v, m) => SIRValue::new_four_state(v.clone(), m.clone()),
+            Op::Channel {
+                endpoints,
+                resistive,
+            } => {
+                let mut read = |e: &Expr| {
+                    let bits = self
+                        .expr(e)?
+                        .payload
+                        .to_u8()
+                        .ok_or(SimulatorErrorCode::InternalError)?;
+                    Ok((bits & 15, bits >> 4))
+                };
+                let left = read(&endpoints[0])?;
+                let (low, high) = match endpoints.get(1) {
+                    Some(right) => resolve_channel(left, read(right)?),
+                    None => {
+                        // Table 28-8 is symmetric around the two high-Z levels.
+                        let map = if *resistive {
+                            [2, 2, 4, 5, 5, 6, 6, 7]
+                        } else {
+                            [1, 1, 2, 3, 4, 5, 6, 7]
+                        };
+                        let pass = |i: u8| {
+                            if i < 8 {
+                                map[i as usize]
+                            } else {
+                                15 - map[(15 - i) as usize]
+                            }
+                        };
+                        (pass(left.0), pass(left.1))
+                    }
+                };
+                SIRValue::new(low | (high << 4))
+            }
+            Op::RealCount(input) => {
+                use num_traits::FromPrimitive;
+                let value = self.expr(input)?;
+                let bits = value
+                    .payload
+                    .to_u64()
+                    .ok_or(SimulatorErrorCode::InternalError)?;
+                let count = if input.width == 32 {
+                    f64::from(f32::from_bits(bits as u32))
+                } else {
+                    f64::from_bits(bits)
+                };
+                // Nonfinite or negative counts do not start a repetition.
+                SIRValue::new(BigUint::from_f64(count.round()).unwrap_or_default())
+            }
+            Op::ElementOffset(index, ..) | Op::Window(index, ..) => self.expr(index)?,
+            Op::Index(None, index) => {
+                let outer = std::mem::take(&mut self.index_values);
+                let result = self.expr(index);
+                self.index_values = outer;
+                result?
+            }
+            Op::Index(Some(i), call) => {
+                if let Some(Some(saved)) = self.index_values.get(*i) {
+                    saved.clone()
+                } else {
+                    let value = self.expr(call)?;
+                    if self.index_values.len() <= *i {
+                        self.index_values.resize(i + 1, None);
+                    }
+                    self.index_values[*i] = Some(value.clone());
+                    value
+                }
+            }
+            Op::Unary(UnaryOp::Ident, a) => {
+                let mut value = self.expr(a)?;
+                if e.signed && w > a.width {
+                    let high = low_mask(w) ^ low_mask(a.width);
+                    if value.payload.bit(a.width as u64 - 1) {
+                        value.payload |= &high;
+                    }
+                    if value.mask.bit(a.width as u64 - 1) {
+                        value.mask |= high;
+                    }
+                } else if w < a.width {
+                    let mask = low_mask(w);
+                    value.payload &= &mask;
+                    value.mask &= mask;
+                }
+                value
+            }
+            Op::Unary(UnaryOp::Float { op, precision }, a) if a.width > 64 || w > 64 => {
+                wide_real(self.expr(a)?, *op, *precision)
+            }
+            Op::Unary(op, a) => {
+                alu_unary(op, &self.expr(a)?, a.width, a.signed, w).map_err(error_code)?
+            }
+            Op::Power(base, exp) => {
+                let base = self.expr(base)?;
+                let exponent = self.expr(exp)?;
+                // A single X or Z bit makes the entire power unknown.
+                if !base.mask.is_zero() || !exponent.mask.is_zero() {
+                    let mask = low_mask(w);
+                    SIRValue::new_four_state(mask.clone(), mask)
+                } else if exp.signed && exponent.payload.bit(exp.width as u64 - 1) {
+                    if base.payload.is_zero() && self.backend.four_state {
+                        let mask = low_mask(w);
+                        SIRValue::new_four_state(mask.clone(), mask)
+                    } else if base.payload == BigUint::from(1u8) {
+                        SIRValue::new(1u8)
+                    } else if base.payload == low_mask(w) {
+                        if exponent.payload.bit(0) {
+                            base
+                        } else {
+                            SIRValue::new(1u8)
+                        }
+                    } else {
+                        SIRValue::new(0u8)
+                    }
+                } else {
+                    // Reducing at each multiplication bounds intermediate
+                    // values even for a very wide run-time exponent.
+                    SIRValue::new(
+                        base.payload
+                            .modpow(&exponent.payload, &(BigUint::from(1u8) << w)),
+                    )
+                }
+            }
+            Op::Binary(op, a, b) => {
+                let left = self.expr(a)?;
+                // Only evaluate a side-effecting operand if it can affect
+                // the result. An unknown left side still needs the right.
+                if (*op == BinaryOp::LogicAnd && left.payload.is_zero() && left.mask.is_zero())
+                    || (*op == BinaryOp::LogicOr && crate::interpreter::logic_truth(&left, a.width))
+                {
+                    return Ok(SIRValue::new(u8::from(*op == BinaryOp::LogicOr)));
+                }
+                alu_binary(
+                    op,
+                    &left,
+                    &self.expr(b)?,
+                    a.width,
+                    b.width,
+                    w,
+                    a.signed,
+                    self.backend.four_state,
+                )
+                .map_err(error_code)?
+            }
+            Op::Mux(c, a, b) => {
+                let condition = self.expr(c)?;
+                if crate::interpreter::logic_truth(&condition, c.width) {
+                    let value = self.expr(a)?;
+                    eval_mux(&condition, &value, &value, c.width, w)
+                } else if condition.mask.is_zero() {
+                    let value = self.expr(b)?;
+                    eval_mux(&condition, &value, &value, c.width, w)
+                } else {
+                    // An ambiguous integral conditional maps even shared Z
+                    // bits to X (IEEE 1800-2023, Table 11-20).
+                    let mut merged =
+                        eval_mux(&condition, &self.expr(a)?, &self.expr(b)?, c.width, w);
+                    merged.payload |= &merged.mask;
+                    merged
+                }
+            }
+            Op::Select(a, lsb) => {
+                if let Op::Read(i) = a.op
+                    && let Some(part) = self.read_part(i, *lsb, w)
+                {
+                    return Ok(part);
+                }
+                let a = self.expr(a)?;
+                let mask = low_mask(w);
+                SIRValue::new_four_state((a.payload >> *lsb) & &mask, (a.mask >> *lsb) & mask)
+            }
+            Op::Slice(a, lsb) => {
+                let window = self.window(lsb, a.width, w)?;
+                if let Op::Read(i) = a.op
+                    && let Some(slice) = &window
+                    && slice.width == w
+                    && let Some(part) = self.read_part(i, slice.object, w)
+                {
+                    return Ok(part);
+                }
+                let value = window.map(|_| self.expr(a)).transpose()?;
+                self.selected(value, window, w)
+            }
+            Op::Lookup(args) => {
+                let (selector, rest) = args
+                    .split_first()
+                    .ok_or(SimulatorErrorCode::InternalError)?;
+                let (default, pairs) =
+                    rest.split_last().ok_or(SimulatorErrorCode::InternalError)?;
+                let selector = self.expr(selector)?;
+                let mut selected = default;
+                for [key, value] in pairs.as_chunks::<2>().0 {
+                    let key = self.expr(key)?;
+                    if selector.payload == key.payload && selector.mask == key.mask {
+                        selected = value;
+                        break;
+                    }
+                }
+                self.expr(selected)?
+            }
+            Op::Gather(parts, args) => {
+                let inputs = args
+                    .iter()
+                    .map(|arg| self.expr(arg))
+                    .collect::<Exec<Vec<_>>>()?;
+                let mut value = SIRValue::new(0u8);
+                for part in parts {
+                    let mask = low_mask(part.width);
+                    value.payload <<= part.width;
+                    value.mask <<= part.width;
+                    if let Some((index, shift)) = part.source {
+                        let input = &inputs[index];
+                        let bits = (&input.payload >> shift) & &mask;
+                        let unknown = (&input.mask >> shift) & &mask;
+                        if part.two_state {
+                            value.payload |= bits & (mask ^ unknown);
+                        } else {
+                            value.payload |= bits;
+                            value.mask |= unknown;
+                        }
+                    } else if !part.two_state {
+                        value.payload |= &mask;
+                        value.mask |= mask;
+                    }
+                }
+                value
+            }
+            Op::CountBits(args) => {
+                let data = self.expr(&args[0])?;
+                // Use the two planes of each control's low bit as an index.
+                // Counting their intersections takes one pass per plane,
+                // independent of the number of controls.
+                let mut selected = [false; 4];
+                for arg in &args[1..] {
+                    let control = self.expr(arg)?;
+                    let index =
+                        (control.mask.bit(0) as usize) * 2 + control.payload.bit(0) as usize;
+                    selected[index] = true;
+                }
+                let x = (&data.payload & &data.mask).count_ones();
+                let z = data.mask.count_ones() - x;
+                let ones = data.payload.count_ones() - x;
+                let zeros = args[0].width as u64 - ones - x - z;
+                let count = [zeros, ones, z, x]
+                    .into_iter()
+                    .zip(selected)
+                    .filter_map(|(count, include)| include.then_some(count))
+                    .sum::<u64>();
+                SIRValue::new(count)
+            }
+            Op::Concat(parts) => {
+                let mut value = SIRValue::new(0u8);
+                for p in parts {
+                    let next = self.expr(p)?;
+                    value.payload = (value.payload << p.width) | next.payload;
+                    value.mask = (value.mask << p.width) | next.mask;
+                }
+                value
+            }
+        })
+    }
+
+    fn time_format(&mut self, string: bool, args: &[Expr]) -> Exec<SIRValue> {
+        use celox_design::time_format::*;
+        let [units, precision, suffix, width, tick] = args else {
+            return Err(SimulatorErrorCode::InternalError);
+        };
+        let error = |message: String| SimulatorErrorCode::Runtime {
+            message,
+            signals: Vec::new(),
+        };
+        let number = |eval: &mut Self, e: &Expr| -> Exec<i32> {
+            let v = eval.expr(e)?;
+            Ok(v.payload
+                .to_u32()
+                .ok_or(SimulatorErrorCode::InternalError)? as i32)
+        };
+        let units = number(self, units)?;
+        let precision = number(self, precision)?;
+        let value = self.expr(suffix)?;
+        let known = &value.payload ^ (&value.payload & value.mask);
+        let bytes = if string {
+            self.backend
+                .heap
+                .string(known.to_u32().ok_or(SimulatorErrorCode::InternalError)?)
+                .to_vec()
+        } else if known.is_zero() {
+            Vec::new()
+        } else {
+            known.to_bytes_be()
+        };
+        let width = number(self, width)?;
+        let tick = number(self, tick)?;
+        if bytes.len() > SUFFIX_BYTES {
+            return Err(error(format!(
+                "`$timeformat` suffix longer than {SUFFIX_BYTES} characters"
+            )));
+        }
+        if !(-15..=2).contains(&units) {
+            return Err(error(
+                "`$timeformat` units number is outside -15..2 (IEEE 1800-2023 20.4.3)".into(),
+            ));
+        }
+        for (value, name, max) in [
+            (precision, "precision number", MAX_PRECISION),
+            (width, "minimum field width", MAX_FIELD_WIDTH),
+        ] {
+            if value < 0 {
+                return Err(error(format!(
+                    "`$timeformat` {name} is outside 0.. (IEEE 1800-2023 20.4.3)"
+                )));
+            }
+            if value > max {
+                return Err(error(format!(
+                    "`$timeformat` {name} above {max} is not supported"
+                )));
+            }
+        }
+        Ok(SIRValue::new(
+            (BigUint::from(1u8) << SET)
+                | (BigUint::from(units.wrapping_sub(tick) as u32) << UNITS)
+                | (BigUint::from(precision as u32) << PRECISION)
+                | (BigUint::from(width as u32) << FIELD_WIDTH)
+                | (BigUint::from_bytes_be(&bytes) << SUFFIX)
+                | (BigUint::from(bytes.len()) << SUFFIX_LENGTH),
+        ))
+    }
+
+    fn string_method(
+        &mut self,
+        method: &celox_frontend_core::direct::StringMethod,
+        args: &[Expr],
+        width: usize,
+    ) -> Exec<SIRValue> {
+        use celox_frontend_core::direct::StringMethod;
+        use celox_heap::ops;
+
+        let result = match method {
+            StringMethod::Inside(patterns) => {
+                use celox_frontend_core::direct::StringPattern;
+                let mut args = args.iter();
+                let mut next = |eval: &mut Self| -> Exec<u32> {
+                    let expr = args.next().ok_or(SimulatorErrorCode::InternalError)?;
+                    eval.expr(expr)?
+                        .payload
+                        .to_u32()
+                        .ok_or(SimulatorErrorCode::InternalError)
+                };
+                let input = next(self)?;
+                for pattern in patterns {
+                    let matched = match pattern {
+                        StringPattern::Value => {
+                            let value = next(self)?;
+                            self.backend.heap.string(input) == self.backend.heap.string(value)
+                        }
+                        StringPattern::Range { low, high } => {
+                            let lower = if *low { Some(next(self)?) } else { None };
+                            let upper = if *high { Some(next(self)?) } else { None };
+                            let heap = &self.backend.heap;
+                            lower.is_none_or(|l| heap.string(l) <= heap.string(input))
+                                && upper.is_none_or(|h| heap.string(input) <= heap.string(h))
+                        }
+                    };
+                    if matched {
+                        return Ok(SIRValue::new(1u8));
+                    }
+                }
+                return Ok(SIRValue::new(0u8));
+            }
+            StringMethod::FromHandle => {
+                let value = self.expr(&args[0])?;
+                // An ambiguous string selection yields the empty string.
+                return Ok(if value.mask.is_zero() {
+                    value
+                } else {
+                    SIRValue::new(0u8)
+                });
+            }
+            StringMethod::ArrayBits(count) => {
+                let array = self.expr(&args[0])?;
+                let mut bits = 0u32;
+                for i in 0..*count {
+                    let offset = i * celox_design::HANDLE_WIDTH;
+                    let mask = low_mask(celox_design::HANDLE_WIDTH);
+                    if ((&array.mask >> offset) & &mask).is_zero() {
+                        let handle = ((&array.payload >> offset) & mask)
+                            .to_u32()
+                            .ok_or(SimulatorErrorCode::InternalError)?;
+                        let len = self.backend.heap.string(handle).len() as u32;
+                        bits = bits.wrapping_add(len.wrapping_mul(8));
+                    }
+                }
+                return Ok(SIRValue::new(bits));
+            }
+            StringMethod::FromBits => {
+                let value = self.expr(&args[0])?;
+                let known = &value.payload ^ (&value.payload & value.mask);
+                u64::from(self.backend.heap.intern(&known.to_bytes_be()))
+            }
+            StringMethod::Concat => {
+                let mut bytes = Vec::new();
+                for arg in args {
+                    let value = self.expr(arg)?;
+                    if value.mask.is_zero() {
+                        let handle = value
+                            .payload
+                            .to_u32()
+                            .ok_or(SimulatorErrorCode::InternalError)?;
+                        bytes.extend_from_slice(self.backend.heap.string(handle));
+                    }
+                }
+                u64::from(self.backend.heap.intern(&bytes))
+            }
+            StringMethod::Call { code, freeze } => {
+                let mut operands = [0; 3];
+                for (arg, operand) in args.iter().zip(&mut operands) {
+                    let value = self.expr(arg)?;
+                    *operand = value
+                        .payload
+                        .to_u64()
+                        .ok_or(SimulatorErrorCode::InternalError)?
+                        & !value
+                            .mask
+                            .to_u64()
+                            .ok_or(SimulatorErrorCode::InternalError)?;
+                }
+                let [a, b, c] = operands;
+                let a = if *code == ops::PUTC {
+                    self.backend.heap.call(ops::COPY, a, 0, 0)
+                } else {
+                    a
+                };
+                let value = self.backend.heap.call(*code, a, b, c);
+                if *freeze {
+                    self.backend.heap.call(ops::FREEZE, value, 0, 0)
+                } else {
+                    value
+                }
+            }
+        };
+        Ok(SIRValue::new(result & (u64::MAX >> (64 - width))))
+    }
+
+    fn test(&mut self, e: &Expr) -> Exec<bool> {
+        Ok(crate::interpreter::logic_truth(&self.expr(e)?, e.width))
+    }
+
+    fn emit(&mut self, site: usize, exprs: &[Expr]) -> Exec {
+        let (kind, timestamp, deferred) = self.sites[site];
+        let mut args = exprs
+            .iter()
+            .map(|e| self.expr(e))
+            .collect::<Exec<Vec<_>>>()?;
+        if timestamp {
+            args.push(SIRValue::new(
+                self.backend
+                    .get(self.time.ok_or(SimulatorErrorCode::InternalError)?),
+            ));
+        }
+        // The buffer and its layout are allocated together in allocate().
+        unsafe {
+            Machine::write_event_record(
+                &self.backend.layout,
+                self.backend.runtime_event_buffer.as_mut_ptr().cast(),
+                site as u32,
+                &args,
+            );
+        }
+        // A fatal in a function must also unwind its callers. The host
+        // renders the captured operands after the activation has stopped.
+        if kind.is_fatal() && !deferred {
+            return Err(SimulatorErrorCode::DetectedTrueLoopCode(
+                celox_runtime::comb_fatal_code(site as u32),
+            ));
+        }
+        Ok(())
+    }
+
+    fn invoke(&mut self, call: &celox_frontend_core::direct::Invocation) -> Exec<SIRValue> {
+        if self.depth >= celox_sir::MAX_CALL_DEPTH {
+            return Err(SimulatorErrorCode::Runtime {
+                message: format!("call depth exceeds {}", celox_sir::MAX_CALL_DEPTH),
+                signals: Vec::new(),
+            });
+        }
+        self.depth += 1;
+        // Expression and statement trees remain recursive even though the
+        // HDL activation record lives in the state image.
+        #[cfg(not(target_family = "wasm"))]
+        let result = stacker::maybe_grow(128 * 1024, 1024 * 1024, || self.invoke_frame(call));
+        #[cfg(target_family = "wasm")]
+        let result = self.invoke_frame(call);
+        self.depth -= 1;
+        result
+    }
+
+    fn invoke_frame(&mut self, call: &celox_frontend_core::direct::Invocation) -> Exec<SIRValue> {
+        let id = call.function;
+        let args = &call.arguments;
+        let function = self
+            .functions
+            .get(&id)
+            .ok_or(SimulatorErrorCode::InternalError)?;
+        // Evaluate all actuals in the caller, including nested invocations
+        // of this same function, before installing the automatic frame.
+        let references = call
+            .references
+            .iter()
+            .map(|(formal, place)| {
+                self.capture_reference(place)
+                    .map(|target| (*formal, target))
+            })
+            .collect::<Exec<Vec<_>>>()?;
+        let values = args
+            .iter()
+            .map(|e| self.expr(e))
+            .collect::<Exec<Vec<_>>>()?;
+        // Ref formals have no local value. Restoring a caller's alias here
+        // would undo the callee's writes through a forwarded reference.
+        let saved: Vec<_> = function
+            .locals
+            .iter()
+            .filter(|i| !references.iter().any(|(formal, _)| formal == *i))
+            .map(|&i| (i, self.read(i)))
+            .collect();
+        for (&i, value) in call.parameters.iter().zip(values) {
+            self.store(i, value);
+        }
+        let previous = self.references.len();
+        self.references.extend(references);
+        let mut outputs = Vec::with_capacity(call.outputs.len());
+        let result: Exec<SIRValue> = (|| {
+            self.function_steps(&function.body)?;
+            for (dest, value) in &call.outputs {
+                outputs.push((*dest, self.expr(value)?));
+            }
+            Ok(function
+                .result
+                .map_or_else(|| SIRValue::new(0u8), |i| self.read(i)))
+        })();
+        self.references.truncate(previous);
+        for (i, value) in saved {
+            self.store(i, value);
+        }
+        let result = result?;
+        for (dest, value) in outputs {
+            self.store(dest, value);
+        }
+        Ok(result)
+    }
+
+    fn sample(&mut self, stmt: &Stmt) -> Exec<Option<Write>> {
+        match stmt {
+            Stmt::Assign(dest, e) => Ok(Some(Write {
+                dest: *dest,
+                offset: 0,
+                width: self.signals[*dest].width,
+                value: self.expr(e)?,
+            })),
+            Stmt::Store(dest, lsb, width, e) => self.slice_write(*dest, lsb, *width, e),
+            _ => Err(SimulatorErrorCode::InternalError),
+        }
+    }
+
+    /// A part-select in a concatenation can itself expand into guarded
+    /// writes, one per bit that lies within the selected array element.
+    fn sample_parts(&mut self, parts: &[Stmt], writes: &mut Vec<Write>) -> Exec {
+        for part in parts {
+            match part {
+                Stmt::If(cond, yes, no) => {
+                    let branch = if self.test(cond)? { yes } else { no };
+                    self.sample_parts(branch, writes)?;
+                }
+                Stmt::Parallel(body) | Stmt::Block(body) => self.sample_parts(body, writes)?,
+                _ => {
+                    if let Some(write) = self.sample(part)? {
+                        writes.push(write);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// True propagates a break through enclosing blocks and branches.
+    fn statement(&mut self, stmt: &Stmt, mut pending: Option<&mut Vec<Write>>) -> Exec<Flow> {
+        match stmt {
+            #[cfg(target_endian = "little")]
+            Stmt::Assign(i, e)
+                if pending.is_none()
+                    && !self.backend.four_state
+                    && !self.observer.observed(*i)
+                    && self.references.is_empty()
+                    && self.signals[*i].width <= 64 =>
+            {
+                if let Some(value) = self.word(e) {
+                    self.backend.set(self.signals[*i], value);
+                } else {
+                    let value = self.expr(e)?;
+                    self.store(*i, value);
+                }
+            }
+            Stmt::Assign(..) | Stmt::Store(..) => {
+                if let Some(write) = self.sample(stmt)? {
+                    self.issue(write, pending);
+                }
+            }
+            Stmt::For(spec) => {
+                self.for_loop(spec, pending)?;
+            }
+            Stmt::Emit(site, exprs) => self.emit(*site, exprs)?,
+            Stmt::Eval(e) => {
+                self.expr(e)?;
+            }
+            Stmt::Break => return Ok(Flow::Break),
+            Stmt::Continue => return Ok(Flow::Continue),
+            Stmt::Disable(id) => return Ok(Flow::Disable(*id)),
+            Stmt::Named(id, _, body) => {
+                return match self.statements(body, pending)? {
+                    Flow::Disable(target) if target == *id => Ok(Flow::Next),
+                    flow => Ok(flow),
+                };
+            }
+            Stmt::Loop {
+                test,
+                body,
+                step,
+                progress,
+            } => {
+                return self.run_loop(test, |eval, advancing| {
+                    if !advancing {
+                        return eval.statements(body, pending.as_deref_mut());
+                    }
+                    let before = progress.map(|(id, site)| (id, site, eval.read(id)));
+                    let flow = eval.statements(step, pending.as_deref_mut())?;
+                    if let Some((id, site, value)) = before
+                        && eval.read(id) == value
+                    {
+                        eval.emit(site, &[])?;
+                    }
+                    Ok(flow)
+                });
+            }
+            Stmt::RandomStream { state, seed, body } => {
+                let saved = (self.random, self.signed_random);
+                if let Some(seed) = seed {
+                    self.random = Some((self.signals[*state], *seed));
+                } else {
+                    self.signed_random = Some(self.signals[*state]);
+                }
+                let result = self.statements(body, pending);
+                (self.random, self.signed_random) = saved;
+                return result;
+            }
+            Stmt::Call(body) => {
+                let outermost = pending.is_some() && self.working.is_none();
+                if outermost {
+                    self.working = Some(HashMap::default());
+                }
+                for s in body {
+                    self.statement(s, pending.as_deref_mut())?;
+                }
+                if outermost {
+                    self.working = None;
+                }
+            }
+            Stmt::CopyOut(store) => {
+                if let Some(queue) = pending {
+                    self.sample_parts(std::slice::from_ref(store.as_ref()), queue)?;
+                } else {
+                    return self.statement(store, None);
+                }
+            }
+            Stmt::Blocking(s) | Stmt::Active(s) => return self.statement(s, None),
+            Stmt::Parallel(body) => {
+                // Resolve all RHSs and indices before any store can change
+                // the call's view of the nonlocals.
+                let mut writes = Vec::with_capacity(body.len());
+                self.sample_parts(body, &mut writes)?;
+                for write in writes {
+                    self.issue(write, pending.as_deref_mut());
+                }
+            }
+            Stmt::OnChange(..) | Stmt::Block(_) | Stmt::If(..) => {
+                let body = match stmt {
+                    Stmt::If(e, a, b) => {
+                        if self.test(e)? {
+                            a
+                        } else {
+                            b
+                        }
+                    }
+                    Stmt::OnChange(_, body, _) | Stmt::Block(body) => body,
+                    _ => unreachable!(),
+                };
+                return self.statements(body, pending);
+            }
+        }
+        Ok(Flow::Next)
+    }
+
+    fn statements(&mut self, body: &[Stmt], mut pending: Option<&mut Vec<Write>>) -> Exec<Flow> {
+        for s in body {
+            let flow = self.statement(s, pending.as_deref_mut())?;
+            if !matches!(flow, Flow::Next) {
+                return Ok(flow);
+            }
+        }
+        Ok(Flow::Next)
+    }
+
+    fn issue(&mut self, write: Write, pending: Option<&mut Vec<Write>>) {
+        if let Some(queue) = pending {
+            if self.working.is_some() {
+                let mut next = self.merged(write.clone());
+                if !self.signals[write.dest].is_4state || !self.backend.four_state {
+                    next.payload &= low_mask(self.signals[write.dest].width) ^ &next.mask;
+                    next.mask = BigUint::zero();
+                }
+                if let Some(slots) = &mut self.working {
+                    slots.insert(write.dest, next);
+                }
+            }
+            queue.push(write);
+        } else {
+            self.apply(write);
+        }
+    }
+}
+
+impl Program {
+    fn initialize(&mut self, backend: &mut InterpBackend) -> Exec {
+        let mut eval = Eval {
+            index_values: Vec::new(),
+            fixed_source: None,
+            depth: 0,
+            references: Vec::new(),
+            backend,
+            signals: &self.signals,
+            functions: &self.functions,
+            sites: &self.sites,
+            observer: &self.observer,
+            time: self.time,
+            working: None,
+            random: None,
+            signed_random: None,
+        };
+        for actions in self.startup.drain(..) {
+            let mut pc = 0;
+            let mut back_edges = 0;
+            while let Some(action) = actions.get(pc) {
+                pc += 1;
+                match action {
+                    Action::Assign(id, expr) => {
+                        let value = eval.expr(expr)?;
+                        eval.store(*id, value);
+                    }
+                    Action::Execute(stmt) => {
+                        eval.statement(stmt, None)?;
+                    }
+                    Action::IfFalse(expr, target) => {
+                        if !eval.test(expr)? {
+                            pc = *target;
+                        }
+                    }
+                    Action::Jump(target) => {
+                        if *target < pc {
+                            back_edges += 1;
+                            if back_edges > 10_000 {
+                                return Err(SimulatorErrorCode::DetectedTrueLoopCode(1));
+                            }
+                        }
+                        pc = *target;
+                    }
+                    _ => return Err(SimulatorErrorCode::InternalError),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn comb(&mut self, backend: &mut InterpBackend) -> Exec {
+        self.comb_pass(backend)?;
+        if self.reactive_comb {
+            let mut passes = 0;
+            while self.observer.pending(backend) {
+                if passes >= 10_000 {
+                    return Err(SimulatorErrorCode::DetectedTrueLoopCode(1));
+                }
+                self.comb_pass(backend)?;
+                passes += 1;
+            }
+        }
+        if let Some(settle) = &backend.layout.settle {
+            let offset = settle.flags_offset;
+            backend.memory.as_mut_bytes()[offset..offset + settle.partitions].fill(0);
+        }
+        Ok(())
+    }
+
+    fn comb_pass(&mut self, backend: &mut InterpBackend) -> Exec {
+        #[cfg(hotspot_jit)]
+        if let Some(result) = backend.dispatch_direct(self, EntryKey::Comb) {
+            return result;
+        }
+        let mut eval = Eval {
+            index_values: Vec::new(),
+            fixed_source: None,
+            depth: 0,
+            references: Vec::new(),
+            backend,
+            signals: &self.signals,
+            functions: &self.functions,
+            sites: &self.sites,
+            observer: &self.observer,
+            time: self.time,
+            working: None,
+            random: None,
+            signed_random: None,
+        };
+        let mut groups = self.feedback.iter().peekable();
+        let mut cursor = 0;
+        while cursor < self.comb.len() {
+            let end = groups
+                .peek()
+                .map_or(self.comb.len(), |group| group.range.start);
+            for index in cursor..end {
+                eval.combinational(index, &self.comb[index])?;
+            }
+            let Some(group) = groups.next() else { break };
+            eval.settle(&self.comb, group)?;
+            cursor = group.range.end;
+        }
+        Ok(())
+    }
+}
+
+impl Eval<'_> {
+    fn settle(&mut self, body: &[Stmt], group: &celox_frontend_core::direct::Feedback) -> Exec {
+        let mut saved = Vec::with_capacity(group.signals.len());
+        for _ in 0..10_000 {
+            saved.clear();
+            saved.extend(group.signals.iter().map(|&i| self.read(i)));
+            for i in group.range.clone() {
+                self.combinational(i, &body[i])?;
+            }
+            if group
+                .signals
+                .iter()
+                .zip(&saved)
+                .all(|(&i, v)| self.read(i) == *v)
+            {
+                return Ok(());
+            }
+        }
+        Err(SimulatorErrorCode::DetectedTrueLoopCode(1))
+    }
+
+    fn combinational(&mut self, index: usize, s: &Stmt) -> Exec {
+        if self.observer.changed(self.backend, index) {
+            self.statement(s, None)?;
+            // Writes within the block cannot wake the block itself.
+            if s.disarms_during_execution() {
+                self.observer.changed(self.backend, index);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Program {
+    pub(super) fn sample(&mut self, backend: &mut InterpBackend, id: usize) -> Exec {
+        let domain = &mut self.domains[id];
+        // The timed scheduler publishes every edge, even if a second
+        // sample superseded it before the NBA region. An untimed host
+        // may combine several samples in a single publication instead.
+        if backend.emit_triggers && domain.sampled {
+            domain
+                .superseded
+                .push_back(std::mem::take(&mut domain.pending));
+        }
+        domain.sampled = true;
+        #[cfg(hotspot_jit)]
+        if let Some(result) = backend.dispatch_direct(self, EntryKey::EvalOnly(id)) {
+            return result;
+        }
+        let mut eval = Eval {
+            index_values: Vec::new(),
+            fixed_source: None,
+            depth: 0,
+            references: Vec::new(),
+            backend,
+            signals: &self.signals,
+            functions: &self.functions,
+            sites: &self.sites,
+            observer: &self.observer,
+            time: self.time,
+            working: None,
+            random: None,
+            signed_random: None,
+        };
+        let domain = &mut self.domains[id];
+        for s in domain.body.iter() {
+            eval.statement(s, Some(&mut domain.pending))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn publish(&mut self, backend: &mut InterpBackend, id: usize) {
+        let mut eval = Eval {
+            index_values: Vec::new(),
+            fixed_source: None,
+            depth: 0,
+            references: Vec::new(),
+            backend,
+            signals: &self.signals,
+            functions: &self.functions,
+            sites: &self.sites,
+            observer: &self.observer,
+            time: self.time,
+            working: None,
+            random: None,
+            signed_random: None,
+        };
+        let domain = &mut self.domains[id];
+        if let Some(batch) = domain.superseded.pop_front() {
+            for write in batch {
+                eval.apply(write);
+            }
+        } else {
+            for write in domain.pending.drain(..) {
+                eval.apply(write);
+            }
+            domain.sampled = false;
+        }
+    }
+
+    pub(super) fn process(&mut self, backend: &mut InterpBackend, index: usize) -> Exec {
+        #[cfg(hotspot_jit)]
+        if let Some(result) = backend.dispatch_direct(self, EntryKey::Process(index)) {
+            return result;
+        }
+        if index >= self.kernels.len() {
+            let (result, expr) = self
+                .expressions
+                .get(index - self.kernels.len())
+                .ok_or(SimulatorErrorCode::InternalError)?;
+            let mut eval = Eval {
+                index_values: Vec::new(),
+                fixed_source: None,
+                depth: 0,
+                references: Vec::new(),
+                backend,
+                signals: &self.signals,
+                functions: &self.functions,
+                sites: &self.sites,
+                observer: &self.observer,
+                time: self.time,
+                working: None,
+                random: None,
+                signed_random: None,
+            };
+            let value = eval.expr(expr)?;
+            eval.store_signal(*result, value);
+            return Ok(());
+        }
+        let k = self
+            .kernels
+            .get(index)
+            .ok_or(SimulatorErrorCode::InternalError)?;
+        let resume = backend.get_as::<u16>(k.resume) as usize;
+        let mut pc = if resume < k.continuations.len() {
+            k.continuations[resume]
+        } else {
+            // Backward jumps only yield for the time-slot budget. These
+            // resumes follow the ordinary suspension points.
+            *k.loop_entries
+                .get(resume - k.continuations.len())
+                .ok_or(SimulatorErrorCode::InternalError)?
+        };
+        let mut eval = Eval {
+            index_values: Vec::new(),
+            fixed_source: None,
+            depth: 0,
+            references: Vec::new(),
+            backend,
+            signals: &self.signals,
+            functions: &self.functions,
+            sites: &self.sites,
+            observer: &self.observer,
+            time: self.time,
+            working: None,
+            random: k.random,
+            signed_random: k.signed_random,
+        };
+        if pc > 0
+            && let Action::Probe(i, expr) = &k.process.actions[pc - 1]
+        {
+            let value = eval.expr(expr)?;
+            eval.store_signal(eval.signals[*i], value);
+            eval.backend.set(k.status, ProcessStatus::EventProbe.code());
+            return Ok(());
+        }
+        // Inline sites suspend *before* the RHS to flush a previous
+        // update. queue_nba has just cleared the flag, so re-enter the site.
+        if pc > 0
+            && k.nonblocking
+                .get(&(pc - 1))
+                .is_some_and(|nba| nba.pending.is_some())
+        {
+            pc -= 1;
+        }
+        let mut iterations = k
+            .loop_count
+            .map_or(0, |s| u32::from(eval.backend.get_as::<u16>(s)));
+        let status = loop {
+            let Some(action) = k.process.actions.get(pc) else {
+                if k.process.repeats && pc == k.process.actions.len() {
+                    iterations += 1;
+                    if iterations == 1 << 16 {
+                        eval.backend.set(k.resume, 0u16);
+                        break ProcessStatus::Yield;
+                    }
+                    pc = 0;
+                    continue;
+                }
+                break ProcessStatus::Done;
+            };
+            pc += 1;
+            match action {
+                Action::Eval(expr) => {
+                    eval.expr(expr)?;
+                }
+                Action::Assign(i, expr) => {
+                    let value = eval.expr(expr)?;
+                    eval.store(*i, value);
+                }
+                // This is the baseline of the following wait, not an
+                // occurrence. Only the continuous driver publishes changes.
+                Action::Sample(i, expr) | Action::Probe(i, expr) => {
+                    let value = eval.expr(expr)?;
+                    eval.store_signal(eval.signals[*i], value);
+                }
+                Action::NewEvent(i) => {
+                    let handle = eval.backend.heap.new_event();
+                    eval.store(*i, SIRValue::new(handle));
+                }
+                Action::Host(request) => {
+                    let next = k.entry(pc);
+                    eval.backend.set(k.resume, next as u16);
+                    eval.backend.set(k.delay, *request);
+                    break ProcessStatus::HostRequest;
+                }
+                Action::Yield
+                | Action::PublishOutput
+                | Action::DeferActive
+                | Action::AssertionRegion { .. } => {
+                    eval.backend.set(k.resume, k.entry(pc) as u16);
+                    break match action {
+                        Action::DeferActive => ProcessStatus::DeferActive,
+                        Action::AssertionRegion { reactive: true } => {
+                            ProcessStatus::AssertionReactive
+                        }
+                        Action::AssertionRegion { reactive: false } => {
+                            ProcessStatus::AssertionObserved
+                        }
+                        Action::PublishOutput => ProcessStatus::PublishOutput,
+                        _ => ProcessStatus::Yield,
+                    };
+                }
+                Action::Execute(stmt) => {
+                    eval.statement(stmt, None)?;
+                }
+                Action::Postponed(end) => pc = *end,
+                Action::EndPostponed => break ProcessStatus::EventProbe,
+                Action::EndChild => break ProcessStatus::Done,
+                Action::Fork {
+                    count,
+                    join,
+                    unseeded,
+                } => {
+                    let first = k.entry(pc) as u16;
+                    let mode = celox_frontend_core::process::fork_mode(*join, *unseeded);
+                    let word = u64::from(first) | (u64::from(*count) << 16) | (mode << 32);
+                    eval.backend.set(k.resume, first + *count);
+                    eval.backend.set(k.delay, word);
+                    break if *join == celox_design::ForkJoin::Arm {
+                        ProcessStatus::Arm
+                    } else {
+                        ProcessStatus::Fork
+                    };
+                }
+                Action::Local(_) | Action::WaitFork | Action::DisableFork => {
+                    let next = k.entry(pc);
+                    eval.backend.set(k.resume, next as u16);
+                    break match action {
+                        Action::Local(i) => {
+                            eval.backend.set(k.delay, *i as u64);
+                            ProcessStatus::Local
+                        }
+                        Action::WaitFork => ProcessStatus::WaitFork,
+                        _ => ProcessStatus::DisableFork,
+                    };
+                }
+                Action::Stop => {
+                    eval.backend.set(k.resume, k.entry(pc) as u16);
+                    break ProcessStatus::Stop;
+                }
+                Action::Finish => break ProcessStatus::Finish,
+                Action::Exit => break ProcessStatus::Exit,
+                Action::Testbench(_) => {
+                    // The only suspensions of a callable are its host calls.
+                    let next = k.entry(pc);
+                    eval.backend.set(k.resume, next as u16);
+                    let encoded =
+                        celox_design::HostRequestKind::Testbench.encode((next - 1) as u32);
+                    eval.backend.set(k.delay, encoded);
+                    break ProcessStatus::HostRequest;
+                }
+                Action::Nonblocking(..) => {
+                    let nba = &k.nonblocking[&(pc - 1)];
+                    if !eval.stage_nba(action, nba)? {
+                        continue;
+                    }
+                    eval.backend.set(k.resume, k.entry(pc) as u16);
+                    eval.backend.set(k.delay, nba.site as u64);
+                    break ProcessStatus::Nba;
+                }
+                Action::Pause(duration, inactive) => {
+                    let amount = eval.delay_ticks(duration)?;
+                    eval.backend.set(k.resume, k.entry(pc) as u16);
+                    eval.backend.set(k.delay, amount);
+                    break if *inactive {
+                        ProcessStatus::InactiveDelay
+                    } else {
+                        ProcessStatus::Delay
+                    };
+                }
+                Action::Wait(site) | Action::LevelWait(site) | Action::Pending(site) => {
+                    let mut word = *site as u64;
+                    if !matches!(action, Action::Wait(_)) {
+                        word |= celox_design::PROCESS_LEVEL_WAIT;
+                    }
+                    eval.backend.set(k.resume, k.entry(pc) as u16);
+                    eval.backend.set(k.delay, word);
+                    break if matches!(action, Action::Pending(_)) {
+                        ProcessStatus::Pending
+                    } else {
+                        ProcessStatus::Wait
+                    };
+                }
+                Action::Delay(amount) => {
+                    eval.backend.set(k.resume, k.entry(pc) as u16);
+                    eval.backend.set(k.delay, *amount);
+                    break ProcessStatus::InactiveDelay;
+                }
+                Action::IfFalse(e, target) => {
+                    if !eval.test(e)? {
+                        pc = *target;
+                    }
+                }
+                Action::Jump(target) => {
+                    if *target < pc {
+                        iterations += 1;
+                    }
+                    if iterations == 1 << 16 {
+                        let i = k
+                            .loop_entries
+                            .iter()
+                            .position(|entry| entry == target)
+                            .ok_or(SimulatorErrorCode::InternalError)?;
+                        eval.backend
+                            .set(k.resume, (k.continuations.len() + i) as u16);
+                        break ProcessStatus::Yield;
+                    }
+                    pc = *target;
+                }
+                Action::Emit(site, exprs) => {
+                    eval.emit(*site, exprs)?;
+                    if self.sites[*site].0 == RuntimeEventKind::Finish {
+                        break ProcessStatus::Finish;
+                    }
+                }
+            }
+        };
+        if let Some(slot) = k.loop_count {
+            eval.backend.set(slot, iterations as u16);
+        }
+        eval.backend.set(k.status, status.code());
+        Ok(())
+    }
+}

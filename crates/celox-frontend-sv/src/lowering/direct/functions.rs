@@ -72,40 +72,44 @@ impl Context<'_> {
                     return Some(());
                 }
                 let invoke = match callee {
-                    Callee::Subroutine(name) => self.function_decl(name).is_some_and(|sub| {
-                        if self.process_random.is_some() || self.clocked {
-                            return true;
-                        }
-                        let pure = self.expression_function(sub);
-                        // A substituted expression cannot retain a formal's
-                        // unpacked dimensions, declared indices or real type.
-                        // Keep such calls in their own typed activation.
-                        if pure
-                            && (sub.params.iter().any(|p| p.default.is_some())
-                                || !sub.persistent_locals.is_empty()
-                                || Self::function_result(sub).is_none()
-                                || sub.params.iter().any(|p| {
-                                    p.direction != ParamDirection::Input
-                                        || !self.inline_type(&p.name, &p.r#type)
-                                })
-                                || sub
-                                    .return_var
-                                    .as_ref()
-                                    .zip(sub.return_type.as_ref())
-                                    .is_some_and(|(name, ty)| !self.inline_type(name, ty)))
-                        {
-                            return true;
-                        }
-                        // Inlining a formal used twice would repeat a
-                        // nested call's copy-out. Bind such actuals once.
-                        self.index_function(sub)
-                            && (!pure
-                                || args.iter().flatten().any(|arg| {
-                                    procedural::expr_calls(arg, &mut |callee| {
-                                        matches!(callee, Callee::Subroutine(_))
-                                    })
-                                }))
-                    }),
+                    Callee::Subroutine(name) => {
+                        self.dpi_import(name).is_some()
+                            || self.function_decl(name).is_some_and(|sub| {
+                                if self.process_random.is_some() || self.clocked {
+                                    return true;
+                                }
+                                let pure = self.expression_function(sub);
+                                // A substituted expression cannot retain a formal's
+                                // unpacked dimensions, declared indices or real type.
+                                // Keep such calls in their own typed activation.
+                                if pure
+                                    && (active.contains(name)
+                                        || sub.params.iter().any(|p| p.default.is_some())
+                                        || !sub.persistent_locals.is_empty()
+                                        || Self::function_result(sub).is_none()
+                                        || sub.params.iter().any(|p| {
+                                            p.direction != ParamDirection::Input
+                                                || !self.inline_type(&p.name, &p.r#type)
+                                        })
+                                        || sub
+                                            .return_var
+                                            .as_ref()
+                                            .zip(sub.return_type.as_ref())
+                                            .is_some_and(|(name, ty)| !self.inline_type(name, ty)))
+                                {
+                                    return true;
+                                }
+                                // Inlining a formal used twice would repeat a
+                                // nested call's copy-out. Bind such actuals once.
+                                self.index_function(sub)
+                                    && (!pure
+                                        || args.iter().flatten().any(|arg| {
+                                            procedural::expr_calls(arg, &mut |callee| {
+                                                matches!(callee, Callee::Subroutine(_))
+                                            })
+                                        }))
+                            })
+                    }
                     Callee::System(SystemFunction::Urandom | SystemFunction::UrandomRange)
                         if self.comb_random =>
                     {

@@ -107,10 +107,6 @@ pub(super) struct DesignArgs {
     top: Vec<String>,
     #[arg(skip)]
     input_order: Vec<Input>,
-    /// The command-line positions of `sources`, once plusargs are taken out
-    /// of them.
-    #[arg(skip)]
-    source_positions: Option<Vec<usize>>,
 }
 
 enum Input {
@@ -240,51 +236,39 @@ impl Design {
 impl DesignArgs {
     /// Take the positional arguments starting with `+` out of the sources,
     /// with their command-line positions.
-    pub fn take_plusargs(&mut self, matches: &clap::ArgMatches) -> Vec<(usize, String)> {
-        let positions = matches
-            .indices_of("sources")
-            .map(Iterator::collect::<Vec<_>>)
-            .unwrap_or_default();
+    pub fn take_plusargs(&mut self, positions: &mut Vec<usize>) -> Vec<(usize, String)> {
         let mut plusargs = Vec::new();
-        let mut sources = Vec::new();
-        let mut source_positions = Vec::new();
-        for (source, position) in std::mem::take(&mut self.sources).into_iter().zip(positions) {
-            match source.to_str() {
-                Some(argument) if argument.starts_with('+') => {
-                    plusargs.push((position, argument.to_string()))
-                }
-                _ => {
-                    sources.push(source);
-                    source_positions.push(position);
-                }
+        let mut kept = 0;
+        let mut index = 0;
+        self.sources.retain(|source| {
+            let position = positions[index];
+            index += 1;
+            if let Some(argument) = source.to_str().filter(|arg| arg.starts_with('+')) {
+                plusargs.push((position, argument.to_owned()));
+                false
+            } else {
+                positions[kept] = position;
+                kept += 1;
+                true
             }
-        }
-        self.sources = sources;
-        self.source_positions = Some(source_positions);
+        });
+        positions.truncate(kept);
         plusargs
     }
 
-    pub fn capture_input_order(&mut self, matches: &clap::ArgMatches) {
-        let mut inputs = Vec::new();
-        for (id, is_list) in [("sources", false), ("filelists", true)] {
-            let indices: Vec<usize> = match (id, &self.source_positions) {
-                ("sources", Some(positions)) => positions.clone(),
-                _ => matches
-                    .indices_of(id)
-                    .map(Iterator::collect)
-                    .unwrap_or_default(),
-            };
-            inputs.extend(indices.into_iter().enumerate().map(|(offset, position)| {
-                (
-                    position,
-                    if is_list {
-                        Input::Filelist(offset)
-                    } else {
-                        Input::Source(offset)
-                    },
-                )
-            }));
+    pub fn capture_input_order(&mut self, sources: Vec<usize>, filelists: Vec<usize>) {
+        if filelists.is_empty() || sources.is_empty() {
+            return;
         }
+        let sources = sources
+            .into_iter()
+            .enumerate()
+            .map(|(i, pos)| (pos, Input::Source(i)));
+        let filelists = filelists
+            .into_iter()
+            .enumerate()
+            .map(|(i, pos)| (pos, Input::Filelist(i)));
+        let mut inputs: Vec<_> = sources.chain(filelists).collect();
         inputs.sort_by_key(|(position, _)| *position);
         self.input_order = inputs.into_iter().map(|(_, input)| input).collect();
     }
@@ -879,6 +863,18 @@ impl Design {
                         .map_err(|error| format!("failed to read {}: {error}", path.display()))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
+            // The analyzer preprocesses its input. With a single file and
+            // no substitutions, it can read the original source and path
+            // directly, including a retained timescale directive.
+            if macros.is_empty()
+                && let [(text, _)] = sources.as_slice()
+                && text.split('`').skip(1).all(|s| s.starts_with("timescale "))
+            {
+                return Ok(sources
+                    .into_iter()
+                    .map(|(text, path)| (text, path.clone()))
+                    .collect());
+            }
             let borrowed = sources
                 .iter()
                 .map(|(text, path)| (text.as_str(), path.as_path()))

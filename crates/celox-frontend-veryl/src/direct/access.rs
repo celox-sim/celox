@@ -69,6 +69,59 @@ fn checked_offset(position: Expr, stride: usize, limit: usize, total: usize) -> 
     }
 }
 
+/// Unrolling leaves a blocking assignment to each iteration's local
+/// subscript. Resolve the resulting checked offset before computing the
+/// definitely assigned bits. Keep the local itself for reflection.
+pub(super) fn fold_local_offsets(body: &mut [Stmt], vars: &[VariableInfo]) {
+    fn offset(expr: &Expr, known: &HashMap<usize, usize>) -> Option<usize> {
+        let value = match &expr.op {
+            Op::Const(n, mask) if mask.bits() == 0 => n.to_usize()?,
+            Op::Read(id) => *known.get(id)?,
+            Op::Unary(UnaryOp::Ident, src) => {
+                let n = offset(src, known)?;
+                if expr.signed
+                    && expr.width > src.width
+                    && src.width <= usize::BITS as usize
+                    && n >> (src.width - 1) != 0
+                {
+                    return None;
+                }
+                n
+            }
+            Op::Binary(BinaryOp::Mul, a, b) => offset(a, known)?.checked_mul(offset(b, known)?)?,
+            Op::Binary(BinaryOp::Add, a, b) => offset(a, known)?.checked_add(offset(b, known)?)?,
+            Op::Binary(BinaryOp::LtU, a, b) => usize::from(offset(a, known)? < offset(b, known)?),
+            Op::Mux(cond, a, b) => offset(if offset(cond, known)? != 0 { a } else { b }, known)?,
+            _ => return None,
+        };
+        (expr.width >= usize::BITS as usize || value >> expr.width == 0).then_some(value)
+    }
+    let mut known = HashMap::default();
+    for stmt in body {
+        if let Stmt::Blocking(local) = stmt
+            && let Stmt::Assign(id, value) = &**local
+            && let Op::Const(n, mask) = &value.op
+            && mask.bits() == 0
+            && vars.get(*id).is_some_and(|v| v.width == value.width)
+            && let Some(value) = n.to_usize()
+        {
+            known.insert(*id, value);
+            continue;
+        }
+        if known.is_empty() {
+            continue;
+        }
+        if let Stmt::Store(_, lsb, _, _) = stmt
+            && let Some(pos) = offset(lsb, &known)
+        {
+            *lsb = literal(pos);
+        }
+        stmt.visit(&mut |_| {}, &mut |id| {
+            known.remove(&id);
+        });
+    }
+}
+
 fn select(src: Expr, lsb: usize, width: usize) -> Expr {
     Expr {
         width,
@@ -107,16 +160,16 @@ impl Adapter<'_> {
         let mut coordinates = index.indices.iter().chain(&select.0);
         // Evaluate each subscript once, before duplicating its value in
         // bounds checks. A later call cannot clobber a previous coordinate.
-        let mut coordinate = |base: Option<&Expr>| {
+        let mut coordinate = |base: Option<&mut Expr>| {
             let from = effects.as_ref().map_or(0, |e| e.before.len());
             let value = self.value(coordinates.next()?, None, effects.as_deref_mut())?;
-            if let (Some(effects), Some(base)) = (effects.as_ref(), base) {
-                effects.preserve(from, base)?;
+            if let (Some(effects), Some(base)) = (effects.as_deref_mut(), base) {
+                self.sample_if_written(effects, from, base)?;
             }
             Some(value)
         };
         for &stride in g.strides.iter().take(g.dimension_count) {
-            let coord = coordinate(base.as_ref())?;
+            let coord = coordinate(base.as_mut())?;
             let term = checked_offset(position(coord, 1), stride, row / stride, g.total_width);
             base = Some(plus(base.as_ref(), term));
             row = stride;
@@ -136,7 +189,7 @@ impl Adapter<'_> {
                     1
                 };
                 let descending = matches!(part, PartSelectGeometry::MinusColon { .. });
-                let anchor = position(coordinate(base.as_ref())?, scale);
+                let anchor = position(coordinate(base.as_mut())?, scale);
                 let width = anchor.width;
                 if !descending && base.is_none() && !anchor.signed {
                     // A contiguous slice clips its high end. A signed
@@ -259,6 +312,7 @@ impl Adapter<'_> {
         assign: &AssignStatement,
         effects: Option<&mut Effects<'_>>,
     ) -> Option<Stmt> {
+        let mut effects = effects;
         let target = match (&assign.hier_dst, assign.dst.as_slice()) {
             (Some(dst), _) => Some((
                 self.hierarchical_target(&dst.inst_path, &dst.var_path)?,
@@ -291,6 +345,23 @@ impl Adapter<'_> {
             }
             return self.writes(vec![(target.slot, access)], width, rhs);
         }
+        if assign.dst.len() > 1
+            && let Some(effects) = effects.as_mut()
+            && self.ordered_selects(&assign.dst)
+        {
+            return self.drive_ordered(&assign.dst, effects.active, |width, active| {
+                let mut rhs = Effects {
+                    active,
+                    before: Vec::new(),
+                };
+                let context = ValueContext {
+                    width,
+                    signed: expression_signed(&assign.expr),
+                };
+                let value = self.value(&assign.expr, Some(context), Some(&mut rhs))?;
+                Some((rhs.before, value))
+            });
+        }
         self.drive(&assign.dst, false, |width| {
             let context = ValueContext {
                 width,
@@ -302,6 +373,51 @@ impl Adapter<'_> {
                 self.value(&assign.expr, Some(context), effects)
             }
         })
+    }
+
+    pub(super) fn ordered_selects(&self, dst: &[AssignDestination]) -> bool {
+        dst.iter().any(|d| {
+            self.local_target(d.id)
+                .and_then(|t| self.selection(&t, &d.index, &d.select, None))
+                .is_none()
+        })
+    }
+
+    // A call in a concatenated destination can read an earlier write.
+    // Capture the RHS once, then evaluate the selects from low to high.
+    pub(super) fn drive_ordered(
+        &self,
+        dst: &[AssignDestination],
+        active: &mut Calls,
+        rhs: impl FnOnce(usize, &mut Calls) -> Option<(Vec<Stmt>, Expr)>,
+    ) -> Option<Stmt> {
+        let mut parts = Vec::with_capacity(dst.len());
+        let mut width = 0usize;
+        for d in dst.iter().rev() {
+            let target = self.local_target(d.id)?;
+            let mut effects = Effects {
+                active,
+                before: Vec::new(),
+            };
+            let access = self.selection(&target, &d.index, &d.select, Some(&mut effects))?;
+            let start = width;
+            width = width.checked_add(access.width)?;
+            parts.push((effects.before, target.slot, access, start));
+        }
+        let (mut body, value) = rhs(width, active)?;
+        let slot = latch::temporary(self, active.locals.as_mut()?, width, self.four_state);
+        body.push(Stmt::Blocking(Box::new(Stmt::Assign(slot, value))));
+        let saved = Expr {
+            width,
+            signed: false,
+            op: Op::Read(slot),
+        };
+        for (before, target, access, start) in parts {
+            let w = access.width;
+            body.extend(before);
+            body.push(self.writes(vec![(target, access)], w, select(saved.clone(), start, w))?);
+        }
+        Some(Stmt::Call(body))
     }
 
     pub(super) fn drive(

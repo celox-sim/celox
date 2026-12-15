@@ -92,6 +92,7 @@ fn nonblocking(
         | DirectStmt::Disable(_)
         | DirectStmt::Loop { .. }
         | DirectStmt::Continue
+        | DirectStmt::CopyOut(_)
         | DirectStmt::Break => return None,
     };
     process.actions.push(Action::Nonblocking(
@@ -130,6 +131,42 @@ pub(super) fn delay(
     )
 }
 
+/// Sample the propagation delay at the transition or event trigger.
+pub(in crate::lowering) fn delay_value(
+    context: &mut Context<'_>,
+    arg: &sv::ir::Expr,
+) -> Option<Expr> {
+    let sv::ir::Expr::Call {
+        callee:
+            sv::ir::Callee::System(sv::ir::SystemFunction::DelayTicks {
+                unit_exponent,
+                precision_exponent,
+                subtick_exponent,
+            }),
+        args,
+        ..
+    } = arg
+    else {
+        return None;
+    };
+    Some(
+        match control::ticks(
+            context,
+            args.first()?.as_ref()?,
+            10u64.checked_pow((*unit_exponent).into())?,
+            10u64.checked_pow((*precision_exponent).into())?,
+            10u64.checked_pow((*subtick_exponent).into())?,
+        )? {
+            Sample::Fixed(delay) => Expr {
+                width: 64,
+                signed: false,
+                op: Op::Const(delay.into(), BigUint::default()),
+            },
+            Sample::Dynamic(expr) => direct::resize(*expr, 64, false),
+        },
+    )
+}
+
 pub(super) fn ticks(
     context: &mut Context<'_>,
     amount: &sv::ir::Expr,
@@ -137,7 +174,8 @@ pub(super) fn ticks(
     ticks_per_precision: u64,
     precision_steps_per_tick: u64,
 ) -> Option<Sample<u64>> {
-    let mut time = if context.precision(amount).is_some() {
+    let real = context.precision(amount).is_some();
+    let mut time = if real {
         // Round to the scope's precision first, then to simulation ticks.
         // Use an extra carry bit so the second rounding cannot wrap.
         let factor = ticks_per_unit
@@ -213,7 +251,13 @@ pub(super) fn ticks(
     if ticks_per_unit > 1 {
         // Keep the full product so the runtime detects a delay overflow
         // before it writes the 64-bit delay slot.
-        let width = PROCESS_DELAY_WIDTH * 2;
+        // Round a real at the local precision, then convert the scaled
+        // signed count to unsigned simulation ticks, including negative values.
+        let width = if real {
+            PROCESS_DELAY_WIDTH
+        } else {
+            PROCESS_DELAY_WIDTH * 2
+        };
         let factor = Expr {
             width,
             signed: false,
@@ -598,7 +642,7 @@ pub(super) fn lower_loop(
     }
     block(plan, context, init, process, scope)?;
     let mut counter = None;
-    let test = match kind {
+    let mut test = match kind {
         LoopKind::Repeat(count) => {
             // Evaluate the count only once. An X/Z or a non-positive
             // count fails the comparison and executes no iterations.
@@ -611,16 +655,22 @@ pub(super) fn lower_loop(
             counter = Some((index, read.clone()));
             Some(positive_count(read))
         }
-        LoopKind::Forever | LoopKind::EventBlock => None,
-        _ => match condition {
-            Some(e) => Some(context.condition(e)?),
-            None => None,
-        },
+        _ => None,
     };
     let start = process.actions.len();
     let post_test = matches!(kind, LoopKind::DoWhile);
     let mut jumps = LoopJumps::default();
-    let mut test = test;
+    let stage_test =
+        |plan: &mut Plan, context: &mut Context<'_>, process: &mut Process, expr: &sv::ir::Expr| {
+            let mut expr = std::borrow::Cow::Borrowed(expr);
+            if requests::host_expression(context, &expr) {
+                requests::stage(plan, context, process, expr.to_mut())?;
+            }
+            context.condition(&expr)
+        };
+    if !post_test && let Some(expr) = condition {
+        test = Some(stage_test(plan, context, process, expr)?);
+    }
     if !post_test && let Some(condition) = test.take() {
         jumps.breaks.push(process.actions.len());
         process.actions.push(Action::IfFalse(condition, 0));
@@ -644,7 +694,8 @@ pub(super) fn lower_loop(
             },
         ));
     }
-    if let Some(condition) = test {
+    if post_test && let Some(expr) = condition {
+        let condition = stage_test(plan, context, process, expr)?;
         jumps.breaks.push(process.actions.len());
         process.actions.push(Action::IfFalse(condition, 0));
     }
