@@ -1,7 +1,1 @@
-Revision history for #5709:
-
-rev 3 (rebase) 2026-12-15 07:38 UTC
-rev 2 (content) 2026-12-15 07:18 UTC — Normalize the four-state guard for blocking assignments during sampling as well as publication.
-rev 1 (initial) 2026-12-15 07:18 UTC
-
-<!-- mergify-revision-data: {"schema_version":1,"pull_number":5709,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"103ac30a1ebb345fd00b37901aea5ecb41d26913","timestamp_iso":"2026-12-15T07:18:45Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"103ac30a1ebb345fd00b37901aea5ecb41d26913","new_sha":"8da7509737f91b05e2948344aac084cb02596841","timestamp_iso":"2026-12-15T07:18:45Z","reason":"Normalize the four-state guard for blocking assignments during sampling as well as publication.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/103ac30a1ebb345fd00b37901aea5ecb41d26913...8da7509737f91b05e2948344aac084cb02596841"},{"number":3,"change_type":"rebase","old_sha":"8da7509737f91b05e2948344aac084cb02596841","new_sha":"afd9a7b01d88b5c323e9c558ead6dadeffa6f430","timestamp_iso":"2026-12-15T07:38:12Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/8da7509737f91b05e2948344aac084cb02596841...afd9a7b01d88b5c323e9c558ead6dadeffa6f430"}]} -->
+Carry the direct interpreter compatibility and scheduling fixes from the revised base through this change.
