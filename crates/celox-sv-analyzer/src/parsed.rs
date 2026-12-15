@@ -38,6 +38,22 @@ enum ModuleAnalysis<'a> {
 }
 
 impl ParsedSource {
+    /// Implicit-net permissions for the module declarations retained by the
+    /// parser. Absence of an entry means the default wire rule applies.
+    pub fn implicit_net_permissions(&self) -> Result<Vec<(String, bool)>, AnalyzerError> {
+        let tree = self.tree.declarations();
+        // Inspect expanded directives. A macro may supply the directive or its
+        // value, and a discarded duplicate declaration may have contained one.
+        if !tree.directives.iter().any(|range| {
+            tree.tokens[range.range()]
+                .iter()
+                .any(|token| token.text == "default_nettype")
+        }) {
+            return Ok(Vec::new());
+        }
+        crate::syntax::net_permissions(&tree.tokens, None)
+    }
+
     /// Bind a standalone scope with fixed integral declarations directly.
     /// The resulting module is for execution only, with no exported symbols.
     #[doc(hidden)]
