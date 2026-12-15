@@ -203,3 +203,110 @@ fn deep_native_constant_indices_bind_on_the_default_stack() {
     let ir = crate::analyze::analyze_source(source).unwrap();
     assert_eq!(ir.modules()[0].parameters()[1].resolved_value(), Some(1));
 }
+
+#[test]
+fn fixed_part_selects_follow_the_declared_directions_and_stride() {
+    let tree = parse_source(
+        r#"
+        module M;
+            wire [3:0][2:0] down [5:2];
+            wire [0:3][2:0] up [2:5];
+            assign down[4][2:1] = '0;
+            assign up[3][1:2] = '1;
+        endmodule
+    "#,
+        Path::new("fixed-stride.sv"),
+    )
+    .unwrap();
+    let source = Source::from_syntax(&tree).unwrap();
+    let assignments = source.modules()[0].assignments();
+    assert_eq!(assignments.len(), 2);
+    for assignment in assignments {
+        let crate::ast::LValue::Select {
+            msb, lsb, window, ..
+        } = assignment.lhs_value()
+        else {
+            panic!("{assignment:?}")
+        };
+        // One unpacked element (12 bits) followed by one packed group (3).
+        assert!(matches!(msb,ConstExpr::Literal(v) if v=="20"), "{msb:?}");
+        assert!(matches!(lsb,ConstExpr::Literal(v) if v=="15"), "{lsb:?}");
+        assert!(window.is_none());
+    }
+    crate::analyze::analyze_source(source).unwrap();
+}
+
+#[test]
+fn fixed_part_selects_respect_specialized_parameter_bounds() {
+    let tree = parse_source(
+        r#"
+        module M #(parameter int N=2);
+            wire [(N+1)*2-1:0] x [2:0];
+            assign x[1][2:1] = 2'b11;
+        endmodule
+    "#,
+        Path::new("fixed-parameter-stride.sv"),
+    )
+    .unwrap();
+    for n in [None, Some(3), Some(5)] {
+        let overrides = n
+            .map(|n| ConstEnv::from_iter([("N".into(), n)]))
+            .unwrap_or_default();
+        let source =
+            Source::from_syntax_with_module_parameter_overrides(&tree, "M", &overrides).unwrap();
+        let crate::ast::LValue::Select { msb, lsb, .. } =
+            source.modules()[0].assignments()[0].lhs_value()
+        else {
+            panic!()
+        };
+        if let Some(n) = n {
+            let stride = (n + 1) * 2;
+            assert!(
+                matches!(msb,ConstExpr::Literal(v) if *v==(stride+2).to_string()),
+                "{msb:?}"
+            );
+            assert!(
+                matches!(lsb,ConstExpr::Literal(v) if *v==(stride+1).to_string()),
+                "{lsb:?}"
+            );
+        } else {
+            assert!(!matches!(msb, ConstExpr::Literal(_)));
+            assert!(!matches!(lsb, ConstExpr::Literal(_)));
+        }
+        crate::analyze::analyze_source(source).unwrap();
+    }
+}
+
+#[test]
+fn fixed_part_selects_keep_the_element_window_for_partial_writes() {
+    let tree = parse_source(
+        "module M; wire [3:0] x [2:0]; assign x[1][3+:2] = 2'b11; endmodule",
+        Path::new("clipped-stride.sv"),
+    )
+    .unwrap();
+    assert!(
+        Source::from_syntax(&tree)
+            .unwrap_err()
+            .to_string()
+            .contains("outside its declared range")
+    );
+    let tree = parse_source(
+        "module M; logic [3:0] x [2:0]; initial x[1][3+:2] = 2'b11; endmodule",
+        Path::new("clipped-stride.sv"),
+    )
+    .unwrap();
+    let source = Source::from_syntax(&tree).unwrap();
+    let crate::ast::Stmt::Assign { lhs: target, .. } =
+        &source.modules()[0].initial_processes()[0].body()[0]
+    else {
+        panic!()
+    };
+    let crate::ast::LValue::Select {
+        window: Some(w), ..
+    } = target
+    else {
+        panic!("{target:?}")
+    };
+    assert_eq!((w.msb, w.lsb), (7, 4));
+    crate::analyze::analyze_source(source).unwrap();
+}
