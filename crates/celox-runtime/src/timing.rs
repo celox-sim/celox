@@ -412,6 +412,22 @@ impl<'a> StateView<'a> {
         (extent, mask)
     }
 
+    /// Return up to one complete storage word from a previously bound
+    /// byte offset. Signal values need not start on word boundaries.
+    #[inline]
+    pub(crate) fn word_at(&self, offset: usize) -> Option<u64> {
+        self.memory
+            .get(offset..)?
+            .first_chunk()
+            .copied()
+            .map(u64::from_le_bytes)
+    }
+
+    #[inline]
+    pub(crate) fn bytes_at(&self, offset: usize, len: usize) -> &[u8] {
+        &self.memory[offset..offset + len]
+    }
+
     /// Complete storage words for change detection. The wait index
     /// checks terms touching a partial final word on every scan.
     #[inline]

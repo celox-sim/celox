@@ -40,6 +40,14 @@ impl EventSources {
     }
 }
 
+/// Possible terms of a single-site control touched by one active writer.
+/// Multiple sites keep their full occurrence check.
+#[derive(Clone, Copy)]
+pub(crate) struct WaitListener {
+    pub(crate) process: usize,
+    pub(crate) terms: u64,
+}
+
 /// The facts a timed simulation keeps but never changes: event signals,
 /// domain kinds and kernels by event ID, counted signals and process sites,
 /// all resolved from a [`ScheduleModel`] against a backend.
@@ -63,7 +71,7 @@ pub struct ResolvedSchedule<B: SimBackend> {
     pub(crate) waits_by_offset: Option<FxHashMap<usize, Vec<usize>>>,
     /// Possible listeners for each kernel's active-region writes.
     /// None requires a scan, an empty list includes pure NBA producers.
-    pub(crate) wait_listeners: Vec<Option<Vec<usize>>>,
+    pub(crate) wait_listeners: Vec<Option<Vec<WaitListener>>>,
     /// Scalar event sources reachable from the active writes of each kernel,
     /// in topology order. An unknown write set requires a full observation.
     pub(crate) process_events: Vec<Option<Vec<usize>>>,
@@ -537,7 +545,7 @@ impl<B: SimBackend> ResolvedSchedule<B> {
                 process_events.push(events);
                 let listeners = writes.map(|writes| {
                     let mut readers = Vec::new();
-                    for signal in writes {
+                    for signal in &writes {
                         if let Some(ids) = index.get(&signal.offset) {
                             readers.extend_from_slice(ids);
                         }
@@ -545,6 +553,23 @@ impl<B: SimBackend> ResolvedSchedule<B> {
                     readers.sort_unstable();
                     readers.dedup();
                     readers
+                        .into_iter()
+                        .map(|process| {
+                            let terms = match processes[process].wait_sites.as_slice() {
+                                [terms] if terms.len() <= 64 => {
+                                    terms.iter().enumerate().fold(0u64, |mask, (i, term)| {
+                                        if writes.iter().any(|w| w.offset == term.signal.offset) {
+                                            mask | 1u64 << i
+                                        } else {
+                                            mask
+                                        }
+                                    })
+                                }
+                                _ => u64::MAX,
+                            };
+                            WaitListener { process, terms }
+                        })
+                        .collect()
                 });
                 wait_listeners.push(listeners);
             }
