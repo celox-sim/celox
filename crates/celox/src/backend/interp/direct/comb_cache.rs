@@ -725,7 +725,7 @@ pub(super) fn pure(e: &Expr) -> bool {
     pure_with_indices(e, true)
 }
 
-fn pure_with_indices(e: &Expr, allow_indices: bool) -> bool {
+pub(super) fn pure_with_indices(e: &Expr, allow_indices: bool) -> bool {
     let pure = |e: &Expr| pure_with_indices(e, allow_indices);
     match &e.op {
         Op::Read(_) | Op::Const(..) | Op::Time(_) => true,
