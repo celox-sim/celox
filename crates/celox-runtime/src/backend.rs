@@ -152,6 +152,15 @@ pub trait SimBackend {
     /// Apply (commit) an already-evaluated FF domain.
     fn apply_ff_at(&mut self, event: Self::Event) -> Result<(), SimulatorErrorCode>;
 
+    /// Add the static waiters reached by writes since the last observation
+    /// to this bit set, then start a new interval. Returning true promises
+    /// coverage of every signal and counter in the schedule. The runtime
+    /// checks the actual terms, including their edge direction and masks.
+    #[doc(hidden)]
+    fn take_wait_changes(&mut self, _pending: &mut [u64], _processes: usize) -> bool {
+        false
+    }
+
     /// A successful invocation of this repeating root always returns at its
     /// only plain event wait. It has no frame, deferred reports, deadline or
     /// other suspension. Used when resolving the schedule, before tier changes.

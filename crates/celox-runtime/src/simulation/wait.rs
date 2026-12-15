@@ -281,6 +281,17 @@ impl<B: SimBackend> SimulationState<B> {
         {
             // No spawned activations, gates or expression probes. Raw
             // baselines refer to shared storage, never activation cells.
+            let listeners = writer.and_then(|id| self.model.wait_listeners[id].as_deref());
+            if listeners.is_none() && only.is_none() {
+                let tracked =
+                    backend.take_wait_changes(&mut self.wait_scan.pending, self.kernel_count);
+                if self.wait_scan.tracked && !tracked {
+                    // The raw snapshot predates every tracked change. Even
+                    // a return to that snapshot can be an edge for a waiter.
+                    self.wait_scan.pending.fill(u64::MAX);
+                }
+                self.wait_scan.tracked = tracked;
+            }
             let state = StateView::new(&*backend);
             let processes = &self.model.processes;
             let ProcessState {
@@ -324,7 +335,6 @@ impl<B: SimBackend> SimulationState<B> {
                 }
                 wake_in_region(processes, ready, reactive, id);
             };
-            let listeners = writer.and_then(|id| self.model.wait_listeners[id].as_deref());
             if listeners.is_some() || only.is_some() {
                 let mut observe = |id: usize, mask: u64| {
                     if waiters.waiting.get(id) == Some(&true) {
@@ -995,6 +1005,7 @@ impl Waiters {
 /// Neither this index nor its snapshots are part of checkpoint state.
 #[derive(Default)]
 pub(super) struct WaitScan {
+    tracked: bool,
     compact: Vec<CompactSite>,
     runs: Vec<(usize, usize)>,
     previous: Vec<[u8; 8]>,
@@ -1116,12 +1127,7 @@ impl WaitScan {
         }
     }
 
-    fn visit(
-        &mut self,
-        state: &StateView<'_>,
-        driven_only: bool,
-        mut visit: impl FnMut(usize, &mut CompactSite),
-    ) {
+    fn scan_words(&mut self, state: &StateView<'_>) {
         let image = state.storage_words();
         for pair in self.runs.windows(2) {
             let (offset, start) = pair[0];
@@ -1143,6 +1149,17 @@ impl WaitScan {
                     }
                 }
             }
+        }
+    }
+
+    fn visit(
+        &mut self,
+        state: &StateView<'_>,
+        driven_only: bool,
+        mut visit: impl FnMut(usize, &mut CompactSite),
+    ) {
+        if !self.tracked {
+            self.scan_words(state);
         }
         for (i, block) in self.pending.iter_mut().enumerate() {
             let mut pending = *block | self.always[i];
