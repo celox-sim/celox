@@ -141,33 +141,55 @@ impl<B: SimBackend> SimulationState<B> {
             self.process_wakeups
                 .retain(|&std::cmp::Reverse((_, id))| id != process);
         }
+        let slots = &self.model.processes[process];
+        let stack = slots.call_top.is_some();
+        let private = slots.frame.is_some();
+        let requests = !slots.host_requests.is_empty();
         let kernel = self.restore_activation(executor.backend_mut(), process);
         if let Some(activation) = self.process_state.activations.get_mut(process) {
             activation.control.level_wait = false;
         }
-        self.restore_call_stack(executor.backend_mut(), process);
-        self.restore_parked_result(executor.backend_mut(), process);
+        if stack {
+            self.restore_call_stack(executor.backend_mut(), process);
+        }
+        if requests {
+            self.restore_parked_result(executor.backend_mut(), process);
+        } else {
+            // Consume the one-shot continuation marker even if this process
+            // has no host site that could have parked a result.
+            self.continued = None;
+        }
         let result = self.run_activation(executor, current_time, process, kernel, returns);
-        self.save_call_stack(executor.backend_mut(), process);
-        self.save_activation(executor.backend(), process);
-        if matches!(result, Ok(false))
-            && executor
-                .backend()
-                .get_as::<u8>(self.model.processes[process].status)
-                != ProcessStatus::Arm.code()
-        {
-            self.release_children(process);
-            // A false reevaluation remains at the same wait. Announcing it
-            // as a state change can make mutual status observers wake forever.
-            let pending = executor
-                .backend()
-                .get_as::<u8>(self.model.processes[process].status)
-                == ProcessStatus::Pending.code();
-            if !pending {
-                self.process_changed(process);
+        if stack {
+            self.save_call_stack(executor.backend_mut(), process);
+        }
+        if private {
+            self.save_activation(executor.backend(), process);
+        }
+        // The run may have spawned children, exposed a handle or exited.
+        // Inspect the activation after it ran. Only children and status
+        // observers need a read of the result status here.
+        if let Some(activation) = self.process_state.activations.get(process) {
+            let retire = !activation.live;
+            if matches!(result, Ok(false))
+                && (!activation.pending.is_empty() || activation.control.exposed)
+            {
+                let status = executor
+                    .backend()
+                    .get_as::<u8>(self.model.processes[process].status);
+                if status != ProcessStatus::Arm.code() {
+                    self.release_children(process);
+                    // A false reevaluation remains at the same wait. Announcing
+                    // it could make mutual status observers wake forever.
+                    if status != ProcessStatus::Pending.code() {
+                        self.process_changed(process);
+                    }
+                }
+            }
+            if retire {
+                self.retire_activation(process);
             }
         }
-        self.retire_activation(process);
         result
     }
 
