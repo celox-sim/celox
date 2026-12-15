@@ -17,8 +17,7 @@ impl<B: SimBackend> SimulationState<B> {
 
     /// Rebase edge detection after state was advanced outside this scheduler.
     pub fn synchronize_event_values(&mut self, backend: &B) {
-        self.last_clock_values.make_empty();
-        self.last_clock_unknown.make_empty();
+        self.last_levels.fill(0);
         self.record_all_levels(backend);
     }
 
@@ -59,52 +58,21 @@ impl<B: SimBackend> SimulationState<B> {
 
     /// The edge level of event `id` when edge detection last sampled it.
     #[inline]
-    pub(super) fn last_level_in<const FOUR_STATE: bool>(&self, id: usize) -> u8 {
-        let value = u8::from(self.last_clock_values.contains(id));
-        if FOUR_STATE && self.last_clock_unknown.contains(id) {
-            value | LEVEL_UNKNOWN
-        } else {
-            value
-        }
-    }
-
-    #[inline]
     pub(super) fn last_level(&self, id: usize) -> u8 {
-        if self.four_state {
-            self.last_level_four_state(id)
-        } else {
-            self.last_level_in::<false>(id)
-        }
-    }
-
-    #[inline(never)]
-    fn last_level_four_state(&self, id: usize) -> u8 {
-        self.last_level_in::<true>(id)
+        self.last_levels.get(id).copied().unwrap_or_default()
     }
 
     /// Make `level` the baseline of event `id`'s next edge.
     #[inline]
-    fn record_level_in<const FOUR_STATE: bool>(&mut self, id: usize, level: u8) {
-        record_bits::<FOUR_STATE>(
-            &mut self.last_clock_values,
-            &mut self.last_clock_unknown,
-            id,
-            level,
-        );
-    }
-
-    #[inline]
     pub(super) fn record_level(&mut self, id: usize, level: u8) {
-        if self.four_state {
-            self.record_level_four_state(id, level);
-        } else {
-            self.record_level_in::<false>(id, level);
+        if let Some(sample) = self.last_levels.get_mut(id) {
+            *sample = level
+                & if self.four_state {
+                    1 | LEVEL_UNKNOWN
+                } else {
+                    1
+                };
         }
-    }
-
-    #[inline(never)]
-    fn record_level_four_state(&mut self, id: usize, level: u8) {
-        self.record_level_in::<true>(id, level);
     }
 
     /// Make every event's current level the baseline of its next edge.
@@ -128,12 +96,7 @@ impl<B: SimBackend> SimulationState<B> {
             let state = crate::timing::StateView::new(backend);
             for &(offset, mask, id) in events {
                 if id != usize::MAX {
-                    record_bits::<FOUR_STATE>(
-                        &mut self.last_clock_values,
-                        &mut self.last_clock_unknown,
-                        id,
-                        state.scalar_level(offset, mask),
-                    );
+                    self.last_levels[id] = state.scalar_level(offset, mask);
                 }
             }
             return;
@@ -144,7 +107,7 @@ impl<B: SimBackend> SimulationState<B> {
                 continue;
             }
             let level = edge_level::<FOUR_STATE, _>(backend, signal);
-            self.record_level_in::<FOUR_STATE>(id, level);
+            self.last_levels[id] = level;
         }
     }
 
@@ -340,27 +303,6 @@ impl<B: SimBackend> SimulationState<B> {
                 round.track_stable_edges = true;
                 backend.mark_triggered_bit(id);
             }
-        }
-    }
-}
-
-#[inline]
-fn record_bits<const FOUR_STATE: bool>(
-    values: &mut bit_set::BitSet,
-    unknown: &mut bit_set::BitSet,
-    id: usize,
-    level: u8,
-) {
-    if level & 1 != 0 {
-        values.insert(id);
-    } else {
-        values.remove(id);
-    }
-    if FOUR_STATE {
-        if level & LEVEL_UNKNOWN != 0 {
-            unknown.insert(id);
-        } else {
-            unknown.remove(id);
         }
     }
 }

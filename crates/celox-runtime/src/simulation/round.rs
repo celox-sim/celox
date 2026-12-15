@@ -66,7 +66,7 @@ pub(super) struct Round {
     /// bypass the stable-edge test of cascaded domains.
     edge_approved: BitSet,
     /// The latest value of each event signal among the transitions marked
-    /// since the baseline (`last_clock_values`) was last taken, valid where
+    /// since the baseline (`last_levels`) was last taken, valid where
     /// the stamp equals `generation`: a value written in one wave of the
     /// active region is the previous value of the next wave's write.
     latest: Vec<(u32, u8)>,
