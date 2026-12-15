@@ -5077,3 +5077,77 @@ fn direct_wide_parallel_assignment_preserves_unordered_data_and_mask_lanes() {
         assert_eq!(sim.get_four_state(q), (rotate(&data), rotate(&mask)));
     }
 }
+
+#[test]
+fn direct_wait_term_bits_survive_process_scans_and_cover_the_high_bit() {
+    use crate::backend::SimBackend;
+    let mut source =
+        String::from("`timescale 1ns/1ns\nmodule Top(input bit go, input bit [62:0] d);");
+    for i in 0..63 {
+        source.push_str(&format!(
+            "wire bit w{i} = go & d[{i}]; wire bit inv{i} = ~w{i}; "
+        ));
+    }
+    source.push_str("bit [7:0] hits; initial forever begin @(posedge go");
+    for i in 0..63 {
+        source.push_str(&format!(" or w{i}"));
+    }
+    source.push_str("); hits++; end ");
+    for i in 0..66 {
+        source.push_str(&format!(
+            "bit r{i}; initial begin @(posedge inv{i_safe}); r{i}=1; end ",
+            i_safe = i % 63
+        ));
+    }
+    source.push_str("endmodule");
+    let make = || {
+        crate::Simulation::from_sv_sources(
+            vec![(source.as_str(), std::path::Path::new("wait_terms.sv"))],
+            "Top",
+        )
+        .four_state(true)
+    };
+    let mut sim = make().build_interpreter().unwrap();
+    let site = sim
+        .simulator
+        .program
+        .runtime_schema
+        .wait_sites
+        .iter()
+        .find(|site| site.terms.len() == 64)
+        .unwrap();
+    let id = site.process;
+    let n = sim.simulator.program.runtime_schema.processes.len();
+    let input = sim.signal("w62");
+    let b = &mut sim.simulator.backend;
+    let mut pending = vec![0; n.div_ceil(64)];
+    assert!(b.take_wait_changes(&mut pending, n));
+    assert_eq!(b.take_wait_terms(id), u64::MAX);
+    pending.fill(0);
+    b.set(input, 1u8);
+    assert!(b.take_wait_changes(&mut pending, n));
+    assert_ne!(pending[id / 64] & (1 << (id % 64)), 0);
+    // Draining affected processes does not consume their term changes.
+    assert_eq!(b.wait_term_changes()[id], 1 << 63);
+    assert_eq!(b.take_wait_terms(id), 1 << 63);
+    assert_eq!(b.wait_term_changes()[id], 0);
+
+    let mut sim = make().build_tiered().unwrap();
+    let go = sim.signal("go");
+    let d = sim.signal("d");
+    let hits = sim.signal("hits");
+    sim.modify(|io| {
+        io.set(go, 0u8);
+        io.set(d, 0u64);
+    })
+    .unwrap();
+    sim.run_until(1).unwrap();
+    sim.modify(|io| io.set(go, 1u8)).unwrap();
+    sim.run_until(2).unwrap();
+    assert_eq!(sim.get(hits), 1u8.into());
+    for i in 1..=6 {
+        sim.modify(|io| io.set(d, (i & 1) << 62)).unwrap();
+        sim.run_until(i + 2).unwrap();
+        assert_eq!(sim.get(hits), (1 + i).into());
+    }
+}

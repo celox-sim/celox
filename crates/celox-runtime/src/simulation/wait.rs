@@ -60,7 +60,7 @@ impl<B: SimBackend> SimulationState<B> {
     /// term compares against from now on.
     pub(super) fn register_waiter(
         &mut self,
-        backend: &B,
+        backend: &mut B,
         process: usize,
         site: usize,
     ) -> Result<(), Halt> {
@@ -77,6 +77,19 @@ impl<B: SimBackend> SimulationState<B> {
         if !self.wait_scan.tracked {
             self.wait_scan.mark(process);
         }
+        // Reuse a baseline only for the same compact, single-site root.
+        // Clear the terms here, never on observation. A hit can short-
+        // circuit the scan and the body may write more terms before rearm.
+        let changed = if self.wait_scan.tracked
+            && site == 0
+            && self.model.processes.len() == self.kernel_count
+            && (4..=64).contains(&terms.len())
+            && self.wait_scan.compact.get(process).is_some_and(|c| c.valid)
+        {
+            backend.take_wait_terms(process)
+        } else {
+            u64::MAX
+        };
         let state = StateView::new(backend);
         // Spawned activations use the general walker, which may have
         // advanced a baseline without updating this cache.
@@ -91,7 +104,7 @@ impl<B: SimBackend> SimulationState<B> {
                 && let Some(w) = waiters.slots.get_mut(process)
                 && w.site == 0
                 && w.baselines.len() == c.terms.len()
-                && CompactTerm::rearm(&mut c.terms, &state, &mut w.baselines, c.valid)
+                && CompactTerm::rearm(&mut c.terms, &state, &mut w.baselines, c.valid, changed)
             {
                 c.valid = true;
                 waiters.register(process, c.driven, |_| {});
@@ -370,10 +383,24 @@ impl<B: SimBackend> SimulationState<B> {
                     }
                 }
             } else {
+                let changes = if self.wait_scan.tracked {
+                    backend.wait_term_changes()
+                } else {
+                    &[]
+                };
                 self.wait_scan.visit(&state, driven_only, |id, compact| {
                     if waiters.waiting.get(id) == Some(&true)
                         && (!driven_only || waiters.driven[id])
-                        && !keep(id, &mut waiters.slots[id], compact, u64::MAX)
+                        && !keep(
+                            id,
+                            &mut waiters.slots[id],
+                            compact,
+                            if (4..=64).contains(&compact.terms.len()) {
+                                changes.get(id).copied().unwrap_or(u64::MAX)
+                            } else {
+                                u64::MAX
+                            },
+                        )
                     {
                         wake(id);
                         waiters.remove(id);

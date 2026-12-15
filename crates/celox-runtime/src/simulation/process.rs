@@ -153,7 +153,7 @@ impl<B: SimBackend> SimulationState<B> {
             }
             self.continued = None;
             executor.run_process(process)?;
-            self.register_waiter(executor.backend(), process, 0)?;
+            self.register_waiter(executor.backend_mut(), process, 0)?;
             return Ok(false);
         }
         // Its wait or its deadline resumed it: neither holds any more, and it
@@ -335,7 +335,7 @@ impl<B: SimBackend> SimulationState<B> {
                         activation.control.level_wait =
                             word & celox_design::PROCESS_LEVEL_WAIT != 0;
                     }
-                    self.register_waiter(executor.backend(), process, site)?;
+                    self.register_waiter(executor.backend_mut(), process, site)?;
                     // A wait that also ends at a time resumes the process
                     // then, unless a change resumes it first. An earlier
                     // time is one that overflowed.

@@ -775,6 +775,22 @@ impl Cache {
         }
     }
 
+    pub(in crate::backend::interp) fn wait_term_changes(&self) -> &[u64] {
+        if self.untracked {
+            &[]
+        } else {
+            self.waits.terms()
+        }
+    }
+
+    pub(in crate::backend::interp) fn take_wait_terms(&mut self, process: usize) -> u64 {
+        if self.untracked {
+            u64::MAX
+        } else {
+            self.waits.take_terms(process)
+        }
+    }
+
     pub(in crate::backend::interp) fn take_wait_changes(
         &mut self,
         pending: &mut [u64],
