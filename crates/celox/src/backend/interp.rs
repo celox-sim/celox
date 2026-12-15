@@ -2720,6 +2720,14 @@ impl SimBackend for InterpBackend {
         None
     }
 
+    fn take_wait_changes(&mut self, pending: &mut [u64], processes: usize) -> bool {
+        self.memory.vcd_tracking_enabled()
+            && self
+                .direct
+                .as_mut()
+                .is_some_and(|p| p.cache.take_wait_changes(pending, processes))
+    }
+
     fn process_rearms_first_wait(&self, index: usize) -> bool {
         self.direct
             .as_ref()

@@ -3520,6 +3520,71 @@ fn direct_comb_dirty_chain_propagates_across_bitmap_words() {
 }
 
 #[test]
+fn direct_wait_tracks_comb_writes_across_blocks_and_raw_access() {
+    use crate::backend::SimBackend;
+    use num_bigint::BigUint;
+    let mut source =
+        String::from("`timescale 1ns/1ns\nmodule Top(input bit gate, input logic [69:0] d);");
+    for i in 0..70 {
+        source.push_str(&format!(
+            "wire line{i} = d[{i}] & gate; bit [7:0] count{i}; initial forever begin @(posedge line{i}); count{i}++; end "
+        ));
+    }
+    source.push_str("endmodule");
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(source.as_str(), std::path::Path::new("wait_fanout.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_interpreter()
+    .unwrap();
+    let gate = sim.signal("gate");
+    let data = sim.signal("d");
+    let n = sim.simulator.program.runtime_schema.processes.len();
+    assert!(n >= 70);
+    let mut pending = vec![0; n.div_ceil(64)];
+    assert!(sim.simulator.backend.take_wait_changes(&mut pending, n));
+    assert!(pending.iter().all(|&mask| mask == u64::MAX));
+    pending.fill(0);
+    assert!(sim.simulator.backend.take_wait_changes(&mut pending, n));
+    assert!(pending.iter().all(|&mask| mask == 0));
+    sim.modify(|io| {
+        io.set(gate, 0u8);
+        io.set(data, 0u8);
+    })
+    .unwrap();
+    sim.run_until(1).unwrap();
+    sim.modify(|io| {
+        io.set(gate, 1u8);
+        io.set_four_state(data, 1u8.into(), BigUint::from(1u8) << 69usize);
+    })
+    .unwrap();
+    sim.run_until(2).unwrap();
+    let save = sim.checkpoint().unwrap();
+    for _ in 0..2 {
+        sim.modify(|io| io.set_four_state(data, (BigUint::from(1u8) << 69usize) + 1u8, 0u8.into()))
+            .unwrap();
+        sim.run_until(3).unwrap();
+        for (i, count) in [(0, 1u8), (1, 0), (63, 0), (64, 0), (69, 2)] {
+            assert_eq!(sim.get(sim.signal(&format!("count{i}"))), count.into());
+        }
+        sim.restore(&save).unwrap();
+    }
+    // The next mutation bypasses the host setter. Exposure invalidates
+    // the index even if another host write has already been recorded.
+    let (base, len) = sim.memory_as_mut_ptr();
+    assert!(!sim.simulator.backend.take_wait_changes(&mut pending, n));
+    assert!(data.offset < len);
+    // SAFETY: single in-bounds write between calls on the live simulator.
+    unsafe {
+        *base.add(data.offset) = 3;
+    }
+    sim.note_raw_writes();
+    sim.run_until(4).unwrap();
+    assert_eq!(sim.get(sim.signal("count1")), 1u8.into());
+}
+
+#[test]
 fn direct_wait_rearms_only_static_single_wait_loops() {
     use crate::backend::SimBackend;
     let sv = r#"
