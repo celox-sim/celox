@@ -1,0 +1,1 @@
+Move the BlockCode boxing to the first commit that enlarges EntryCode so #5710 passes the CI large-enum-variant lint.
