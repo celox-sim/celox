@@ -74,9 +74,22 @@ fn build(steps: &[Step]) -> Result<Vec<u8>, encode::Error> {
         match step {
             Step::Write(ops, to) => super::emit_assignment(&mut a, ops, *to)?,
             Step::Unless(ops, to) => {
-                emit(&mut a, ops)?;
-                a.not(rdx)?;
-                a.test(rax, rdx)?;
+                match ops.as_slice() {
+                    // These two-state tests need no value or unknown
+                    // registers. The validated load covers the selected byte.
+                    [Operation::Read(offset, 0, bit), Operation::Truncate(1)] => {
+                        a.test(
+                            byte_ptr(rdi + (*offset + i32::from(*bit / 8))),
+                            1u32 << (*bit % 8),
+                        )?;
+                    }
+                    [Operation::Read(offset, 0, 0)] => a.cmp(qword_ptr(rdi + *offset), 0i32)?,
+                    _ => {
+                        emit(&mut a, ops)?;
+                        a.not(rdx)?;
+                        a.test(rax, rdx)?;
+                    }
+                }
                 a.jz(labels[*to])?;
             }
             Step::Jump(to) => a.jmp(labels[*to])?,
@@ -123,6 +136,27 @@ mod tests {
                 assert_eq!(&state[..4], &[data, mask, 19, 20]);
                 assert_eq!(state[4..6], expected);
                 assert_eq!(state[6..8], expected);
+            }
+        }
+    }
+
+    #[test]
+    fn two_state_guards_select_a_word_and_an_individual_bit() {
+        for bit in [0, 7, 8, 31, 63] {
+            let steps = [
+                Step::Unless(vec![Read(1, 0, 0)], 4),
+                Step::Write(vec![Constant(1, 0)], word(9)),
+                Step::Unless(vec![Read(1, 0, bit), Truncate(1)], 4),
+                Step::Write(vec![Constant(2, 0)], word(9)),
+            ];
+            let code = compile(&steps, 9, 11).unwrap();
+            for bits in [0, 1u64 << bit, !(1u64 << bit), u64::MAX] {
+                let mut state = [0; 11];
+                state[1..9].copy_from_slice(&bits.to_le_bytes());
+                // SAFETY: The entry was compiled for this eleven-byte image.
+                assert_eq!(unsafe { code.call(&mut state) }, 0);
+                let expected = u8::from(bits != 0) + ((bits >> bit) & 1) as u8;
+                assert_eq!(state[9..], [expected, 0]);
             }
         }
     }
