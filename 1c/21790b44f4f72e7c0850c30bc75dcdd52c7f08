@@ -1,6 +1,1 @@
-Revision history for #5711:
-
-rev 2 (rebase) 2026-12-15 07:18 UTC
-rev 1 (initial) 2026-12-15 07:18 UTC
-
-<!-- mergify-revision-data: {"schema_version":1,"pull_number":5711,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"4597d04463aec85dd4b721c08f34d6daf01dc0be","timestamp_iso":"2026-12-15T07:18:45Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"4597d04463aec85dd4b721c08f34d6daf01dc0be","new_sha":"1c21790b44f4f72e7c0850c30bc75dcdd52c7f08","timestamp_iso":"2026-12-15T07:18:45Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/4597d04463aec85dd4b721c08f34d6daf01dc0be...1c21790b44f4f72e7c0850c30bc75dcdd52c7f08"}]} -->
+Count scheduler slots at the shared completion site for ordinary and detached invocations, including hosts with slot observers.
