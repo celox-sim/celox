@@ -1,0 +1,6 @@
+Revision history for #5757:
+
+rev 2 (content) 2026-12-15 17:27 UTC — Address review on #5757: verify ambiguous and known conditional results before and after driver publication.
+rev 1 (initial) 2026-12-15 17:27 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5757,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"632455ffaaa59d7c9a5440c0cc4e71dbade3bb52","timestamp_iso":"2026-12-15T17:27:03Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"632455ffaaa59d7c9a5440c0cc4e71dbade3bb52","new_sha":"b349b2bf563eb6d01f9423c9fd9d2b24a61d8fc5","timestamp_iso":"2026-12-15T17:27:03Z","reason":"Address review on #5757: verify ambiguous and known conditional results before and after driver publication.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/632455ffaaa59d7c9a5440c0cc4e71dbade3bb52...b349b2bf563eb6d01f9423c9fd9d2b24a61d8fc5"}]} -->
