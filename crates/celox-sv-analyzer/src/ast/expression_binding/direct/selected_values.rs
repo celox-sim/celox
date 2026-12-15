@@ -37,6 +37,13 @@ fn operand_value(
     dimensions: &PackedDimensions,
     runs: bool,
 ) -> Converted<ConstExpr> {
+    // A numeric literal is already a self-determined bound. Preserve its
+    // spelling (including size and signedness) for constant evaluation.
+    if let ExprKind::Literal(text) = &native.expression(id).kind
+        && typecheck::parse_small_bits(text).is_some()
+    {
+        return Ok(ConstExpr::Literal(text.clone()));
+    }
     chandles::check_scalar(id, native, tree, session, dimensions)?;
     let value = bind_value(id, native, tree, session, dimensions, None)?;
     if real_value(&value, dimensions) {

@@ -200,6 +200,15 @@ pub(crate) fn eval_const_expr_in_env_budgeted(
     constants: &dyn ConstantEnvironment,
     budget: &mut Budget,
 ) -> Option<i128> {
+    // A single literal cannot contain a real predicate or a function.
+    // Keep real literals out of integral-only bounds and selectors.
+    if let ConstExpr::Literal(text) = expr {
+        return if real::has_real_type(expr) {
+            None
+        } else {
+            literal_as_i128(text)
+        };
+    }
     // This evaluator serves integral-only bounds and selectors as well as
     // numeric parameters. A real result is converted only by a caller with
     // an explicit integer destination; truth/comparison results remain valid.
@@ -210,7 +219,7 @@ pub(crate) fn eval_const_expr_in_env_budgeted(
         return real::evaluate_budgeted(expr, constants, budget).map(real::round_to_i128);
     }
     match expr {
-        ConstExpr::Literal(value) => literal_as_i128(value),
+        ConstExpr::Literal(_) => unreachable!("literal handled before real evaluation"),
         ConstExpr::Ident(name) => constants.get(name).copied(),
         ConstExpr::SelectRange {
             expr: operand,
@@ -549,6 +558,10 @@ pub(crate) fn eval_const_expr_with_types_in_env_budgeted(
     types: &impl Fn(&str) -> Option<(usize, bool)>,
     budget: &mut Budget,
 ) -> Option<i128> {
+    // There are no names to substitute in a literal. Reuse its spelling.
+    if matches!(expr, ConstExpr::Literal(_)) {
+        return eval_const_expr_in_env_budgeted(expr, constants, budget);
+    }
     let expr = substitute_typed_constants_with_lookup(expr.clone(), constants, types);
     eval_const_expr_in_env_budgeted(&expr, constants, budget)
 }
@@ -2006,40 +2019,39 @@ fn literal_as_i128(value: &str) -> Option<i128> {
     let explicitly_signed = value
         .split_once('\'')
         .is_some_and(|(_, based)| matches!(based.trim_start().chars().next(), Some('s' | 'S')));
-    parse_integral_literal(value).and_then(|literal| {
+    let (value, width, signed) = if let Some(small) = parse_small_bits(value) {
+        small
+    } else {
+        let literal = parse_any_integral_literal(value)?;
         if literal.mask != BigUint::default() {
             return None;
         }
-        let value = u128::try_from(literal.value).ok()?;
-        if !explicitly_signed || !literal.signed || literal.width == 0 {
-            // Constant values are stored together with their width and signedness
-            // in parallel environments. Preserve all 128 bits of an unsigned
-            // literal in the i128 slot as a bit pattern; typed substitution turns
-            // it back into a sized unsigned literal before evaluation.
-            if !literal.signed && literal.width == 128 {
-                return Some(value as i128);
-            }
-            return i128::try_from(value).ok();
-        }
-        if literal.width > 128 {
+        (
+            u128::try_from(literal.value).ok()?,
+            literal.width,
+            literal.signed,
+        )
+    };
+    if explicitly_signed && signed {
+        if width > 128 {
             return None;
         }
-        let sign_bit = 1u128 << (literal.width - 1);
-        if value & sign_bit == 0 {
-            i128::try_from(value).ok()
-        } else if literal.width == 128 {
-            Some(value as i128)
-        } else {
-            i128::try_from(value)
-                .ok()
-                .and_then(|value| value.checked_sub(1i128 << literal.width))
-        }
-    })
+        return bits_as_i128(value, width, true);
+    }
+    // The environment stores unsigned 128-bit values as bit patterns.
+    if !signed && width == 128 {
+        Some(value as i128)
+    } else {
+        i128::try_from(value).ok()
+    }
 }
 
 /// Static type of a syntax-validated literal, without expanding a sized value.
 /// Type queries need only the size/sign prefix, including for huge operands.
 pub fn integral_literal_type_metadata(value: &str) -> Option<(usize, bool)> {
+    if let Some((_, width, signed)) = parse_small_bits(value) {
+        return Some((width, signed));
+    }
     if value.trim().starts_with('"') {
         return parse_string_literal(value.trim()).map(|literal| (literal.width, false));
     }
@@ -2898,6 +2910,11 @@ mod literal_tests {
             fast += usize::from(small.is_some());
             if let Some(small) = small {
                 assert_eq!(
+                    integral_literal_type_metadata(&literal),
+                    Some((small.width, small.signed)),
+                    "{literal}"
+                );
+                assert_eq!(
                     Some(small),
                     parse_any_integral_literal(&literal),
                     "{literal}"
@@ -3753,6 +3770,36 @@ mod literal_tests {
             assert_eq!(eval_const_expr(&expr, &ConstEnv::default()), Some(expected));
         }
     }
+    #[test]
+    fn scalar_literal_bounds_preserve_size_sign_and_unknowns() {
+        for (text, expected) in [
+            ("4'shF", Some(-1)),
+            ("4'hff", Some(15)),
+            ("8'he1", Some(225)),
+            ("5'sb1_1111", Some(-1)),
+            (
+                "127'sh40000000000000000000000000000000",
+                Some(-(1i128 << 126)),
+            ),
+            ("128'h80000000000000000000000000000000", Some(i128::MIN)),
+            ("129'h1", Some(1)),
+            ("129'sh1", None),
+            ("8'hx1", None),
+            ("32'dz", None),
+            ("1.75", None),
+            ("3E2", None),
+        ] {
+            let expr = ConstExpr::Literal(text.into());
+            let env = ConstEnv::default();
+            assert_eq!(eval_const_expr(&expr, &env), expected, "{text}");
+            assert_eq!(
+                eval_const_expr_with_types(&expr, &env, &HashMap::default()),
+                expected,
+                "{text}"
+            );
+        }
+    }
+
     #[test]
     fn signed_127_bit_literals_extend_without_overflow() {
         for (text, signed, expected) in [
