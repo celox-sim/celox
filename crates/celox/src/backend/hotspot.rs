@@ -156,6 +156,19 @@ pub(crate) struct HotspotRuntime {
     finished: bool,
 }
 
+// A large scheduler can occupy the compiler for the rest of a short
+// simulation. Estimate dispatches per round from the process count, and
+// rounds to amortize code generation from both process dispatch and event
+// sampling. Small schedulers should still start immediately.
+fn direct_scheduler_warmup(processes: u64, events: u64) -> u64 {
+    if processes < 64 {
+        return 0;
+    }
+    processes
+        .saturating_mul(processes.saturating_add(events))
+        .saturating_mul(16)
+}
+
 impl HotspotRuntime {
     pub(crate) fn new(
         layout: &crate::backend::MemoryLayout,
@@ -563,16 +576,11 @@ impl HotspotRuntime {
         // Outline repeated datapaths early so they use one optimizing
         // callee even while the time loop uses the linear allocator.
         self.inline_budget = self.inline_budget.min(4096);
-        let processes = program.runtime().runtime_schema.processes.len() as u64;
-        // The generated scheduler checks process wait sets at many
-        // suspension points. For large programs its preparation can tie
-        // up the only compiler for longer than a short run. Let individual
-        // kernels warm up first. The number of dispatches per round and
-        // the number of rounds needed to amortize that work both grow
-        // with the process count.
-        if processes >= 64 {
-            self.scheduler_warmup = processes.saturating_mul(processes).saturating_mul(16);
-        }
+        let runtime = program.runtime();
+        self.scheduler_warmup = direct_scheduler_warmup(
+            runtime.runtime_schema.processes.len() as u64,
+            runtime.design.events.ordered_events.len() as u64,
+        );
         self.prepare_scheduler(program, Some(program));
         self.request_scheduler();
     }
@@ -994,6 +1002,14 @@ mod tests {
     use super::*;
     use crate::{Simulator, backend::SimBackend};
     use num_bigint::BigUint;
+
+    #[test]
+    fn direct_scheduler_warmup_accounts_for_event_sampling_on_large_designs() {
+        assert_eq!(direct_scheduler_warmup(63, 100), 0);
+        assert_eq!(direct_scheduler_warmup(64, 0), 64 * 64 * 16);
+        assert_eq!(direct_scheduler_warmup(64, 32), 64 * 96 * 16);
+        assert_eq!(direct_scheduler_warmup(64, u64::MAX), u64::MAX);
+    }
 
     const WIDE: &str = r#"
 module Top (
