@@ -157,17 +157,16 @@ pub(in crate::ast) fn classify(
                 });
                 continue;
             }
-            // `$timeformat` sets the format of every `%t` in the design's
-            // state, which a combinational process does not write, and an
-            // `always @*` may assign nonblocking (10.4.2), as one with an
-            // explicit event list does. Such a process runs as a process
-            // instead: `always_comb` and `always_latch` once at time zero,
+            // A formatting request needs a scheduled process, as does an
+            // `always @*` that assigns nonblocking (10.4.2). Preserve the
+            // implicit sensitivity and startup of each kind of procedure.
+            // `always_comb` and `always_latch` run once at time zero,
             // then after each change of their implicit sensitivity (IEEE
             // 1800-2023 9.2.2.2.1), and `always @*` after each change of its
             // implicit event list (9.4.2.2).
             let nonblocking =
                 process.kind == CombProcessKind::AlwaysStar && assigns_nonblocking(&process.body);
-            if (effects.time_format && process.kind != CombProcessKind::ContinuousAssign)
+            if (effects.scheduled_format && process.kind != CombProcessKind::ContinuousAssign)
                 || nonblocking
             {
                 let always_star = process.kind == CombProcessKind::AlwaysStar;
@@ -509,9 +508,10 @@ struct Effects {
     /// process kernel can run.
     reads_process: bool,
     nonblocking: bool,
-    /// They call `$timeformat`, which sets the format of every module's
-    /// `%t` in the design's state.
-    time_format: bool,
+    /// `$timeformat` changes the design-wide format of `%t` and `$sformatf`
+    /// requests a string from the host. Both need a scheduled process
+    /// without introducing a SystemVerilog timing control.
+    scheduled_format: bool,
     /// They construct a covergroup instance whose sampler is a process the
     /// construction starts (an unseeded fork, see `Stmt::Fork`): one
     /// embedded in a class or of a type of a package or the compilation
@@ -526,7 +526,7 @@ impl Effects {
             controls: self.controls || other.controls,
             reads_process: self.reads_process || other.reads_process,
             nonblocking: self.nonblocking || other.nonblocking,
-            time_format: self.time_format || other.time_format,
+            scheduled_format: self.scheduled_format || other.scheduled_format,
             starts_sampler: self.starts_sampler || other.starts_sampler,
         }
     }
@@ -592,7 +592,7 @@ fn statement_effects(statement: &Stmt) -> Effects {
         ..
     } = statement
     {
-        effects.time_format = true;
+        effects.scheduled_format = true;
     }
     if let Stmt::Fork { unseeded: true, .. } = statement {
         effects.starts_sampler = true;
@@ -603,11 +603,13 @@ fn statement_effects(statement: &Stmt) -> Effects {
     effects
 }
 
-/// The effects of the process operations in `expr`.
+/// The effects of operations in `expr` on process scheduling.
 fn expression_effects(expr: &Expr) -> Effects {
     let mut effects = Effects::default();
     const_functions::visit_expr_calls(expr, &mut |callee, _| {
-        if let Callee::System(SystemFunction::Process(op)) = callee {
+        if let Callee::String(StringOp::Format { .. }) = callee {
+            effects.scheduled_format = true;
+        } else if let Callee::System(SystemFunction::Process(op)) = callee {
             match events::process_effect(*op) {
                 events::ProcessEffect::Blocks => effects.suspends = true,
                 events::ProcessEffect::Schedules => effects.controls = true,
