@@ -149,6 +149,9 @@ impl Expression<'_> {
                     BinaryOp::Xor if w == a.width => Emit::Xor,
                     BinaryOp::And if w == a.width => Emit::And,
                     BinaryOp::Or if w == a.width => Emit::Or,
+                    BinaryOp::EqWildcard | BinaryOp::NeWildcard if w == 1 => Emit::Wildcard {
+                        not: matches!(op, BinaryOp::NeWildcard),
+                    },
                     BinaryOp::Eq | BinaryOp::Ne | BinaryOp::EqCase | BinaryOp::NeCase if w == 1 => {
                         Emit::Compare {
                             not: matches!(op, BinaryOp::Ne | BinaryOp::NeCase),

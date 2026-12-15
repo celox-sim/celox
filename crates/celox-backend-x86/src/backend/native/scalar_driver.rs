@@ -25,6 +25,10 @@ pub enum Operation {
         not: bool,
         case: bool,
     },
+    /// Equality or inequality ignoring X and Z positions of the RHS.
+    Wildcard {
+        not: bool,
+    },
     // A zero width selects an unsigned comparison.
     Ordered {
         signed_width: u8,
@@ -57,6 +61,7 @@ impl Operation {
             | And
             | Or
             | Compare { .. }
+            | Wildcard { .. }
             | Concat(_)
             | Ordered { .. }
             | LogicalShift { .. } => 2,
@@ -362,14 +367,23 @@ fn emit(a: &mut CodeAssembler, ops: &[Operation]) -> Result<(), IcedError> {
                 }
                 a.xor(rdx, rax)?;
             }
-            Compare { not, case } => {
+            Compare { not, .. } | Wildcard { not } => {
+                let case = matches!(op, Compare { case: true, .. });
                 a.xor(rax, rcx)?;
                 a.xor(r8d, r8d)?;
                 if case {
                     a.xor(rdx, rsi)?;
                     a.or(rax, rdx)?;
                 } else {
-                    a.or(rdx, rsi)?;
+                    if matches!(op, Wildcard { .. }) {
+                        // A known mismatch wins over an unknown on the
+                        // left. Mask both sets of bits with the same RHS.
+                        a.not(rdx)?;
+                        a.and(rax, rdx)?;
+                        a.and(rdx, rsi)?;
+                    } else {
+                        a.or(rdx, rsi)?;
+                    }
                     a.mov(r9, rdx)?;
                     a.not(r9)?;
                     a.and(rax, r9)?;
@@ -513,6 +527,38 @@ mod tests {
     }
 
     #[test]
+    fn wildcard_comparisons_distinguish_x_z_and_definite_mismatches() {
+        // Every pair of two-bit values, with each bit in 0, 1, X or Z.
+        for (not, binary) in [(false, B::EqWildcard), (true, B::NeWildcard)] {
+            let jit = code(
+                &[
+                    Read(0, 8, 0),
+                    Truncate(2),
+                    Save,
+                    Read(16, 8, 0),
+                    Truncate(2),
+                    Wildcard { not },
+                ],
+                1,
+            );
+            for n in 0..256u64 {
+                let [a, m, b, k] = [0, 2, 4, 6].map(|i| n >> i & 3);
+                let expected =
+                    alu_binary(&binary, &value(a, m), &value(b, k), 2, 2, 1, false, true).unwrap();
+                assert_eq!(
+                    run(
+                        &jit,
+                        [a, m, b, k, 0, 0, 0xAAAAAAAAAAAAAAAA, 0xAAAAAAAAAAAAAAAA],
+                        1
+                    ),
+                    expected,
+                    "{n:#x} {binary:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn compare_planes() {
         for width in [1u8, 3, 8, 9, 16, 19, 31, 32, 33, 57, 64] {
             let bits = u64::MAX >> (64 - width);
@@ -554,11 +600,13 @@ mod tests {
                     },
                     B::NeCase,
                 ),
+                (Wildcard { not: false }, B::EqWildcard),
+                (Wildcard { not: true }, B::NeWildcard),
             ] {
                 if matches!(binary, B::LogicAnd | B::LogicOr) && width != 1 {
                     continue;
                 }
-                let (out, n) = if matches!(op, Compare { .. }) {
+                let (out, n) = if matches!(op, Compare { .. } | Wildcard { .. }) {
                     (1, 1)
                 } else {
                     (width as usize, bytes)
