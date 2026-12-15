@@ -24,7 +24,6 @@ pub(super) struct Activity {
     blocks: Vec<(usize, u64)>,
     pending: Vec<u64>,
     pub(super) process: Vec<Readers>,
-    pub(super) domain: Vec<Readers>,
     drivers: Vec<Readers>,
 }
 
@@ -77,19 +76,6 @@ impl Activity {
             activity.process.push(readers);
         }
         let mut writes = Vec::new();
-        for domain in &p.domains {
-            writes.clear();
-            let readers = if domain
-                .body
-                .iter()
-                .all(|s| statement(s, &mut writes).is_some())
-            {
-                activity.bind(writes.iter().map(|&i| p.signals[i]))
-            } else {
-                Readers::ALL
-            };
-            activity.domain.push(readers);
-        }
         for stmt in p.comb.iter() {
             writes.clear();
             let readers = if statement(stmt, &mut writes).is_some() {
@@ -118,7 +104,7 @@ impl Activity {
 
     // Coalesce duplicate terms and all consumers in the same 64-process
     // block. Zero denotes an empty write set and needs no table entry.
-    fn bind(&mut self, signals: impl Iterator<Item = SignalRef>) -> Readers {
+    pub(super) fn bind(&mut self, signals: impl Iterator<Item = SignalRef>) -> Readers {
         let start = self.blocks.len();
         for s in signals {
             let (offset, len) = extent(s);
