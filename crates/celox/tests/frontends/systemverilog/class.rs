@@ -2515,6 +2515,46 @@ fn compilation_unit_types_of_separate_files_specialize_package_classes_separatel
 }
 
 #[test]
+fn inherited_enum_survives_a_package_class_specialization_request() {
+    // Requesting Registry#(Child) while binding get_type makes the analyzer
+    // revisit q. The unqualified enumerator in act still names Base::TAKE.
+    let source = r#"
+        package p;
+            virtual class Base;
+                typedef enum { SKIP, TAKE } action_t;
+                pure virtual function action_t act();
+            endclass
+            class Registry #(type T = int);
+                static function Registry#(T) get(); return null; endfunction
+            endclass
+        endpackage
+        package q;
+            import p::*;
+            class Child extends Base;
+                typedef Registry#(Child) type_id;
+                static function type_id get_type(); return type_id::get(); endfunction
+                function action_t act(); return TAKE; endfunction
+            endclass
+        endpackage
+        module Top;
+            import p::*;
+            import q::*;
+            initial begin
+                Child d;
+                Base b;
+                d = new;
+                b = d;
+                $display("action=%0d", b.act());
+            end
+        endmodule
+    "#;
+    assert_eq!(
+        super::hierarchical_references::displayed(source),
+        ["action=1"]
+    );
+}
+
+#[test]
 fn classes_lowered_while_their_specialization_waits_are_lowered_again() {
     // The first analysis of `a` asks for `t::R#(A)` and waits for it: what
     // `type_id` names, the result of `get_type` among them, is unbound then.
