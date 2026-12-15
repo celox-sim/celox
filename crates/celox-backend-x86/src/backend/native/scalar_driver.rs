@@ -153,14 +153,23 @@ pub fn compile_to(ops: &[Operation], output: Output, size: usize) -> Option<JitC
     Some(mapped)
 }
 
+fn emit_assignment(
+    a: &mut CodeAssembler,
+    ops: &[Operation],
+    output: Output,
+) -> Result<(), IcedError> {
+    emit(a, ops)?;
+    // Keep high data bits out of the packed X/Z mask and padding
+    // out of comparisons against the previous value.
+    if output.width < 64 && !matches!(ops.last(),Some(Operation::Truncate(w)) if *w<=output.width) {
+        emit(a, &[Operation::Truncate(output.width)])?;
+    }
+    output.store(a)
+}
+
 fn build(ops: &[Operation], output: Output) -> Result<Vec<u8>, encode::Error> {
     let mut a = encode::assembler()?;
-    emit(&mut a, ops)?;
-    // An untruncated result can otherwise spill into the packed mask.
-    if output.width < 64 && !matches!(ops.last(),Some(Operation::Truncate(w)) if *w<=output.width) {
-        emit(&mut a, &[Operation::Truncate(output.width)])?;
-    }
-    output.store(&mut a)?;
+    emit_assignment(&mut a, ops, output)?;
     a.xor(eax, eax)?;
     a.ret()?;
     encode::local(&a, &mut [])

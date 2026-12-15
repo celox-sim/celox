@@ -11,7 +11,7 @@ use std::mem::offset_of;
 
 /// Dimensions in u64 words, including pending bits for consumers that
 /// do not themselves occur in the driver list.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub struct Layout {
     pub state: usize,
     pub pending: usize,
@@ -59,6 +59,7 @@ pub struct Action<'a>(Body<'a>);
 enum Body<'a> {
     Scalar(&'a [u8], usize),
     Wire([Operation; 2], Output),
+    Expression(Vec<Operation>, Output),
 }
 
 impl<'a> Action<'a> {
@@ -69,6 +70,11 @@ impl<'a> Action<'a> {
         // the public entry pointer which may refer to a different function.
         let body = code.image().strip_suffix(&[0xc3])?;
         Some(Self(Body::Scalar(body, size)))
+    }
+    /// Emit one scalar assignment as part of the page, without allocating
+    /// a separate executable mapping for the expression.
+    pub fn expression(ops: Vec<Operation>, target: Output) -> Self {
+        Self(Body::Expression(ops, target))
     }
     pub fn wire(source: usize, plane: usize, shift: u8, target: Output) -> Option<Self> {
         let ops = [
@@ -81,6 +87,7 @@ impl<'a> Action<'a> {
         match &self.0 {
             Body::Scalar(_, extent) => *extent <= size,
             Body::Wire(ops, out) => super::valid(ops, size) && out.within(size),
+            Body::Expression(ops, out) => super::valid(ops, size) && out.within(size),
         }
     }
     fn emit(&self, a: &mut CodeAssembler) -> Result<(), IcedError> {
@@ -90,9 +97,12 @@ impl<'a> Action<'a> {
                 a.db(bytes)?;
                 a.inc(qword_ptr(rbp + offset_of!(Frame, calls) as i32))?;
             }
+            Body::Expression(ops, out) => {
+                super::emit_assignment(a, ops, *out)?;
+                a.inc(qword_ptr(rbp + offset_of!(Frame, calls) as i32))?;
+            }
             Body::Wire(ops, out) => {
-                super::emit(a, ops)?;
-                out.store(a)?;
+                super::emit_assignment(a, ops, *out)?;
             }
         }
         Ok(())
@@ -228,13 +238,72 @@ impl Schedule {
         drivers: impl Iterator<Item = (usize, &'a Driver<'b>)> + Clone,
         budget: usize,
     ) -> Option<usize> {
+        let page = self.builder().build(drivers, budget)?;
+        self.install(page, budget)
+    }
+
+    /// A worker needs the image bounds and driver count, never a reference
+    /// to the running scheduler or its dispatch table.
+    pub fn builder(&self) -> PageBuilder {
+        PageBuilder {
+            layout: self.layout,
+            len: self.jumps.len(),
+        }
+    }
+
+    /// The driver set and the code budget may have changed while the page
+    /// was being assembled. Recheck both before exposing any entry point.
+    pub fn install(&mut self, prepared: PreparedPage, budget: usize) -> Option<usize> {
+        let PreparedPage {
+            target,
+            page,
+            stop,
+            offsets,
+        } = prepared;
+        let size = page.image().len();
+        if target != self.builder() || size > budget || offsets.iter().any(|&(i, _)| self.has(i)) {
+            return None;
+        }
+        // Every offset names an instruction in the immutable new mapping.
+        // Do not modify the dispatch table until all offsets are known.
+        let base = page.image().as_ptr() as usize;
+        if self.pages.is_empty() {
+            self.miss = base + stop;
+            self.jumps.fill(self.miss);
+        }
+        for (i, offset) in offsets {
+            self.jumps[i] = base + offset;
+        }
+        self.pages.push(page);
+        Some(size)
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub struct PageBuilder {
+    layout: Layout,
+    len: usize,
+}
+
+pub struct PreparedPage {
+    target: PageBuilder,
+    page: JitCode,
+    stop: usize,
+    offsets: Vec<(usize, usize)>,
+}
+
+impl PageBuilder {
+    pub fn prepare(self, drivers: &[(usize, Driver<'_>)], budget: usize) -> Option<PreparedPage> {
+        self.build(drivers.iter().map(|(i, d)| (*i, d)), budget)
+    }
+    fn build<'a, 'b: 'a>(
+        self,
+        drivers: impl Iterator<Item = (usize, &'a Driver<'b>)> + Clone,
+        budget: usize,
+    ) -> Option<PreparedPage> {
         let mut previous = None;
         for (i, d) in drivers.clone() {
-            if i >= self.jumps.len()
-                || previous.is_some_and(|p| p >= i)
-                || self.has(i)
-                || !d.valid(self.layout)
-            {
+            if i >= self.len || previous.is_some_and(|p| p >= i) || !d.valid(self.layout) {
                 return None;
             }
             previous = Some(i);
@@ -252,18 +321,12 @@ impl Schedule {
         if stop >= bytes.len() || offsets.iter().any(|&(_, p)| p >= bytes.len()) {
             return None;
         }
-        // Every offset names an instruction in the immutable new mapping.
-        // Do not modify the dispatch table until all offsets are known.
-        let base = page.image().as_ptr() as usize;
-        if self.pages.is_empty() {
-            self.miss = base + stop;
-            self.jumps.fill(self.miss);
-        }
-        for (i, offset) in offsets {
-            self.jumps[i] = base + offset;
-        }
-        self.pages.push(page);
-        Some(bytes.len())
+        Some(PreparedPage {
+            target: self,
+            page,
+            stop,
+            offsets,
+        })
     }
 }
 
@@ -484,6 +547,68 @@ mod tests {
         assert_eq!((stop.cursor, stop.processed), (129, 3));
         assert_eq!(pending, [0, 0, 2]);
         assert_eq!(state[1], 0x101);
+    }
+
+    #[test]
+    fn inline_assignments_truncate_both_planes_before_counting_and_storing() {
+        for (width, data, mask) in [(8, 0x100, 0), (3, 8, 0x88), (1, 2, 4)] {
+            let mut pass = Schedule::new(1, image(1)).unwrap();
+            let output = Output {
+                width,
+                changes: Some(scalar_driver::Counter {
+                    offset: 0,
+                    four_state: false,
+                }),
+                ..bit(8)
+            };
+            let action = Action::expression(vec![Constant(data, mask)], output);
+            pass.extend_sparse(&[(0, driver(0, action, u64::MAX, 0, 1))], 16384)
+                .unwrap();
+            let mut state = [0; 2];
+            let mut pending = [1];
+            pass.run(&mut state, &mut pending, &mut [0], &mut [0], 0, 1)
+                .unwrap();
+            // All set bits are outside the destination. Neither the data
+            // nor the X/Z mask should change or notify a listener.
+            assert_eq!(state, [0; 2], "width {width}");
+            assert_eq!(pending, [0]);
+        }
+    }
+
+    #[test]
+    fn detached_pages_recheck_bounds_ownership_and_budget() {
+        let mut pass = Schedule::new(3, image(3)).unwrap();
+        let plan = pass.builder();
+        let one = || {
+            let ops = vec![Operation::Read(0, 1, 0), Operation::Truncate(1)];
+            (0, driver(0, Action::expression(ops, bit(8)), 0x101, 0, 2))
+        };
+        let page = std::thread::spawn(move || plan.prepare(&[one()], 16384).unwrap())
+            .join()
+            .unwrap();
+        let mut other = Schedule::new(3, image(4)).unwrap();
+        assert!(other.install(page, 16384).is_none());
+        assert!(!other.has(0));
+        let prepare = || plan.prepare(&[one()], 16384).unwrap();
+        assert!(pass.install(prepare(), 0).is_none());
+        assert!(!pass.has(0));
+        let late = prepare();
+        let size = pass.install(prepare(), 16384).unwrap();
+        assert!(size > 0);
+        assert!(pass.install(late, 16384).is_none());
+        let mut pending = [1];
+        let mut state = [0x101, 0, 0, 0];
+        let stop = pass
+            .run(&mut state, &mut pending, &mut [0; 3], &mut [0], 0, 3)
+            .unwrap();
+        assert_eq!((stop.cursor, stop.processed, stop.calls), (1, 1, 1));
+        assert_eq!(state[1], 0x101);
+        assert_eq!(pending, [2]);
+        let bad = Action::expression(vec![Operation::Read(32, 1, 0)], bit(8));
+        assert!(
+            plan.prepare(&[(1, driver(0, bad, 1, 0, 0))], 16384)
+                .is_none()
+        );
     }
 
     #[test]
