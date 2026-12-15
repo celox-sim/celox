@@ -97,7 +97,7 @@ impl Preprocessed {
                 text: "\n".to_owned(),
                 origin: token.origin,
                 contributors: vec![token.origin],
-                disabled_macros: Vec::new(),
+                disabled_macros: Default::default(),
             });
         }
     }
@@ -721,7 +721,8 @@ impl Preprocessor {
                             actuals.insert(formal.name.clone(), argument);
                         }
                     }
-                    let mut replaced = Vec::new();
+                    let mut replaced = Vec::with_capacity(definition.body.len());
+                    let disabled = token.disabled_macros.with(&name);
                     for body_token in &definition.body {
                         if let Some(argument) = body_token
                             .identifier()
@@ -729,9 +730,7 @@ impl Preprocessor {
                         {
                             replaced.extend(argument.iter().cloned().map(|mut actual| {
                                 actual.origin.expansion = Some(expansion);
-                                actual
-                                    .disabled_macros
-                                    .extend(token.disabled_macros.iter().cloned());
+                                actual.disabled_macros.append(&token.disabled_macros);
                                 actual
                             }));
                         } else {
@@ -747,8 +746,7 @@ impl Preprocessor {
                                     body_token.text = text;
                                 }
                             }
-                            body_token.disabled_macros = token.disabled_macros.clone();
-                            body_token.disabled_macros.push(name.clone());
+                            body_token.disabled_macros = disabled.clone();
                             replaced.push(body_token);
                         }
                     }
@@ -1107,9 +1105,7 @@ impl Preprocessor {
                         .contributors
                         .extend(left.contributors.iter().chain(&right.contributors).copied());
                     pasted.disabled_macros = left.disabled_macros.clone();
-                    pasted
-                        .disabled_macros
-                        .extend(right.disabled_macros.iter().cloned());
+                    pasted.disabled_macros.append(&right.disabled_macros);
                     result.push(pasted);
                 }
                 at = next;
