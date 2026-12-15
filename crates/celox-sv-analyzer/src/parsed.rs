@@ -816,6 +816,57 @@ impl ParsedSource {
 mod tests {
     use super::*;
 
+    #[test]
+    fn constant_array_bounds_follow_each_specialization_and_direction() {
+        let source = ParsedSource::parse(
+            "module M #(parameter int N = 3);
+                 wire [3:0] descending [N-1:0];
+                 wire [2:5] ascending [1:3];
+                 assign descending[32'sd1] = 4'ha;
+                 assign ascending[2][3] = 1;
+             endmodule",
+            Path::new("array_bounds.sv"),
+        )
+        .unwrap();
+        let packages = ParsedSource::analyze_packages(&[&source]).unwrap();
+        for n in [None, Some(4), Some(7)] {
+            let mut parameters = HashMap::default();
+            if let Some(n) = n {
+                parameters.insert("N".into(), ir::ConstExpr::Literal(n.to_string()));
+            }
+            let ir = source
+                .analyze_module(
+                    "M",
+                    &parameters,
+                    &[],
+                    &[],
+                    &ModuleInterfaces::default(),
+                    &packages,
+                    &mut packages.design(),
+                )
+                .unwrap();
+            let bounds = |name| {
+                let item = ir.modules()[0]
+                    .assignments()
+                    .iter()
+                    .find(|a| a.lhs() == name)
+                    .unwrap();
+                let ir::LValue::Select { msb, lsb, .. } = item.lhs_value() else {
+                    panic!("expected a selection of {name}");
+                };
+                match (msb, lsb) {
+                    (ir::ConstExpr::Literal(a), ir::ConstExpr::Literal(b)) => {
+                        Some((a.parse::<i32>().unwrap(), b.parse::<i32>().unwrap()))
+                    }
+                    _ => None,
+                }
+            };
+            assert_eq!(bounds("ascending"), Some((6, 6)));
+            // Keep the unspecialized declaration symbolic for later overrides.
+            assert_eq!(bounds("descending"), n.map(|n| (4 * n - 5, 4 * n - 8)));
+        }
+    }
+
     /// A name whose index is no constant decimal and that another component
     /// follows is a pattern, its index spelled `[*]`; a constant index stays.
     #[test]

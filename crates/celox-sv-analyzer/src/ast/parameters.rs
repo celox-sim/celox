@@ -1400,8 +1400,7 @@ pub(super) fn parameters_from_native_with_environment(
             environment.constants.remove(&key);
         }
         environment.literals.remove(&name);
-        let scope_dimensions = environment.packed_dimensions(syntax_tree, parameters);
-        let const_env = &environment.constants;
+
         let replaced_pattern = !is_local
             && parameter_overrides.contains_key(&name)
             && array_parameters::is_array_parameter(native, syntax_tree.declarations());
@@ -1409,55 +1408,59 @@ pub(super) fn parameters_from_native_with_environment(
             pattern_value
         } else if replaced_pattern {
             parameter_overrides.get(&name).cloned()
-        } else if ownership::default(native).is_some() {
+        } else if let Some(root) = ownership::default(native) {
+            // A literal cannot name a preceding parameter. Keep the width
+            // and binding checks below without rebuilding the whole prefix.
+            let literal = matches!(
+                syntax_tree.declarations().expression(root).kind,
+                celox_sv_syntax::ExprKind::Literal(_)
+            );
+            let scope_dimensions = if literal {
+                ScopedMap::default()
+            } else {
+                environment.packed_dimensions(syntax_tree, parameters)
+            };
+            let const_env = &environment.constants;
             let imported = scope::imported(syntax_tree);
             let mut proof_context =
                 PackedDimensions::new(scope_dimensions.clone(), const_env, type_aliases);
-            // Preliminary collection must not expand unresolved initializer
-            // chains merely to validate a shape. Only resolved prefix values
-            // are available here; imported bindings remain shadowed by locals.
-            proof_context.parameter_values = imported.parameter_values.clone().into();
-            for parameter in parameters.iter() {
-                proof_context.parameter_values.remove(parameter.name());
-            }
-            proof_context.parameter_values.remove(&name);
-            proof_context.remove(&name);
-            let resolved_numeric = parameters
-                .iter()
-                .filter(|parameter| environment.values.contains_key(parameter.name()))
-                .map(|parameter| parameter.name().to_string())
-                .collect();
-            proof_context
-                .parameter_values
-                .extend(parameter_value_env_filtered(
-                    syntax_tree,
-                    session,
-                    parameters,
-                    const_env,
-                    Some(&resolved_numeric),
-                ));
-            proof_context.parameter_values.extend(
-                environment
-                    .literals
+            if !literal {
+                // Preliminary collection must not expand unresolved initializer
+                // chains merely to validate a shape. Only resolved prefix values
+                // are available here; imported bindings remain shadowed by locals.
+                proof_context.parameter_values = imported.parameter_values.clone().into();
+                for parameter in parameters.iter() {
+                    proof_context.parameter_values.remove(parameter.name());
+                }
+                proof_context.parameter_values.remove(&name);
+                proof_context.remove(&name);
+                let resolved_numeric = parameters
                     .iter()
-                    .map(|(name, value)| (name.clone(), value.clone())),
-            );
-            if let Some(value) = skipped::literal_widths(
-                ownership::default(native).ok_or_else(|| {
-                    AnalyzerError::Parse("native parameter default is missing".into())
-                })?,
-                syntax_tree,
-                session,
-                &proof_context,
-            )? {
+                    .filter(|parameter| environment.values.contains_key(parameter.name()))
+                    .map(|parameter| parameter.name().to_string())
+                    .collect();
+                proof_context
+                    .parameter_values
+                    .extend(parameter_value_env_filtered(
+                        syntax_tree,
+                        session,
+                        parameters,
+                        const_env,
+                        Some(&resolved_numeric),
+                    ));
+                proof_context.parameter_values.extend(
+                    environment
+                        .literals
+                        .iter()
+                        .map(|(name, value)| (name.clone(), value.clone())),
+                );
+            }
+            if let Some(value) =
+                skipped::literal_widths(root, syntax_tree, session, &proof_context)?
+            {
                 Some(value)
             } else if native_prefix.floating().is_none()
-                && skipped::needs_selected(
-                    syntax_tree,
-                    ownership::default(native)
-                        .ok_or_else(|| unsupported("native parameter default is missing"))?,
-                    syntax_tree.declarations(),
-                )
+                && skipped::needs_selected(syntax_tree, root, syntax_tree.declarations())
             {
                 let mut dimensions =
                     PackedDimensions::new(scope_dimensions.clone(), const_env, type_aliases);
@@ -1489,9 +1492,6 @@ pub(super) fn parameters_from_native_with_environment(
                     Err(_) => None,
                 }
             } else {
-                let root = ownership::default(native).ok_or_else(|| {
-                    AnalyzerError::Parse("native parameter default is missing".into())
-                })?;
                 match constant_binding::bind(root, syntax_tree, session, &proof_context) {
                     Ok(value) => value,
                     // An initializer that names an earlier parameter of the
@@ -1541,6 +1541,7 @@ pub(super) fn parameters_from_native_with_environment(
         if !is_local && let Some(override_value) = parameter_overrides.get(&name) {
             value = Some(override_value.clone());
         }
+        let const_env = &environment.constants;
         value = normalize_unbased_unsized_parameter_value(value, parameter_width, parameter_signed);
         if value
             .as_ref()

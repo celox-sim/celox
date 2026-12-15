@@ -2077,7 +2077,7 @@ fn parse_small_literal(value: &str) -> Option<IntegralLiteral> {
     })
 }
 
-fn parse_small_bits(value: &str) -> Option<(u128, usize, bool)> {
+pub(crate) fn parse_small_bits(value: &str) -> Option<(u128, usize, bool)> {
     let Some((size, based)) = value.split_once('\'') else {
         if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
             return None;

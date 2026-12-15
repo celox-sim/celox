@@ -11,6 +11,81 @@ fn number(value: i128, width: usize) -> Expr {
     }
 }
 
+// Specialize the width, stride and direction arithmetic of a dynamic
+// select after sizing. Track a single pure input so that a direction mux
+// may discard an arm only when the implicit sensitivity is unchanged.
+enum Position {
+    Fixed(u64),
+    Signal(usize),
+}
+
+fn fold_position(expr: &mut Expr) -> Option<Position> {
+    use Position::{Fixed, Signal};
+    use num_traits::{ToPrimitive, Zero};
+
+    if !(1..=64).contains(&expr.width) {
+        return None;
+    }
+    let result = match &mut expr.op {
+        Op::Const(data, mask) if mask.is_zero() => {
+            return Some(Fixed(data.to_u64()? & (u64::MAX >> (64 - expr.width))));
+        }
+        Op::Read(id) => return Some(Signal(*id)),
+        Op::Binary(
+            op @ (BinaryOp::Add
+            | BinaryOp::Sub
+            | BinaryOp::Mul
+            | BinaryOp::GeS
+            | BinaryOp::GeU
+            | BinaryOp::LeS
+            | BinaryOp::LeU
+            | BinaryOp::LogicAnd),
+            a,
+            b,
+        ) => {
+            // Visit both sides even when only one is constant.
+            match (fold_position(a), fold_position(b)) {
+                (Some(Fixed(lhs)), Some(Fixed(rhs))) => celox_sir::interp::alu_binary_u64(
+                    op, lhs, rhs, a.width, b.width, expr.width, a.signed,
+                ),
+                (Some(Signal(i)), Some(Fixed(_))) | (Some(Fixed(_)), Some(Signal(i))) => {
+                    return Some(Signal(i));
+                }
+                (Some(Signal(i)), Some(Signal(j))) if i == j => return Some(Signal(i)),
+                _ => return None,
+            }
+        }
+        Op::Mux(test, yes, no) if yes.width == expr.width && no.width == expr.width => {
+            match (fold_position(test), fold_position(yes), fold_position(no)) {
+                (Some(Fixed(c)), Some(Fixed(a)), Some(Fixed(b))) => {
+                    if c != 0 {
+                        a
+                    } else {
+                        b
+                    }
+                }
+                (Some(Fixed(c)), Some(Signal(i)), Some(Signal(j)))
+                    if i == j && yes.signed == expr.signed && no.signed == expr.signed =>
+                {
+                    let chosen = if c != 0 { yes } else { no };
+                    expr.op = std::mem::replace(&mut chosen.op, Op::Read(i));
+                    return Some(Signal(i));
+                }
+                _ => return None,
+            }
+        }
+        Op::Unary(UnaryOp::Ident, child) if child.width == expr.width => {
+            match fold_position(child)? {
+                Fixed(value) => value,
+                signal => return Some(signal),
+            }
+        }
+        _ => return None,
+    };
+    expr.op = Op::Const(result.into(), BigUint::default());
+    Some(Fixed(result))
+}
+
 fn select(value: Expr, lsb: usize, width: usize) -> Expr {
     Expr {
         width,
@@ -169,7 +244,7 @@ impl Context<'_> {
         // A bit position is evaluated once even though the analyzed
         // high and low bounds are identical. Keep calls in the expression
         // so short-circuit operators can skip them.
-        let index =
+        let mut index =
             if let Some(expr) = expr_from_select_position(lsb, self.constants, self.parameters) {
                 self.expr(&expr, None)?
             } else {
@@ -178,6 +253,8 @@ impl Context<'_> {
                 self.calls.in_index = outer;
                 value?
             };
+        fold_position(&mut index);
+
         // An indexed part-select can produce a negative low coordinate
         // even when its base was unsigned (e.g. v[base -: 8]). For a
         // parameter the analyzer chooses the direction of the subtraction
@@ -625,4 +702,53 @@ pub(in crate::lowering) fn capture_bound(
         }
     }
     Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn select_position_folding_preserves_sensitivity_and_unknowns() {
+        let read = |id| Expr {
+            width: 8,
+            signed: true,
+            op: Op::Read(id),
+        };
+        let sub = |a, b| Expr {
+            width: 8,
+            signed: true,
+            op: Op::Binary(BinaryOp::Sub, Box::new(a), Box::new(b)),
+        };
+        let mux = |c, a, b| Expr {
+            width: 8,
+            signed: true,
+            op: Op::Mux(Box::new(c), Box::new(a), Box::new(b)),
+        };
+
+        let mut wrapped = sub(number(0, 8), number(1, 8));
+        assert!(matches!(
+            fold_position(&mut wrapped),
+            Some(Position::Fixed(255))
+        ));
+        let mut direction = mux(
+            number(1, 1),
+            sub(read(0), number(2, 8)),
+            sub(number(2, 8), read(0)),
+        );
+        fold_position(&mut direction);
+        assert!(matches!(direction.op, Op::Binary(BinaryOp::Sub, ..)));
+
+        let mut different = mux(number(1, 1), read(0), read(1));
+        fold_position(&mut different);
+        assert!(matches!(different.op, Op::Mux(..)));
+
+        let unknown = Expr {
+            op: Op::Const(0u8.into(), 1u8.into()),
+            ..number(0, 1)
+        };
+        let mut x = mux(unknown, number(1, 8), number(2, 8));
+        fold_position(&mut x);
+        assert!(matches!(x.op, Op::Mux(..)));
+    }
 }

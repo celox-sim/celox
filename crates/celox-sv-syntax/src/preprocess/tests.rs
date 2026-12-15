@@ -29,6 +29,7 @@ fn parser_tokens_preserve_spelling_expansions_and_source_locations() {
             ..Default::default()
         });
         let mut parser = pp.clone();
+        let mut text = pp.clone();
         for code in [
             "module m; /* keep */ wire x; // trailing\r\nendmodule",
             "`timescale 1ns/1ps\r\nmodule m; wire \\name ; endmodule\n",
@@ -38,7 +39,13 @@ fn parser_tokens_preserve_spelling_expansions_and_source_locations() {
             "`include \"ignored.svh\"\n`define W 8\n",
             "`ifdef W\nmodule n; wire [`W-1:0] data; endmodule\n`endif",
         ] {
-            let expected = pp.preprocess(code, path).unwrap().tokens;
+            let full = pp.preprocess(code, path).unwrap();
+            assert_eq!(
+                text.preprocess_text(code, path).unwrap(),
+                (full.text(), full.warnings),
+                "{code}"
+            );
+            let expected = full.tokens;
             let tokens = parser.parser_tokens(code, path).unwrap();
             assert_eq!(tokens, expected, "{code}");
             for token in tokens {
@@ -605,6 +612,15 @@ fn includes_ignore_trailing_semicolons_with_a_warning() {
     // filename; semicolons there are ignored and reported.
     let code = "`include \"macros.svh\" ; ; // done\nwire w = `VALUE;\n";
     let output = read(code).unwrap();
+    let mut text = Preprocessor::new(Options {
+        include_paths: vec![directory.clone()],
+        ..Options::default()
+    });
+    assert_eq!(
+        text.preprocess_text(code, &directory.join("top.sv"))
+            .unwrap(),
+        (output.text(), output.warnings.clone())
+    );
     assert!(
         output
             .text()

@@ -2809,7 +2809,7 @@ impl SimBackend for InterpBackend {
 
         unsafe {
             let base_ptr = (self.memory.as_mut_ptr() as *mut u8).add(signal.offset);
-            if !clear_mask && allocated_size == 1 {
+            if allocated_size == 1 {
                 let raw = if copy_size == 0 {
                     0
                 } else {
@@ -2821,6 +2821,9 @@ impl SimBackend for InterpBackend {
                     raw
                 };
                 *base_ptr = byte;
+                if clear_mask {
+                    *base_ptr.add(1) = 0;
+                }
                 return;
             }
 
@@ -2986,7 +2989,13 @@ impl SimBackend for InterpBackend {
         let mut val = T::default();
         unsafe {
             let val_ptr = &mut val as *mut T as *mut u8;
-            std::ptr::copy_nonoverlapping(byte_slice.as_ptr(), val_ptr, byte_size);
+            // Edge counters and scalar levels are sampled on every settle.
+            // Keep these copies constant-sized even for wider requested types.
+            match byte_size {
+                1 => std::ptr::copy_nonoverlapping(byte_slice.as_ptr(), val_ptr, 1),
+                4 => std::ptr::copy_nonoverlapping(byte_slice.as_ptr(), val_ptr, 4),
+                _ => std::ptr::copy_nonoverlapping(byte_slice.as_ptr(), val_ptr, byte_size),
+            }
         }
 
         let extra_bits = byte_size * 8 - signal.width;
