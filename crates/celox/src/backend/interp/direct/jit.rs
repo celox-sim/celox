@@ -146,6 +146,36 @@ enum Staged {
     Ready(Arc<HotspotCode>),
 }
 
+struct ProcessEntry {
+    code: Arc<HotspotCode>,
+    #[cfg(target_arch = "x86_64")]
+    assertion_resume: Option<usize>,
+}
+
+#[cfg(target_arch = "x86_64")]
+impl ProcessEntry {
+    #[inline]
+    fn report_pending(&self, image: &[u64]) -> bool {
+        self.assertion_resume
+            .is_some_and(|offset| read_lane_plane(image, offset, 0, 16) == 4)
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+impl Program {
+    // Read report operands at the Reactive invocation. A fatal report
+    // must unwind before the native entry writes its next wait.
+    #[cold]
+    fn report_failure(&self, backend: &mut InterpBackend, id: usize, code: &HotspotCode) -> Exec {
+        let k = &self.kernels[id];
+        let Some(Action::Emit(site, exprs)) = k.process.actions.last() else {
+            return Err(SimulatorErrorCode::InternalError);
+        };
+        self.process_eval(backend, k).emit(*site, exprs)?;
+        code.run(backend.memory.as_mut_slice())
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Units {
     sparse: Option<Box<Sparse>>,
@@ -155,7 +185,7 @@ pub(crate) struct Units {
     staged_calls: usize,
     // Only entries with no linked service table can run directly. Their
     // mapping and state requirements are immutable after publication.
-    processes: Vec<Option<Arc<HotspotCode>>>,
+    processes: Vec<Option<ProcessEntry>>,
     #[cfg(all(test, target_arch = "x86_64"))]
     scalar_processes: usize,
     #[cfg(all(test, target_arch = "x86_64"))]
@@ -1810,6 +1840,19 @@ impl InterpBackend {
     }
 
     #[cfg(all(test, target_arch = "x86_64"))]
+    pub(in crate::backend) fn scalar_assertions(&self) -> usize {
+        match self.direct_units.as_deref() {
+            Some(Compilation::Ready(units)) => units
+                .processes
+                .iter()
+                .flatten()
+                .filter(|entry| entry.assertion_resume.is_some())
+                .count(),
+            _ => 0,
+        }
+    }
+
+    #[cfg(all(test, target_arch = "x86_64"))]
     pub(in crate::backend) fn scalar_processes(&self) -> usize {
         match self.direct_units.as_deref() {
             Some(Compilation::Ready(units)) => units.scalar_processes,
@@ -1874,8 +1917,13 @@ impl InterpBackend {
         program.cache.process(index);
         units.poll_plan(runtime, program.comb_warmup);
         runtime.run_cached(self.memory.len_words() * 8);
-        let code = units.processes[index].as_ref().expect("published process");
-        let result = code.run(self.memory.as_mut_slice());
+        let entry = units.processes[index].as_ref().expect("published process");
+        #[cfg(target_arch = "x86_64")]
+        if entry.report_pending(self.memory.as_slice()) {
+            let code = entry.code.clone();
+            return self.run_direct(|p, backend| p.report_failure(backend, index, &code));
+        }
+        let result = entry.code.run(self.memory.as_mut_slice());
         if result.is_err() {
             program.cache.invalidate();
         }
@@ -1964,6 +2012,8 @@ impl InterpBackend {
         units.poll_plan(runtime, program.comb_warmup);
         let size = self.memory.len_words() * 8;
         #[cfg(target_arch = "x86_64")]
+        let mut assertion_resume = None;
+        #[cfg(target_arch = "x86_64")]
         if let EntryKey::Process(id) = key
             && program.comb_warmup != 0
             && self.four_state
@@ -1972,14 +2022,27 @@ impl InterpBackend {
             && let Some(sparse) = units.sparse.as_mut()
             && !sparse.requested.contains(&key)
             && sparse.tried_scalar.insert(key)
-            && let Some([code]) =
-                runtime.compile_scalars(size, || Some([driver::process(program, id, size)?]))
+            && let Some([code]) = runtime.compile_scalars(size, || {
+                Some([driver::process(program, id, size).or_else(|| {
+                    let code = driver::assertion(program, id, size)?;
+                    assertion_resume = Some(program.kernels[id].resume.offset);
+                    Some(code)
+                })?])
+            })
         {
             runtime.run_cached(size);
             if units.processes.len() <= id {
                 units.processes.resize_with(id + 1, || None);
             }
-            units.processes[id] = Some(code.clone());
+            let entry = ProcessEntry {
+                code: code.clone(),
+                assertion_resume,
+            };
+            let report = entry.report_pending(self.memory.as_slice());
+            units.processes[id] = Some(entry);
+            if report {
+                return Some(program.report_failure(self, id, &code));
+            }
             #[cfg(test)]
             {
                 units.scalar_processes += 1;
@@ -2083,7 +2146,11 @@ impl InterpBackend {
                 if units.processes.len() <= id {
                     units.processes.resize_with(id + 1, || None);
                 }
-                units.processes[id] = Some(code.clone());
+                units.processes[id] = Some(ProcessEntry {
+                    code: code.clone(),
+                    #[cfg(target_arch = "x86_64")]
+                    assertion_resume: None,
+                });
             }
             return Some(code.run(self.memory.as_mut_slice()));
         }
