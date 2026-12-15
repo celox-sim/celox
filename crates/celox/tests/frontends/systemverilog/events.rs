@@ -7,6 +7,46 @@ fn simulation(source: &str) -> celox::SimulatorBuilder<'_, celox::Simulation> {
 }
 
 sv_backends! {
+    // All initial and always procedures start before the first always_comb
+    // run. Subsequent triggers follow each block's own reads (9.2.2.2).
+    fn always_comb_triggers_named_events_after_waiters_start(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+module Top(output int left, both, once);
+    bit i, j, a, b, c;
+    event changed_i, changed_either, startup;
+    always_comb begin a = i; -> changed_i; end
+    always_comb begin b = i; c = j; -> changed_either; end
+    always_comb -> startup;
+    always @(changed_i) left++;
+    always @(changed_either) both++;
+    always @(startup) once++;
+    initial begin #1 i = 1; #1 j = 1; end
+endmodule"#;
+        }
+        @build simulation(source);
+        sim.run_until(3).unwrap();
+        assert_eq!(sim.get(sim.signal("left")), BigUint::from(2u8));
+        assert_eq!(sim.get(sim.signal("both")), BigUint::from(3u8));
+        assert_eq!(sim.get(sim.signal("once")), BigUint::from(1u8));
+    }
+
+    fn always_latch_can_schedule_a_named_event_without_waiting(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+module Top(output int count);
+    bit enabled = 1, data, saved;
+    event updated;
+    always_latch if (enabled) begin saved <= data; ->> updated; end
+    always @(updated) count++;
+    initial begin #1 data = 1; #1 enabled = 0; #1 data = 0; end
+endmodule"#;
+        }
+        @build simulation(source);
+        sim.run_until(4).unwrap();
+        assert_eq!(sim.get(sim.signal("count")), BigUint::from(2u8));
+    }
+
     fn program_event_observer_rearms_before_the_next_nba_trigger(sim) {
         @setup {
             let source = r#"`timescale 1ns/1ns
@@ -655,10 +695,6 @@ fn unsupported_named_event_forms_are_rejected() {
         (
             "event e; bit b; initial wait (e.triggered || b);",
             "`triggered` in a wait condition with other operands",
-        ),
-        (
-            "event e; always_comb -> e;",
-            "event trigger or process method in an always_comb body",
         ),
         ("typedef struct { event e; } S; S s;", "unpacked struct"),
         (
