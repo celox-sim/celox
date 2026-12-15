@@ -92,6 +92,7 @@ impl Publication {
 }
 
 pub(crate) struct Units {
+    sparse: Option<Box<Source>>,
     paired: HashMap<usize, Arc<Vec<AbsoluteAddr>>>,
     services: std::collections::BTreeMap<EntryKey, Arc<Services>>,
     groups: std::collections::BTreeMap<EntryKey, Vec<Unit>>,
@@ -1303,6 +1304,7 @@ impl Job {
             ..compiler()
         };
         let mut units = Units {
+            sparse: None,
             paired: Default::default(),
             services: Default::default(),
             groups: Default::default(),
@@ -1460,7 +1462,43 @@ impl Job {
                 units.pending_scheduler = Some(Arc::new(laid_out));
             }
         }
+        if comb_warmup(self.comb.len(), self.kernels.len()) != 0 {
+            units.sparse = Some(Box::new(self.source));
+        }
         units
+    }
+}
+
+// Leave the dependency index in charge of driver order and change
+// propagation. Compile only the selected assignment, never the entire
+// fanout of the signal that caused it to run.
+impl Eval<'_> {
+    pub(super) fn sparse_driver(&mut self, index: usize, stmt: &Stmt) -> Option<Exec> {
+        let Stmt::Assign(_, expr) = stmt else {
+            return None;
+        };
+        let Compilation::Ready(units) = self.backend.direct_units.as_deref()? else {
+            return None;
+        };
+        let source = units.sparse.as_deref()?;
+        let runtime = self.backend.hotspots.as_mut()?;
+        runtime.run_driver(index, self.backend.memory.as_mut_slice(), || {
+            if self.observer.sensitive(index) || !comb_cache::pure_with_indices(expr, false) {
+                return None;
+            }
+            let mut compiler = Compiler {
+                functions: self.functions,
+                active: Vec::new(),
+                services: None,
+                flow: Default::default(),
+                source,
+                layout: &self.backend.layout,
+                observer: self.observer,
+                b: SIRBuilder::new(),
+            };
+            compiler.statement(stmt)?;
+            compiler.finish_unit()
+        })
     }
 }
 
@@ -1549,7 +1587,11 @@ impl InterpBackend {
         let state = self.direct_units.as_deref_mut()?;
         let runtime = self.hotspots.as_mut()?;
         if let Compilation::Pending(rx) = state {
-            *state = Compilation::Ready(rx.try_recv().ok()?);
+            let units = rx.try_recv().ok()?;
+            if units.sparse.is_some() {
+                runtime.track_drivers(program.comb.len());
+            }
+            *state = Compilation::Ready(units);
         }
         let Compilation::Ready(units) = state else {
             unreachable!()

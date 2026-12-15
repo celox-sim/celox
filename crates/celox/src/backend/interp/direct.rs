@@ -2706,11 +2706,22 @@ impl Program {
                 cursor = index + 1;
                 let stmt = &self.comb[index];
                 let copied = self.cache.copy_wire(index, eval.backend);
-                if !copied
-                    && (self.cache.unchanged_memory(index, stmt, &mut eval)?
-                        || !eval.combinational(index, stmt)?)
-                {
-                    continue;
+                if !copied {
+                    if self.cache.unchanged_memory(index, stmt, &mut eval)? {
+                        continue;
+                    }
+                    #[cfg(hotspot_jit)]
+                    if self.comb_warmup != 0
+                        && let Some(result) = eval.sparse_driver(index, stmt)
+                    {
+                        result?;
+                        self.cache.completed(index, eval.backend);
+                        evaluated += 1;
+                        continue;
+                    }
+                    if !eval.combinational(index, stmt)? {
+                        continue;
+                    }
                 }
                 #[cfg(hotspot_jit)]
                 {
