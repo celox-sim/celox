@@ -4208,7 +4208,7 @@ fn direct_sparse_process_runs_the_body_only_on_wakeup() {
         "
         `timescale 1ns/1ns
         module Top(input logic cold, input logic [1:0] sel, input logic [7:0] data,
-                   output logic [7:0] result);
+                   output logic [7:0] result, output logic [11:0] part);
           bit clk;
           logic [7:0] tmp;
           always #1 clk = ~clk;
@@ -4216,6 +4216,9 @@ fn direct_sparse_process_runs_the_body_only_on_wakeup() {
               if (sel) tmp = data;
               else tmp = ~data;
               result = tmp ^ 8'h5a;
+              part[11:10] = sel;
+              part[9:2] = part[11:4];
+              part[1:0] = tmp[1:0];
           end
     ",
     );
@@ -4239,6 +4242,8 @@ fn direct_sparse_process_runs_the_body_only_on_wakeup() {
     let mut reference = make().build_interpreter().unwrap();
     let result = sim.signal("result");
     let expected = reference.signal("result");
+    let part = sim.signal("part");
+    let expected_part = reference.signal("part");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     let mut time = 0;
     loop {
@@ -4254,6 +4259,10 @@ fn direct_sparse_process_runs_the_body_only_on_wakeup() {
             time += 2;
             sim.run_until(time).unwrap();
             reference.run_until(time).unwrap();
+            assert_eq!(
+                sim.get_four_state(part),
+                reference.get_four_state(expected_part)
+            );
             assert_eq!(
                 sim.get_four_state(result),
                 reference.get_four_state(expected)
