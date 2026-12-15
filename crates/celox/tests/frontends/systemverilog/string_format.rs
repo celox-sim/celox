@@ -43,6 +43,61 @@ fn runtime_format_rejects_arrays_other_than_byte_sequences() {
 }
 
 sv_backends! {
+    // A formatter called through a function still runs at time zero and
+    // the function's reads contribute to the sensitivity (9.2.2.2.1).
+    fn sformatf_in_always_comb_function(sim) {
+        @setup {
+            let source = r#"
+                `timescale 1ns/1ns
+                module Top;
+                    logic [3:0] addr = 3;
+                    string decoded;
+                    function automatic void decode();
+                        decoded = $sformatf("x%0d", addr);
+                    endfunction
+                    always_comb decode();
+                    initial begin
+                        #1 $display("%s", decoded);
+                        addr = 10;
+                        #1 $display("%s", decoded);
+                    end
+                endmodule
+            "#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("format_comb.sv"))], "Top");
+        sim.run_until(2).unwrap();
+        assert_eq!(sim.drain_runtime_events(), vec![
+            celox::RuntimeEvent::Display { message: b"x3".to_vec() },
+            celox::RuntimeEvent::Display { message: b"x10".to_vec() },
+        ]);
+    }
+
+    fn sformatf_in_implicit_event_and_latch(sim) {
+        @setup {
+            let source = r#"
+                `timescale 1ns/1ns
+                module Top;
+                    bit [3:0] value;
+                    bit enable = 1;
+                    string current, saved;
+                    always @* current = $sformatf("v%0d", value);
+                    always_latch if (enable) saved = $sformatf("v%0d", value);
+                    initial begin
+                        #1 value = 4;
+                        #1 enable = 0;
+                        #1 value = 7;
+                        #1 $display("%s %s", current, saved);
+                    end
+                endmodule
+            "#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("format_latch.sv"))], "Top");
+        sim.run_until(4).unwrap();
+        assert_eq!(sim.drain_runtime_events(), vec![
+            celox::RuntimeEvent::Display { message: b"v7 v4".to_vec() },
+        ]);
+    }
+
     // A string literal operand leaves a conditional integral (5.9): `%p`
     // prints it unformatted, not in quotes.
     fn pattern_format_conditional_string_literal(sim) {
