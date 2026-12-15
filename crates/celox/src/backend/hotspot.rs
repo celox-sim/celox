@@ -136,7 +136,7 @@ enum SchedulerState {
 // A driver has its own executable mapping. Cap their count independently
 // of the payload byte budget, since small functions still consume pages.
 const MAX_DRIVER_ENTRIES: usize = 4096;
-const MIN_DRIVER_CALLS: u16 = 2048;
+const MIN_DRIVER_CALLS: u16 = 512;
 
 // These small, single-pass entries do not consume worker queue slots.
 // Bound their mappings separately so large designs can still compile
@@ -148,10 +148,12 @@ const MAX_SCALAR_DRIVERS: usize = 8192;
 // page. Sparse tails still get an individual entry when no page fills.
 const SCALAR_CALLS: u16 = 96;
 
-// A larger fanout produces more candidates for one compiler worker.
-// Require proportionally more reuse before paying for an individual mapping.
+// The worker only sees the tail of a sparse pass. Shared scheduling
+// pages and individual scalar entries have already taken the regular
+// drivers. Keep a reuse threshold for the remaining mappings, with
+// extra warmup only for very large driver sets.
 fn driver_warmup(drivers: usize) -> u16 {
-    u16::try_from(drivers.div_ceil(4))
+    u16::try_from(drivers.div_ceil(128))
         .unwrap_or(u16::MAX)
         .max(MIN_DRIVER_CALLS)
 }
@@ -1205,7 +1207,10 @@ mod tests {
     #[test]
     fn sparse_driver_warmup_scales_with_the_number_of_candidates() {
         assert_eq!(driver_warmup(4096), MIN_DRIVER_CALLS);
-        assert_eq!(driver_warmup(32_769), 8193);
+        assert_eq!(driver_warmup(32_769), MIN_DRIVER_CALLS);
+        assert_eq!(driver_warmup(65_537), 513);
+        #[cfg(target_arch = "x86_64")]
+        assert!(driver_warmup(0) > SCALAR_CALLS);
         assert_eq!(driver_warmup(usize::MAX), u16::MAX);
     }
 
