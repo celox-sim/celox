@@ -1,7 +1,10 @@
 //! Bind a pure assignment from the direct plan to a native scalar entry.
 //! Driver order, wakeups and dirty-word propagation stay with the scheduler.
 use super::*;
-use crate::backend::native::{backend::HotspotCode, scalar_driver::Operation as Emit};
+use crate::backend::native::{
+    backend::HotspotCode,
+    scalar_driver::{Counter, Operation as Emit, Output},
+};
 struct Expression<'a> {
     signals: &'a [SignalRef],
     ops: Vec<Emit>,
@@ -191,6 +194,46 @@ impl Expression<'_> {
         Some(())
     }
 }
+
+// Gated or slice-specific listeners require their full observation
+// context. Whole-signal counters can be maintained in the same entry.
+fn destination(signals: &[SignalRef], index: usize, observer: &Observer) -> Option<Output> {
+    let signal = *signals.get(index)?;
+    if signal.array_layout.is_some()
+        || !(1..=64).contains(&signal.width)
+        || observer.needs_service(index)
+    {
+        return None;
+    }
+    let mut out = Output {
+        offset: signal.offset,
+        width: signal.width as u8,
+        four_state: signal.is_4state,
+        changes: None,
+        rises: None,
+        falls: None,
+    };
+    if observer.observed(index) {
+        let refs = observer.counters(index)?;
+        for (slot, counter) in [
+            (&mut out.changes, refs.changes),
+            (&mut out.rises, refs.rises),
+            (&mut out.falls, refs.falls),
+        ] {
+            if let Some(c) = counter {
+                if c.width != 32 || c.array_layout.is_some() {
+                    return None;
+                }
+                *slot = Some(Counter {
+                    offset: c.offset,
+                    four_state: c.is_4state,
+                });
+            }
+        }
+    }
+    Some(out)
+}
+
 pub(super) fn compile(
     signals: &[SignalRef],
     observer: &Observer,
@@ -198,19 +241,14 @@ pub(super) fn compile(
     stmt: &Stmt,
     memory: usize,
 ) -> Option<HotspotCode> {
-    // Direct writes cannot stand in for a driver with transition counters.
     let Stmt::Assign(i, e) = stmt else {
         return None;
     };
-    let out = *signals.get(*i)?;
-    let bytes = get_byte_size(out.width);
-    if observer.observed(*i)
-        || observer.sensitive(index)
-        || !out.is_4state
-        || e.width != out.width
-        || out.array_layout.is_some()
-        || !matches!(bytes, 1 | 2 | 4 | 8)
-    {
+    if observer.sensitive(index) {
+        return None;
+    }
+    let out = destination(signals, *i, observer)?;
+    if e.width != usize::from(out.width) {
         return None;
     }
     let mut program = Expression {
@@ -218,5 +256,5 @@ pub(super) fn compile(
         ops: Vec::with_capacity(12),
     };
     program.expression(e, 0)?;
-    HotspotCode::scalar_driver(&program.ops, out.offset, bytes, memory)
+    HotspotCode::scalar_driver(&program.ops, out, memory)
 }
