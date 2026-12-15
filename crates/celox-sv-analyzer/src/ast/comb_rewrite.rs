@@ -23,11 +23,9 @@ pub(super) fn expr_static_width(
         Expr::Literal(literal) => {
             typecheck::integral_literal_type_metadata(literal).map(|(width, _)| width)
         }
-        Expr::Select { msb, lsb, .. } => typecheck::select_range_width(
-            &msb.clone().into(),
-            &lsb.clone().into(),
-            &packed_dimensions.const_env,
-        ),
+        Expr::Select { msb, lsb, .. } => {
+            typecheck::select_range_width(msb, lsb, &packed_dimensions.const_env)
+        }
         Expr::Concat(parts) => parts.iter().try_fold(0usize, |width, part| {
             width.checked_add(expr_static_width(tree, part, packed_dimensions)?)
         }),

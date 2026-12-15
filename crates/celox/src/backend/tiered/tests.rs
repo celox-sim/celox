@@ -3317,3 +3317,132 @@ fn direct_wait_scan_rearms_shared_edges_after_checkpoint_restore() {
         sim.restore(&saved).unwrap();
     }
 }
+
+#[test]
+fn direct_index_words_clip_negative_and_merge_unknown_coordinates() {
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(
+            r#"module Top(input logic [7:0] data, input logic signed [5:0] pos,
+                         input logic sel, output logic [3:0] part);
+            assign part = data[(sel ? pos : 6'sd2) +: 4];
+        endmodule"#,
+            std::path::Path::new("coordinates.sv"),
+        )],
+        "Top",
+    )
+    .four_state(true)
+    .build_interpreter()
+    .unwrap();
+    let (data, pos, sel, part) = (
+        sim.signal("data"),
+        sim.signal("pos"),
+        sim.signal("sel"),
+        sim.signal("part"),
+    );
+    sim.simulator
+        .set_four_state(data, 0xa5u8.into(), 0u8.into());
+    for (index, unknown, expected, mask) in [
+        (2u8, 1u8, 9u8, 0u8),
+        (3, 1, 15, 15),
+        (62, 0, 7, 3),
+        (6, 0, 14, 12),
+        (32, 0, 15, 15),
+    ] {
+        sim.simulator.set_four_state(pos, index.into(), 0u8.into());
+        sim.simulator
+            .set_four_state(sel, 1u8.into(), unknown.into());
+        sim.simulator.eval_comb().unwrap();
+        assert_eq!(
+            sim.get_four_state(part),
+            (expected.into(), mask.into()),
+            "index {index}"
+        );
+    }
+}
+
+#[cfg(all(
+    hotspot_jit,
+    target_os = "linux",
+    target_arch = "x86_64",
+    not(feature = "arm64-codegen")
+))]
+#[test]
+fn direct_scheduler_optimizes_large_first_image_without_resetting_time() {
+    let mut src =
+        String::from("`timescale 1ns/1ns\nmodule Top(input logic [7:0] data,output bit [7:0] q");
+    for i in 0..384 {
+        src.push_str(&format!(", output logic [7:0] y{i}"));
+    }
+    src.push_str("); bit clk; always #1 clk=~clk; always_ff @(posedge clk) q<=q+8'd1;");
+    for i in 0..384 {
+        src.push_str(&format!(
+            "assign y{i}=((data ^ q) + 9'd{i}) * (q | 9'd{i}) ^ (data - 9'd{i});"
+        ));
+    }
+    src.push_str("endmodule");
+    let make = || {
+        crate::Simulation::from_sv_sources(
+            vec![(src.as_str(), std::path::Path::new("stages.sv"))],
+            "Top",
+        )
+        .four_state(true)
+    };
+    let mut sim = make().build_tiered().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut end = 0;
+    while sim.scheduler_stats().compiled_slots == 0 {
+        end += 11;
+        sim.run_until(end).unwrap();
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?}",
+            sim.hotspot_stats()
+        );
+    }
+    assert_eq!(sim.simulator.backend.compiled_scheduler_budget(), 4096);
+    // Both prepared calls with a slot observer and ordinary calls must
+    // contribute to the 128 Ki-slot threshold. Neither part alone suffices.
+    struct Observe;
+    impl crate::SlotObserver<TieredBackend> for Observe {
+        fn before_domains(&mut self, _: &mut crate::SlotIo<'_, TieredBackend>, _: u64) {}
+        fn end_of_slot(&mut self, _: &mut crate::SlotIo<'_, TieredBackend>, _: u64) {}
+    }
+    sim.observe_slots(Box::new(Observe), &[]);
+    let start = sim.scheduler_stats().compiled_slots;
+    end += 4096;
+    sim.run_until(end).unwrap();
+    assert_eq!(sim.scheduler_stats().compiled_slots - start, 4096);
+    sim.stop_observing_slots().unwrap();
+    end += 132_000 - 4096;
+    sim.run_until(end).unwrap();
+    // A new reference run needs only the residual period of the 8-bit
+    // free-running counter. Keep its clock in phase as well.
+    let mut reference_end = end % 512;
+    let mut reference = make().build_interpreter().unwrap();
+    reference.run_until(reference_end).unwrap();
+    let before = sim.scheduler_stats();
+    sim.simulator
+        .backend
+        .interp_for_test()
+        .wait_for_scheduler_stages_for_test(2);
+    for mask in [0u8, 0x80, 0] {
+        let input = sim.signal("data");
+        sim.modify(|io| io.set_four_state(input, 23u8.into(), mask.into()))
+            .unwrap();
+        reference
+            .simulator
+            .set_four_state(reference.signal("data"), 23u8.into(), mask.into());
+        end += 9;
+        sim.run_until(end).unwrap();
+        reference_end += 9;
+        reference.run_until(reference_end).unwrap();
+        for name in ["q", "y0", "y127", "y255"] {
+            assert_eq!(
+                sim.get_four_state(sim.signal(name)),
+                reference.get_four_state(reference.signal(name))
+            );
+        }
+    }
+    assert!(sim.scheduler_stats().compiled_slots > before.compiled_slots);
+    assert_eq!(sim.hotspot_stats().unwrap().failed_entries, 0);
+}

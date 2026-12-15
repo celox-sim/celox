@@ -167,7 +167,7 @@ mod tests {
         assert_eq!(ports[0].name(), "b");
         assert_eq!(
             typecheck::eval_const_expr(
-                &ports[0].r#type().packed_ranges()[0].left().clone().into(),
+                &ports[0].r#type().packed_ranges()[0].left().clone(),
                 &ConstEnv::default()
             ),
             Some(7)

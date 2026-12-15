@@ -159,7 +159,6 @@ fn frozen(
                         dims,
                     )?;
                     expr_to_const(session, expr)
-                        .map(Into::into)
                         .ok_or_else(|| unsupported("constant pattern function argument"))
                 })
                 .collect::<Converted<Vec<crate::ir::ConstExpr>>>()?;

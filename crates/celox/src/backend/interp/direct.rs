@@ -925,6 +925,7 @@ impl InterpBackend {
         let observer = Arc::new(observation.resolve(&backend, &signals));
         let cache = comb_cache::Cache::new(
             &plan.comb,
+            &plan.feedback,
             &signals,
             &observer,
             backend.four_state,
@@ -1056,6 +1057,61 @@ struct Eval<'a> {
     working: Option<HashMap<usize, SIRValue>>,
     random: Option<(SignalRef, u32)>,
     signed_random: Option<SignalRef>,
+}
+
+// Locate one narrow field without gathering a whole bus or memory.
+// A strided element keeps the mask-plane distance of its parent array.
+fn locate_lane(
+    mut signal: SignalRef,
+    bit: usize,
+    width: usize,
+) -> Option<(SignalRef, usize, usize)> {
+    if !(1..=64).contains(&width) {
+        return None;
+    }
+    if bit.checked_add(width)? > signal.width {
+        return None;
+    }
+    let Some(layout) = signal.array_layout else {
+        return Some((signal, bit, get_byte_size(signal.width)));
+    };
+    let element = bit / layout.element_width;
+    let within = bit % layout.element_width;
+    if element >= layout.element_count || within + width > layout.element_width {
+        return None;
+    }
+    signal.offset += element * layout.element_stride;
+    signal.array_layout = None;
+    signal.width = layout.element_width;
+    Some((signal, within, layout.plane_size))
+}
+
+pub(super) fn read_lane(
+    backend: &InterpBackend,
+    signal: SignalRef,
+    bit: usize,
+    width: usize,
+) -> Option<(u64, u64)> {
+    let (signal, offset, plane) = locate_lane(signal, bit, width)?;
+    // Every lane spans at most two aligned storage words. Keep the
+    // offset within an array element separate from the plane stride.
+    let image = backend.memory.as_slice();
+    let read = |base: usize| {
+        let byte = base + offset / 8;
+        let shift = byte % 8 * 8 + offset % 8;
+        let mut bits = u64::from_le(image[byte / 8]) >> shift;
+        if shift + width > 64 {
+            bits |= u64::from_le(image[byte / 8 + 1]) << (64 - shift);
+        }
+        bits & narrow_mask(width)
+    };
+    let data = read(signal.offset);
+    let mask = if backend.four_state && signal.is_4state {
+        read(signal.offset + plane)
+    } else {
+        0
+    };
+    Some((data, mask))
 }
 
 impl Eval<'_> {
@@ -1366,51 +1422,18 @@ impl Eval<'_> {
         ))
     }
 
-    // Locate one narrow field without gathering a whole bus or memory.
-    // A strided element keeps the mask-plane distance of its parent array.
     fn lane(&self, i: usize, bit: usize, width: usize) -> Option<(SignalRef, usize, usize)> {
-        if !self.references.is_empty() || self.working.is_some() || !(1..=64).contains(&width) {
+        if !self.references.is_empty() || self.working.is_some() {
             return None;
         }
-        let mut signal = self.signals[i];
-        if bit.checked_add(width)? > signal.width {
-            return None;
-        }
-        let Some(layout) = signal.array_layout else {
-            return Some((signal, bit, get_byte_size(signal.width)));
-        };
-        let element = bit / layout.element_width;
-        let within = bit % layout.element_width;
-        if element >= layout.element_count || within + width > layout.element_width {
-            return None;
-        }
-        signal.offset += element * layout.element_stride;
-        signal.array_layout = None;
-        signal.width = layout.element_width;
-        Some((signal, within, layout.plane_size))
+        locate_lane(self.signals[i], bit, width)
     }
 
     fn lane_bits(&self, i: usize, bit: usize, width: usize) -> Option<(u64, u64)> {
-        let (signal, offset, plane) = self.lane(i, bit, width)?;
-        // Every lane spans at most two aligned storage words. Keep the
-        // offset within an array element separate from the plane stride.
-        let image = self.backend.memory.as_slice();
-        let read = |base: usize| {
-            let byte = base + offset / 8;
-            let shift = byte % 8 * 8 + offset % 8;
-            let mut bits = u64::from_le(image[byte / 8]) >> shift;
-            if shift + width > 64 {
-                bits |= u64::from_le(image[byte / 8 + 1]) << (64 - shift);
-            }
-            bits & narrow_mask(width)
-        };
-        let data = read(signal.offset);
-        let mask = if self.backend.four_state && signal.is_4state {
-            read(signal.offset + plane)
-        } else {
-            0
-        };
-        Some((data, mask))
+        if !self.references.is_empty() || self.working.is_some() {
+            return None;
+        }
+        read_lane(self.backend, self.signals[i], bit, width)
     }
 
     fn read_part(&self, i: usize, bit: usize, width: usize) -> Option<SIRValue> {
@@ -2560,14 +2583,16 @@ impl Program {
         #[cfg(hotspot_jit)]
         let mut evaluated = 0;
         self.cache.refresh(eval.backend);
-        let mut groups = self.feedback.iter().peekable();
+        let mut groups = self.feedback.iter().enumerate().peekable();
         let mut cursor = 0;
         while cursor < self.comb.len() {
             let end = groups
                 .peek()
-                .map_or(self.comb.len(), |group| group.range.start);
+                .map_or(self.comb.len(), |(_, group)| group.range.start);
             while let Some(index) = self.cache.next(cursor, end) {
-                if eval.combinational(index, &self.comb[index])? {
+                if self.cache.copy_scalar(index, eval.backend)
+                    || eval.combinational(index, &self.comb[index])?
+                {
                     #[cfg(hotspot_jit)]
                     {
                         evaluated += 1;
@@ -2576,9 +2601,26 @@ impl Program {
                 }
                 cursor = index + 1;
             }
-            let Some(group) = groups.next() else { break };
+            let Some((id, group)) = groups.next() else {
+                break;
+            };
+            let indexed = self.cache.indexed_group(id);
+            if indexed
+                && self
+                    .cache
+                    .next(group.range.start, group.range.end)
+                    .is_none()
+            {
+                cursor = group.range.end;
+                continue;
+            }
             eval.settle(&self.comb, group)?;
-            self.cache.refresh(eval.backend);
+            if indexed {
+                self.cache
+                    .completed_group(group.range.clone(), eval.backend);
+            } else {
+                self.cache.refresh(eval.backend);
+            }
             #[cfg(hotspot_jit)]
             {
                 evaluated += group.range.len();

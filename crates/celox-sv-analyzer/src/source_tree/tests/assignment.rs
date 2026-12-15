@@ -98,7 +98,7 @@ fn native_continuous_assignment_ids_preserve_selected_generate_and_loop_scopes()
     assert_eq!(assignments.len(), 4);
     for (i, assignment) in assignments.iter().enumerate() {
         assert!(
-            matches!(assignment.lhs_value(),LValue::Select{name,msb:ConstExpr::Literal(index),lsb:ConstExpr::Literal(last),..} if name=="y" && crate::typecheck::eval_const_expr(&ConstExpr::Literal(index.clone()).into(), &ConstEnv::default()) == Some(i as i128) && index==last),
+            matches!(assignment.lhs_value(),LValue::Select{name,msb:ConstExpr::Literal(index),lsb:ConstExpr::Literal(last),..} if name=="y" && crate::typecheck::eval_const_expr(&ConstExpr::Literal(index.clone()), &ConstEnv::default()) == Some(i as i128) && index==last),
             "{assignment:?}"
         );
         assert_eq!(assignment.rhs(), &Expr::Literal(format!("32'sd{i}")));
@@ -170,8 +170,7 @@ fn assert_subtracted_index(lhs: &LValue) {
                 op: BinaryOp::Sub,
                 ..
             }
-        ) || crate::typecheck::eval_const_expr(&lsb.clone().into(), &ConstEnv::default())
-            == Some(0),
+        ) || crate::typecheck::eval_const_expr(lsb, &ConstEnv::default()) == Some(0),
         "{lsb:?}"
     );
 }

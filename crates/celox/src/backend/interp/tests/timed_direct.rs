@@ -15,6 +15,147 @@ fn simulation(source: &str) -> crate::Simulation<InterpBackend> {
 }
 
 #[test]
+fn direct_cached_wires_follow_data_and_mask_across_restore() {
+    let wires = (0..80)
+        .map(|n| format!("wire w{n}; assign w{n} = source;\n"))
+        .collect::<String>();
+    let mut sim = simulation(&format!(
+        "`timescale 1ns/1ns
+        module tb;
+            logic source;
+            logic [191:0] bus;
+            logic [71:0] mem [0:63];
+            wire [71:0] word_out;
+            assign word_out = mem[57];
+            wire [71:0] part;
+            assign part = bus[130:59];
+            {wires}
+            initial begin
+                source = 0; bus = '0; mem[57] = '0;
+                #1; source = 1; bus[59] = 1; mem[57] = bus[130:59];
+                #1; source = 1'bx; bus[130] = 1'bx; mem[57] = bus[130:59];
+                #1; source = 1'bz; bus[130] = 1'bz; mem[57] = bus[130:59];
+                #1; source = 0; bus[59] = 0; bus[130] = 0; mem[57] = bus[130:59];
+            end
+        endmodule"
+    ));
+    sim.run_until(1).unwrap();
+    let snapshot = sim.checkpoint().unwrap();
+    for _ in 0..2 {
+        for time in 1..=4 {
+            sim.run_until(time).unwrap();
+            assert_eq!(
+                sim.get_four_state(sim.signal("w79")),
+                sim.get_four_state(sim.signal("source")),
+            );
+            assert_eq!(
+                sim.get_four_state(sim.signal("word_out")),
+                sim.get_four_state(sim.signal("part")),
+            );
+            let (data, mask) = sim.get_four_state(sim.signal("bus"));
+            assert_eq!(
+                sim.get_four_state(sim.signal("part")),
+                (data >> 59usize, mask >> 59usize),
+            );
+        }
+        sim.restore(&snapshot).unwrap();
+    }
+}
+
+#[test]
+fn direct_indexed_feedback_resettles_after_an_input_change_and_restore() {
+    let wiring = (0..80)
+        .map(|n| format!("assign bus[{n}] = b ^ noise;\n"))
+        .collect::<String>();
+    let mut sim = simulation(&format!(
+        "`timescale 1ns/1ns
+        module tb;
+            bit select, noise;
+            wire a, b;
+            wire [79:0] bus;
+            assign a = select ? b : 1'b0;
+            assign b = select ? 1'b1 : a;
+            {wiring}
+            always #1 noise = ~noise;
+            always #4 select = ~select;
+        endmodule"
+    ));
+    sim.run_until(2).unwrap();
+    let snapshot = sim.checkpoint().unwrap();
+    let ones = (BigUint::from(1u8) << 80usize) - 1u8;
+    for _ in 0..2 {
+        for time in 3..=7 {
+            sim.run_until(time).unwrap();
+            let high = (time >= 4) ^ (time % 2 != 0);
+            let expected = if high {
+                ones.clone()
+            } else {
+                BigUint::default()
+            };
+            assert_eq!(
+                sim.get_four_state(sim.signal("bus")),
+                (expected, BigUint::default())
+            );
+        }
+        sim.restore(&snapshot).unwrap();
+    }
+}
+
+#[test]
+fn direct_indexed_process_edges_preserve_pulses_across_runs_and_restore() {
+    // Cross the static waiter indexing threshold. The two processes toggle
+    // the same clock in one active region, with an unrelated writer between.
+    let waiters = (0..40)
+        .map(|n| format!("initial begin @(posedge idle); sink[{n}] = 1; end\n"))
+        .collect::<String>();
+    let mut sim = simulation(&format!(
+        "`timescale 1ns/1ns
+        module tb;
+            bit clk, idle, other;
+            bit [39:0] sink;
+            bit [7:0] q;
+            {waiters}
+            initial begin #5; clk = 1; end
+            initial begin #5; other = 1; end
+            initial begin #5; clk = 0; end
+            always_ff @(posedge clk) q <= q + 1;
+        endmodule"
+    ));
+    sim.run_until(4).unwrap();
+    let snapshot = sim.checkpoint().unwrap();
+    for _ in 0..2 {
+        sim.run_until(6).unwrap();
+        assert_eq!(sim.get(sim.signal("clk")), 0u8.into());
+        assert_eq!(sim.get(sim.signal("other")), 1u8.into());
+        assert_eq!(sim.get(sim.signal("q")), 1u8.into());
+        sim.restore(&snapshot).unwrap();
+    }
+}
+
+#[test]
+fn direct_selected_sensitivity_tracks_mask_changes_across_words() {
+    let mut sim = simulation(
+        "`timescale 1ns/1ns
+        module tb;
+            logic [129:0] bus;
+            bit [7:0] hits;
+            always @(bus[70:7]) hits = hits + 1;
+            initial begin
+                #1; bus = '0;
+                #1; bus[6] = 1;
+                #1; bus[70] = 1'bx;
+                #1; bus[70] = 1'bz;
+                #1; bus[71] = 1;
+            end
+        endmodule",
+    );
+    for (time, hits) in [(1, 1u8), (2, 1), (3, 2), (4, 3), (5, 3)] {
+        sim.run_until(time).unwrap();
+        assert_eq!(sim.get(sim.signal("hits")), hits.into(), "at {time}");
+    }
+}
+
+#[test]
 fn direct_pulse_wakes_waiter_and_register_between_delays() {
     let mut sim = simulation(
         "`timescale 1ns/1ns

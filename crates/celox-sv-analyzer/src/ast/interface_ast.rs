@@ -470,16 +470,16 @@ fn signature_from(
                         window,
                     } => LValue::Select {
                         name,
-                        msb: msb.into(),
-                        lsb: lsb.into(),
-                        array_slice_width: array_slice_width.map(|width| (*width).into()),
+                        msb,
+                        lsb,
+                        array_slice_width: array_slice_width.map(|width| *width),
                         array_slice_reversed,
                         window: window.map(Into::into),
                         signed: false,
                         is_2state: false,
                     },
                 },
-                &mut |ty| ty.map_range_expressions(|expr| rename.const_expr(expr.into()).into()),
+                &mut |ty| ty.map_range_expressions(|expr| rename.const_expr(expr)),
             );
             rename
                 .subroutine(subroutine)

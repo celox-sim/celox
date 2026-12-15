@@ -8,7 +8,6 @@ impl<'a> PlanBuilder<'a> {
     pub(super) fn events(&mut self) -> Result<(), String> {
         let program = self.program;
         let slots = self.slots;
-        let wiring_clocks = self.wiring_clocks;
         let model = self.model;
         let topology = self.topology;
         let sir = self.sir;
@@ -96,9 +95,7 @@ impl<'a> PlanBuilder<'a> {
                 clock,
                 eval_apply,
                 active_commit: model.active_commits.contains(&signal),
-                aliases: wiring_clocks
-                    .then(|| crate::clock_aliases::extract(program, signal))
-                    .flatten(),
+                aliases: None,
                 eval_only,
                 apply,
             };
@@ -349,6 +346,24 @@ impl<'a> PlanBuilder<'a> {
             return Err("the compiled host clock slots have insufficient storage".into());
         }
 
+        // Only a host clock write in slot_start can inline these aliases.
+        // Extraction scans the combinational CFG, so wait until we know
+        // which events can be host clocks and skip singleton roots.
+        if self.wiring_clocks && !clocks.is_empty() {
+            let roots: HashSet<_> = program
+                .design
+                .events
+                .aliases
+                .iter()
+                .filter_map(|(&alias, &root)| (alias != root).then_some(root))
+                .collect();
+            for &index in &clocks {
+                let event = &mut self.found.events[index];
+                if roots.contains(&event.signal) {
+                    event.aliases = crate::clock_aliases::extract(program, event.signal);
+                }
+            }
+        }
         self.found.clocks = clocks;
         Ok(())
     }

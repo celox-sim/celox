@@ -390,7 +390,9 @@ pub(crate) fn bind_direct_scheduler(program: &mut LaidOutProgram) -> bool {
     let Some(schema) = program.runtime.runtime_schema.scheduler.as_ref() else {
         return false;
     };
-    let plan = match Plan::new(program, &schema.slots, true) {
+    // Bindings only need event identities. The worker extracts host clock
+    // wiring when it emits slot_start, if the scheduler gets hot.
+    let plan = match Plan::new(program, &schema.slots, false) {
         Ok(plan) => plan,
         Err(reason) => {
             tracing::debug!(%reason, "direct scheduler not bound");

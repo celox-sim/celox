@@ -689,7 +689,7 @@ fn strobes(
     constant_binding::bind(option.value, tree, session, context)
         .ok()
         .flatten()
-        .and_then(|v| crate::typecheck::eval_const_real_expr(&v.into(), &*context.const_env))
+        .and_then(|v| crate::typecheck::eval_const_real_expr(&v, &*context.const_env))
         .is_some_and(|v| v.round().rem_euclid(2.0) == 1.0)
 }
 
