@@ -7,6 +7,7 @@ mod jit;
 #[cfg(hotspot_jit)]
 pub(super) use jit::Compilation;
 mod arrays;
+mod comb_cache;
 mod containers;
 mod frame;
 mod loops;
@@ -243,6 +244,9 @@ pub(super) struct Program {
     observer: Arc<Observer>,
     startup: Vec<Vec<Action>>,
     comb: Arc<Vec<Stmt>>,
+    cache: comb_cache::Cache,
+    #[cfg(hotspot_jit)]
+    comb_warmup: usize,
     reactive_comb: bool,
     feedback: Vec<celox_frontend_core::direct::Feedback>,
     pub(super) domains: Vec<Domain>,
@@ -873,7 +877,7 @@ impl InterpBackend {
             runtime.design.events.ordered_events.clone(),
         )?;
         let schema = &runtime.runtime_schema;
-        let kernels = plan
+        let kernels: Vec<_> = plan
             .processes
             .into_iter()
             .zip(&schema.processes)
@@ -918,13 +922,28 @@ impl InterpBackend {
         let signals: Vec<_> = (0..count)
             .map(|i| backend.resolve_signal(&addr(i)))
             .collect();
+        let observer = Arc::new(observation.resolve(&backend, &signals));
+        let cache = comb_cache::Cache::new(
+            &plan.comb,
+            &signals,
+            &observer,
+            backend.four_state,
+            backend.layout.settle.is_some(),
+        );
         backend.direct = Some(Box::new(Program {
             #[cfg(hotspot_jit)]
             jit,
             functions: Arc::new(plan.functions),
-            observer: Arc::new(observation.resolve(&backend, &signals)),
+            observer,
+            cache,
             signals,
             startup: plan.startup,
+            #[cfg(hotspot_jit)]
+            comb_warmup: if plan.comb.len() >= 4096 && kernels.len() >= 64 {
+                plan.comb.len().saturating_mul(2048)
+            } else {
+                0
+            },
             comb: Arc::new(plan.comb),
             reactive_comb: plan.reactive_comb,
             feedback: plan.feedback,
@@ -966,7 +985,36 @@ struct Write {
     dest: usize,
     offset: usize,
     width: usize,
-    value: SIRValue,
+    value: SampledValue,
+}
+
+/// Keep a scalar RHS inline through concatenation staging and NBA publication.
+#[derive(Clone)]
+enum SampledValue {
+    #[cfg(target_endian = "little")]
+    Word(u64),
+    Wide(SIRValue),
+}
+
+impl SampledValue {
+    fn into_value(self) -> SIRValue {
+        match self {
+            #[cfg(target_endian = "little")]
+            Self::Word(bits) => SIRValue::new(bits),
+            Self::Wide(value) => value,
+        }
+    }
+
+    fn low_bits(&self) -> (u64, u64) {
+        match self {
+            #[cfg(target_endian = "little")]
+            Self::Word(bits) => (*bits, 0),
+            Self::Wide(value) => (
+                value.payload.iter_u64_digits().next().unwrap_or(0),
+                value.mask.iter_u64_digits().next().unwrap_or(0),
+            ),
+        }
+    }
 }
 
 /// Intersection of the selected interval with the object. Both ends can
@@ -1074,10 +1122,10 @@ impl Eval<'_> {
                         dest: array,
                         offset: w.object,
                         width: w.width,
-                        value: SIRValue::new_four_state(
+                        value: SampledValue::Wide(SIRValue::new_four_state(
                             value.payload >> w.part,
                             value.mask >> w.part,
-                        ),
+                        )),
                     });
                 }
                 return;
@@ -1119,6 +1167,18 @@ impl Eval<'_> {
     }
 
     fn window(&mut self, lsb: &Expr, object: usize, width: usize) -> Exec<Option<Window>> {
+        // Static part positions use 128-bit signed coordinates even for
+        // small registers. Borrow the literal instead of materializing it.
+        if let Op::Const(value, mask) = &lsb.op
+            && mask.is_zero()
+            && (!lsb.signed || !value.bit(lsb.width as u64 - 1))
+        {
+            return Ok(value.to_usize().filter(|&i| i < object).map(|i| Window {
+                object: i,
+                part: 0,
+                width: width.min(object - i),
+            }));
+        }
         #[cfg(target_endian = "little")]
         if let Some(n) = self.word(lsb)
             && (!lsb.signed || n >> (lsb.width - 1) == 0)
@@ -1176,6 +1236,23 @@ impl Eval<'_> {
         result
     }
 
+    fn sample_value(&mut self, rhs: &Expr, skip: usize) -> Exec<SampledValue> {
+        #[cfg(target_endian = "little")]
+        if let Some(bits) = self.word(rhs) {
+            return Ok(SampledValue::Word(if skip >= 64 {
+                0
+            } else {
+                bits >> skip
+            }));
+        }
+        let mut value = self.expr(rhs)?;
+        if skip != 0 {
+            value.payload >>= skip;
+            value.mask >>= skip;
+        }
+        Ok(SampledValue::Wide(value))
+    }
+
     fn slice_write(
         &mut self,
         dest: usize,
@@ -1186,12 +1263,11 @@ impl Eval<'_> {
         let Some(w) = self.window(lsb, self.signals[dest].width, width)? else {
             return Ok(None);
         };
-        let v = self.expr(rhs)?;
         Ok(Some(Write {
             dest,
             offset: w.object,
             width: w.width,
-            value: SIRValue::new_four_state(v.payload >> w.part, v.mask >> w.part),
+            value: self.sample_value(rhs, w.part)?,
         }))
     }
 
@@ -1221,6 +1297,7 @@ impl Eval<'_> {
             width,
             value,
         } = write;
+        let value = value.into_value();
         let signal = self.signals[dest];
         if width == signal.width {
             return value;
@@ -1314,19 +1391,22 @@ impl Eval<'_> {
     }
 
     fn lane_bits(&self, i: usize, bit: usize, width: usize) -> Option<(u64, u64)> {
-        let (mut signal, offset, plane) = self.lane(i, bit, width)?;
-        let masked = self.backend.four_state && signal.is_4state;
-        signal.is_4state = false;
-        signal.offset += offset / 8;
-        signal.width = offset % 8 + width;
-        let read = |s| {
-            let bytes = celox_runtime::timing::planes(self.backend, s)?;
-            Some(unpack_u64(bytes, offset % 8, width))
+        let (signal, offset, plane) = self.lane(i, bit, width)?;
+        // Every lane spans at most two aligned storage words. Keep the
+        // offset within an array element separate from the plane stride.
+        let image = self.backend.memory.as_slice();
+        let read = |base: usize| {
+            let byte = base + offset / 8;
+            let shift = byte % 8 * 8 + offset % 8;
+            let mut bits = u64::from_le(image[byte / 8]) >> shift;
+            if shift + width > 64 {
+                bits |= u64::from_le(image[byte / 8 + 1]) << (64 - shift);
+            }
+            bits & narrow_mask(width)
         };
-        let data = read(signal)?;
-        let mask = if masked {
-            signal.offset += plane;
-            read(signal)?
+        let data = read(signal.offset);
+        let mask = if self.backend.four_state && signal.is_4state {
+            read(signal.offset + plane)
         } else {
             0
         };
@@ -1350,6 +1430,16 @@ impl Eval<'_> {
     }
 
     fn apply(&mut self, write: Write) {
+        #[cfg(target_endian = "little")]
+        if let SampledValue::Word(bits) = &write.value
+            && self.signals[write.dest].width == write.width
+            && write.width <= 64
+            && self.references.is_empty()
+            && !self.observer.observed(write.dest)
+        {
+            self.backend.set(self.signals[write.dest], *bits);
+            return;
+        }
         if write.width != self.signals[write.dest].width
             && let Some((signal, bit, plane)) = self.lane(write.dest, write.offset, write.width)
             && !self.observer.observed(write.dest)
@@ -1358,8 +1448,7 @@ impl Eval<'_> {
                 self.backend,
                 self.signals[write.dest],
             );
-            let data = write.value.payload.iter_u64_digits().next().unwrap_or(0);
-            let mask = write.value.mask.iter_u64_digits().next().unwrap_or(0);
+            let (data, mask) = write.value.low_bits();
             let masked = self.backend.four_state && signal.is_4state;
             let mem = memory_bytes(self.backend.memory.as_mut_slice());
             let mut store = |base: usize, bits| {
@@ -1377,7 +1466,7 @@ impl Eval<'_> {
             && !self.observer.observed(write.dest)
         {
             let value = if part.width == write.width {
-                write.value
+                write.value.into_value()
             } else {
                 let (data, mask) = self.backend.get_four_state(part);
                 Self::merge_bits(
@@ -1385,7 +1474,7 @@ impl Eval<'_> {
                     part.width,
                     start,
                     write.width,
-                    write.value,
+                    write.value.into_value(),
                 )
             };
             celox_runtime::backend::SimBackend::mark_vcd_signal(
@@ -1428,7 +1517,7 @@ impl Eval<'_> {
                 };
                 self.backend.set(slots.offset, write.offset as u64);
                 self.backend.set(slots.width, write.width as u64);
-                write.value
+                write.value.into_value()
             } else {
                 self.expr(rhs)?
             };
@@ -1510,6 +1599,14 @@ impl Eval<'_> {
                 self.selected_word(a, usize::try_from(n).ok()?, e.width)?
             }
             Op::Mux(test, a, b) => self.word(if self.word(test)? != 0 { a } else { b })?,
+            Op::Concat(parts) => {
+                let mut bits = 0u64;
+                for part in parts {
+                    bits = bits.checked_shl(part.width.try_into().ok()?).unwrap_or(0)
+                        | self.word(part)?;
+                }
+                bits
+            }
             _ => return None,
         };
         Some(bits & (u64::MAX >> (64 - e.width)))
@@ -2189,7 +2286,7 @@ impl Eval<'_> {
                 dest: *dest,
                 offset: 0,
                 width: self.signals[*dest].width,
-                value: self.expr(e)?,
+                value: self.sample_value(e, 0)?,
             })),
             Stmt::Store(dest, lsb, width, e) => self.slice_write(*dest, lsb, *width, e),
             _ => Err(SimulatorErrorCode::InternalError),
@@ -2413,6 +2510,15 @@ impl Program {
     }
 
     pub(super) fn comb(&mut self, backend: &mut InterpBackend) -> Exec {
+        if let Some(settle) = &backend.layout.settle {
+            let image = backend.memory.as_mut_bytes();
+            let offset = settle.flags_offset;
+            let flags = &image[offset..offset + settle.partitions];
+            self.cache.mark_partitions(
+                flags,
+                image[offset + celox_design::settle_untracked_flag(settle.partitions)] != 0,
+            );
+        }
         self.comb_pass(backend)?;
         if self.reactive_comb {
             let mut passes = 0;
@@ -2451,18 +2557,37 @@ impl Program {
             random: None,
             signed_random: None,
         };
+        #[cfg(hotspot_jit)]
+        let mut evaluated = 0;
+        self.cache.refresh(eval.backend);
         let mut groups = self.feedback.iter().peekable();
         let mut cursor = 0;
         while cursor < self.comb.len() {
             let end = groups
                 .peek()
                 .map_or(self.comb.len(), |group| group.range.start);
-            for index in cursor..end {
-                eval.combinational(index, &self.comb[index])?;
+            while let Some(index) = self.cache.next(cursor, end) {
+                if eval.combinational(index, &self.comb[index])? {
+                    #[cfg(hotspot_jit)]
+                    {
+                        evaluated += 1;
+                    }
+                    self.cache.completed(index, eval.backend);
+                }
+                cursor = index + 1;
             }
             let Some(group) = groups.next() else { break };
             eval.settle(&self.comb, group)?;
+            self.cache.refresh(eval.backend);
+            #[cfg(hotspot_jit)]
+            {
+                evaluated += group.range.len();
+            }
             cursor = group.range.end;
+        }
+        #[cfg(hotspot_jit)]
+        {
+            self.comb_warmup = self.comb_warmup.saturating_sub(evaluated);
         }
         Ok(())
     }
@@ -2489,15 +2614,16 @@ impl Eval<'_> {
         Err(SimulatorErrorCode::DetectedTrueLoopCode(1))
     }
 
-    fn combinational(&mut self, index: usize, s: &Stmt) -> Exec {
+    fn combinational(&mut self, index: usize, s: &Stmt) -> Exec<bool> {
         if self.observer.changed(self.backend, index) {
             self.statement(s, None)?;
             // Writes within the block cannot wake the block itself.
             if s.disarms_during_execution() {
                 self.observer.changed(self.backend, index);
             }
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
 }
 
@@ -2587,45 +2713,12 @@ impl Program {
     }
 
     pub(super) fn active_writes(&self, index: usize) -> Option<Vec<SignalRef>> {
-        // Even an RHS can call a function with nonlocal writes. Only
-        // classify expressions whose effects we know completely.
-        fn pure(e: &Expr) -> bool {
-            match &e.op {
-                Op::Read(_) | Op::Const(..) | Op::Time(_) => true,
-                Op::Unary(_, a)
-                | Op::Select(a, _)
-                | Op::ElementOffset(a, ..)
-                | Op::Window(a, ..)
-                | Op::Index(_, a) => pure(a),
-                Op::Binary(_, a, b) | Op::Slice(a, b) => pure(a) && pure(b),
-                Op::Mux(a, b, c) => pure(a) && pure(b) && pure(c),
-                Op::Concat(parts) | Op::Lookup(parts) => parts.iter().all(pure),
-                _ => false,
-            }
-        }
+        use comb_cache::{pure, statement};
         fn sampled<T>(operand: &Sample<T>) -> bool {
             match operand {
                 Sample::Fixed(_) => true,
                 Sample::Dynamic(e) => pure(e),
             }
-        }
-        fn statement(s: &Stmt, writes: &mut Vec<usize>) -> Option<()> {
-            match s {
-                Stmt::Assign(i, e) if pure(e) => writes.push(*i),
-                Stmt::Store(i, pos, _, e) if pure(pos) && pure(e) => writes.push(*i),
-                Stmt::Block(parts) | Stmt::Parallel(parts) => {
-                    for part in parts {
-                        statement(part, writes)?;
-                    }
-                }
-                Stmt::If(cond, yes, no) if pure(cond) => {
-                    for part in yes.iter().chain(no) {
-                        statement(part, writes)?;
-                    }
-                }
-                _ => return None,
-            }
-            Some(())
         }
         let process = &self.kernels.get(index)?.process;
         if process.program.is_some() {

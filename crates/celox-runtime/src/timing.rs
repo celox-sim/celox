@@ -375,6 +375,26 @@ impl<'a> StateView<'a> {
         Some(image[0] & 1 == 1 && image.get(bytes).is_none_or(|unknown| unknown & 1 == 0))
     }
 
+    /// Storage comparison only, including a possible partial final word.
+    #[inline]
+    pub(crate) fn storage_word(&self, offset: usize) -> u64 {
+        let bytes = &self.memory[offset..];
+        if let Some(word) = bytes.first_chunk() {
+            return u64::from_ne_bytes(*word);
+        }
+        let mut word = [0; 8];
+        word[..bytes.len()].copy_from_slice(bytes);
+        u64::from_ne_bytes(word)
+    }
+
+    /// Read scalar value and mask bits at a resolved event offset. For a
+    /// two-state source the selector is zero, so both reads use the value byte.
+    #[inline]
+    pub(crate) fn scalar_level(&self, offset: usize, mask: u8) -> u8 {
+        let unknown = self.memory[offset + usize::from(mask)] & mask;
+        (self.memory[offset] & 1) | (unknown * celox_design::edges::LEVEL_UNKNOWN)
+    }
+
     /// The value of a 32-bit two-state counter.
     pub fn counter(&self, counter: SignalRef) -> u32 {
         let bytes = &self.memory[counter.offset..counter.offset + 4];

@@ -176,6 +176,7 @@ pub struct SimulationState<B: SimBackend> {
     /// Scheduling facts, including descriptors for dynamically spawned processes.
     model: ResolvedSchedule<B>,
     kernel_count: usize,
+    wait_scan: wait::WaitScan,
     process_wakeups: BinaryHeap<ProcessWakeup>,
     process_state: ProcessState,
     /// The number of activations whose parent each activation is, by
@@ -305,6 +306,11 @@ impl<B: SimBackend> SimulationState<B> {
                 .map(|process| Reverse((0, process)))
                 .collect(),
             kernel_count: model.processes.len(),
+            wait_scan: if model.waits_by_offset.is_some() {
+                wait::WaitScan::new(&model.processes, &crate::timing::StateView::new(backend))
+            } else {
+                wait::WaitScan::default()
+            },
             model,
             process_state,
             activation_children: Vec::new(),

@@ -69,6 +69,7 @@ impl<B: SimBackend> SimulationState<B> {
         if let Some(activation) = self.process_state.activations.get_mut(process) {
             activation.control.named_match = false;
         }
+        self.wait_scan.mark(process);
         let driven = terms.iter().any(|term| term.driven);
         let gates = &self.model.wait_gates;
         let frame = &self.model.processes[process].frame;
@@ -294,12 +295,25 @@ impl<B: SimBackend> SimulationState<B> {
             };
             if let Some(ids) = candidates {
                 for &id in ids {
-                    if waiters.waiting.get(id) == Some(&true) && !keep(id, &mut waiters.slots[id]) {
-                        waiters.remove(id);
+                    if waiters.waiting.get(id) == Some(&true) {
+                        if keep(id, &mut waiters.slots[id]) {
+                            // A partial check can advance a baseline between
+                            // scans, even if the signal later changes back.
+                            self.wait_scan.mark(id);
+                        } else {
+                            waiters.remove(id);
+                        }
                     }
                 }
             } else {
-                waiters.retain(driven_only, keep);
+                self.wait_scan.visit(&state, driven_only, |id| {
+                    if waiters.waiting.get(id) == Some(&true)
+                        && (!driven_only || waiters.driven[id])
+                        && !keep(id, &mut waiters.slots[id])
+                    {
+                        waiters.remove(id);
+                    }
+                });
             }
             return Ok(());
         }
@@ -910,5 +924,104 @@ impl Waiters {
             .iter_mut()
             .enumerate()
             .filter(move |(process, _)| waiting[*process])
+    }
+}
+
+/// Filter scans of static wait sites by changed storage words. The regular
+/// occurrence check still compares the armed site's exact value and counter.
+/// Neither this index nor its snapshots are part of checkpoint state.
+#[derive(Default)]
+pub(super) struct WaitScan {
+    words: Vec<(usize, u64)>,
+    starts: Vec<usize>,
+    users: Vec<(usize, u64)>,
+    pending: Vec<u64>,
+    always: Vec<u64>,
+    undriven: Vec<u64>,
+}
+
+impl WaitScan {
+    pub(super) fn new(processes: &[std::sync::Arc<ProcessRefs>], state: &StateView<'_>) -> Self {
+        let blocks = processes.len().div_ceil(64);
+        let mut scan = Self {
+            pending: vec![u64::MAX; blocks],
+            always: vec![0; blocks],
+            undriven: vec![0; blocks],
+            ..Self::default()
+        };
+        let mut subscriptions = Vec::new();
+        for (id, process) in processes.iter().enumerate() {
+            let bit = 1 << (id % 64);
+            for term in process
+                .wait_sites
+                .iter()
+                .flatten()
+                .filter(|term| !term.named)
+            {
+                if !term.driven {
+                    scan.undriven[id / 64] |= bit;
+                }
+                let Some(image) = state.planes(term.signal).filter(|raw| raw.len() <= 64) else {
+                    scan.always[id / 64] |= bit;
+                    break;
+                };
+                let mut add = |offset: usize, len: usize| {
+                    for word in offset / 8..(offset + len).div_ceil(8) {
+                        subscriptions.push((word, id / 64, bit));
+                    }
+                };
+                add(term.signal.offset, image.len());
+                if let Some(counter) = term.counter {
+                    add(counter.offset, 4);
+                }
+            }
+        }
+        subscriptions.sort_unstable();
+        for word in subscriptions.chunk_by(|a, b| a.0 == b.0) {
+            scan.words.push((word[0].0 * 8, 0));
+            scan.starts.push(scan.users.len());
+            for block in word.chunk_by(|a, b| a.1 == b.1) {
+                scan.users
+                    .push((block[0].1, block.iter().fold(0, |mask, item| mask | item.2)));
+            }
+        }
+        scan.starts.push(scan.users.len());
+        scan
+    }
+
+    fn mark(&mut self, id: usize) {
+        if let Some(block) = self.pending.get_mut(id / 64) {
+            *block |= 1 << (id % 64);
+        }
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.pending.fill(u64::MAX);
+    }
+
+    fn visit(&mut self, state: &StateView<'_>, driven_only: bool, mut visit: impl FnMut(usize)) {
+        for (i, (offset, last)) in self.words.iter_mut().enumerate() {
+            let current = state.storage_word(*offset);
+            if *last != current {
+                *last = current;
+                for &(block, mask) in &self.users[self.starts[i]..self.starts[i + 1]] {
+                    self.pending[block] |= mask;
+                }
+            }
+        }
+        for (i, block) in self.pending.iter_mut().enumerate() {
+            let mut pending = *block | self.always[i];
+            // A driven-only observation cannot consume an outstanding
+            // change to a host-driven term of the same process.
+            *block = if driven_only {
+                *block & self.undriven[i]
+            } else {
+                0
+            };
+            while pending != 0 {
+                visit(i * 64 + pending.trailing_zeros() as usize);
+                pending &= pending - 1;
+            }
+        }
     }
 }

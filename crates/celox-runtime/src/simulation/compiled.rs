@@ -808,6 +808,7 @@ impl<B: SimBackend> SimulationState<B> {
     ) -> Result<(), Halt> {
         let scheduler = scheduler_refs(&self.model.scheduler)?;
         let ready = backend.get(scheduler.ready);
+        self.wait_scan.reset();
         for (index, counted) in self.model.counted.iter().enumerate() {
             for &(_, kind) in &counted.domains {
                 self.process_state.domain_counters[index][crate::timing::kind_index(kind)] =
