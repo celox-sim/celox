@@ -1,0 +1,1 @@
+Use expect_err in the nonconstant input default regression to fix CI clippy::err_expect.
