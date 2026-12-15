@@ -197,7 +197,7 @@ pub fn source_first_module_implicit_net_permissions(
 fn implicit_net_permissions(
     code: &str,
     path: &Path,
-    mut declared: Option<&mut fxhash::FxHashSet<String>>,
+    declared: Option<&mut fxhash::FxHashSet<String>>,
 ) -> Result<Vec<(String, bool)>, AnalyzerError> {
     let mut preprocessor = celox_sv_syntax::Preprocessor::new(celox_sv_syntax::Options {
         includes: celox_sv_syntax::IncludePolicy::Ignore,
@@ -207,27 +207,34 @@ fn implicit_net_permissions(
     let source = preprocessor
         .parser_tokens(code, path)
         .map_err(|error| AnalyzerError::Parse(error.to_string()))?;
-    let tokens: Vec<String> = source
-        .into_iter()
-        .filter(|token| !token.is_trivia())
-        .map(|token| token.text)
+    net_permissions(&source, declared)
+}
+
+pub(crate) fn net_permissions(
+    source: &[celox_sv_syntax::Token],
+    mut declared: Option<&mut fxhash::FxHashSet<String>>,
+) -> Result<Vec<(String, bool)>, AnalyzerError> {
+    let tokens: Vec<_> = source
+        .iter()
+        .filter(|t| !t.is_trivia())
+        .map(|t| t.text.as_str())
         .collect();
     let mut modules = Vec::new();
     let mut implicit_nets_allowed = true;
     let mut current_module = None;
     let mut index = 0;
     while index < tokens.len() {
-        match tokens[index].as_str() {
+        match tokens[index] {
             "default_nettype" if index > 0 && tokens[index - 1] == "`" => {
-                if let Some(value) = tokens.get(index + 1) {
-                    if !matches!(value.as_str(), "wire" | "none") {
+                if let Some(&value) = tokens.get(index + 1) {
+                    if !matches!(value, "wire" | "none") {
                         return Err(AnalyzerError::Unsupported(format!(
                             "`default_nettype {value}`"
                         )));
                     }
                     let next_implicit_nets_allowed = value != "none";
                     if next_implicit_nets_allowed != implicit_nets_allowed
-                        && let Some(module) = current_module.as_deref()
+                        && let Some(module) = current_module
                     {
                         return Err(AnalyzerError::Unsupported(format!(
                             "`default_nettype change inside module `{module}`"
@@ -238,7 +245,7 @@ fn implicit_net_permissions(
                 }
             }
             "resetall" if index > 0 && tokens[index - 1] == "`" => {
-                if !implicit_nets_allowed && let Some(module) = current_module.as_deref() {
+                if !implicit_nets_allowed && let Some(module) = current_module {
                     return Err(AnalyzerError::Unsupported(format!(
                         "`default_nettype change inside module `{module}`"
                     )));
@@ -249,12 +256,12 @@ fn implicit_net_permissions(
                 let mut name_index = index + 1;
                 if tokens
                     .get(name_index)
-                    .is_some_and(|token| matches!(token.as_str(), "automatic" | "static"))
+                    .is_some_and(|token| matches!(*token, "automatic" | "static"))
                 {
                     name_index += 1;
                 }
                 let prototype = index > 0 && tokens[index - 1] == "extern";
-                if let Some(name) = tokens.get(name_index)
+                if let Some(&name) = tokens.get(name_index)
                     && !prototype
                     && let Some(declared) = declared.as_deref_mut()
                     && !declared.insert(crate::ast::instances::normalize_identifier(name))
@@ -263,7 +270,7 @@ fn implicit_net_permissions(
                     // nested module declarations.
                     let mut depth = 0usize;
                     while index < tokens.len() {
-                        match tokens[index].as_str() {
+                        match tokens[index] {
                             "module" | "macromodule" => depth += 1,
                             "endmodule" => {
                                 depth -= 1;
@@ -275,9 +282,9 @@ fn implicit_net_permissions(
                         }
                         index += 1;
                     }
-                } else if let Some(name) = tokens.get(name_index) {
-                    modules.push((name.clone(), implicit_nets_allowed));
-                    current_module = Some(name.clone());
+                } else if let Some(&name) = tokens.get(name_index) {
+                    modules.push((name.to_owned(), implicit_nets_allowed));
+                    current_module = Some(name);
                 }
             }
             "endmodule" => current_module = None,
@@ -591,6 +598,47 @@ mod tests {
         let syntax: celox_sv_syntax::Declarations =
             parse_source("module M; endmodule", Path::new("original.sv")).unwrap();
         assert_eq!(syntax.units[0].name.spelling, "M");
+    }
+
+    #[test]
+    fn parsed_net_permissions_follow_expansion_reset_and_first_declarations() {
+        let first = Path::new("first.sv");
+        let second = Path::new("second.sv");
+        let code = "\
+`define DISABLE `default_nettype none
+module A; endmodule
+`DISABLE
+module B; endmodule
+`resetall
+module C; endmodule";
+        let shadowed = "\
+module B;
+`default_nettype none
+endmodule
+module D; endmodule";
+        let units =
+            crate::ParsedSource::parse_units(&[(code, first), (shadowed, second)], true).unwrap();
+        assert_eq!(
+            units[0].implicit_net_permissions().unwrap(),
+            vec![
+                ("A".to_owned(), true),
+                ("B".to_owned(), false),
+                ("C".to_owned(), true)
+            ]
+        );
+        assert!(units[1].implicit_net_permissions().unwrap().is_empty());
+    }
+
+    #[test]
+    fn parsed_net_permissions_reject_mid_module_changes() {
+        let parsed = crate::ParsedSource::parse(
+            "module M;\n`default_nettype none\nendmodule",
+            Path::new("inside.sv"),
+        )
+        .unwrap();
+        assert!(
+            matches!(parsed.implicit_net_permissions(),Err(AnalyzerError::Unsupported(message)) if message.contains("change inside module"))
+        );
     }
 
     #[test]
