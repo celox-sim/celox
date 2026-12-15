@@ -237,6 +237,7 @@ impl SimBackend for TieredBackend {
         }
     }
 
+    #[inline]
     fn run_process(&mut self, index: usize) -> Result<(), SimulatorErrorCode> {
         self.maybe_promote();
         self.maybe_upgrade();
