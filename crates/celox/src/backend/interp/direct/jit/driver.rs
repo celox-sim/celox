@@ -99,10 +99,47 @@ impl Expression<'_> {
                     _ => return None,
                 }
             }
+            Op::Binary(op @ (BinaryOp::Shl | BinaryOp::Shr), a, b) if w == a.width => {
+                self.expression(a, depth + 1)?;
+                self.ops.push(Emit::Save);
+                self.expression(b, depth + 1)?;
+                self.ops.push(Emit::LogicalShift {
+                    right: *op == BinaryOp::Shr,
+                });
+                self.ops.push(Emit::Truncate(w as u8));
+            }
             Op::Binary(op, a, b) if a.width == b.width => {
                 let action = match op {
                     BinaryOp::LogicAnd if a.width == 1 && w == 1 => Emit::And,
                     BinaryOp::LogicOr if a.width == 1 && w == 1 => Emit::Or,
+                    BinaryOp::LtS
+                    | BinaryOp::LeS
+                    | BinaryOp::GtS
+                    | BinaryOp::GeS
+                    | BinaryOp::LtU
+                    | BinaryOp::LeU
+                    | BinaryOp::GtU
+                    | BinaryOp::GeU
+                        if w == 1 =>
+                    {
+                        let signed = matches!(
+                            op,
+                            BinaryOp::LtS | BinaryOp::LeS | BinaryOp::GtS | BinaryOp::GeS
+                        );
+                        let greater = matches!(
+                            op,
+                            BinaryOp::GtS | BinaryOp::GeS | BinaryOp::GtU | BinaryOp::GeU
+                        );
+                        let inclusive = matches!(
+                            op,
+                            BinaryOp::LeS | BinaryOp::GeS | BinaryOp::LeU | BinaryOp::GeU
+                        );
+                        Emit::Ordered {
+                            signed_width: if signed { a.width as u8 } else { 0 },
+                            greater,
+                            inclusive,
+                        }
+                    }
                     BinaryOp::Add if w == a.width => Emit::Add,
                     BinaryOp::Sub if w == a.width => Emit::Sub,
                     BinaryOp::Mul if w == a.width => Emit::Mul,
