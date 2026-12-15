@@ -1,1 +1,1 @@
-Handle unknown four-state store offsets and sampled conditions before native branches, as requested in review.
+Check four-state dynamic offsets and sampled guards before branching, with a promotion regression for X and Z.
