@@ -1568,9 +1568,9 @@ impl Job {
 // fanout of the signal that caused it to run.
 impl Eval<'_> {
     pub(super) fn sparse_driver(&mut self, index: usize, stmt: &Stmt) -> Option<Exec> {
-        let Stmt::Assign(_, expr) = stmt else {
+        if !matches!(stmt, Stmt::Assign(..) | Stmt::Parallel(_)) {
             return None;
-        };
+        }
         let Compilation::Ready(units) = self.backend.direct_units.as_deref()? else {
             return None;
         };
@@ -1592,9 +1592,17 @@ impl Eval<'_> {
                 driver::compile(self.signals, self.observer, index, stmt, extent)
             },
             || {
-                if self.observer.sensitive(index) || !comb_cache::pure_with_indices(expr, false) {
+                if self.observer.sensitive(index) {
                     return None;
                 }
+                // A parallel scatter samples every RHS before the first
+                // store. Retain the entire statement as one driver. As
+                // with scalar assignments, only speculate pure operands.
+                let mut count = 0;
+                updates::operands(std::slice::from_ref(stmt), &mut |expr| {
+                    count += 1;
+                    (count <= 256 && comb_cache::pure_with_indices(expr, false)).then_some(())
+                })?;
                 let mut compiler = Compiler {
                     functions: self.functions,
                     active: Vec::new(),
