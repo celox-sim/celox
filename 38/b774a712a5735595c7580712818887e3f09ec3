@@ -1,0 +1,6 @@
+Revision history for #5683:
+
+rev 2 (rebase) 2026-12-15 05:35 UTC — Rebase onto current master to restore missing pull request checks after the GitHub webhook disruption.
+rev 1 (initial) 2026-12-15 05:35 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5683,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"32d4305edb2ef3b4ed5fb9cf853ef3dce984aa6f","timestamp_iso":"2026-12-15T05:35:39Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"32d4305edb2ef3b4ed5fb9cf853ef3dce984aa6f","new_sha":"8b514f1dc1415dd6ee6a99fb38dcf55b547260ef","timestamp_iso":"2026-12-15T05:35:39Z","reason":"Rebase onto current master to restore missing pull request checks after the GitHub webhook disruption.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/32d4305edb2ef3b4ed5fb9cf853ef3dce984aa6f...8b514f1dc1415dd6ee6a99fb38dcf55b547260ef"}]} -->
