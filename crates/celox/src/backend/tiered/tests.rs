@@ -4759,3 +4759,94 @@ fn direct_wait_host_suspension_keeps_unrelated_waiters_clean() {
         assert_eq!(sim.get(sim.signal(name)), value.into(), "{name}");
     }
 }
+
+#[cfg(target_arch = "x86_64")]
+fn sparse_clock_pair(mut source: String) -> crate::Simulation<TieredBackend> {
+    // Keep the sparse scheduler active even for a small clocked body.
+    for i in 0..4096 {
+        source.push_str(&format!("wire w{i} = ~cold;"));
+    }
+    for i in 0..64 {
+        source.push_str(&format!(
+            "bit r{i}; initial begin @(posedge cold); r{i} = 1; end "
+        ));
+    }
+    source.push_str("endmodule");
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(source.as_str(), std::path::Path::new("clock_pair.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_tiered()
+    .unwrap();
+    let clk = sim.simulator.event("clk");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+        sim.simulator.backend.apply_ff_at(clk).unwrap();
+        let Phase::Interpreting(Some(interp)) = &sim.simulator.backend.phase else {
+            panic!("expected sparse scheduler")
+        };
+        if interp.scalar_edges() > 0 {
+            return sim;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?}",
+            sim.hotspot_stats()
+        );
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn direct_sparse_indexed_bit_keeps_other_bits_and_unknown_states() {
+    let mut sim = sparse_clock_pair(
+        "module Top(input bit clk, cold, input logic [3:0] idx,
+            input logic [12:0] d, input logic x, output logic sel, parity,
+            output logic [12:0] q);
+          always_ff @(posedge clk) begin
+            q[idx] <= x;
+            sel <= d[idx];
+            parity <= ^d;
+          end "
+            .into(),
+    );
+    let clk = sim.simulator.event("clk");
+    let (idx, d, x, q) = (
+        sim.signal("idx"),
+        sim.signal("d"),
+        sim.signal("x"),
+        sim.signal("q"),
+    );
+    let (sel, parity) = (sim.signal("sel"), sim.signal("parity"));
+    for (at, unknown, mask, selected, expected) in [
+        (0u8, 0u8, 0u16, (1u8, 0u8), (0x1000u16, 3u16)),
+        (12, 0, 4096, (0, 1), (1, 4098)),
+        (13, 0, 0, (1, 1), (0x1001, 2)),
+        (12, 1, 0, (1, 1), (0x1001, 2)),
+    ] {
+        sim.simulator.set_four_state(idx, at.into(), unknown.into());
+        sim.simulator.set_four_state(d, 7u8.into(), mask.into());
+        sim.simulator.set_four_state(x, 0u8.into(), 1u8.into());
+        sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+        sim.simulator
+            .set_four_state(q, 0x1001u16.into(), 2u8.into());
+        sim.simulator.set(idx, 1u8);
+        sim.simulator.set(d, 0u16);
+        sim.simulator.set(x, 1u8);
+        sim.simulator.backend.apply_ff_at(clk).unwrap();
+        assert_eq!(
+            sim.get_four_state(q),
+            (expected.0.into(), expected.1.into())
+        );
+        assert_eq!(
+            sim.get_four_state(sel),
+            (selected.0.into(), selected.1.into())
+        );
+        assert_eq!(
+            sim.get_four_state(parity),
+            (1u8.into(), u8::from(mask != 0).into())
+        );
+    }
+}
