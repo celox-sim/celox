@@ -4200,3 +4200,84 @@ fn direct_sparse_edges_plan_split_and_combined_entries_independently() {
         assert_eq!(sim.hotspot_stats().unwrap().failed_entries, 0);
     }
 }
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn direct_sparse_process_runs_the_body_only_on_wakeup() {
+    let mut source = String::from(
+        "
+        `timescale 1ns/1ns
+        module Top(input logic cold, input logic [1:0] sel, input logic [7:0] data,
+                   output logic [7:0] result);
+          bit clk;
+          logic [7:0] tmp;
+          always #1 clk = ~clk;
+          always @(posedge clk) begin
+              if (sel) tmp = data;
+              else tmp = ~data;
+              result = tmp ^ 8'h5a;
+          end
+    ",
+    );
+    for i in 0..4096 {
+        source.push_str(&format!("wire cold{i} = ~cold;"));
+    }
+    for i in 0..64 {
+        source.push_str(&format!(
+            "bit r{i}; initial begin @(posedge cold); r{i} = 1; end "
+        ));
+    }
+    source.push_str("endmodule");
+    let make = || {
+        crate::Simulation::from_sv_sources(
+            vec![(source.as_str(), std::path::Path::new("event_body.sv"))],
+            "Top",
+        )
+        .four_state(true)
+    };
+    let mut sim = make().build_tiered().unwrap();
+    let mut reference = make().build_interpreter().unwrap();
+    let result = sim.signal("result");
+    let expected = reference.signal("result");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut time = 0;
+    loop {
+        for (data, mask) in [(0u8, 0u8), (1, 1), (2, 1), (0, 3), (3, 0)] {
+            let v = (time as u8).wrapping_mul(7);
+            sim.simulator.set(sim.signal("data"), v);
+            reference.simulator.set(reference.signal("data"), v);
+            sim.simulator
+                .set_four_state(sim.signal("sel"), data.into(), mask.into());
+            reference
+                .simulator
+                .set_four_state(reference.signal("sel"), data.into(), mask.into());
+            time += 2;
+            sim.run_until(time).unwrap();
+            reference.run_until(time).unwrap();
+            assert_eq!(
+                sim.get_four_state(result),
+                reference.get_four_state(expected)
+            );
+        }
+        let Phase::Interpreting(Some(interp)) = &sim.simulator.backend.phase else {
+            panic!("expected sparse scheduler")
+        };
+        if interp.scalar_processes() > 0 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?}",
+            sim.hotspot_stats()
+        );
+    }
+    let checkpoint = sim.checkpoint().unwrap();
+    let before = sim.hotspot_stats().unwrap().compiled_calls;
+    for _ in 0..2 {
+        sim.restore(&checkpoint).unwrap();
+        sim.simulator.set(sim.signal("data"), 0xa7u8);
+        sim.run_until(time + 20).unwrap();
+        assert_eq!(sim.simulator.get_as::<u8>(result), 0xfd);
+    }
+    assert!(sim.hotspot_stats().unwrap().compiled_calls >= before + 20);
+}

@@ -202,20 +202,10 @@ impl Expression<'_> {
 // context. Whole-signal counters can be maintained in the same entry.
 fn destination(signals: &[SignalRef], index: usize, observer: &Observer) -> Option<Output> {
     let signal = *signals.get(index)?;
-    if signal.array_layout.is_some()
-        || !(1..=64).contains(&signal.width)
-        || observer.needs_service(index)
-    {
+    if observer.needs_service(index) {
         return None;
     }
-    let mut out = Output {
-        offset: signal.offset,
-        width: signal.width as u8,
-        four_state: signal.is_4state,
-        changes: None,
-        rises: None,
-        falls: None,
-    };
+    let mut out = plain(signal)?;
     if observer.observed(index) {
         let refs = observer.counters(index)?;
         for (slot, counter) in [
@@ -261,3 +251,20 @@ pub(super) fn compile(
     program.expression(e, 0)?;
     HotspotCode::scalar_driver(&program.ops, out, memory)
 }
+
+fn plain(signal: SignalRef) -> Option<Output> {
+    if signal.array_layout.is_some() || !(1..=64).contains(&signal.width) {
+        return None;
+    }
+    Some(Output {
+        offset: signal.offset,
+        width: signal.width as u8,
+        four_state: signal.is_4state,
+        changes: None,
+        rises: None,
+        falls: None,
+    })
+}
+
+mod process;
+pub(super) use process::compile as process;

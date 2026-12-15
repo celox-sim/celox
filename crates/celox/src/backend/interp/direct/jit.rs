@@ -109,6 +109,8 @@ impl Publication {
 struct Sparse {
     job: Arc<Job>,
     requested: crate::HashSet<EntryKey>,
+    #[cfg(target_arch = "x86_64")]
+    tried_process: crate::HashSet<usize>,
     pending: Option<std::sync::mpsc::Receiver<Units>>,
 }
 
@@ -118,6 +120,8 @@ pub(crate) struct Units {
     // Only entries with no linked service table can run directly. Their
     // mapping and state requirements are immutable after publication.
     processes: Vec<Option<Arc<HotspotCode>>>,
+    #[cfg(all(test, target_arch = "x86_64"))]
+    scalar_processes: usize,
     edges: Vec<Option<Arc<Edge>>>,
     paired: HashMap<usize, Arc<Vec<AbsoluteAddr>>>,
     services: std::collections::BTreeMap<EntryKey, Arc<Services>>,
@@ -1679,6 +1683,8 @@ impl InterpBackend {
                         sparse: Some(Box::new(Sparse {
                             job: Arc::new(job),
                             requested: Default::default(),
+                            #[cfg(target_arch = "x86_64")]
+                            tried_process: Default::default(),
                             pending: None,
                         })),
                         ..Units::default()
@@ -1693,6 +1699,14 @@ impl InterpBackend {
         );
         self.direct_units = Some(Box::new(Compilation::Pending(rx)));
         Ok(())
+    }
+
+    #[cfg(all(test, target_arch = "x86_64"))]
+    pub(in crate::backend) fn scalar_processes(&self) -> usize {
+        match self.direct_units.as_deref() {
+            Some(Compilation::Ready(units)) => units.scalar_processes,
+            _ => 0,
+        }
     }
 
     #[cfg(test)]
@@ -1751,6 +1765,28 @@ impl InterpBackend {
             && let Some(Some(code)) = units.processes.get(id)
         {
             runtime.run_cached(size);
+            return Some(code.run(self.memory.as_mut_slice()));
+        }
+        #[cfg(target_arch = "x86_64")]
+        if let EntryKey::Process(id) = key
+            && program.comb_warmup != 0
+            && self.four_state
+            && self.layout.trace.is_none()
+            && self.layout.settle.is_none()
+            && let Some(sparse) = units.sparse.as_mut()
+            && !sparse.requested.contains(&key)
+            && sparse.tried_process.insert(id)
+            && let Some(code) = runtime.compile_scalar(size, || driver::process(program, id, size))
+        {
+            runtime.run_cached(size);
+            if units.processes.len() <= id {
+                units.processes.resize_with(id + 1, || None);
+            }
+            units.processes[id] = Some(code.clone());
+            #[cfg(test)]
+            {
+                units.scalar_processes += 1;
+            }
             return Some(code.run(self.memory.as_mut_slice()));
         }
         if let EntryKey::EvalOnly(id) = key

@@ -184,14 +184,32 @@ impl HotspotCode {
         }
         let code =
             celox_backend_x86::native::scalar_driver::compile_to(ops, output, required_state_size)?;
-        Some(Self {
+        Some(Self::scalar(code, required_state_size))
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) fn scalar_block(
+        steps: &[celox_backend_x86::native::scalar_driver::block::Step],
+        required_state_size: usize,
+    ) -> Option<Self> {
+        let code = celox_backend_x86::native::scalar_driver::block::compile(
+            steps,
+            celox_state_layout::STATE_HEADER_SIZE,
+            required_state_size,
+        )?;
+        Some(Self::scalar(code, required_state_size))
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    fn scalar(code: jit_mem::JitCode, required_state_size: usize) -> Self {
+        Self {
             code_size: code.image().len(),
             code,
             required_state_size,
             following: Vec::new(),
             callees: Vec::new(),
             extern_functions: None,
-        })
+        }
     }
 
     pub(crate) fn compile(
