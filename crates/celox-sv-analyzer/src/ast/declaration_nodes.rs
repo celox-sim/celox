@@ -48,8 +48,7 @@ impl Parameter {
         let value: crate::ir::ConstExpr = parameters::substitute_array_parameter_arguments(
             substitute_typed_parameter_literals(self.value()?.clone(), constants, parameter_types),
             constants,
-        )
-        .into();
+        );
         let environment = const_functions::Environment {
             constants,
             functions,
@@ -253,7 +252,7 @@ impl Parameter {
     ) -> Option<crate::ir::FloatingParameter> {
         let kind = self.floating?;
         let expression = expr_to_const(session, literal?.clone())?;
-        let value = typecheck::eval_real_const_expr(&expression.into(), &ConstEnv::default())?;
+        let value = typecheck::eval_real_const_expr(&expression, &ConstEnv::default())?;
         Some(if kind == TypeKind::Shortreal {
             crate::ir::FloatingParameter::Shortreal((value as f32).to_bits())
         } else {

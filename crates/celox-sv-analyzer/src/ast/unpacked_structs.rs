@@ -271,7 +271,7 @@ pub(in crate::ast) fn member_default(
         return Ok(None);
     };
     let Some(literal) = typecheck::eval_const_assignment_in_env(
-        &constant.into(),
+        &constant,
         &*dims.const_env,
         &|name| {
             dimensions::parameter_type_from_const_env(&dims.const_env, name)

@@ -18,6 +18,13 @@ pub(super) fn write_bits_to_memory_from(
     src: &[u8],
     src_bit_offset: usize,
 ) {
+    if (src_bit_offset | dst_bit_offset | bit_width).is_multiple_of(8) {
+        let bytes = bit_width / 8;
+        let start = src_bit_offset / 8;
+        let dest = dst_bit_offset / 8;
+        mem[dest..dest + bytes].copy_from_slice(&src[start..start + bytes]);
+        return;
+    }
     for bit in 0..bit_width {
         let src_bit_index = src_bit_offset + bit;
         let src_bit = (src[src_bit_index / 8] >> (src_bit_index % 8)) & 1;
@@ -38,8 +45,15 @@ pub(super) fn write_initial_run_to_plane(
     run: &InitialMemoryWriteRun,
     src: &[u8],
 ) {
-    let Some(array) = signal.array_layout else {
-        let plane_size = signal.width.div_ceil(8);
+    // A run of byte-packed elements has no intervening padding. A
+    // subarray can still retain the mask stride of the entire array.
+    let Some(array) = signal
+        .array_layout
+        .filter(|a| a.element_width != a.element_stride * 8)
+    else {
+        let plane_size = signal
+            .array_layout
+            .map_or_else(|| signal.width.div_ceil(8), |a| a.plane_size);
         let plane_bit_offset =
             (signal.offset + usize::from(mask_plane) * plane_size) * 8 + run.bit_offset;
         write_bits_to_memory(mem, plane_bit_offset, run.bit_width, src);
@@ -56,18 +70,7 @@ pub(super) fn write_initial_run_to_plane(
         let destination_bit_offset =
             (plane_offset + element * array.element_stride) * 8 + intra_element;
 
-        if consumed.is_multiple_of(8)
-            && destination_bit_offset.is_multiple_of(8)
-            && part_width.is_multiple_of(8)
-        {
-            let src_byte = consumed / 8;
-            let dst_byte = destination_bit_offset / 8;
-            let byte_width = part_width / 8;
-            mem[dst_byte..dst_byte + byte_width]
-                .copy_from_slice(&src[src_byte..src_byte + byte_width]);
-        } else {
-            write_bits_to_memory_from(mem, destination_bit_offset, part_width, src, consumed);
-        }
+        write_bits_to_memory_from(mem, destination_bit_offset, part_width, src, consumed);
         consumed += part_width;
     }
 }
@@ -301,5 +304,44 @@ impl<B: SimBackend> Simulator<B> {
             }
         }
         self.backend.mark_settle_range(signal.offset, 1);
+    }
+}
+
+#[test]
+fn initial_runs_preserve_neighbor_bits_and_parent_mask_stride() {
+    for (width, stride) in [(8usize, 1usize), (16, 2), (12, 2), (8, 4)] {
+        let signal = SignalRef {
+            offset: 3,
+            width: 4 * width,
+            is_4state: true,
+            array_layout: Some(celox_runtime::SignalArrayLayout {
+                element_count: 4,
+                element_width: width,
+                element_stride: stride,
+                plane_size: 32,
+            }),
+        };
+        for (bit_offset, bit_width) in [(0, 4 * width), (8, 16), (3, 19)] {
+            let run = InitialMemoryWriteRun {
+                bit_offset,
+                bit_width,
+                value_bytes: vec![0xab; 8],
+                mask_bytes: vec![0x67; 8],
+            };
+            let mut actual = [0x55; 64];
+            let mut expected = actual;
+            for (mask_plane, source) in [(false, &run.value_bytes), (true, &run.mask_bytes)] {
+                write_initial_run_to_plane(&mut actual, signal, mask_plane, &run, source);
+                for bit in 0..bit_width {
+                    let position = bit_offset + bit;
+                    let offset = 3 + usize::from(mask_plane) * 32 + position / width * stride;
+                    let local = position % width;
+                    let byte = &mut expected[offset + local / 8];
+                    let value = (source[bit / 8] >> (bit % 8)) & 1;
+                    *byte = (*byte & !(1 << (local % 8))) | (value << (local % 8));
+                }
+            }
+            assert_eq!(actual, expected);
+        }
     }
 }

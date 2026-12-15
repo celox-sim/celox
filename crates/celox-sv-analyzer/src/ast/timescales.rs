@@ -1181,10 +1181,9 @@ pub(super) fn nba_ticks(
     let Some(expr) = constant_binding::bind_in(id, native, tree, session, dimensions)? else {
         return Ok(None);
     };
-    let numeric = expr.clone().into();
-    if typecheck::const_expr_has_real_type_with(&numeric, Some(&tree.functions)) {
+    if typecheck::const_expr_has_real_type_with(&expr, Some(&tree.functions)) {
         let Some(value) = typecheck::eval_real_const_expr(
-            &numeric,
+            &expr,
             &const_functions::Environment {
                 constants: &*dimensions.const_env,
                 functions: &tree.functions,
@@ -1264,10 +1263,9 @@ pub(super) fn constant_propagation_ticks(
         }
         None => return Ok(None),
     };
-    let numeric = expr.clone().into();
-    if typecheck::const_expr_has_real_type_with(&numeric, Some(&tree.functions)) {
+    if typecheck::const_expr_has_real_type_with(&expr, Some(&tree.functions)) {
         let Some(value) = typecheck::eval_real_const_expr(
-            &numeric,
+            &expr,
             &const_functions::Environment {
                 constants: &*dimensions.const_env,
                 functions: &tree.functions,

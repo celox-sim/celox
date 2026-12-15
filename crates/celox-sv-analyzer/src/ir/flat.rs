@@ -310,7 +310,7 @@ impl<'a> Scope<'a> {
                 right,
             } => Expr::Binary {
                 left: Box::new(self.expr(*left, depth + 1)?),
-                op: ast::binary_op_from_text(operator)?.into(),
+                op: ast::binary_op_from_text(operator)?,
                 right: Box::new(self.expr(*right, depth + 1)?),
             },
             _ => return None,

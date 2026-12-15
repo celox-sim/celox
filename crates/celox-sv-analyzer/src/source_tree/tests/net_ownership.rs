@@ -32,7 +32,7 @@ fn native_lexical_and_generate_net_ids_supply_query_and_local_dependency_types()
     assert_eq!(parameter.resolved_value(), Some(9));
 }
 fn number(value: &ConstExpr) -> i128 {
-    let value: crate::ir::ConstExpr = value.clone().into();
+    let value: crate::ir::ConstExpr = value.clone();
     crate::typecheck::eval_const_expr(&value, &ConstEnv::default()).unwrap()
 }
 fn subtract(tree: &mut SourceTree) {

@@ -34,6 +34,9 @@ pub(super) struct Declaration {
 }
 
 pub(super) struct Observer {
+    // Most destinations need no occurrence tracking. Keep the hot negative
+    // lookup independent of the number and kind of registered probes.
+    observed: Vec<bool>,
     gated: HashMap<usize, Vec<GatedWriteRefs>>,
     sensitivity: HashMap<usize, Sensitivity<SignalRef>>,
     counters: HashMap<usize, CountedRefs>,
@@ -473,7 +476,7 @@ impl Declaration {
                 )
             })
             .collect();
-        let counters = self
+        let counters: HashMap<_, _> = self
             .counters
             .into_iter()
             .map(|(index, watch)| {
@@ -488,7 +491,7 @@ impl Declaration {
                 )
             })
             .collect();
-        let slices = self
+        let slices: HashMap<_, _> = self
             .slices
             .into_iter()
             .map(|(i, entries)| {
@@ -518,7 +521,12 @@ impl Declaration {
                 },
             });
         }
+        let mut observed = vec![false; signals.len()];
+        for &i in counters.keys().chain(slices.keys()).chain(gated.keys()) {
+            observed[i] = true;
+        }
         Observer {
+            observed,
             gated,
             slices,
             sensitivity,
@@ -539,6 +547,14 @@ impl Observer {
     ) -> Option<bool> {
         use celox_runtime::timing::{StateView, planes_equal};
         let state = StateView::new(backend);
+        // A select can be a few bits of a very large memory. Read the
+        // corresponding element and both planes without packing the array.
+        if (lsb != 0 || signal.width != copy.width || signal.array_layout.is_some())
+            && let Some(input) = read_lane(backend, signal, lsb, copy.width)
+            && let Some(saved) = read_lane(backend, copy, 0, copy.width)
+        {
+            return Some(input == saved);
+        }
         let input = state.planes(signal)?;
         let saved = state.planes(copy)?;
         let input = if lsb == 0 && signal.width == copy.width && input.len() == saved.len() {
@@ -577,6 +593,16 @@ impl Observer {
             if equal == Some(true) {
                 continue;
             }
+            // If a selected lane changed, publish that lane directly. A
+            // write must be as local to the selected element as the check.
+            if equal == Some(false)
+                && (lsb != 0 || signal.width != copy.width)
+                && let Some((data, mask)) = read_lane(backend, signal, lsb, copy.width)
+            {
+                backend.set_four_state(copy, data.into(), mask.into());
+                changed = true;
+                continue;
+            }
             let mut value = backend.get_four_state(signal);
             if copy.width != signal.width || lsb != 0 {
                 let bits = low_mask(copy.width);
@@ -593,7 +619,6 @@ impl Observer {
         changed
     }
 
-    #[cfg(hotspot_jit)]
     pub(super) fn sensitive(&self, index: usize) -> bool {
         self.sensitivity.contains_key(&index)
     }
@@ -604,9 +629,7 @@ impl Observer {
     }
 
     pub(super) fn observed(&self, index: usize) -> bool {
-        self.counters.contains_key(&index)
-            || self.slices.contains_key(&index)
-            || self.gated.contains_key(&index)
+        self.observed[index]
     }
 
     pub(super) fn before(
@@ -615,10 +638,7 @@ impl Observer {
         index: usize,
         signal: SignalRef,
     ) -> Option<Value> {
-        (self.counters.contains_key(&index)
-            || self.slices.contains_key(&index)
-            || self.gated.contains_key(&index))
-        .then(|| backend.get_four_state(signal))
+        self.observed(index).then(|| backend.get_four_state(signal))
     }
 
     pub(super) fn after(

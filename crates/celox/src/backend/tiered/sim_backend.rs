@@ -38,8 +38,17 @@ impl SimBackend for TieredBackend {
         // adopted while a long simulation is still running.
         if self.upgrade_receiver.is_some() || matches!(self.promotion, Promotion::Pending(_)) {
             1024
+        } else if let Phase::Interpreting(Some(interp)) = &self.phase {
+            interp.compiled_scheduler_budget()
         } else {
             u64::MAX
+        }
+    }
+
+    #[cfg(hotspot_jit)]
+    fn account_compiled_slots(&mut self, count: u64) {
+        if let Phase::Interpreting(Some(interp)) = &mut self.phase {
+            interp.account_compiled_slots(count);
         }
     }
 

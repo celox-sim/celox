@@ -36,6 +36,9 @@ pub struct ResolvedSchedule<B: SimBackend> {
     /// Possible listeners for each kernel's active-region writes.
     /// None requires a scan, an empty list includes pure NBA producers.
     pub(crate) wait_listeners: Vec<Option<Vec<usize>>>,
+    /// Scalar event sources reachable from the active writes of each kernel,
+    /// in topology order. An unknown write set requires a full observation.
+    pub(crate) process_events: Vec<Option<Vec<usize>>>,
     /// The kernels of program instances, in declaration order.
     pub(crate) program_processes: Vec<usize>,
     /// The `iff` gate of each term by process, wait site and term; empty
@@ -470,9 +473,50 @@ impl<B: SimBackend> ResolvedSchedule<B> {
         });
 
         let mut wait_listeners = Vec::new();
+        let mut process_events = Vec::new();
         if let Some(index) = &waits_by_offset {
-            for id in 0..processes.len() {
-                let listeners = backend.process_active_writes(id).map(|writes| {
+            // An array or wider overlapping view can write a scalar
+            // source in the middle of its range. Index both bytes of a
+            // four-state source and retain all aliases at each offset.
+            let mut sources = Vec::new();
+            for (position, (signal, _)) in topo_signals.iter().enumerate() {
+                sources.push((signal.offset, position));
+                if backend.layout().four_state && signal.is_4state {
+                    sources.push((signal.offset + 1, position));
+                }
+            }
+            sources.sort_unstable();
+            for (id, process) in processes.iter().enumerate() {
+                let writes = backend.process_active_writes(id);
+                let events = writes.as_ref().map(|writes| {
+                    let mut events = Vec::new();
+                    let private = process
+                        .frame
+                        .iter()
+                        .flat_map(|frame| frame.private.iter().chain(&frame.locals));
+                    for signal in writes.iter().chain(private) {
+                        let plane = signal
+                            .array_layout
+                            .map_or_else(|| signal.width.div_ceil(8), |layout| layout.plane_size);
+                        let size = if backend.layout().four_state && signal.is_4state {
+                            plane * 2
+                        } else {
+                            plane
+                        };
+                        let start = sources.partition_point(|&(offset, _)| offset < signal.offset);
+                        for &(offset, index) in &sources[start..] {
+                            if offset >= signal.offset + size {
+                                break;
+                            }
+                            events.push(index);
+                        }
+                    }
+                    events.sort_unstable();
+                    events.dedup();
+                    events
+                });
+                process_events.push(events);
+                let listeners = writes.map(|writes| {
                     let mut readers = Vec::new();
                     for signal in writes {
                         if let Some(ids) = index.get(&signal.offset) {
@@ -573,6 +617,7 @@ impl<B: SimBackend> ResolvedSchedule<B> {
             processes,
             waits_by_offset,
             wait_listeners,
+            process_events,
             wait_gates,
             gated_writes,
             counted,

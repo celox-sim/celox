@@ -77,7 +77,7 @@ fn publish(
             if !imported {
                 parameter_table.insert(&module, parameter)?;
             }
-            let value: Option<ir::ConstExpr> = parameter.value().cloned().map(Into::into);
+            let value: Option<ir::ConstExpr> = parameter.value().cloned();
             let (resolved_value, literal) = parameter.resolved_value_and_literal(
                 tree,
                 session,
@@ -126,31 +126,25 @@ fn publish(
             )
             .with_declaration(
                 parameter.value().map(|value| {
-                    module
-                        .declaration_expr(tree, session, value, &parameter_signedness)
-                        .into()
+                    module.declaration_expr(tree, session, value, &parameter_signedness)
                 }),
                 parameter
                     .packed_ranges()
                     .iter()
                     .map(|range| {
                         ir::PackedRange::new(
-                            module
-                                .declaration_expr(
-                                    tree,
-                                    session,
-                                    range.left(),
-                                    &parameter_signedness,
-                                )
-                                .into(),
-                            module
-                                .declaration_expr(
-                                    tree,
-                                    session,
-                                    range.right(),
-                                    &parameter_signedness,
-                                )
-                                .into(),
+                            module.declaration_expr(
+                                tree,
+                                session,
+                                range.left(),
+                                &parameter_signedness,
+                            ),
+                            module.declaration_expr(
+                                tree,
+                                session,
+                                range.right(),
+                                &parameter_signedness,
+                            ),
                         )
                     })
                     .collect(),
@@ -186,10 +180,7 @@ fn publish(
                 .with_const(port.is_const())
                 .with_unresolved_net(port.is_unresolved_net())
                 .with_net_resolution(port.net_resolution())
-                .with_default(
-                    port.default_with_parameter_literals(&parameter_literals)
-                        .map(Into::into),
-                )
+                .with_default(port.default_with_parameter_literals(&parameter_literals))
                 .with_pattern_target(port.r#type().pattern_target(
                     &ast::const_functions::Environment {
                         constants: &constants,
@@ -275,13 +266,13 @@ fn publish(
                         .map(|parameter| {
                             ir::ParameterOverride::new(
                                 parameter.name().to_string(),
-                                parameter.value().cloned().map(Into::into),
+                                parameter.value().cloned(),
                                 parameter.bound_type().cloned(),
                                 parameter.bound_pattern().cloned(),
                             )
                         })
                         .collect(),
-                    instance.condition().cloned().map(Into::into),
+                    instance.condition().cloned(),
                     instance.port_names().to_vec(),
                     instance
                         .port_connections()

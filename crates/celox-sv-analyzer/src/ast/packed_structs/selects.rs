@@ -701,11 +701,7 @@ pub(in crate::ast) fn select_member_element_member(
     };
     // A constant width keeps the select's width static, as checks of the
     // tags the path crosses need it.
-    let span = match crate::typecheck::select_range_width(
-        &msb.clone().into(),
-        &lsb.clone().into(),
-        &dimensions.const_env,
-    ) {
+    let span = match crate::typecheck::select_range_width(&msb, &lsb, &dimensions.const_env) {
         Some(width) => literal(width - 1),
         None => compare(&msb, BinaryOp::Sub, lsb.clone()),
     };

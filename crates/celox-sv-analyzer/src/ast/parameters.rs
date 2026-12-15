@@ -1595,7 +1595,7 @@ pub(super) fn parameters_from_native_with_environment(
                 &environment.literals,
             );
             let expr = expr_to_const(session, expanded)?;
-            typecheck::const_expr_has_real_type_with(&expr.into(), Some(&syntax_tree.functions))
+            typecheck::const_expr_has_real_type_with(&expr, Some(&syntax_tree.functions))
                 .then_some(TypeKind::Real)
         });
         parameter.packed_ranges = parameter_ranges.clone();
@@ -2624,14 +2624,12 @@ pub(super) fn enum_members_of(
         );
         let value = expr_to_const(session, substituted).unwrap_or(value);
         let number = eval_ast_const_expr(&syntax_tree.functions, &value, &*eval_env);
-        if let Some(literal) = typecheck::eval_const_integral_literal_with_lookup(
-            &value.clone().into(),
-            eval_env,
-            &|name| {
+        if let Some(literal) =
+            typecheck::eval_const_integral_literal_with_lookup(&value, eval_env, &|name| {
                 dimensions::parameter_type_from_const_env(eval_env, name)
                     .map(|ty| (ty.width, ty.signed))
-            },
-        ) && (literal.mask != Default::default() || number.is_none())
+            })
+            && (literal.mask != Default::default() || number.is_none())
         {
             if literal.mask == Default::default()
                 && !enum_literal_fits_base_type(&literal, member_type)
@@ -3098,134 +3096,34 @@ pub(super) fn substitute_typed_parameter_literals(
 }
 
 pub(super) fn substitute_typed_parameter_literals_with_lookup(
-    expr: ConstExpr,
+    mut expr: ConstExpr,
     constants: &ConstEnv,
     parameter_types: &impl Fn(&str) -> Option<ExprType>,
 ) -> ConstExpr {
-    match expr {
-        ConstExpr::Ident(name) => match (constants.get(&name), parameter_types(&name)) {
-            (Some(value), Some(r#type)) => ConstExpr::Literal(format_typed_parameter_literal(
-                *value,
-                r#type.width,
-                r#type.signed,
-            )),
-            _ => ConstExpr::Ident(name),
-        },
-        ConstExpr::Literal(value) => ConstExpr::Literal(value),
-        ConstExpr::SelectRange {
-            expr,
-            msb,
-            lsb,
-            signed,
-        } => ConstExpr::SelectRange {
-            expr: Box::new(substitute_typed_parameter_literals_with_lookup(
-                *expr,
-                constants,
-                parameter_types,
-            )),
-            msb: Box::new(substitute_typed_parameter_literals_with_lookup(
-                *msb,
-                constants,
-                parameter_types,
-            )),
-            lsb: Box::new(substitute_typed_parameter_literals_with_lookup(
-                *lsb,
-                constants,
-                parameter_types,
-            )),
-            signed,
-        },
-        ConstExpr::Select { expr, bit } => ConstExpr::Select {
-            expr: Box::new(substitute_typed_parameter_literals_with_lookup(
-                *expr,
-                constants,
-                parameter_types,
-            )),
-            bit: Box::new(substitute_typed_parameter_literals_with_lookup(
-                *bit,
-                constants,
-                parameter_types,
-            )),
-        },
+    expr.rewrite(&mut |node| match node {
+        ConstExpr::Ident(name) => {
+            if let (Some(value), Some(ty)) = (constants.get(name.as_str()), parameter_types(name)) {
+                *node =
+                    ConstExpr::Literal(format_typed_parameter_literal(*value, ty.width, ty.signed));
+            }
+            true
+        }
         ConstExpr::Function {
-            callee: callee @ Callee::System(SystemFunction::Isunbounded),
+            callee: Callee::System(SystemFunction::Isunbounded),
             args,
-            site,
+            ..
         } => {
+            // Even unresolved calls need their original parameter name.
             if let [ConstExpr::Ident(parameter)] = args.as_slice()
                 && let Some(value) = constants.get(&unbounded_parameter_marker(parameter))
             {
-                ConstExpr::Literal(format!("1'b{}", usize::from(*value == 1)))
-            } else {
-                ConstExpr::Function { callee, args, site }
+                *node = ConstExpr::Literal(format!("1'b{}", usize::from(*value == 1)));
             }
+            true
         }
-        ConstExpr::Function { callee, args, site } => ConstExpr::Function {
-            callee,
-            site,
-            args: args
-                .into_iter()
-                .map(|arg| {
-                    substitute_typed_parameter_literals_with_lookup(arg, constants, parameter_types)
-                })
-                .collect(),
-        },
-        ConstExpr::Resize {
-            expr,
-            width,
-            signed,
-        } => ConstExpr::Resize {
-            expr: Box::new(substitute_typed_parameter_literals_with_lookup(
-                *expr,
-                constants,
-                parameter_types,
-            )),
-            width,
-            signed,
-        },
-        ConstExpr::Unary { op, expr } => ConstExpr::Unary {
-            op,
-            expr: Box::new(substitute_typed_parameter_literals_with_lookup(
-                *expr,
-                constants,
-                parameter_types,
-            )),
-        },
-        ConstExpr::Binary { left, op, right } => ConstExpr::Binary {
-            left: Box::new(substitute_typed_parameter_literals_with_lookup(
-                *left,
-                constants,
-                parameter_types,
-            )),
-            op,
-            right: Box::new(substitute_typed_parameter_literals_with_lookup(
-                *right,
-                constants,
-                parameter_types,
-            )),
-        },
-        ConstExpr::Mux {
-            condition,
-            then_expr,
-            else_expr,
-        } => ConstExpr::Mux {
-            condition: Box::new(substitute_typed_parameter_literals_with_lookup(
-                *condition,
-                constants,
-                parameter_types,
-            )),
-            then_expr: Box::new(substitute_typed_parameter_literals_with_lookup(
-                *then_expr,
-                constants,
-                parameter_types,
-            )),
-            else_expr: Box::new(substitute_typed_parameter_literals_with_lookup(
-                *else_expr,
-                constants,
-                parameter_types,
-            )),
-        },
-    }
+        _ => false,
+    });
+    expr
 }
 
 /// The value of unpacked array parameter `name` whose elements are
@@ -3353,11 +3251,7 @@ fn infer_const_expr_type_inner(
         ConstExpr::SelectRange {
             msb, lsb, signed, ..
         } => Some(ExprType {
-            width: typecheck::select_range_width(
-                &(**msb).clone().into(),
-                &(**lsb).clone().into(),
-                &ConstEnv::default(),
-            )?,
+            width: typecheck::select_range_width(msb, lsb, &ConstEnv::default())?,
             signed: *signed,
         }),
         ConstExpr::Resize { width, signed, .. } => Some(ExprType {
@@ -3499,7 +3393,7 @@ pub(super) fn real_literal(
     let expanded = substitute_expr_idents(const_expr_to_expr(expr.clone()), literals);
     let expr = expr_to_const(&mut Session::default(), expanded)?;
     let value = typecheck::eval_real_const_expr(
-        &expr.into(),
+        &expr,
         &const_functions::Environment {
             constants,
             functions,
@@ -3622,7 +3516,7 @@ pub(super) fn native_constant_type(
             return None;
         }
         if value.as_ref().is_some_and(|value| {
-            typecheck::const_expr_has_real_type_with(&value.clone().into(), Some(&tree.functions))
+            typecheck::const_expr_has_real_type_with(value, Some(&tree.functions))
         }) {
             ty = type_binding::builtin_type("real", None)?;
         } else {

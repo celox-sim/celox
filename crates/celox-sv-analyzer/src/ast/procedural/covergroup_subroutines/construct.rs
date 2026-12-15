@@ -251,8 +251,7 @@ impl Construction<'_> {
     fn real_constant(&self, builder: &mut BodyBuilder<'_, '_, '_>, value: ExprId) -> Option<i32> {
         let constant =
             constant_binding::bind(value, &builder.tree, builder.session, &builder.dims).ok()??;
-        let real =
-            crate::typecheck::eval_const_real_expr(&constant.into(), &*builder.dims.const_env)?;
+        let real = crate::typecheck::eval_const_real_expr(&constant, &*builder.dims.const_env)?;
         if !real.is_finite() {
             return Some(0);
         }

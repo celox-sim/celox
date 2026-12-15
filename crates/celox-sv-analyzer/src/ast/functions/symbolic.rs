@@ -386,7 +386,7 @@ mod tests {
             &PackedDimensions::default(),
         )
         .unwrap();
-        typecheck::eval_const_expr(&expr.into(), &ConstEnv::default()).unwrap()
+        typecheck::eval_const_expr(&expr, &ConstEnv::default()).unwrap()
     }
     #[test]
     fn native_case_and_early_returns_preserve_continuations_and_label_priority() {

@@ -282,7 +282,7 @@ pub(super) fn constant(
         );
         if floating {
             let Some(v) = expr_to_const(session, projected)
-                .and_then(|v| typecheck::eval_real_const_expr(&v.into(), &*scope.const_env))
+                .and_then(|v| typecheck::eval_real_const_expr(&v, &*scope.const_env))
             else {
                 return Ok(None);
             };
@@ -690,7 +690,7 @@ fn integral_fold(op: ContainerOp, width: usize, elements: impl Iterator<Item = E
             next.push(if let Some(right) = values.next() {
                 Expr::Binary {
                     left: Box::new(left),
-                    op: op.reduction().expect("reduction method").into(),
+                    op: op.reduction().expect("reduction method"),
                     right: Box::new(right),
                 }
             } else {

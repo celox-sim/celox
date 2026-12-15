@@ -239,6 +239,38 @@ impl<B: SimBackend> SimulationState<B> {
         );
     }
 
+    /// A process may pulse an event between two activations of the same
+    /// batch. Advance just its possible sources, retaining every alias and
+    /// the same transition order as a comparison of the complete images.
+    pub(super) fn record_process_transitions(
+        &self,
+        backend: &B,
+        round: &mut Round,
+        process: usize,
+    ) {
+        if !self.shows_updates
+            && self.model.processes.len() == self.kernel_count
+            && let Some(events) = &self.model.scalar_events
+            && let Some(Some(positions)) = self.model.process_events.get(process)
+        {
+            let state = crate::timing::StateView::new(backend);
+            for &position in positions {
+                let (offset, mask) = events[position];
+                let new = state.scalar_level(offset, mask);
+                let old = &mut round.before[position];
+                if *old != new {
+                    *old = new;
+                    let id = self.model.topo_signals[position].1;
+                    if id != usize::MAX {
+                        round.transitions.push((id, new));
+                    }
+                }
+            }
+            return;
+        }
+        self.record_transitions(backend, round);
+    }
+
     /// Record the event signals that changed since `round.before`.
     pub(super) fn record_transitions(&self, backend: &B, round: &mut Round) {
         self.event_values(backend, &mut round.after);

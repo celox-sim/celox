@@ -57,7 +57,7 @@ fn explicit_constructed_body_data_keeps_existing_ordinary_siblings() {
     assert!(source.modules()[0].initial_processes().iter().flat_map(|p|p.body()).any(|s|matches!(s,Stmt::Assign{lhs:crate::ast::LValue::Ident(name),rhs:Expr::Literal(value),..} if name=="ordinary" && value=="3")));
 }
 fn number(value: &ConstExpr) -> i128 {
-    let value: crate::ir::ConstExpr = value.clone().into();
+    let value: crate::ir::ConstExpr = value.clone();
     crate::typecheck::eval_const_expr(&value, &ConstEnv::default()).unwrap()
 }
 #[test]

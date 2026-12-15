@@ -685,7 +685,7 @@ impl ParsedSource {
         self.validate_module_namespace(module_name, packages)?;
         let overrides = overrides
             .iter()
-            .map(|(name, value)| (name.clone(), value.clone().into()))
+            .map(|(name, value)| (name.clone(), value.clone()))
             .collect();
         let source = ast::Source::from_indexed_syntax_module(
             &self.tree,
@@ -762,7 +762,7 @@ impl ParsedSource {
     ) -> Result<Ir, AnalyzerError> {
         let overrides: HashMap<_, _> = overrides
             .iter()
-            .map(|(name, value)| (name.clone(), value.clone().into()))
+            .map(|(name, value)| (name.clone(), value.clone()))
             .collect();
         let original = packages.authored_module_name(module_name).to_owned();
         let original = original.as_str();

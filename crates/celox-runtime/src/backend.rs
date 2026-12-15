@@ -317,6 +317,10 @@ pub trait SimBackend {
         u64::MAX
     }
 
+    /// Credit slots from a successful compiled scheduler invocation, including
+    /// a native entry prepared for synchronous host callbacks.
+    fn account_compiled_slots(&mut self, _count: u64) {}
+
     /// Whether the code now running has the generated derived-edge units
     /// (`RuntimeSchema::derived_edges`); otherwise a host walks the
     /// derived-tick plans.

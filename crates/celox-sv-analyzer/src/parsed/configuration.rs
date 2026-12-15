@@ -251,7 +251,7 @@ impl ConfigurationPlan {
                     top_values
                         .entry(top.clone())
                         .or_insert_with(Vec::new)
-                        .push((name.clone(), value.into()));
+                        .push((name.clone(), value));
                 }
             }
         }

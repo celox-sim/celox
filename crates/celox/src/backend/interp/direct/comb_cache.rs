@@ -6,12 +6,77 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Cache {
     pending: Vec<u64>,
+    copies: Vec<Option<ScalarCopy>>,
     entries: Vec<Option<Entry>>,
     outputs: Vec<usize>,
     words: Vec<Word>,
     previous: Vec<u64>,
     runs: Vec<std::ops::Range<usize>>,
     listeners: Vec<Listener>,
+    indexed_feedback: Vec<bool>,
+}
+
+// Repeated clock and input-port wiring is common in flattened designs.
+// Resolve the two byte offsets once, but keep the original driver order
+// and separate storage for host access, waveforms, and checkpoints.
+#[derive(Clone, Copy)]
+struct ScalarCopy {
+    source: usize,
+    target: usize,
+    four_state: bool,
+}
+
+impl ScalarCopy {
+    fn bind(
+        stmt: &Stmt,
+        signals: &[SignalRef],
+        observer: &Observer,
+        four_state: bool,
+    ) -> Option<Self> {
+        let Stmt::Assign(i, expr) = stmt else {
+            return None;
+        };
+        let Op::Read(j) = expr.op else { return None };
+        let source = signals[j];
+        let target = signals[*i];
+        if expr.width != 1
+            || source.width != 1
+            || target.width != 1
+            || source.array_layout.is_some()
+            || target.array_layout.is_some()
+            || four_state && source.is_4state != target.is_4state
+            || observer.observed(*i)
+        {
+            return None;
+        }
+        Some(Self {
+            source: source.offset,
+            target: target.offset,
+            four_state: four_state && target.is_4state,
+        })
+    }
+}
+
+// The byte range of a constant select within one storage plane.
+// Unpacked elements can have padding between them.
+fn selected_bytes(stmt: &Stmt, index: usize, s: SignalRef) -> Option<std::ops::Range<usize>> {
+    let Stmt::Assign(_, rhs) = stmt else {
+        return None;
+    };
+    let Op::Select(base, lsb) = &rhs.op else {
+        return None;
+    };
+    let end = lsb.checked_add(rhs.width)?;
+    if !matches!(base.op, Op::Read(id) if id == index) || rhs.width == 0 || end > s.width {
+        return None;
+    }
+    let Some(layout) = s.array_layout else {
+        return Some(lsb / 8..end.div_ceil(8));
+    };
+    let first = lsb / layout.element_width;
+    let last = end.div_ceil(layout.element_width);
+    (last <= layout.element_count)
+        .then(|| first * layout.element_stride..last * layout.element_stride)
 }
 
 struct Word {
@@ -34,6 +99,7 @@ struct Entry {
 impl Cache {
     pub(super) fn new(
         body: &[Stmt],
+        feedback: &[celox_frontend_core::direct::Feedback],
         signals: &[SignalRef],
         observer: &Observer,
         four_state: bool,
@@ -44,6 +110,10 @@ impl Cache {
         if body.len() < 64 && !partitioned {
             return cache;
         }
+        cache.copies = body
+            .iter()
+            .map(|s| ScalarCopy::bind(s, signals, observer, four_state))
+            .collect();
         cache.pending = vec![u64::MAX; body.len().div_ceil(64)];
         let mut subscriptions = Vec::new();
         let mut writes = Vec::new();
@@ -92,24 +162,39 @@ impl Cache {
             };
             let start = subscriptions.len();
             let output_start = cache.outputs.len();
-            for (pos, &i) in reads.iter().chain(&writes).enumerate() {
+            'signals: for (pos, &i) in reads.iter().chain(&writes).enumerate() {
                 let s = signals[i];
                 let plane = s
                     .array_layout
                     .map_or_else(|| get_byte_size(s.width), |array| array.plane_size);
-                let bytes = plane * if four_state && s.is_4state { 2 } else { 1 };
-                let limit = s.offset + bytes;
-                if subscriptions.len() - start + limit.div_ceil(8) - s.offset / 8 > budget {
-                    subscriptions.truncate(start);
-                    cache.outputs.truncate(output_start);
-                    break;
-                }
-                for word in s.offset / 8..limit.div_ceil(8) {
-                    let mut mask = [0u8; 8];
-                    mask[s.offset.saturating_sub(word * 8)..(limit - word * 8).min(8)].fill(255);
-                    subscriptions.push((word, entry, u64::from_ne_bytes(mask)));
-                    if pos >= reads.len() {
-                        cache.outputs.push(word);
+                // A static part-select only reads its own bytes. A wide
+                // packed bus may otherwise exhaust the budget or wake
+                // every slice when just one word changes. Writes still
+                // cover the whole destination, including other drivers.
+                let has_mask = usize::from(four_state && s.is_4state);
+                let (bytes, last_plane) = if pos < reads.len()
+                    && let Some(range) = selected_bytes(stmt, i, s)
+                {
+                    (range, has_mask)
+                } else {
+                    (0..plane * (1 + has_mask), 0)
+                };
+                for part in 0..=last_plane {
+                    let base = s.offset + part * plane;
+                    let first = base + bytes.start;
+                    let limit = base + bytes.end;
+                    if subscriptions.len() - start + limit.div_ceil(8) - first / 8 > budget {
+                        subscriptions.truncate(start);
+                        cache.outputs.truncate(output_start);
+                        break 'signals;
+                    }
+                    for word in first / 8..limit.div_ceil(8) {
+                        let mut mask = [0u8; 8];
+                        mask[first.saturating_sub(word * 8)..(limit - word * 8).min(8)].fill(255);
+                        subscriptions.push((word, entry, u64::from_ne_bytes(mask)));
+                        if pos >= reads.len() {
+                            cache.outputs.push(word);
+                        }
                     }
                 }
             }
@@ -177,6 +262,26 @@ impl Cache {
                 self_read: false,
             });
         }
+        // A purely combinational loop can be cached as one stable result.
+        // Procedures with hidden sensitivity state and writes that can
+        // generate pulses must still execute on every pass.
+        cache.indexed_feedback = feedback
+            .iter()
+            .map(|group| {
+                group.range.clone().all(|index| {
+                    if observer.sensitive(index)
+                        || cache.entries[index]
+                            .as_ref()
+                            .is_none_or(|entry| entry.always)
+                    {
+                        return false;
+                    }
+                    writes.clear();
+                    statement(&body[index], &mut writes).is_some()
+                        && writes.iter().all(|&slot| !observer.observed(slot))
+                })
+            })
+            .collect();
         cache.previous.resize(cache.words.len(), 0);
         let mut start = 0;
         for words in cache.words.chunk_by(|a, b| b.index == a.index + 1) {
@@ -230,6 +335,40 @@ impl Cache {
             index = base + 64;
         }
         None
+    }
+
+    pub(super) fn indexed_group(&self, index: usize) -> bool {
+        self.indexed_feedback.get(index).copied().unwrap_or(false)
+    }
+
+    pub(super) fn completed_group(
+        &mut self,
+        range: std::ops::Range<usize>,
+        backend: &mut InterpBackend,
+    ) {
+        // Publish only the converged image. A later writer outside the
+        // component can still schedule it again on the following pass.
+        for index in range.clone() {
+            self.completed(index, backend);
+        }
+        for index in range {
+            self.pending[index / 64] &= !(1u64 << (index % 64));
+        }
+    }
+
+    #[inline]
+    pub(super) fn copy_scalar(&self, index: usize, backend: &mut InterpBackend) -> bool {
+        let Some(Some(copy)) = self.copies.get(index) else {
+            return false;
+        };
+        celox_runtime::backend::SimBackend::mark_vcd_range(backend, copy.target, 1);
+        let image = backend.memory.as_mut_bytes();
+        let data = image[copy.source] & 1;
+        if copy.four_state {
+            image[copy.target + 1] = image[copy.source + 1] & 1;
+        }
+        image[copy.target] = data;
+        true
     }
 
     pub(super) fn completed(&mut self, index: usize, backend: &mut InterpBackend) {

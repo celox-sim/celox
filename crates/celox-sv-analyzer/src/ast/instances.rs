@@ -279,12 +279,7 @@ fn apply_defparam<'a>(
         // child. Its own specialization determines the rest of the path.
         bindings.forwarded.push((
             target,
-            crate::ir::ParameterOverride::new(
-                value.name,
-                value.value.map(Into::into),
-                None,
-                value.bound_pattern,
-            ),
+            crate::ir::ParameterOverride::new(value.name, value.value, None, value.bound_pattern),
         ));
         return Ok(());
     }
@@ -936,8 +931,7 @@ fn constant_calls_folded(
                 .map(|arg| constant_calls_folded(arg, functions, constants))
                 .collect();
             if let Callee::Subroutine(name) = &callee {
-                let ir_args: Vec<crate::ir::ConstExpr> =
-                    args.iter().cloned().map(Into::into).collect();
+                let ir_args: Vec<crate::ir::ConstExpr> = args.to_vec();
                 if let Some(literal) =
                     const_functions::eval_call_literal(functions, name, &ir_args, constants)
                 {
