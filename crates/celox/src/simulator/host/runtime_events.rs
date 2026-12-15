@@ -90,10 +90,39 @@ pub struct RuntimeFormatContext<'a> {
     pub scope: Option<&'a str>,
 }
 
+// A drain can outlive the simulator. Retain only the ring's record
+// descriptors. Cloning MemoryLayout here would also duplicate the offsets,
+// widths and array layouts of every signal in the design.
+pub(super) struct EventRingLayout<'a> {
+    capacity: usize,
+    slot_size: usize,
+    sites: std::borrow::Cow<'a, [celox_state_layout::RuntimeEventSiteLayout]>,
+}
+
+impl<'a> From<&'a MemoryLayout> for EventRingLayout<'a> {
+    fn from(layout: &'a MemoryLayout) -> Self {
+        Self {
+            capacity: layout.runtime_event_capacity,
+            slot_size: layout.runtime_event_slot_size,
+            sites: std::borrow::Cow::Borrowed(&layout.runtime_event_site_layouts),
+        }
+    }
+}
+
+impl EventRingLayout<'_> {
+    pub(super) fn into_owned(self) -> EventRingLayout<'static> {
+        EventRingLayout {
+            capacity: self.capacity,
+            slot_size: self.slot_size,
+            sites: std::borrow::Cow::Owned(self.sites.into_owned()),
+        }
+    }
+}
+
 pub struct RuntimeEventDrain {
     pub(super) timed: bool,
     pub(super) buffer: Arc<RuntimeEventBuffer>,
-    pub(super) layout: MemoryLayout,
+    pub(super) layout: EventRingLayout<'static>,
     pub(super) sites: Vec<RuntimeEventSite>,
     #[expect(
         clippy::disallowed_types,
@@ -227,7 +256,7 @@ impl RuntimeEventDrain {
                 &mut self.read_seq,
             );
             self.shared_read_seq.store(self.read_seq, Ordering::Release);
-            pending.extend(events, self.layout.runtime_event_capacity);
+            pending.extend(events, self.layout.capacity);
         }
         let events = pending.drain();
         drop(pending);
@@ -812,6 +841,24 @@ pub(super) fn collect_runtime_events(
     sites: &[RuntimeEventSite],
     read_seq: &mut u64,
     buffer_size: usize,
+    read_payload_u64: impl FnMut(usize) -> u64,
+    read_seq_u64: impl FnMut(usize) -> u64,
+) -> Vec<RawRuntimeEvent> {
+    collect_records(
+        &layout.into(),
+        sites,
+        read_seq,
+        buffer_size,
+        read_payload_u64,
+        read_seq_u64,
+    )
+}
+
+fn collect_records(
+    layout: &EventRingLayout<'_>,
+    sites: &[RuntimeEventSite],
+    read_seq: &mut u64,
+    buffer_size: usize,
     mut read_payload_u64: impl FnMut(usize) -> u64,
     mut read_seq_u64: impl FnMut(usize) -> u64,
 ) -> Vec<RawRuntimeEvent> {
@@ -821,7 +868,7 @@ pub(super) fn collect_runtime_events(
         RUNTIME_EVENT_SLOT_SITE_OFFSET, RUNTIME_EVENT_WRITING,
     };
 
-    if RUNTIME_EVENT_HEADER_SIZE > buffer_size || layout.runtime_event_capacity == 0 {
+    if RUNTIME_EVENT_HEADER_SIZE > buffer_size || layout.capacity == 0 {
         return Vec::new();
     }
 
@@ -832,7 +879,7 @@ pub(super) fn collect_runtime_events(
     // - readers re-check the slot sequence after reading payload to reject races.
     let write_seq = read_seq_u64(0);
     let mut events = Vec::new();
-    let capacity = layout.runtime_event_capacity as u64;
+    let capacity = layout.capacity as u64;
     if *read_seq + capacity < write_seq {
         let new_read = write_seq - capacity;
         events.push(RawRuntimeEvent::Missed {
@@ -843,8 +890,8 @@ pub(super) fn collect_runtime_events(
 
     while *read_seq < write_seq {
         let seq = *read_seq;
-        let slot = (seq as usize) & (layout.runtime_event_capacity - 1);
-        let slot_base = RUNTIME_EVENT_HEADER_SIZE + slot * layout.runtime_event_slot_size;
+        let slot = (seq as usize) & (layout.capacity - 1);
+        let slot_base = RUNTIME_EVENT_HEADER_SIZE + slot * layout.slot_size;
         let published = read_seq_u64(slot_base + RUNTIME_EVENT_SLOT_SEQ_OFFSET);
         if published == RUNTIME_EVENT_WRITING || published != seq {
             break;
@@ -852,7 +899,7 @@ pub(super) fn collect_runtime_events(
 
         let site_id = read_payload_u64(slot_base + RUNTIME_EVENT_SLOT_SITE_OFFSET) as usize;
         let site = sites.get(site_id);
-        let site_layout = layout.runtime_event_site_layouts.get(site_id);
+        let site_layout = layout.sites.get(site_id);
         let arg_count = read_payload_u64(slot_base + RUNTIME_EVENT_SLOT_ARG_COUNT_OFFSET) as usize;
         let arg_count = site
             .map(|site| arg_count.min(site.arg_widths.len()))
@@ -913,15 +960,15 @@ pub(super) fn collect_runtime_events(
     events
 }
 
-pub(super) fn drain_raw_runtime_events_from_buffer(
+fn drain_raw_runtime_events_from_buffer(
     buffer: &RuntimeEventBuffer,
-    layout: &MemoryLayout,
+    layout: &EventRingLayout<'_>,
     sites: &[RuntimeEventSite],
     read_seq: &mut u64,
 ) -> Vec<RawRuntimeEvent> {
     use std::sync::atomic::Ordering;
 
-    collect_runtime_events(
+    collect_records(
         layout,
         sites,
         read_seq,
