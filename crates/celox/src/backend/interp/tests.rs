@@ -1236,3 +1236,74 @@ fn direct_wait_rearms_between_coincident_nba_and_clocked_update() {
     sim.run_until(19).unwrap();
     assert_eq!(sim.get(wakes), 6u8.into());
 }
+
+#[test]
+fn direct_zero_fills_preserve_surrounding_planes_and_loop_yields() {
+    // Cross the direct kernel's backedge budget and restart with a partially
+    // filled RAM. The two declaration orders have opposite physical strides.
+    let src = r#"`timescale 1fs/1fs
+        module Top(output wire [31:0] position, output wire [63:0] probe);
+            integer i;
+            logic [7:0] up [0:65542];
+            logic [7:0] down [65542:0];
+            initial begin
+                up[0] = 8'hz5;
+                down[65542] = 8'hx3;
+                for (i=1; i<65542; i=i+1) begin
+                    up[i] = 8'h00;
+                    down[i] = 8'h00;
+                end
+            end
+            assign position=i;
+            assign probe={up[0], down[65542], up[1], down[1], up[65536],
+                          down[65536], up[65541], down[65541]};
+        endmodule"#;
+    let mut sim =
+        crate::Simulation::from_sv_sources(vec![(src, std::path::Path::new("ram_fill.sv"))], "Top")
+            .four_state(true)
+            .build_interpreter()
+            .unwrap();
+    sim.run_until(1).unwrap();
+    assert_eq!(
+        sim.get_four_state(sim.signal("position")),
+        (65542u32.into(), 0u8.into())
+    );
+    assert_eq!(
+        sim.get_four_state(sim.signal("probe")),
+        (
+            0x05f3_0000_0000_0000u64.into(),
+            0xf0f0_0000_0000_0000u64.into()
+        )
+    );
+}
+
+#[test]
+fn direct_zero_fill_checks_every_store_before_writing_a_range() {
+    // A later write observes the *next* element, before it is cleared.
+    // Once the loop index crosses the end of the array, writes must miss.
+    let src = r#"`timescale 1fs/1fs
+        module Top(output wire [23:0] probe);
+            integer i;
+            logic [7:0] data[0:63], copy[0:63];
+            initial begin
+                data[31]=8'hac;
+                for(i=0; i<67; i=i+1) begin
+                    data[i]=0;
+                    copy[i]=data[i+1];
+                end
+            end
+            assign probe={copy[30],data[31],copy[63]};
+        endmodule"#;
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(src, std::path::Path::new("fill_dependencies.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_interpreter()
+    .unwrap();
+    sim.run_until(1).unwrap();
+    assert_eq!(
+        sim.get_four_state(sim.signal("probe")),
+        (0xac00ffu32.into(), 255u8.into())
+    );
+}
