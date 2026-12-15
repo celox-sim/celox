@@ -2398,6 +2398,9 @@ impl InterpBackend {
     ) -> Option<Result<(), SimulatorErrorCode>> {
         let mut program = self.direct.take()?;
         let result = run(&mut program, self);
+        if result.is_err() {
+            program.cache.invalidate();
+        }
         self.direct = Some(program);
         Some(result)
     }
@@ -2455,6 +2458,9 @@ impl SimBackend for InterpBackend {
 
     #[cfg(hotspot_jit)]
     fn account_compiled_slots(&mut self, count: u64) {
+        if let Some(program) = &mut self.direct {
+            program.cache.invalidate();
+        }
         if let Some(runtime) = &mut self.hotspots {
             runtime.account_scheduler_slots(count);
         }
@@ -2497,6 +2503,7 @@ impl SimBackend for InterpBackend {
             if !p.domains[event.id()].sampled
                 && let Some(result) = backend.dispatch_direct(p, EntryKey::EvalApply(event.id()))
             {
+                p.cache.domain(event.id());
                 return result;
             }
             p.sample(backend, event.id())?;
@@ -2544,6 +2551,7 @@ impl SimBackend for InterpBackend {
             if !p.domains[event.id()].sampled
                 && let Some(result) = backend.dispatch_direct(p, EntryKey::EvalApply(event.id()))
             {
+                p.cache.domain(event.id());
                 return result;
             }
             p.sample(backend, event.id())?;
@@ -2694,6 +2702,11 @@ impl SimBackend for InterpBackend {
                 .as_mut()?
                 .prepare(EntryKey::Process(_index), size)?
                 .clone();
+            // The caller can retain this callable and mutate the image
+            // outside run_process, just as with a writable memory view.
+            if let Some(program) = &mut self.direct {
+                program.cache.untracked = true;
+            }
             Some(celox_runtime::backend::PreparedProcess::new(
                 code,
                 self.memory.owner(),
@@ -2786,6 +2799,9 @@ impl SimBackend for InterpBackend {
     }
 
     fn set<T: Copy>(&mut self, signal: SignalRef, value: T) {
+        if let Some(program) = &mut self.direct {
+            program.cache.signal(signal);
+        }
         celox_runtime::backend::SimBackend::mark_vcd_signal(self, signal);
         let allocated_size = get_byte_size(signal.width);
         let provided_size = std::mem::size_of::<T>();
@@ -2842,6 +2858,9 @@ impl SimBackend for InterpBackend {
     }
 
     fn set_wide(&mut self, signal: SignalRef, value: BigUint) {
+        if let Some(program) = &mut self.direct {
+            program.cache.signal(signal);
+        }
         celox_runtime::backend::SimBackend::mark_vcd_signal(self, signal);
         if let Some(ref arr) = signal.array_layout {
             let base = self.memory.as_mut_ptr() as *mut u8;
@@ -2879,6 +2898,9 @@ impl SimBackend for InterpBackend {
             self.set_four_state(signal, value.into(), mask.into());
             return;
         }
+        if let Some(program) = &mut self.direct {
+            program.cache.signal(signal);
+        }
         celox_runtime::backend::SimBackend::mark_vcd_signal(self, signal);
         let bytes = get_byte_size(signal.width);
         let image = memory_bytes(self.memory.as_mut_slice());
@@ -2897,6 +2919,9 @@ impl SimBackend for InterpBackend {
                 value.iter_u64_digits().next().unwrap_or(0),
                 mask.iter_u64_digits().next().unwrap_or(0),
             );
+        }
+        if let Some(program) = &mut self.direct {
+            program.cache.signal(signal);
         }
         celox_runtime::backend::SimBackend::mark_vcd_signal(self, signal);
         if let Some(ref arr) = signal.array_layout {
@@ -3079,6 +3104,9 @@ impl SimBackend for InterpBackend {
     }
 
     fn write_memory(&mut self, offset: usize, bytes: &[u8]) {
+        if let Some(program) = &mut self.direct {
+            program.cache.written(offset, bytes.len());
+        }
         self.memory.write_bytes(offset, bytes);
         self.mark_settle_range(offset, bytes.len());
         if !self.memory.vcd_tracking_enabled() {
