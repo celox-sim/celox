@@ -852,8 +852,14 @@ impl HotspotRuntime {
             _ => Err(key),
         };
         let entries = [code(EntryKey::EvalOnly(id))?, code(EntryKey::Apply(id))?];
-        self.stats.compiled_calls = self.stats.compiled_calls.saturating_add(2);
         Ok(entries)
+    }
+
+    /// The direct program can retain immutable entries. Continue polling
+    /// at the same safepoints as a normal table lookup.
+    pub(crate) fn run_cached(&mut self, state_size: usize) {
+        self.poll_compiler(state_size);
+        self.stats.compiled_calls = self.stats.compiled_calls.saturating_add(1);
     }
 
     pub(crate) fn prepare(
