@@ -2869,6 +2869,71 @@ fn direct_tier_reads_the_clock_copy_that_woke_a_process() {
 }
 
 #[test]
+fn direct_scheduler_samples_signed_subscripts_on_three_bit_elements() {
+    let src = r#"`timescale 1fs/1fs
+        module Top(output wire [2:0] q, output wire [2:0] reversed);
+            bit clk;
+            bit [3:0] phase;
+            integer index;
+            logic [2:0] up [0:7], down [7:0];
+            always #1 clk = !clk;
+            always @(negedge clk) begin
+                phase = phase + 1;
+                case (phase)
+                    8: index = -1;
+                    9: index = 8;
+                   10: index = 'x;
+                   11: index = 'z;
+                   default: index = {28'b0,phase};
+                endcase
+            end
+            initial index=0;
+            always @(posedge clk) begin
+                up[index] <= phase[3] ? 3'h7 : phase[2:0];
+                down[index] <= phase[3] ? 3'h0 : ~phase[2:0];
+            end
+            assign q = up[index];
+            assign reversed = down[index];
+        endmodule"#;
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(src, std::path::Path::new("signed_element.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_tiered()
+    .unwrap();
+    assert!(sim.simulator.backend.is_direct());
+    let mut time = 0;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while sim.scheduler_stats().compiled_slots < 256 {
+        time += 256;
+        sim.run_until(time).unwrap();
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?}",
+            sim.scheduler_stats()
+        );
+    }
+    for tick in 0..24u64 {
+        sim.run_until(time + tick * 2).unwrap();
+        let phase = tick % 16;
+        for (name, inv) in [("q", 0u64), ("reversed", 7)] {
+            let want = if phase < 8 {
+                (phase ^ inv, 0u8)
+            } else {
+                (7, 7)
+            };
+            assert_eq!(
+                sim.get_four_state(sim.signal(name)),
+                (want.0.into(), want.1.into()),
+                "{name} phase {phase}"
+            );
+        }
+    }
+    assert_eq!(sim.hotspot_stats().unwrap().failed_entries, 0);
+}
+
+#[test]
 fn direct_scheduler_reads_single_bit_elements_and_rejects_missing_addresses() {
     let source = r#"`timescale 1fs/1fs
         module Top(output wire q);
