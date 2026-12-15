@@ -318,16 +318,6 @@ fn logic_gate_processes(
                 }
             }
         };
-        // A terminal's value for each instance: the bits of `count`.
-        let widen = |input: Expr, width: Option<usize>| match width {
-            Some(1) => Some(replicate(input)),
-            Some(width) if width == count => Some(Expr::Resize {
-                expr: Box::new(input),
-                width,
-                signed: false,
-            }),
-            _ => None,
-        };
         let outputs = if n_output {
             instance.terminals.len() - 1
         } else {
@@ -338,7 +328,32 @@ fn logic_gate_processes(
             let expr =
                 expression_binding::value(id, tree.declarations(), tree, session, dimensions)?;
             let width = expr_static_width(tree, &expr, dimensions);
-            widen(expr, width).ok_or_else(|| gate_width_error(gate, count, width))
+            if width == Some(1) {
+                return Ok(replicate(expr));
+            }
+            // A single primitive takes other inputs through an implicit
+            // continuous assignment to a one-bit net (IEEE 1800-2023 4.9.6).
+            // Keep the expression's signing until truncation. Resize rounds
+            // real operands before taking the low bit (6.12.1).
+            let signed = if instance.dimensions.is_empty() {
+                use semantic_types::TyData;
+                let ty =
+                    expression_types::type_of(tree, session, id, tree.declarations(), dimensions)?;
+                match session.types.data(ty) {
+                    TyData::Packed(packed) => packed.signed,
+                    TyData::Real | TyData::Shortreal => false,
+                    _ => return Err(gate_width_error(gate, count, width)),
+                }
+            } else if width == Some(count) {
+                false
+            } else {
+                return Err(gate_width_error(gate, count, width));
+            };
+            Ok(Expr::Resize {
+                expr: Box::new(expr),
+                width: count,
+                signed,
+            })
         });
         let not = |expr| Expr::Unary {
             op: UnaryOp::BitNot,
