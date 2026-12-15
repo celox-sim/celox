@@ -202,7 +202,7 @@ impl RuntimeDesign {
         self.variables.get_mut(&address).unwrap().path = vec![name];
     }
 
-    #[cfg(hotspot_jit)]
+    #[cfg(all(feature = "host-runtime", hotspot_jit))]
     pub(crate) fn resize_frame_slot(&mut self, address: AbsoluteAddr, width: usize) {
         self.semantic.state_objects.get_mut(&address).unwrap().width = width;
         self.variables.get_mut(&address).unwrap().packed_dims[0] = width;
