@@ -28,7 +28,40 @@ pub(crate) enum Compilation {
     Ready(Units),
 }
 
+// Keep the matching publisher alive from sample to publication. Usually
+// the sampled values stay in the design's private shadow slots. Only a
+// second edge before publication requires saving a separate snapshot.
+pub(super) struct Publication {
+    code: Arc<crate::backend::native::backend::HotspotCode>,
+    slots: Arc<Vec<AbsoluteAddr>>,
+    saved: Vec<(SignalRef, BigUint, BigUint)>,
+}
+
+impl Publication {
+    pub(super) fn save(&mut self, backend: &InterpBackend) {
+        self.saved.extend(self.slots.iter().map(|addr| {
+            let slot = backend.resolve_signal(addr);
+            let (data, mask) = backend.get_four_state(slot);
+            (slot, data, mask)
+        }));
+    }
+
+    pub(super) fn run(mut self, backend: &mut InterpBackend) -> Exec {
+        for (slot, data, mask) in &mut self.saved {
+            let newer = backend.get_four_state(*slot);
+            backend.set_four_state(*slot, std::mem::take(data), std::mem::take(mask));
+            (*data, *mask) = newer;
+        }
+        let result = self.code.run(backend.memory.as_mut_slice());
+        for (slot, data, mask) in self.saved {
+            backend.set_four_state(slot, data, mask);
+        }
+        result
+    }
+}
+
 pub(crate) struct Units {
+    paired: HashMap<usize, Arc<Vec<AbsoluteAddr>>>,
     services: std::collections::BTreeMap<EntryKey, Arc<Services>>,
     groups: std::collections::BTreeMap<EntryKey, Vec<Unit>>,
     schedule: Option<Box<Schedule>>,
@@ -580,8 +613,14 @@ impl Compiler<'_> {
             Op::Select(a, lsb) if lsb.checked_add(w)? <= a.width => {
                 if let Op::Read(i) = a.op
                     && let addr = self.source.addresses[i]
-                    && let Some(array) = self.layout.unpacked_arrays.get(&addr)
-                    && *lsb % array.element_width + w <= array.element_width
+                    && self.layout.widths[&addr] == a.width
+                    && self.layout.unpacked_arrays.get(&addr).map_or(
+                        // A narrow lane of a very wide packed bus is a
+                        // direct load. Materializing the entire source would
+                        // exceed the expression width limit.
+                        a.width > 4096,
+                        |array| *lsb % array.element_width + w <= array.element_width,
+                    )
                 {
                     I::Load(r, stable(addr), Static(*lsb), w)
                 } else {
@@ -1148,6 +1187,7 @@ impl Job {
             ..compiler()
         };
         let mut units = Units {
+            paired: Default::default(),
             services: Default::default(),
             groups: Default::default(),
             schedule: None,
@@ -1203,37 +1243,46 @@ impl Job {
                 return (units, None);
             }
             let event = runtime.design.events.ordered_events[id];
+            // The scheduler and the direct time loop share exactly the
+            // same sample and publish entries. A different domain or a
+            // feedback group cannot force this one through per-write calls.
+            let transition = compiler().edge(id, domain, UpdateEntry::Transition);
+            let needs_transition = transition.is_none();
+            if let Some(body) = transition {
+                if !body.is_empty() {
+                    units.groups.insert(EntryKey::EvalApply(id), body.clone());
+                }
+                if let Some(slots) = self.source.shadows.get(id)
+                    && let Some(sample) = compiler().edge(id, domain, UpdateEntry::Sample)
+                    && let Some(publish) = compiler().edge(id, domain, UpdateEntry::Publish)
+                {
+                    if !sample.is_empty() && !publish.is_empty() && !slots.is_empty() {
+                        units.paired.insert(id, Arc::new(slots.clone()));
+                        units.groups.insert(EntryKey::EvalOnly(id), sample.clone());
+                        units.groups.insert(EntryKey::Apply(id), publish.clone());
+                    }
+                    if complete {
+                        let entries = sir.updates.events.entry(event).or_default();
+                        entries.set(UpdateEntry::Transition, body);
+                        entries.set(UpdateEntry::Sample, sample);
+                        entries.set(UpdateEntry::Publish, publish);
+                    }
+                    if units.paired.contains_key(&id) || domain.is_empty() {
+                        continue;
+                    }
+                }
+            }
+            complete = false;
             let mut sample = linked();
             for s in domain.iter() {
                 sample.runtime_statement(s, true);
             }
-            units.link(EntryKey::EvalOnly(id), sample);
-            for at in [
-                UpdateEntry::Transition,
-                UpdateEntry::Sample,
-                UpdateEntry::Publish,
-            ] {
-                if !complete && at != UpdateEntry::Transition {
-                    break;
-                }
-                let Some(body) = compiler().edge(id, domain, at) else {
-                    if at == UpdateEntry::Transition {
-                        let sample = EntryKey::EvalOnly(id);
-                        let entry = EntryKey::EvalApply(id);
-                        if let Some(code) = units.groups.get(&sample) {
-                            units.groups.insert(entry, code.clone());
-                            units
-                                .services
-                                .insert(entry, units.services[&sample].clone());
-                        }
-                    }
-                    complete = false;
-                    break;
-                };
-                if at == UpdateEntry::Transition && !body.is_empty() {
-                    units.groups.insert(EntryKey::EvalApply(id), body.clone());
-                }
-                sir.updates.events.entry(event).or_default().set(at, body);
+            let key = EntryKey::EvalOnly(id);
+            units.link(key, sample);
+            if needs_transition && let Some(code) = units.groups.get(&key) {
+                let entry = EntryKey::EvalApply(id);
+                units.groups.insert(entry, code.clone());
+                units.services.insert(entry, units.services[&key].clone());
             }
         }
         for id in 0..self.kernels.len() {
@@ -1383,7 +1432,30 @@ impl InterpBackend {
         let Compilation::Ready(units) = state else {
             unreachable!()
         };
-        if let Some(code) = runtime.prepare(key, self.memory.len_words() * 8) {
+        let size = self.memory.len_words() * 8;
+        if let EntryKey::EvalOnly(id) = key
+            && let Some(slots) = units.paired.get(&id)
+        {
+            debug_assert!(self.emit_triggers);
+            // Never sample into shadows until their publisher is available.
+            let [sample, code] = match runtime.prepare_edge(id, size) {
+                Ok(pair) => pair,
+                Err(missing) => {
+                    runtime.submit_direct(missing, &mut units.groups);
+                    return None;
+                }
+            };
+            let result = sample.run(self.memory.as_mut_slice());
+            if result.is_ok() {
+                program.domains[id].native = Some(Publication {
+                    code: code.clone(),
+                    slots: slots.clone(),
+                    saved: Vec::new(),
+                });
+            }
+            return Some(result);
+        }
+        if let Some(code) = runtime.prepare(key, size) {
             if let Some(services) = units.services.get(&key) {
                 let services = services.clone();
                 let code = code.clone();

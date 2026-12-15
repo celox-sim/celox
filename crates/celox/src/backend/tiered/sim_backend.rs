@@ -210,6 +210,13 @@ impl SimBackend for TieredBackend {
         }
     }
 
+    fn process_active_writes(&self, index: usize) -> Option<Vec<SignalRef>> {
+        match &self.phase {
+            Phase::Interpreting(Some(interp)) => interp.process_active_writes(index),
+            _ => None,
+        }
+    }
+
     fn run_process(&mut self, index: usize) -> Result<(), SimulatorErrorCode> {
         self.maybe_promote();
         self.maybe_upgrade();

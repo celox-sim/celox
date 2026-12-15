@@ -26,6 +26,13 @@ pub struct ResolvedSchedule<B: SimBackend> {
     /// The description of each process by activation: a kernel's, which
     /// the activations it spawns share.
     pub(crate) processes: Vec<std::sync::Arc<ProcessRefs>>,
+    /// For large static wait sets, map a single write to the kernels
+    /// that can observe it. Offsets narrow the search; terms still check
+    /// the exact signal and the currently armed site.
+    pub(crate) waits_by_offset: Option<FxHashMap<usize, Vec<usize>>>,
+    /// Possible listeners for each kernel's active-region writes.
+    /// None requires a scan, an empty list includes pure NBA producers.
+    pub(crate) wait_listeners: Vec<Option<Vec<usize>>>,
     /// The kernels of program instances, in declaration order.
     pub(crate) program_processes: Vec<usize>,
     /// The `iff` gate of each term by process, wait site and term; empty
@@ -433,6 +440,50 @@ impl<B: SimBackend> ResolvedSchedule<B> {
             .map(std::sync::Arc::new)
             .collect();
 
+        // Gates and expression probes can read signals other than the
+        // term itself. Keep their full, ordered evaluation.
+        let waits_by_offset = (processes.len() >= 32
+            && wait_gates.is_empty()
+            && processes.iter().all(|p| {
+                p.frame.as_ref().is_none_or(|frame| {
+                    frame.event_probes.is_empty()
+                        && p.wait_sites.iter().flatten().all(|term| {
+                            !frame.locals.contains(&term.signal)
+                                && !frame.private.contains(&term.signal)
+                        })
+                })
+            }))
+        .then(|| {
+            let mut index = FxHashMap::<usize, Vec<usize>>::default();
+            for (id, process) in processes.iter().enumerate() {
+                for term in process.wait_sites.iter().flatten() {
+                    let users = index.entry(term.signal.offset).or_default();
+                    if users.last() != Some(&id) {
+                        users.push(id);
+                    }
+                }
+            }
+            index
+        });
+
+        let mut wait_listeners = Vec::new();
+        if let Some(index) = &waits_by_offset {
+            for id in 0..processes.len() {
+                let listeners = backend.process_active_writes(id).map(|writes| {
+                    let mut readers = Vec::new();
+                    for signal in writes {
+                        if let Some(ids) = index.get(&signal.offset) {
+                            readers.extend_from_slice(ids);
+                        }
+                    }
+                    readers.sort_unstable();
+                    readers.dedup();
+                    readers
+                });
+                wait_listeners.push(listeners);
+            }
+        }
+
         let combinational_derived = if events.combinational_derived.is_empty() {
             Vec::new()
         } else {
@@ -507,6 +558,8 @@ impl<B: SimBackend> ResolvedSchedule<B> {
                 .map(|(index, _)| index)
                 .collect(),
             processes,
+            waits_by_offset,
+            wait_listeners,
             wait_gates,
             gated_writes,
             counted,

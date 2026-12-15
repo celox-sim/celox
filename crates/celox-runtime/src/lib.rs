@@ -78,9 +78,17 @@ impl SignalArrayLayout {
         self.element_count * self.element_stride
     }
 
+    /// The logical value can be read directly when no bits separate elements.
+    fn contiguous(&self) -> bool {
+        self.element_width == self.element_stride * 8
+    }
+
     /// The packed logical value of the plane stored in `plane`, element 0 in
     /// the lowest bits, without per-element padding. Linear in the plane size.
     pub fn gather(&self, plane: &[u8]) -> num_bigint::BigUint {
+        if self.contiguous() {
+            return num_bigint::BigUint::from_bytes_le(&plane[..self.element_extent()]);
+        }
         let element_bytes = self.element_width.div_ceil(8);
         let mut packed = vec![0u8; (self.element_count * self.element_width).div_ceil(8) + 1];
         for index in 0..self.element_count {
@@ -103,6 +111,13 @@ impl SignalArrayLayout {
     /// past the element are left alone. Linear in the plane size.
     pub fn scatter(&self, plane: &mut [u8], value: &num_bigint::BigUint) {
         let packed = value.to_bytes_le();
+        if self.contiguous() {
+            let dest = &mut plane[..self.element_extent()];
+            let len = packed.len().min(dest.len());
+            dest[..len].copy_from_slice(&packed[..len]);
+            dest[len..].fill(0);
+            return;
+        }
         let byte_at = |first: usize| {
             let (start, shift) = (first / 8, first % 8);
             let low = packed.get(start).copied().unwrap_or(0);

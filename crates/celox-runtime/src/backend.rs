@@ -152,6 +152,14 @@ pub trait SimBackend {
     /// Apply (commit) an already-evaluated FF domain.
     fn apply_ff_at(&mut self, event: Self::Event) -> Result<(), SimulatorErrorCode>;
 
+    /// All shared signals this kernel can write before NBA publication.
+    /// Return None for unknown effects, including calls and host requests.
+    /// The runtime asks once when indexing a static set of waits.
+    #[doc(hidden)]
+    fn process_active_writes(&self, _index: usize) -> Option<Vec<SignalRef>> {
+        None
+    }
+
     /// Run process kernel `index` until it suspends or ends. The kernel
     /// reports how it returned in its control slots. Backends without
     /// process kernels reject the call.
