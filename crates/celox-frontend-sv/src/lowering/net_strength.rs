@@ -427,3 +427,36 @@ pub(super) fn channel<A: std::hash::Hash + Eq + Clone>(
     };
     planes.pack((low, high), 1)
 }
+
+/// Combine the contributions from connected net ports without converting
+/// them to ordinary values at a module boundary (23.3.3, 28.12).
+pub(super) fn combine_ranges(
+    arena: &mut SLTNodeArena<SourceVarId>,
+    ranges: &[(NodeId, usize)],
+    width: usize,
+) -> Result<NodeId, sv::AnalyzerError> {
+    let mut builder = Planes { arena, width };
+    let Some((&(node, offset), others)) = ranges.split_first() else {
+        return builder.node(SLTNode::Constant(
+            BigUint::from_bytes_le(&vec![0x87; width]),
+            BigUint::default(),
+            width * 8,
+            false,
+        ));
+    };
+    if others.is_empty() {
+        if offset == 0 && celox_slt::get_width(node, builder.arena) == width * 8 {
+            return Ok(node);
+        }
+        return builder.node(SLTNode::Slice {
+            expr: node,
+            access: BitAccess::new(offset * 8, (offset + width) * 8 - 1),
+        });
+    }
+    let mut result = builder.unpack(node, offset, width)?;
+    for &(node, offset) in others {
+        let driver = builder.unpack(node, offset, width)?;
+        result = builder.combine(result, driver)?;
+    }
+    builder.pack(result, width)
+}

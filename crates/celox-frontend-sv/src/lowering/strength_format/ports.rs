@@ -3,6 +3,8 @@
 //! receiving scope starts a new drive and ends this traversal.
 use super::*;
 
+pub(in crate::lowering) mod shared;
+
 pub(super) fn net_names(module: &sv::ir::Module) -> HashSet<&str> {
     module
         .ports()
@@ -43,13 +45,78 @@ pub(in crate::lowering) fn input_parts(
     output_lvalue_accesses(expr, variables, names, constants, parameter_types)
 }
 
+/// Allocate the same unsigned two-state sample as `register` for a net
+/// discovered after procedural lowering. Each bit holds a byte of strength.
+fn register_sample(
+    owner: ModuleId,
+    module: &mut LoweredSvModule,
+    name: &str,
+    next_ids: &mut HashMap<ModuleId, SourceVarId>,
+) -> Result<Option<SourceVarId>, sv::AnalyzerError> {
+    let hidden = sample(name);
+    if module.signal_names.contains_key(&hidden) {
+        return Ok(None);
+    }
+    let Some(signal) = module.signal_names.get(name) else {
+        return Ok(None);
+    };
+    let width = module.variables[signal]
+        .width
+        .checked_mul(8)
+        .ok_or_else(|| {
+            procedural::unsupported("net strength storage exceeds addressable memory")
+        })?;
+    let variable = SvVariable {
+        float: None,
+        value_kind: celox_design::ValueKind::Bits,
+        path: vec![hidden.clone()],
+        width,
+        signed: false,
+        is_4state: false,
+        is_unpacked_struct: false,
+        union_default: None,
+        packed_ranges: vec![(width as i128 - 1, 0)],
+        array_dims: Vec::new(),
+        unpacked_ranges: Vec::new(),
+        domain_kind: DomainKind::Other,
+        kind: VariableKind::Variable,
+        type_kind: PortTypeKind::Bit,
+        source: None,
+        hidden: false,
+        force_control: None,
+        sampled_from: None,
+        history_of: None,
+        activation_scratch: false,
+    };
+    let next = next_ids.entry(owner).or_insert_with(|| {
+        SourceVarId(module.variables.keys().map(|v| v.0).max().unwrap_or(0) + 1)
+    });
+    let id = next_var_id(next);
+    module
+        .sim_module
+        .variables
+        .insert(id, variable.to_symbolic_variable());
+    module.variables.insert(id, variable);
+    module.signal_names.insert(hidden, id);
+    Ok(Some(id))
+}
+
 /// All specializations are known here, before their continuous drivers
-/// are lowered. Follow only the nets whose strengths are observed.
+/// are lowered. Shared nets need strength for resolution even without `%v`.
 pub(in crate::lowering) fn propagate<'a>(
     ids: &HashMap<LoweredSvModuleKey, ModuleId>,
     modules: &mut HashMap<ModuleId, LoweredSvModule>,
     references: impl Iterator<Item = (&'a ModuleId, &'a Vec<hierarchy::HierarchicalReference>)>,
+    shared: &HashSet<(ModuleId, SourceVarId)>,
 ) -> Result<(), sv::AnalyzerError> {
+    let mut next_ids = HashMap::default();
+    let mut shared: Vec<_> = shared.iter().copied().collect();
+    shared.sort_unstable_by_key(|(owner, id)| (owner.0, id.0));
+    for (owner, id) in shared {
+        let module = modules.get_mut(&owner).unwrap();
+        let name = module.variables[&id].path[0].clone();
+        register_sample(owner, module, &name, &mut next_ids)?;
+    }
     let mut pending = Vec::new();
     for (&owner, module) in modules.iter() {
         for (name, &id) in module.signal_names.iter() {
@@ -140,38 +207,15 @@ pub(in crate::lowering) fn propagate<'a>(
     }
     drop(nets);
     pending.sort_unstable_by_key(|(owner, _, id)| (owner.0, id.0));
-    while let Some((owner, name, id)) = pending.pop() {
+    while let Some((owner, name, _)) = pending.pop() {
         let Some(upstream) = sources.remove(&(owner, name)) else {
             continue;
         };
-        let template = modules[&owner].variables[&id].clone();
         for (source, name) in upstream {
             let module = modules.get_mut(&source).unwrap();
-            let hidden = sample(&name);
-            if module.signal_names.contains_key(&hidden) {
-                continue;
+            if let Some(id) = register_sample(source, module, &name, &mut next_ids)? {
+                pending.push((source, name, id));
             }
-            let Some(signal) = module.signal_names.get(&name) else {
-                continue;
-            };
-            let width = module.variables[signal]
-                .width
-                .checked_mul(8)
-                .ok_or_else(|| {
-                    procedural::unsupported("net strength storage exceeds addressable memory")
-                })?;
-            let mut variable = template.clone();
-            variable.path = vec![hidden.clone()];
-            variable.width = width;
-            variable.packed_ranges = vec![(width as i128 - 1, 0)];
-            let id = SourceVarId(module.variables.keys().map(|v| v.0).max().unwrap_or(0) + 1);
-            module
-                .sim_module
-                .variables
-                .insert(id, variable.to_symbolic_variable());
-            module.variables.insert(id, variable);
-            module.signal_names.insert(hidden, id);
-            pending.push((source, name, id));
         }
     }
     Ok(())
@@ -348,6 +392,7 @@ pub(in crate::lowering) fn complete(
     modules: &mut HashMap<ModuleId, SimModule>,
     lowered: &HashMap<ModuleId, LoweredSvModule>,
     four_state: bool,
+    shared: &HashSet<(ModuleId, SourceVarId)>,
 ) -> Result<(), ParserError> {
     for (owner, module) in modules.iter_mut() {
         let info = &lowered[owner];
@@ -417,6 +462,12 @@ pub(in crate::lowering) fn complete(
         let mut remaining: Vec<_> = remaining.into_iter().collect();
         remaining.sort_unstable_by_key(|(target, _)| target.0);
         for (target, (id, width, mut ranges)) in remaining {
+            // Shared wires get HiZ for missing drives when the contributions
+            // from all connected ports are joined. Reading their visible
+            // value here would feed the resolved bus back into itself.
+            if shared.contains(&(*owner, id)) {
+                continue;
+            }
             let name = &info.variables[&id].path[0];
             let control = |role| {
                 info.signal_names

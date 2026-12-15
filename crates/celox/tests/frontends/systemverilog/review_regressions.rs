@@ -2309,25 +2309,28 @@ fn rejects_child_outputs_connected_to_parameters() {
     );
 }
 
-/// The implicit net `w` is a `wire` (IEEE 1800-2023 6.10), whose drivers
-/// below instances stay rejected as those of a declared one are.
+/// The implicit net `w` is a `wire` (IEEE 1800-2023 6.10). Its consumer
+/// observes the value resolved from both child outputs.
 #[test]
-fn rejects_multiple_child_outputs_driving_an_implicit_net() {
-    let error = cranelift_build_error(
-        r#"
-        module Source(output wire y); assign y = 1'b1; endmodule
+fn resolves_multiple_child_outputs_driving_an_implicit_net() {
+    let source = r#"
+        module Source(input wire d, output wire y); assign y = d; endmodule
         module Sink(input logic a, output logic y); assign y = a; endmodule
-        module Top(output logic out);
-            Source first(.y(w));
-            Source second(.y(w));
+        module Top(input wire a, output logic out);
+            Source first(.d(a), .y(w));
+            Source second(.d(1'b1), .y(w));
             Sink sink(.a(w), .y(out));
         endmodule
-        "#,
-    );
-    assert!(
-        error.contains("multiple net drivers for `w`"),
-        "unexpected error: {error}"
-    );
+    "#;
+    let mut sim = Simulator::from_sv_sources(vec![(source, Path::new("implicit.sv"))], "Top")
+        .four_state(true)
+        .build_cranelift()
+        .unwrap();
+    let (a, out) = (sim.signal("a"), sim.signal("out"));
+    sim.modify(|io| io.set(a, 0u8)).unwrap();
+    assert_eq!(sim.get_four_state(out), (1u8.into(), 1u8.into()));
+    sim.modify(|io| io.set(a, 1u8)).unwrap();
+    assert_eq!(sim.get_four_state(out), (1u8.into(), 0u8.into()));
 }
 
 #[test]
@@ -5024,19 +5027,18 @@ fn expands_function_calls_in_child_input_connections() {
 }
 
 #[test]
-fn rejects_inout_nets_with_several_drivers() {
-    // Both sides of an inout connection are one net (IEEE 1800-2023 23.3.3);
-    // resolving several drivers of it is not supported yet.
+fn resolves_inout_nets_with_several_drivers() {
+    // Both sides of an inout connection are one net (IEEE 1800-2023 23.3.3).
     let pad = r#"
-        module Pad(input logic oe, inout wire io); assign io = oe ? 1'b1 : 1'bz; endmodule
-        module Pass(input logic oe, inout wire io); Pad pad(.oe(oe), .io(io)); endmodule
+        module Pad(input logic oe, d, inout wire io); assign io = oe ? d : 1'bz; endmodule
+        module Pass(input logic oe, inout wire io); Pad pad(.oe(oe), .d(1'b1), .io(io)); endmodule
     "#;
     for top in [
         // Two children drive the net.
         r#"module Top(input logic a, b, output wire y);
                wire w;
-               Pad left(.oe(a), .io(w));
-               Pad right(.oe(b), .io(w));
+               Pad left(.oe(a), .d(1'b0), .io(w));
+               Pad right(.oe(b), .d(1'b1), .io(w));
                assign y = w;
            endmodule"#,
         // The parent and a child below a pass-through module drive the net.
@@ -5047,34 +5049,67 @@ fn rejects_inout_nets_with_several_drivers() {
                assign y = w;
            endmodule"#,
         // A child output and a child inout drive the net.
-        r#"module Source(output logic y); assign y = 1'b0; endmodule
-           module Top(input logic a, output wire y);
+        r#"module Source(input logic oe, output wire y); assign y = oe ? 1'b0 : 1'bz; endmodule
+           module Top(input logic a, b, output wire y);
+               tri w;
+               Source source(.oe(a), .y(w));
+               Pad pad(.oe(b), .d(1'b1), .io(w));
+               assign y = w;
+           endmodule"#,
+        // Two drivers inside the child feed its inout port.
+        r#"module Block(input logic a, b, inout wire io);
+               assign io = a ? 1'b0 : 1'bz;
+               Pad pad(.oe(b), .d(1'b1), .io(io));
+           endmodule
+           module Top(input logic a, b, output wire y);
                wire w;
-               Source source(.y(w));
-               Pad pad(.oe(a), .io(w));
+               Block block(.a(a), .b(b), .io(w));
                assign y = w;
            endmodule"#,
     ] {
-        let error = cranelift_build_error(&format!("{pad}{top}"));
-        assert!(error.contains("multiple net drivers for `w`"), "{error}");
+        let source = format!("{pad}{top}");
+        let mut sim =
+            Simulator::from_sv_sources(vec![(source.as_str(), Path::new("inout.sv"))], "Top")
+                .four_state(true)
+                .build_cranelift()
+                .unwrap();
+        let (a, b, y) = (sim.signal("a"), sim.signal("b"), sim.signal("y"));
+        for (left, right, value, mask) in [
+            (0u8, 0u8, 0u8, 1u8),
+            (1, 0, 0, 0),
+            (1, 1, 1, 1),
+            (0, 1, 1, 0),
+        ] {
+            sim.modify(|io| {
+                io.set(a, left);
+                io.set(b, right);
+            })
+            .unwrap();
+            assert_eq!(
+                sim.get_four_state(y),
+                (value.into(), mask.into()),
+                "{top}: a={left}, b={right}"
+            );
+        }
     }
-    // A driver of the net inside the child and one on the parent's side of
-    // an inout port of the child.
+}
+
+#[test]
+fn rejects_variable_output_driving_a_shared_inout_net() {
+    // A variable output requires a separate assignment at the port boundary.
     let error = cranelift_build_error(
         r#"
         module Pad(input logic oe, inout wire io); assign io = oe ? 1'b1 : 1'bz; endmodule
-        module Block(input logic a, b, inout wire io);
-            assign io = a ? 1'b0 : 1'bz;
-            Pad pad(.oe(b), .io(io));
-        endmodule
-        module Top(input logic a, b, output wire y);
+        module Source(output logic y); assign y = 1'b0; endmodule
+        module Top(input logic a, output wire y);
             wire w;
-            Block block(.a(a), .b(b), .io(w));
+            Source source(.y(w));
+            Pad pad(.oe(a), .io(w));
             assign y = w;
         endmodule
     "#,
     );
-    assert!(error.contains("multiple net drivers for `io`"), "{error}");
+    assert!(error.contains("multiple net drivers for `w`"), "{error}");
 }
 
 #[test]
