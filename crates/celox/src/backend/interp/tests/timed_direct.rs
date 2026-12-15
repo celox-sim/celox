@@ -1657,3 +1657,79 @@ fn direct_unaligned_wire_copy_keeps_both_planes_and_clears_unknowns_for_bit() {
         assert_eq!(sim.get(sim.signal("known")), known);
     }
 }
+
+#[test]
+fn direct_cached_selections_follow_mask_only_changes_and_restored_memory() {
+    let wires = (0..80)
+        .map(|n| format!("wire w{n}; assign w{n} = bus[{n}];\n"))
+        .collect::<String>();
+    let mut sim = simulation(&format!(
+        "`timescale 1ns/1ns
+        module tb;
+            logic [127:0] bus;
+            logic [31:0] mem [0:2047];
+            logic [11:0] addr;
+            wire [31:0] value;
+            wire [63:0] lane;
+            wire [63:0] copy;
+            wire nested;
+            assign value = mem[addr];
+            assign lane = bus[122:59];
+            assign copy = lane;
+            assign nested = bus[59] ^ bus[122];
+            {wires}
+            initial begin
+                bus = '0; addr = 17; mem[17] = 1; mem[18] = 2;
+                #1; bus[58] = 1; mem[18] = 3;
+                #1; bus[59] = 1'bz; mem[17][0] = 1'bx;
+                #1; bus[59] = 1'bx; mem[17][0] = 1'bz;
+                #1; bus[59] = 1; bus[122] = 1; addr = 18;
+                #1; bus[122] = 0; addr = 'x;
+                #1; bus[59] = 0; addr = 2048;
+                #1; addr = 17; mem[17] = 5;
+            end
+        endmodule"
+    ));
+    sim.run_until(1).unwrap();
+    let saved = sim.checkpoint().unwrap();
+    for _ in 0..2 {
+        for (t, (payload, mask)) in [
+            (1u32, 0u32),
+            (1, 1),
+            (0, 1),
+            (3, 0),
+            (u32::MAX, u32::MAX),
+            (u32::MAX, u32::MAX),
+            (5, 0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            sim.run_until((t + 1) as u64).unwrap();
+            let (data, unknown) = sim.get_four_state(sim.signal("bus"));
+            let lane = |bits: BigUint| (bits >> 59usize) & BigUint::from(u64::MAX);
+            assert_eq!(
+                sim.get_four_state(sim.signal("copy")),
+                (lane(data.clone()), lane(unknown.clone()))
+            );
+            assert_eq!(
+                sim.get_four_state(sim.signal("w59")),
+                (
+                    u8::from(data.bit(59)).into(),
+                    u8::from(unknown.bit(59)).into()
+                )
+            );
+            assert_eq!(
+                sim.get_four_state(sim.signal("value")),
+                (payload.into(), mask.into()),
+                "step {t}"
+            );
+            let x = u8::from(matches!(t, 1 | 2));
+            assert_eq!(
+                sim.get_four_state(sim.signal("nested")),
+                ((x | u8::from(t == 4)).into(), x.into())
+            );
+        }
+        sim.restore(&saved).unwrap();
+    }
+}

@@ -1152,18 +1152,8 @@ pub(super) fn read_lane(
     width: usize,
 ) -> Option<(u64, u64)> {
     let (signal, offset, plane) = locate_lane(signal, bit, width)?;
-    // Every lane spans at most two aligned storage words. Keep the
-    // offset within an array element separate from the plane stride.
     let image = backend.memory.as_slice();
-    let read = |base: usize| {
-        let byte = base + offset / 8;
-        let shift = byte % 8 * 8 + offset % 8;
-        let mut bits = u64::from_le(image[byte / 8]) >> shift;
-        if shift + width > 64 {
-            bits |= u64::from_le(image[byte / 8 + 1]) << (64 - shift);
-        }
-        bits & narrow_mask(width)
-    };
+    let read = |base: usize| read_lane_plane(image, base + offset / 8, offset % 8, width);
     let data = read(signal.offset);
     let mask = if backend.four_state && signal.is_4state {
         read(signal.offset + plane)
@@ -1171,6 +1161,17 @@ pub(super) fn read_lane(
         0
     };
     Some((data, mask))
+}
+
+// Every narrow lane spans at most two aligned storage words.
+#[inline(always)]
+fn read_lane_plane(image: &[u64], byte: usize, bit: usize, width: usize) -> u64 {
+    let shift = byte % 8 * 8 + bit;
+    let mut bits = u64::from_le(image[byte / 8]) >> shift;
+    if shift + width > 64 {
+        bits |= u64::from_le(image[byte / 8 + 1]) << (64 - shift);
+    }
+    bits & narrow_mask(width)
 }
 
 impl Eval<'_> {
@@ -1360,7 +1361,7 @@ impl Eval<'_> {
                 bits >> skip
             }));
         }
-        let mut value = self.expr(rhs)?;
+        let mut value = self.expr_general(rhs)?;
         if skip != 0 {
             value.payload >>= skip;
             value.mask >>= skip;
@@ -1650,9 +1651,33 @@ impl Eval<'_> {
             {
                 u64::from(unknown == (*op == BinaryOp::EqCase))
             }
+            // Match the general evaluator's short-circuit rules. The
+            // skipped operand need not be a word or even a pure expression.
+            Op::Binary(BinaryOp::LogicAnd, a, b) => {
+                u64::from(self.word(a)? != 0 && self.word(b)? != 0)
+            }
+            Op::Binary(BinaryOp::LogicOr, a, b) => {
+                u64::from(self.word(a)? != 0 || self.word(b)? != 0)
+            }
             Op::Binary(op, a, b) => {
                 let lhs = self.word(a)?;
                 let rhs = self.word(b)?;
+                // word() already masked each operand. No promotion or
+                // result truncation is needed for equal-width bitwise ops.
+                match op {
+                    BinaryOp::Eq => return Some(u64::from(lhs == rhs)),
+                    BinaryOp::Ne => return Some(u64::from(lhs != rhs)),
+                    BinaryOp::And if a.width == b.width && e.width == a.width => {
+                        return Some(lhs & rhs);
+                    }
+                    BinaryOp::Or if a.width == b.width && e.width == a.width => {
+                        return Some(lhs | rhs);
+                    }
+                    BinaryOp::Xor if a.width == b.width && e.width == a.width => {
+                        return Some(lhs ^ rhs);
+                    }
+                    _ => {}
+                }
                 if self.backend.four_state
                     && rhs == 0
                     && matches!(
@@ -1724,6 +1749,12 @@ impl Eval<'_> {
         {
             return Ok(SIRValue::new(value));
         }
+        self.expr_general(e)
+    }
+
+    // Callers that already tried word() can enter here without walking
+    // the same expression twice when an operand contains X or Z.
+    fn expr_general(&mut self, e: &Expr) -> Exec<SIRValue> {
         use crate::interpreter::{alu_binary, alu_unary, eval_mux};
         let w = e.width;
         Ok(match &e.op {
@@ -2246,7 +2277,10 @@ impl Eval<'_> {
         if let Some(v) = self.word(e) {
             return Ok(v != 0);
         }
-        Ok(crate::interpreter::logic_truth(&self.expr(e)?, e.width))
+        Ok(crate::interpreter::logic_truth(
+            &self.expr_general(e)?,
+            e.width,
+        ))
     }
 
     fn emit(&mut self, site: usize, exprs: &[Expr]) -> Exec {
@@ -2432,7 +2466,7 @@ impl Eval<'_> {
                 if let Some(value) = self.word(e) {
                     self.backend.set(self.signals[*i], value);
                 } else {
-                    let value = self.expr(e)?;
+                    let value = self.expr_general(e)?;
                     self.store(*i, value);
                 }
             }
@@ -2673,17 +2707,22 @@ impl Program {
                 .peek()
                 .map_or(self.comb.len(), |(_, group)| group.range.start);
             while let Some(index) = self.cache.next(cursor, end) {
-                let copied = self.cache.copy_scalar(index, eval.backend);
-                if copied || eval.combinational(index, &self.comb[index])? {
-                    #[cfg(hotspot_jit)]
-                    {
-                        evaluated += 1;
-                    }
-                    if !copied {
-                        self.cache.completed(index, eval.backend);
-                    }
-                }
                 cursor = index + 1;
+                let stmt = &self.comb[index];
+                let copied = self.cache.copy_wire(index, eval.backend);
+                if !copied
+                    && (self.cache.unchanged_memory(index, stmt, &mut eval)?
+                        || !eval.combinational(index, stmt)?)
+                {
+                    continue;
+                }
+                #[cfg(hotspot_jit)]
+                {
+                    evaluated += 1;
+                }
+                if !copied {
+                    self.cache.completed(index, eval.backend);
+                }
             }
             let Some((id, group)) = groups.next() else {
                 break;
