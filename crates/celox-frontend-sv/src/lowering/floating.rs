@@ -2,6 +2,8 @@
 use super::*;
 use celox_sir::{FloatBinaryOp as FB, FloatPrecision as FP, FloatUnaryOp as FU};
 
+mod wide;
+
 type Value = (NodeId, HashSet<VarAtomBase<SourceVarId>>);
 
 pub(super) fn precision(
@@ -208,6 +210,9 @@ pub(super) fn convert<A: std::hash::Hash + Eq + Clone>(
         (Some(a), Some(b)) => (a, FU::Convert { to: b }),
         (None, Some(p)) => {
             let width = celox_slt::get_width(node, arena);
+            if width > 64 {
+                return wide::from_integer(arena, node, width, signed, p);
+            }
             (
                 p,
                 if signed {
@@ -217,6 +222,7 @@ pub(super) fn convert<A: std::hash::Hash + Eq + Clone>(
                 },
             )
         }
+        (Some(p), None) if width > 64 => return wide::to_integer(arena, node, p, width, round),
         (Some(p), None) => (
             p,
             if signed {
