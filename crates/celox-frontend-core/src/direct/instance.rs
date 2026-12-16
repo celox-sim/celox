@@ -3,7 +3,7 @@
 
 use super::*;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Instance {
     pub path: Vec<(String, usize)>,
     pub name: String,
