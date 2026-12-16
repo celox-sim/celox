@@ -1,3 +1,6 @@
-Replay #6000 on the corrected testbench ordering in #5999.
+Revision history for #6000:
 
-Sync the remaining performance changes after #5998 and its dependencies landed.
+rev 2 (rebase) 2026-12-16 19:41 UTC — Replay #6000 on the corrected testbench ordering in #5999.  Sync the remaining performance changes after #5998 and its dependencies landed.
+rev 1 (initial) 2026-12-16 19:41 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6000,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"56aaa53aca296aa51eccd4be169228337578792d","timestamp_iso":"2026-12-16T19:41:27Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"56aaa53aca296aa51eccd4be169228337578792d","new_sha":"bcb07a7bd263f77e784b0867e288599b655daa55","timestamp_iso":"2026-12-16T19:41:27Z","reason":"Replay #6000 on the corrected testbench ordering in #5999.\n\nSync the remaining performance changes after #5998 and its dependencies landed.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/56aaa53aca296aa51eccd4be169228337578792d...bcb07a7bd263f77e784b0867e288599b655daa55"}]} -->
