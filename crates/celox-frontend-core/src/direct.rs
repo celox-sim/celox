@@ -21,7 +21,7 @@ pub use instance::Instance;
 pub const URANDOM_MULTIPLIER: u32 = 1_664_525;
 pub const URANDOM_INCREMENT: u32 = 1_013_904_223;
 
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct Plan {
     /// A synthetic parent for independent top modules has no user-visible name.
     pub hidden_root: bool,
@@ -72,7 +72,7 @@ pub struct Plan {
     pub call_writes: Vec<usize>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Function {
     pub locals: Vec<usize>,
     pub result: Option<usize>,
@@ -81,7 +81,7 @@ pub struct Function {
 
 /// Control flow within a synchronous call. A return crosses all enclosing
 /// loops, while break and continue belong to the innermost loop only.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum FunctionStep {
     Execute(Stmt),
     Named(u64, Vec<Self>),
@@ -149,7 +149,7 @@ impl FunctionStep {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Frame {
     pub signed_random: Option<usize>,
     pub observe_writes: bool,
@@ -163,7 +163,7 @@ pub struct Frame {
     pub seed: u32,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Process {
     /// Source process index for the portable SystemVerilog process layout.
     pub sv_index: Option<usize>,
@@ -229,7 +229,7 @@ impl Process {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Action {
     /// Skip the following display body during normal execution. The
     /// scheduler resumes at the body in the postponed region.
@@ -304,7 +304,7 @@ pub enum Sample<T> {
 }
 
 /// A continuation serviced by the host's cycle-based testbench runner.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Request {
     Resource(Box<ResourceCall>),
     NonProgressingLoop,
@@ -342,14 +342,14 @@ pub enum Request {
 }
 
 /// The host owns these resources across all processes of one instance.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct ResourceCall {
     pub handle: String,
     pub method: ResourceMethod,
     pub ret: Option<celox_testbench::TestbenchTarget<usize, Expr>>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum ResourceMethod {
     Queue {
         op: celox_testbench::QueueOp,
