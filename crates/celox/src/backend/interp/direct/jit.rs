@@ -158,8 +158,46 @@ struct ProcessEntry {
     assertion_resume: Option<usize>,
 }
 
+// The delay slot is private, two-state and zero at this event control.
+// A staged entry borrows it for the site mask. Restore it before any
+// scheduler observation, just as for a single process.
+#[cfg(target_arch = "x86_64")]
+fn take_staged_sites(memory: &mut MemoryImage, delay: SignalRef) -> u64 {
+    let bits = read_lane_plane(
+        memory.as_slice(),
+        delay.offset,
+        0,
+        celox_design::PROCESS_DELAY_WIDTH,
+    );
+    if bits != 0 {
+        memory.write_bytes(delay.offset, &0u64.to_le_bytes());
+    }
+    bits
+}
+
 #[cfg(target_arch = "x86_64")]
 impl Kernel {
+    fn at_staged_wait(&self, image: &[u64]) -> bool {
+        read_lane_plane(
+            image,
+            self.resume.offset,
+            0,
+            celox_design::PROCESS_RESUME_WIDTH,
+        ) == 1
+            && read_lane_plane(
+                image,
+                self.status.offset,
+                0,
+                celox_design::PROCESS_STATUS_WIDTH,
+            ) == u64::from(ProcessStatus::Wait.code())
+            && read_lane_plane(
+                image,
+                self.delay.offset,
+                0,
+                celox_design::PROCESS_DELAY_WIDTH,
+            ) == 0
+    }
+
     // Every continuation either yields an NBA or returns to the same
     // event wait. Back edges keep the compiled loop counter and guard.
     // The scheduler separately verifies that the writes are independent.
@@ -2094,6 +2132,65 @@ impl InterpBackend {
         Some(result)
     }
 
+    // Each admitted entry writes only its own samples and operands.
+    // Sample the ready prefix in order, then let the scheduler charge
+    // suspensions and enqueue its writes before running another process.
+    #[cfg(target_arch = "x86_64")]
+    pub(in crate::backend::interp) fn stage_group(
+        &mut self,
+        base: usize,
+        mut bits: u64,
+        sites: &mut [u64; 64],
+    ) -> Exec<u64> {
+        let Some(Compilation::Ready(units)) = self.direct_units.as_deref_mut() else {
+            return Ok(0);
+        };
+        let (Some(program), Some(runtime)) = (self.direct.as_mut(), self.hotspots.as_mut()) else {
+            return Ok(0);
+        };
+        if program.comb_warmup == 0
+            || !self.four_state
+            || self.layout.trace.is_some()
+            || self.layout.settle.is_some()
+        {
+            return Ok(0);
+        }
+        let mut ran = 0u64;
+        while bits != 0 {
+            let bit = bits.trailing_zeros() as usize;
+            let id = base + bit;
+            // The single-process path owns first-use compilation.
+            let Some(Staged::Ready(code)) = units.staged.get(id) else {
+                break;
+            };
+            let kernel = &program.kernels[id];
+            if !kernel.at_staged_wait(self.memory.as_slice()) {
+                break;
+            }
+            program.cache.process(id);
+            let result = code.run(self.memory.as_mut_slice());
+            sites[bit] = take_staged_sites(&mut self.memory, kernel.delay);
+            if let Err(error) = result {
+                program.cache.invalidate();
+                return Err(error);
+            }
+            ran |= bits.isolate_lowest_one();
+            bits &= bits - 1;
+        }
+        if ran != 0 {
+            units.poll_plan(runtime, program.comb_warmup);
+            runtime.run_cached_group(self.memory.len_words() * 8, ran.count_ones().into());
+            #[cfg(test)]
+            {
+                units.staged_calls += ran.count_ones() as usize;
+                if ran.count_ones() > 1 {
+                    units.grouped_calls += ran.count_ones() as usize;
+                }
+            }
+        }
+        Ok(ran)
+    }
+
     #[cfg(target_arch = "x86_64")]
     pub(in crate::backend::interp) fn run_staged_updates(
         &mut self,
@@ -2109,10 +2206,7 @@ impl InterpBackend {
         }
         let k = p.kernels.get(id)?;
         let delay = k.delay;
-        if self.get_as::<u16>(k.resume) != 1
-            || self.get_as::<u8>(k.status) != ProcessStatus::Wait.code()
-            || self.get_as::<u64>(delay) != 0
-        {
+        if !k.at_staged_wait(self.memory.as_slice()) {
             return None;
         }
         let Compilation::Ready(units) = self.direct_units.as_deref_mut()? else {
@@ -2149,10 +2243,7 @@ impl InterpBackend {
         if result.is_err() {
             p.cache.invalidate();
         }
-        let bits = self.get_as::<u64>(delay);
-        if bits != 0 {
-            self.set(delay, 0u64);
-        }
+        let bits = take_staged_sites(&mut self.memory, delay);
         Some(result.map(|()| bits))
     }
 

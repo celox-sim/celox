@@ -5386,6 +5386,96 @@ fn direct_sparse_staged_nbas_preserve_site_order_and_rearm_after_restore() {
 
 #[test]
 #[cfg(target_arch = "x86_64")]
+fn direct_sparse_staged_groups_sample_before_publication_across_ready_words() {
+    // Every process depends on the previous one's *old* output. An
+    // overlapping second assignment also exposes any change in site order.
+    let mut source = String::from(
+        "`timescale 1ns/1ns
+        module Top(input logic cold, enable, input logic [7:0] d",
+    );
+    for i in 0..70 {
+        source.push_str(&format!(", output logic [7:0] q{i}"));
+    }
+    source.push_str("); bit clk; always #1 clk = ~clk; ");
+    for i in 0..70 {
+        let prev = (i + 69) % 70;
+        source.push_str(&format!(
+            "always @(posedge clk or negedge clk) begin
+                 q{i} <= enable ? q{prev} : d ^ 8'd{i};
+                 if (enable) q{i}[3:0] <= ~q{prev}[3:0];
+             end "
+        ));
+    }
+    for i in 0..4096 {
+        source.push_str(&format!("wire w{i} = ~cold;"));
+    }
+    source.push_str("endmodule");
+    let make = || {
+        crate::Simulation::from_sv_sources(
+            vec![(source.as_str(), std::path::Path::new("staged_group.sv"))],
+            "Top",
+        )
+        .four_state(true)
+    };
+    let mut sim = make().build_tiered().unwrap();
+    let mut reference = make().build_interpreter().unwrap();
+    let grouped = |sim: &crate::Simulation<TieredBackend>| {
+        let Phase::Interpreting(Some(interp)) = &sim.simulator.backend.phase else {
+            panic!("expected sparse scheduler");
+        };
+        interp.grouped_calls()
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let mut time = 0u64;
+    while grouped(&sim) == 0 {
+        time += 8;
+        sim.run_until(time).unwrap();
+        reference.run_until(time).unwrap();
+        assert!(
+            time < 100000 && std::time::Instant::now() < deadline,
+            "{:?}",
+            sim.hotspot_stats()
+        );
+    }
+    let saved = sim.checkpoint().unwrap();
+    let plain = reference.checkpoint().unwrap();
+    for mask in [0u8, 0x91] {
+        let before = grouped(&sim);
+        sim.simulator
+            .set_four_state(sim.signal("d"), 0xa5u8.into(), mask.into());
+        reference
+            .simulator
+            .set_four_state(reference.signal("d"), 0xa5u8.into(), mask.into());
+        for tick in 1..=4 {
+            let enable = u8::from(tick > 1);
+            sim.simulator.set(sim.signal("enable"), enable);
+            reference.simulator.set(reference.signal("enable"), enable);
+            sim.run_until(time + tick).unwrap();
+            reference.run_until(time + tick).unwrap();
+            for i in 0..70 {
+                let name = format!("q{i}");
+                assert_eq!(
+                    sim.get_four_state(sim.signal(&name)),
+                    reference.get_four_state(reference.signal(&name)),
+                    "{name} at tick {tick} with mask {mask:#x}"
+                );
+            }
+        }
+        assert!(grouped(&sim) > before);
+        sim.restore(&saved).unwrap();
+        reference.restore(&plain).unwrap();
+    }
+    sim.state.set_slot_budgets(1024, 4);
+    reference.state.set_slot_budgets(1024, 4);
+    let before = grouped(&sim);
+    let error = sim.run_until(time + 2).unwrap_err();
+    let expected = reference.run_until(time + 2).unwrap_err();
+    assert_eq!(error.to_string(), expected.to_string());
+    assert_eq!(grouped(&sim), before);
+}
+
+#[test]
+#[cfg(target_arch = "x86_64")]
 fn direct_sparse_assertion_samples_before_nba_and_reports_after_restore() {
     let mut source = String::from(
         "`timescale 1ns/1ns

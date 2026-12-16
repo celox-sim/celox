@@ -218,6 +218,27 @@ impl<B: SimBackend> UnitExecutor for Simulator<B> {
     }
 
     #[inline]
+    fn stage_ready_group(
+        &mut self,
+        base: usize,
+        bits: u64,
+        sites: &mut [u64; 64],
+    ) -> Result<u64, Halt> {
+        if self.observation.observer.is_some() || !self.observation.value_change_kernels.is_empty()
+        {
+            return Ok(0);
+        }
+        let mask = self
+            .backend
+            .stage_ready_group(base, bits, sites)
+            .map_err(|e| self.decorate_runtime_error(e))?;
+        if mask != 0 {
+            self.runtime_finish()?;
+        }
+        Ok(mask)
+    }
+
+    #[inline]
     fn run_ready_group(&mut self, base: usize, bits: u64) -> Result<u64, Halt> {
         if self.observation.observer.is_some() {
             return Ok(0);
