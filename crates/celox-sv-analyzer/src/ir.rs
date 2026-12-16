@@ -597,8 +597,12 @@ impl Module {
             let at = self
                 .comb_processes
                 .partition_point(|comb| comb.creation_order <= process.creation_order);
-            let mut comb =
-                CombProcess::new(CombProcessKind::AlwaysStar, None, Vec::new(), body.to_vec());
+            let mut comb = CombProcess::new(
+                CombProcessKind::AlwaysStar,
+                None,
+                Some(Vec::new()),
+                body.to_vec(),
+            );
             comb.explicit_sensitivity = Some(items.to_vec());
             comb.creation_order = process.creation_order;
             self.comb_processes.insert(at, comb);
@@ -2129,6 +2133,66 @@ impl LValue {
     }
 }
 
+// A continuous driver often has two identical trees, one for execution
+// and one for the public assignment slice. Keep the original statements
+// alive even if a specialization later rewrites the executable body.
+#[derive(Debug, Clone)]
+enum ProcessAssignments {
+    Explicit(Vec<Assignment>),
+    FromBody {
+        body: Arc<Vec<Stmt>>,
+        #[expect(
+            clippy::disallowed_types,
+            reason = "lowering workers may request the same process-local immutable slice"
+        )]
+        view: std::sync::OnceLock<Vec<Assignment>>,
+    },
+}
+
+impl ProcessAssignments {
+    fn collect(body: &[Stmt]) -> Vec<Assignment> {
+        body.iter()
+            .map(|stmt| {
+                // Checked against the authored assignments before converting the AST.
+                let Stmt::Assign {
+                    lhs,
+                    rhs,
+                    nonblocking: false,
+                } = stmt
+                else {
+                    unreachable!()
+                };
+                Assignment::new(lhs.clone(), rhs.clone())
+            })
+            .collect()
+    }
+
+    fn as_slice(&self) -> &[Assignment] {
+        match self {
+            Self::Explicit(values) => values,
+            Self::FromBody { body, view } => view.get_or_init(|| Self::collect(body)),
+        }
+    }
+
+    fn make_mut(&mut self) -> &mut [Assignment] {
+        if let Self::FromBody { body, view } = self {
+            *self = Self::Explicit(view.take().unwrap_or_else(|| Self::collect(body)));
+        }
+        let Self::Explicit(values) = self else {
+            unreachable!()
+        };
+        values
+    }
+}
+
+// Equality is independent of which views have been requested.
+impl PartialEq for ProcessAssignments {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+impl Eq for ProcessAssignments {}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CombProcess {
     creation_order: usize,
@@ -2138,7 +2202,7 @@ pub struct CombProcess {
     process_site: Option<ProcessSite>,
     kind: CombProcessKind,
     condition: Option<ConstExpr>,
-    assignments: Arc<Vec<Assignment>>,
+    assignments: Arc<ProcessAssignments>,
     body: Arc<Vec<Stmt>>,
     sensitivity_body: Vec<Stmt>,
     explicit_sensitivity: Option<Vec<EventItem>>,
@@ -2209,9 +2273,19 @@ impl CombProcess {
     pub(crate) fn new(
         kind: CombProcessKind,
         condition: Option<ConstExpr>,
-        assignments: Vec<Assignment>,
+        // None means the blocking statements are the assignments. Some([])
+        // is an empty authored list, even if the body contains assignments.
+        assignments: Option<Vec<Assignment>>,
         body: Vec<Stmt>,
     ) -> Self {
+        let body = Arc::new(body);
+        let assignments = match assignments {
+            Some(values) => ProcessAssignments::Explicit(values),
+            None => ProcessAssignments::FromBody {
+                body: body.clone(),
+                view: Default::default(),
+            },
+        };
         Self {
             creation_order: 0,
             site: None,
@@ -2223,7 +2297,7 @@ impl CombProcess {
             kind,
             condition,
             assignments: Arc::new(assignments),
-            body: Arc::new(body),
+            body,
         }
     }
 
@@ -2242,7 +2316,7 @@ impl CombProcess {
     }
 
     pub fn assignments(&self) -> &[Assignment] {
-        &self.assignments
+        self.assignments.as_slice()
     }
 }
 
@@ -3264,17 +3338,24 @@ impl From<ast::LValue> for LValue {
 
 impl From<ast::CombProcess> for CombProcess {
     fn from(mut process: ast::CombProcess) -> Self {
+        let assignments = process.take_assignments();
+        let body = process.take_body();
+        // Elaboration can transform the statements independently. Never
+        // reconstruct procedural, reordered or rewritten assignment lists.
+        let shared = !assignments.is_empty()
+            && assignments.len() == body.len()
+            && assignments.iter().zip(&body).all(|(assignment, stmt)| {
+                matches!(
+                    stmt,
+                    ast::Stmt::Assign { lhs, rhs, nonblocking: false }
+                        if assignment.lhs_value() == lhs && assignment.rhs() == rhs
+                )
+            });
         let mut result = CombProcess::new(
             process.kind().into(),
             process.condition().cloned(),
-            process
-                .take_assignments()
-                .into_iter()
-                .map(Into::into)
-                .collect(),
-            process
-                .take_body()
-                .into_iter()
+            (!shared).then(|| assignments.into_iter().map(Into::into).collect()),
+            body.into_iter()
                 .map(|stmt| stmt.map(&mut Into::into, &mut Into::into))
                 .collect(),
         );
@@ -4331,7 +4412,7 @@ impl Module {
         };
         self.assignments.clear();
         for process in &mut self.comb_processes {
-            for assignment in Arc::make_mut(&mut process.assignments) {
+            for assignment in Arc::make_mut(&mut process.assignments).make_mut() {
                 expand(&mut assignment.rhs);
             }
             expand_stmts(Arc::make_mut(&mut process.body).as_mut_slice(), ids);

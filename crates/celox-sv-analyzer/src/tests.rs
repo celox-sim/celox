@@ -3635,6 +3635,35 @@ fn records_module_instantiations() {
 }
 
 #[test]
+fn process_assignment_view_survives_specialized_body_rewrites() {
+    let original = analyze_source(
+        "module Top(input logic a, output logic y, z); assign y = ~a; always_comb z = a; endmodule",
+        Path::new("assignment_view.sv"),
+    )
+    .unwrap()
+    .into_modules()
+    .pop()
+    .unwrap();
+    let rewritten = original
+        .clone()
+        .map_selected_comb_process_bodies(|index| index == 0, |_, _, _| Vec::new());
+    let processes = rewritten.comb_processes();
+    assert!(processes[0].body().is_empty());
+    assert!(!processes[1].body().is_empty());
+    assert!(processes[1].assignments().is_empty());
+    let [ir::Stmt::Assign { lhs, rhs, .. }] = original.comb_processes()[0].body() else {
+        panic!("missing authored assignment")
+    };
+    let [assignment] = processes[0].assignments() else {
+        panic!("missing original assignment")
+    };
+    assert_eq!(assignment.lhs_value(), lhs);
+    assert_eq!(assignment.rhs(), rhs);
+    assert_eq!(rewritten.assignments(), original.assignments());
+    assert_eq!(rewritten.assignments(), processes[0].assignments());
+}
+
+#[test]
 fn records_continuous_assignments() {
     let ir = analyze_source(
         r#"

@@ -219,7 +219,7 @@ impl<'a> Scope<'a> {
                 let mut process = CombProcess::new(
                     CombProcessKind::ContinuousAssign,
                     None,
-                    Vec::new(),
+                    Some(Vec::new()),
                     vec![stmt],
                 );
                 process.creation_order = order;
