@@ -5,25 +5,50 @@
 use super::ProcessState;
 use std::collections::BTreeSet;
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct Group {
+    pub(super) ordinary: u64,
+    pub(super) staged: u64,
+}
+
 // If a writer can wake another process it might also change an
 // earlier process's wait baseline. Only defer rearm across a group
 // when every member is independent in both respects.
 pub(super) fn group_masks<B: crate::backend::SimBackend>(
     model: &super::ResolvedSchedule<B>,
-) -> Vec<u64> {
+) -> Vec<Group> {
     if model.waits_by_offset.is_none() || model.scalar_events.is_none() {
         return Vec::new();
     }
-    let mut masks = vec![0u64; model.processes.len().div_ceil(64).min(64)];
+    let mut masks = vec![Group::default(); model.processes.len().div_ceil(64).min(64)];
     for (id, p) in model.processes.iter().take(4096).enumerate() {
-        if (model.rearms_first_wait[id] || p.assertion)
-            && p.frame.is_none()
+        if p.frame.is_none()
             && p.call_top.is_none()
             && p.deadline.is_none()
             && matches!(model.process_events[id].as_deref(), Some([]))
             && matches!(model.wait_listeners[id].as_deref(),Some(ids) if ids.iter().all(|x|x.process==id))
         {
-            masks[id / 64] |= 1u64 << (id % 64);
+            let group = &mut masks[id / 64];
+            let bit = 1u64 << (id % 64);
+            if model.rearms_first_wait[id] || p.assertion {
+                group.ordinary |= bit;
+            } else if p.program.is_none()
+                && p.host_requests.is_empty()
+                && (1..=64).contains(&p.nba_sites.len())
+                && p.nba_sites.iter().all(|s| {
+                    !s.unit
+                        && !s.re_nba
+                        && s.delay == 0
+                        && s.delay_slot.is_none()
+                        && s.pending.is_none()
+                        && s.string_index.is_none()
+                        && s.position.is_none()
+                })
+            {
+                // Only immediate, fixed, private staging sites can be
+                // queued later without another evaluation or observation.
+                group.staged |= bit;
+            }
         }
     }
     masks

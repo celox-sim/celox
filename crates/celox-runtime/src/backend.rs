@@ -198,6 +198,20 @@ pub trait SimBackend {
         None
     }
 
+    /// Stage an ordered prefix of independent single-wait roots.
+    /// Return the bits consumed. For each bit i consumed, sites[i]
+    /// is the ordered set of private values ready for the NBA queue.
+    /// Leave every later process untouched, including its control slots.
+    #[doc(hidden)]
+    fn stage_ready_group(
+        &mut self,
+        _base: usize,
+        _bits: u64,
+        _sites: &mut [u64; 64],
+    ) -> Result<u64, SimulatorErrorCode> {
+        Ok(0)
+    }
+
     /// Execute a prefix of the set bits, in ascending order from `base`.
     /// Return exactly the bits consumed. Stop before any host call, event
     /// report or suspension other than the first wait or an assertion yield.
