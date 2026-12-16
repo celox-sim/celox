@@ -5294,3 +5294,74 @@ fn direct_sparse_staged_nbas_preserve_site_order_and_rearm_after_restore() {
         reference.restore(&plain).unwrap();
     }
 }
+
+#[test]
+#[cfg(target_arch = "x86_64")]
+fn direct_sparse_assertion_samples_before_nba_and_reports_after_restore() {
+    let mut source = String::from(
+        "`timescale 1ns/1ns
+        module Top(input logic cold, input logic [7:0] data);
+          bit clk;
+          logic [7:0] sample = 8'd0;
+          always #1 clk = ~clk;
+          always @(posedge clk) sample <= data;
+          known_data: assert property (@(posedge clk) ((^sample) !== 1'bx))
+            else $error(\"unknown data\");
+        ",
+    );
+    for i in 0..4096 {
+        source.push_str(&format!("wire w{i} = ~cold;"));
+    }
+    for i in 0..64 {
+        source.push_str(&format!(
+            "bit r{i}; initial begin @(posedge cold); r{i}=1; end "
+        ));
+    }
+    source.push_str("endmodule");
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(source.as_str(), std::path::Path::new("sampled.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_tiered()
+    .unwrap();
+    let data = sim.signal("data");
+    sim.simulator.set(data, 0u8);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let mut t = 0;
+    loop {
+        t += 8;
+        sim.run_until(t).unwrap();
+        let Phase::Interpreting(Some(interp)) = &sim.simulator.backend.phase else {
+            panic!("expected sparse scheduler");
+        };
+        if interp.scalar_assertions() == 1 {
+            break;
+        }
+        assert!(
+            t < 100000 && std::time::Instant::now() < deadline,
+            "{:?}",
+            sim.hotspot_stats()
+        );
+    }
+    assert!(sim.drain_runtime_events().is_empty());
+    let checkpoint = sim.checkpoint().unwrap();
+    for value in [0u8, 1] {
+        sim.simulator.set_four_state(data, value.into(), 1u8.into());
+        sim.run_until(t + 2).unwrap();
+        assert!(sim.drain_runtime_events().is_empty());
+        sim.simulator.set(data, 0x55u8);
+        sim.run_until(t + 6).unwrap();
+        let events = sim.drain_runtime_events();
+        let [RuntimeEvent::Report(report)] = events.as_slice() else {
+            panic!("{events:?}");
+        };
+        assert_eq!(report.time, Some(t + 3));
+        assert_eq!(report.severity, crate::Severity::Error);
+        assert_eq!(
+            report.assertion.as_ref().unwrap().label.as_deref(),
+            Some("known_data")
+        );
+        sim.restore(&checkpoint).unwrap();
+    }
+}
