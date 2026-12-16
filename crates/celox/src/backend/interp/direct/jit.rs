@@ -161,7 +161,7 @@ struct ProcessEntry {
     scalar: bool,
     code: Arc<HotspotCode>,
     #[cfg(target_arch = "x86_64")]
-    assertion_resume: Option<usize>,
+    assertion: Option<driver::Assertion>,
 }
 
 // The delay slot is private, two-state and zero at this event control.
@@ -240,9 +240,35 @@ impl Kernel {
 #[cfg(target_arch = "x86_64")]
 impl ProcessEntry {
     #[inline]
-    fn report_pending(&self, image: &[u64]) -> bool {
-        self.assertion_resume
-            .is_some_and(|offset| read_lane_plane(image, offset, 0, 16) == 4)
+    fn step(&self, memory: &mut MemoryImage) -> driver::AssertionStep {
+        self.assertion
+            .as_ref()
+            .map_or(driver::AssertionStep::Run, |a| a.step(memory))
+    }
+
+    // The fixed yields write only private control slots. General code
+    // retains the regular write barrier. A pending report must stop
+    // the group before any later process can run.
+    #[inline]
+    fn run_scalar(
+        &self,
+        memory: &mut MemoryImage,
+        program: &mut Program,
+        id: usize,
+        calls: &mut u64,
+    ) -> Option<Exec> {
+        if !self.scalar {
+            return None;
+        }
+        match self.step(memory) {
+            driver::AssertionStep::Report => None,
+            driver::AssertionStep::Yielded => Some(Ok(())),
+            driver::AssertionStep::Run => {
+                *calls += 1;
+                program.cache.process(id);
+                Some(self.code.run(memory.as_mut_slice()))
+            }
+        }
     }
 }
 
@@ -2073,15 +2099,17 @@ impl InterpBackend {
     }
 
     #[cfg(all(test, target_arch = "x86_64"))]
-    pub(in crate::backend) fn scalar_assertions(&self) -> usize {
+    pub(in crate::backend) fn scalar_assertions(&self) -> (usize, usize) {
         match self.direct_units.as_deref() {
             Some(Compilation::Ready(units)) => units
                 .processes
                 .iter()
                 .flatten()
-                .filter(|entry| entry.assertion_resume.is_some())
-                .count(),
-            _ => 0,
+                .filter_map(|entry| entry.assertion.as_ref())
+                .fold((0, 0), |(count, masks), a| {
+                    (count + 1, masks + usize::from(a.tests_mask()))
+                }),
+            _ => (0, 0),
         }
     }
 
@@ -2171,16 +2199,16 @@ impl InterpBackend {
             return Ok(0);
         };
         let mut ran = 0u64;
+        let mut calls = 0;
         while bits != 0 {
             let id = base + bits.trailing_zeros() as usize;
             let Some(Some(entry)) = units.processes.get(id) else {
                 break;
             };
-            if !entry.scalar || entry.report_pending(self.memory.as_slice()) {
+            let Some(result) = entry.run_scalar(&mut self.memory, program, id, &mut calls) else {
                 break;
-            }
-            program.cache.process(id);
-            if let Err(error) = entry.code.run(self.memory.as_mut_slice()) {
+            };
+            if let Err(error) = result {
                 program.cache.invalidate();
                 return Err(error);
             }
@@ -2189,7 +2217,7 @@ impl InterpBackend {
         }
         if ran != 0 {
             units.poll_plan(runtime, program.comb_warmup);
-            runtime.run_cached_group(self.memory.len_words() * 8, ran.count_ones().into());
+            runtime.run_cached_group(self.memory.len_words() * 8, calls);
             #[cfg(test)]
             if ran.count_ones() > 1 {
                 units.grouped_calls += ran.count_ones() as usize;
@@ -2211,12 +2239,21 @@ impl InterpBackend {
         }
         let program = self.direct.as_mut()?;
         let runtime = self.hotspots.as_mut()?;
-        program.cache.process(index);
         units.poll_plan(runtime, program.comb_warmup);
-        runtime.run_cached(self.memory.len_words() * 8);
+        let size = self.memory.len_words() * 8;
         let entry = units.processes[index].as_ref().expect("published process");
         #[cfg(target_arch = "x86_64")]
-        if entry.report_pending(self.memory.as_slice()) {
+        let step = entry.step(&mut self.memory);
+        #[cfg(target_arch = "x86_64")]
+        if matches!(step, driver::AssertionStep::Yielded) {
+            // Poll the queue even when the shared yield needed no JIT call.
+            runtime.run_cached_group(size, 0);
+            return Some(Ok(()));
+        }
+        runtime.run_cached(size);
+        program.cache.process(index);
+        #[cfg(target_arch = "x86_64")]
+        if matches!(step, driver::AssertionStep::Report) {
             let code = entry.code.clone();
             return self.run_direct(|p, backend| p.report_failure(backend, index, &code));
         }
@@ -2308,29 +2345,31 @@ impl InterpBackend {
             return Ok(0);
         }
         let mut ran = 0u64;
+        let mut calls = 0;
         while bits != 0 {
             let bit = bits.trailing_zeros() as usize;
             let id = base + bit;
             // Only the individual process path admits a cold entry.
             // An intervening scalar root has no private sites. The
             // scheduler will handle its wait or assertion yield.
-            let (code, delay) = if let Some(Staged::Ready(code)) = units.staged.get(id) {
+            let (result, delay) = if let Some(Staged::Ready(code)) = units.staged.get(id) {
                 let kernel = &program.kernels[id];
                 if !kernel.at_staged_wait(self.memory.as_slice()) {
                     break;
                 }
-                (code, Some(kernel.delay))
+                program.cache.process(id);
+                calls += 1;
+                (code.run(self.memory.as_mut_slice()), Some(kernel.delay))
             } else {
                 let Some(Some(entry)) = units.processes.get(id) else {
                     break;
                 };
-                if !entry.scalar || entry.report_pending(self.memory.as_slice()) {
+                let Some(result) = entry.run_scalar(&mut self.memory, program, id, &mut calls)
+                else {
                     break;
-                }
-                (&entry.code, None)
+                };
+                (result, None)
             };
-            program.cache.process(id);
-            let result = code.run(self.memory.as_mut_slice());
             sites[bit] = delay.map_or(0, |delay| take_staged_sites(&mut self.memory, delay));
             #[cfg(test)]
             if delay.is_some() {
@@ -2345,7 +2384,7 @@ impl InterpBackend {
         }
         if ran != 0 {
             units.poll_plan(runtime, program.comb_warmup);
-            runtime.run_cached_group(self.memory.len_words() * 8, ran.count_ones().into());
+            runtime.run_cached_group(self.memory.len_words() * 8, calls);
             #[cfg(test)]
             if ran.count_ones() > 1 {
                 units.grouped_calls += ran.count_ones() as usize;
@@ -2438,7 +2477,7 @@ impl InterpBackend {
         units.poll_plan(runtime, program.comb_warmup);
         let size = self.memory.len_words() * 8;
         #[cfg(target_arch = "x86_64")]
-        let mut assertion_resume = None;
+        let mut assertion = None;
         #[cfg(target_arch = "x86_64")]
         if let EntryKey::Process(id) = key
             && program.comb_warmup != 0
@@ -2456,13 +2495,12 @@ impl InterpBackend {
                     size,
                 )
                 .or_else(|| {
-                    let code = driver::assertion(program, id, size)?;
-                    assertion_resume = Some(program.kernels[id].resume.offset);
+                    let (code, state) = driver::assertion(program, id, size)?;
+                    assertion = Some(state);
                     Some(code)
                 })?])
             })
         {
-            runtime.run_cached(size);
             if units.processes.len() <= id {
                 units.processes.resize_with(id + 1, || None);
             }
@@ -2473,16 +2511,24 @@ impl InterpBackend {
                 nba_loop,
                 scalar: !nba_loop,
                 code: code.clone(),
-                assertion_resume,
+                assertion,
             };
-            let report = entry.report_pending(self.memory.as_slice());
+            let step = entry.step(&mut self.memory);
             units.processes[id] = Some(entry);
-            if report {
-                return Some(program.report_failure(self, id, &code));
-            }
             #[cfg(test)]
             {
                 units.scalar_processes += usize::from(!nba_loop);
+            }
+            runtime.run_cached_group(
+                size,
+                u64::from(!matches!(step, driver::AssertionStep::Yielded)),
+            );
+            match step {
+                driver::AssertionStep::Report => {
+                    return Some(program.report_failure(self, id, &code));
+                }
+                driver::AssertionStep::Yielded => return Some(Ok(())),
+                driver::AssertionStep::Run => {}
             }
             return Some(code.run(self.memory.as_mut_slice()));
         }
@@ -2585,7 +2631,7 @@ impl InterpBackend {
                     scalar: false,
                     code: code.clone(),
                     #[cfg(target_arch = "x86_64")]
-                    assertion_resume: None,
+                    assertion: None,
                 });
             }
             return Some(code.run(self.memory.as_mut_slice()));

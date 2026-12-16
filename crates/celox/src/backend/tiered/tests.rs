@@ -6198,7 +6198,12 @@ fn direct_sparse_assertion_samples_before_nba_and_reports_after_restore() {
         let Phase::Interpreting(Some(interp)) = &sim.simulator.backend.phase else {
             panic!("expected sparse scheduler");
         };
-        if interp.scalar_assertions() == 1 && interp.grouped_calls() > 0 {
+        if interp.scalar_assertions().0 == 1 && interp.grouped_calls() > 0 {
+            assert_eq!(
+                interp.scalar_assertions().1,
+                1,
+                "expected a sampled mask test"
+            );
             break;
         }
         assert!(
@@ -6277,7 +6282,7 @@ fn direct_sparse_ready_groups_stop_at_reports_and_writers() {
         let Phase::Interpreting(Some(interp)) = &sim.simulator.backend.phase else {
             panic!("expected sparse scheduler");
         };
-        (interp.scalar_assertions(), interp.grouped_calls())
+        (interp.scalar_assertions().0, interp.grouped_calls())
     };
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     let mut time = 0u64;
