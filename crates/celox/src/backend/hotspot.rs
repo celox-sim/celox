@@ -32,6 +32,9 @@ const LARGE_HOT_COST: Duration = Duration::from_millis(500);
 // (including outlined kernels), in addition to startup block regions.
 const MAX_CODE_BYTES: usize = 64 * 1024 * 1024;
 const HOT_COST: Duration = Duration::from_millis(2);
+// An installed standalone scheduler covers the normal time loop. Wait
+// for repeated demand outside it before duplicating one of its bodies.
+const DIRECT_REUSE_CALLS: u64 = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum EntryKey {
@@ -835,8 +838,18 @@ impl HotspotRuntime {
         if self.busy || self.requests.is_none() {
             return;
         }
-        if let Some(group) = groups.remove(&key) {
-            self.entries.entry(key).or_default();
+        if let std::collections::btree_map::Entry::Occupied(group) = groups.entry(key) {
+            // Installation can happen halfway through a reference slot.
+            // Finishing that slot rarely needs a second copy of Comb or
+            // the clocked processes. Keep the input for callers that continue
+            // driving individual entries after the handoff.
+            let covered = self.standalone_scheduler && self.has_compiled_scheduler();
+            let entry = self.entries.entry(key).or_default();
+            if covered && entry.calls < DIRECT_REUSE_CALLS {
+                entry.calls += 1;
+                return;
+            }
+            let group = group.remove();
             if key == EntryKey::Comb && group.len() > 1 {
                 self.queue_group(key, Work::DirectComb(group), false);
             } else {
@@ -1309,6 +1322,46 @@ module Top (
     always_ff (clk) { q = d; }
 }
 "#;
+
+    #[test]
+    fn scheduler_handoff_retains_direct_inputs_until_repeated_demand() {
+        use celox_sir::{SIRBuilder, SIRInstruction, SIRValue};
+        let sim = crate::SimulatorBuilder::<Simulator>::new(WIDE, "Top")
+            .build_interpreter()
+            .unwrap();
+        let layout = sim.backend.layout();
+        let options = SimulatorOptions::default();
+        let mut builder = SIRBuilder::new();
+        let value = builder.alloc_bit(8, false);
+        builder.emit(SIRInstruction::Imm(value, SIRValue::new(42u8)));
+        let unit = builder.flush_eu().unwrap();
+        for installed in [false, true] {
+            let mut runtime = HotspotRuntime::new(layout, &options).unwrap();
+            runtime.standalone_scheduler = true;
+            runtime.scheduler_index = Some(3);
+            if installed {
+                let code =
+                    HotspotCode::compile(&[], layout, &options, &CompileCancel::new()).unwrap();
+                runtime
+                    .entries
+                    .entry(EntryKey::Process(3))
+                    .or_default()
+                    .code = Some(EntryCode::Group(Arc::new(code)));
+            }
+            let key = EntryKey::Comb;
+            let mut groups = BTreeMap::from([(key, vec![unit.clone(), unit.clone()])]);
+            if installed {
+                for _ in 0..DIRECT_REUSE_CALLS {
+                    runtime.submit_direct(key, &mut groups);
+                    assert!(!runtime.busy);
+                    assert_eq!(groups[&key].len(), 2);
+                }
+            }
+            runtime.submit_direct(key, &mut groups);
+            assert!(runtime.busy);
+            assert!(groups.is_empty());
+        }
+    }
 
     #[test]
     fn direct_comb_batches_share_the_live_image_in_statement_order() {
