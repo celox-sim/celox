@@ -158,6 +158,13 @@ fn driver_warmup(drivers: usize) -> u16 {
         .max(MIN_DRIVER_CALLS)
 }
 
+// A wide assignment cannot use the scalar compiler. Its interpreter
+// allocates intermediate values for each operation. Amortize a worker
+// request over fewer visits, retaining the large-design scaling.
+fn wide_driver_warmup(drivers: usize) -> u16 {
+    driver_warmup(drivers).div_ceil(32)
+}
+
 // A sparse pass touches only a few drivers. Keep their entry points
 // indexed by source order, without a hash lookup or compiler poll per store.
 enum Driver {
@@ -746,10 +753,12 @@ impl HotspotRuntime {
     pub(crate) fn run_driver(
         &mut self,
         id: usize,
+        wide: bool,
         memory: &mut [u64],
         #[cfg(target_arch = "x86_64")] scalar: impl FnOnce() -> Option<HotspotCode>,
         lower: impl FnOnce() -> Option<ExecutionUnit<RegionedAbsoluteAddr>>,
     ) -> Option<Result<(), SimulatorErrorCode>> {
+        let count = self.drivers.len();
         match &mut self.drivers[id] {
             Driver::Native(code) => {
                 self.stats.compiled_calls = self.stats.compiled_calls.saturating_add(1);
@@ -757,6 +766,11 @@ impl HotspotRuntime {
             }
             Driver::Inactive => return None,
             Driver::Warming(remaining) => {
+                // Inspect only selected drivers. Do not walk the entire
+                // statement list when installing the sparse plan.
+                if wide {
+                    *remaining = (*remaining).min(wide_driver_warmup(count));
+                }
                 #[cfg(target_arch = "x86_64")]
                 if *remaining == self.scalar_at
                     && self.scalar_drivers < MAX_SCALAR_DRIVERS
@@ -1233,6 +1247,49 @@ mod tests {
         #[cfg(target_arch = "x86_64")]
         assert!(driver_warmup(0) > SCALAR_CALLS);
         assert_eq!(driver_warmup(usize::MAX), u16::MAX);
+    }
+
+    #[test]
+    fn sparse_wide_driver_waits_for_reuse_and_an_available_worker() {
+        let sim = crate::SimulatorBuilder::<Simulator>::new(WIDE, "Top")
+            .build_interpreter()
+            .unwrap();
+        let mut runtime =
+            HotspotRuntime::new(sim.backend.layout(), &SimulatorOptions::default()).unwrap();
+        runtime.track_drivers(2);
+        let mut attempts = [0; 2];
+        let mut select = |runtime: &mut HotspotRuntime, i: usize| {
+            assert!(
+                runtime
+                    .run_driver(
+                        i,
+                        i == 0,
+                        &mut [],
+                        #[cfg(target_arch = "x86_64")]
+                        || panic!("a wide driver should not probe the word emitter"),
+                        || {
+                            attempts[i] += 1;
+                            None
+                        }
+                    )
+                    .is_none()
+            );
+        };
+        assert_eq!(wide_driver_warmup(2), 16);
+        assert_eq!(wide_driver_warmup(65_537), 17);
+        for _ in 1..wide_driver_warmup(2) {
+            select(&mut runtime, 0);
+            select(&mut runtime, 1);
+        }
+        assert!(matches!(runtime.drivers[0], Driver::Warming(1)));
+        runtime.busy = true;
+        select(&mut runtime, 0);
+        assert!(matches!(runtime.drivers[0], Driver::Warming(0)));
+        runtime.busy = false;
+        select(&mut runtime, 0);
+        select(&mut runtime, 0);
+        assert_eq!(attempts, [1, 0]);
+        assert!(matches!(runtime.drivers[1],Driver::Warming(n) if n > 1));
     }
 
     #[test]

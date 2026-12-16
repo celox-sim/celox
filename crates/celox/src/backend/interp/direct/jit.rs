@@ -1716,6 +1716,7 @@ impl Eval<'_> {
         let extent = self.backend.memory.len_words() * 8;
         runtime.run_driver(
             index,
+            matches!(stmt, Stmt::Assign(_, rhs) if rhs.width > 64),
             self.backend.memory.as_mut_slice(),
             #[cfg(target_arch = "x86_64")]
             || {
