@@ -59,12 +59,7 @@ impl<B: SimBackend> SimulationState<B> {
             return;
         }
         self.process_state.waiters.remove(process);
-        wake_in_region(
-            &self.model.processes,
-            &mut self.process_state.ready,
-            &mut self.process_state.reactive,
-            process,
-        );
+        wake_in_region(&self.model.processes, &mut self.queues, process);
     }
     pub(super) fn process_changed(&mut self, target: usize) {
         // Only self() can expose an identity to status predicates or await().
@@ -108,8 +103,8 @@ impl<B: SimBackend> SimulationState<B> {
     ) -> SuspendedProcess {
         let state = &self.process_state;
         let runnable = target == current
-            || (state.ready.contains(&target) || state.deferred_ready.contains(&target))
-            || state.reactive.contains(&target);
+            || (self.queues.ready.contains(&target) || state.deferred_ready.contains(&target))
+            || self.queues.reactive.contains(&target);
         let wake_time = self
             .process_wakeups
             .iter()
@@ -121,9 +116,9 @@ impl<B: SimBackend> SimulationState<B> {
         let wait_word = state.waiters.get(target).map(|_| {
             self.process_slot(backend, current, target, self.model.processes[target].delay)
         });
-        self.process_state.ready.remove(&target);
+        self.queues.ready.remove(&target);
         self.process_state.deferred_ready.remove(&target);
-        self.process_state.reactive.remove(&target);
+        self.queues.reactive.remove(&target);
         self.process_state.inactive.remove(&target);
         self.process_state.re_inactive.remove(&target);
         self.process_state.waiters.remove(target);
@@ -235,9 +230,9 @@ impl<B: SimBackend> SimulationState<B> {
                     3
                 } else if target == current
                     || Some(target) == final_identity
-                    || (self.process_state.ready.contains(&target)
+                    || (self.queues.ready.contains(&target)
                         || self.process_state.deferred_ready.contains(&target))
-                    || self.process_state.reactive.contains(&target)
+                    || self.queues.reactive.contains(&target)
                 {
                     1
                 } else {

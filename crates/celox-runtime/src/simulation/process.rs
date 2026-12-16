@@ -1,7 +1,7 @@
 //! The process phase of a round: running ready kernels and filing them
 //! where they resume.
 
-use std::collections::BTreeSet;
+use super::ready::ReadySet;
 
 use celox_design::{HostRequestKind, ProcessOp, ProcessStatus};
 
@@ -9,11 +9,7 @@ use super::host::SimulationExecutor;
 use super::round::Round;
 use super::wait::wake_in_region;
 use super::{RESUMED_PROCESSES, SimulationState};
-use crate::{
-    SignalRef, SimulatorErrorCode,
-    backend::SimBackend,
-    timing::{Halt, ProcessState},
-};
+use crate::{SignalRef, SimulatorErrorCode, backend::SimBackend, timing::Halt};
 
 impl<B: SimBackend> SimulationState<B> {
     /// Execute static declaration initializers before any ordinary process,
@@ -105,7 +101,7 @@ impl<B: SimBackend> SimulationState<B> {
         self.process_wakeups
             .retain(|std::cmp::Reverse((_, index))| !declarations.contains(index));
         for index in declarations {
-            self.process_state.ready.remove(&index);
+            self.queues.ready.remove(&index);
         }
         executor.apply_declaration_startup()?;
         // The startup copies a variable's initialized value into its
@@ -427,10 +423,10 @@ impl<B: SimBackend> SimulationState<B> {
                     return Ok(true);
                 }
                 Some(ProcessStatus::AssertionObserved) => {
-                    self.process_state.observed.insert(process);
+                    self.queues.observed.insert(process);
                 }
                 Some(ProcessStatus::AssertionReactive) => {
-                    self.process_state.reactive.insert(process);
+                    self.queues.reactive.insert(process);
                 }
                 Some(ProcessStatus::HostRequest) => {
                     let (kind, index) = HostRequestKind::decode(delay())
@@ -464,10 +460,7 @@ impl<B: SimBackend> SimulationState<B> {
                 // simulation does.
                 Some(ProcessStatus::Stop) => {
                     self.stopped = true;
-                    let ProcessState {
-                        ready, reactive, ..
-                    } = &mut self.process_state;
-                    wake_in_region(&self.model.processes, ready, reactive, process);
+                    wake_in_region(&self.model.processes, &mut self.queues, process);
                     return Err(Halt::Stop);
                 }
                 Some(ProcessStatus::DeferActive) => {
@@ -581,16 +574,20 @@ impl<B: SimBackend> SimulationState<B> {
         E: SimulationExecutor<Backend = B>,
     {
         let mut returns = 0;
-        while let Some(&process) = self.process_state.observed.first() {
+        while !self.queues.observed.is_empty() {
             self.charge_pass()?;
-            self.process_state.observed.remove(&process);
+            let process = self
+                .queues
+                .observed
+                .pop_first()
+                .expect("nonempty observed queue");
             loop {
                 match self.run_process(executor, time, process, &mut returns) {
                     Ok(true) => continue,
                     Ok(false) => break,
                     Err(halt) => {
                         if matches!(halt, Halt::Stop) {
-                            self.process_state.observed.insert(process);
+                            self.queues.observed.insert(process);
                         }
                         return Err(halt);
                     }
@@ -606,9 +603,9 @@ impl<B: SimBackend> SimulationState<B> {
     pub(super) fn resume_event_observers(&mut self, reactive: bool) -> bool {
         let state = &mut self.process_state;
         let (current, other) = if reactive {
-            (&mut state.reactive, &mut state.ready)
+            (&mut self.queues.reactive, &mut self.queues.ready)
         } else {
-            (&mut state.ready, &mut state.reactive)
+            (&mut self.queues.ready, &mut self.queues.reactive)
         };
         if !other.is_empty() {
             for process in &state.nba_observers {
@@ -691,9 +688,9 @@ impl<B: SimBackend> SimulationState<B> {
     fn ready_observer(&self, reactive: bool) -> Option<usize> {
         let state = &self.process_state;
         let ready = if reactive {
-            &state.reactive
+            &self.queues.reactive
         } else {
-            &state.ready
+            &self.queues.ready
         };
         if ready.is_empty() {
             return None;
@@ -725,11 +722,11 @@ impl<B: SimBackend> SimulationState<B> {
     /// The processes ready in the Reactive region if `reactive`, otherwise in
     /// the Active region.
     #[inline]
-    fn region_ready(&mut self, reactive: bool) -> &mut BTreeSet<usize> {
+    fn region_ready(&mut self, reactive: bool) -> &mut ReadySet {
         if reactive {
-            &mut self.process_state.reactive
+            &mut self.queues.reactive
         } else {
-            &mut self.process_state.ready
+            &mut self.queues.ready
         }
     }
 
@@ -778,9 +775,9 @@ impl<B: SimBackend> SimulationState<B> {
             }
             let state = &mut self.process_state;
             state.waiters.remove(index);
-            state.ready.remove(&index);
+            self.queues.ready.remove(&index);
             state.deferred_ready.remove(&index);
-            state.reactive.remove(&index);
+            self.queues.reactive.remove(&index);
             state.re_inactive.remove(&index);
             exited.push(index);
         }
@@ -880,7 +877,7 @@ impl<B: SimBackend> SimulationState<B> {
                 // publishes the program's nonblocking assignments. Design
                 // processes and domains wait for the active region set (IEEE
                 // 1800-2023 4.5, 24.3.1).
-                if !self.process_state.reactive.is_empty() {
+                if !self.queues.reactive.is_empty() {
                     continue;
                 }
                 if self.promote_deferred_ready(true) {
@@ -888,7 +885,7 @@ impl<B: SimBackend> SimulationState<B> {
                 }
                 if !self.process_state.re_inactive.is_empty() {
                     let inactive = std::mem::take(&mut self.process_state.re_inactive);
-                    self.process_state.reactive.extend(inactive);
+                    self.queues.reactive.extend(inactive);
                     continue;
                 }
                 if self.publish_re_nba(executor, round)? {
@@ -898,7 +895,7 @@ impl<B: SimBackend> SimulationState<B> {
                 }
                 return Ok(());
             }
-            if !self.process_state.ready.is_empty() {
+            if !self.queues.ready.is_empty() {
                 continue;
             }
             if self.promote_deferred_ready(false) {
@@ -924,14 +921,14 @@ impl<B: SimBackend> SimulationState<B> {
                 // the waits they wake and the domains their edges trigger run
                 // before the inactive region (IEEE 1800-2023 4.5).
                 self.observe_driven(executor.backend_mut())?;
-                if !self.process_state.ready.is_empty()
+                if !self.queues.ready.is_empty()
                     || !executor.backend().get_triggered_bits().is_empty()
                 {
                     continue;
                 }
             }
             let inactive = std::mem::take(&mut self.process_state.inactive);
-            self.process_state.ready.extend(inactive);
+            self.queues.ready.extend(inactive);
         }
     }
 }
