@@ -938,6 +938,7 @@ impl Cache {
 
     // Clocked code can run all its groups instead of scanning the
     // whole image. Only the next combinational pass needs that scan.
+    #[inline]
     fn flush(&mut self, memory: &MemoryImage) -> bool {
         // Raw views remain live across invocations. They have no write
         // barrier. Compare all watched words on every pass after exposure.
@@ -948,6 +949,13 @@ impl Cache {
         {
             return false;
         }
+        if !self.dirty.is_empty() {
+            self.observe_dirty(memory);
+        }
+        true
+    }
+
+    fn observe_dirty(&mut self, memory: &MemoryImage) {
         let image = memory.as_slice();
         for id in self.dirty.drain(..) {
             let word = &self.words[id];
@@ -958,7 +966,6 @@ impl Cache {
                 &mut self.pending,
             );
         }
-        true
     }
 
     pub(super) fn refresh(&mut self, memory: &MemoryImage) {

@@ -217,6 +217,20 @@ impl Cache {
         let full_scan = !self.flush(memory);
         let clock = self.clocks[id].as_mut().unwrap();
         let full = superseded || full_scan;
+        // These words are only inputs to a native call. A dormant
+        // single-word domain needs no store to the image. Still clear
+        // the selection so only intervening writes can reactivate it.
+        if !full
+            && clock.blocks.len() == 1
+            && self.pending[clock.blocks.start] | clock.always[0] == 0
+        {
+            clock.selected[0] = 0;
+            #[cfg(test)]
+            {
+                clock.skipped += 1;
+            }
+            return false;
+        }
         let mut active = 0;
         for (i, bits) in self.pending[clock.blocks.clone()].iter_mut().enumerate() {
             let selected = std::mem::take(bits) | clock.always[i];
@@ -241,6 +255,12 @@ impl Cache {
         let full_scan = !self.flush(memory);
         let clock = self.clocks[id].as_ref().unwrap();
         let full = saved || full_scan;
+        if !full
+            && clock.blocks.len() == 1
+            && self.pending[clock.blocks.start] | clock.selected[0] == 0
+        {
+            return false;
+        }
         let groups = &self.domains[id].as_ref().unwrap().groups;
         if full {
             for &offset in &clock.offsets {
