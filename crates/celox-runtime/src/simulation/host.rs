@@ -192,6 +192,13 @@ pub trait HostBoundary: UnitExecutor {
         output
     }
 
+    /// Whether to call [`Self::before_domains`] and sample event signals
+    /// around that boundary. Hosts with no observer can skip both. Keep
+    /// existing hosts that implement `before_domains` enabled by default.
+    fn observes_domains(&self) -> bool {
+        true
+    }
+
     /// Called in every round when its processes and scheduled values have
     /// run and its flip-flop domains are about to evaluate: the round's
     /// edges are in state, and no domain has committed. Returns whether the
