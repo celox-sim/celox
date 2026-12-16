@@ -1,1 +1,6 @@
-Fix the default-feature CI regression in the host replay change. Check that only the shared replay stays outlined at the final tier and bound the work needed to exercise nested wait scans on the CI runner.
+Revision history for #5965:
+
+rev 2 (content) 2026-12-16 14:22 UTC — Fix the default-feature CI regression in the host replay change. Check that only the shared replay stays outlined at the final tier and bound the work needed to exercise nested wait scans on the CI runner.
+rev 1 (initial) 2026-12-16 14:22 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5965,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"aa6a090bdd063f6e5790efb03164ae72a6a30692","timestamp_iso":"2026-12-16T14:22:26Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"aa6a090bdd063f6e5790efb03164ae72a6a30692","new_sha":"26e847c11566fdb1d46d9efaf9211bd9d60139bb","timestamp_iso":"2026-12-16T14:22:26Z","reason":"Fix the default-feature CI regression in the host replay change. Check that only the shared replay stays outlined at the final tier and bound the work needed to exercise nested wait scans on the CI runner.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/aa6a090bdd063f6e5790efb03164ae72a6a30692...26e847c11566fdb1d46d9efaf9211bd9d60139bb"}]} -->
