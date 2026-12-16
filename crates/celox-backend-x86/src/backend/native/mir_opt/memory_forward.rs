@@ -116,13 +116,7 @@ fn recover_partial_store_insert(
         }
         _ => (inserted, bit_offset),
     };
-    Some(StateInsertDesc {
-        value,
-        value_bit_offset,
-        bit_offset,
-        width_bits,
-        complete_value: false,
-    })
+    StateInsertDesc::new(value, value_bit_offset, bit_offset, width_bits, false)
 }
 
 fn discover_partial_round_trips(
@@ -159,18 +153,7 @@ fn discover_partial_round_trips(
                 let insert = spill_descs
                     .get(src.0 as usize)
                     .and_then(|descriptor| descriptor.state_insert)
-                    .filter(|insert| {
-                        defined_values.contains(&insert.value)
-                            && insert.width_bits != 0
-                            && insert
-                                .bit_offset
-                                .checked_add(insert.width_bits)
-                                .is_some_and(|end| end <= size.bytes() as usize * 8)
-                            && insert
-                                .value_bit_offset
-                                .checked_add(insert.width_bits)
-                                .is_some_and(|end| end <= 64)
-                    })
+                    .filter(|insert| defined_values.contains(&insert.value) && insert.fits(size))
                     .or_else(|| {
                         recover_partial_store_insert(
                             &definitions,
@@ -364,9 +347,9 @@ fn emit_partial_store_overlay(
             if let Some(insert) = store.insert {
                 (
                     insert.value,
-                    insert.value_bit_offset,
-                    insert.width_bits,
-                    insert.bit_offset,
+                    insert.value_bit_offset(),
+                    insert.width_bits(),
+                    insert.bit_offset(),
                 )
             } else {
                 (store.source, 0, store.slot.size.bytes() as usize * 8, 0)

@@ -184,30 +184,22 @@ pub(super) fn validated_state_fragment(
     else {
         return None;
     };
-    let stored_bits = usize::try_from(size.bytes()).ok()?.checked_mul(8)?;
     let load = StateLoad {
         offset: *offset,
         size: *size,
     };
     let insert = func.spill_desc(*src)?.state_insert?;
-    let end_bit = insert.bit_offset.checked_add(insert.width_bits)?;
-    let value_end_bit = insert.value_bit_offset.checked_add(insert.width_bits)?;
-    if insert.width_bits == 0
-        || insert.width_bits > 64
-        || end_bit > stored_bits
-        || value_end_bit > 64
-        || usize::try_from(insert.value.0).ok()? >= func.vregs.count() as usize
-    {
+    if !insert.fits(*size) || usize::try_from(insert.value.0).ok()? >= func.vregs.count() as usize {
         return None;
     }
     Some(ValidatedStateFragment {
         value: insert.value,
         load,
-        value_bit_offset: insert.value_bit_offset,
-        bit_offset: insert.bit_offset,
-        width_bits: insert.width_bits,
+        value_bit_offset: insert.value_bit_offset(),
+        bit_offset: insert.bit_offset(),
+        width_bits: insert.width_bits(),
         complete_value: insert.complete_value,
-        observed_bits: StateBitRange::inserted(load, insert.bit_offset, insert.width_bits)?,
+        observed_bits: StateBitRange::inserted(load, insert.bit_offset(), insert.width_bits())?,
     })
 }
 
