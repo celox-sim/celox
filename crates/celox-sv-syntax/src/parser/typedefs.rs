@@ -59,7 +59,7 @@ impl Parser<'_> {
         }
         let mut delimiters = Vec::new();
         for index in &self.indices[self.at..] {
-            match self.tokens[*index].text.as_str() {
+            match self.tokens.at(*index).text {
                 "." if delimiters.is_empty() => return true,
                 ";" if delimiters.is_empty() => return false,
                 "(" => delimiters.push(")"),

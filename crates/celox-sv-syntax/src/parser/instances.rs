@@ -60,7 +60,7 @@ impl Parser<'_> {
         let word = |at: usize| {
             self.indices
                 .get(at)
-                .map_or("", |index| self.tokens[*index].text.as_str())
+                .map_or("", |index| self.tokens.at(*index).text)
         };
         let mut at = name + 1;
         while word(at) == "[" {

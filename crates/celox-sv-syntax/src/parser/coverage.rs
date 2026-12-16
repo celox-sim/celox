@@ -806,12 +806,12 @@ impl Parser<'_> {
     /// `with`, or before the `;`.
     pub(super) fn record_nettype(&mut self, start: usize) {
         let words = (start..self.at)
-            .map(|at| &self.tokens[self.indices[at]])
+            .map(|at| self.tokens.at(self.indices[at]))
             .collect::<Vec<_>>();
         let mut depth = 0usize;
         let mut end = words.len().saturating_sub(1);
         for (index, word) in words.iter().enumerate() {
-            match word.text.as_str() {
+            match word.text {
                 "(" | "[" | "{" => depth += 1,
                 ")" | "]" | "}" => depth = depth.saturating_sub(1),
                 "with" if depth == 0 => {
@@ -831,7 +831,7 @@ impl Parser<'_> {
             return;
         }
         let name = Name {
-            spelling: name.text.clone(),
+            spelling: name.text.to_owned(),
             origin: name.origin,
         };
         let tokens = self.range(start);

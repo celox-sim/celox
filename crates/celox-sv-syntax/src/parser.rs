@@ -115,7 +115,7 @@ pub struct Declarations {
 
 impl Declarations {
     pub fn parse(code: &str, path: &Path) -> Result<Self> {
-        let (sources, tokens) = Self::input(code, path, false)?;
+        let (sources, tokens) = Self::input(code, path, crate::lexer::Mode::Source)?;
         Self::from_tokens(sources, tokens)
     }
 
@@ -127,20 +127,36 @@ impl Declarations {
         path: &Path,
         accept: impl FnOnce(&[Token]) -> bool,
     ) -> Result<Option<Self>> {
-        let (sources, tokens) = Self::input(code, path, true)?;
+        let (sources, tokens) = Self::input(code, path, crate::lexer::Mode::Execution)?;
         if !accept(&tokens) {
             return Ok(None);
         }
         Self::from_tokens(sources, tokens).map(Some)
     }
 
-    fn input(code: &str, path: &Path, execution: bool) -> Result<(SourceMap, Vec<Token>)> {
+    /// Private execution arenas may index a contiguous file instead of
+    /// owning its spellings. Use `token_slice` throughout analysis, and
+    /// `materialize_tokens` before exposing or splicing the owned tokens.
+    #[doc(hidden)]
+    pub fn parse_indexed(
+        code: &str,
+        path: &Path,
+        accept: impl FnOnce(crate::TokenSlice<'_>) -> bool,
+    ) -> Result<Option<Self>> {
+        let (sources, tokens) = Self::input(code, path, crate::lexer::Mode::Indexed)?;
+        if !accept(crate::TokenSlice::for_input(&sources, &tokens)) {
+            return Ok(None);
+        }
+        Self::from_input(sources, tokens).map(Some)
+    }
+
+    fn input(code: &str, path: &Path, mode: crate::lexer::Mode) -> Result<(SourceMap, Vec<Token>)> {
         let mut pp = Preprocessor::new(Options {
             includes: IncludePolicy::Ignore,
             ..Options::default()
         });
         let tokens = pp
-            .parser_input(code, path, execution)
+            .parser_input(code, path, mode)
             .map_err(|diagnostic| ParseError {
                 kind: ParseErrorKind::MalformedHeader,
                 diagnostic,
@@ -148,16 +164,23 @@ impl Declarations {
         Ok((pp.sources, tokens))
     }
 
-    pub fn from_tokens(sources: SourceMap, mut tokens: Vec<Token>) -> Result<Self> {
+    pub fn from_tokens(mut sources: SourceMap, tokens: Vec<Token>) -> Result<Self> {
+        // A caller supplying a new token sequence owns its positions.
+        sources.token_spans = Vec::new();
+        Self::from_input(sources, tokens)
+    }
+
+    fn from_input(sources: SourceMap, mut tokens: Vec<Token>) -> Result<Self> {
         // Neither keyword escaping nor UDP discovery can change which
         // tokens are trivia. Only revisit the stream if their markers occur.
         let mut has_keywords = false;
         let mut has_primitive = false;
-        let mut indices = Vec::with_capacity(tokens.len());
-        for (i, token) in tokens.iter().enumerate() {
+        let input = crate::TokenSlice::for_input(&sources, &tokens);
+        let mut indices = Vec::with_capacity(input.len());
+        for (i, token) in input.iter().enumerate() {
             if !token.is_trivia() {
                 indices.push(i);
-                match token.text.as_str() {
+                match token.text {
                     "begin_keywords" => has_keywords = true,
                     "primitive" => has_primitive = true,
                     _ => {}
@@ -171,7 +194,7 @@ impl Declarations {
             expression_jobs: Vec::new(),
             expression_values: Vec::new(),
             sources: &sources,
-            tokens: &tokens,
+            tokens: crate::TokenSlice::for_input(&sources, &tokens),
             indices,
             at: 0,
             next_parameter_id: 0,
@@ -457,19 +480,38 @@ impl Declarations {
     /// A borrowed view of the tokens referred to by the syntax arenas.
     #[doc(hidden)]
     pub fn token_slice(&self) -> crate::TokenSlice<'_> {
-        crate::TokenSlice::new(&self.tokens)
+        crate::TokenSlice::for_input(&self.sources, &self.tokens)
+    }
+
+    /// Recover exactly the owned token stream of `parse_for_execution`
+    /// on the rare paths that require it for inspection or rewriting.
+    #[doc(hidden)]
+    pub fn materialize_tokens(&mut self) {
+        if !self.sources.token_spans.is_empty() {
+            self.tokens = self
+                .token_slice()
+                .iter()
+                .map(crate::TokenView::source_token)
+                .collect();
+            self.sources.token_spans = Vec::new();
+        }
     }
 
     /// Original expanded token spelling, used for diagnostics rather than
     /// semantic normalization or reparsing.
     pub fn token_text(&self, range: TokenRange) -> String {
-        let tokens = &self.tokens[range.range()];
-        if let Some(text) = self.contiguous_text()
-            && let (Some(first), Some(last)) = (tokens.first(), tokens.last())
-        {
+        if let Some(text) = self.contiguous_text() {
+            let mut tokens = self.token_slice().range(range.range());
+            let Some(first) = tokens.next() else {
+                return String::new();
+            };
+            let last = tokens.next_back().unwrap_or(first);
             return text[first.origin.spelling.start..last.origin.spelling.end].to_owned();
         }
-        tokens.iter().map(|token| token.text.as_str()).collect()
+        self.tokens[range.range()]
+            .iter()
+            .map(|t| t.text.as_str())
+            .collect()
     }
 
     /// Declaration order including nested units, with each parent before its children.
@@ -511,7 +553,7 @@ struct Parser<'a> {
     expression_jobs: Vec<expressions::Job>,
     expression_values: Vec<expressions::Value>,
     sources: &'a SourceMap,
-    tokens: &'a [Token],
+    tokens: crate::TokenSlice<'a>,
     indices: Vec<usize>,
     at: usize,
     next_parameter_id: usize,
@@ -581,15 +623,15 @@ impl Parser<'_> {
     fn peek(&self) -> &str {
         self.indices
             .get(self.at)
-            .map_or("", |i| self.tokens[*i].text.as_str())
+            .map_or("", |i| self.tokens.at(*i).text)
     }
     fn nth(&self, offset: usize) -> &str {
         self.indices
             .get(self.at + offset)
-            .map_or("", |i| self.tokens[*i].text.as_str())
+            .map_or("", |i| self.tokens.at(*i).text)
     }
-    fn token(&self) -> Option<&Token> {
-        self.indices.get(self.at).map(|i| &self.tokens[*i])
+    fn token(&self) -> Option<crate::TokenView<'_>> {
+        self.indices.get(self.at).map(|i| self.tokens.at(*i))
     }
     fn eat(&mut self, text: &str) -> bool {
         if self.peek() == text {
@@ -686,11 +728,11 @@ impl Parser<'_> {
         ) {
             return Err(self.error("expected an identifier"));
         }
-        if self.reserved_identifier(token) && !keywords.contains(&token.text.as_str()) {
+        if self.reserved_identifier(token) && !keywords.contains(&token.text) {
             return Err(self.error("reserved keyword cannot be an identifier"));
         }
         let name = Name {
-            spelling: token.text.clone(),
+            spelling: token.text.to_owned(),
             origin: token.origin,
         };
         self.at += 1;

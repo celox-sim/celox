@@ -406,7 +406,7 @@ impl Parser<'_> {
                     && word == "property"
                     && (self.at == 0
                         || !matches!(
-                            self.tokens[self.indices[self.at - 1]].text.as_str(),
+                            self.tokens.at(self.indices[self.at - 1]).text,
                             "assert" | "assume" | "cover" | "restrict"
                         ));
             if opening {
@@ -438,7 +438,7 @@ impl Parser<'_> {
                     if delimiters.is_empty()
                         && (self.at == 0
                             || !matches!(
-                                self.tokens[self.indices[self.at - 1]].text.as_str(),
+                                self.tokens.at(self.indices[self.at - 1]).text,
                                 "assert" | "assume" | "cover" | "restrict"
                             )) =>
                 {
@@ -522,7 +522,7 @@ impl Parser<'_> {
         matches!(word, "module" | "macromodule" | "package" | "program")
             || (word == "interface"
                 && self.nth(1) != "class"
-                && (self.at == 0 || self.tokens[self.indices[self.at - 1]].text != "virtual"))
+                && (self.at == 0 || self.tokens.at(self.indices[self.at - 1]).text != "virtual"))
     }
 
     fn unit_header(&mut self) -> Result<UnitFrame> {
@@ -1187,10 +1187,10 @@ impl Parser<'_> {
             let delimiters = &mut frame.delimiters;
             let word = self.peek();
             let forward_class = self.at > 0
-                && (self.tokens[self.indices[self.at - 1]].text == "typedef"
-                    || (self.tokens[self.indices[self.at - 1]].text == "interface"
+                && (self.tokens.at(self.indices[self.at - 1]).text == "typedef"
+                    || (self.tokens.at(self.indices[self.at - 1]).text == "interface"
                         && self.at > 1
-                        && self.tokens[self.indices[self.at - 2]].text == "typedef"));
+                        && self.tokens.at(self.indices[self.at - 2]).text == "typedef"));
             match word {
                 "(" => delimiters.push(")"),
                 "[" => delimiters.push("]"),
@@ -1234,7 +1234,7 @@ impl Parser<'_> {
                     if delimiters.is_empty()
                         && self.at > 0
                         && !matches!(
-                            self.tokens[self.indices[self.at - 1]].text.as_str(),
+                            self.tokens.at(self.indices[self.at - 1]).text,
                             "assert" | "assume" | "cover" | "restrict"
                         ) =>
                 {
@@ -1453,7 +1453,7 @@ impl Parser<'_> {
         if self.peek() == "(" {
             let mut depth = 0;
             for &index in &self.indices[self.at..] {
-                match self.tokens[index].text.as_str() {
+                match self.tokens.at(index).text {
                     "(" | "{" | "[" => depth += 1,
                     ")" | "}" | "]" => {
                         depth -= 1;
@@ -1876,8 +1876,9 @@ impl Parser<'_> {
                 .copied()
                 .unwrap_or(self.tokens.len());
             while self.at < self.indices.len()
-                && !self.tokens[previous + 1..self.indices[self.at]]
-                    .iter()
+                && !self
+                    .tokens
+                    .range(previous + 1..self.indices[self.at])
                     .any(|token| token.kind == TokenKind::Newline)
             {
                 self.at += 1;

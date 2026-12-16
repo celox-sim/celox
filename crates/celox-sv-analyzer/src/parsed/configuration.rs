@@ -296,6 +296,8 @@ impl ParsedSource {
         if replacements.is_empty() {
             return Ok(());
         }
+        // Invalidate a previously materialized view before editing the arenas.
+        self.inspection.take();
         let tree = std::sync::Arc::make_mut(&mut self.tree);
         {
             let mut native = tree.declarations_mut();

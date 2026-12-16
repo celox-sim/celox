@@ -14,12 +14,18 @@ use crate::{AnalyzerError, Design, Ir, ModuleInterfaces, Packages, analyze, ast,
 /// The syntax tree and module interfaces are built once. Module lookup follows
 /// cached top-level declaration indices, without scanning unrelated bodies.
 /// No elaborated AST is cached: overrides and constant-function environments
-/// remain local to each analysis. The private parsing context is confined to
-/// its parsing thread; consumers can share it there with [`std::sync::Arc`].
+/// remain local to each analysis. Parallel lowering workers can share the
+/// parsed source through [`std::sync::Arc`].
 pub struct ParsedSource {
     code: std::sync::Arc<str>,
     path: PathBuf,
     tree: std::sync::Arc<source_tree::SourceTree>,
+    // Only external syntax inspection needs a Vec<Token> for indexed files.
+    #[expect(
+        clippy::disallowed_types,
+        reason = "each parsed source owns its syntax view and parallel lowering workers can request the same immutable tokens"
+    )]
+    inspection: std::sync::OnceLock<Box<celox_sv_syntax::Declarations>>,
     index: ast::module_index::ModuleIndex,
     /// Immutable declaration diagnostics, indexed once alongside module syntax.
     warnings: HashMap<String, Vec<ir::AnalyzerWarning>>,
@@ -62,8 +68,8 @@ impl ParsedSource {
         top: &str,
         options: &crate::AnalysisOptions,
     ) -> Option<(ir::Module, celox_design::TimeScale)> {
-        if self.declarations().source_items.len() != 1
-            || self.declarations().units.len() != 1
+        if self.tree.declarations().source_items.len() != 1
+            || self.tree.declarations().units.len() != 1
             || !self.duplicate_modules.is_empty()
             || self.warnings.get(top).is_some_and(|w| !w.is_empty())
             || !ast::warnings::packages(&self.tree).is_empty()
@@ -144,6 +150,7 @@ impl ParsedSource {
                 .unwrap_or_else(|| code.into()),
             path: path.to_path_buf(),
             tree: std::sync::Arc::new(tree),
+            inspection: Default::default(),
             index,
             warnings,
             duplicate_modules,
@@ -182,7 +189,7 @@ impl ParsedSource {
         else {
             return (0, 0);
         };
-        let native = self.declarations();
+        let native = self.tree.declarations();
         let loops = unit
             .items
             .iter()
@@ -201,13 +208,22 @@ impl ParsedSource {
     /// Native declaration arenas with original token origins. Opaque body forms
     /// retain token ranges and are checked by semantic support boundaries.
     pub fn declarations(&self) -> &celox_sv_syntax::Declarations {
-        self.tree.declarations()
+        let syntax = self.tree.declarations();
+        if !syntax.tokens.is_empty() || syntax.token_slice().is_empty() {
+            return syntax;
+        }
+        self.inspection.get_or_init(|| {
+            let mut owned = Box::new(syntax.clone());
+            owned.materialize_tokens();
+            owned
+        })
     }
 
     /// The interfaces that virtual interface types of the source name (IEEE
     /// 1800-2023 25.9).
     pub fn virtual_interface_names(&self) -> fxhash::FxHashSet<String> {
-        self.declarations()
+        self.tree
+            .declarations()
             .type_nodes()
             .filter_map(|(_, data)| match &data.kind {
                 celox_sv_syntax::DataTypeKind::VirtualInterface { name, .. } => {
@@ -225,7 +241,7 @@ impl ParsedSource {
         &self,
         interfaces: &fxhash::FxHashSet<String>,
     ) -> Vec<(String, String, Option<Vec<String>>)> {
-        let native = self.declarations();
+        let native = self.tree.declarations();
         let mut found = Vec::new();
         for unit in native.all_units() {
             let name = ast::instances::normalize_identifier(&unit.name.spelling);
@@ -276,7 +292,8 @@ impl ParsedSource {
 
     /// Module and interface declarations share the SV design-element namespace.
     pub fn component_names(&self) -> fxhash::FxHashSet<String> {
-        self.declarations()
+        self.tree
+            .declarations()
             .all_units()
             .filter(|unit| {
                 matches!(
@@ -328,9 +345,9 @@ impl ParsedSource {
     /// Module and interface names referenced by instantiations and ports.
     pub fn component_references(&self) -> fxhash::FxHashSet<String> {
         let mut references = ast::interfaces::body_component_references(&self.tree);
-        for unit in self.declarations().all_units() {
+        for unit in self.tree.declarations().all_units() {
             references.extend(
-                unit.interface_references(self.declarations())
+                unit.interface_references(self.tree.declarations())
                     .map(|name| name.spelling.clone()),
             );
         }
@@ -890,6 +907,7 @@ mod tests {
         assert!(fast.declarations().contiguous_text().is_some());
         let full = ParsedSource::parse(&code, path).unwrap();
         let permissions = fast.implicit_net_permissions().unwrap();
+        assert!(fast.tree.declarations().tokens.is_empty());
         assert_eq!(permissions, full.implicit_net_permissions().unwrap());
         assert_eq!(
             permissions,
@@ -912,6 +930,19 @@ mod tests {
         for first_modules in [true, false] {
             let s = ParsedSource::parse_for_execution(&code, path, first_modules).unwrap();
             assert_ne!(s.tree.source_text(), full.tree.source_text());
+            assert!(s.tree.declarations().tokens.is_empty());
+            assert!(!s.tree.declarations().token_slice().is_empty());
+            assert!(s.inspection.get().is_none());
+            let expected =
+                celox_sv_syntax::Declarations::parse_for_execution(&code, path, |_| true)
+                    .unwrap()
+                    .unwrap();
+            std::thread::scope(|workers| {
+                let other = workers.spawn(|| s.declarations());
+                let syntax = s.declarations();
+                assert!(std::ptr::eq(syntax, other.join().unwrap()));
+                assert_eq!(syntax.tokens, expected.tokens);
+            });
             assert!(std::sync::Arc::ptr_eq(
                 &s.code,
                 s.declarations().contiguous_text().unwrap()

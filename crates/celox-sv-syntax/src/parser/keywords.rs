@@ -376,8 +376,8 @@ pub(super) fn escape_unreserved_keywords(tokens: &mut [Token]) {
 impl Parser<'_> {
     /// Whether `token` is a keyword. Words the `begin_keywords` version in
     /// effect does not reserve were escaped before parsing.
-    pub(super) fn reserved_identifier(&self, token: &Token) -> bool {
-        token.kind == TokenKind::Identifier && self.reserved_word(&token.text)
+    pub(super) fn reserved_identifier(&self, token: crate::TokenView<'_>) -> bool {
+        token.kind == TokenKind::Identifier && self.reserved_word(token.text)
     }
 
     pub(super) fn reserved_word(&self, word: &str) -> bool {
