@@ -1,1 +1,3 @@
 Sync the remaining performance changes after #6005 and its dependencies landed.
+
+Sync after #6010 landed and include the itertools dependency update from #6008.
