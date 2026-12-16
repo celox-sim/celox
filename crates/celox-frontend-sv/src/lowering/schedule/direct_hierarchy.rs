@@ -1058,6 +1058,26 @@ mod tests {
     }
 
     #[test]
+    fn direct_diagnostics_reuse_resolved_specializations_after_discovery() {
+        let code="module Leaf #(parameter int N=8) (input logic [N-1:0] a[2],output logic [N-1:0] q);
+                     assign q=a[0];
+                  endmodule
+                  module Top(input logic [7:0] a[2], input logic [3:0] b[2],output logic [7:0] qa,output logic [3:0] qb);
+                     Leaf u(.a(a),.q(qa));
+                     Leaf #(.N(4)) v(.a(b),.q(qb));
+                  endmodule";
+        let invalid = code.replace("logic [3:0] b[2]", "logic [3:0] b[3]");
+        for mode in [Interpretation::Timed, Interpretation::Rtl] {
+            assert!(matches!(lower(code, mode).unwrap(), Lowered::Direct(_)));
+            let error = lower(&invalid, mode).err().expect("array length mismatch");
+            assert!(
+                error.to_string().contains("not assignment compatible"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
     fn direct_foreign_memory_writes_keep_timed_ports_ordered() {
         for (writer, clocked) in [
             ("initial ram.mem[0] = 4;", true),

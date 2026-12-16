@@ -260,7 +260,7 @@ pub(super) fn analyze_sources_with_requests(
                         .copied()
                         .unwrap_or(true),
                     name: module_name,
-                    source: source.clone(),
+                    source: Some(source.clone()),
                     interfaces: interfaces.clone(),
                     packages: packages.clone(),
                 },
