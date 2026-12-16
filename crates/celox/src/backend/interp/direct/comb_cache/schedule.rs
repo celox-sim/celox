@@ -22,6 +22,9 @@ use std::{
 const BATCH: usize = 64;
 // Do not compile drivers selected only during initial settling.
 const VISITS: u8 = 6;
+// An in-flight page can be busy with other drivers or omit this one.
+// Bound the extra visits before the individual compiler may claim it.
+const MAX_WARMUP: u8 = 96;
 const PAGE_ENTRIES: usize = 2048;
 const MAX_LISTENERS: usize = 192;
 
@@ -89,20 +92,29 @@ impl Cache {
         (self.native.runs, self.native.expressions)
     }
 
-    // Return true while accumulating visits, including the one that
-    // queues the driver. The page can only be installed on a later pass.
+    // Queue the driver once. Keep running its bound expression while
+    // a page is being prepared, so a busy worker does not trigger a
+    // second compilation on the simulation thread. A sparse tail below
+    // the batch threshold can start individual compilation immediately.
     #[inline]
     pub(in crate::backend::interp::direct) fn record_warmup(&mut self, index: usize) -> bool {
-        if let Some(n) = self.native.visits.get_mut(index)
-            && *n < VISITS
-        {
-            *n += 1;
-            if *n == VISITS {
-                self.native.candidates.push(index);
-            }
-            return true;
+        let Some(n) = self.native.visits.get_mut(index) else {
+            return false;
+        };
+        if *n == MAX_WARMUP {
+            return false;
         }
-        false
+        if *n >= VISITS && self.native.pending.is_none() && self.native.candidates.len() < BATCH {
+            // Do not resume warmup when a later page arrives. A native
+            // entry for this expression might already be installed.
+            *n = MAX_WARMUP;
+            return false;
+        }
+        *n += 1;
+        if *n == VISITS {
+            self.native.candidates.push(index);
+        }
+        true
     }
 
     fn candidate(&self, i: usize) -> Option<Candidate> {
@@ -405,5 +417,46 @@ impl Batch {
                 time: setup + start.elapsed(),
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_warmup_queues_once_and_releases_uncompiled_drivers() {
+        let mut cache = Cache::default();
+        cache.native.visits = vec![0; 2];
+        for i in 0..2 {
+            for _ in 0..VISITS {
+                assert!(cache.record_warmup(i));
+            }
+        }
+        // A small tail stays eligible for individual compilation.
+        assert!(!cache.record_warmup(0));
+        let (_tx, rx) = mpsc::channel();
+        cache.native.pending = Some(rx);
+        assert!(!cache.record_warmup(0));
+        assert!(cache.record_warmup(1));
+        assert_eq!(cache.native.candidates, [0, 1]);
+        cache.native.pending = None;
+        assert!(!cache.record_warmup(1));
+    }
+
+    #[test]
+    fn page_warmup_never_starves_individual_compilation() {
+        let mut cache = Cache::default();
+        cache.native.visits = vec![0; BATCH];
+        for i in 0..BATCH {
+            for _ in 0..VISITS {
+                assert!(cache.record_warmup(i));
+            }
+        }
+        for _ in VISITS..MAX_WARMUP {
+            assert!(cache.record_warmup(0));
+        }
+        assert!(!cache.record_warmup(0));
+        assert_eq!(cache.native.candidates.len(), BATCH);
     }
 }
