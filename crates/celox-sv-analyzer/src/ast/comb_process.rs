@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod fixed_copy;
+
 pub(super) fn comb_processes_from_scope(
     syntax_tree: &AnalysisContext<'_>,
     session: &mut Session,
@@ -44,6 +46,7 @@ pub(super) fn comb_processes_from_scope(
         &bound
     };
     let mut views = generate::ScopeViews::with_literals(dimensions, parameter_literals);
+    let mut copies = HashMap::default();
     for (creation_order, item) in active.iter().enumerate() {
         let syntax_tree = &item.scoped(syntax_tree);
         if !matches!(
@@ -78,17 +81,32 @@ pub(super) fn comb_processes_from_scope(
             )?;
             continue;
         }
-        comb_processes_from_item(
-            item,
-            None,
-            syntax_tree,
-            session,
-            &item.env,
-            dimensions,
-            literals,
-            &mut processes,
-            state,
-        )?;
+        if item.indices_only
+            && copies.get(&item.id) == Some(&true)
+            && let Some(process) = fixed_copy::assignment(item, syntax_tree, session, dimensions)
+        {
+            #[cfg(test)]
+            fixed_copy::REUSED.set(fixed_copy::REUSED.get() + 1);
+            processes.push(process);
+        } else {
+            comb_processes_from_item(
+                item,
+                None,
+                syntax_tree,
+                session,
+                &item.env,
+                dimensions,
+                literals,
+                &mut processes,
+                state,
+            )?;
+            if item.indices_only {
+                copies.entry(item.id).or_insert_with(|| {
+                    fixed_copy::assignment(item, syntax_tree, session, dimensions)
+                        .is_some_and(|process| processes[start..] == [process])
+                });
+            }
+        }
         for process in &mut processes[start..] {
             process.creation_order = creation_order;
             let tokens = syntax_tree.declarations().body_item(item.id).tokens;
