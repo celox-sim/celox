@@ -20,6 +20,16 @@ pub trait UnitExecutor {
     -> Result<(), Halt>;
     fn eval_only_ff_at(&mut self, event: <Self::Backend as SimBackend>::Event) -> Result<(), Halt>;
     fn apply_ff_at(&mut self, event: <Self::Backend as SimBackend>::Event) -> Result<(), Halt>;
+    /// Run only when no intermediate observation is necessary.
+    #[doc(hidden)]
+    fn run_nba_batch(
+        &mut self,
+        _index: usize,
+        _batch: &mut crate::timing::NbaBatch<'_>,
+    ) -> Result<bool, Halt> {
+        Ok(false)
+    }
+
     /// Stage one iteration of a nonblocking event loop without
     /// publishing the updates or running an observation callback.
     #[doc(hidden)]

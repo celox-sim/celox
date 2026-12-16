@@ -235,7 +235,39 @@ impl<B: SimBackend> SimulationState<B> {
             return Ok(false);
         }
         let Some(mut bits) = executor.stage_wait_updates(process)? else {
-            return Ok(false);
+            // A loop can revisit one site, so the single-use mask cannot
+            // represent its issues. Keep the ordered queue and reuse the
+            // compiled entry if its private writes need no observations.
+            if self.model.scalar_events.is_none()
+                || !matches!(self.model.process_events[process].as_deref(), Some([]))
+                || !matches!(self.model.wait_listeners[process].as_deref(), Some([]))
+                || refs.nba_sites.iter().any(|s| {
+                    s.unit
+                        || s.pending.is_some()
+                        || s.string_index.is_some()
+                        || s.re_nba
+                        || s.delay_slot.is_some()
+                        || s.delay != 0
+                })
+            {
+                return Ok(false);
+            }
+            let mut batch = crate::timing::NbaBatch {
+                sites: &refs.nba_sites,
+                queue: &mut self.process_state.nba_queue,
+                remaining: self.return_budget - *returns,
+                issued: 0,
+            };
+            let completed = executor.run_nba_batch(process, &mut batch);
+            // The initial invocation is already in the history. If the
+            // last return failed its budget check there was no next run.
+            let resumed = batch.invocations() - 1;
+            *returns += batch.issued;
+            for _ in 0..resumed.min(RESUMED_PROCESSES as u64) {
+                self.note_resumption(process);
+            }
+            self.charge(*returns, Some(process))?;
+            return completed;
         };
         while bits != 0 {
             let site = bits.trailing_zeros() as usize;

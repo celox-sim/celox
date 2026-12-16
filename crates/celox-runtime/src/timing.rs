@@ -252,6 +252,16 @@ pub struct TermRefs {
     pub driven: bool,
 }
 
+/// Capture each suspension of a service-free kernel before it can
+/// reuse the same NBA site. Only the scheduler constructs a batch.
+#[doc(hidden)]
+pub struct NbaBatch<'a> {
+    pub(crate) sites: &'a [NbaSiteRefs],
+    pub(crate) queue: &'a mut Vec<NbaUpdate>,
+    pub(crate) remaining: u64,
+    pub(crate) issued: u64,
+}
+
 /// A nonblocking assignment site.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NbaSiteRefs {

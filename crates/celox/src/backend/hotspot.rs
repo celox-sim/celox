@@ -975,9 +975,9 @@ impl HotspotRuntime {
         self.run_cached_group(state_size, 1);
     }
 
-    pub(crate) fn run_cached_group(&mut self, state_size: usize, count: u32) {
+    pub(crate) fn run_cached_group(&mut self, state_size: usize, count: u64) {
         self.poll_compiler(state_size);
-        self.stats.compiled_calls = self.stats.compiled_calls.saturating_add(count.into());
+        self.stats.compiled_calls = self.stats.compiled_calls.saturating_add(count);
     }
 
     pub(crate) fn prepare(
