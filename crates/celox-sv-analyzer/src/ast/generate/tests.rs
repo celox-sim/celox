@@ -143,7 +143,7 @@ fn generated_items_share_names_but_keep_mutations_in_their_own_snapshot() {
     local.names.remove("x");
     Arc::make_mut(&mut local.shadowed).remove("x");
     assert_eq!(local.name("x"), "x");
-    for sibling in &active {
+    for sibling in active.iter() {
         assert_eq!(sibling.name("x"), "g.x");
         assert_eq!(sibling.name("y"), "g.y");
         assert!(sibling.shadowed.contains("x"));
@@ -888,7 +888,7 @@ fn referenced_four_state_dependencies_keep_their_full_values() {
         parameters_from_scope(&tree, session, &aliases, &env, &HashMap::default()).unwrap();
     let full = parameter_value_env(&tree, session, &parameters, &env);
     let active = items(&tree, session, &env, &aliases).unwrap();
-    for item in active {
+    for item in active.iter() {
         assert_eq!(item.literals.get("B"), full.get("B"));
         assert_eq!(item.literals.get("A"), full.get("A"));
         assert!(!item.literals.contains_key("UNUSED"));
@@ -991,7 +991,7 @@ fn subroutine_literals_preserve_functions_tasks_and_generate_scopes() {
     let full = items(&tree, session, &env, &aliases).unwrap();
     let projected = subroutine_items(&tree, session, &env, &aliases).unwrap();
     assert_eq!(projected.len(), full.len());
-    for (full, projected) in full.iter().zip(&projected) {
+    for (full, projected) in full.iter().zip(projected.iter()) {
         assert_eq!(projected.env, full.env);
         assert_eq!(projected.names, full.names);
         assert_eq!(projected.shadowed, full.shadowed);
@@ -1112,4 +1112,59 @@ fn subroutine_projection_preserves_generate_diagnostics() {
         .expect(body);
         assert_eq!(projected.to_string(), full.to_string(), "{body}");
     }
+}
+
+#[test]
+fn loop_collectors_share_items_and_isolate_iteration_bindings() {
+    let session = &mut Session::default();
+    let tree = crate::source_tree::parse_scope_fixture(
+        "module Top();
+            for (genvar i = -1; i < 2; i = i + 1) begin : g
+              for (genvar j = 0; j <= i + 1; j++) begin : h
+                localparam int V = i * 4 + j;
+                wire [j:0] value;
+              end
+            end
+         endmodule",
+        Path::new("generate_iteration_bindings.sv"),
+    )
+    .unwrap();
+    let tree = AnalysisContext::unspecialized(&tree);
+    let mut env = ConstEnv::from_iter([("i".into(), 12)]);
+    insert_parameter_type_markers(
+        &mut env,
+        "i",
+        ExprType {
+            width: 4,
+            signed: false,
+        },
+    );
+    let aliases = TypeAliases::default();
+    let previous = memoize(&tree, session);
+    let active = items(&tree, session, &env, &aliases).unwrap();
+    let again = items(&tree, session, &env, &aliases).unwrap();
+    restore(session, previous);
+    assert!(Arc::ptr_eq(&active, &again));
+    let wires = active
+        .iter()
+        .filter(|item| {
+            matches!(
+                tree.declarations().body_item(item.id).kind,
+                celox_sv_syntax::BodyItemKind::Net(_)
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(wires.len(), 6);
+    for (item, (i, j)) in wires
+        .iter()
+        .zip([(-1, 0), (0, 0), (0, 1), (1, 0), (1, 1), (1, 2)])
+    {
+        assert_eq!(item.env["i"], i);
+        assert_eq!(item.env["j"], j);
+        assert_eq!(item.env["V"], i * 4 + j);
+        assert_eq!(item.scope_name(), format!("g[{i}].h[{j}]"));
+        let ty = parameter_type_from_const_env(&item.env, "i").unwrap();
+        assert_eq!((ty.width, ty.signed), (32, true));
+    }
+    assert_eq!(env["i"], 12);
 }

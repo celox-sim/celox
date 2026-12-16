@@ -251,7 +251,7 @@ fn generated_parameters_keep_each_iterations_type_and_shadow_the_outer_one() {
     )
     .unwrap();
     let mut widths = Vec::new();
-    for item in &items {
+    for item in items.iter() {
         let dims = item.dimensions(&PackedDimensions::default());
         let Some(binding) = dims.constant_types.get("P") else {
             continue;
@@ -289,7 +289,7 @@ fn nested_generate_signals_hide_enclosing_parameter_types() {
         )
         .unwrap();
         let mut checked = false;
-        for item in items {
+        for item in items.iter() {
             let celox_sv_syntax::BodyItemKind::Assign(id) =
                 tree.declarations().body_item(item.id).kind
             else {
@@ -374,7 +374,7 @@ fn nested_generate_imports_replace_enclosing_parameter_types() {
             )
             .unwrap();
             let mut checked = false;
-            for item in items {
+            for item in items.iter() {
                 let celox_sv_syntax::BodyItemKind::Assign(id) =
                     tree.declarations().body_item(item.id).kind
                 else {

@@ -350,7 +350,7 @@ impl<'a, 'b> Elaborator<'a, 'b> {
                     let value = self.value(*initial, &scope, "loop-generate initializer")?;
                     jobs.push(Job::Loop {
                         id,
-                        parent: scope,
+                        parent: Self::loop_scope(scope, name),
                         ordinal: number,
                         value,
                     });
@@ -487,6 +487,33 @@ impl<'a, 'b> Elaborator<'a, 'b> {
         }
         Ok(())
     }
+    // The initializer sees the surrounding binding. From the condition
+    // through the update, each iteration sees the same signed 32-bit
+    // genvar, with only its value changing (IEEE 1800-2023 27.4).
+    fn loop_scope(parent: Arc<Scope>, name: String) -> Arc<Scope> {
+        let mut iteration = Arc::unwrap_or_clone(parent);
+        for marker in parameters::binding_keys(&name, &iteration.env, 0) {
+            iteration.env.remove(&marker);
+        }
+        insert_parameter_type_markers(
+            &mut iteration.env,
+            &name,
+            ExprType {
+                width: 32,
+                signed: true,
+            },
+        );
+        iteration.env.insert(parameter_rank_marker(&name), 1);
+        iteration.names.remove(&name);
+        Arc::make_mut(&mut iteration.shadowed).insert(name.clone());
+        if iteration.parameters.iter().any(|p| p.name() == name) {
+            Arc::make_mut(&mut iteration.parameters).retain(|p| p.name() != name);
+        }
+        iteration.parameter_dimensions =
+            Arc::new(parameter_packed_dimensions(&iteration.parameters));
+        iteration.literals.remove(&name);
+        Arc::new(iteration)
+    }
     fn loop_job(
         &mut self,
         id: BodyItemId,
@@ -507,27 +534,7 @@ impl<'a, 'b> Elaborator<'a, 'b> {
         let name = instances::normalize_identifier(&variable.spelling);
         let value = i128::from(value as i32);
         let mut iteration = (*parent).clone();
-        for marker in parameters::binding_keys(&name, &iteration.env, 0) {
-            iteration.env.remove(&marker);
-        }
         iteration.env.insert(name.clone(), value);
-        insert_parameter_type_markers(
-            &mut iteration.env,
-            &name,
-            ExprType {
-                width: 32,
-                signed: true,
-            },
-        );
-        iteration.env.insert(parameter_rank_marker(&name), 1);
-        iteration.names.remove(&name);
-        Arc::make_mut(&mut iteration.shadowed).insert(name.clone());
-        iteration
-            .parameters
-            .retain(|parameter| parameter.name() != name);
-        iteration.parameter_dimensions =
-            Arc::new(parameter_packed_dimensions(&iteration.parameters));
-        iteration.literals.remove(&name);
         if !self.condition(*condition, &iteration, "loop-generate condition")? {
             return Ok(());
         }

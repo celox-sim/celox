@@ -108,7 +108,7 @@ mod tests {
             .unwrap();
             let dimensions = PackedDimensions::default();
             let mut views = ScopeViews::new(&dimensions);
-            for item in &active {
+            for item in active.iter() {
                 views.get(item);
             }
             assert_eq!(active.len(), count);

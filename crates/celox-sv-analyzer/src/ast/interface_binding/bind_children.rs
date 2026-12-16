@@ -15,7 +15,9 @@ impl ModuleBinding<'_> {
             current.extend(&self.imported);
             let tree = &tree.importing(Arc::new(current.clone()));
             let tree = &tree.with_functions(current.constant_functions.clone());
-            for item in generate::items(tree, session, &current.const_env, &current.type_aliases)? {
+            for item in
+                generate::items(tree, session, &current.const_env, &current.type_aliases)?.iter()
+            {
                 let tree = &item.scoped(tree);
                 let celox_sv_syntax::BodyItemKind::Instance(native) =
                     tree.declarations().body_item(item.id).kind
@@ -38,7 +40,7 @@ impl ModuleBinding<'_> {
                         tree,
                         session,
                         &item.env,
-                        Some(&item),
+                        Some(item),
                     )?;
                     if item.scope_name().is_empty() {
                         self.imported

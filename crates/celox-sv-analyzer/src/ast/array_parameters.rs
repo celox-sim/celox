@@ -495,7 +495,7 @@ pub(super) fn generate_array_parameters(
     // block, named by it (IEEE 1800-2023 27.2), whose type and value are
     // those of the block.
     let generated = generate::items_and_parameters(tree, session, const_env, type_aliases)?;
-    for item in generated.items {
+    for item in generated.items.iter() {
         if item.scope_name().is_empty() {
             continue;
         }

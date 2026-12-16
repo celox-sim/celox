@@ -62,7 +62,7 @@ struct ScopeElaboration<'a> {
     signature_directions: Arc<lifetimes::Directions>,
     /// The generate items the DPI imports were collected from. They are kept
     /// while the scope elaborates, as the tables of their scopes are.
-    dpi_items: Vec<generate::Item>,
+    dpi_items: Arc<[generate::Item]>,
     dpi_imports: Vec<crate::ir::DpiImport>,
     instances: Vec<Instance>,
     /// The literal values of the parameters and enumeration members.
@@ -314,7 +314,7 @@ impl Module {
                 subroutine_shapes: HashMap::default(),
                 subroutine_directions: Arc::default(),
                 signature_directions: Arc::default(),
-                dpi_items: Vec::new(),
+                dpi_items: Arc::default(),
                 dpi_imports: Vec::new(),
                 instances: Vec::new(),
                 parameter_values: HashMap::default(),
@@ -540,7 +540,7 @@ pub(in crate::ast) struct ScopeSnapshot {
     subroutine_shapes: HashMap<String, Arc<Vec<VariableDimensions>>>,
     subroutine_directions: Arc<lifetimes::Directions>,
     signature_directions: Arc<lifetimes::Directions>,
-    dpi_items: Vec<generate::Item>,
+    dpi_items: Arc<[generate::Item]>,
     dpi_imports: Vec<crate::ir::DpiImport>,
     instances: Vec<Instance>,
     parameter_values: HashMap<String, Expr>,
