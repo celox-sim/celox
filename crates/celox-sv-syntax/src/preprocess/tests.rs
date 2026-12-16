@@ -33,6 +33,10 @@ fn parser_tokens_preserve_spelling_expansions_and_source_locations() {
         for code in [
             "module m; /* keep */ wire x; // trailing\r\nendmodule",
             "`timescale 1ns/1ps\r\nmodule m; wire \\name ; endmodule\n",
+            "`default_nettype none\nmodule m; wire w; endmodule\n`resetall",
+            "`default_nettype wire\n`line 18 \"mapped.sv\" 0\nmodule m; endmodule\n",
+            "`default_nettype none\n`define NET wire\n`default_nettype `NET\n",
+            "`default_nettype none\n`define default_nettype_suffix 7\n`default_nettype_suffix\n",
             "/* `timescale 1ns/1ns */ \"`timescale text\"",
             "`timescale\t1ps/1ps\n`default_nettype none\n`resetall\n",
             "`line 42 \"logical.sv\" 0\nmodule m; endmodule",
@@ -73,6 +77,10 @@ fn parser_tokens_preserve_lexical_and_directive_errors() {
     for code in [
         "`timescale 1ns/1ns\n/* unterminated",
         "`timescale_unknown 1ns/1ps",
+        "`default_nettypeX none",
+        "`default_nettype wire\n/* unterminated",
+        "`resetall\n`DEFAULT",
+        "`default_nettype none\n`line 0 \"bad.sv\" 0",
         "`line 0 \"bad.sv\" 0",
         "wire a; `line 2 \"b.sv\" 0",
         "`line 6 \"b.sv\" 2 /* bad */",

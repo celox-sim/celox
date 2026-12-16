@@ -879,6 +879,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn literal_directives_switch_implicit_nets_in_execution_order() {
+        let path = Path::new("nets.sv");
+        let code = format!(
+            "/*{}*/\n`default_nettype none\nmodule A; endmodule\n`resetall\nmodule B; endmodule\n`default_nettype wire\nmodule C; endmodule\n",
+            "x".repeat(35000)
+        );
+        let fast = ParsedSource::parse_for_execution(&code, path, true).unwrap();
+        assert!(fast.declarations().contiguous_text().is_some());
+        let full = ParsedSource::parse(&code, path).unwrap();
+        let permissions = fast.implicit_net_permissions().unwrap();
+        assert_eq!(permissions, full.implicit_net_permissions().unwrap());
+        assert_eq!(
+            permissions,
+            [
+                ("A".to_string(), false),
+                ("B".to_string(), true),
+                ("C".to_string(), true)
+            ]
+        );
+    }
+
+    #[test]
     fn execution_trivia_keeps_scope_positions_local_to_their_token_stream() {
         let path = Path::new("input.sv");
         let code = format!(

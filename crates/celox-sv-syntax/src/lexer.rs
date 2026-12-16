@@ -158,7 +158,7 @@ fn lex_with_context(
                 let word = &source[start..end];
                 // A bind can move tokens to a different position. An
                 // expansion or keyword directive can change their spelling.
-                if (tick && !matches!(word, "line" | "timescale"))
+                if (tick && !crate::preprocess::parser_directive(word))
                     || matches!(word, "bind" | "begin_keywords")
                 {
                     compact = false;
