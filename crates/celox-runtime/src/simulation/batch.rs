@@ -160,6 +160,27 @@ impl<B: SimBackend> SimulationState<B> {
 
     fn replace_triggers_in<const FOUR_STATE: bool>(&self, backend: &mut B) {
         backend.clear_triggered_bits();
+        if let Some(bytes) = &self.model.event_bytes {
+            let mut start = 0;
+            while start < bytes.len() / 2 {
+                // A mark may write backend memory. Resume with a fresh
+                // view at the first pair we have not sampled yet.
+                let hit = crate::timing::StateView::new(backend)
+                    .event_levels(bytes.start + 2 * start..bytes.end)
+                    .zip(start..)
+                    .find(|&(is, id)| {
+                        let was = self.last_levels[id];
+                        was != is
+                            && settled_edge::<FOUR_STATE>(self.model.domain_kinds[id], was, is)
+                    });
+                let Some((_, id)) = hit else {
+                    break;
+                };
+                backend.mark_triggered_bit(id);
+                start = id + 1;
+            }
+            return;
+        }
         if let Some(events) = &self.model.scalar_events {
             let mut events = events.iter();
             while !events.as_slice().is_empty() {
