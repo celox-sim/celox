@@ -479,6 +479,135 @@ mod tests {
         }
     }
 
+    fn sampled_wait() -> Plan {
+        use super::super::{Action, Process};
+        use celox_design::CounterKind::Changes;
+        let mut p = plan(10);
+        for v in &mut p.variables {
+            v.metadata.is_4state = true;
+        }
+        p.instances.push(super::super::Instance {
+            path: vec![("child".into(), 0)],
+            name: "child".into(),
+            first: 2,
+            indexed: false,
+            scale: p.scale,
+        });
+        let select = |i| Expr {
+            width: 1,
+            signed: false,
+            op: Op::Select(Box::new(read(i)), 0),
+        };
+        p.comb = vec![
+            Stmt::Assign(2, read(0)),
+            Stmt::Assign(3, select(2)),
+            Stmt::Assign(4, read(1)),
+            Stmt::Assign(5, select(4)),
+        ];
+        p.processes.push(Process {
+            sv_index: Some(0),
+            deadline: None,
+            assertion: false,
+            program: None,
+            frame: None,
+            origin: Default::default(),
+            kind: Default::default(),
+            repeats: true,
+            actions: vec![
+                Action::Sample(3, select(2)),
+                Action::Sample(5, select(4)),
+                Action::Wait(0),
+                Action::IfFalse(read(2), 6),
+                Action::Assign(6, read(4)),
+                Action::Jump(7),
+                Action::Assign(6, read(0)),
+            ],
+            waits: vec![vec![(5, Changes), (3, Changes)]],
+        });
+        p
+    }
+
+    #[test]
+    fn private_wait_samples_keep_term_order_and_branch_targets() {
+        use super::super::Action;
+        use celox_design::CounterKind::Changes;
+        let mut p = sampled_wait();
+        assert_eq!(p.forward_private_wires(), vec![3, 5]);
+        let process = &p.processes[0];
+        assert_eq!(process.waits[0], [(4, Changes), (2, Changes)]);
+        assert!(matches!(
+            process.actions.as_slice(),
+            [
+                Action::Wait(0),
+                Action::IfFalse(_, 4),
+                Action::Assign(..),
+                Action::Jump(5),
+                Action::Assign(..)
+            ]
+        ));
+        assert!(matches!(
+            p.comb.as_slice(),
+            [Stmt::Assign(2, _), Stmt::Assign(4, _)]
+        ));
+        assert_eq!(process.continuations().collect::<Vec<_>>(), [0, 1]);
+    }
+
+    #[test]
+    fn private_wait_samples_require_the_same_value_at_every_arm_and_settle() {
+        use super::super::Action;
+        let cases: &[fn(&mut Plan)] = &[
+            |p| p.comb.swap(0, 1),
+            |p| p.comb.push(Stmt::Assign(2, read(1))),
+            |p| p.comb.push(Stmt::Assign(6, read(3))),
+            |p| p.comb[1] = Stmt::Assign(3, read(1)),
+            |p| p.processes[0].actions.push(Action::Assign(2, read(1))),
+            |p| p.processes[0].actions.push(Action::Assign(6, read(3))),
+            |p| p.processes[0].waits[0].push((3, celox_design::CounterKind::Changes)),
+            |p| p.processes[0].waits[0][1].1 = celox_design::CounterKind::Rises,
+            |p| p.variables[2].metadata.width = 2,
+            |p| p.variables[2].metadata.is_4state = false,
+            |p| p.variables[3].metadata.is_4state = false,
+            |p| p.instances[0].first = 3,
+            |p| p.ff.push((0, vec![Stmt::Assign(2, read(1))])),
+            |p| p.call_writes.push(2),
+            |p| p.procedural_outputs.push(2),
+            |p| {
+                p.feedback.push(super::super::Feedback {
+                    range: 0..1,
+                    signals: vec![2],
+                })
+            },
+            |p| {
+                p.bindings.insert(2, 0);
+            },
+            |p| p.sample_shadows.push((3, 7)),
+        ];
+        for (case, change) in cases.iter().enumerate() {
+            let mut p = sampled_wait();
+            change(&mut p);
+            let removed = p.forward_private_wires();
+            assert!(!removed.contains(&3), "{case}");
+            assert!(removed.contains(&5), "{case}");
+            assert!(
+                matches!(
+                    p.processes[0].actions.as_slice(),
+                    [
+                        Action::Sample(3, _),
+                        Action::Wait(0),
+                        Action::IfFalse(_, 5),
+                        _,
+                        Action::Jump(6),
+                        ..
+                    ]
+                ),
+                "{case}"
+            );
+        }
+        let mut p = sampled_wait();
+        p.processes[0].actions.push(Action::Jump(0));
+        assert!(p.forward_private_wires().is_empty());
+    }
+
     #[test]
     fn forward_only_private_wires_with_ordered_readers() {
         let mut plan = plan(13);
