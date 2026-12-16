@@ -8,7 +8,74 @@ impl Readers {
     pub(super) const ALL: Self = Self(usize::MAX);
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Watch {
+    Signal,
+    // A continuous driver publishes occurrences on the result. The
+    // waiting process itself only samples a baseline into this slot.
+    Sample,
+    // An operand write can change the next baseline without publishing
+    // an occurrence on the result (e.g. a different bit of the bus).
+    Operand,
+}
+
+// A leading sample is performed on every arm of this one wait. Where it
+// reads a fixed part of a signal, an unchanged operand gives us the same
+// value again. Track the operand until rearm, including writes by the body.
+// Keep normal tracking for any conflicting store, even through an alias.
+fn sampled_inputs(kernel: &Kernel, signals: &[SignalRef]) -> Vec<(usize, usize)> {
+    let actions = &kernel.process.actions;
+    let n = actions
+        .iter()
+        .take_while(|a| matches!(a, Action::Sample(..)))
+        .count();
+    if n == 0 || n > 64 || !kernel.rearms_first_wait() {
+        return Vec::new();
+    }
+    let (samples, body) = actions.split_at(n);
+    let mut writes = Vec::new();
+    for action in body {
+        match action {
+            Action::Assign(i, _) => writes.push(*i),
+            Action::Execute(stmt) => {
+                if statement(stmt, &mut writes).is_none() {
+                    return Vec::new();
+                }
+            }
+            Action::IfFalse(..) | Action::Jump(_) | Action::Wait(0) => {}
+            _ => return Vec::new(),
+        }
+    }
+    let mut inputs = Vec::new();
+    for (index, action) in samples.iter().enumerate() {
+        let Action::Sample(slot, value) = action else {
+            unreachable!()
+        };
+        let input = match &value.op {
+            Op::Select(base, _) => base,
+            _ => value,
+        };
+        let Op::Read(source) = input.op else { continue };
+        let (start, len) = extent(signals[*slot]);
+        let overlaps = |&i: &usize| {
+            let (offset, size) = extent(signals[i]);
+            start < offset + size && offset < start + len
+        };
+        if writes.iter().any(overlaps)
+            || samples
+                .iter()
+                .enumerate()
+                .any(|(j, a)| index != j && matches!(a, Action::Sample(i, _) if overlaps(i)))
+        {
+            continue;
+        }
+        inputs.push((*slot, source));
+    }
+    inputs
+}
+
 struct Range {
+    watch: Watch,
     start: usize,
     end: usize,
     process: usize,
@@ -42,10 +109,31 @@ impl Activity {
         for (process, kernel) in p.kernels.iter().enumerate() {
             let sites = &kernel.process.waits;
             let selective = matches!(sites.as_slice(), [site] if (4..=64).contains(&site.len()));
+            let inputs = if selective {
+                sampled_inputs(kernel, &p.signals)
+            } else {
+                Vec::new()
+            };
             for (index, &(signal, kind)) in sites.iter().flatten().enumerate() {
                 let term = if selective { 1u64 << index } else { 0 };
                 let (start, len) = extent(p.signals[signal]);
+                let watch =
+                    if let Some(&(_, source)) = inputs.iter().find(|(slot, _)| *slot == signal) {
+                        let (offset, size) = extent(p.signals[source]);
+                        activity.ranges.push(Range {
+                            watch: Watch::Operand,
+                            start: offset,
+                            end: offset + size,
+                            process,
+                            term,
+                            through: 0,
+                        });
+                        Watch::Sample
+                    } else {
+                        Watch::Signal
+                    };
                 activity.ranges.push(Range {
+                    watch,
                     start,
                     end: start + len,
                     process,
@@ -54,6 +142,7 @@ impl Activity {
                 });
                 if let Some(c) = p.observer.counters(signal).and_then(|c| c.counter(kind)) {
                     activity.ranges.push(Range {
+                        watch: Watch::Signal,
                         start: c.offset,
                         end: c.offset + 4,
                         process,
@@ -68,10 +157,10 @@ impl Activity {
         }
         activity
             .ranges
-            .sort_unstable_by_key(|r| (r.start, r.end, r.process, r.term));
+            .sort_unstable_by_key(|r| (r.start, r.end, r.process, r.term, r.watch));
         activity
             .ranges
-            .dedup_by_key(|r| (r.start, r.end, r.process, r.term));
+            .dedup_by_key(|r| (r.start, r.end, r.process, r.term, r.watch));
         let mut high = 0;
         for r in &mut activity.ranges {
             high = high.max(r.end);
@@ -82,9 +171,9 @@ impl Activity {
         // Deferred updates go through the host write barrier on publication.
         // A process can otherwise reach only its active outputs.
         for i in 0..p.kernels.len() {
-            let readers = p
-                .kernel_writes(i)
-                .map_or(Readers::ALL, |writes| activity.bind(writes.into_iter()));
+            let readers = p.kernel_writes(i).map_or(Readers::ALL, |writes| {
+                activity.bind_writes(writes.into_iter(), Some(i))
+            });
             activity.process.push(readers);
         }
         let mut writes = Vec::new();
@@ -110,7 +199,9 @@ impl Activity {
     pub(super) fn written(&mut self, offset: usize, range: std::ops::Range<usize>) {
         for r in &self.ranges[range] {
             if r.end > offset {
-                self.pending[r.process / 64] |= 1u64 << (r.process % 64);
+                if r.watch != Watch::Operand {
+                    self.pending[r.process / 64] |= 1u64 << (r.process % 64);
+                }
                 if r.term != 0 {
                     self.pending[self.process_words + r.process] |= r.term;
                 }
@@ -121,12 +212,25 @@ impl Activity {
     // Coalesce duplicate terms and all consumers in the same 64-process
     // block. Zero denotes an empty write set and needs no table entry.
     pub(super) fn bind(&mut self, signals: impl Iterator<Item = SignalRef>) -> Readers {
+        self.bind_writes(signals, None)
+    }
+
+    fn bind_writes(
+        &mut self,
+        signals: impl Iterator<Item = SignalRef>,
+        writer: Option<usize>,
+    ) -> Readers {
         let start = self.blocks.len();
         for s in signals {
             let (offset, len) = extent(s);
             for r in &self.ranges[self.overlapping(offset, len)] {
                 if r.end > offset {
-                    self.blocks.push((r.process / 64, 1u64 << (r.process % 64)));
+                    if r.watch == Watch::Sample && writer == Some(r.process) {
+                        continue;
+                    }
+                    if r.watch != Watch::Operand {
+                        self.blocks.push((r.process / 64, 1u64 << (r.process % 64)));
+                    }
                     if r.term != 0 {
                         self.blocks.push((self.process_words + r.process, r.term));
                     }
