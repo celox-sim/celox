@@ -48,14 +48,38 @@ impl<I: Copy> Starts<I> {
         {
             return self.ids.clone();
         }
+        // The ranges are disjoint and ordered. Most follow one another
+        // closely, so only search for a start across a substantial gap.
         let mut entries = Vec::new();
+        let mut rest = self.sorted.as_slice();
         for range in ranges {
-            let first = self
-                .sorted
-                .partition_point(|(start, _)| *start < range.start);
-            let rest = &self.sorted[first..];
-            let count = rest.partition_point(|(start, _)| *start <= range.end);
-            entries.extend(rest[..count].iter().map(|&(_, index)| index));
+            if rest.get(16).is_some_and(|&(at, _)| at < range.start) {
+                let first = rest.partition_point(|&(at, _)| at < range.start);
+                rest = &rest[first..];
+            }
+            while let Some((&(at, index), tail)) = rest.split_first() {
+                if at > range.end {
+                    break;
+                }
+                if at >= range.start {
+                    entries.push(index);
+                }
+                rest = tail;
+            }
+        }
+        // Each arena index appears at most once. A selection containing
+        // every index between its extrema already has a contiguous slice
+        // in arena order, even when child nodes precede their parents.
+        if entries.len() > 4 {
+            let mut first = usize::MAX;
+            let mut last = 0;
+            for &index in &entries {
+                first = first.min(index);
+                last = last.max(index);
+            }
+            if last - first + 1 == entries.len() {
+                return self.ids[first..=last].to_vec();
+            }
         }
         entries.sort_unstable();
         entries.into_iter().map(|index| self.ids[index]).collect()
@@ -417,6 +441,42 @@ mod tests {
         let entries = [range(5, 7), range(1, 3), range(3, 4), range(0, 1)];
         let starts = Starts::new(entries.into_iter().enumerate());
         assert_eq!(starts.within(&[range(1, 5)]), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn sparse_and_contiguous_ranges_match_an_arena_scan() {
+        // Ordered runs, nested entries with the same start, and gaps
+        // longer than the short scan. The arena order differs from both
+        // token order and the order of the selected ranges.
+        let entries = (0..512)
+            .map(|i| {
+                let start = i / 16 * 64 + (15 - i % 16) / 2;
+                range(start, start + 1)
+            })
+            .collect::<Vec<_>>();
+        let starts = Starts::new(entries.iter().copied().enumerate());
+        for selection in [
+            vec![range(256, 320), range(320, 511)],
+            vec![range(800, 902), range(64, 65), range(899, 974)],
+            vec![
+                range(17, 19),
+                range(129, 130),
+                range(447, 449),
+                range(900, 900),
+            ],
+        ] {
+            let expected = entries
+                .iter()
+                .enumerate()
+                .filter_map(|(i, entry)| {
+                    selection
+                        .iter()
+                        .any(|r| (r.start..=r.end).contains(&entry.start))
+                        .then_some(i)
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(starts.within(&selection), expected, "{selection:?}");
+        }
     }
 
     #[test]

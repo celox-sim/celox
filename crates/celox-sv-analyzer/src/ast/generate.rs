@@ -226,13 +226,13 @@ impl Item {
     }
 
     /// `tree` calling the constant functions this item sees.
-    pub fn enter<'a>(&self, tree: &AnalysisContext<'a>) -> AnalysisContext<'a> {
+    pub fn enter<'a, 'b>(&self, tree: &'b AnalysisContext<'a>) -> Cow<'b, AnalysisContext<'a>> {
         match self
             .block_imports()
             .visible_constant_functions(&tree.functions)
         {
-            Some(functions) => tree.with_functions(functions),
-            None => tree.clone(),
+            Some(functions) => Cow::Owned(tree.with_functions(functions)),
+            None => Cow::Borrowed(tree),
         }
     }
 
@@ -259,13 +259,20 @@ impl Item {
     /// `tree` analyzing the item, which sees the interface bindings of the
     /// generate scopes that enclose it, and declares types of the instance
     /// of the generate block it is in (IEEE 1800-2023 27.4).
-    pub fn scoped<'a>(&self, tree: &AnalysisContext<'a>) -> AnalysisContext<'a> {
-        let tree = match self.interface_scope() {
-            Some(symbols) => tree.importing(symbols),
-            None => tree.clone(),
-        };
+    pub fn scoped<'a, 'b>(&self, tree: &'b AnalysisContext<'a>) -> Cow<'b, AnalysisContext<'a>> {
+        let symbols = self.interface_scope();
+        // An ordinary item can use its module's bindings directly. A
+        // context coming from a generate block must still lose that scope
+        // when the new item has no enclosing block.
+        if symbols.is_none() && self.scope.is_empty() && tree.generate_scope.is_none() {
+            return Cow::Borrowed(tree);
+        }
         let tokens = tree.declarations().body_item(self.id).tokens;
-        tree.in_generate_scope(&self.scope, tokens)
+        let mut local = tree.in_generate_scope(&self.scope, tokens);
+        if let Some(symbols) = symbols {
+            local.imported = symbols;
+        }
+        Cow::Owned(local)
     }
 
     /// The interface bindings of the generate scopes that enclose the item,
