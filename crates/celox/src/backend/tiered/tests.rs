@@ -4454,6 +4454,72 @@ fn direct_sparse_process_runs_the_body_only_on_wakeup() {
 
 #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
 #[test]
+fn direct_dense_driver_page_respects_feedback_boundaries() {
+    let mut src = String::from(
+        "`timescale 1ns/1ns
+         module Top(input bit clk, input logic [7:0] d, output logic [7:0] y);
+         bit cold; always #10 cold = ~cold;
+         logic [7:0] q0; always_ff @(posedge clk) q0 <= d;",
+    );
+    for i in 1..72 {
+        src.push_str(&format!(
+            "logic [7:0] q{i}; always_ff @(posedge clk) q{i} <= q{};",
+            i - 1
+        ));
+    }
+    for i in 0..96 {
+        let input = if i < 48 { "d" } else { "quotient" };
+        if i == 48 {
+            src.push_str(
+                "wire [7:0] a, b;
+                          assign a = cold ? b : w47;
+                          assign b = cold ? d : a;
+                          wire [7:0] quotient = b / 8'd5;",
+            );
+        }
+        src.push_str(&format!("wire [7:0] w{i} = {input} ^ 8'd{i};"));
+    }
+    src.push_str("assign y = w95; endmodule");
+    for cancel in [false, true] {
+        let mut sim = crate::Simulation::from_sv_sources(
+            vec![(src.as_str(), std::path::Path::new("dense_drivers.sv"))],
+            "Top",
+        )
+        .four_state(true)
+        .build_tiered()
+        .unwrap();
+        let d = sim.signal("d");
+        let y = sim.signal("y");
+        sim.simulator.backend.start_deferred_hotspots();
+        let Phase::Interpreting(Some(interp)) = &sim.simulator.backend.phase else {
+            panic!("expected a direct scheduler")
+        };
+        interp.wait_for_warmup();
+        if cancel {
+            assert!(sim.simulator.cancel_background_compilation());
+        }
+        for value in [0xaau8, 0x4f, 0x08] {
+            sim.simulator.set(d, value);
+            sim.simulator.eval_comb().unwrap();
+            assert_eq!(sim.simulator.get_as::<u8>(y), ((value ^ 47) / 5) ^ 95);
+        }
+        let Phase::Interpreting(Some(interp)) = &sim.simulator.backend.phase else {
+            panic!("expected a direct scheduler")
+        };
+        let (passes, expressions) = interp.scheduled_passes();
+        if cancel {
+            assert_eq!((passes, expressions), (0, 0));
+        } else {
+            assert!(
+                passes > 0 && expressions == 96,
+                "{passes} passes, {expressions} expressions"
+            );
+        }
+    }
+}
+
+#[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+#[test]
 fn direct_dense_warmup_installs_whole_transitions_only_at_an_idle_edge() {
     let mut src =
         String::from("module Top(input bit clk, input logic [7:0] d, output logic [7:0] q0, q1);");
