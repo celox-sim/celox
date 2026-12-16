@@ -3333,6 +3333,23 @@ fn flattens_partial_unpacked_array_selections() {
 }
 
 #[test]
+fn generated_assignment_validation_keeps_iteration_dependent_select_errors() {
+    let err = analyze_source(
+        "module Top(input wire [3:0] a, output wire [3:0] q);
+            for (genvar i=0; i<4; ++i) begin : g
+                assign q[i] = a[0 +: 3-i];
+            end
+         endmodule",
+        Path::new("width.sv"),
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("indexed part-select width 0"),
+        "{err}"
+    );
+}
+
+#[test]
 fn generated_array_offsets_use_the_substituted_parameter_of_each_body() {
     let source = r#"
         module Top #(parameter LOG = 2, parameter COUNT = 1 <<< LOG)
