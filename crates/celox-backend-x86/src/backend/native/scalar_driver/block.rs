@@ -149,6 +149,28 @@ pub fn compile(steps: &[Step], first_write: usize, size: usize) -> Option<JitCod
     JitCode::new_named_profiled(&bytes, "celox_scalar_block", false).ok()
 }
 
+// Follow only the inactive successors of 32 adjacent mask tests.
+// If this half of the mask is zero there are no intervening stores.
+// After any active test the individual guards still reread live state.
+// Validation of the final bit (31 or 63) covers the entire dword load.
+fn inactive_half(steps: &[Step], mut i: usize, offset: i32, bit: u8) -> Option<usize> {
+    if !matches!(bit, 0 | 32) {
+        return None;
+    }
+    for expected in bit..bit + 32 {
+        let Step::Unless(ops, to) = steps.get(i)? else {
+            return None;
+        };
+        if !matches!(ops.as_slice(),
+            [Operation::Read(at, 0, b), Operation::Truncate(1)] if *at == offset && *b == expected
+        ) {
+            return None;
+        }
+        i = *to;
+    }
+    Some(i)
+}
+
 fn build(steps: &[Step]) -> Result<Vec<u8>, encode::Error> {
     let mut a = encode::assembler()?;
     // A branch can land on a test without running the preceding store.
@@ -161,9 +183,31 @@ fn build(steps: &[Step]) -> Result<Vec<u8>, encode::Error> {
     let mut labels = (0..=steps.len())
         .map(|_| a.create_label())
         .collect::<Vec<_>>();
-    for (i, step) in steps.iter().enumerate() {
+    // A clock edge often enables just a few of its groups. Keep the
+    // single-bit tests together and move their bodies after the return.
+    // The labels still name original step indices, including targets
+    // inside a body. Only the fallthrough at a moved boundary changes.
+    let mut bodies = std::collections::VecDeque::new();
+    let mut main = true;
+    let mut range = 0..steps.len();
+    loop {
+        let Some(i) = range.next() else {
+            if main {
+                a.set_label(&mut labels[steps.len()])?;
+                a.xor(eax, eax)?;
+                a.ret()?;
+                main = false;
+            } else if !matches!(steps[range.end - 1], Step::Jump(_)) {
+                a.jmp(labels[range.end])?;
+            }
+            let Some(body) = bodies.pop_front() else {
+                break;
+            };
+            range = body;
+            continue;
+        };
         a.set_label(&mut labels[i])?;
-        match step {
+        match &steps[i] {
             Step::Write(ops, to) => super::emit_assignment(&mut a, ops, *to)?,
             Step::WritePlanes {
                 ops,
@@ -233,10 +277,18 @@ fn build(steps: &[Step]) -> Result<Vec<u8>, encode::Error> {
                     // These two-state tests need no value or unknown
                     // registers. The validated load covers the selected byte.
                     [Operation::Read(offset, 0, bit), Operation::Truncate(1)] => {
-                        a.test(
-                            byte_ptr(rdi + (*offset + i32::from(*bit / 8))),
-                            1u32 << (*bit % 8),
-                        )?;
+                        let at = rdi + (*offset + i32::from(*bit / 8));
+                        if let Some(skip) = inactive_half(steps, i, *offset, *bit) {
+                            a.cmp(dword_ptr(at), 0i32)?;
+                            a.jz(labels[skip])?;
+                        }
+                        a.test(byte_ptr(at), 1u32 << (*bit % 8))?;
+                        if main && range.start < *to {
+                            a.jnz(labels[range.start])?;
+                            bodies.push_back(range.start..*to);
+                            range.start = *to;
+                            continue;
+                        }
                     }
                     [Operation::Read(offset, 0, 0)] => a.cmp(qword_ptr(rdi + *offset), 0i32)?,
                     _ => {
@@ -250,9 +302,6 @@ fn build(steps: &[Step]) -> Result<Vec<u8>, encode::Error> {
             Step::Jump(to) => a.jmp(labels[*to])?,
         }
     }
-    a.set_label(&mut labels[steps.len()])?;
-    a.xor(eax, eax)?;
-    a.ret()?;
     encode::local(&a, &mut [])
 }
 
@@ -341,6 +390,119 @@ mod tests {
                 assert_eq!(state[4..6], expected);
                 assert_eq!(state[6..8], expected);
             }
+        }
+    }
+
+    #[test]
+    fn sparse_guards_skip_only_complete_inactive_halves() {
+        let mut steps = Vec::new();
+        for bit in 0..64 {
+            steps.push(Step::Unless(
+                vec![Read(1, 0, bit), Truncate(1)],
+                steps.len() + 2,
+            ));
+            steps.push(Step::Write(
+                vec![Constant(1, 0)],
+                word(9 + 2 * usize::from(bit)),
+            ));
+        }
+        assert_eq!(inactive_half(&steps, 0, 1, 0), Some(64));
+        assert_eq!(inactive_half(&steps, 64, 1, 32), Some(128));
+        assert_eq!(inactive_half(&steps, 2, 1, 1), None);
+        assert_eq!(inactive_half(&steps[..62], 0, 1, 0), None);
+        let code = compile(&steps, 9, 137).unwrap();
+        for bits in [
+            0,
+            1,
+            1 << 31,
+            1 << 32,
+            1 << 63,
+            0xaaaa_5555_0000_ffff,
+            u64::MAX,
+        ] {
+            let mut state = [0; 137];
+            state[1..9].copy_from_slice(&bits.to_le_bytes());
+            // SAFETY: The complete image is owned by this call.
+            assert_eq!(unsafe { code.call(&mut state) }, 0);
+            for bit in 0..64 {
+                assert_eq!(state[9 + bit * 2], ((bits >> bit) & 1) as u8);
+                assert_eq!(state[10 + bit * 2], 0);
+            }
+        }
+        // Validation permits a single low test on a one-byte input.
+        // Do not widen a load unless the entire half was checked.
+        let low = [Step::Unless(vec![Read(0, 0, 0), Truncate(1)], 1)];
+        assert!(checked(&low, 1, 1));
+        assert_eq!(inactive_half(&low, 0, 0, 0), None);
+        let mut full = Vec::new();
+        for bit in 0..32 {
+            full.push(Step::Unless(
+                vec![Read(0, 0, bit), Truncate(1)],
+                full.len() + 1,
+            ));
+        }
+        assert!(!checked(&full, 3, 3));
+        assert!(checked(&full, 4, 4));
+
+        // A missing test or a different mask breaks the proof.
+        steps[20] = Step::Unless(vec![Read(2, 0, 10), Truncate(1)], 22);
+        assert_eq!(inactive_half(&steps, 0, 1, 0), None);
+        steps[20] = Step::Jump(22);
+        assert_eq!(inactive_half(&steps, 0, 1, 0), None);
+    }
+
+    #[test]
+    fn sparse_guards_preserve_nested_branches_and_cross_body_targets() {
+        // The first body may jump into the second one, bypassing its
+        // guard. The nested conditional in the last body can exit the block.
+        let guard = |bit, to| Step::Unless(vec![Read(0, 0, bit), Truncate(1)], to);
+        let set = |value, offset| Step::Write(vec![Constant(value, 0)], word(offset));
+        let steps = [
+            guard(0, 3),
+            set(1, 8),
+            Step::Jump(5),
+            guard(1, 6),
+            set(2, 8),
+            set(2, 10),
+            guard(2, 9),
+            guard(3, 10),
+            set(3, 12),
+            set(1, 14),
+        ];
+        let code = compile(&steps, 8, 16).unwrap();
+        for bits in 0u8..16 {
+            let mut state = [0; 16];
+            state[0] = bits;
+            // SAFETY: This is the complete image validated at compilation.
+            assert_eq!(unsafe { code.call(&mut state) }, 0);
+            let first = if bits & 1 != 0 { 1 } else { bits & 2 };
+            let second = if bits & 3 != 0 { 2 } else { 0 };
+            let third = if bits & 12 == 12 { 3 } else { 0 };
+            let last = u8::from(bits & 12 != 4);
+            assert_eq!(
+                &state[8..],
+                &[first, 0, second, 0, third, 0, last, 0],
+                "bits {bits}"
+            );
+        }
+    }
+
+    #[test]
+    fn sparse_guards_recheck_masks_updated_by_prior_bodies() {
+        // Each active body changes the word the next bit test observes.
+        let steps = [
+            Step::Unless(vec![Read(0, 0, 0), Truncate(1)], 2),
+            Step::Write(vec![Constant(2, 0)], word(0)),
+            Step::Unless(vec![Read(0, 0, 1), Truncate(1)], 4),
+            Step::Write(vec![Constant(3, 0)], word(8)),
+        ];
+        let code = compile(&steps, 0, 10).unwrap();
+        for bits in 0u8..4 {
+            let mut state = [0; 10];
+            state[0] = bits;
+            // SAFETY: All reads and writes lie inside this exclusive image.
+            assert_eq!(unsafe { code.call(&mut state) }, 0);
+            assert_eq!(state[8], if bits != 0 { 3 } else { 0 });
         }
     }
 
