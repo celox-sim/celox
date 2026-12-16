@@ -4,9 +4,7 @@
 use super::*;
 
 mod activity;
-#[cfg(all(hotspot_jit, target_arch = "x86_64"))]
 mod clock;
-#[cfg(all(hotspot_jit, target_arch = "x86_64"))]
 pub(super) use clock::GROUP;
 #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
 mod schedule;
@@ -22,27 +20,31 @@ struct Writes {
 struct ClockWrites {
     active: Writes,
     deferred: Writes,
-    #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
     groups: Vec<Writes>,
 }
 
 // Follow Eval::statement. A blocking assignment is visible at the
 // sampling boundary, even when nested in the guard of a deferred write.
 // Only classify a body when every expression and destination is known.
-fn clock_statement(s: &Stmt, active: &mut Vec<usize>, deferred: &mut Vec<usize>) -> Option<()> {
+fn clock_statement(
+    s: &Stmt,
+    active: &mut Vec<usize>,
+    deferred: &mut Vec<usize>,
+    indices: bool,
+) -> Option<()> {
     match s {
-        Stmt::Blocking(inner) | Stmt::Active(inner) => statement(inner, active)?,
+        Stmt::Blocking(inner) | Stmt::Active(inner) => pure_statement(inner, active, indices)?,
         Stmt::Block(parts) => {
             for part in parts {
-                clock_statement(part, active, deferred)?;
+                clock_statement(part, active, deferred, indices)?;
             }
         }
-        Stmt::If(cond, yes, no) if pure(cond) => {
+        Stmt::If(cond, yes, no) if pure_with_indices(cond, indices) => {
             for part in yes.iter().chain(no) {
-                clock_statement(part, active, deferred)?;
+                clock_statement(part, active, deferred, indices)?;
             }
         }
-        _ => statement(s, deferred)?,
+        _ => pure_statement(s, deferred, indices)?,
     }
     Some(())
 }
@@ -53,11 +55,9 @@ pub(in crate::backend::interp) struct Cache {
     recent_writes: Vec<WriteRange>,
     #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
     native: schedule::NativePass,
-    #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
     clocks: Vec<Option<clock::Clock>>,
     #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
     sample_slots: Vec<std::ops::Range<usize>>,
-    #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
     ports: Vec<clock::port::Port>,
     pending: Vec<u64>,
     dirty: Vec<usize>,
@@ -474,7 +474,8 @@ impl Cache {
         signals: &[SignalRef],
         observer: &Observer,
         backend: &InterpBackend,
-        #[cfg(all(hotspot_jit, target_arch = "x86_64"))] clocks: Option<(&[Domain], &jit::Source)>,
+        domains: &[Domain],
+        #[cfg(all(hotspot_jit, target_arch = "x86_64"))] source: Option<&jit::Source>,
     ) -> Self {
         let four_state = backend.four_state;
         let partitioned = backend.layout.settle.is_some();
@@ -568,20 +569,35 @@ impl Cache {
             }
         }
         #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
-        if let Some((domains, source)) = clocks {
+        if let Some(source) = source {
             cache.index_samples(
                 source
                     .sample_slots()
                     .map(|slot| backend.resolve_signal(slot)),
             );
-            for (domain, masks) in domains.iter().zip(&source.masks) {
-                let offsets = masks
-                    .iter()
-                    .map(|slot| backend.resolve_signal(slot).offset)
-                    .collect();
-                let clock =
-                    cache.bind_clock(domain, offsets, signals, observer, &mut subscriptions);
+        }
+        // The timed scheduler publishes one batch per edge. On large
+        // plans reuse the same dependency index before the first native
+        // edge and when running entirely in the interpreter.
+        if backend.emit_triggers
+            && four_state
+            && body.len() >= 4096
+            && !partitioned
+            && backend.layout.trace.is_none()
+        {
+            for domain in domains {
+                let clock = cache.bind_clock(domain, signals, observer, &mut subscriptions);
                 cache.clocks.push(clock);
+            }
+            #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+            if let Some(source) = source {
+                for (clock, masks) in cache.clocks.iter_mut().zip(&source.masks) {
+                    if let Some(clock) = clock {
+                        clock
+                            .offsets
+                            .extend(masks.iter().map(|slot| backend.resolve_signal(slot).offset));
+                    }
+                }
             }
         }
         // Index only referenced words. A large memory elsewhere in the
@@ -738,12 +754,13 @@ impl Cache {
     }
 
     pub(super) fn bind_writes(program: &mut Program) {
-        #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
         Self::bind_ports(program);
-        let cache = &program.cache;
-        if cache.words.is_empty() {
+        if program.cache.words.is_empty() {
+            // No snapshot means there is no index of writes to publish.
+            program.cache.clocks.clear();
             return;
         }
+        let cache = &program.cache;
         let mut waits = Activity::new(program);
         let processes = (0..program.kernels.len())
             .map(|i| {
@@ -767,27 +784,24 @@ impl Cache {
             .domains
             .iter()
             .enumerate()
-            .map(|(_index, domain)| {
+            .map(|(index, domain)| {
                 let mut active = Vec::new();
                 let mut deferred = Vec::new();
                 for stmt in domain.body.iter() {
-                    clock_statement(stmt, &mut active, &mut deferred)?;
+                    clock_statement(stmt, &mut active, &mut deferred, true)?;
                 }
-                #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
                 let mut groups = Vec::new();
-                #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
-                if !cache.masks(_index).is_empty() {
+                if cache.clocks.get(index).is_some_and(Option::is_some) {
                     let mut outputs = Vec::new();
                     for chunk in domain.body.chunks(GROUP) {
                         outputs.clear();
                         for stmt in chunk {
-                            clock_statement(stmt, &mut Vec::new(), &mut outputs)?;
+                            clock_statement(stmt, &mut Vec::new(), &mut outputs, true)?;
                         }
                         groups.push(bind(&outputs));
                     }
                 }
                 Some(ClockWrites {
-                    #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
                     groups,
                     active: bind(&active),
                     deferred: bind(&deferred),
@@ -829,7 +843,6 @@ impl Cache {
     }
 
     pub(super) fn domain(&mut self, index: usize) {
-        #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
         if let Some(Some(clock)) = self.clocks.get(index) {
             self.pending[clock.blocks.clone()].fill(u64::MAX);
         }
@@ -892,7 +905,6 @@ impl Cache {
     }
 
     fn invalidate_samples(&mut self) {
-        #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
         if !self.clocks.is_empty() {
             self.pending[self.entries.len().div_ceil(64)..].fill(u64::MAX);
         }
@@ -930,7 +942,6 @@ impl Cache {
             recent.clone()
         };
         self.waits.written(offset, range.waits);
-        #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
         self.mark_ports(offset, len);
         if self.rescan {
             return;
@@ -989,7 +1000,6 @@ impl Cache {
     }
 
     pub(super) fn refresh(&mut self, memory: &MemoryImage) {
-        #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
         self.mark_ports(0, usize::MAX);
         self.waits.record(Readers::ALL);
         let image = memory.as_slice();
@@ -1232,17 +1242,22 @@ pub(super) fn pure_with_indices(e: &Expr, allow_indices: bool) -> bool {
     }
 }
 pub(super) fn statement(s: &Stmt, writes: &mut Vec<usize>) -> Option<()> {
+    pure_statement(s, writes, true)
+}
+
+fn pure_statement(s: &Stmt, writes: &mut Vec<usize>, indices: bool) -> Option<()> {
+    let pure = |e| pure_with_indices(e, indices);
     match s {
         Stmt::Assign(i, e) if pure(e) => writes.push(*i),
         Stmt::Store(i, pos, _, e) if pure(pos) && pure(e) => writes.push(*i),
         Stmt::Block(parts) | Stmt::Parallel(parts) => {
             for part in parts {
-                statement(part, writes)?;
+                pure_statement(part, writes, indices)?;
             }
         }
         Stmt::If(cond, yes, no) if pure(cond) => {
             for part in yes.iter().chain(no) {
-                statement(part, writes)?;
+                pure_statement(part, writes, indices)?;
             }
         }
         _ => return None,
