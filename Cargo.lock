@@ -461,7 +461,7 @@ dependencies = [
  "fxhash",
  "imbl",
  "insta",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "libc",
  "libloading",
  "libmimalloc-sys",
@@ -806,7 +806,7 @@ dependencies = [
  "celox-sir",
  "celox-state-layout",
  "fxhash",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "num-bigint",
  "num-traits",
  "thiserror",
@@ -2472,6 +2472,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "itertools"
+version = "0.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "de7aab33a5f321dcd218eee5771b2b5fab21fcc09c39b40b7e2adb8fd882bfe8"
+dependencies = [
+ "either",
+]
+
+[[package]]
 name = "itoa"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4076,7 +4085,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
