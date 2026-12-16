@@ -3047,12 +3047,12 @@ fn same_expression(left: ExprId, right: ExprId, native: &Declarations) -> bool {
     let spelling = |id: ExprId| {
         let tokens = native.expression(id).tokens;
         native
-            .tokens
-            .get(tokens.start..tokens.end)
+            .token_slice()
+            .get_range(tokens.range())
             .into_iter()
             .flatten()
             .filter(|token| !token.is_trivia())
-            .map(|token| token.text.as_str())
+            .map(|token| token.text)
             .collect::<Vec<_>>()
     };
     spelling(left) == spelling(right)

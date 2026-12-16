@@ -241,9 +241,12 @@ pub(crate) fn parse_execution(
 ) -> Result<(SourceTree, Vec<String>), AnalyzerError> {
     let declarations = celox_sv_syntax::Declarations::parse_for_execution(code, path, |tokens| {
         !first_modules
-            || later_module_declarations(tokens, &mut Default::default())
-                .0
-                .is_empty()
+            || later_module_declarations(
+                celox_sv_syntax::TokenSlice::new(tokens),
+                &mut Default::default(),
+            )
+            .0
+            .is_empty()
     })
     .map_err(parse_error)?;
     match declarations {
@@ -354,7 +357,8 @@ fn first_module_declarations(
     // The declarations are found on the tokens, before anything is parsed,
     // so a declaration left out is not checked either, such as for the
     // implicit nets of its `default_nettype`.
-    let (dropped, mut names) = later_module_declarations(&tokens, declared);
+    let (dropped, mut names) =
+        later_module_declarations(celox_sv_syntax::TokenSlice::new(&tokens), declared);
     names.sort();
     names.dedup();
     let tokens = if dropped.is_empty() {
@@ -380,23 +384,22 @@ fn first_module_declarations(
 /// from `module` to its `endmodule` and label; module prototypes
 /// (`extern module`) declare nothing.
 fn later_module_declarations(
-    tokens: &[celox_sv_syntax::Token],
+    tokens: celox_sv_syntax::TokenSlice<'_>,
     declared: &mut fxhash::FxHashSet<String>,
 ) -> (Vec<std::ops::Range<usize>>, Vec<String>) {
     // Walk module boundaries in token order without allocating a second
     // index of every non-trivia token in the compilation unit.
     let next = |from: usize| {
-        tokens[from..]
-            .iter()
+        tokens
+            .range(from..tokens.len())
             .position(|t| !t.is_trivia())
             .map(|i| i + from)
     };
-    let prev = |end: usize| tokens[..end].iter().rposition(|t| !t.is_trivia());
-    let text = |i: usize| tokens[i].text.as_str();
+    let prev = |end: usize| tokens.range(0..end).rposition(|t| !t.is_trivia());
+    let text = |i: usize| tokens.at(i).text;
     let mut boundaries = tokens.iter().enumerate().filter_map(|(i, token)| {
-        (!token.is_trivia()
-            && matches!(token.text.as_str(), "module" | "macromodule" | "endmodule"))
-        .then_some(i)
+        (!token.is_trivia() && matches!(token.text, "module" | "macromodule" | "endmodule"))
+            .then_some(i)
     });
     let mut dropped = Vec::new();
     let mut names = Vec::new();
@@ -440,8 +443,8 @@ fn later_module_declarations(
             while let Some(stop) = prev(first)
                 && text(stop) == "*)"
             {
-                let Some(open) = tokens[..stop]
-                    .iter()
+                let Some(open) = tokens
+                    .range(0..stop)
                     .rposition(|t| !t.is_trivia() && t.text == "(*")
                 else {
                     break;

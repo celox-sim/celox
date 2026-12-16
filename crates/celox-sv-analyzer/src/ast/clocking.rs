@@ -263,10 +263,11 @@ pub(super) fn is_global_event(
     }
     let unit = tree.root_unit()?;
     let words = |event| {
-        native.tokens[native.timing_control(event).tokens.range()]
-            .iter()
+        native
+            .token_slice()
+            .range(native.timing_control(event).tokens.range())
             .filter(|token| !token.is_trivia())
-            .map(|token| token.identifier().unwrap_or(&token.text))
+            .map(|token| token.identifier().unwrap_or(token.text))
     };
     // An identically spelled event in a generate scope can refer to a
     // different variable than the clock in the module declaration.

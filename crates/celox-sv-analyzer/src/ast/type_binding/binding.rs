@@ -829,7 +829,7 @@ fn declaration_position(
     native: &celox_sv_syntax::Declarations,
     data: &celox_sv_syntax::DataType,
 ) -> Arc<str> {
-    let token = &native.tokens[data.tokens.start];
+    let token = native.token_slice().at(data.tokens.start);
     let span = token.origin.spelling;
     Arc::from(format!(
         "{}:{}:{}:{}",

@@ -6,8 +6,9 @@ use celox_sv_syntax::{BodyItemKind, Declarations, StatementKind, TokenRange, Uni
 /// Both the external-block discovery pass and the statement must select
 /// the same declaration.
 pub(super) fn resolve(native: &Declarations, tokens: TokenRange) -> Result<&str, AnalyzerError> {
-    let mut words = native.tokens[tokens.range()]
-        .iter()
+    let mut words = native
+        .token_slice()
+        .range(tokens.range())
         .filter(|token| !token.is_trivia())
         .skip(1);
     let malformed = || {
@@ -18,9 +19,9 @@ pub(super) fn resolve(native: &Declarations, tokens: TokenRange) -> Result<&str,
     let first = words.next().ok_or_else(malformed)?;
     let separator = words.next().ok_or_else(malformed)?;
     if separator.text == ";" && first.identifier().is_some() {
-        return Ok(&first.text);
+        return Ok(first.text);
     }
-    if !matches!(separator.text.as_str(), "." | "::" | "[") {
+    if !matches!(separator.text, "." | "::" | "[") {
         return Err(malformed());
     }
     let mut rest = words.clone();
@@ -30,13 +31,13 @@ pub(super) fn resolve(native: &Declarations, tokens: TokenRange) -> Result<&str,
         && let (Some(module), Some(label)) = (first.identifier(), name.identifier())
         && module_block(native, tokens, module, label)
     {
-        return Ok(&name.text);
+        return Ok(name.text);
     }
     let path: String = [first, separator]
         .into_iter()
         .chain(words)
         .take_while(|token| token.text != ";")
-        .map(|token| token.text.as_str())
+        .map(|token| token.text)
         .collect();
     Err(unsupported(format!(
         "hierarchical disable statement targeting `{path}`"

@@ -96,13 +96,15 @@ impl OpenArray {
     ) -> Option<Self> {
         use celox_sv_syntax::{DimensionKind, Direction};
         let direction = port.direction?;
-        if direction == Direction::Ref || syntax.tokens.get(port.tokens.start)?.text != "(*" {
+        if direction == Direction::Ref || syntax.token_slice().get(port.tokens.start)?.text != "(*"
+        {
             return None;
         }
-        let mut tokens = syntax.tokens[port.tokens.range()]
-            .iter()
+        let mut tokens = syntax
+            .token_slice()
+            .range(port.tokens.range())
             .filter(|token| !token.is_trivia())
-            .map(|token| token.text.as_str());
+            .map(|token| token.text);
         if !tokens
             .by_ref()
             .take(3)
