@@ -5463,22 +5463,52 @@ fn direct_sparse_staged_nbas_preserve_site_order_and_rearm_after_restore() {
 #[test]
 #[cfg(target_arch = "x86_64")]
 fn direct_sparse_staged_groups_sample_before_publication_across_ready_words() {
+    check_sparse_staged_groups(false);
+}
+
+#[test]
+#[cfg(target_arch = "x86_64")]
+fn direct_sparse_staged_groups_queue_fixed_delays_and_stop_at_overflow() {
+    check_sparse_staged_groups(true);
+}
+
+#[cfg(target_arch = "x86_64")]
+fn check_sparse_staged_groups(delayed: bool) {
     // Every process depends on the previous one's *old* output. An
     // overlapping second assignment also exposes any change in site order.
     let mut source = String::from(
         "`timescale 1ns/1ns
-        module Top(input logic cold, enable, input logic [7:0] d",
+        module Top(input bit stop_clock, input logic cold, enable, input logic [7:0] d",
     );
     for i in 0..70 {
         source.push_str(&format!(", output logic [7:0] q{i}"));
     }
-    source.push_str("); bit clk; always #1 clk = ~clk; ");
+    source.push_str(
+        "); bit clk, late;
+        initial begin
+          while (!stop_clock) #1 clk = ~clk;
+          #2097152 late = 1;
+          clk = ~clk;
+        end ",
+    );
+    let delay = if delayed { "#2 " } else { "" };
     for i in 0..70 {
         let prev = (i + 69) % 70;
+        // The first assignment and part-select share a due time. Mix an
+        // immediate write into the same wake and checkpoint a nonempty queue.
+        let extra = if delayed {
+            format!(
+                "if (late) q{i} <= #(64'hFFFF_FFFF_FFF0_0000) d;
+                     q{i}[5:4] <= d[1:0];"
+            )
+        } else {
+            String::new()
+        };
         source.push_str(&format!(
             "always @(posedge clk or negedge clk) begin
-                 q{i} <= enable ? q{prev} : d ^ 8'd{i};
-                 if (enable) q{i}[3:0] <= ~q{prev}[3:0];
+                 q{i} <= {delay}enable ? q{prev} : d ^ 8'd{i};
+                 if (enable) q{i}[3:0] <= {delay}~q{prev}[3:0];
+                 {extra}
              end "
         ));
     }
@@ -5538,6 +5568,29 @@ fn direct_sparse_staged_groups_sample_before_publication_across_ready_words() {
             }
         }
         assert!(grouped(&sim) > before);
+        sim.restore(&saved).unwrap();
+        reference.restore(&plain).unwrap();
+    }
+    if delayed {
+        sim.simulator.set(sim.signal("stop_clock"), 1u8);
+        reference.simulator.set(reference.signal("stop_clock"), 1u8);
+        sim.run_until(time + 8).unwrap();
+        reference.run_until(time + 8).unwrap();
+        let staged = |sim: &crate::Simulation<TieredBackend>| {
+            let Phase::Interpreting(Some(interp)) = &sim.simulator.backend.phase else {
+                panic!("expected sparse scheduler");
+            };
+            interp.staged_calls()
+        };
+        let before = staged(&sim);
+        let error = sim.run_until(time + 2097160).unwrap_err();
+        let expected = reference.run_until(time + 2097160).unwrap_err();
+        assert!(
+            error.to_string().contains("overflows simulation time"),
+            "{error}"
+        );
+        assert_eq!(error.to_string(), expected.to_string());
+        assert_eq!(staged(&sim), before);
         sim.restore(&saved).unwrap();
         reference.restore(&plain).unwrap();
     }
