@@ -1,5 +1,6 @@
-Sync after #5964 landed and include the updated Nix toolchain from #5960.
+Revision history for #5968:
 
-Place after the scheduler staging fix so the nested wait-scan regression finishes within the default-feature CI timeout.
+rev 2 (rebase) 2026-12-16 15:17 UTC — Sync after #5964 landed and include the updated Nix toolchain from #5960.  Place after the scheduler staging fix so the nested wait-scan regression finishes within the default-feature CI timeout.  Sync the scheduler staging change and its dependents after #5965 landed.
+rev 1 (initial) 2026-12-16 15:17 UTC
 
-Sync the scheduler staging change and its dependents after #5965 landed.
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5968,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"6c5414111c688372991df19b8a46dfa63ff02f75","timestamp_iso":"2026-12-16T15:17:33Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"6c5414111c688372991df19b8a46dfa63ff02f75","new_sha":"172b2f82454e8d26b31d06fd85646ef8e6c62d40","timestamp_iso":"2026-12-16T15:17:33Z","reason":"Sync after #5964 landed and include the updated Nix toolchain from #5960.\n\nPlace after the scheduler staging fix so the nested wait-scan regression finishes within the default-feature CI timeout.\n\nSync the scheduler staging change and its dependents after #5965 landed.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/6c5414111c688372991df19b8a46dfa63ff02f75...172b2f82454e8d26b31d06fd85646ef8e6c62d40"}]} -->
