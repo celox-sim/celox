@@ -196,6 +196,51 @@ fn subscribe_words(
     true
 }
 
+type ReadRange = (usize, Option<(usize, usize)>);
+
+// De-duplicate before charging the subscription budget. A permutation
+// can read thousands of adjacent one-bit slices of the same bus. Count
+// their union once in each plane, retaining holes between disjoint runs.
+// Vec::dedup_by passes the later element first.
+fn merge_ranges(next: &mut ReadRange, prev: &mut ReadRange) -> bool {
+    if prev.0 != next.0 {
+        return false;
+    }
+    match (&mut prev.1, next.1) {
+        (None, _) => true,
+        (Some((start, len)), Some((bit, width))) if bit <= start.saturating_add(*len) => {
+            *len = (*len).max((bit - *start).saturating_add(width));
+            true
+        }
+        _ => false,
+    }
+}
+
+// Keep the range of a constant selection through guards, partial
+// writes and parallel assignments, in both combinational and clocked
+// logic. A dynamic selection subscribes to the source and its index.
+fn inputs(stmt: &Stmt, visit: &mut dyn FnMut(Input, Option<(usize, usize)>)) {
+    match stmt {
+        Stmt::Assign(_, e) => e.input_ranges(visit),
+        Stmt::Store(_, pos, _, e) => {
+            pos.input_ranges(visit);
+            e.input_ranges(visit);
+        }
+        Stmt::If(cond, yes, no) => {
+            cond.input_ranges(visit);
+            for s in yes.iter().chain(no) {
+                inputs(s, visit);
+            }
+        }
+        Stmt::Block(body) | Stmt::Parallel(body) => {
+            for s in body {
+                inputs(s, visit);
+            }
+        }
+        _ => stmt.accesses(&mut |input| visit(input, None), &mut |_| {}),
+    }
+}
+
 // A repeated write to a watched signal can produce a pulse even if the
 // final value stays unchanged. A parallel scatter samples every RHS first,
 // so disjoint constant slices of one destination cannot do that.
@@ -431,13 +476,9 @@ impl Cache {
                 Input::Time => timed = true,
                 Input::Signal(i) => reads.push((i, selection)),
             };
-            if let Stmt::Assign(_, expr) = stmt {
-                expr.input_ranges(&mut subscribe);
-            } else {
-                stmt.accesses(&mut |source| subscribe(source, None), &mut |_| {});
-            }
-            reads.sort_unstable_by_key(|&(i, range)| (signals[i].offset, range));
-            reads.dedup();
+            inputs(stmt, &mut subscribe);
+            reads.sort_unstable_by_key(|&(i, range)| (signals[i].offset, i, range));
+            reads.dedup_by(merge_ranges);
             // A sequence of observed writes could pulse even when its
             // final value stays unchanged. Single stores cannot do so.
             writes.sort_unstable_by_key(|&i| signals[i].offset);
@@ -1027,6 +1068,16 @@ impl Cache {
         true
     }
 
+    // An input gate rejected this visit, so there were no writes.
+    // Only indexed statements will be woken by their next input change.
+    pub(super) fn unchanged(&mut self, index: usize) {
+        if let Some(Some(entry)) = self.entries.get(index)
+            && !entry.always
+        {
+            self.pending[index / 64] &= !(1u64 << (index % 64));
+        }
+    }
+
     pub(super) fn completed(&mut self, index: usize, backend: &mut InterpBackend) {
         self.waits.driver(index);
         let Some(entry) = self.entries.get(index) else {
@@ -1200,6 +1251,91 @@ mod tests {
         assert_eq!(subscription_mask(2, &(129..130)), 2u64.to_le());
         assert_eq!(subscription_mask(1, &(0..128)), u64::MAX);
         assert_eq!(selected_bits(signal, Some((103, 2))), None);
+    }
+
+    #[test]
+    fn selected_inputs_preserve_gaps_and_bound_large_permutations() {
+        let select = |lsb| Expr {
+            width: 1,
+            signed: false,
+            op: Op::Select(
+                Box::new(Expr {
+                    width: 8192,
+                    signed: false,
+                    op: Op::Read(0),
+                }),
+                lsb,
+            ),
+        };
+        let group = Stmt::Parallel(
+            (0..4608)
+                .rev()
+                .map(|bit| {
+                    Stmt::Store(
+                        1,
+                        Expr {
+                            width: 32,
+                            signed: false,
+                            op: Op::Const(((bit * 7) as u64).into(), Default::default()),
+                        },
+                        1,
+                        select(bit),
+                    )
+                })
+                .collect(),
+        );
+        let stmt = Stmt::If(
+            select(6123),
+            vec![group],
+            vec![Stmt::Assign(2, select(1024))],
+        );
+        let mut reads = Vec::new();
+        inputs(&stmt, &mut |source, range| {
+            let Input::Signal(id) = source else { panic!() };
+            reads.push((id, range));
+        });
+        reads.sort_unstable();
+        reads.dedup_by(merge_ranges);
+        assert_eq!(reads, [(0, Some((0, 4608))), (0, Some((6123, 1)))]);
+        reads.extend([(0, None), (1, Some((0, 1)))]);
+        reads.sort_unstable();
+        reads.dedup_by(merge_ranges);
+        assert_eq!(reads, [(0, None), (1, Some((0, 1)))]);
+    }
+
+    #[test]
+    fn unchanged_gates_retire_only_indexed_visits() {
+        let indexed = |always| {
+            Some(Entry {
+                outputs: 0..0,
+                self_read: true,
+                always,
+            })
+        };
+        let mut cache = Cache {
+            entries: vec![None, indexed(true), indexed(false)],
+            pending: vec![7],
+            ..Cache::default()
+        };
+        for i in 0..3 {
+            cache.unchanged(i);
+        }
+        assert_eq!(cache.pending, [3]);
+        assert_eq!(cache.next(2, 3), None);
+        let word = Word {
+            index: 0,
+            listeners: 0..1,
+        };
+        let subscription = [Listener {
+            mask: 8,
+            block: 0,
+            statements: 4,
+        }];
+        let mut old = 0;
+        word.observe(4, &mut old, &subscription, &mut cache.pending);
+        assert_eq!(cache.next(2, 3), None);
+        word.observe(12, &mut old, &subscription, &mut cache.pending);
+        assert_eq!(cache.next(2, 3), Some(2));
     }
 
     #[test]
