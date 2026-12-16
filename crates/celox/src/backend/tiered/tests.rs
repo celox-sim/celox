@@ -4454,6 +4454,65 @@ fn direct_sparse_process_runs_the_body_only_on_wakeup() {
 
 #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
 #[test]
+fn direct_dense_warmup_installs_whole_transitions_only_at_an_idle_edge() {
+    let mut src =
+        String::from("module Top(input bit clk, input logic [7:0] d, output logic [7:0] q0, q1);");
+    for i in 2..72 {
+        src.push_str(&format!("logic [7:0] q{i};"));
+    }
+    src.push_str("always_ff @(posedge clk) begin q0 <= d;");
+    for i in 1..72 {
+        src.push_str(&format!("q{i} <= q{};", i - 1));
+    }
+    src.push_str("end endmodule");
+    for cancel in [false, true] {
+        let mut sim = crate::Simulation::from_sv_sources(
+            vec![(src.as_str(), std::path::Path::new("dense_warmup.sv"))],
+            "Top",
+        )
+        .four_state(true)
+        .build_tiered()
+        .unwrap();
+        let clk = sim.simulator.event("clk");
+        let d = sim.signal("d");
+        let q0 = sim.signal("q0");
+        let q1 = sim.signal("q1");
+        sim.simulator.backend.start_deferred_hotspots();
+        let Phase::Interpreting(Some(interp)) = &sim.simulator.backend.phase else {
+            panic!("expected direct execution")
+        };
+        interp.wait_for_warmup();
+        if cancel {
+            assert!(sim.simulator.cancel_background_compilation());
+        }
+        let before = sim.hotspot_stats().unwrap();
+        sim.simulator.set(q0, 0x34u8);
+        sim.simulator
+            .set_four_state(d, 0x83u8.into(), 0x18u8.into());
+        sim.simulator.backend.eval_apply_ff_at(clk).unwrap();
+        assert_eq!(sim.get_four_state(q0), (0x83u8.into(), 0x18u8.into()));
+        assert_eq!(sim.simulator.get_as::<u8>(q1), 0x34);
+        let after = sim.hotspot_stats().unwrap();
+        assert_eq!(
+            after.compiled_calls - before.compiled_calls,
+            if cancel { 0 } else { 2 }
+        );
+        // With an outstanding sample, a combined request must publish
+        // the older value and leave the new sample in the queue.
+        sim.simulator.set(d, 0xacu8);
+        sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+        sim.simulator.set(d, 0xefu8);
+        sim.simulator.backend.eval_apply_ff_at(clk).unwrap();
+        assert_eq!(sim.simulator.get_as::<u8>(q0), 0xac);
+        assert_eq!(sim.get_four_state(q1), (0x83u8.into(), 0x18u8.into()));
+        sim.simulator.backend.apply_ff_at(clk).unwrap();
+        assert_eq!(sim.simulator.get_as::<u8>(q0), 0xef);
+        assert_eq!(sim.get_four_state(q1), (0x83u8.into(), 0x18u8.into()));
+    }
+}
+
+#[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+#[test]
 fn direct_sparse_warmup_respects_promotion_policy() {
     use crate::TierPromotion::{Always, Never};
     let mut src = String::from(

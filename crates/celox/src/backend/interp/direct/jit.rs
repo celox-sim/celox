@@ -7,6 +7,8 @@ mod driver;
 mod warmup;
 #[cfg(target_arch = "x86_64")]
 pub(super) use driver::bind;
+#[cfg(target_arch = "x86_64")]
+pub(super) use warmup::Transitions;
 mod memory;
 mod services;
 mod updates;
@@ -1949,6 +1951,11 @@ impl Units {
 impl InterpBackend {
     #[cfg(target_arch = "x86_64")]
     pub(in crate::backend) fn can_prepare_direct_entries(&self) -> bool {
+        self.can_prepare_clocks() && self.direct.as_ref().is_some_and(|p| p.comb_warmup != 0)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    fn can_prepare_clocks(&self) -> bool {
         self.emit_triggers
             && self.four_state
             && self.layout.trace.is_none()
@@ -1956,7 +1963,7 @@ impl InterpBackend {
             && self
                 .direct
                 .as_ref()
-                .is_some_and(|program| program.comb_warmup != 0 && !program.domains.is_empty())
+                .is_some_and(|program| !program.domains.is_empty())
     }
 
     pub(crate) fn start_direct_jit(
@@ -1965,7 +1972,7 @@ impl InterpBackend {
         runtime: Arc<RuntimeProgram>,
     ) -> Result<(), SimulatorError> {
         #[cfg(target_arch = "x86_64")]
-        let prepare = self.can_prepare_direct_entries();
+        let prepare = self.can_prepare_clocks();
         let Some(program) = self.direct.as_mut() else {
             return Ok(());
         };
@@ -1994,15 +2001,25 @@ impl InterpBackend {
         // the initial blocks. Only immutable layout and plan data cross
         // this boundary. The live masks stay in the simulation image.
         #[cfg(target_arch = "x86_64")]
-        let warmup = prepare.then(|| {
-            warmup::Inputs::new(
-                program,
-                self.memory.len_words() * 8 + crate::backend::hotspot::SCRATCH_BYTES,
-            )
-        });
+        let mut warmup = prepare
+            .then(|| {
+                warmup::Inputs::new(
+                    program,
+                    &job.source.shadows,
+                    self.memory.len_words() * 8 + crate::backend::hotspot::SCRATCH_BYTES,
+                )
+            })
+            .flatten();
         self.hotspots = Some(
             HotspotRuntime::with_setup(&self.layout, &options, move |layout, cancel, _options| {
                 let units = if comb_warmup(job.comb.len(), job.kernels.len()) == 0 {
+                    // On a dense plan the full scheduler occupies the worker.
+                    // Publish the short clock pairs first, while the direct
+                    // simulator is still running the initial blocks.
+                    #[cfg(target_arch = "x86_64")]
+                    if let Some(inputs) = warmup.take() {
+                        inputs.prepare(&job, layout, cancel, _options);
+                    }
                     job.prepare(layout, cancel, None)
                 } else {
                     Units {
@@ -2401,7 +2418,15 @@ impl InterpBackend {
         let state = self.direct_units.as_deref_mut()?;
         let runtime = self.hotspots.as_mut()?;
         if let Compilation::Pending(rx) = state {
-            let units = rx.try_recv().ok()?;
+            let Ok(units) = rx.try_recv() else {
+                #[cfg(target_arch = "x86_64")]
+                return program
+                    .transitions
+                    .as_mut()?
+                    .run(key, runtime, &mut self.memory);
+                #[cfg(not(target_arch = "x86_64"))]
+                return None;
+            };
             if units.sparse.is_some() {
                 runtime.track_drivers(program.comb.len());
             }
@@ -2568,6 +2593,14 @@ impl InterpBackend {
         if key == EntryKey::Comb && program.comb_warmup != 0 {
             runtime.note_direct_interpretation();
             return None;
+        }
+        #[cfg(target_arch = "x86_64")]
+        if let Some(transitions) = &mut program.transitions
+            && let Some(result) = transitions.run(key, runtime, &mut self.memory)
+        {
+            // A complete native pair covers this request. Do not queue
+            // another standalone copy ahead of the scheduler.
+            return Some(result);
         }
         units.request(key, runtime);
         runtime.submit_direct(key, &mut units.groups);
