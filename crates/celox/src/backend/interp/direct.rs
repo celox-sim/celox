@@ -967,6 +967,18 @@ impl InterpBackend {
             // The activity map is part of the image allocated below.
             layout.enable_trace();
         }
+        // The direct tier knows its maximum scratch space before initializing
+        // the state image. Reserve it here to avoid moving the whole image
+        // when the tiered backend takes ownership. The JIT exposes the
+        // extra words only when it starts after warmup.
+        #[cfg(hotspot_jit)]
+        let spare_words = if _tiered && options.tier_promotion != crate::TierPromotion::Never {
+            crate::backend::hotspot::SCRATCH_BYTES / 8
+        } else {
+            0
+        };
+        #[cfg(not(hotspot_jit))]
+        let spare_words = 0;
         let mut backend = Self::allocate(
             layout,
             &runtime,
@@ -974,6 +986,7 @@ impl InterpBackend {
             Functions::default(),
             handles,
             runtime.design.events.ordered_events.clone(),
+            spare_words,
         )?;
         let schema = &runtime.runtime_schema;
         let kernels: Vec<_> = plan
