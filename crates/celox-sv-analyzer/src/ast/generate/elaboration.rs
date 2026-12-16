@@ -27,7 +27,6 @@ enum Job {
     },
     Update {
         id: BodyItemId,
-        parent: Arc<Scope>,
         iteration: Arc<Scope>,
         ordinal: usize,
         value: i128,
@@ -242,7 +241,6 @@ impl<'a, 'b> Elaborator<'a, 'b> {
             } => self.loop_job(id, parent, ordinal, value, jobs),
             Job::Update {
                 id,
-                parent,
                 iteration,
                 ordinal,
                 value,
@@ -250,7 +248,7 @@ impl<'a, 'b> Elaborator<'a, 'b> {
                 let next = self.next_value(id, value, &iteration)?;
                 jobs.push(Job::Loop {
                     id,
-                    parent,
+                    parent: iteration,
                     ordinal,
                     value: next,
                 });
@@ -466,6 +464,22 @@ impl<'a, 'b> Elaborator<'a, 'b> {
             }
         }
         let index_ref = index.as_ref().map(|(name, value)| (name.as_str(), *value));
+        // Continuous assignments declare no local types or functions
+        // and require no child job or block ordinal of their own.
+        if scope.indices_only
+            && children.iter().all(|&id| {
+                matches!(
+                    self.tree.declarations().body_item(id).kind,
+                    BodyItemKind::Assign(_)
+                )
+            })
+        {
+            let scope = self.prepare_block_contents(&children, scope, index_ref)?;
+            for id in children {
+                self.push(id, &scope);
+            }
+            return Ok(());
+        }
         let outer_functions = scope
             .block_imports()
             .visible_constant_functions(&self.tree.functions)
@@ -542,8 +556,12 @@ impl<'a, 'b> Elaborator<'a, 'b> {
         };
         let name = instances::normalize_identifier(&variable.spelling);
         let value = i128::from(value as i32);
-        let mut iteration = (*parent).clone();
-        iteration.env.insert(name.clone(), value);
+        // The loop owns this binding again after its block has been
+        // visited. Each elaborated item retains its own immutable snapshot.
+        let mut iteration = parent;
+        Arc::make_mut(&mut iteration)
+            .env
+            .insert(name.clone(), value);
         if !self.condition(*condition, &iteration, "loop-generate condition")? {
             return Ok(());
         }
@@ -551,10 +569,8 @@ impl<'a, 'b> Elaborator<'a, 'b> {
             .remaining
             .checked_sub(1)
             .ok_or_else(|| unsupported("loop-generate unroll limit exceeded"))?;
-        let iteration = Arc::new(iteration);
         jobs.push(Job::Update {
             id,
-            parent,
             iteration: iteration.clone(),
             ordinal,
             value,

@@ -491,6 +491,51 @@ fn rejects_cyclic_generate_signal_size_dependencies() {
 }
 
 #[test]
+fn nested_loop_iterations_retain_each_implicit_parameter() {
+    let tree = crate::source_tree::parse_scope_fixture(
+        "module M(output wire [1:0] a,output wire [3:0] b);
+            for (genvar i=1; i>=0; i=i-1) begin : outer
+                for (genvar j=2; j<4; ++j) begin : inner
+                    assign b[i*2+j-2]=j;
+                end
+                assign a[i]=i;
+            end
+        endmodule",
+        Path::new("loop_scopes.sv"),
+    )
+    .unwrap();
+    let tree = AnalysisContext::unspecialized(&tree);
+    let generated = elaborate(
+        &tree,
+        &mut Session::default(),
+        &ConstEnv::default(),
+        &TypeAliases::default(),
+        LiteralUse::All,
+    )
+    .unwrap();
+    assert_eq!(generated.items.len(), 6);
+    let mut values = Vec::new();
+    for item in generated.items.iter() {
+        let name = if item.blocks().len() == 2 { "j" } else { "i" };
+        let index = item.env[name];
+        let path = item
+            .blocks()
+            .iter()
+            .cloned()
+            .chain(std::iter::once(name.to_owned()))
+            .collect::<Vec<_>>();
+        let literal = &generated.parameters.parameters[&path].literal;
+        assert_eq!(literal, &format_typed_parameter_literal(index, 32, true));
+        assert_eq!(
+            item.literals.get(name),
+            Some(&Expr::Literal(literal.clone()))
+        );
+        values.push((item.env["i"], index));
+    }
+    assert_eq!(values, [(1, 2), (1, 3), (1, 1), (0, 2), (0, 3), (0, 0)]);
+}
+
+#[test]
 fn genvar_scopes_discard_all_inherited_packed_bounds() {
     let session = &mut Session::default();
     let tree = crate::source_tree::parse_scope_fixture(
