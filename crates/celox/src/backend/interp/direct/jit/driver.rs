@@ -75,6 +75,17 @@ impl Expression<'_> {
                                 a.op,
                                 Op::Binary(BinaryOp::NeCase | BinaryOp::EqCase, ..)
                             ) => {}
+                    // A one-bit conversion maps X and Z to zero. Case
+                    // equality with known one gives exactly that value,
+                    // including when it is used inside another expression.
+                    UnaryOp::ToTwoState if w == 1 && a.width == 1 => {
+                        self.ops.push(Emit::Save);
+                        self.ops.push(Emit::Constant(1, 0));
+                        self.ops.push(Emit::Compare {
+                            not: false,
+                            case: true,
+                        });
+                    }
                     UnaryOp::Xor if w == 1 => self.ops.push(Emit::Parity),
                     UnaryOp::And | UnaryOp::Or if w == 1 => {
                         // Reduce by comparing against all ones or all zeroes.
