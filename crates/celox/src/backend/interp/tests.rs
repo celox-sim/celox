@@ -637,6 +637,50 @@ fn direct_sv_folds_replicated_initializers_with_the_runtime_cast_width() {
 }
 
 #[test]
+fn bound_assignment_destinations_preserve_plane_offsets_and_adjacent_values() {
+    // Keep enough distinct expression drivers to exercise the direct
+    // assignment cache. A conditional transfers X and Z without changing
+    // either plane when its condition is known.
+    let mut source = String::from("module Top(input logic choose, input logic [63:0] data");
+    for width in 1..=64 {
+        source.push_str(&format!(", output wire [{}:0] q{width}", width - 1));
+    }
+    source.push_str(");");
+    for width in 1..=64 {
+        source.push_str(&format!(
+            "assign q{width} = choose ? data[{}:0] : {width}'b0;\n",
+            width - 1
+        ));
+    }
+    source.push_str("endmodule");
+    let mut sim = crate::Simulator::from_sv_sources(
+        vec![(source.as_str(), std::path::Path::new("planes.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_interpreter()
+    .unwrap();
+    assert!(sim.backend.direct.is_some());
+    let choose = sim.signal("choose");
+    let data = sim.signal("data");
+    let bits = 0xf139_c5a2_000f_c96au64;
+    let mask = 0xe56c_493d_aaa5_5a3du64;
+    sim.set_four_state(data, bits.into(), mask.into());
+    for select in [true, false, true] {
+        sim.set(choose, u8::from(select));
+        for width in 1..=64 {
+            let keep = if select { u64::MAX >> (64 - width) } else { 0 };
+            let target = sim.signal(&format!("q{width}"));
+            assert_eq!(
+                sim.get_four_state(target),
+                ((bits & keep).into(), (mask & keep).into()),
+                "width={width}"
+            );
+        }
+    }
+}
+
+#[test]
 fn direct_sv_replicates_both_planes_and_keeps_unsigned_padding() {
     let source = "module Top(input logic a, output wire [9:0] wide, output wire [7:0] parts);
         assign wide = {8{a}};

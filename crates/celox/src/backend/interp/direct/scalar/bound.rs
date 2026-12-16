@@ -48,11 +48,23 @@ fn unary_step(op: UnaryOp, input: u8, width: u8, signed: bool) -> Option<Step> {
 }
 
 #[derive(Clone, Copy, Default)]
+enum Destination {
+    // The target is the signal index for an observed or multi-store
+    // assignment, or if its byte offset does not fit the binding.
+    #[default]
+    Signal,
+    Observed,
+    // A whole four-state lane can carry its byte offset as the target
+    // and the size of one plane here, without growing an assignment.
+    Planes(u8),
+}
+
+#[derive(Clone, Copy, Default)]
 struct Assignment {
     start: u32,
     target: u32,
     length: u16,
-    observed: bool,
+    destination: Destination,
 }
 
 #[derive(Default)]
@@ -326,7 +338,7 @@ impl Binder<'_> {
                 start: u32::try_from(start).ok()?,
                 length: u16::try_from(self.steps.len() - start).ok()?,
                 target: u32::try_from(*i).ok()?,
-                observed: false,
+                destination: Destination::Signal,
             });
         }
         let Stmt::Assign(i, e) = stmt else {
@@ -349,11 +361,24 @@ impl Binder<'_> {
                 return None;
             }
         }
+        let (target, destination) = if observer.observed(*i) {
+            (u32::try_from(*i).ok()?, Destination::Observed)
+        } else if target.is_4state
+            && target.width <= 64
+            && let Ok(offset) = u32::try_from(target.offset)
+        {
+            (
+                offset,
+                Destination::Planes(u8::try_from(get_byte_size(target.width)).ok()?),
+            )
+        } else {
+            (u32::try_from(*i).ok()?, Destination::Signal)
+        };
         Some(Assignment {
             start: u32::try_from(start).ok()?,
             length: u16::try_from(self.steps.len() - start).ok()?,
-            target: u32::try_from(*i).ok()?,
-            observed: observer.observed(*i),
+            target,
+            destination,
         })
     }
 }
@@ -403,13 +428,18 @@ impl Assignments {
         let start = entry.start as usize;
         let steps = &self.steps[start..start + usize::from(entry.length)];
         let i = entry.target as usize;
-        let target = eval.signals[i];
         let Some(value) = evaluate(steps, eval.backend.memory.as_mut_slice(), &mut self.stack)
         else {
-            celox_runtime::backend::SimBackend::mark_vcd_signal(eval.backend, target);
+            // Slice stores always retain the signal index for tracing.
+            celox_runtime::backend::SimBackend::mark_vcd_signal(eval.backend, eval.signals[i]);
             return true;
         };
-        if entry.observed {
+        if let Destination::Planes(bytes) = entry.destination {
+            eval.put_lane_bytes(i, usize::from(bytes), true, value.0, value.1);
+            return true;
+        }
+        let target = eval.signals[i];
+        if matches!(entry.destination, Destination::Observed) {
             let old = read_lane(eval.backend, target, 0, target.width).expect("bound assignment");
             let new = if target.is_4state {
                 value
@@ -422,6 +452,27 @@ impl Assignments {
             eval.put_lane(target, value.0, value.1);
         }
         true
+    }
+}
+
+// The binder splits wide assignments into lanes of at most 64 bits.
+// The two planes can start at different positions within a word.
+#[inline]
+fn store_plane(image: &mut [u64], byte: usize, bit: usize, width: usize, value: u64) {
+    if bit + width <= 8 {
+        let field = (narrow_mask(width) as u8) << bit;
+        let dest = &mut memory_bytes(image)[byte];
+        *dest = (*dest & !field) | ((value as u8) << bit & field);
+        return;
+    }
+    let word = byte / 8;
+    let shift = byte % 8 * 8 + bit;
+    let field = narrow_mask(width);
+    let value = value & field;
+    image[word] = (image[word] & !(field << shift)) | (value << shift);
+    if shift + width > 64 {
+        let first = 64 - shift;
+        image[word + 1] = (image[word + 1] & !(field >> first)) | (value >> first);
     }
 }
 
@@ -479,22 +530,9 @@ fn evaluate(steps: &[Step], image: &mut [u64], stack: &mut [Word]) -> Option<Wor
             Step::Store(byte, plane, bit, width) => {
                 top -= 1;
                 let (bits, mask) = stack[top];
-                let mem = memory_bytes(image);
                 let start = usize::from(bit);
                 let width = usize::from(width);
-                let mut store = |base: usize, value: u64| {
-                    if start + width <= 8 {
-                        let field = (narrow_mask(width) as u8) << start;
-                        mem[base] = (mem[base] & !field) | ((value as u8) << start & field);
-                    } else {
-                        pack_u64(
-                            &mut mem[base..base + (start + width).div_ceil(8)],
-                            start,
-                            width,
-                            value,
-                        );
-                    }
-                };
+                let mut store = |base, value| store_plane(image, base, start, width, value);
                 if plane != 0 {
                     store(byte as usize, bits);
                     store(byte as usize + plane as usize, mask);
@@ -684,6 +722,21 @@ mod tests {
     fn store(lsb: u8, value: Expr) -> Stmt {
         let pos = expr(128, Op::Const(lsb.into(), 0u8.into()));
         Stmt::Store(0, pos, value.width, value)
+    }
+
+    #[test]
+    fn bound_stores_keep_neighboring_bits_on_both_sides_of_a_word_boundary() {
+        for position in 0..64 {
+            for width in 1..=64 {
+                for value in [0, u64::MAX, 0xacbd_5678_9abc_d125] {
+                    let mut image = [0xa5a5_9595_5555_0153, 0x4321_4321_4321_4321];
+                    let mut expected = image;
+                    pack_u64(memory_bytes(&mut expected), position, width, value);
+                    store_plane(&mut image, position / 8, position % 8, width, value);
+                    assert_eq!(image, expected, "position={position}, width={width}");
+                }
+            }
+        }
     }
 
     #[test]

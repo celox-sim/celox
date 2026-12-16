@@ -2608,10 +2608,33 @@ impl Eval<'_> {
 
     #[cfg(target_endian = "little")]
     fn put_lane(&mut self, target: SignalRef, value: u64, mask: u64) {
-        let bytes = get_byte_size(target.width);
-        celox_runtime::backend::SimBackend::mark_vcd_range(self.backend, target.offset, bytes);
-        let image = &mut self.backend.memory.as_mut_bytes()[target.offset..];
-        let data = if target.is_4state && self.backend.four_state {
+        self.put_lane_bytes(
+            target.offset,
+            get_byte_size(target.width),
+            target.is_4state && self.backend.four_state,
+            value,
+            mask,
+        );
+    }
+
+    #[cfg(target_endian = "little")]
+    #[inline]
+    fn put_lane_bytes(
+        &mut self,
+        offset: usize,
+        bytes: usize,
+        four_state: bool,
+        value: u64,
+        mask: u64,
+    ) {
+        celox_runtime::backend::SimBackend::mark_vcd_range(self.backend, offset, bytes);
+        let image = &mut self.backend.memory.as_mut_bytes()[offset..];
+        if four_state && bytes == 1 {
+            image[0] = value as u8;
+            image[1] = mask as u8;
+            return;
+        }
+        let data = if four_state {
             image[bytes..bytes * 2].copy_from_slice(&mask.to_le_bytes()[..bytes]);
             value
         } else {
