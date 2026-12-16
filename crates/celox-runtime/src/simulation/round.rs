@@ -277,23 +277,10 @@ impl<B: SimBackend> SimulationState<B> {
     /// where a gate the commit moves (an enable register rising with the
     /// edge) gives a further edge, as the update events of the NBA region do.
     fn judge_derived_edges(&mut self, backend: &mut B, round: &mut Round) {
-        for source in std::mem::take(&mut round.gating_sources) {
-            for index in 0..self.model.combinational_derived[source].len() {
-                let id = self.model.combinational_derived[source][index];
-                if self.stable_edge_triggered(backend, id) {
-                    backend.mark_triggered_bit(id);
-                    round.edge_approved.insert(id);
-                }
-                let Some(&(signal, _)) = self
-                    .model
-                    .topo_signals
-                    .get(self.model.signal_index_by_id[id])
-                else {
-                    continue;
-                };
-                let level = self.level(backend, signal);
-                self.record_level(id, level);
-            }
+        for source in round.gating_sources.drain(..) {
+            self.judge_derived(backend, source, |id| {
+                round.edge_approved.insert(id);
+            });
         }
     }
 
