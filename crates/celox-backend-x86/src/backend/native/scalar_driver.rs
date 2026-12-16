@@ -168,8 +168,85 @@ fn emit_assignment(
     ops: &[Operation],
     output: Output,
 ) -> Result<(), IcedError> {
+    if packed_assignment(a, ops, output)? {
+        return Ok(());
+    }
     emit_truncated(a, ops, output.width)?;
     output.store(a)
+}
+
+// Keep adjacent planes packed through a copy. The validated read covers
+// both planes, and shifting and masking them together discards any bits
+// crossing from the high plane into the low plane. As with Output::store,
+// leave the exact stored value in rax for the inline scheduler.
+fn packed_assignment(
+    a: &mut CodeAssembler,
+    ops: &[Operation],
+    out: Output,
+) -> Result<bool, IcedError> {
+    use Operation::*;
+    let bytes = out.width.div_ceil(8);
+    if !out.four_state
+        || !matches!(bytes, 1 | 2 | 4)
+        || out.changes.is_some()
+        || out.rises.is_some()
+        || out.falls.is_some()
+    {
+        return Ok(false);
+    }
+    let bits = bytes * 8;
+    let mask = (1u64 << out.width) - 1;
+    match *ops {
+        [Read(at, plane, shift), Truncate(width)]
+            if width == out.width && plane == i32::from(bytes) && shift + width <= bits =>
+        {
+            let source = rdi + at;
+            match bytes {
+                1 => a.movzx(eax, word_ptr(source))?,
+                2 => a.mov(eax, dword_ptr(source))?,
+                _ => a.mov(rax, qword_ptr(source))?,
+            }
+            if shift != 0 {
+                a.shr(rax, u32::from(shift))?;
+            }
+            if width < bits {
+                let keep = mask | (mask << bits);
+                if bytes == 4 {
+                    a.mov(r10, keep)?;
+                    a.and(rax, r10)?;
+                } else {
+                    a.and(eax, keep as u32)?;
+                }
+            }
+        }
+        [Read(at, 1, 0), Truncate(1), Not] if out.width == 1 => {
+            // Invert the payload, then raise it for either X or Z.
+            a.movzx(eax, word_ptr(rdi + at))?;
+            a.and(eax, 0x101)?;
+            a.xor(eax, 1)?;
+            a.mov(edx, eax)?;
+            a.shr(edx, 8)?;
+            a.or(eax, edx)?;
+        }
+        [Constant(data, unknown)] => {
+            let packed = (data & mask) | ((unknown & mask) << bits);
+            if packed == 0 {
+                a.xor(eax, eax)?;
+            } else if let Ok(value) = u32::try_from(packed) {
+                a.mov(eax, value)?;
+            } else {
+                a.mov(rax, packed)?;
+            }
+        }
+        _ => return Ok(false),
+    }
+    let destination = rdi + out.offset as i32;
+    match bytes {
+        1 => a.mov(word_ptr(destination), ax)?,
+        2 => a.mov(dword_ptr(destination), eax)?,
+        _ => a.mov(qword_ptr(destination), rax)?,
+    }
+    Ok(true)
 }
 
 fn emit_truncated(a: &mut CodeAssembler, ops: &[Operation], width: u8) -> Result<(), IcedError> {
@@ -548,6 +625,47 @@ mod tests {
             mask: num_bigint::BigUint::from_bytes_le(&data[bytes..2 * bytes]),
         }
     }
+    #[test]
+    fn packed_copies_keep_padding_and_neighboring_lanes_out_of_both_planes() {
+        for width in 1..=32u8 {
+            let bytes = width.div_ceil(8);
+            if bytes == 3 {
+                continue;
+            }
+            let out = Output {
+                offset: 15,
+                width,
+                four_state: true,
+                changes: None,
+                rises: None,
+                falls: None,
+            };
+            let check = |ops: &[Operation], data: u64, mask: u64| {
+                let size = out.offset + usize::from(bytes) * 2;
+                let jit = compile_to(ops, out, size).unwrap();
+                let mut image = vec![0x5a; size + 1];
+                image[3..11].copy_from_slice(&0xef02_a571_c24b_3d96u64.to_le_bytes());
+                let mut expected = image.clone();
+                let kept = (1u64 << width) - 1;
+                let packed = (data & kept) | ((mask & kept) << (bytes * 8));
+                expected[out.offset..size]
+                    .copy_from_slice(&packed.to_le_bytes()[..size - out.offset]);
+                // SAFETY: The validated code receives an exclusive image of at least size bytes.
+                assert_eq!(unsafe { jit.call(&mut image) }, 0);
+                assert_eq!(image, expected, "width {width}");
+            };
+            let input = 0xef02_a571_c24b_3d96u64;
+            for shift in 0..=bytes * 8 - width {
+                check(
+                    &[Read(3, i32::from(bytes), shift), Truncate(width)],
+                    input >> shift,
+                    input >> (bytes * 8 + shift),
+                );
+            }
+            check(&[Constant(input, !input)], input, !input);
+        }
+    }
+
     #[test]
     fn reject_malformed_entries() {
         let one = Constant(1, 0);
