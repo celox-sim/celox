@@ -443,6 +443,11 @@ impl<B: SimBackend> HostBoundary for Simulator<B> {
         Ok(())
     }
 
+    #[inline]
+    fn observes_domains(&self) -> bool {
+        self.observation.observer.is_some() && !self.frozen
+    }
+
     fn before_domains(&mut self, timestamp: u64) -> Result<bool, Halt> {
         if self.frozen {
             return Ok(false);
