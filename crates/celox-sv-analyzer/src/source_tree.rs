@@ -239,14 +239,11 @@ pub(crate) fn parse_execution(
     path: &Path,
     first_modules: bool,
 ) -> Result<(SourceTree, Vec<String>), AnalyzerError> {
-    let declarations = celox_sv_syntax::Declarations::parse_for_execution(code, path, |tokens| {
+    let declarations = celox_sv_syntax::Declarations::parse_indexed(code, path, |tokens| {
         !first_modules
-            || later_module_declarations(
-                celox_sv_syntax::TokenSlice::new(tokens),
-                &mut Default::default(),
-            )
-            .0
-            .is_empty()
+            || later_module_declarations(tokens, &mut Default::default())
+                .0
+                .is_empty()
     })
     .map_err(parse_error)?;
     match declarations {

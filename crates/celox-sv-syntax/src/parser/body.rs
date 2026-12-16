@@ -75,7 +75,7 @@ impl Parser<'_> {
             let word = |at: usize| {
                 self.indices
                     .get(at)
-                    .map_or("", |index| self.tokens[*index].text.as_str())
+                    .map_or("", |index| self.tokens.at(*index).text)
             };
             let mut at = name + 1;
             while word(at) == "[" {
@@ -145,11 +145,11 @@ impl Parser<'_> {
         let mut delimiters = Vec::new();
         let mut previous = "";
         let mut attributes = false;
-        for token in &self.tokens[range.start..range.end] {
+        for token in self.tokens.range(range.start..range.end) {
             if token.is_trivia() {
                 continue;
             }
-            let word = token.text.as_str();
+            let word = token.text;
             if word == "(*" {
                 attributes = true;
                 continue;

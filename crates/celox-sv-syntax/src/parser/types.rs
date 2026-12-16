@@ -130,12 +130,11 @@ impl Parser<'_> {
     }
     fn type_name(&mut self) -> Result<Name> {
         if self.token().is_some_and(|token| {
-            token.kind == TokenKind::SystemIdentifier
-                && matches!(token.text.as_str(), "$unit" | "$root")
+            token.kind == TokenKind::SystemIdentifier && matches!(token.text, "$unit" | "$root")
         }) {
             let token = self.token().unwrap();
             let name = Name {
-                spelling: token.text.clone(),
+                spelling: token.text.to_owned(),
                 origin: token.origin,
             };
             self.at += 1;
@@ -531,7 +530,7 @@ impl Parser<'_> {
             TypeJob::EnumDimensions { state, name } => {
                 let dimensions = values.pop().unwrap().dimensions();
                 if dimensions.len() > 1 || dimensions.iter().any(|dimension| {
-                    let tokens = self.tokens[dimension.tokens.start..dimension.tokens.end].iter().filter(|token| !token.is_trivia()).collect::<Vec<_>>();
+                    let tokens = self.tokens.range(dimension.tokens.start..dimension.tokens.end).filter(|token| !token.is_trivia()).collect::<Vec<_>>();
                     !matches!(tokens.as_slice(), [open, number, close] if open.text == "[" && close.text == "]" && enum_number(number))
                         && !matches!(tokens.as_slice(), [open, left, colon, right, close] if open.text == "[" && colon.text == ":" && close.text == "]" && enum_number(left) && enum_number(right))
                 }) {
@@ -588,7 +587,7 @@ impl Parser<'_> {
             while self
                 .indices
                 .get(at)
-                .is_some_and(|index| self.tokens[*index].text == "[")
+                .is_some_and(|index| self.tokens.at(*index).text == "[")
             {
                 let mut nesting = 1;
                 at += 1;
@@ -596,7 +595,7 @@ impl Parser<'_> {
                     let Some(index) = self.indices.get(at) else {
                         return false;
                     };
-                    match self.tokens[*index].text.as_str() {
+                    match self.tokens.at(*index).text {
                         "[" => nesting += 1,
                         "]" => nesting -= 1,
                         _ => {}
@@ -606,9 +605,9 @@ impl Parser<'_> {
             }
             return self.indices.get(at).is_some_and(|index| {
                 matches!(
-                    self.tokens[*index].kind,
+                    self.tokens.at(*index).kind,
                     TokenKind::Identifier | TokenKind::EscapedIdentifier
-                ) || self.tokens[*index].text == "#"
+                ) || self.tokens.at(*index).text == "#"
             });
         }
         builtin(self.peek())
@@ -626,9 +625,9 @@ impl Parser<'_> {
                 )
             }) && self.indices.get(self.at + 1).is_some_and(|index| {
                 matches!(
-                    self.tokens[*index].kind,
+                    self.tokens.at(*index).kind,
                     TokenKind::Identifier | TokenKind::EscapedIdentifier
-                ) || matches!(self.tokens[*index].text.as_str(), "::" | "." | "#")
+                ) || matches!(self.tokens.at(*index).text, "::" | "." | "#")
             }))
     }
 }
@@ -708,6 +707,6 @@ impl Parser<'_> {
     }
 }
 
-fn enum_number(token: &Token) -> bool {
-    token.kind == TokenKind::Number && super::numbers::integral(&token.text)
+fn enum_number(token: &crate::TokenView<'_>) -> bool {
+    token.kind == TokenKind::Number && super::numbers::integral(token.text)
 }

@@ -716,12 +716,12 @@ impl Parser<'_> {
                         // by `(`, or by nothing, constructs one (8.7, 8.12).
                         "new"
                             if self.indices.get(self.at + 1).is_some_and(|&index| {
-                                let token = &self.tokens[index];
+                                let token = self.tokens.at(index);
                                 matches!(
                                     token.kind,
                                     TokenKind::Identifier | TokenKind::EscapedIdentifier
                                 ) && (!self.reserved_identifier(token)
-                                    || matches!(token.text.as_str(), "this" | "super"))
+                                    || matches!(token.text, "this" | "super"))
                             }) =>
                         {
                             self.at += 1;
@@ -758,7 +758,7 @@ impl Parser<'_> {
                             };
                             if self.reserved_identifier(token)
                                 && !matches!(
-                                    token.text.as_str(),
+                                    token.text,
                                     "null"
                                         | "default"
                                         | "this"
@@ -777,13 +777,13 @@ impl Parser<'_> {
                             let numeric = token.kind == TokenKind::Number;
                             let mut kind = match token.kind {
                                 TokenKind::Number | TokenKind::String => {
-                                    ExprKind::Literal(token.text.clone())
+                                    ExprKind::Literal(token.text.to_owned())
                                 }
                                 TokenKind::Identifier
                                 | TokenKind::EscapedIdentifier
                                 | TokenKind::SystemIdentifier => {
-                                    if matches!(token.text.as_str(), "null" | "default") {
-                                        ExprKind::Literal(token.text.clone())
+                                    if matches!(token.text, "null" | "default") {
+                                        ExprKind::Literal(token.text.to_owned())
                                     } else {
                                         ExprKind::Name(Name {
                                             spelling: system_alias(token).to_string(),
@@ -839,7 +839,7 @@ impl Parser<'_> {
                                             && span.end == next.origin.spelling.start
                                     })
                                 {
-                                    value.push_str(&next.text);
+                                    value.push_str(next.text);
                                     previous = Some(next.origin.spelling);
                                     self.at += 1;
                                 }
@@ -1996,8 +1996,8 @@ fn constant_dimension_operands(dimension: &Dimension, pending: &mut Vec<ExprId>)
 /// The name of the system function a vendor alias stands for: `$psprintf`,
 /// which simulators accept as `$sformatf` (IEEE 1800-2023 21.3.3), is taken
 /// as it (a documented deviation).
-fn system_alias(token: &crate::lexer::Token) -> &str {
-    match (token.kind, token.text.as_str()) {
+fn system_alias(token: crate::TokenView<'_>) -> &str {
+    match (token.kind, token.text) {
         (TokenKind::SystemIdentifier, "$psprintf") => "$sformatf",
         (_, text) => text,
     }

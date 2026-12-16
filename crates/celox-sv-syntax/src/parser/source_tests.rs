@@ -185,6 +185,48 @@ fn execution_trivia_keeps_origins_and_original_spelling() {
     assert!(full.contiguous_text().is_none());
     assert_eq!(small.contiguous_text().unwrap().as_ref(), code);
     assert!(small.tokens.len() < full.tokens.len());
+    let mut indexed = Declarations::parse_indexed(&code, path, |tokens| {
+        assert!(tokens.iter().eq(small.token_slice().iter()));
+        true
+    })
+    .unwrap()
+    .unwrap();
+    assert!(indexed.tokens.is_empty());
+    assert!(indexed.token_slice().iter().eq(small.token_slice().iter()));
+    let count = indexed.token_slice().len();
+    assert_eq!(
+        indexed.token_text(TokenRange {
+            start: 0,
+            end: count
+        }),
+        code
+    );
+    assert_eq!(
+        indexed.token_text(TokenRange {
+            start: count,
+            end: count
+        }),
+        ""
+    );
+    for i in 0..count {
+        let range = TokenRange {
+            start: i,
+            end: i + 1,
+        };
+        assert_eq!(indexed.token_text(range), small.token_text(range));
+        let span = indexed.token_slice().at(i).origin.spelling;
+        assert_eq!(
+            indexed.sources.logical_location(span),
+            small.sources.logical_location(span)
+        );
+    }
+    assert_eq!(
+        indexed.token_text(indexed.units[0].tokens),
+        small.token_text(small.units[0].tokens)
+    );
+    indexed.materialize_tokens();
+    assert_eq!(indexed.tokens, small.tokens);
+    assert!(indexed.token_slice().iter().eq(small.token_slice().iter()));
     assert!(
         full.tokens
             .iter()
@@ -224,6 +266,8 @@ fn execution_trivia_preserves_eof_and_directive_errors() {
         let actual = Declarations::parse_for_execution(&code, path, |_| true).unwrap_err();
         assert_eq!(error.kind, actual.kind);
         assert_eq!(error.to_string(), actual.to_string(), "{tail}");
+        let indexed = Declarations::parse_indexed(&code, path, |_| true).unwrap_err();
+        assert_eq!(indexed, actual, "{tail}");
     }
 }
 
@@ -242,6 +286,10 @@ fn execution_trivia_keeps_full_tokens_when_the_stream_can_change() {
             .unwrap();
         assert!(tree.contiguous_text().is_none());
         assert_eq!(tree.tokens, full.tokens);
+        let indexed = Declarations::parse_indexed(&code, path, |_| true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(indexed.tokens, full.tokens);
     }
 }
 

@@ -118,26 +118,99 @@ impl<'a> TokenView<'a> {
     }
 }
 
+/// Spans in a single, contiguous source, bounded by the file size.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TokenSpan {
+    start: u32,
+    end: u32,
+    kind: TokenKind,
+}
+
+impl TokenView<'_> {
+    // Only for a direct spelling, never a token produced by expansion.
+    pub(crate) fn source_token(self) -> Token {
+        debug_assert!(self.origin.expansion.is_none());
+        Token {
+            kind: self.kind,
+            text: self.text.to_owned(),
+            origin: self.origin,
+            contributors: Vec::new(),
+            disabled_macros: Default::default(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Storage<'a> {
+    Owned(&'a [Token]),
+    Indexed {
+        file: FileId,
+        source: &'a str,
+        spans: &'a [TokenSpan],
+    },
+}
+
 /// Read syntax tokens in their original order without copying their spelling.
 #[doc(hidden)]
 #[derive(Clone, Copy)]
-pub struct TokenSlice<'a>(&'a [Token]);
+pub struct TokenSlice<'a>(Storage<'a>);
 
 impl<'a> TokenSlice<'a> {
     pub fn new(tokens: &'a [Token]) -> Self {
-        Self(tokens)
+        Self(Storage::Owned(tokens))
+    }
+
+    pub(crate) fn for_input(sources: &'a SourceMap, tokens: &'a [Token]) -> Self {
+        if let Some(file) = sources.compact_file
+            && !sources.token_spans.is_empty()
+        {
+            debug_assert!(tokens.is_empty());
+            Self(Storage::Indexed {
+                file,
+                source: &sources.file(file).text,
+                spans: &sources.token_spans,
+            })
+        } else {
+            Self::new(tokens)
+        }
     }
 
     pub fn len(self) -> usize {
-        self.0.len()
+        match self.0 {
+            Storage::Owned(tokens) => tokens.len(),
+            Storage::Indexed { spans, .. } => spans.len(),
+        }
     }
 
     pub fn is_empty(self) -> bool {
-        self.0.is_empty()
+        self.len() == 0
     }
 
     pub fn get(self, index: usize) -> Option<TokenView<'a>> {
-        self.0.get(index).map(Token::view)
+        match self.0 {
+            Storage::Owned(tokens) => tokens.get(index).map(Token::view),
+            Storage::Indexed {
+                file,
+                source,
+                spans,
+            } => {
+                let span = spans.get(index)?;
+                let start = span.start as usize;
+                let end = span.end as usize;
+                Some(TokenView {
+                    kind: span.kind,
+                    text: &source[start..end],
+                    origin: Origin {
+                        spelling: Span { file, start, end },
+                        expansion: None,
+                    },
+                })
+            }
+        }
+    }
+
+    pub(crate) fn last(self) -> Option<TokenView<'a>> {
+        self.get(self.len().checked_sub(1)?)
     }
 
     pub fn at(self, index: usize) -> TokenView<'a> {
@@ -154,7 +227,8 @@ impl<'a> TokenSlice<'a> {
         self,
         range: std::ops::Range<usize>,
     ) -> impl DoubleEndedIterator<Item = TokenView<'a>> + ExactSizeIterator + Clone {
-        self.0[range].iter().map(Token::view)
+        assert!(range.start <= range.end && range.end <= self.len());
+        range.map(move |i| self.at(i))
     }
 
     pub fn get_range(
@@ -169,11 +243,11 @@ impl<'a> TokenSlice<'a> {
 /// conventions (IEEE 1800-2023 22.6). Preprocessor operators are indivisible
 /// tokens so that quotes inside macro text are not mistaken for string literals.
 pub fn lex(sources: &SourceMap, file: FileId) -> Result<Vec<Token>, Error> {
-    lex_with_context(sources, file, Mode::Source, |_| {}).map(|(tokens, _)| tokens)
+    lex_with_context(sources, file, Mode::Source, |_| {}).map(|lexed| lexed.tokens)
 }
 
 pub(crate) fn lex_quoted(sources: &SourceMap, file: FileId) -> Result<Vec<Token>, Error> {
-    lex_with_context(sources, file, Mode::MacroQuote, |_| {}).map(|(tokens, _)| tokens)
+    lex_with_context(sources, file, Mode::MacroQuote, |_| {}).map(|lexed| lexed.tokens)
 }
 
 /// Record only token boundaries that can start preprocessing syntax.
@@ -181,25 +255,28 @@ pub(crate) fn lex_quoted(sources: &SourceMap, file: FileId) -> Result<Vec<Token>
 pub(crate) fn for_parser(
     sources: &mut SourceMap,
     file: FileId,
-    execution: bool,
+    mode: Mode,
 ) -> Result<(Vec<Token>, Vec<usize>), Error> {
     let mut directives = Vec::new();
-    let mode = if execution {
-        Mode::Execution
-    } else {
-        Mode::Source
-    };
-    let (tokens, compact) = lex_with_context(sources, file, mode, |at| directives.push(at))?;
-    if compact {
+    let lexed = lex_with_context(sources, file, mode, |at| directives.push(at))?;
+    if lexed.compact {
         sources.compact_file = Some(file);
+        sources.token_spans = lexed.spans;
     }
-    Ok((tokens, directives))
+    Ok((lexed.tokens, directives))
 }
 
-enum Mode {
+pub(crate) enum Mode {
     Source,
     MacroQuote,
     Execution,
+    Indexed,
+}
+
+struct Lexed {
+    tokens: Vec<Token>,
+    compact: bool,
+    spans: Vec<TokenSpan>,
 }
 
 fn lex_with_context(
@@ -207,12 +284,12 @@ fn lex_with_context(
     file: FileId,
     mode: Mode,
     mut directive: impl FnMut(usize),
-) -> Result<(Vec<Token>, bool), Error> {
+) -> Result<Lexed, Error> {
     let source = &sources.file(file).text;
     let macro_quote = matches!(mode, Mode::MacroQuote);
     // Only a contiguous, unexpanded input can recover the text of any
     // token range from the original bytes. Decide before allocating tokens.
-    let mut compact = matches!(mode, Mode::Execution) && source.len() >= 32 * 1024;
+    let mut compact = matches!(mode, Mode::Execution | Mode::Indexed) && source.len() >= 32 * 1024;
     let mut omitted = 0;
     let mut tick = false;
     let mut on_directive = false;
@@ -260,11 +337,15 @@ fn lex_with_context(
     } else {
         (source.len() / 2).min(16_384)
     };
-    let mut tokens = Vec::with_capacity(capacity);
+    // Index only contiguous parser input. The file must fit in the
+    // offsets, and none of the following tokens can be rewritten.
+    let indexed = compact && matches!(mode, Mode::Indexed) && u32::try_from(source.len()).is_ok();
+    let mut tokens = Vec::with_capacity(if indexed { 0 } else { capacity });
+    let mut index = Vec::with_capacity(if indexed { capacity } else { 0 });
     on_directive = false;
     let mut emit = |kind, start: usize, at: usize| {
         if source.as_bytes()[start] == b'`' {
-            directive(tokens.len());
+            directive(tokens.len() + index.len());
             on_directive = true;
         }
         if compact && omit(kind, start, at, on_directive) {
@@ -272,6 +353,14 @@ fn lex_with_context(
         }
         if kind == TokenKind::Newline {
             on_directive = false;
+        }
+        if indexed {
+            index.push(TokenSpan {
+                kind,
+                start: start as u32,
+                end: at as u32,
+            });
+            return;
         }
         tokens.push(Token {
             kind,
@@ -304,8 +393,12 @@ fn lex_with_context(
         }
         debug_assert_eq!(start, source.len());
     }
-    debug_assert!(!compact || tokens.len() == capacity);
-    Ok((tokens, compact))
+    debug_assert!(!compact || tokens.len() + index.len() == capacity);
+    Ok(Lexed {
+        tokens,
+        compact,
+        spans: index,
+    })
 }
 
 /// Check even discarded input with exactly the same lexical rules.
@@ -646,7 +739,7 @@ mod tests {
         );
         let mut sources = SourceMap::default();
         let file = sources.add(std::path::Path::new("large.sv"), source.as_str());
-        let (tokens, directives) = for_parser(&mut sources, file, false).unwrap();
+        let (tokens, directives) = for_parser(&mut sources, file, Mode::Source).unwrap();
         let mut i = 0;
         scan(&sources, file, false, |kind, start, end| {
             let token = &tokens[i];

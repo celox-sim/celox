@@ -449,7 +449,7 @@ impl Parser<'_> {
     fn name_expression(&mut self, name: &Name, tokens: TokenRange) -> Result<ExprId> {
         let start = self.indices.partition_point(|&index| index < tokens.start);
         let start = (start..self.indices.len())
-            .find(|&at| self.tokens[self.indices[at]].text == name.spelling)
+            .find(|&at| self.tokens.at(self.indices[at]).text == name.spelling)
             .unwrap_or(start);
         let resume = self.at;
         self.at = start + 1;
@@ -866,10 +866,10 @@ impl Parser<'_> {
                 dimensions
                     .iter()
                     .map(|dimension| {
-                        self.tokens[dimension.tokens.range()]
-                            .iter()
+                        self.tokens
+                            .range(dimension.tokens.range())
                             .filter(|token| !token.is_trivia())
-                            .map(|token| token.text.as_str())
+                            .map(|token| token.text)
                             .collect::<String>()
                     })
                     .collect::<Vec<_>>()

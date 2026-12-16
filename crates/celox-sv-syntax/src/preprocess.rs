@@ -302,14 +302,14 @@ impl Preprocessor {
     /// directives keep their original tokens. Apply the latter to the
     /// source map, using only directive tokens outside comments and strings.
     pub fn parser_tokens(&mut self, code: &str, path: &Path) -> Result<Vec<Token>, Error> {
-        self.parser_input(code, path, false)
+        self.parser_input(code, path, crate::lexer::Mode::Source)
     }
 
     pub(crate) fn parser_input(
         &mut self,
         code: &str,
         path: &Path,
-        execution: bool,
+        mode: crate::lexer::Mode,
     ) -> Result<Vec<Token>, Error> {
         if self.options.strip_comments {
             return self
@@ -317,25 +317,42 @@ impl Preprocessor {
                 .map(|source| source.tokens);
         }
         let file = self.sources.add(path, code);
-        let (tokens, directives) = crate::lexer::for_parser(&mut self.sources, file, execution)?;
+        let (tokens, directives) = crate::lexer::for_parser(&mut self.sources, file, mode)?;
         // Classify the whole stream before mutating the source map. A
         // later macro needs the same tokens and original directive order.
+        let input = crate::TokenSlice::for_input(&self.sources, &tokens);
         if !directives.iter().all(|&i| {
-            tokens[i].text == "`"
-                && tokens
+            input.at(i).text == "`"
+                && input
                     .get(i + 1)
-                    .is_some_and(|name| parser_directive(&name.text))
+                    .is_some_and(|name| parser_directive(name.text))
         }) {
+            // Spelling-changing directives preclude indexing in the lexer.
+            debug_assert!(self.sources.token_spans.is_empty());
             return self.process(tokens, 0, false).map(|source| source.tokens);
         }
         for i in directives {
-            if tokens[i + 1].text == "line" {
-                let rest = &tokens[i + 2..];
-                let end = rest
-                    .iter()
+            let input = crate::TokenSlice::for_input(&self.sources, &tokens);
+            if input.at(i + 1).text == "line" {
+                let origin = input.at(i).origin;
+                let start = i + 2;
+                let end = input
+                    .range(start..input.len())
                     .position(|t| t.kind == TokenKind::Newline)
-                    .unwrap_or(rest.len());
-                self.update_line(tokens[i].origin, &rest[..end])?;
+                    .map_or(input.len(), |len| start + len);
+                // Only reconstruct literal `line arguments when the tokens
+                // have no owned spellings. Keep the same remapping logic.
+                let args;
+                let line = if self.sources.token_spans.is_empty() {
+                    &tokens[start..end]
+                } else {
+                    args = input
+                        .range(start..end)
+                        .map(crate::TokenView::source_token)
+                        .collect::<Vec<_>>();
+                    &args
+                };
+                self.update_line(origin, line)?;
             }
         }
         Ok(tokens)
