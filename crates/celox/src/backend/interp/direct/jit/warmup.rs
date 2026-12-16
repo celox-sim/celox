@@ -1,4 +1,4 @@
-//! Prepare scalar clock and process entries on the existing JIT worker after the
+//! Prepare clock and process entries on the existing JIT worker after the
 //! sparse plan is live. The simulation thread owns admission, including
 //! the code budget, slot bounds and pairing of sample with publication.
 use super::*;
@@ -9,6 +9,10 @@ use std::time::{Duration, Instant};
 const MAX_DOMAINS: usize = 256;
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PROCESSES: usize = 2048;
+// A reset loop can issue many writes on its first wake. These entries
+// use the general emitter, so cap both their count and body length.
+const MAX_LOOPS: usize = 4;
+const MAX_ACTIONS: usize = 32;
 
 #[derive(Default)]
 enum Slot<const N: usize> {
@@ -110,8 +114,41 @@ impl Inputs {
         job: &Job,
         layout: &MemoryLayout,
         cancel: &crate::backend::compile_cancel::CompileCancel,
+        options: &SimulatorOptions,
     ) {
         let mut bytes = 0;
+        let schema = &job.runtime.runtime_schema;
+        let processes = self.entries.processes.0.iter().zip(job.kernels.iter());
+        let mut remaining = MAX_LOOPS;
+        for (id, (slot, kernel)) in processes.clone().enumerate() {
+            if bytes >= MAX_BYTES || remaining == 0 || cancel.is_cancelled() {
+                break;
+            }
+            let actions = &kernel.process.actions;
+            if actions.len() > MAX_ACTIONS
+                || !kernel.nba_loop()
+                || !actions
+                    .iter()
+                    .enumerate()
+                    .any(|(pc, a)| matches!(a,Action::Jump(to) if *to<=pc))
+            {
+                continue;
+            }
+            remaining -= 1;
+            Slots::prepare(slot, &mut bytes, || {
+                // A service-free entry uses the same resume positions and
+                // loop budget as a demand-compiled process. Keep all service
+                // tables and continuations on their ordinary demand path.
+                let unit = job.compiler(layout).process(
+                    id,
+                    &job.kernels,
+                    &schema.processes[id],
+                    schema,
+                )?;
+                Some([HotspotCode::compile(&[unit], layout, options, cancel).ok()?])
+            });
+        }
+
         for (id, slot) in self.entries.edges.0.iter().enumerate() {
             if bytes >= MAX_BYTES || cancel.is_cancelled() {
                 break;
@@ -135,7 +172,7 @@ impl Inputs {
         }
         // Reuse the worker once the clock entries are ready. Processes
         // use the same speculation budget and are charged only at demand.
-        for (slot, kernel) in self.entries.processes.0.iter().zip(job.kernels.iter()) {
+        for (slot, kernel) in processes {
             if bytes >= MAX_BYTES || cancel.is_cancelled() {
                 break;
             }
