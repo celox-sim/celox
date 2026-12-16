@@ -344,6 +344,8 @@ pub(super) struct Program {
     functions: Arc<HashMap<usize, celox_frontend_core::direct::Function>>,
     #[cfg(hotspot_jit)]
     jit: Option<jit::Source>,
+    #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+    transitions: Option<Box<jit::Transitions>>,
     signals: Arc<Vec<SignalRef>>,
     observer: Arc<Observer>,
     startup: Vec<Vec<Action>>,
@@ -1080,6 +1082,8 @@ impl InterpBackend {
         backend.direct = Some(Box::new(Program {
             #[cfg(hotspot_jit)]
             jit,
+            #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+            transitions: None,
             functions: Arc::new(plan.functions),
             observer,
             cache,
