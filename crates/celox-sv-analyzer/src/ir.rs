@@ -66,6 +66,71 @@ pub struct Ir {
 }
 
 impl Ir {
+    // The only exported type references of these modules are their
+    // ports, signals, locals and the pattern targets of the ports.
+    pub(crate) fn structural(&self) -> bool {
+        self.modules.iter().all(|module| {
+            module
+                .ports
+                .iter()
+                .map(|p| &p.r#type)
+                .chain(module.signals.iter().map(|s| &s.r#type))
+                .chain(module.locals.iter().map(|v| &v.r#type))
+                .all(|ty| {
+                    ty.structure.is_none()
+                        && ty.packed_structure.is_none()
+                        && ty.container.is_none()
+                        && ty.enumeration.is_none()
+                        && ty.class.is_none()
+                        && !ty.chandle
+                })
+                && module.subroutines.is_empty()
+                && module.declaration_subroutines.is_empty()
+                && module.dpi_imports.is_empty()
+                && module.enum_literals.is_empty()
+                && module.interface_handles.is_empty()
+                && module.home_handles.is_empty()
+                && module.exported_overrides.is_empty()
+                && module.instances.iter().all(|i| {
+                    i.defparams.is_none()
+                        && i.parameter_overrides
+                            .iter()
+                            .all(|p| p.bound_type.is_none() && p.bound_pattern.is_none())
+                        && i.port_connections
+                            .iter()
+                            .all(|p| p.bound_pattern.is_none() && p.union_actual.is_none())
+                })
+        })
+    }
+
+    pub(crate) fn remap_types(
+        &mut self,
+        translate: impl Fn(crate::ast::semantic_types::TyId) -> crate::ast::semantic_types::TyId,
+        mut bind: impl FnMut(&mut crate::ast::Type),
+    ) {
+        for module in &mut self.modules {
+            for port in &mut module.ports {
+                if let Some(ty) = &mut port.pattern_target {
+                    bind(ty);
+                }
+            }
+            for ty in module
+                .ports
+                .iter_mut()
+                .map(|p| &mut p.r#type)
+                .chain(module.signals.iter_mut().map(|s| &mut s.r#type))
+                .chain(
+                    module
+                        .locals
+                        .iter_mut()
+                        .map(|v| &mut Arc::make_mut(v).r#type),
+                )
+            {
+                ty.semantic = ty.semantic.map(&translate);
+            }
+        }
+    }
+
     pub(crate) fn new(modules: Vec<Module>) -> Self {
         Self {
             modules,

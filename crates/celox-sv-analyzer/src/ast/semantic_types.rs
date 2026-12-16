@@ -1132,6 +1132,74 @@ impl TyTable {
         self.types[id.0 as usize].1
     }
 
+    // Without nominal declarations, analysis only extends the structural
+    // type interner. Its caches do not affect the identity of a type.
+    pub(super) fn structural(&self) -> bool {
+        self.decls.is_empty()
+            && !self.chandle
+            && !self.has_unpacked_union
+            && self.types.iter().all(|(t, _)| {
+                matches!(
+                    t.as_ref(),
+                    TyData::Packed(Packed {
+                        element: PackedElement::Bits,
+                        ..
+                    }) | TyData::Array {
+                        kind: ArrayKind::Fixed(_),
+                        ..
+                    } | TyData::Real
+                        | TyData::Shortreal
+                        | TyData::String
+                        | TyData::Null
+                )
+            })
+    }
+
+    pub(super) fn fork_structural(&self) -> Self {
+        Self {
+            types: self.types.clone(),
+            ids: self.ids.clone(),
+            ..Self::default()
+        }
+    }
+
+    /// Intern in the same order as one worker would, rewriting array
+    /// elements through the translation for their already-interned types.
+    pub(super) fn incorporate(&mut self, work: Self, ir: &mut crate::ir::Ir) {
+        let prefix = self
+            .types
+            .iter()
+            .zip(&work.types)
+            .take_while(|(a, b)| Arc::ptr_eq(&a.0, &b.0))
+            .count();
+        let mut ids = Vec::with_capacity(work.types.len() - prefix);
+        let translate = |id: TyId, ids: &[TyId]| {
+            if (id.0 as usize) < prefix {
+                id
+            } else {
+                ids[id.0 as usize - prefix]
+            }
+        };
+        for (ty, _) in &work.types[prefix..] {
+            let mut data = (**ty).clone();
+            if let TyData::Array { element, .. } = &mut data {
+                *element = translate(*element, &ids);
+            }
+            ids.push(self.intern(data));
+        }
+        let translate = |id| translate(id, &ids);
+        ir.remap_types(translate, |ty| {
+            for binding in [&mut ty.binding, &mut ty.element] {
+                if let Some(id) = binding.get(&work) {
+                    binding.set(self, translate(id));
+                }
+            }
+        });
+        for (scope, description) in work.analysis_scopes {
+            self.analysis_scopes.entry(scope).or_insert(description);
+        }
+    }
+
     /// How many types the table holds.
     #[cfg(test)]
     pub fn len(&self) -> usize {
