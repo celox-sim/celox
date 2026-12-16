@@ -5,6 +5,8 @@ use super::*;
 
 mod activity;
 mod clock;
+#[cfg(target_endian = "little")]
+mod lanes;
 pub(super) use clock::GROUP;
 #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
 mod schedule;
@@ -65,9 +67,10 @@ pub(in crate::backend::interp) struct Cache {
     pub(in crate::backend::interp) untracked: bool,
     processes: Vec<Option<Vec<usize>>>,
     domains: Vec<Option<ClockWrites>>,
-    copies: Vec<Option<WireCopy>>,
+    bindings: Vec<Binding>,
     #[cfg(target_endian = "little")]
     pub(super) assignments: scalar::Assignments,
+
     entries: Vec<Option<Entry>>,
     outputs: Vec<usize>,
     words: Vec<Word>,
@@ -78,20 +81,66 @@ pub(in crate::backend::interp) struct Cache {
     memory_reads: HashMap<usize, MemoryRead>,
 }
 
-// Repeated clock and input-port wiring is common in flattened designs.
-// Resolve the two byte offsets once, but keep the original driver order
-// and separate storage for host access, waveforms, and checkpoints.
+// Reuse the same slot for a wire and a bound single-word
+// assignment. Sparse designs only need one binding per driver.
+enum Binding {
+    Other,
+    Wire(WireCopy),
+    #[cfg(target_endian = "little")]
+    Lane(lanes::Lane),
+}
+
+// Repeated port wiring is common in flattened designs. Preserve
+// statement order and separate storage for the host and checkpoints.
 struct WireCopy {
     counters: Option<Box<celox_runtime::timing::CountedRefs>>,
-    source: usize,
+    read: WireRead,
     target: usize,
     // One snapshot word covers most scalar stores, including their mask.
     output: Option<std::num::NonZeroUsize>,
-    // Byte offset from the source data to its unknown plane, or zero
-    // when both ends use two-state storage.
+}
+
+#[derive(Clone, Copy)]
+struct WireRead {
+    source: usize,
+    // Byte distance to the unknown plane. Zero for two-state storage.
     plane: usize,
     shift: u8,
     width: u8,
+}
+
+impl WireRead {
+    #[inline]
+    fn load(self, image: &mut [u64]) -> (u64, u64) {
+        if self.width == 1 {
+            let bytes = memory_bytes(image);
+            let bit = |byte: usize| u64::from(bytes[byte] >> self.shift & 1);
+            return (
+                bit(self.source),
+                if self.plane == 0 {
+                    0
+                } else {
+                    bit(self.source + self.plane)
+                },
+            );
+        }
+        let read = |byte| {
+            read_lane_plane(
+                image,
+                byte,
+                usize::from(self.shift),
+                usize::from(self.width),
+            )
+        };
+        (
+            read(self.source),
+            if self.plane == 0 {
+                0
+            } else {
+                read(self.source + self.plane)
+            },
+        )
+    }
 }
 
 impl WireCopy {
@@ -124,13 +173,15 @@ impl WireCopy {
         let (lane, offset, plane) = locate_lane(source, bit, expr.width)?;
         Some(Self {
             counters: observer.counters(*i).map(Box::new),
-            source: lane.offset + offset / 8,
-            shift: (offset % 8) as u8,
-            width: expr.width as u8,
-            plane: if four_state && target.is_4state {
-                plane
-            } else {
-                0
+            read: WireRead {
+                source: lane.offset + offset / 8,
+                shift: (offset % 8) as u8,
+                width: expr.width as u8,
+                plane: if four_state && target.is_4state {
+                    plane
+                } else {
+                    0
+                },
             },
             target: target.offset,
             output: None,
@@ -484,14 +535,18 @@ impl Cache {
         if body.len() < 64 && !partitioned {
             return cache;
         }
-        cache.copies = body
+        cache.bindings = body
             .iter()
-            .map(|s| WireCopy::bind(s, signals, observer, four_state))
+            .map(|s| {
+                WireCopy::bind(s, signals, observer, four_state)
+                    .map_or(Binding::Other, Binding::Wire)
+            })
             .collect();
         #[cfg(target_endian = "little")]
         if four_state {
-            cache.assignments =
-                scalar::Assignments::bind(body, signals, observer, |i| cache.copies[i].is_some());
+            cache.assignments = scalar::Assignments::bind(body, signals, observer, |i| {
+                matches!(cache.bindings[i], Binding::Wire(_))
+            });
         }
         cache.pending = vec![u64::MAX; body.len().div_ceil(64)];
         let mut subscriptions = Vec::new();
@@ -647,8 +702,8 @@ impl Cache {
         for word in &mut cache.outputs {
             *word = cache.words.binary_search_by_key(word, |w| w.index).unwrap();
         }
-        for (copy, entry) in cache.copies.iter_mut().zip(&cache.entries) {
-            if let (Some(copy), Some(entry)) = (copy, entry)
+        for (copy, entry) in cache.bindings.iter_mut().zip(&cache.entries) {
+            if let (Binding::Wire(copy), Some(entry)) = (copy, entry)
                 && !entry.self_read
                 && let [id] = &cache.outputs[entry.outputs.clone()]
             {
@@ -715,6 +770,10 @@ impl Cache {
                 })
             })
             .collect();
+        #[cfg(target_endian = "little")]
+        if four_state && !partitioned && backend.layout.trace.is_none() {
+            cache.bind_lanes();
+        }
         cache.previous.resize(cache.words.len(), 0);
         let mut start = 0;
         for words in cache.words.chunk_by(|a, b| b.index == a.index + 1) {
@@ -1075,43 +1134,47 @@ impl Cache {
     }
 
     #[inline]
-    pub(super) fn copy_wire(&mut self, index: usize, backend: &mut InterpBackend) -> bool {
-        let Some(Some(copy)) = self.copies.get(index) else {
-            return false;
-        };
-        let width = usize::from(copy.width);
-        let bytes = get_byte_size(width);
-        celox_runtime::backend::SimBackend::mark_vcd_range(backend, copy.target, bytes);
-        if width == 1 {
-            let image = backend.memory.as_mut_bytes();
-            let data = (image[copy.source] >> copy.shift) & 1;
-            let mask = copy.plane != 0 && (image[copy.source + copy.plane] >> copy.shift) & 1 != 0;
-            let old = (
-                image[copy.target] & 1 != 0,
-                copy.plane != 0 && image[copy.target + 1] & 1 != 0,
-            );
-            if copy.plane != 0 {
-                image[copy.target + 1] = u8::from(mask);
+    pub(super) fn run_bound(
+        &mut self,
+        index: usize,
+        #[cfg(target_endian = "little")] allow_expression: bool,
+        backend: &mut InterpBackend,
+    ) -> bool {
+        let copy = match self.bindings.get(index) {
+            Some(Binding::Wire(copy)) => copy,
+            #[cfg(target_endian = "little")]
+            Some(Binding::Lane(lane)) => {
+                return self.run_lane(
+                    *lane,
+                    index,
+                    allow_expression,
+                    backend.memory.as_mut_slice(),
+                );
             }
-            image[copy.target] = data;
+            _ => return false,
+        };
+        let bytes = get_byte_size(usize::from(copy.read.width));
+        celox_runtime::backend::SimBackend::mark_vcd_range(backend, copy.target, bytes);
+        let (data, mask) = copy.read.load(backend.memory.as_mut_slice());
+        let four = copy.read.plane != 0;
+        let dst = &mut backend.memory.as_mut_bytes()[copy.target..];
+        if copy.read.width == 1 {
+            let old = (dst[0] & 1 != 0, four && dst[1] & 1 != 0);
+            dst[0] = data as u8;
+            if four {
+                dst[1] = mask as u8;
+            }
             if let Some(counters) = &copy.counters {
-                counters.bump_scalar(backend, old, (data != 0, mask));
+                counters.bump_scalar(backend, old, (data != 0, mask != 0));
             }
         } else {
-            let image = backend.memory.as_slice();
-            let read = |byte| read_lane_plane(image, byte, usize::from(copy.shift), width);
-            let data = read(copy.source);
-            let mask = (copy.plane != 0).then(|| read(copy.source + copy.plane));
-            let dst = &mut backend.memory.as_mut_bytes()[copy.target..];
             dst[..bytes].copy_from_slice(&data.to_le_bytes()[..bytes]);
-            if let Some(mask) = mask {
+            if four {
                 dst[bytes..bytes * 2].copy_from_slice(&mask.to_le_bytes()[..bytes]);
             }
         }
-        if copy.output.is_some() {
-            self.waits.driver(index);
-        }
         if let Some(output) = copy.output {
+            self.waits.driver(index);
             let id = output.get() - 1;
             let word = &self.words[id];
             word.observe(
@@ -1212,11 +1275,16 @@ impl Word {
         let delta = current ^ *previous;
         if delta != 0 {
             *previous = current;
-            for listener in &listeners[self.listeners.clone()] {
-                if listener.mask & delta != 0 {
-                    pending[listener.block] |= listener.statements;
-                }
-            }
+            notify(delta, &listeners[self.listeners.clone()], pending);
+        }
+    }
+}
+
+#[inline]
+fn notify(delta: u64, listeners: &[Listener], pending: &mut [u64]) {
+    for listener in listeners {
+        if listener.mask & delta != 0 {
+            pending[listener.block] |= listener.statements;
         }
     }
 }
