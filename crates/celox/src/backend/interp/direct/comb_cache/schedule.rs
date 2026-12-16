@@ -55,17 +55,21 @@ struct Compiled {
     time: Duration,
 }
 
-impl WireCopy {
-    fn action(&self) -> Option<Action<'static>> {
+impl WireRead {
+    fn action(
+        self,
+        target: usize,
+        counters: Option<&celox_runtime::timing::CountedRefs>,
+    ) -> Option<Action<'static>> {
         let mut out = Output {
-            offset: self.target,
+            offset: target,
             width: self.width,
             four_state: self.plane != 0,
             changes: None,
             rises: None,
             falls: None,
         };
-        if let Some(c) = &self.counters {
+        if let Some(c) = counters {
             for (slot, value) in [
                 (&mut out.changes, c.changes),
                 (&mut out.rises, c.rises),
@@ -127,9 +131,13 @@ impl Cache {
         {
             return None;
         }
-        let wire = match &self.copies[i] {
-            Some(copy) => Some(copy.action()?),
-            None => None,
+        let wire = match &self.bindings[i] {
+            Binding::Wire(copy) => Some(copy.read.action(copy.target, copy.counters.as_deref())?),
+            Binding::Lane(lane) => match lane.wire() {
+                Some((read, target)) => Some(read.action(target, None)?),
+                None => None,
+            },
+            Binding::Other => None,
         };
         let activity = self.waits.driver_blocks(i)?;
         let ids = &self.outputs[entry.outputs.clone()];
@@ -180,7 +188,7 @@ impl Cache {
             return;
         };
         if self.entries.is_empty()
-            || self.copies.len() != self.entries.len()
+            || self.bindings.len() != self.entries.len()
             || backend.layout.trace.is_some()
             || backend.layout.settle.is_some()
             || !backend.four_state
@@ -252,7 +260,8 @@ impl Cache {
         state: usize,
         feedback: &[celox_frontend_core::direct::Feedback],
     ) -> Option<Batch> {
-        if !(BATCH..=1024).contains(&self.entries.len()) || self.copies.len() != self.entries.len()
+        if !(BATCH..=1024).contains(&self.entries.len())
+            || self.bindings.len() != self.entries.len()
         {
             return None;
         }

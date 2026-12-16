@@ -2974,22 +2974,35 @@ impl Program {
             }
             cursor = index + 1;
             let stmt = &self.comb[index];
-            let copied = self.cache.copy_wire(index, eval.backend);
             // Count copies as well as expressions toward a native page.
+            // Keep each hot expression eligible for its individual JIT
+            // entry after warmup, including sparse runs below a page.
+            #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+            let warming = self.comb_warmup != 0 && self.cache.record_warmup(index);
+            #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+            let allow_expression =
+                warming || self.comb_warmup == 0 || eval.backend.hotspots.is_none();
+            #[cfg(all(
+                target_endian = "little",
+                not(all(hotspot_jit, target_arch = "x86_64"))
+            ))]
+            let allow_expression = true;
+            let bound = self.cache.run_bound(
+                index,
+                #[cfg(target_endian = "little")]
+                allow_expression,
+                eval.backend,
+            );
             // A bound expression has no dynamic memory access. During
             // the first few visits it can run without touching its AST
             // or the individual compiler's dispatch table.
             #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
-            if self.comb_warmup != 0
-                && self.cache.record_warmup(index)
-                && !copied
-                && self.cache.assignments.run(index, &mut eval)
-            {
+            if warming && !bound && self.cache.assignments.run(index, &mut eval) {
                 self.cache.completed(index, eval.backend);
                 evaluated += 1;
                 continue;
             }
-            if !copied {
+            if !bound {
                 if self.cache.unchanged_memory(index, stmt, &mut eval)? {
                     continue;
                 }
@@ -3015,7 +3028,7 @@ impl Program {
             {
                 evaluated += 1;
             }
-            if !copied {
+            if !bound {
                 self.cache.completed(index, eval.backend);
             }
         }
