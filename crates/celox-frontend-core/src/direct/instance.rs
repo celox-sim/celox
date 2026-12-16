@@ -786,10 +786,11 @@ impl Plan {
         }
         // Bound compilation latency by the number of values sampled,
         // including guards and dynamic addresses. This lets many small
-        // siblings reuse one trigger without building a single large entry
-        // for unrelated register banks.
+        // siblings reuse one trigger. With per-group activity masks,
+        // inactive register banks can skip both sampling and publication.
+        // Keep the merged sample count below the slot limit of the paired emitter.
         let budget = if self.processes.len() >= 64 {
-            1024
+            4096
         } else {
             usize::MAX
         };
