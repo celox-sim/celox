@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 pub(super) struct Group {
     pub(super) ordinary: u64,
     pub(super) staged: u64,
+    pub(super) max_delay: u64,
 }
 
 // If a writer can wake another process it might also change an
@@ -38,15 +39,17 @@ pub(super) fn group_masks<B: crate::backend::SimBackend>(
                 && p.nba_sites.iter().all(|s| {
                     !s.unit
                         && !s.re_nba
-                        && s.delay == 0
                         && s.delay_slot.is_none()
                         && s.pending.is_none()
                         && s.string_index.is_none()
                         && s.position.is_none()
                 })
             {
-                // Only immediate, fixed, private staging sites can be
-                // queued later without another evaluation or observation.
+                // Private sites keep their sampled values until the scheduler
+                // queues them. Check the time bound before running any member.
+                for site in &p.nba_sites {
+                    group.max_delay = group.max_delay.max(site.delay);
+                }
                 group.staged |= bit;
             }
         }
