@@ -291,13 +291,56 @@ pub(crate) struct StateInsertDesc {
     /// First bit of `value` represented by this stored fragment.  This is a
     /// relation between two machine values, not an HDL width attached to the
     /// VReg.
-    pub value_bit_offset: usize,
+    value_bit_offset: u8,
     /// First bit within the physical word written by the store.
-    pub bit_offset: usize,
-    pub width_bits: usize,
+    bit_offset: u8,
+    width_bits: u8,
     /// The fragment alone contains every significant bit of `value` expected
     /// by the legacy single-load reload path.
     pub complete_value: bool,
+}
+
+impl StateInsertDesc {
+    /// Both sides of the insertion fit in one machine word. Validate the
+    /// relation before narrowing its offsets, even when the store target is
+    /// narrower and must still be checked by the consumer.
+    pub(crate) fn new(
+        value: VReg,
+        value_bit_offset: usize,
+        bit_offset: usize,
+        width_bits: usize,
+        complete_value: bool,
+    ) -> Option<Self> {
+        if !(1..=64).contains(&width_bits)
+            || value_bit_offset > 64 - width_bits
+            || bit_offset > 64 - width_bits
+        {
+            return None;
+        }
+        Some(Self {
+            value,
+            value_bit_offset: value_bit_offset as u8,
+            bit_offset: bit_offset as u8,
+            width_bits: width_bits as u8,
+            complete_value,
+        })
+    }
+
+    pub(crate) fn fits(self, size: OpSize) -> bool {
+        u32::from(self.bit_offset) + u32::from(self.width_bits) <= size.bytes() * 8
+    }
+
+    pub(crate) fn value_bit_offset(self) -> usize {
+        usize::from(self.value_bit_offset)
+    }
+
+    pub(crate) fn bit_offset(self) -> usize {
+        usize::from(self.bit_offset)
+    }
+
+    pub(crate) fn width_bits(self) -> usize {
+        usize::from(self.width_bits)
+    }
 }
 
 /// Cost information for spilling / reloading a virtual register.
@@ -415,13 +458,7 @@ impl SpillDesc {
         bit_offset: usize,
         width_bits: usize,
     ) -> Self {
-        self.state_insert = Some(StateInsertDesc {
-            value,
-            value_bit_offset: 0,
-            bit_offset,
-            width_bits,
-            complete_value: true,
-        });
+        self.state_insert = StateInsertDesc::new(value, 0, bit_offset, width_bits, true);
         self
     }
 
@@ -434,13 +471,8 @@ impl SpillDesc {
         bit_offset: usize,
         width_bits: usize,
     ) -> Self {
-        self.state_insert = Some(StateInsertDesc {
-            value,
-            value_bit_offset,
-            bit_offset,
-            width_bits,
-            complete_value: false,
-        });
+        self.state_insert =
+            StateInsertDesc::new(value, value_bit_offset, bit_offset, width_bits, false);
         self
     }
 }
