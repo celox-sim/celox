@@ -441,6 +441,14 @@ impl<'a, 'b> Elaborator<'a, 'b> {
         }
         let mut scope = (*parent).clone();
         scope.in_loop |= index.is_some();
+        scope.indices_only = index.is_some()
+            && (parent.path.is_empty() || parent.indices_only)
+            && children.iter().all(|&child| {
+                matches!(
+                    self.tree.declarations().body_item(child).kind,
+                    BodyItemKind::Assign(_) | BodyItemKind::Loop { .. }
+                )
+            });
         scope.blocks.push(name.clone());
         scope.path = if parent.path.is_empty() {
             name
@@ -452,6 +460,7 @@ impl<'a, 'b> Elaborator<'a, 'b> {
         }
         let imported = scope::imported(&self.tree);
         if let Some(bindings) = imported.generate_imports.get(&id) {
+            scope.indices_only = false;
             for (name, target) in bindings {
                 bind_import(&mut scope, name, target, self.session);
             }
