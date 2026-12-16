@@ -46,8 +46,31 @@ pub(super) fn comb_processes_from_scope(
         &bound
     };
     let mut views = generate::ScopeViews::with_literals(dimensions, parameter_literals);
+    use fixed_copy::Template;
     let mut copies = HashMap::default();
     for (creation_order, item) in active.iter().enumerate() {
+        // The same native item always has the same source range.
+        // A fully selected bit copy only needs the new coordinates.
+        let template = if item.indices_only {
+            copies.get(&item.id).and_then(Option::as_ref)
+        } else {
+            None
+        };
+        if let Some(Template::Bits { copy, first }) = template
+            && let Some(mut process) = copy.instantiate(item)
+        {
+            #[cfg(test)]
+            {
+                fixed_copy::REUSED.set(fixed_copy::REUSED.get() + 1);
+                fixed_copy::BIT_COPIES.set(fixed_copy::BIT_COPIES.get() + 1);
+            }
+            process.creation_order = creation_order;
+            let original: &CombProcess = &processes[*first];
+            process.site = original.site.clone();
+            process.process_site = original.process_site.clone();
+            processes.push(process);
+            continue;
+        }
         let syntax_tree = &item.scoped(syntax_tree);
         if !matches!(
             &syntax_tree.declarations().body_item(item.id).kind,
@@ -81,8 +104,7 @@ pub(super) fn comb_processes_from_scope(
             )?;
             continue;
         }
-        if item.indices_only
-            && copies.get(&item.id) == Some(&true)
+        if template.is_some()
             && let Some(process) = fixed_copy::assignment(item, syntax_tree, session, dimensions)
         {
             #[cfg(test)]
@@ -102,8 +124,24 @@ pub(super) fn comb_processes_from_scope(
             )?;
             if item.indices_only {
                 copies.entry(item.id).or_insert_with(|| {
-                    fixed_copy::assignment(item, syntax_tree, session, dimensions)
-                        .is_some_and(|process| processes[start..] == [process])
+                    let process = fixed_copy::assignment(item, syntax_tree, session, dimensions)?;
+                    if processes[start..] != [process] {
+                        return None;
+                    }
+                    Some(
+                        match fixed_copy::BitCopy::bind(
+                            item,
+                            syntax_tree,
+                            dimensions,
+                            &processes[start],
+                        ) {
+                            Some(copy) => Template::Bits {
+                                copy: Box::new(copy),
+                                first: start,
+                            },
+                            None => Template::General,
+                        },
+                    )
                 });
             }
         }

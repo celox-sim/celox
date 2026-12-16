@@ -152,6 +152,46 @@ fn fixed_dimension_bound(
     }
 }
 
+/// Count unpacked coordinates from the left and packed bits from the
+/// right. The origin and last coordinate are nonnegative signed ints.
+pub(super) struct FixedAxis {
+    origin: i32,
+    last: i32,
+    pub(super) width: i32,
+}
+
+impl FixedAxis {
+    pub(super) fn position(&self, prefix: i32, value: i32) -> Option<i32> {
+        if !(self.origin.min(self.last)..=self.origin.max(self.last)).contains(&value) {
+            return None;
+        }
+        prefix
+            .checked_mul(self.width)?
+            .checked_add((value - self.origin).abs())
+    }
+}
+
+pub(super) fn fixed_axes<'a>(
+    tree: &'a AnalysisContext<'_>,
+    dims: &'a PackedDimensions,
+    d: &'a VariableDimensions,
+) -> impl Iterator<Item = Option<FixedAxis>> + 'a {
+    d.unpacked
+        .iter()
+        .map(|r| (&r.left, &r.right))
+        .chain(d.packed.iter().map(|r| (&r.right, &r.left)))
+        .map(move |(origin, last)| {
+            let origin = fixed_dimension_bound(tree, dims, origin, 0)?;
+            let last = fixed_dimension_bound(tree, dims, last, 0)?;
+            let width = (origin - last).abs().checked_add(1)?;
+            Some(FixedAxis {
+                origin,
+                last,
+                width,
+            })
+        })
+}
+
 /// A generate loop can instantiate the same selection thousands of times.
 /// Form the two flat bounds before building guard, stride and direction
 /// expressions. Limit this to known, nonnegative signed int coordinates:
@@ -177,31 +217,18 @@ fn fixed_array_select(
     {
         return None;
     }
-    let endpoint = |e| fixed_dimension_bound(tree, dims, e, 0);
     let mut total = 1i32;
     let mut offset = 0i32;
     let mut width = 1i32;
     let mut coordinates = indices.iter().chain(suffix);
-    for (i, (left, right)) in d
-        .unpacked
-        .iter()
-        .map(|r| (&r.left, &r.right))
-        .chain(d.packed.iter().map(|r| (&r.left, &r.right)))
-        .enumerate()
-    {
-        let left = endpoint(left)?;
-        let right = endpoint(right)?;
-        let size = (left - right).abs().checked_add(1)?;
-        total = total.checked_mul(size)?;
-        offset = offset.checked_mul(size)?;
+    for axis in fixed_axes(tree, dims, d) {
+        let axis = axis?;
+        total = total.checked_mul(axis.width)?;
         if let Some(index) = coordinates.next() {
-            let value = fixed_int_literal(index)?;
-            if !(left.min(right)..=left.max(right)).contains(&value) {
-                return None;
-            }
-            offset = offset.checked_add((value - if i < unpacked { left } else { right }).abs())?;
+            offset = axis.position(offset, fixed_int_literal(index)?)?;
         } else {
-            width = width.checked_mul(size)?;
+            offset = offset.checked_mul(axis.width)?;
+            width = width.checked_mul(axis.width)?;
         }
     }
     let signed = if count == unpacked {
