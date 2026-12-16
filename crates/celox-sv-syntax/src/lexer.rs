@@ -65,12 +65,18 @@ impl std::fmt::Debug for DisabledMacros {
     }
 }
 
-impl Token {
-    pub fn is_trivia(&self) -> bool {
+impl TokenKind {
+    fn is_trivia(self) -> bool {
         matches!(
-            self.kind,
+            self,
             TokenKind::Whitespace | TokenKind::Newline | TokenKind::Comment
         )
+    }
+}
+
+impl Token {
+    pub fn is_trivia(&self) -> bool {
+        self.kind.is_trivia()
     }
 
     /// Escaped identifiers retain their spelling in `text`; callers that bind
@@ -88,39 +94,85 @@ impl Token {
 /// conventions (IEEE 1800-2023 22.6). Preprocessor operators are indivisible
 /// tokens so that quotes inside macro text are not mistaken for string literals.
 pub fn lex(sources: &SourceMap, file: FileId) -> Result<Vec<Token>, Error> {
-    lex_with_context(sources, file, false, |_| {})
+    lex_with_context(sources, file, Mode::Source, |_| {}).map(|(tokens, _)| tokens)
 }
 
 pub(crate) fn lex_quoted(sources: &SourceMap, file: FileId) -> Result<Vec<Token>, Error> {
-    lex_with_context(sources, file, true, |_| {})
+    lex_with_context(sources, file, Mode::MacroQuote, |_| {}).map(|(tokens, _)| tokens)
 }
 
 /// Record only token boundaries that can start preprocessing syntax.
 /// A backtick inside a string, comment or escaped identifier is data.
 pub(crate) fn for_parser(
-    sources: &SourceMap,
+    sources: &mut SourceMap,
     file: FileId,
+    execution: bool,
 ) -> Result<(Vec<Token>, Vec<usize>), Error> {
     let mut directives = Vec::new();
-    let tokens = lex_with_context(sources, file, false, |at| directives.push(at))?;
+    let mode = if execution {
+        Mode::Execution
+    } else {
+        Mode::Source
+    };
+    let (tokens, compact) = lex_with_context(sources, file, mode, |at| directives.push(at))?;
+    if compact {
+        sources.compact_file = Some(file);
+    }
     Ok((tokens, directives))
+}
+
+enum Mode {
+    Source,
+    MacroQuote,
+    Execution,
 }
 
 fn lex_with_context(
     sources: &SourceMap,
     file: FileId,
-    macro_quote: bool,
+    mode: Mode,
     mut directive: impl FnMut(usize),
-) -> Result<Vec<Token>, Error> {
+) -> Result<(Vec<Token>, bool), Error> {
     let source = &sources.file(file).text;
+    let macro_quote = matches!(mode, Mode::MacroQuote);
+    // Only a contiguous, unexpanded input can recover the text of any
+    // token range from the original bytes. Decide before allocating tokens.
+    let mut compact = matches!(mode, Mode::Execution) && source.len() >= 32 * 1024;
+    let mut omitted = 0;
+    let mut tick = false;
+    let mut on_directive = false;
+    // Keep directive arguments and terminators for line remapping and
+    // diagnostics. The last physical token also anchors errors at EOF.
+    let omit = |kind: TokenKind, start, end, on_directive: bool| {
+        !on_directive && start > 0 && end < source.len() && kind.is_trivia()
+    };
     // Size the token buffer exactly for large sources. Keep the scan's
     // boundaries and kinds instead of recognizing every token twice. A
     // token always has nonzero length, so zero can refer to a long token.
     let mut spans = Vec::new();
     let mut long = Vec::new();
-    let capacity = if !macro_quote && source.len() >= 256 * 1024 {
+    let capacity = if compact || (!macro_quote && source.len() >= 256 * 1024) {
         spans.reserve((source.len() / 4).min(1 << 20));
         scan(sources, file, false, |kind, start, end| {
+            if compact {
+                let word = &source[start..end];
+                // A bind can move tokens to a different position. An
+                // expansion or keyword directive can change their spelling.
+                if (tick && !matches!(word, "line" | "timescale"))
+                    || matches!(word, "bind" | "begin_keywords")
+                {
+                    compact = false;
+                }
+                tick = source.as_bytes()[start] == b'`';
+                if tick {
+                    compact &= word == "`";
+                    on_directive = true;
+                }
+                omitted += usize::from(omit(kind, start, end, on_directive));
+                if kind == TokenKind::Newline {
+                    on_directive = false;
+                }
+            }
             let len = end - start;
             let short = u8::try_from(len).unwrap_or_else(|_| {
                 long.push(len);
@@ -128,14 +180,23 @@ fn lex_with_context(
             });
             spans.push((kind, short));
         })?;
-        spans.len()
+        compact &= !tick && omitted != 0;
+        spans.len() - if compact { omitted } else { 0 }
     } else {
         (source.len() / 2).min(16_384)
     };
     let mut tokens = Vec::with_capacity(capacity);
+    on_directive = false;
     let mut emit = |kind, start: usize, at: usize| {
         if source.as_bytes()[start] == b'`' {
             directive(tokens.len());
+            on_directive = true;
+        }
+        if compact && omit(kind, start, at, on_directive) {
+            return;
+        }
+        if kind == TokenKind::Newline {
+            on_directive = false;
         }
         tokens.push(Token {
             kind,
@@ -168,7 +229,8 @@ fn lex_with_context(
         }
         debug_assert_eq!(start, source.len());
     }
-    Ok(tokens)
+    debug_assert!(!compact || tokens.len() == capacity);
+    Ok((tokens, compact))
 }
 
 /// Check even discarded input with exactly the same lexical rules.
@@ -509,7 +571,7 @@ mod tests {
         );
         let mut sources = SourceMap::default();
         let file = sources.add(std::path::Path::new("large.sv"), source.as_str());
-        let (tokens, directives) = for_parser(&sources, file).unwrap();
+        let (tokens, directives) = for_parser(&mut sources, file, false).unwrap();
         let mut i = 0;
         scan(&sources, file, false, |kind, start, end| {
             let token = &tokens[i];

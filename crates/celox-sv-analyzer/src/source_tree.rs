@@ -231,6 +231,27 @@ pub(crate) fn parse_source(code: &str, path: &Path) -> Result<SourceTree, Analyz
     one_unit(declarations, path)
 }
 
+/// A single file consumed only by execution. A definition that must be
+/// discarded is removed with its original trivia before parsing, even
+/// when the definition itself is malformed.
+pub(crate) fn parse_execution(
+    code: &str,
+    path: &Path,
+    first_modules: bool,
+) -> Result<(SourceTree, Vec<String>), AnalyzerError> {
+    let declarations = celox_sv_syntax::Declarations::parse_for_execution(code, path, |tokens| {
+        !first_modules
+            || later_module_declarations(tokens, &mut Default::default())
+                .0
+                .is_empty()
+    })
+    .map_err(parse_error)?;
+    match declarations {
+        Some(declarations) => Ok((one_unit(declarations, path)?, Vec::new())),
+        None => parse_source_with_first_modules(code, path, &mut Default::default()),
+    }
+}
+
 fn one_unit(
     declarations: celox_sv_syntax::Declarations,
     path: &Path,

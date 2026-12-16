@@ -79,6 +79,8 @@ impl SourceFile {
 #[derive(Clone, Debug, Default)]
 pub struct SourceMap {
     imported: bool,
+    /// A single execution input with trivia retained only in its source text.
+    pub(crate) compact_file: Option<FileId>,
     files: Vec<SourceFile>,
     expansions: Vec<Expansion>,
 }

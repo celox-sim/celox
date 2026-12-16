@@ -92,6 +92,18 @@ impl ParsedSource {
             .collect()
     }
 
+    /// A single file for direct execution. Only this private tree may
+    /// refer to trivia by the byte spans between its significant tokens.
+    #[doc(hidden)]
+    pub fn parse_for_execution(
+        code: &str,
+        path: &Path,
+        first_modules: bool,
+    ) -> Result<Self, AnalyzerError> {
+        let (tree, names) = source_tree::parse_execution(code, path, first_modules)?;
+        Self::index(tree, names, code, path)
+    }
+
     pub fn parse(code: &str, path: &Path) -> Result<Self, AnalyzerError> {
         Self::index(
             source_tree::parse_source(code, path)?,
@@ -125,7 +137,11 @@ impl ParsedSource {
         let index = ast::module_index::ModuleIndex::from_declarations(&tree, tree.declarations())?;
         let warnings = ast::warnings::components(&tree);
         Ok(Self {
-            code: code.into(),
+            code: tree
+                .declarations()
+                .contiguous_text()
+                .cloned()
+                .unwrap_or_else(|| code.into()),
             path: path.to_path_buf(),
             tree: std::sync::Arc::new(tree),
             index,
@@ -861,6 +877,46 @@ impl ParsedSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn execution_trivia_keeps_scope_positions_local_to_their_token_stream() {
+        let path = Path::new("input.sv");
+        let code = format!(
+            "/*{}*/ \n`timescale 1ns/1ps\nmodule M; logic [1:0] w; endmodule\n",
+            "x".repeat(35000)
+        );
+        let full = ParsedSource::parse(&code, path).unwrap();
+        for first_modules in [true, false] {
+            let s = ParsedSource::parse_for_execution(&code, path, first_modules).unwrap();
+            assert_ne!(s.tree.source_text(), full.tree.source_text());
+            assert!(std::sync::Arc::ptr_eq(
+                &s.code,
+                s.declarations().contiguous_text().unwrap()
+            ));
+            assert_eq!(s.module_names(), full.module_names());
+            let scale = s.flat_module("M", &Default::default()).unwrap().1;
+            assert_eq!(
+                (scale.unit.exponent(), scale.precision.exponent()),
+                (-9, -12)
+            );
+        }
+    }
+
+    #[test]
+    fn execution_trivia_preserves_filtered_definitions_and_their_diagnostics() {
+        let path = Path::new("input.sv");
+        let code = format!(
+            "module M; /*{}*/ endmodule\nmodule M; bad + ; endmodule\nmodule N; endmodule",
+            "x".repeat(35000)
+        );
+        let fast = ParsedSource::parse_for_execution(&code, path, true).unwrap();
+        let full =
+            ParsedSource::parse_with_first_modules(&code, path, &mut Default::default()).unwrap();
+        assert_eq!(fast.module_names(), ["M", "N"]);
+        assert_eq!(fast.duplicate_modules, ["M"]);
+        assert_eq!(fast.declarations().tokens, full.declarations().tokens);
+        assert_eq!(fast.tree.source_text(), full.tree.source_text());
+    }
 
     #[test]
     fn constant_array_bounds_follow_each_specialization_and_direction() {

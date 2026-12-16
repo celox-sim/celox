@@ -115,17 +115,37 @@ pub struct Declarations {
 
 impl Declarations {
     pub fn parse(code: &str, path: &Path) -> Result<Self> {
+        let (sources, tokens) = Self::input(code, path, false)?;
+        Self::from_tokens(sources, tokens)
+    }
+
+    /// An internal, standalone compilation unit. The analyzer can decline
+    /// it before parsing if it has to splice out duplicate definitions.
+    #[doc(hidden)]
+    pub fn parse_for_execution(
+        code: &str,
+        path: &Path,
+        accept: impl FnOnce(&[Token]) -> bool,
+    ) -> Result<Option<Self>> {
+        let (sources, tokens) = Self::input(code, path, true)?;
+        if !accept(&tokens) {
+            return Ok(None);
+        }
+        Self::from_tokens(sources, tokens).map(Some)
+    }
+
+    fn input(code: &str, path: &Path, execution: bool) -> Result<(SourceMap, Vec<Token>)> {
         let mut pp = Preprocessor::new(Options {
             includes: IncludePolicy::Ignore,
             ..Options::default()
         });
         let tokens = pp
-            .parser_tokens(code, path)
+            .parser_input(code, path, execution)
             .map_err(|diagnostic| ParseError {
                 kind: ParseErrorKind::MalformedHeader,
                 diagnostic,
             })?;
-        Self::from_tokens(pp.sources, tokens)
+        Ok((pp.sources, tokens))
     }
 
     pub fn from_tokens(sources: SourceMap, mut tokens: Vec<Token>) -> Result<Self> {
@@ -425,13 +445,25 @@ impl Declarations {
         &self.subroutines[id.0]
     }
 
+    /// The original file when a private execution input uses byte spans
+    /// in place of trivia tokens. Its expanded text is identical.
+    #[doc(hidden)]
+    pub fn contiguous_text(&self) -> Option<&std::sync::Arc<str>> {
+        self.sources
+            .compact_file
+            .map(|id| &self.sources.file(id).text)
+    }
+
     /// Original expanded token spelling, used for diagnostics rather than
     /// semantic normalization or reparsing.
     pub fn token_text(&self, range: TokenRange) -> String {
-        self.tokens[range.range()]
-            .iter()
-            .map(|token| token.text.as_str())
-            .collect()
+        let tokens = &self.tokens[range.range()];
+        if let Some(text) = self.contiguous_text()
+            && let (Some(first), Some(last)) = (tokens.first(), tokens.last())
+        {
+            return text[first.origin.spelling.start..last.origin.spelling.end].to_owned();
+        }
+        tokens.iter().map(|token| token.text.as_str()).collect()
     }
 
     /// Declaration order including nested units, with each parent before its children.
