@@ -234,7 +234,7 @@ impl<B: SimBackend> SimulationState<B> {
         {
             return Ok(false);
         }
-        let Some(mut bits) = executor.stage_wait_updates(process)? else {
+        let Some(bits) = executor.stage_wait_updates(process)? else {
             // A loop can revisit one site, so the single-use mask cannot
             // represent its issues. Keep the ordered queue and reuse the
             // compiled entry if its private writes need no observations.
@@ -269,14 +269,25 @@ impl<B: SimBackend> SimulationState<B> {
             self.charge(*returns, Some(process))?;
             return completed;
         };
+        self.enqueue_staged(executor.backend_mut(), process, returns, bits)?;
+        Ok(true)
+    }
+
+    fn enqueue_staged(
+        &mut self,
+        backend: &mut B,
+        process: usize,
+        returns: &mut u64,
+        mut bits: u64,
+    ) -> Result<(), Halt> {
         while bits != 0 {
             let site = bits.trailing_zeros() as usize;
             bits &= bits - 1;
-            self.queue_nba(executor.backend_mut(), process, site)?;
+            self.queue_nba(backend, process, site)?;
             *returns += 1;
             self.note_resumption(process);
         }
-        Ok(true)
+        Ok(())
     }
 
     /// Give `process`, resumed after a process request parked it, the result
@@ -531,9 +542,19 @@ impl<B: SimBackend> SimulationState<B> {
         first: usize,
         reactive: bool,
         observing: bool,
+        returns: &mut u64,
     ) -> Result<bool, Halt> {
-        let Some(&allowed) = self.group_masks.get(first / 64) else {
+        let Some(&group) = self.group_masks.get(first / 64) else {
             return Ok(false);
+        };
+        let staged = group.staged & (1 << (first % 64)) != 0;
+        let allowed = if staged {
+            if observing {
+                return Ok(false);
+            }
+            group.staged
+        } else {
+            group.ordinary
         };
         if self.shows_updates
             || self.kernel_count != self.model.processes.len()
@@ -547,6 +568,12 @@ impl<B: SimBackend> SimulationState<B> {
         } else {
             self.region_ready(reactive).prefix(first, allowed)
         };
+        // The group can issue at most 64 sites per root. Near the
+        // return limit, charge individual suspensions in execution order.
+        if staged && self.return_budget.saturating_sub(*returns) < u64::from(mask.count_ones()) * 64
+        {
+            return Ok(false);
+        }
         // charge_pass already accounted for the first Observed invocation.
         if observing
             && self.round_budget.saturating_sub(self.slot_passes) < u64::from(mask.count_ones() - 1)
@@ -573,7 +600,12 @@ impl<B: SimBackend> SimulationState<B> {
                 tail &= tail - 1;
             }
         }
-        let mut ran = executor.run_ready_group(base, mask)?;
+        let mut sites = if staged { Some([0; 64]) } else { None };
+        let mut ran = if let Some(updates) = &mut sites {
+            executor.stage_ready_group(base, mask, updates)?
+        } else {
+            executor.run_ready_group(base, mask)?
+        };
         if ran == 0 {
             return Ok(false);
         }
@@ -593,7 +625,10 @@ impl<B: SimBackend> SimulationState<B> {
             if let Some(a) = self.process_state.activations.get_mut(id) {
                 a.control.level_wait = false;
             }
-            if self.model.rearms_first_wait[id] {
+            if let Some(updates) = &sites {
+                self.enqueue_staged(executor.backend_mut(), id, returns, updates[id - base])?;
+            }
+            if staged || self.model.rearms_first_wait[id] {
                 self.register_waiter(executor.backend_mut(), id, 0)?;
             } else {
                 match ProcessStatus::from_code(
@@ -653,7 +688,7 @@ impl<B: SimBackend> SimulationState<B> {
                 // The first observation may also pick up unrelated writes.
                 if observed
                     && self.process_state.nba_observers.is_empty()
-                    && self.try_group(executor, process, reactive, false)?
+                    && self.try_group(executor, process, reactive, false, returns)?
                 {
                     continue;
                 }
@@ -721,7 +756,7 @@ impl<B: SimBackend> SimulationState<B> {
                 .observed
                 .pop_first()
                 .expect("nonempty observed queue");
-            if self.try_group(executor, process, false, true)? {
+            if self.try_group(executor, process, false, true, &mut returns)? {
                 continue;
             }
             loop {
