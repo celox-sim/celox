@@ -571,15 +571,39 @@ impl Parser<'_> {
         });
         Ok(())
     }
+    fn operand(start: usize, precedence: u8, right: bool, inside: bool) -> Job {
+        if inside {
+            Job::Set { start }
+        } else {
+            Job::Expression(precedence + u8::from(!right))
+        }
+    }
+
     pub(super) fn expression_machine(&mut self, initial: Job) -> Result<Value> {
-        let mut jobs = vec![initial];
-        let mut values: Vec<Value> = Vec::new();
+        const MAX_JOBS: usize = 1_000_000;
+        // Taking both buffers leaves nested parses independent. On an
+        // error this invocation drops its unfinished jobs and values.
+        let mut jobs = std::mem::take(&mut self.expression_jobs);
+        jobs.push(initial);
+        let mut values = std::mem::take(&mut self.expression_values);
         let mut attribute_value = false;
         while let Some(job) = jobs.pop() {
-            if jobs.len() > 1_000_000 {
+            if jobs.len() > MAX_JOBS {
                 return Err(self
                     .unsupported("native syntax continuation stack exceeds one million entries"));
             }
+            // Without an attribute, bypass the empty Attributes and
+            // DropAttributes jobs. Near the limit keep the original
+            // stack depth check, including both of those jobs.
+            let job = match job {
+                Job::Expression(minimum) if self.peek() != "(*" && jobs.len() + 2 <= MAX_JOBS => {
+                    Job::ExpressionAfterAttributes {
+                        start: self.at,
+                        minimum,
+                    }
+                }
+                job => job,
+            };
             match job {
                 Job::Type(job) => self.type_job(job, &mut jobs, &mut values)?,
                 Job::TypeExpression { start, minimum } => {
@@ -642,11 +666,7 @@ impl Parser<'_> {
                     right,
                     inside,
                 } => {
-                    jobs.push(if inside {
-                        Job::Set { start: self.at }
-                    } else {
-                        Job::Expression(precedence + u8::from(!right))
-                    });
+                    jobs.push(Self::operand(self.at, precedence, right, inside));
                 }
                 Job::Expression(minimum) => {
                     jobs.push(Job::ExpressionAfterAttributes {
@@ -1093,13 +1113,17 @@ impl Parser<'_> {
                                 left,
                                 operator,
                             });
-                            jobs.push(Job::AfterOperatorAttributes {
-                                precedence,
-                                right,
-                                inside,
-                            });
-                            jobs.push(Job::DropAttributes);
-                            jobs.push(Job::Attributes);
+                            if self.peek() == "(*" || jobs.len() + 2 > MAX_JOBS {
+                                jobs.push(Job::AfterOperatorAttributes {
+                                    precedence,
+                                    right,
+                                    inside,
+                                });
+                                jobs.push(Job::DropAttributes);
+                                jobs.push(Job::Attributes);
+                            } else {
+                                jobs.push(Self::operand(self.at, precedence, right, inside));
+                            }
                         } else {
                             values.push(Value::Expression(left));
                         }
@@ -1888,7 +1912,16 @@ impl Parser<'_> {
             }
         }
         debug_assert_eq!(values.len(), 1);
-        Ok(values.pop().unwrap())
+        let result = values.pop().unwrap();
+        // Keep common capacities without pinning an unusually deep
+        // expression's storage until the end of the file.
+        if jobs.capacity() <= 4096 {
+            self.expression_jobs = jobs;
+        }
+        if values.capacity() <= 4096 {
+            self.expression_values = values;
+        }
+        Ok(result)
     }
     pub(super) fn unbounded(&self, id: ExprId) -> bool {
         matches!(&self.expressions[id.0].kind,ExprKind::Name(name) if name.spelling=="$")
