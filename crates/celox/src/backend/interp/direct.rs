@@ -2847,7 +2847,15 @@ impl Program {
                 cursor = group.range.end;
                 continue;
             }
-            eval.settle(&self.comb, group)?;
+            #[cfg(hotspot_jit)]
+            let compiled = if self.comb_warmup != 0 {
+                eval.sparse_feedback(group)
+            } else {
+                None
+            };
+            #[cfg(not(hotspot_jit))]
+            let compiled: Option<Exec> = None;
+            compiled.unwrap_or_else(|| eval.settle(&self.comb, group))?;
             if indexed {
                 self.cache
                     .completed_group(group.range.clone(), eval.backend);
@@ -2866,10 +2874,12 @@ impl Program {
     }
 }
 
+const FEEDBACK_LIMIT: u16 = 10_000;
+
 impl Eval<'_> {
     fn settle(&mut self, body: &[Stmt], group: &celox_frontend_core::direct::Feedback) -> Exec {
         let mut saved = Vec::with_capacity(group.signals.len());
-        for _ in 0..10_000 {
+        for _ in 0..FEEDBACK_LIMIT {
             saved.clear();
             saved.extend(group.signals.iter().map(|&i| self.read(i)));
             for i in group.range.clone() {
