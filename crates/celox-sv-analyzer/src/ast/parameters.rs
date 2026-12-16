@@ -9,7 +9,7 @@ pub(super) mod skipped;
 /// Presence also distinguishes a bounded value parameter from a variable or
 /// enum constant; the payload is 1 for `$` and 0 for a bounded value.
 pub(crate) fn unbounded_parameter_marker(name: &str) -> String {
-    format!("__parameter::unbounded::{name}")
+    ["__parameter::unbounded::", name].concat()
 }
 
 /// IEEE 1800-2023 20.6.3 requires a value parameter. A parameter may not
@@ -59,8 +59,11 @@ pub(super) fn isunbounded_literal(
 /// All constant/type projections of one binding. Include the old and new
 /// packed bounds so scope exit can remove newly introduced dimension keys.
 pub(super) fn binding_keys(name: &str, env: &ConstEnv, packed_count: usize) -> Vec<String> {
+    let dimensions = parameter_dimensions_marker(name);
+    let variable_dimensions = variable_dimensions_marker(name);
+    let variable_count = env.get(&variable_dimensions);
     let count = env
-        .get(&parameter_dimensions_marker(name))
+        .get(&dimensions)
         .and_then(|count| usize::try_from(*count).ok())
         .unwrap_or(0)
         .max(packed_count);
@@ -72,20 +75,20 @@ pub(super) fn binding_keys(name: &str, env: &ConstEnv, packed_count: usize) -> V
         parameter_width_marker(name),
         parameter_signed_marker(name),
         parameter_rank_marker(name),
-        parameter_dimensions_marker(name),
+        dimensions,
         parameter_signed_element_marker(name),
         enum_marker(name),
         variable_bits_marker(name),
         variable_size_marker(name),
         variable_signed_marker(name),
-        variable_dimensions_marker(name),
+        variable_dimensions,
         variable_unpacked_dimensions_marker(name),
     ];
     for index in 0..count {
         keys.push(parameter_dimension_marker(name, index, "left"));
         keys.push(parameter_dimension_marker(name, index, "right"));
     }
-    if let Some(count) = env.get(&variable_dimensions_marker(name)) {
+    if let Some(count) = variable_count {
         for index in 0..*count {
             if let Ok(index) = usize::try_from(index) {
                 keys.push(dimensions::variable_dimension_marker(name, index, "left"));
@@ -96,6 +99,19 @@ pub(super) fn binding_keys(name: &str, env: &ConstEnv, packed_count: usize) -> V
     keys.extend(member_keys(name, env));
     keys.extend(element_keys(name, env));
     keys
+}
+
+// Removing a missing key from a shared persistent map can still detach
+// the path to it. A fresh declaration generally shadows no existing keys.
+fn clear_binding(env: &mut ConstEnv, name: &str, packed_count: usize) {
+    if env.is_empty() {
+        return;
+    }
+    for key in binding_keys(name, env, packed_count) {
+        if env.contains_key(&key) {
+            env.remove(&key);
+        }
+    }
 }
 
 /// The keys of the element constants `env` holds for the unpacked array
@@ -1036,9 +1052,7 @@ impl<'a> ParameterEnvironment<'a> {
             .collect();
         let mut bindings = base.clone();
         for name in &shadowed {
-            for key in binding_keys(name, &bindings, 0) {
-                bindings.remove(&key);
-            }
+            clear_binding(&mut bindings, name, 0);
         }
         let mut values = ConstEnv::default();
         let mut types = parameter_types_from_const_env(&bindings);
@@ -1076,9 +1090,11 @@ impl<'a> ParameterEnvironment<'a> {
             !values.contains_key(parameter.name()) && base.contains_key(parameter.name())
         });
         for parameter in parameters {
-            for key in binding_keys(parameter.name(), &constants, parameter.packed_ranges.len()) {
-                constants.remove(&key);
-            }
+            clear_binding(
+                &mut constants,
+                parameter.name(),
+                parameter.packed_ranges.len(),
+            );
         }
         constants.extend(values.iter().map(|(name, value)| (name.clone(), *value)));
         Self {
@@ -1124,6 +1140,21 @@ impl<'a> ParameterEnvironment<'a> {
     }
 
     fn append(&mut self, tree: &AnalysisContext<'_>, session: &mut Session, parameter: &Parameter) {
+        // With no inherited differences, a scalar or packed parameter adds
+        // exactly the same keys to the evaluation and prefix maps. Release
+        // the extra references before binding so the shared paths can be
+        // updated in place. Unresolved declarations can still add a rank
+        // only to the range context below.
+        let name = parameter.name();
+        let depth = parameter.packed_ranges.len();
+        let share_values = parameter.members.is_empty() && self.bindings.ptr_eq(&self.values);
+        let share_constants = share_values && self.bindings.ptr_eq(&self.constants);
+        if share_values {
+            self.values.clear();
+        }
+        if share_constants {
+            self.constants.clear();
+        }
         let bound = bind_parameter(
             tree,
             session,
@@ -1132,28 +1163,20 @@ impl<'a> ParameterEnvironment<'a> {
             &mut self.literals,
             parameter,
         );
-        for key in binding_keys(
-            parameter.name(),
-            &self.values,
-            parameter.packed_ranges.len(),
-        ) {
-            self.values.remove(&key);
-        }
-        for key in binding_keys(
-            parameter.name(),
-            &self.bindings,
-            parameter.packed_ranges.len(),
-        ) {
-            if let Some(value) = self.bindings.get(&key) {
-                self.values.insert(key, *value);
+        if share_values {
+            self.values = self.bindings.clone();
+        } else {
+            clear_binding(&mut self.values, name, depth);
+            for key in binding_keys(name, &self.bindings, depth) {
+                if let Some(value) = self.bindings.get(&key) {
+                    self.values.insert(key, *value);
+                }
             }
         }
-        for key in binding_keys(
-            parameter.name(),
-            &self.constants,
-            parameter.packed_ranges.len(),
-        ) {
-            self.constants.remove(&key);
+        if share_constants {
+            self.constants = self.bindings.clone();
+        } else {
+            clear_binding(&mut self.constants, name, depth);
         }
         self.has_inherited_literal_shadow |=
             !self.values.contains_key(parameter.name()) && self.base.contains_key(parameter.name());
@@ -1174,7 +1197,9 @@ impl<'a> ParameterEnvironment<'a> {
             }
             return;
         }
-        let name = parameter.name();
+        if share_constants {
+            return;
+        }
         if self.literals.contains_key(name) && !self.values.contains_key(name) {
             self.constants.remove(name);
             self.has_inherited_literal_shadow |= self.base.contains_key(name);
@@ -1396,9 +1421,7 @@ pub(super) fn parameters_from_native_with_environment(
         // The declaration already binds its name while its initializer is
         // analyzed. Neither an imported value nor an earlier projection
         // of this binding may resolve a self-reference.
-        for key in binding_keys(&name, &environment.constants, parameter_ranges.len()) {
-            environment.constants.remove(&key);
-        }
+        clear_binding(&mut environment.constants, &name, parameter_ranges.len());
         environment.literals.remove(&name);
 
         let replaced_pattern = !is_local
@@ -2012,9 +2035,7 @@ pub(super) fn bind_parameter(
     let functions = &tree.functions;
     #[cfg(test)]
     PARAMETER_BINDINGS.with(|count| count.set(count.get() + 1));
-    for key in binding_keys(parameter.name(), env, parameter.packed_ranges.len()) {
-        env.remove(&key);
-    }
+    clear_binding(env, parameter.name(), parameter.packed_ranges.len());
     types.remove(parameter.name());
     literals.remove(parameter.name());
     // `$` is an elaboration value, never an integer sentinel. Preserve it

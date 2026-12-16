@@ -308,31 +308,31 @@ pub(super) fn function_packed_dimension_widths(ranges: &[PackedRange]) -> Vec<Pa
 }
 
 pub(super) fn parameter_marker(name: &str) -> String {
-    format!("__parameter::{name}")
+    ["__parameter::", name].concat()
 }
 
 pub(super) fn local_parameter_marker(name: &str) -> String {
-    format!("__parameter::local::{name}")
+    ["__parameter::local::", name].concat()
 }
 
 pub(super) fn enum_marker(name: &str) -> String {
-    format!("__enum::{name}")
+    ["__enum::", name].concat()
 }
 
 pub(super) fn parameter_width_marker(name: &str) -> String {
-    format!("__parameter::width::{name}")
+    ["__parameter::width::", name].concat()
 }
 
 pub(super) fn parameter_signed_marker(name: &str) -> String {
-    format!("__parameter::signed::{name}")
+    ["__parameter::signed::", name].concat()
 }
 
 pub(super) fn parameter_rank_marker(name: &str) -> String {
-    format!("__parameter::rank::{name}")
+    ["__parameter::rank::", name].concat()
 }
 
 pub(super) fn parameter_dimensions_marker(name: &str) -> String {
-    format!("__parameter::dimensions::{name}")
+    ["__parameter::dimensions::", name].concat()
 }
 
 pub(super) fn parameter_dimension_marker(name: &str, index: usize, bound: &str) -> String {
@@ -340,13 +340,13 @@ pub(super) fn parameter_dimension_marker(name: &str, index: usize, bound: &str) 
 }
 
 pub(super) fn parameter_signed_element_marker(name: &str) -> String {
-    format!("__parameter::signed_element::{name}")
+    ["__parameter::signed_element::", name].concat()
 }
 
 /// Present for a parameter of unpacked array type whose element constants
 /// are published; the payload is their count.
 pub(super) fn parameter_elements_marker(name: &str) -> String {
-    format!("__parameter::elements::{name}")
+    ["__parameter::elements::", name].concat()
 }
 
 /// A fact about the published elements of the unpacked array parameter
@@ -363,7 +363,7 @@ pub(super) fn parameter_element_marker(name: &str, fact: impl std::fmt::Display)
 /// element constants are published with the layout of their members; the
 /// payload is the number of members.
 pub(super) fn parameter_element_members_marker(name: &str) -> String {
-    format!("__parameter::element_members::{name}")
+    ["__parameter::element_members::", name].concat()
 }
 
 /// The `offset` of member `path` (`a.b` for a member of a member) in an
@@ -376,7 +376,7 @@ pub(super) fn parameter_element_member_marker(name: &str, fact: &str, path: &str
 /// Present for a parameter of packed structure type whose member constants
 /// are published; the payload is their count.
 pub(super) fn parameter_members_marker(name: &str) -> String {
-    format!("__parameter::members::{name}")
+    ["__parameter::members::", name].concat()
 }
 
 /// The value of member `path` (`a.b` for a member of a member) of the packed
@@ -404,23 +404,23 @@ pub(super) fn parameter_member_type_marker(name: &str, path: &str) -> String {
 }
 
 pub(super) fn variable_bits_marker(name: &str) -> String {
-    format!("__variable::bits::{name}")
+    ["__variable::bits::", name].concat()
 }
 
 pub(super) fn variable_size_marker(name: &str) -> String {
-    format!("__variable::size::{name}")
+    ["__variable::size::", name].concat()
 }
 
 pub(super) fn variable_signed_marker(name: &str) -> String {
-    format!("__variable::signed::{name}")
+    ["__variable::signed::", name].concat()
 }
 
 pub(super) fn variable_dimensions_marker(name: &str) -> String {
-    format!("__variable::dimensions::{name}")
+    ["__variable::dimensions::", name].concat()
 }
 
 pub(super) fn variable_unpacked_dimensions_marker(name: &str) -> String {
-    format!("__variable::unpacked_dimensions::{name}")
+    ["__variable::unpacked_dimensions::", name].concat()
 }
 
 pub(super) fn variable_dimension_marker(name: &str, index: usize, bound: &str) -> String {
