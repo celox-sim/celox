@@ -529,12 +529,12 @@ struct BoundTokens {
 impl BoundTokens {
     fn new(native: &native::Declarations) -> Self {
         let mut text = String::new();
-        let mut starts = Vec::with_capacity(native.tokens.len() + 1);
+        let mut starts = Vec::with_capacity(native.token_slice().len() + 1);
         let mut names = HashMap::default();
-        for token in &native.tokens {
+        for token in native.token_slice().iter() {
             let start = text.len();
             starts.push(start);
-            text.push_str(&token.text);
+            text.push_str(token.text);
             if !token.is_trivia() {
                 names.insert(token.origin, (start, text.len()));
             }
@@ -573,7 +573,7 @@ impl<'a> File<'a> {
             .sources
             .has_imported_sources()
             .then(|| BoundTokens::new(native));
-        for (i, token) in native.tokens.iter().enumerate() {
+        for (i, token) in native.token_slice().iter().enumerate() {
             if token.is_trivia() {
                 continue;
             }
@@ -654,16 +654,15 @@ impl<'a> File<'a> {
         if let Some(bound) = &self.bound {
             let native = self.syntax_tree.declarations();
             let mut significant =
-                (range.start..range.end).filter(|&i| !native.tokens[i].is_trivia());
+                (range.start..range.end).filter(|&i| !native.token_slice().at(i).is_trivia());
             let first = significant.next()?;
             let last = significant.next_back().unwrap_or(first);
             return Some((bound.starts[first], bound.starts[last + 1]));
         }
         let native = self.syntax_tree.declarations();
         native
-            .tokens
-            .get(range.start..range.end)?
-            .iter()
+            .token_slice()
+            .get_range(range.range())?
             .filter(|token| !token.is_trivia())
             .map(|token| native.sources.invocation(token.origin))
             .fold(None, |range, span| {
@@ -681,9 +680,8 @@ impl<'a> File<'a> {
             return self.range_span(range).map(|span| span.0);
         }
         let token = native
-            .tokens
-            .get(range.start..range.end)?
-            .iter()
+            .token_slice()
+            .get_range(range.range())?
             .find(|token| !token.is_trivia())?;
         let span = native.sources.invocation(token.origin);
         (native.sources.file(span.file).path == self.syntax_tree.compilation_path())
@@ -703,8 +701,8 @@ impl<'a> File<'a> {
         }
         let native = self.syntax_tree.declarations();
         let mut tokens = native
-            .tokens
-            .get(unit.tokens.start..unit.tokens.end)
+            .token_slice()
+            .get_range(unit.tokens.range())
             .into_iter()
             .flatten()
             .filter(|token| !token.is_trivia())
@@ -2056,8 +2054,9 @@ fn declared_names(unit: &native::Unit, file: &File<'_>) -> Converted<Vec<String>
             native::BodyItemKind::Loop { variable, .. } => names.push(native_name(variable)),
             native::BodyItemKind::Unconverted { category, .. } if category == "genvar" => names
                 .extend(
-                    native.tokens[item.tokens.start..item.tokens.end]
-                        .iter()
+                    native
+                        .token_slice()
+                        .range(item.tokens.range())
                         .filter(|token| token.text != "genvar")
                         .filter_map(|token| token.identifier().map(normalize_identifier)),
                 ),
@@ -2996,10 +2995,10 @@ impl InterfaceDecl {
             uses_macros: {
                 let first = native
                     .sources
-                    .invocation(native.tokens[unit.tokens.start].origin);
+                    .invocation(native.token_slice().at(unit.tokens.start).origin);
                 let last = native
                     .sources
-                    .invocation(native.tokens[unit.tokens.end - 1].origin);
+                    .invocation(native.token_slice().at(unit.tokens.end - 1).origin);
                 first.file == last.file
                     && native
                         .sources
@@ -3466,7 +3465,7 @@ impl InterfaceDecl {
             native::BodyItemKind::Unconverted { category, .. } => match category.as_str() {
                 ";" => {}
                 "genvar" => {
-                    for token in &native.tokens[item.tokens.start..item.tokens.end] {
+                    for token in native.token_slice().range(item.tokens.range()) {
                         if token.text != "genvar"
                             && let Some(name) = token.identifier()
                         {

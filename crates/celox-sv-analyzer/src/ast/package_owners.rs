@@ -138,8 +138,9 @@ fn bindings(
                 return Err(mismatch());
             }
             let binding = native.package_binding(id);
-            let original = native.tokens[binding.tokens.start..binding.tokens.end]
-                .iter()
+            let original = native
+                .token_slice()
+                .range(binding.tokens.range())
                 .filter(|token| !token.is_trivia())
                 .map(|token| native.sources.invocation(token.origin))
                 .fold(None, |range: Option<(usize, usize)>, span| {

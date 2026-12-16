@@ -1577,9 +1577,8 @@ pub(crate) fn source_span(
     let native = tree.declarations();
     let mut result: Option<crate::procedural::SourceSpan> = None;
     for token in native
-        .tokens
-        .get(tokens.start..tokens.end)?
-        .iter()
+        .token_slice()
+        .get_range(tokens.range())?
         .filter(|token| !token.is_trivia())
     {
         let span = native.sources.invocation(token.origin);

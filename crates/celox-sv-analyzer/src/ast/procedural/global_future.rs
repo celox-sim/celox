@@ -32,8 +32,8 @@ impl BodyBuilder<'_, '_, '_> {
         for root in roots.clone() {
             let range = native.expression(root).tokens.range();
             positions.extend(range.filter(|&i| {
-                let token = &native.tokens[i];
-                token.kind == TokenKind::SystemIdentifier && next_sample(&token.text).is_some()
+                let token = native.token_slice().at(i);
+                token.kind == TokenKind::SystemIdentifier && next_sample(token.text).is_some()
             }));
         }
         if positions.is_empty() {

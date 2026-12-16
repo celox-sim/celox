@@ -169,8 +169,9 @@ fn system_function_warnings(
 ) -> impl Iterator<Item = AnalyzerWarning> + '_ {
     use celox_sv_syntax::{ExprKind, TokenKind, TokenRange};
     let native = tree.declarations();
-    native.tokens[range.range()]
-        .iter()
+    native
+        .token_slice()
+        .range(range.range())
         .enumerate()
         .filter_map(move |(offset, token)| {
             if token.kind != TokenKind::SystemIdentifier {
@@ -181,7 +182,7 @@ fn system_function_warnings(
                 start,
                 end: start + 1,
             };
-            match token.text.as_str() {
+            match token.text {
                 "$psprintf" => Some(AnalyzerWarning::PsprintfAlias {
                     site: procedural::source_span(word, tree),
                 }),
@@ -268,7 +269,7 @@ pub(crate) fn packages(tree: &SyntaxTree) -> Vec<AnalyzerWarning> {
 pub(crate) fn source(tree: &SyntaxTree) -> Vec<AnalyzerWarning> {
     let range = celox_sv_syntax::TokenRange {
         start: 0,
-        end: tree.declarations().tokens.len(),
+        end: tree.declarations().token_slice().len(),
     };
     let mut warnings = functions(tree, range);
     append(&mut warnings, coverage_databases(tree, range));

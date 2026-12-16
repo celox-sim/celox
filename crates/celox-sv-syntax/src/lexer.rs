@@ -74,7 +74,25 @@ impl TokenKind {
     }
 }
 
+/// Spelling and location for the parser and semantic analysis.
+/// Replacement state and paste contributors stay on the original token.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TokenView<'a> {
+    pub kind: TokenKind,
+    pub text: &'a str,
+    pub origin: Origin,
+}
+
 impl Token {
+    fn view(&self) -> TokenView<'_> {
+        TokenView {
+            kind: self.kind,
+            text: &self.text,
+            origin: self.origin,
+        }
+    }
+
     pub fn is_trivia(&self) -> bool {
         self.kind.is_trivia()
     }
@@ -82,11 +100,68 @@ impl Token {
     /// Escaped identifiers retain their spelling in `text`; callers that bind
     /// names use this accessor to remove the leading escape.
     pub fn identifier(&self) -> Option<&str> {
+        self.view().identifier()
+    }
+}
+
+impl<'a> TokenView<'a> {
+    pub fn is_trivia(self) -> bool {
+        self.kind.is_trivia()
+    }
+
+    pub fn identifier(self) -> Option<&'a str> {
         match self.kind {
-            TokenKind::Identifier | TokenKind::MacroQuotedIdentifier => Some(&self.text),
+            TokenKind::Identifier | TokenKind::MacroQuotedIdentifier => Some(self.text),
             TokenKind::EscapedIdentifier => self.text.strip_prefix('\\'),
             _ => None,
         }
+    }
+}
+
+/// Read syntax tokens in their original order without copying their spelling.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct TokenSlice<'a>(&'a [Token]);
+
+impl<'a> TokenSlice<'a> {
+    pub fn new(tokens: &'a [Token]) -> Self {
+        Self(tokens)
+    }
+
+    pub fn len(self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn get(self, index: usize) -> Option<TokenView<'a>> {
+        self.0.get(index).map(Token::view)
+    }
+
+    pub fn at(self, index: usize) -> TokenView<'a> {
+        self.get(index).expect("token index in syntax node")
+    }
+
+    pub fn iter(
+        self,
+    ) -> impl DoubleEndedIterator<Item = TokenView<'a>> + ExactSizeIterator + Clone {
+        self.range(0..self.len())
+    }
+
+    pub fn range(
+        self,
+        range: std::ops::Range<usize>,
+    ) -> impl DoubleEndedIterator<Item = TokenView<'a>> + ExactSizeIterator + Clone {
+        self.0[range].iter().map(Token::view)
+    }
+
+    pub fn get_range(
+        self,
+        range: std::ops::Range<usize>,
+    ) -> Option<impl DoubleEndedIterator<Item = TokenView<'a>> + ExactSizeIterator + Clone> {
+        (range.start <= range.end && range.end <= self.len()).then(|| self.range(range))
     }
 }
 

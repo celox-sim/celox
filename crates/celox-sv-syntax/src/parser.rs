@@ -454,6 +454,12 @@ impl Declarations {
             .map(|id| &self.sources.file(id).text)
     }
 
+    /// A borrowed view of the tokens referred to by the syntax arenas.
+    #[doc(hidden)]
+    pub fn token_slice(&self) -> crate::TokenSlice<'_> {
+        crate::TokenSlice::new(&self.tokens)
+    }
+
     /// Original expanded token spelling, used for diagnostics rather than
     /// semantic normalization or reparsing.
     pub fn token_text(&self, range: TokenRange) -> String {

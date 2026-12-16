@@ -409,7 +409,7 @@ impl InterfaceLookup<'_> {
         if plan.cell_parameters.is_empty() {
             return None;
         }
-        let name = normalize_identifier(&declarations.tokens[instance.tokens.start].text);
+        let name = normalize_identifier(declarations.token_slice().at(instance.tokens.start).text);
         let assignments = plan.cell_parameters.get(&name)?;
         crate::source_tree::visible_nested_unit(declarations, &name, instance.tokens)
             .is_none()

@@ -130,15 +130,16 @@ impl ScopeElaboration<'_> {
                     ..
                 } => declared.extend(leading_label.iter().chain(label).map(name)),
                 BodyItemKind::Unconverted { .. } => declared.extend(
-                    native.tokens[native.body_item(id).tokens.range()]
-                        .iter()
+                    native
+                        .token_slice()
+                        .range(native.body_item(id).tokens.range())
                         .filter(|token| {
                             matches!(
                                 token.kind,
                                 TokenKind::Identifier | TokenKind::EscapedIdentifier
                             )
                         })
-                        .map(|token| instances::normalize_identifier(&token.text)),
+                        .map(|token| instances::normalize_identifier(token.text)),
                 ),
                 _ => {}
             }

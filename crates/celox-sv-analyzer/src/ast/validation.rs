@@ -152,7 +152,7 @@ fn has_timing_control(
         // another procedure (9.6.2). It needs the process kernel even
         // when the triggering always has a single clock edge.
         let hierarchical_disable = matches!(&statement.kind, StatementKind::Disable(tokens)
-            if native.tokens[tokens.range()].iter().any(|token| token.text == "."));
+            if native.token_slice().range(tokens.range()).any(|token| token.text == "."));
         if trigger_with_event
             || procedural_assigns && hierarchical_disable
             || matches!(
@@ -1314,15 +1314,16 @@ fn validate_scope(
                 "interconnect" => Some("interconnect net declaration"),
                 "specify" => Some("specify block"),
                 "assert" | "assume" | "cover" | "restrict" => {
-                    let mut tokens = native.tokens[item.tokens.start..item.tokens.end]
-                        .iter()
+                    let mut tokens = native
+                        .token_slice()
+                        .range(item.tokens.range())
                         .filter(|token| !token.is_trivia())
-                        .skip_while(|token| token.text != *category);
+                        .skip_while(|token| token.text != category.as_str());
                     tokens.next();
                     Some(
                         if tokens
                             .next()
-                            .is_some_and(|token| matches!(token.text.as_str(), "#" | "final"))
+                            .is_some_and(|token| matches!(token.text, "#" | "final"))
                         {
                             "module deferred immediate assertion"
                         } else {
@@ -1352,8 +1353,9 @@ fn validate_scope(
     // and labels the scope does not bind.
     if !interconnect_names.is_empty() {
         let forbidden_use = |tokens: &celox_sv_syntax::TokenRange| {
-            native.tokens[tokens.start..tokens.end]
-                .iter()
+            native
+                .token_slice()
+                .range(tokens.range())
                 .filter_map(|token| token.identifier())
                 .map(instances::normalize_identifier)
                 .find(|name| interconnect_names.contains(name))

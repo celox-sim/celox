@@ -13,7 +13,7 @@ mod preprocess;
 mod source;
 
 pub use encoding::SourceEncoding;
-pub use lexer::{Token, TokenKind, lex};
+pub use lexer::{Token, TokenKind, TokenSlice, TokenView, lex};
 pub use nodes::*;
 pub use parser::{Declarations, ParseError, ParseErrorKind};
 pub use preprocess::{
