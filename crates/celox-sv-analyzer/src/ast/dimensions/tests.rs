@@ -347,9 +347,9 @@ fn local_values_shadow_outer_typedefs_in_completed_generate_scopes() {
             &env,
             &aliases,
         );
-        let item = generate::items(&tree, session, &env, &aliases)
-            .unwrap()
-            .into_iter()
+        let items = generate::items(&tree, session, &env, &aliases).unwrap();
+        let item = items
+            .iter()
             .find(|item| {
                 matches!(
                     tree.declarations().body_item(item.id).kind,

@@ -2097,7 +2097,9 @@ fn query_published(
         && wanted.contains('.')
         && context.get(&wanted).is_none()
     {
-        for item in generate::items(tree, session, &context.const_env, &context.type_aliases)? {
+        for item in
+            generate::items(tree, session, &context.const_env, &context.type_aliases)?.iter()
+        {
             if !matches!(
                 native.body_item(item.id).kind,
                 BodyItemKind::Data(_) | BodyItemKind::Net(_)

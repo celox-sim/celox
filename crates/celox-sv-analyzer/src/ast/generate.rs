@@ -670,7 +670,8 @@ struct Scope {
     in_loop: bool,
     env: SharedEnv,
     literals: SharedMap<Expr>,
-    parameters: Vec<Parameter>,
+    // An iteration inherits its surrounding declarations until it binds one of its own.
+    parameters: Arc<Vec<Parameter>>,
     parameter_dimensions: Arc<VariablePackedDimensions>,
     qualified_types: SharedAliases,
     constant_types: SharedMap<semantic_types::ConstantType>,
@@ -704,7 +705,8 @@ impl Scope {
 
 #[derive(Clone, Default)]
 pub(super) struct ElaboratedItems {
-    pub items: Vec<Item>,
+    // All collectors of a memoized scope read the same elaboration.
+    pub items: Arc<[Item]>,
     pub parameters: crate::ir::GeneratedParameterLiterals,
     // No retained literals distinguish a full walk from a subroutine walk.
     numeric_only: bool,
@@ -736,7 +738,7 @@ pub(super) fn items(
     session: &mut Session,
     env: &ConstEnv,
     aliases: &TypeAliases,
-) -> Result<Vec<Item>, AnalyzerError> {
+) -> Result<Arc<[Item]>, AnalyzerError> {
     Ok(items_and_parameters(tree, session, env, aliases)?.items)
 }
 
@@ -756,7 +758,7 @@ pub(super) fn subroutine_items(
     session: &mut Session,
     env: &ConstEnv,
     aliases: &TypeAliases,
-) -> Result<Vec<Item>, AnalyzerError> {
+) -> Result<Arc<[Item]>, AnalyzerError> {
     Ok(items_with_literal_use(
         tree,
         session,
@@ -846,7 +848,7 @@ fn elaborate(
         env: env.clone().into(),
         literals: literals.into(),
         parameter_dimensions: Arc::new(parameter_packed_dimensions(&parameters)),
-        parameters,
+        parameters: Arc::new(parameters),
         ..Scope::default()
     };
     let mut elaborator = Elaborator {
@@ -875,7 +877,7 @@ fn elaborate(
         elaborator.elaborate_root(scope, literal_use)?;
     }
     Ok(ElaboratedItems {
-        items: elaborator.items,
+        items: elaborator.items.into(),
         parameters: Arc::new(elaborator.scopes),
         numeric_only,
     })
@@ -1084,16 +1086,15 @@ impl<'a> Elaborator<'a, '_> {
         scope: &Scope,
         detail: &str,
     ) -> Result<bool, AnalyzerError> {
-        let types = parameter_types_from_const_env(&scope.env)
-            .into_iter()
-            .map(|(name, ty)| (name, (ty.width, ty.signed)))
-            .collect();
+        let lookup = |name: &str| {
+            parameter_type_from_const_env(&scope.env, name).map(|ty| (ty.width, ty.signed))
+        };
         self.expression(root, scope)?
             .and_then(|expr| {
                 // Preserve four-state truth first (IEEE 1800-2023 12.4).
                 // The numeric interpreter additionally handles user functions
                 // kept symbolic for declaration-contract specialization.
-                typecheck::eval_const_integral_literal_with_types(&expr, &*scope.env, &types)
+                typecheck::eval_const_integral_literal_with_lookup(&expr, &*scope.env, &lookup)
                     .map(|literal| typecheck::integral_literal_truth(&literal) == Some(true))
                     .or_else(|| {
                         typecheck::eval_const_expr_with_types_in_env(
@@ -1102,7 +1103,7 @@ impl<'a> Elaborator<'a, '_> {
                                 constants: &*scope.env,
                                 functions: &self.tree.functions,
                             },
-                            &|name| types.get(name).copied(),
+                            &lookup,
                         )
                         .map(|value| value != 0)
                     })
@@ -1268,9 +1269,7 @@ impl<'a> Elaborator<'a, '_> {
                     scope.env.remove(&key);
                 }
                 scope.literals.remove(&name);
-                scope
-                    .parameters
-                    .retain(|parameter| parameter.name() != name);
+                Arc::make_mut(&mut scope.parameters).retain(|parameter| parameter.name() != name);
                 scope.names.remove(&name);
                 Arc::make_mut(&mut scope.shadowed).insert(name.clone());
                 pending.push((name, *id, dependencies, single));
@@ -1375,7 +1374,7 @@ impl<'a> Elaborator<'a, '_> {
                             &parameters::ownership::body(id, &self.tree)?,
                             &self.tree,
                             self.session,
-                            &mut scope.parameters,
+                            Arc::make_mut(&mut scope.parameters),
                             true,
                             &base,
                             &self.aliases,
@@ -1439,14 +1438,13 @@ impl<'a> Elaborator<'a, '_> {
                     &parameters::ownership::body(id, &self.tree)?,
                     &self.tree,
                     self.session,
-                    &mut scope.parameters,
+                    Arc::make_mut(&mut scope.parameters),
                     true,
                     &scope.env,
                     &self.aliases,
                     &HashMap::default(),
                 )?;
-                let Some(parameter) = scope
-                    .parameters
+                let Some(parameter) = Arc::make_mut(&mut scope.parameters)
                     .drain(inherited_count..)
                     .find(|parameter| parameter.name() == name)
                 else {
@@ -1454,7 +1452,7 @@ impl<'a> Elaborator<'a, '_> {
                     order.complete(index);
                     continue;
                 };
-                scope.parameters.push(parameter.clone());
+                Arc::make_mut(&mut scope.parameters).push(parameter.clone());
                 bind_generate_parameter(
                     &self.tree,
                     self.session,
@@ -1808,8 +1806,7 @@ impl<'a> Elaborator<'a, '_> {
                 }
                 scope.literals.remove(&signal.name);
                 Arc::make_mut(&mut scope.shadowed).insert(signal.name.clone());
-                scope
-                    .parameters
+                Arc::make_mut(&mut scope.parameters)
                     .retain(|parameter| parameter.name() != signal.name);
                 scope.names.insert(
                     signal.name.clone(),
@@ -1824,7 +1821,7 @@ impl<'a> Elaborator<'a, '_> {
                 self.record_parameter(&scope, name, Default::default());
             }
             if !block_parameters.is_empty() {
-                for parameter in &scope.parameters {
+                for parameter in scope.parameters.iter() {
                     if !block_parameters.contains(parameter.name()) {
                         continue;
                     }
@@ -1933,9 +1930,7 @@ fn bind_import(scope: &mut Scope, name: &str, target: &str, session: &mut Sessio
             scope.literals.remove(name);
         }
     }
-    scope
-        .parameters
-        .retain(|parameter| parameter.name() != name);
+    Arc::make_mut(&mut scope.parameters).retain(|parameter| parameter.name() != name);
     // Keep the imported binding's shape and four-state literal as well as its
     // numeric markers. Later localparam selections must use this block's
     // import, which can shadow a module import with different declared bounds.
@@ -1955,7 +1950,7 @@ fn bind_import(scope: &mut Scope, name: &str, target: &str, session: &mut Sessio
         if let Some(ty) = &parameter.semantic_type {
             scope.constant_types.insert(name.into(), ty.clone());
         }
-        scope.parameters.push(parameter);
+        Arc::make_mut(&mut scope.parameters).push(parameter);
     }
 }
 

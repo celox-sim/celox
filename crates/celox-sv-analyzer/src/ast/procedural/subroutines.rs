@@ -121,7 +121,7 @@ pub(in crate::ast) fn function_returns(
     const_env: &ConstEnv,
 ) -> Converted<HashMap<String, FunctionReturnMetadata>> {
     let mut returns = HashMap::default();
-    for item in generate::subroutine_items(tree, session, const_env, type_aliases)? {
+    for item in generate::subroutine_items(tree, session, const_env, type_aliases)?.iter() {
         let tree = &item.scoped(tree);
         let item_aliases = item.shared_type_aliases(type_aliases);
         for native_id in subroutine_owners::item(item.id, tree)? {
@@ -234,7 +234,7 @@ pub(in crate::ast) fn subroutine_argument_names(
     let mut names = HashMap::default();
     let mut shapes = HashMap::default();
     let mut directions = HashMap::default();
-    for item in generate::subroutine_items(tree, session, const_env, type_aliases)? {
+    for item in generate::subroutine_items(tree, session, const_env, type_aliases)?.iter() {
         let tree = &item.scoped(tree);
         let item_aliases = item.shared_type_aliases(type_aliases);
         for native_id in subroutine_owners::item(item.id, tree)? {
@@ -311,7 +311,7 @@ pub(in crate::ast) fn subroutine_argument_names(
             class_argument_names(
                 tree,
                 session,
-                &item,
+                item,
                 &class,
                 type_aliases,
                 (&mut names, &mut shapes, &mut directions),
@@ -515,7 +515,7 @@ pub(in crate::ast) fn specialization_argument_names(
     let mut directions = HashMap::default();
     let const_env = ConstEnv::default();
     let type_aliases = SharedAliases::default();
-    for item in generate::subroutine_items(tree, session, &const_env, &type_aliases)? {
+    for item in generate::subroutine_items(tree, session, &const_env, &type_aliases)?.iter() {
         let tree = &item.scoped(tree);
         for class in classes::item_classes(item.id, tree, session) {
             if let Some(parent) = specializations.get(&class) {
@@ -523,7 +523,7 @@ pub(in crate::ast) fn specialization_argument_names(
                 let result = class_argument_names(
                     tree,
                     session,
-                    &item,
+                    item,
                     &class,
                     &type_aliases,
                     (&mut names, &mut shapes, &mut directions),
@@ -656,7 +656,7 @@ pub(in crate::ast) fn subroutines_of_classes(
     {
         previous = Some((last, outdated));
     }
-    for item in &active {
+    for item in active.iter() {
         let tree = &item.scoped(tree);
         if item.is_parameter_declaration(tree.declarations()) {
             continue;
