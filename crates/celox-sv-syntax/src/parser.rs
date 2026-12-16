@@ -148,6 +148,8 @@ impl Declarations {
             keywords::escape_unreserved_keywords(&mut tokens);
         }
         let mut parser = Parser {
+            expression_jobs: Vec::new(),
+            expression_values: Vec::new(),
             sources: &sources,
             tokens: &tokens,
             indices,
@@ -468,6 +470,8 @@ enum CoverageOperand {
 }
 
 struct Parser<'a> {
+    expression_jobs: Vec<expressions::Job>,
+    expression_values: Vec<expressions::Value>,
     sources: &'a SourceMap,
     tokens: &'a [Token],
     indices: Vec<usize>,

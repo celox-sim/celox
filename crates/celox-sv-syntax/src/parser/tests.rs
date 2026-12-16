@@ -2224,6 +2224,29 @@ fn attributes_keep_lists_symbols_strings_and_operator_placement() {
 }
 
 #[test]
+fn repeated_expressions_keep_operand_ranges_with_and_without_attributes() {
+    let syntax = parse(
+        "module M; initial begin
+           x = a + (* attr = 1 *) b * c;
+           y = x inside {1, [2:4]};
+           z = a inside (* set_attr *) {7};
+           w = b + c;
+         end endmodule",
+    );
+    let right = syntax
+        .expressions
+        .iter()
+        .filter_map(|e| match &e.kind {
+            ExprKind::Binary { right, .. } => {
+                Some(syntax.token_text(syntax.expression(*right).tokens))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(right, ["c", "b * c", "{1, [2:4]}", "{7}", "c"]);
+}
+
+#[test]
 fn attributed_calls_keep_the_callee_and_optional_arguments() {
     let syntax = parse(
         "module M; initial x = pkg::f (* first *) (* second=2 *) (1, 2);
