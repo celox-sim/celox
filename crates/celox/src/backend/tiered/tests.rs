@@ -5747,6 +5747,10 @@ fn direct_sparse_assertion_samples_before_nba_and_reports_after_restore() {
           logic [7:0] sample = 8'd0;
           always #1 clk = ~clk;
           always @(posedge clk) sample <= data;
+          // The first ready process runs alone before grouping can begin.
+          logic [7:0] lead, delayed;
+          always @(posedge clk) lead <= #1 data;
+          always @(posedge clk) delayed <= #1 data;
           known_data: assert property (@(posedge clk) ((^sample) !== 1'bx))
             else $error(\"unknown data\");
         ",
@@ -5777,7 +5781,7 @@ fn direct_sparse_assertion_samples_before_nba_and_reports_after_restore() {
         let Phase::Interpreting(Some(interp)) = &sim.simulator.backend.phase else {
             panic!("expected sparse scheduler");
         };
-        if interp.scalar_assertions() == 1 {
+        if interp.scalar_assertions() == 1 && interp.grouped_calls() > 0 {
             break;
         }
         assert!(
@@ -5787,10 +5791,12 @@ fn direct_sparse_assertion_samples_before_nba_and_reports_after_restore() {
         );
     }
     assert!(sim.drain_runtime_events().is_empty());
+    let delayed = sim.signal("delayed");
     let checkpoint = sim.checkpoint().unwrap();
     for value in [0u8, 1] {
         sim.simulator.set_four_state(data, value.into(), 1u8.into());
         sim.run_until(t + 2).unwrap();
+        assert_eq!(sim.get_four_state(delayed), (value.into(), 1u8.into()));
         assert!(sim.drain_runtime_events().is_empty());
         sim.simulator.set(data, 0x55u8);
         sim.run_until(t + 6).unwrap();

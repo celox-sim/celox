@@ -201,6 +201,9 @@ pub trait SimBackend {
     /// Stage an ordered prefix of independent single-wait roots.
     /// Return the bits consumed. For each bit i consumed, sites[i]
     /// is the ordered set of private values ready for the NBA queue.
+    /// A plain wait or assertion can occur between producers. Return
+    /// zero sites for it and preserve its ordinary status and yield.
+    /// Stop before a report, host call or any other suspension.
     /// Leave every later process untouched, including its control slots.
     #[doc(hidden)]
     fn stage_ready_group(
