@@ -753,6 +753,80 @@ mod tests {
     }
 
     #[test]
+    fn clock_selects_share_the_same_lane_or_a_private_sign_extension() {
+        for (signed, input_width, procedural, expected) in [
+            (true, 1, false, [2, 2, 2, 2]),
+            (false, 1, false, [2, 3, 3, 5]),
+            (true, 2, false, [2, 3, 3, 5]),
+            (true, 1, true, [2, 3, 3, 5]),
+        ] {
+            let mut p = plan(12);
+            p.instances.push(super::super::Instance {
+                path: vec![("child".into(), 0)],
+                name: "child".into(),
+                first: 1,
+                indexed: false,
+                scale: p.scale,
+            });
+            for var in &mut p.variables {
+                var.metadata.is_4state = true;
+            }
+            p.variables[0].metadata.width = input_width;
+            p.variables[1].metadata.width = 4;
+            let extension = Expr {
+                width: 4,
+                signed,
+                op: Op::Unary(
+                    UnaryOp::Ident,
+                    Box::new(Expr {
+                        width: input_width,
+                        ..read(0)
+                    }),
+                ),
+            };
+            p.comb.push(Stmt::Assign(
+                1,
+                Expr {
+                    width: 4,
+                    signed: false,
+                    op: Op::Unary(UnaryOp::Ident, Box::new(extension)),
+                },
+            ));
+            if procedural {
+                p.procedural_outputs.push(1);
+            }
+            for (clock, bit) in (2..6).zip([2, 0, 0, 3]) {
+                p.variables[clock].metadata.kind = DomainKind::ClockPosedge;
+                p.comb.push(Stmt::Assign(
+                    clock,
+                    Expr {
+                        op: Op::Select(
+                            Box::new(Expr {
+                                width: 4,
+                                ..read(1)
+                            }),
+                            bit,
+                        ),
+                        ..read(0)
+                    },
+                ));
+                p.ff.push((clock, vec![Stmt::Assign(clock + 4, read(11))]));
+            }
+            let removed = p.forward_private_wires();
+            assert_eq!(p.ff.iter().map(|(id, _)| *id).collect::<Vec<_>>(), expected);
+            assert_eq!(
+                removed,
+                if expected[1] == 2 {
+                    vec![3, 4, 5]
+                } else {
+                    vec![4]
+                }
+            );
+            assert_eq!(p.comb.len() + removed.len(), 5);
+        }
+    }
+
+    #[test]
     fn clock_batches_keep_their_own_settled_driver() {
         use crate::direct::{Action, Process};
 

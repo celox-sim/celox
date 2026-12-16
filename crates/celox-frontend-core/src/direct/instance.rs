@@ -488,12 +488,23 @@ fn sample_count(stmt: &Stmt) -> Option<usize> {
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
 enum ClockSource {
     Wire(usize),
-    Broadcast { bus: usize, start: usize },
+    Lane { bus: usize, bit: usize },
 }
 
-// The last driver of a clock bus may replicate one bit across a range
-// of lanes. A signed extension from width one repeats both the payload
-// and X/Z bits. Check all neighboring writes before relying on it.
+// A signed extension from width one repeats both the payload and the
+// X/Z plane. Outer changes of signedness preserve those bits.
+fn repeats_one_bit(mut value: &Expr) -> bool {
+    while let Op::Unary(UnaryOp::Ident, inner) = &value.op {
+        if inner.width != value.width {
+            return value.signed && inner.width == 1;
+        }
+        value = inner;
+    }
+    false
+}
+
+// For partial bus drivers, check all neighboring writes before relying
+// on a repeated bit within a range of lanes.
 fn broadcasts(stmt: &Stmt, bus: usize, width: usize) -> Option<Vec<std::ops::Range<usize>>> {
     let Stmt::Parallel(parts) = stmt else {
         return None;
@@ -511,16 +522,7 @@ fn broadcasts(stmt: &Stmt, bus: usize, width: usize) -> Option<Vec<std::ops::Ran
         if *i != bus || mask.bits() != 0 || *n == 0 || end > width || value.width != *n {
             return None;
         }
-        let mut cast = value;
-        while let Op::Unary(UnaryOp::Ident, inner) = &cast.op {
-            if inner.width != cast.width {
-                break;
-            }
-            cast = inner;
-        }
-        let replicated =
-            cast.signed && matches!(&cast.op,Op::Unary(UnaryOp::Ident,inner) if inner.width==1);
-        stores.push((start..end, replicated));
+        stores.push((start..end, repeats_one_bit(value)));
     }
     stores.sort_unstable_by_key(|(r, _)| r.start);
     if stores
@@ -695,18 +697,33 @@ impl Plan {
                 continue;
             }
             let key = if let Some(bit) = bit {
-                let Some(driver) = written[j] else { continue };
+                // Identical selects already read the same lane. Different
+                // lanes can share only when their driver repeats one bit.
                 let ranges = buses.entry(j).or_insert_with(|| {
+                    let Some(driver) = written[j] else {
+                        return Vec::new();
+                    };
+                    if let Stmt::Assign(bus, value) = &body[driver] {
+                        // Require a private bus with a single continuous
+                        // driver. A procedural write could split the lanes.
+                        if *bus == j
+                            && j >= top
+                            && !used[j]
+                            && value.width == source.width
+                            && repeats_one_bit(value)
+                        {
+                            return std::iter::once(0..source.width).collect();
+                        }
+                        return Vec::new();
+                    }
                     broadcasts(&body[driver], j, source.width).unwrap_or_default()
                 });
                 let pos = ranges.partition_point(|range| range.end <= bit);
-                let Some(range) = ranges.get(pos).filter(|range| range.contains(&bit)) else {
-                    continue;
-                };
-                ClockSource::Broadcast {
-                    bus: j,
-                    start: range.start,
-                }
+                let bit = ranges
+                    .get(pos)
+                    .filter(|range| range.contains(&bit))
+                    .map_or(bit, |range| range.start);
+                ClockSource::Lane { bus: j, bit }
             } else {
                 ClockSource::Wire(aliases[j])
             };
