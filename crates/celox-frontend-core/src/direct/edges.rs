@@ -527,6 +527,68 @@ mod tests {
     }
 
     #[test]
+    fn forward_only_same_width_packed_copies_without_intermediate_resizing() {
+        for width in [9, 32, 65, 513] {
+            let mut p = plan(15);
+            p.instances.push(super::super::Instance {
+                path: vec![("child".into(), 0)],
+                name: "child".into(),
+                first: 2,
+                indexed: false,
+                scale: p.scale,
+            });
+            for variable in &mut p.variables {
+                variable.metadata.width = width;
+                variable.metadata.is_4state = true;
+            }
+            p.variables[4].metadata.is_4state = false;
+            p.variables[5].metadata.width = width - 1;
+            p.variables[10].metadata.value_kind = celox_design::ValueKind::StrRef;
+            p.variables[11].metadata.value_kind = celox_design::ValueKind::ObjRef;
+            p.variables[14].metadata.width = width + 1;
+            let bus = |i| Expr { width, ..read(i) };
+            let cast = |rhs| Expr {
+                width,
+                signed: true,
+                op: Op::Unary(UnaryOp::Ident, Box::new(rhs)),
+            };
+            p.comb = vec![
+                Stmt::Assign(2, bus(0)),
+                Stmt::Assign(3, cast(bus(2))),
+                Stmt::Assign(1, bus(3)), // root output
+                Stmt::Assign(4, bus(0)), // four-state conversion
+                Stmt::Assign(5, bus(0)), // target size differs
+                Stmt::Assign(
+                    6,
+                    Expr {
+                        width: width - 1,
+                        ..read(0)
+                    },
+                ),
+                Stmt::Assign(
+                    7,
+                    cast(Expr {
+                        width: width - 1,
+                        op: Op::Unary(UnaryOp::Ident, Box::new(bus(0))),
+                        signed: false,
+                    }),
+                ),
+                Stmt::Assign(8, bus(0)), // second writer
+                Stmt::Assign(8, bus(1)),
+                Stmt::Assign(9, bus(0)), // clocked read
+                Stmt::Assign(10, bus(0)),
+                Stmt::Assign(12, bus(11)),
+                Stmt::Assign(13, bus(14)),
+            ];
+            p.ff.push((0, vec![Stmt::Assign(8, bus(9))]));
+            assert_eq!(p.forward_private_wires(), vec![2, 3]);
+            assert!(
+                matches!(&p.comb[0], Stmt::Assign(1,Expr{op:Op::Read(0),width:w,..}) if *w==width)
+            );
+        }
+    }
+
+    #[test]
     fn private_event_aliases_preserve_clocked_reads_and_trigger_identity() {
         let mut plan = plan(8);
         plan.instances.push(super::super::Instance {
