@@ -77,7 +77,7 @@ impl Plan {
         });
         g.b.switch_to_block(writes);
         g.mark_dirty();
-        host_inputs::replay_after_service(g.program, g, checks);
+        host_inputs::replay(g.program, g, checks);
         let mut edges = g.load(g.slots.exit_arg, self.event_bits);
         for (index, (event, was)) in self.events.iter().zip(before).enumerate() {
             let is = g.level(event);
@@ -190,7 +190,7 @@ impl Generator<'_> {
         // budget bounds (as `show_update` charges them).
         self.service_call(service, u64::MAX, native_io::SCHEDULER_PASS, time, failed);
         self.mark_dirty();
-        host_inputs::replay_after_service(self.program, self, checks);
+        host_inputs::replay(self.program, self, checks);
         if !events.is_empty() {
             let mut edges = self.load(self.slots.exit_arg, self.event_bits);
             for (index, (event, was)) in events.iter().zip(before).enumerate() {
@@ -327,13 +327,17 @@ mod tests {
         fn end_of_slot(&mut self, _: &mut SlotIo<'_, B>, _: u64) {}
     }
 
-    /// The replay of an observer's writes, when large, is a callee of its
-    /// own, shared by the places replaying writes after a host service, and
-    /// wakes every wait at every write, without the reference loop.
     #[test]
     fn a_large_replay_of_observer_writes_is_a_callee() {
-        // Enough waits on `a` that the replay of its writes reaches the size.
-        let waits = 1100;
+        check_shared_replay(1100);
+    }
+
+    #[test]
+    fn host_entry_and_slot_observers_share_a_replay() {
+        check_shared_replay(24);
+    }
+
+    fn check_shared_replay(waits: usize) {
         let mut source = String::from(
             "`timescale 1ns/1ns\nmodule Top;\n  bit clk = 0;\n  always #1 clk = ~clk;\n  logic [31:0] a = 0;\n  int wakes = 0;\n",
         );
@@ -368,7 +372,7 @@ mod tests {
         let schema = program.runtime.runtime_schema.scheduler.clone().unwrap();
         let plan = crate::scheduler::Plan::new(&program, &schema.slots, false).unwrap();
         let (mut callees, mut roles) = (Vec::new(), Vec::new());
-        crate::scheduler::generate_unit(
+        let generated = crate::scheduler::generate_unit(
             &plan,
             &program,
             &schema.slots,
@@ -381,6 +385,25 @@ mod tests {
             .filter(|role| role.as_str() == "host-input replay")
             .count();
         assert_eq!(replays, 1, "one replay callee: {roles:?}");
+        let index = roles
+            .iter()
+            .position(|role| role == "host-input replay")
+            .unwrap();
+        let slot = crate::scheduler::CALLEE_PLACEHOLDER + index as u32;
+        for phase in ["scheduler: slot start", "scheduler: domain waves"] {
+            let calls_replay = generated.unit.blocks.iter().any(|(id, block)| {
+                let in_phase = generated
+                    .block_roles
+                    .iter()
+                    .any(|(begin, end, role)| role == phase && (*begin..*end).contains(&id.0));
+                in_phase
+                    && block.instructions.iter().any(|i| {
+                        matches!(i, celox_sir::SIRInstruction::ExternCall { func, .. }
+                        if celox_sir::extern_abi::native_kernel_index(*func) == Some(slot))
+                    })
+            });
+            assert!(calls_replay, "missing call from {phase}");
+        }
 
         let mut sim = Simulation::from_sv_sources(
             vec![(source.as_str(), std::path::Path::new("replay-callee.sv"))],
@@ -403,6 +426,9 @@ mod tests {
         );
         sim.run_until(1).unwrap();
         let before = sim.scheduler_stats();
+        // A host write before entry must wake the same waits as the
+        // observer's writes at rising clock edges.
+        sim.modify(|io| io.set(a, 1234u32)).unwrap();
         sim.run_until(40).unwrap();
         let after = sim.scheduler_stats();
         let writes = *writes.lock().unwrap();
@@ -417,7 +443,7 @@ mod tests {
             );
         }
         let wakes = sim.signal("wakes");
-        assert_eq!(sim.get(wakes), (writes * waits as u32).into());
+        assert_eq!(sim.get(wakes), ((writes + 1) * waits as u32).into());
         assert_eq!(after.reference_steps, before.reference_steps, "{after:?}");
         assert!(after.compiled_slots > before.compiled_slots);
     }

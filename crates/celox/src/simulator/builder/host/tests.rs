@@ -842,9 +842,12 @@ fn hotspot_scheduler_outlines_kernels_past_its_inline_budget() {
         "scheduler {} inlines most of {kernels} kernel instructions",
         size(&staged.unit)
     );
-    // The final stage inlines them all.
+    // The final stage inlines all process kernels. The shared host-input
+    // replay remains a single callee even without an instruction budget.
     let inlined = crate::scheduler::hotspot_scheduler(&program, None, None).unwrap();
-    assert!(!inlined.budgeted && inlined.callees.is_empty());
+    assert!(!inlined.budgeted);
+    assert_eq!(inlined.callees.len(), 1);
+    assert!(staged.callees.len() > inlined.callees.len());
     assert!(size(&inlined.unit) > kernels);
     // A cancelled generation stops inlining and returns no scheduler.
     let cancel = crate::backend::compile_cancel::CompileCancel::new();

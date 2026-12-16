@@ -844,67 +844,16 @@ fn large_wait_scans_are_one_callee() {
         );
     }
     source += "endmodule\n";
-    let options = crate::SimulatorOptions {
-        emit_triggers: true,
-        scheduler: crate::SchedulerMode::Compiled,
-        ..Default::default()
-    };
-    let (program, _) = crate::compile_sv_to_sir(
-        &[(source.as_str(), std::path::Path::new("scans.sv"))],
-        "Top",
-        &[],
-        &[],
-        false,
-        &Default::default(),
-        None,
-        None,
-        None,
-        None,
-        &[],
-        &options.optimize_options,
-    )
-    .unwrap();
-    let w0 = program.get_addr(&[], &["w0"]).unwrap();
-    let mut program = program.into_laid_out(false);
-    crate::scheduler::enable_native_services(&mut program);
-    let schema = program.runtime.runtime_schema.scheduler.clone().unwrap();
-    let plan = crate::scheduler::Plan::new(&program, &schema.slots, false).unwrap();
-    let mut callees = Vec::new();
-    let mut roles = Vec::new();
-    let generated = crate::scheduler::generate_unit(
-        &plan,
-        &program,
-        &schema.slots,
-        true,
-        &mut callees,
-        &mut roles,
-    );
-    let loads = |unit: &crate::scheduler::Unit| {
-        unit.blocks
-            .values()
-            .flat_map(|block| &block.instructions)
-            .filter(|instruction| {
-                matches!(instruction, SIRInstruction::Load(_, address, ..) if address.absolute_addr() == w0)
-            })
-            .count()
-    };
-    let scans: Vec<usize> = callees.iter().map(loads).filter(|&n| n > 0).collect();
-    // The eight full scans left the unit; what loads the signal there is the
-    // waiting kernel's own registration and the check after it runs.
-    assert_eq!(
-        loads(&generated.unit),
-        13,
-        "the scheduler scans the waits in callees"
-    );
-    assert!(
-        !scans.is_empty() && scans.len() <= 2,
-        "one callee per kind of scan: {scans:?}"
-    );
+    let (main, replay, scans) = scheduler_loads(&source, "w0");
+    assert_eq!(main, 3, "the scheduler scans the waits in callees");
+    assert_eq!(replay, [5], "one replay of host writes");
+    assert_eq!(scans, [1], "one callee scans the waits");
 }
 
-/// The loads of `signal` in the scheduler of `source` with callees: in its
-/// main unit, and in each callee that loads it.
-fn scheduler_loads(source: &str, signal: &str) -> (usize, Vec<usize>) {
+/// Count loads of `signal` in the main scheduler, the replay of host
+/// writes, and the other callees that load it. The replay checks the
+/// affected wait separately from the scheduler's own scans.
+fn scheduler_loads(source: &str, signal: &str) -> (usize, Vec<usize>, Vec<usize>) {
     let options = crate::SimulatorOptions {
         emit_triggers: true,
         scheduler: crate::SchedulerMode::Compiled,
@@ -949,10 +898,17 @@ fn scheduler_loads(source: &str, signal: &str) -> (usize, Vec<usize>) {
             })
             .count()
     };
-    (
-        loads(&generated.unit),
-        callees.iter().map(loads).filter(|&n| n > 0).collect(),
-    )
+    let mut replays = Vec::new();
+    let mut other = Vec::new();
+    for (role, unit) in roles.iter().zip(&callees) {
+        let count = loads(unit);
+        if role == "host-input replay" {
+            replays.push(count);
+        } else if count != 0 {
+            other.push(count);
+        }
+    }
+    (loads(&generated.unit), replays, other)
 }
 
 /// Eight toggling signals and a process of `top`, which waits for edges of
@@ -978,11 +934,9 @@ fn large_wait_observations_are_one_callee() {
         "    initial forever begin @({}); n++; end",
         edges.join(" or ")
     ));
-    let (main, observations) = scheduler_loads(&source, "s0");
-    // The three copies of the observation, which loads every edge's signal,
-    // left the unit for calls; what loads the signal there is its own kernel,
-    // the wait's registration and the scans.
-    assert_eq!(main, 20, "the scheduler observes the wait in a callee");
+    let (main, replay, observations) = scheduler_loads(&source, "s0");
+    assert_eq!(main, 2, "the scheduler observes the wait in a callee");
+    assert_eq!(replay, [5], "one replay of host writes");
     assert_eq!(observations, [1], "one callee observes the wait");
 }
 
@@ -998,9 +952,9 @@ fn observations_of_several_wait_sites_are_one_callee() {
         rises.join(" or "),
         falls.join(" or ")
     ));
-    let (main, observations) = scheduler_loads(&source, "s0");
-    // Without the callee the unit loads the signal 37 times.
-    assert_eq!(main, 31, "the scheduler observes the wait in a callee");
+    let (main, replay, observations) = scheduler_loads(&source, "s0");
+    assert_eq!(main, 3, "the scheduler observes the wait in a callee");
+    assert_eq!(replay, [6], "one replay of host writes");
     assert_eq!(
         observations,
         [2],

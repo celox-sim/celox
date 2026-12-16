@@ -2306,7 +2306,9 @@ impl InterpBackend {
                 std::time::Instant::now() < deadline,
                 "scheduler not published: {stats:?}"
             );
-            std::thread::yield_now();
+            // The worker owns compilation. Let it use the CPU even on
+            // runners where several tests share a single core.
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
 

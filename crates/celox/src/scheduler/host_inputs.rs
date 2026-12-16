@@ -47,62 +47,41 @@ fn filtered(wait: &Wait, signal: AbsoluteAddr) -> Wait {
     }
 }
 
-/// The instructions of a replay of host writes after a host service from
-/// which it is a callee of its own ([`replay_after_service`]). The call
-/// costs a few instructions at every replay, which an observer writing in
-/// every slot pays each cycle; a smaller replay is copied where it runs. A
-/// replay this large is mostly the targets of signals the host rarely writes.
-const OUTLINED_REPLAY_INSTRUCTIONS: usize = 16_384;
-
 pub(super) fn pending(g: &mut Generator<'_>) -> RegisterId {
     let pending = g.arena_header_load(offset_of!(ArenaHeader, host_entry));
     g.equals(pending, 1)
 }
 
-/// [`replay`] after a host service, whose call costs far more than a call
-/// of the replay: a replay of at least [`OUTLINED_REPLAY_INSTRUCTIONS`]
-/// instructions is then a callee of its own. It reads everything from the
-/// arena header and exits only on an internal error, so the places replaying
-/// the same waits after a service share one copy. The replay at a native
-/// entry, which runs whenever the host wrote before it, stays inline.
-pub(super) fn replay_after_service(
-    program: &LaidOutProgram,
-    g: &mut Generator<'_>,
-    checks: &[WaitCheck<'_>],
-) {
-    if signals(&program.runtime.runtime_schema).is_empty() {
-        return;
-    }
-    let callees = g
-        .outlined
-        .as_ref()
-        .is_some_and(|outlines| outlines.inline_budget.is_some());
-    let callee = callees
-        .then(|| g.unit_of(|g| replay(program, g, checks)))
-        .flatten()
-        .filter(|unit| {
-            instructions(unit)
-                .take(OUTLINED_REPLAY_INSTRUCTIONS)
-                .count()
-                == OUTLINED_REPLAY_INSTRUCTIONS
-        });
-    match callee {
-        Some(unit) => {
-            let previous = std::mem::replace(&mut g.role, "host-input replay".into());
-            g.call_outlined(&unit);
-            g.role = previous;
-        }
-        None => replay(program, g, checks),
-    }
-}
-
-/// Replay the host's writes: write each recorded value, check the waits it
-/// may wake and write its restore record.
+/// Entry and host services replay the same recorded writes. Large replays
+/// use a shared callee, including in the fully inlined hotspot tier. The
+/// callee takes all its inputs from the arena and state slots. Internal
+/// errors propagate to the caller. Keep small dispatches inline.
 pub(super) fn replay(program: &LaidOutProgram, g: &mut Generator<'_>, checks: &[WaitCheck<'_>]) {
     let sources = signals(&program.runtime.runtime_schema);
     if sources.is_empty() {
         return;
     }
+    if g.outlined.is_some()
+        && let Some(unit) = g.unit_of(|g| replay_writes(program, g, checks, &sources))
+        && instructions(&unit)
+            .nth(OUTLINE_MIN_INSTRUCTIONS - 1)
+            .is_some()
+    {
+        let previous = std::mem::replace(&mut g.role, "host-input replay".into());
+        g.call_outlined(&unit);
+        g.role = previous;
+    } else {
+        replay_writes(program, g, checks, &sources);
+    }
+}
+
+/// Write each recorded value, check the waits it may wake and restore it.
+fn replay_writes(
+    program: &LaidOutProgram,
+    g: &mut Generator<'_>,
+    checks: &[WaitCheck<'_>],
+    sources: &[AbsoluteAddr],
+) {
     let mut affected: HashMap<AbsoluteAddr, Vec<usize>> = HashMap::default();
     for (index, check) in checks.iter().enumerate() {
         let mut seen = HashSet::default();
@@ -135,7 +114,7 @@ pub(super) fn replay(program: &LaidOutProgram, g: &mut Generator<'_>, checks: &[
     let targets: Vec<_> = sources.iter().map(|_| g.b.new_block()).collect();
     let invalid = g.exit_block(SchedulerExit::Internal);
     g.dispatch_sites(id, &targets, invalid);
-    for (signal, block) in sources.into_iter().zip(targets) {
+    for (&signal, block) in sources.iter().zip(targets) {
         g.b.switch_to_block(block);
         let object = nba::writes::Object {
             signal,
