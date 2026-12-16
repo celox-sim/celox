@@ -429,6 +429,32 @@ const DISPLAYS: &str = r#"
         endmodule
     "#;
 
+#[test]
+fn inline_output_yields_at_records_interrupts_and_the_step_limit() {
+    let mut sim = Simulation::from_sv_sources(vec![(DISPLAYS, Path::new("top.sv"))], "Top")
+        .build_interpreter()
+        .unwrap();
+    assert_eq!(sim.run_slots_until_output(10, || true), Some(Ok(0)));
+    assert_eq!(sim.run_slots_until_output(0, || false), Some(Ok(0)));
+    let drain = sim.runtime_event_drain().unwrap();
+    assert!(sim.run_slots_until_output(10, || false).is_none());
+    drop(drain);
+    for n in 1..=40 {
+        let steps = sim.run_slots_until_output(100, || false).unwrap().unwrap();
+        assert!((1..=3).contains(&steps), "steps {steps}");
+        assert_eq!(sim.time(), 10 * n - 5);
+        // The same event is still waiting until the host takes it.
+        assert_eq!(sim.run_slots_until_output(100, || false), Some(Ok(0)));
+        let events = sim.drain_runtime_events();
+        let [crate::RuntimeEvent::Display { message }] = events.as_slice() else {
+            panic!("{events:?}");
+        };
+        assert_eq!(message, format!("n={n}").as_bytes());
+        assert_eq!(sim.run_slots_until_output(1, || false), Some(Ok(1)));
+        assert!(sim.drain_runtime_events().is_empty());
+    }
+}
+
 /// A drain on another thread that paces the simulation takes every
 /// event of runs of the compiled scheduler longer than the ring buffer.
 #[test]
