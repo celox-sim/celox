@@ -126,6 +126,12 @@ fn merged_arms((a, am): Word, (b, bm): Word) -> Word {
 }
 
 impl Eval<'_> {
+    // A condition is true if it contains any known one, even if another
+    // bit is X or Z. A wholly unknown condition takes the false arm.
+    pub(super) fn scalar_test(&self, e: &Expr) -> Option<bool> {
+        Some(truth(self.scalar(e)?) == ONE)
+    }
+
     // Never execute a call or consume a saved index while probing a
     // tree. The ordinary direct evaluator can still execute it once.
     pub(super) fn scalar(&self, e: &Expr) -> Option<Word> {
@@ -233,6 +239,11 @@ mod tests {
                 (spread(n & 7), spread(n >> 3))
             };
             for lhs in (0..64).map(pattern) {
+                assert_eq!(
+                    truth(lhs) == ONE,
+                    crate::interpreter::logic_truth(&value(lhs), width),
+                    "guard {lhs:?} at width {width}"
+                );
                 for op in [
                     UnaryOp::LogicNot,
                     UnaryOp::And,
