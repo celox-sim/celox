@@ -177,6 +177,18 @@ pub trait SimBackend {
         u64::MAX
     }
 
+    /// Run through repeated NBA suspensions up to the initial event
+    /// control. Stop as soon as batch.issue returns false. None leaves
+    /// the image and queue untouched.
+    #[doc(hidden)]
+    fn run_nba_batch(
+        &mut self,
+        _index: usize,
+        _batch: &mut crate::timing::NbaBatch<'_>,
+    ) -> Option<Result<(), SimulatorErrorCode>> {
+        None
+    }
+
     /// Run a static event loop from its sole wait back to the same wait.
     /// Only private samples and NBA operands may be written. Each set
     /// bit identifies one prepared update, in increasing issue order.

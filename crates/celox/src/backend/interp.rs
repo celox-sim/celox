@@ -2773,6 +2773,15 @@ impl SimBackend for InterpBackend {
     }
 
     #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+    fn run_nba_batch(
+        &mut self,
+        index: usize,
+        batch: &mut celox_runtime::timing::NbaBatch<'_>,
+    ) -> Option<Result<(), SimulatorErrorCode>> {
+        self.run_cached_batch(index, batch)
+    }
+
+    #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
     fn stage_wait_updates(&mut self, index: usize) -> Option<Result<u64, SimulatorErrorCode>> {
         self.run_staged_updates(index)
     }

@@ -147,6 +147,8 @@ enum Staged {
 }
 
 struct ProcessEntry {
+    #[cfg(target_arch = "x86_64")]
+    nba_loop: bool,
     // The scalar emitter only produces plain waits and sampled
     // assertions. Other entries can suspend at a host boundary.
     #[cfg(target_arch = "x86_64")]
@@ -154,6 +156,41 @@ struct ProcessEntry {
     code: Arc<HotspotCode>,
     #[cfg(target_arch = "x86_64")]
     assertion_resume: Option<usize>,
+}
+
+#[cfg(target_arch = "x86_64")]
+impl Kernel {
+    // Every continuation either yields an NBA or returns to the same
+    // event wait. Back edges keep the compiled loop counter and guard.
+    // The scheduler separately verifies that the writes are independent.
+    fn nba_loop(&self) -> bool {
+        let p = &self.process;
+        if !p.repeats
+            || p.waits.len() != 1
+            || p.program.is_some()
+            || p.frame.is_some()
+            || p.assertion
+            || p.deadline.is_some()
+            || p.kind != celox_design::ProcessKind::Regular
+            || self.nonblocking.is_empty()
+        {
+            return false;
+        }
+        let mut waited = false;
+        for action in &p.actions {
+            match action {
+                Action::Wait(0) if !waited => waited = true,
+                Action::Sample(..) => {}
+                Action::Assign(..)
+                | Action::IfFalse(..)
+                | Action::Jump(_)
+                | Action::Nonblocking(_, _, _, _, Sample::Fixed(0), None, false)
+                    if waited => {}
+                _ => return false,
+            }
+        }
+        waited
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -190,6 +227,8 @@ pub(crate) struct Units {
     // Only entries with no linked service table can run directly. Their
     // mapping and state requirements are immutable after publication.
     processes: Vec<Option<ProcessEntry>>,
+    #[cfg(all(test, target_arch = "x86_64"))]
+    nba_resumptions: usize,
     #[cfg(all(test, target_arch = "x86_64"))]
     scalar_processes: usize,
     #[cfg(all(test, target_arch = "x86_64"))]
@@ -1867,6 +1906,14 @@ impl InterpBackend {
     }
 
     #[cfg(all(test, target_arch = "x86_64"))]
+    pub(in crate::backend) fn nba_resumptions(&self) -> usize {
+        match self.direct_units.as_deref() {
+            Some(Compilation::Ready(units)) => units.nba_resumptions,
+            _ => 0,
+        }
+    }
+
+    #[cfg(all(test, target_arch = "x86_64"))]
     pub(in crate::backend) fn scalar_processes(&self) -> usize {
         match self.direct_units.as_deref() {
             Some(Compilation::Ready(units)) => units.scalar_processes,
@@ -1949,7 +1996,7 @@ impl InterpBackend {
         }
         if ran != 0 {
             units.poll_plan(runtime, program.comb_warmup);
-            runtime.run_cached_group(self.memory.len_words() * 8, ran.count_ones());
+            runtime.run_cached_group(self.memory.len_words() * 8, ran.count_ones().into());
             #[cfg(test)]
             if ran.count_ones() > 1 {
                 units.grouped_calls += ran.count_ones() as usize;
@@ -1983,6 +2030,63 @@ impl InterpBackend {
         let result = entry.code.run(self.memory.as_mut_slice());
         if result.is_err() {
             program.cache.invalidate();
+        }
+        Some(result)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(in crate::backend::interp) fn run_cached_batch(
+        &mut self,
+        index: usize,
+        batch: &mut celox_runtime::timing::NbaBatch<'_>,
+    ) -> Option<Exec> {
+        let Compilation::Ready(units) = self.direct_units.as_deref_mut()? else {
+            return None;
+        };
+        let entry = units.processes.get(index)?.as_ref()?;
+        if !entry.nba_loop || self.layout.trace.is_some() || self.layout.settle.is_some() {
+            return None;
+        }
+        let code = entry.code.clone();
+        let program = self.direct.as_mut()?;
+        let kernel = &program.kernels[index];
+        let (status, delay) = (kernel.status, kernel.delay);
+        let size = self.memory.len_words() * 8;
+        let runtime = self.hotspots.as_mut()?;
+        units.poll_plan(runtime, program.comb_warmup);
+        program.cache.process(index);
+        let result = loop {
+            if let Err(error) = code.run(self.memory.as_mut_slice()) {
+                break Err(error);
+            }
+            match ProcessStatus::from_code(self.get_as(status)) {
+                Some(ProcessStatus::Wait) => break Ok(()),
+                Some(ProcessStatus::Nba) => {
+                    let site = self.get_as::<u64>(delay) as usize;
+                    match batch.issue(self, site) {
+                        Ok(true) => continue,
+                        Ok(false) => break Ok(()),
+                        Err(error) => break Err(error),
+                    }
+                }
+                _ => break Err(SimulatorErrorCode::InternalError),
+            }
+        };
+        if result.is_err() {
+            self.direct
+                .as_mut()
+                .expect("bound program")
+                .cache
+                .invalidate();
+        }
+        let calls = batch.invocations();
+        self.hotspots
+            .as_mut()
+            .expect("bound runtime")
+            .run_cached_group(size, calls);
+        #[cfg(test)]
+        if let Some(Compilation::Ready(units)) = self.direct_units.as_deref_mut() {
+            units.nba_resumptions += (calls - 1) as usize;
         }
         Some(result)
     }
@@ -2092,6 +2196,7 @@ impl InterpBackend {
                 units.processes.resize_with(id + 1, || None);
             }
             let entry = ProcessEntry {
+                nba_loop: false,
                 scalar: true,
                 code: code.clone(),
                 assertion_resume,
@@ -2205,6 +2310,8 @@ impl InterpBackend {
                     units.processes.resize_with(id + 1, || None);
                 }
                 units.processes[id] = Some(ProcessEntry {
+                    #[cfg(target_arch = "x86_64")]
+                    nba_loop: program.kernels.get(id).is_some_and(Kernel::nba_loop),
                     #[cfg(target_arch = "x86_64")]
                     scalar: false,
                     code: code.clone(),

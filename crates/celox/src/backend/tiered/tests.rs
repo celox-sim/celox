@@ -5467,3 +5467,92 @@ fn direct_sparse_ready_groups_stop_at_reports_and_writers() {
         reference.restore(&plain).unwrap();
     }
 }
+
+#[test]
+#[cfg(target_arch = "x86_64")]
+fn direct_sparse_nba_loop_keeps_positions_order_and_budget() {
+    let mut source = String::from(
+        "`timescale 1ns/1ns
+        module Top(input logic cold, input logic [7:0] d, output logic [7:0] q);
+          bit clk;
+          integer i;
+          always #1 clk = ~clk;
+          always @(posedge clk) begin
+            for (i = 0; i < 8; i = i + 1) begin
+              if (d[i]) q[i] <= ~d[i];
+              else q[i] <= d[i];
+            end
+            q[2:1] <= d[2:1];
+          end ",
+    );
+    for i in 0..4096 {
+        source.push_str(&format!("wire w{i} = ~cold;"));
+    }
+    for i in 0..64 {
+        source.push_str(&format!(
+            "bit r{i}; initial begin @(posedge cold); r{i}=1; end "
+        ));
+    }
+    source.push_str("endmodule");
+    let make = || {
+        crate::Simulation::from_sv_sources(
+            vec![(source.as_str(), std::path::Path::new("nba_loop.sv"))],
+            "Top",
+        )
+        .four_state(true)
+    };
+    let mut sim = make().build_tiered().unwrap();
+    let mut reference = make().build_interpreter().unwrap();
+    let calls = |sim: &crate::Simulation<TieredBackend>| {
+        let Phase::Interpreting(Some(interp)) = &sim.simulator.backend.phase else {
+            panic!("expected sparse scheduler");
+        };
+        interp.nba_resumptions()
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let mut time = 0u64;
+    while calls(&sim) < 9 {
+        time += 8;
+        sim.run_until(time).unwrap();
+        reference.run_until(time).unwrap();
+        assert!(
+            time < 100000 && std::time::Instant::now() < deadline,
+            "{:?}",
+            sim.hotspot_stats()
+        );
+    }
+    let saved = sim.checkpoint().unwrap();
+    let plain = reference.checkpoint().unwrap();
+
+    for (data, mask) in [(0x3cu8, 0u8), (0xa5, 0xf0), (0, 0x0f), (0xff, 0x55)] {
+        let before = calls(&sim);
+        sim.simulator
+            .set_four_state(sim.signal("d"), data.into(), mask.into());
+        reference
+            .simulator
+            .set_four_state(reference.signal("d"), data.into(), mask.into());
+        sim.run_until(time + 2).unwrap();
+        reference.run_until(time + 2).unwrap();
+        assert_eq!(calls(&sim), before + 9);
+        assert_eq!(
+            sim.get_four_state(sim.signal("q")),
+            reference.get_four_state(reference.signal("q"))
+        );
+        assert_eq!(sim.simulator.get_as::<u32>(sim.signal("i")), 8);
+        sim.restore(&saved).unwrap();
+        reference.restore(&plain).unwrap();
+    }
+    // The three static sites produce nine suspensions. Stop on the
+    // same return as the interpreter even when the budget runs out.
+    sim.state.set_slot_budgets(1024, 4);
+    reference.state.set_slot_budgets(1024, 4);
+    let before = calls(&sim);
+    let error = sim.run_until(time + 2).unwrap_err();
+    let expected = reference.run_until(time + 2).unwrap_err();
+    assert_eq!(error.to_string(), expected.to_string());
+    assert!(calls(&sim) > before && calls(&sim) <= before + 4);
+    assert_eq!(
+        sim.get_four_state(sim.signal("i")),
+        reference.get_four_state(reference.signal("i"))
+    );
+}
