@@ -2293,17 +2293,31 @@ impl InterpBackend {
         while bits != 0 {
             let bit = bits.trailing_zeros() as usize;
             let id = base + bit;
-            // The single-process path owns first-use compilation.
-            let Some(Staged::Ready(code)) = units.staged.get(id) else {
-                break;
+            // Only the individual process path admits a cold entry.
+            // An intervening scalar root has no private sites. The
+            // scheduler will handle its wait or assertion yield.
+            let (code, delay) = if let Some(Staged::Ready(code)) = units.staged.get(id) {
+                let kernel = &program.kernels[id];
+                if !kernel.at_staged_wait(self.memory.as_slice()) {
+                    break;
+                }
+                (code, Some(kernel.delay))
+            } else {
+                let Some(Some(entry)) = units.processes.get(id) else {
+                    break;
+                };
+                if !entry.scalar || entry.report_pending(self.memory.as_slice()) {
+                    break;
+                }
+                (&entry.code, None)
             };
-            let kernel = &program.kernels[id];
-            if !kernel.at_staged_wait(self.memory.as_slice()) {
-                break;
-            }
             program.cache.process(id);
             let result = code.run(self.memory.as_mut_slice());
-            sites[bit] = take_staged_sites(&mut self.memory, kernel.delay);
+            sites[bit] = delay.map_or(0, |delay| take_staged_sites(&mut self.memory, delay));
+            #[cfg(test)]
+            if delay.is_some() {
+                units.staged_calls += 1;
+            }
             if let Err(error) = result {
                 program.cache.invalidate();
                 return Err(error);
@@ -2315,11 +2329,8 @@ impl InterpBackend {
             units.poll_plan(runtime, program.comb_warmup);
             runtime.run_cached_group(self.memory.len_words() * 8, ran.count_ones().into());
             #[cfg(test)]
-            {
-                units.staged_calls += ran.count_ones() as usize;
-                if ran.count_ones() > 1 {
-                    units.grouped_calls += ran.count_ones() as usize;
-                }
+            if ran.count_ones() > 1 {
+                units.grouped_calls += ran.count_ones() as usize;
             }
         }
         Ok(ran)
