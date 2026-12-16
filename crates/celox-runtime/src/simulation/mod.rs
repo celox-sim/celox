@@ -166,6 +166,9 @@ pub struct SimulationState<B: SimBackend> {
     /// Last sampled edge level of each event, indexed by event ID. The
     /// value and unknown bits are read and updated together on each sample.
     last_levels: Vec<u8>,
+    /// Exact bytes of a scan that matched every domain counter. Discard
+    /// when the baselines change, including on scheduler or state restore.
+    quiet_counters: Vec<u8>,
     /// The design keeps unknown bits, so edges follow the four-state rows
     /// of IEEE 1800-2023 Table 9-2.
     four_state: bool,
@@ -298,6 +301,7 @@ impl<B: SimBackend> SimulationState<B> {
         let mut state = Self {
             scheduler: Scheduler::new(),
             last_levels: vec![0; backend.num_events()],
+            quiet_counters: Vec::new(),
             four_state: backend.layout().four_state,
             process_wakeups: (0..model.processes.len())
                 .filter(|&index| {
