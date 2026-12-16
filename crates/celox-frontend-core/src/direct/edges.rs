@@ -756,7 +756,14 @@ mod tests {
     fn clock_batches_keep_their_own_settled_driver() {
         use crate::direct::{Action, Process};
 
-        for (process_count, samples) in [(1, 256), (64, 1), (64, 256)] {
+        for (process_count, samples, expected, drivers) in [
+            (1, 1024, [1; 9], 1),
+            (64, 1, [1; 9], 1),
+            (64, 256, [1; 9], 1),
+            // Four siblings exactly fill the 4096-sample budget.
+            (64, 1024, [1, 1, 1, 1, 5, 5, 5, 5, 9], 3),
+            (64, 1025, [1, 1, 1, 4, 4, 4, 7, 7, 7], 3),
+        ] {
             let mut plan = plan(20);
             plan.instances.push(super::super::Instance {
                 path: vec![("child".into(), 0)],
@@ -784,11 +791,6 @@ mod tests {
                 waits: vec![],
             }));
             plan.forward_private_wires();
-            let expected = if process_count == 1 || samples == 1 {
-                [1; 9]
-            } else {
-                [1, 1, 1, 1, 5, 5, 5, 5, 9]
-            };
             for (index, (clock, _)) in plan.ff.iter().enumerate() {
                 assert_eq!(*clock, expected[index]);
                 let signal = index + 1;
@@ -799,14 +801,7 @@ mod tests {
                         .any(|s| matches!(s, Stmt::Assign(i, _) if i==clock))
                 );
             }
-            assert_eq!(
-                plan.comb.len(),
-                if process_count == 1 || samples == 1 {
-                    1
-                } else {
-                    3
-                }
-            );
+            assert_eq!(plan.comb.len(), drivers);
         }
     }
 
