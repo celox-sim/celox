@@ -242,6 +242,7 @@ impl CallSites for Item {
             blocks: _,
             unnamed_scope_len: _,
             nested_blocks: _,
+            indices_only: _,
         } = self;
         for value in literals.values() {
             value.call_sites(visit);
