@@ -4,12 +4,12 @@
 use super::*;
 
 pub(in crate::backend::interp::direct::jit) fn compile(
-    p: &Program,
-    id: usize,
+    k: &Kernel,
+    signals: &[SignalRef],
+    observer: &Observer,
     size: usize,
 ) -> Option<HotspotCode> {
-    let k = p.kernels.get(id)?;
-    if k.loop_count.is_some() || !p.rearms_first_wait(id) {
+    if k.loop_count.is_some() || !k.rearms_first_wait() {
         return None;
     }
     let actions = &k.process.actions;
@@ -33,7 +33,7 @@ pub(in crate::backend::interp::direct::jit) fn compile(
     ));
     let expression = |expr: &Expr| {
         let mut e = Expression {
-            signals: &p.signals,
+            signals,
             ops: Vec::with_capacity(12),
         };
         e.expression(expr, 0)?;
@@ -47,12 +47,12 @@ pub(in crate::backend::interp::direct::jit) fn compile(
     };
     for action in actions[wait + 1..].iter().chain(&actions[..wait]) {
         let step = match action {
-            Action::Assign(i, e) => write(e, destination(&p.signals, *i, &p.observer)?)?,
+            Action::Assign(i, e) => write(e, destination(signals, *i, observer)?)?,
             Action::Execute(Stmt::Store(i, pos, width, e)) if *width == e.width => {
-                slice(&p.signals, &p.observer, *i, pos, *width, expression(e)?)?
+                slice(signals, observer, *i, pos, *width, expression(e)?)?
             }
             // Sampling a baseline must not publish a value change.
-            Action::Sample(i, e) => write(e, plain(*p.signals.get(*i)?)?)?,
+            Action::Sample(i, e) => write(e, plain(*signals.get(*i)?)?)?,
             Action::Jump(to) if *to <= actions.len() => Step::Jump(to.checked_sub(wait)?),
             Action::IfFalse(e, to) if *to <= actions.len() => {
                 Step::Unless(expression(e)?, to.checked_sub(wait)?)

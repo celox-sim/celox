@@ -133,7 +133,7 @@ struct Sparse {
     #[cfg(target_arch = "x86_64")]
     tried_scalar: crate::HashSet<EntryKey>,
     #[cfg(target_arch = "x86_64")]
-    warmup: warmup::Edges,
+    warmup: warmup::Entries,
     pending: Option<std::sync::mpsc::Receiver<Units>>,
 }
 
@@ -1852,7 +1852,10 @@ impl InterpBackend {
                             #[cfg(target_arch = "x86_64")]
                             tried_scalar: Default::default(),
                             #[cfg(target_arch = "x86_64")]
-                            warmup: warmup.as_ref().map(|w| w.edges.clone()).unwrap_or_default(),
+                            warmup: warmup
+                                .as_ref()
+                                .map(|w| w.entries.clone())
+                                .unwrap_or_default(),
                             pending: None,
                         })),
                         ..Units::default()
@@ -2183,8 +2186,14 @@ impl InterpBackend {
             && let Some(sparse) = units.sparse.as_mut()
             && !sparse.requested.contains(&key)
             && sparse.tried_scalar.insert(key)
-            && let Some([code]) = runtime.compile_scalars(size, || {
-                Some([driver::process(program, id, size).or_else(|| {
+            && let Some([code]) = sparse.warmup.processes.admit(id, runtime, size, || {
+                Some([driver::process(
+                    program.kernels.get(id)?,
+                    &program.signals,
+                    &program.observer,
+                    size,
+                )
+                .or_else(|| {
                     let code = driver::assertion(program, id, size)?;
                     assertion_resume = Some(program.kernels[id].resume.offset);
                     Some(code)
@@ -2223,7 +2232,7 @@ impl InterpBackend {
             && !sparse.requested.contains(&key)
             && sparse.tried_scalar.insert(key)
             && let Some(slots) = sparse.job.source.shadows.get(id)
-            && let Some([sample, publish]) = sparse.warmup.admit(id, runtime, size, || {
+            && let Some([sample, publish]) = sparse.warmup.edges.admit(id, runtime, size, || {
                 driver::edge(
                     &program.signals,
                     &program.observer,

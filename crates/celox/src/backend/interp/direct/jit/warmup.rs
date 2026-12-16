@@ -1,4 +1,4 @@
-//! Prepare scalar clock entries on the existing JIT worker after the
+//! Prepare scalar clock and process entries on the existing JIT worker after the
 //! sparse plan is live. The simulation thread owns admission, including
 //! the code budget, slot bounds and pairing of sample with publication.
 use super::*;
@@ -8,47 +8,82 @@ use std::time::{Duration, Instant};
 // before a large number of tiny domains can delay demand compilation.
 const MAX_DOMAINS: usize = 256;
 const MAX_BYTES: usize = 4 * 1024 * 1024;
-type Pair = [HotspotCode; 2];
+const MAX_PROCESSES: usize = 2048;
 
 #[derive(Default)]
-enum Slot {
+enum Slot<const N: usize> {
     #[default]
     Cold,
-    Prepared(Option<Box<Pair>>, Duration),
+    Prepared(Option<Box<[HotspotCode; N]>>, Duration),
     Claimed,
 }
 
 #[expect(
     clippy::disallowed_types,
-    reason = "the JIT worker and simulation thread exchange ownership of each unpublished pair"
+    reason = "the JIT worker and simulation thread exchange ownership of each unpublished entry"
 )]
-type SharedSlot = std::sync::Mutex<Slot>;
+type SharedSlot<const N: usize> = std::sync::Mutex<Slot<N>>;
 
 #[derive(Clone, Default)]
-pub(super) struct Edges(Arc<[SharedSlot]>);
+pub(super) struct Entries {
+    pub(super) edges: Slots<2>,
+    pub(super) processes: Slots<1>,
+}
 
-impl Edges {
+#[derive(Clone, Default)]
+pub(super) struct Slots<const N: usize>(Arc<[SharedSlot<N>]>);
+
+impl<const N: usize> Slots<N> {
+    fn new(count: usize) -> Self {
+        Self((0..count).map(|_| SharedSlot::default()).collect())
+    }
+
+    fn prepare(
+        slot: &SharedSlot<N>,
+        bytes: &mut usize,
+        compile: impl FnOnce() -> Option<[HotspotCode; N]>,
+    ) {
+        if !matches!(*slot.lock().unwrap(), Slot::Cold) {
+            return;
+        }
+        let start = Instant::now();
+        let code = compile();
+        let elapsed = start.elapsed();
+        if let Some(group) = &code {
+            for member in group {
+                *bytes = bytes.saturating_add(member.code_size);
+            }
+            if *bytes > MAX_BYTES {
+                return;
+            }
+        }
+        let mut next = slot.lock().unwrap();
+        if matches!(*next, Slot::Cold) {
+            *next = Slot::Prepared(code.map(Box::new), elapsed);
+        }
+    }
+
     pub(super) fn admit(
         &self,
         id: usize,
         runtime: &mut HotspotRuntime,
         size: usize,
-        compile: impl FnOnce() -> Option<Pair>,
-    ) -> Option<[Arc<HotspotCode>; 2]> {
+        compile: impl FnOnce() -> Option<[HotspotCode; N]>,
+    ) -> Option<[Arc<HotspotCode>; N]> {
         // Never hold the lock across compilation. If demand catches up,
-        // the worker discards its result and moves on to the next domain.
+        // the worker discards its result and moves on to the next entry.
         if let Some(slot) = self.0.get(id)
             && let Slot::Prepared(code, elapsed) =
                 std::mem::replace(&mut *slot.lock().unwrap(), Slot::Claimed)
         {
-            return runtime.admit_scalars(size, code.map(|pair| *pair), elapsed);
+            return runtime.admit_scalars(size, code.map(|group| *group), elapsed);
         }
         runtime.compile_scalars(size, compile)
     }
 }
 
 pub(super) struct Inputs {
-    pub(super) edges: Edges,
+    pub(super) entries: Entries,
     signals: Arc<Vec<SignalRef>>,
     masks: Vec<Vec<usize>>,
     size: usize,
@@ -58,7 +93,10 @@ impl Inputs {
     pub(super) fn new(program: &Program, size: usize) -> Self {
         let count = program.domains.len().min(MAX_DOMAINS);
         Self {
-            edges: Edges((0..count).map(|_| SharedSlot::default()).collect()),
+            entries: Entries {
+                edges: Slots::new(count),
+                processes: Slots::new(program.kernels.len().min(MAX_PROCESSES)),
+            },
             signals: program.signals.clone(),
             masks: (0..count)
                 .map(|i| program.cache.masks(i).to_vec())
@@ -74,39 +112,46 @@ impl Inputs {
         cancel: &crate::backend::compile_cancel::CompileCancel,
     ) {
         let mut bytes = 0;
-        for (id, slot) in self.edges.0.iter().enumerate() {
+        for (id, slot) in self.entries.edges.0.iter().enumerate() {
             if bytes >= MAX_BYTES || cancel.is_cancelled() {
                 break;
             }
             let Some(slots) = job.source.shadows.get(id) else {
                 continue;
             };
-            if slots.is_empty() || !matches!(*slot.lock().unwrap(), Slot::Cold) {
+            if !slots.is_empty() {
+                Slots::prepare(slot, &mut bytes, || {
+                    driver::edge(
+                        &self.signals,
+                        &job.observer,
+                        &job.domains[id],
+                        &self.masks[id],
+                        slots,
+                        layout,
+                        self.size,
+                    )
+                });
+            }
+        }
+        // Reuse the worker once the clock entries are ready. Processes
+        // use the same speculation budget and are charged only at demand.
+        for (slot, kernel) in self.entries.processes.0.iter().zip(job.kernels.iter()) {
+            if bytes >= MAX_BYTES || cancel.is_cancelled() {
+                break;
+            }
+            // Assertions have a distinct emitter and a resume marker.
+            // Leave that decision to the scheduler on first use.
+            if kernel.process.assertion {
                 continue;
             }
-            let start = Instant::now();
-            let pair = driver::edge(
-                &self.signals,
-                &job.observer,
-                &job.domains[id],
-                &self.masks[id],
-                slots,
-                layout,
-                self.size,
-            );
-            let elapsed = start.elapsed();
-            if let Some(pair) = &pair {
-                bytes = pair
-                    .iter()
-                    .fold(bytes, |total, code| total.saturating_add(code.code_size));
-                if bytes > MAX_BYTES {
-                    break;
-                }
-            }
-            let mut slot = slot.lock().unwrap();
-            if matches!(*slot, Slot::Cold) {
-                *slot = Slot::Prepared(pair.map(Box::new), elapsed);
-            }
+            Slots::prepare(slot, &mut bytes, || {
+                Some([driver::process(
+                    kernel,
+                    &self.signals,
+                    &job.observer,
+                    self.size,
+                )?])
+            });
         }
     }
 }
@@ -116,6 +161,64 @@ mod tests {
     use super::*;
     use crate::backend::native::scalar_driver::block::Step;
     use crate::backend::native::scalar_driver::{Operation, Output};
+
+    const SIZE: usize = 4096;
+    fn code() -> HotspotCode {
+        HotspotCode::scalar_block(
+            &[Step::Write(
+                vec![Operation::Constant(1, 0)],
+                Output {
+                    offset: 2048,
+                    width: 1,
+                    four_state: false,
+                    changes: None,
+                    rises: None,
+                    falls: None,
+                },
+            )],
+            SIZE,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn direct_sparse_warmup_rechecks_ownership_after_preparing_a_process() {
+        let sim = crate::SimulatorBuilder::<crate::Simulator>::new(
+            "module Top (a: input logic, q: output logic) { assign q = a; }",
+            "Top",
+        )
+        .build_interpreter()
+        .unwrap();
+        let mut runtime =
+            HotspotRuntime::new(sim.backend.layout(), &SimulatorOptions::default()).unwrap();
+        let size = SIZE;
+        let processes = Slots::<1>::new(4);
+        let mut bytes = 0;
+        Slots::prepare(&processes.0[0], &mut bytes, || Some([code()]));
+        assert!(bytes > 0);
+        assert!(
+            processes
+                .admit(0, &mut runtime, size, || unreachable!())
+                .is_some()
+        );
+        assert_eq!(runtime.stats().compiled_entries, 1);
+        // The worker can race with a claim on another thread. Check that a
+        // late result cannot replace a slot the simulator already claimed.
+        Slots::prepare(&processes.0[1], &mut bytes, || {
+            assert!(processes.admit(1, &mut runtime, size, || None).is_none());
+            Some([code()])
+        });
+        assert!(matches!(*processes.0[1].lock().unwrap(), Slot::Claimed));
+        Slots::prepare(&processes.0[2], &mut bytes, || None);
+        assert!(
+            processes
+                .admit(2, &mut runtime, size, || unreachable!())
+                .is_none()
+        );
+        let mut used = MAX_BYTES - 1;
+        Slots::prepare(&processes.0[3], &mut used, || Some([code()]));
+        assert!(matches!(*processes.0[3].lock().unwrap(), Slot::Cold));
+    }
 
     #[test]
     fn direct_sparse_warmup_claims_whole_pairs_with_the_current_budget() {
@@ -127,31 +230,14 @@ mod tests {
         .unwrap();
         let mut runtime =
             HotspotRuntime::new(sim.backend.layout(), &SimulatorOptions::default()).unwrap();
-        let size = 4096;
-        let code = || {
-            HotspotCode::scalar_block(
-                &[Step::Write(
-                    vec![Operation::Constant(1, 0)],
-                    Output {
-                        offset: 2048,
-                        width: 1,
-                        four_state: false,
-                        changes: None,
-                        rises: None,
-                        falls: None,
-                    },
-                )],
-                size,
-            )
-            .unwrap()
-        };
+        let size = SIZE;
         let slot = || {
             SharedSlot::new(Slot::Prepared(
                 Some(Box::new([code(), code()])),
                 Duration::from_micros(5),
             ))
         };
-        let edges = Edges(Arc::from([slot(), slot(), slot(), SharedSlot::default()]));
+        let edges = Slots(Arc::from([slot(), slot(), slot(), SharedSlot::default()]));
         assert!(
             edges
                 .admit(0, &mut runtime, size, || unreachable!())
