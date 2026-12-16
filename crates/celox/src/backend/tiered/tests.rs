@@ -3771,6 +3771,41 @@ fn check_wait_width(high_bit: usize) {
 }
 
 #[test]
+fn direct_counted_domains_detect_pulses_after_quiet_scans_and_restore() {
+    let mut source = String::from("`timescale 1ns/1ns\nmodule Top;");
+    // Each pulse ends at its old level. Its counter is the only record
+    // of the edge when the domain samples, even after idle rounds.
+    for i in 0..64 {
+        let period = 2 + i % 5;
+        source.push_str(&format!(
+            "bit clk{i}; bit [7:0] q{i};
+             initial forever begin #{period}; clk{i} = 1; clk{i} = 0; end
+             always_ff @(posedge clk{i}) q{i} <= q{i} + 8'd1; "
+        ));
+    }
+    source.push_str("endmodule");
+    for four_state in [false, true] {
+        let mut sim = crate::Simulation::from_sv_sources(
+            vec![(source.as_str(), std::path::Path::new("counters.sv"))],
+            "Top",
+        )
+        .four_state(four_state)
+        .build_interpreter()
+        .unwrap();
+        sim.run_until(5).unwrap();
+        let saved = sim.checkpoint().unwrap();
+        for _ in 0..2 {
+            sim.run_until(19).unwrap();
+            for i in 0..64 {
+                let expected: u8 = 19 / (2 + i % 5);
+                assert_eq!(sim.get(sim.signal(&format!("q{i}"))), expected.into());
+            }
+            sim.restore(&saved).unwrap();
+        }
+    }
+}
+
+#[test]
 fn direct_wait_scan_rearms_shared_edges_after_checkpoint_restore() {
     for count in [8, 70] {
         let mut source =

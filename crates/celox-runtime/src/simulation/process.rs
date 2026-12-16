@@ -89,6 +89,7 @@ impl<B: SimBackend> SimulationState<B> {
             }
         }
         executor.prime_declaration_startup()?;
+        self.quiet_counters.clear();
         self.synchronize_event_values(executor.backend());
         for (saved, counted) in self
             .process_state
