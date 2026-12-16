@@ -394,7 +394,7 @@ impl<'a> Hierarchy<'a> {
                 return Ok(None);
             };
             if !analyzed
-                .source
+                .parsed()
                 .subroutine_names(&analyzed.name, &analyzed.packages)
                 .contains(name)
             {
@@ -674,7 +674,7 @@ pub(super) fn resolve(
     let mut references = Vec::new();
     let mut calls = Vec::new();
     for components in analyzed
-        .source
+        .parsed()
         .hierarchical_names(&analyzed.name, &analyzed.packages)
     {
         // The scan also finds names in inactive generate branches. A name
@@ -690,7 +690,7 @@ pub(super) fn resolve(
     // stands for its names with each element index the design has, so that
     // the analysis does not stop at each in turn.
     for pattern in analyzed
-        .source
+        .parsed()
         .hierarchical_name_patterns(&analyzed.name, &analyzed.packages)
     {
         for components in expand_pattern(hierarchy, &pattern) {
