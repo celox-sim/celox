@@ -1,0 +1,379 @@
+//! Bind fixed-width, side-effect-free assignments directly from the
+//! source expressions. Resolve selections once and keep each driver's
+//! reads and operations together for the interpreter's sparse passes.
+use super::*;
+
+#[derive(Clone, Copy)]
+enum Step {
+    // Byte address, distance to the mask plane (zero for a two-state
+    // signal), starting bit in the byte, and number of bits.
+    Read(u32, u32, u8, u8),
+    Constant(u32, u32),
+    Unary(u8, u8, u8, bool),
+    Binary(BinaryOp, u8, u8),
+    Select(u8, u8),
+    Concat(u8),
+    Mux,
+}
+
+// UnaryOp can also hold full-width float conversion parameters. Index
+// only the integer operations so a read or constant stays small.
+const UNARY: [UnaryOp; 7] = [
+    UnaryOp::Ident,
+    UnaryOp::ToTwoState,
+    UnaryOp::BitNot,
+    UnaryOp::LogicNot,
+    UnaryOp::And,
+    UnaryOp::Or,
+    UnaryOp::Xor,
+];
+
+#[derive(Clone, Copy, Default)]
+struct Assignment {
+    start: u32,
+    target: u32,
+    length: u16,
+    observed: bool,
+}
+
+#[derive(Default)]
+pub(in super::super) struct Assignments {
+    entries: Vec<Assignment>,
+    steps: Vec<Step>,
+    stack: Vec<Word>,
+}
+
+struct Binder<'a> {
+    signals: &'a [SignalRef],
+    steps: &'a mut Vec<Step>,
+}
+impl Binder<'_> {
+    fn read(&mut self, id: usize, total: usize, lsb: usize, width: usize) -> Option<()> {
+        let source = self.signals[id];
+        if source.width != total {
+            return None;
+        }
+        let (lane, bit, plane) = locate_lane(source, lsb, width)?;
+        let offset = u32::try_from(lane.offset + bit / 8).ok()?;
+        let distance = if lane.is_4state {
+            u32::try_from(plane).ok()?
+        } else {
+            0
+        };
+        self.steps
+            .push(Step::Read(offset, distance, (bit % 8) as u8, width as u8));
+        Some(())
+    }
+    // An expression contributes one value. Each level saves at most two
+    // operands (the condition and true arm of a mux). Fold concatenations
+    // left to right so their length does not increase the stack bound.
+    const DEPTH: usize = 32;
+    fn expr(&mut self, e: &Expr, depth: usize) -> Option<()> {
+        let width = e.width;
+        if !(1..=64).contains(&width) || depth == Self::DEPTH {
+            return None;
+        }
+        let w = width as u8;
+        let step = match &e.op {
+            Op::Read(i) => return self.read(*i, width, 0, width),
+            Op::Select(src, bit) if bit.checked_add(width)? <= src.width => {
+                if let Op::Read(i) = src.op {
+                    return self.read(i, src.width, *bit, width);
+                }
+                self.expr(src, depth + 1)?;
+                Step::Select(*bit as u8, w)
+            }
+            Op::Const(bits, mask) => {
+                let keep = narrow_mask(width) as u32;
+                Step::Constant(bits.to_u32()? & keep, mask.to_u32()? & keep)
+            }
+            Op::Unary(op, a) => {
+                self.expr(a, depth + 1)?;
+                if *op == UnaryOp::Ident && width == a.width {
+                    return Some(());
+                }
+                let index = UNARY.iter().position(|candidate| candidate == op)?;
+                unary(*op, ZERO, a.width, width, e.signed)?;
+                Step::Unary(index as u8, a.width as u8, w, e.signed)
+            }
+            Op::Binary(op, a, b) if a.width == b.width => {
+                // Both inputs must bind, even for short-circuit operators.
+                self.expr(a, depth + 1)?;
+                self.expr(b, depth + 1)?;
+                let op = match op {
+                    BinaryOp::LogicOr if width == 1 && a.width == 1 => BinaryOp::Or,
+                    BinaryOp::LogicAnd if width == 1 && a.width == 1 => BinaryOp::And,
+                    _ => *op,
+                };
+                binary(op, ZERO, ZERO, a.width, width)?;
+                Step::Binary(op, a.width as u8, w)
+            }
+            Op::Mux(test, yes, no) if yes.width == width && no.width == width => {
+                self.expr(test, depth + 1)?;
+                self.expr(yes, depth + 1)?;
+                self.expr(no, depth + 1)?;
+                Step::Mux
+            }
+            Op::Concat(parts) => {
+                let mut total = 0;
+                for part in parts {
+                    self.expr(part, depth + 1)?;
+                    if total != 0 {
+                        self.steps.push(Step::Concat(part.width as u8));
+                    }
+                    total += part.width;
+                    if total > width {
+                        return None;
+                    }
+                }
+                return (total == width).then_some(());
+            }
+            _ => return None,
+        };
+        self.steps.push(step);
+        Some(())
+    }
+
+    fn assignment(&mut self, stmt: &Stmt, observer: &Observer) -> Option<Assignment> {
+        let Stmt::Assign(i, e) = stmt else {
+            return None;
+        };
+        let target = self.signals[*i];
+        if e.width != target.width || target.array_layout.is_some() {
+            return None;
+        }
+        let start = self.steps.len();
+        self.expr(e, 0)?;
+        Some(Assignment {
+            start: u32::try_from(start).ok()?,
+            length: u16::try_from(self.steps.len() - start).ok()?,
+            target: u32::try_from(*i).ok()?,
+            observed: observer.observed(*i),
+        })
+    }
+}
+
+impl Assignments {
+    pub(in super::super) fn bind(
+        body: &[Stmt],
+        signals: &[SignalRef],
+        observer: &Observer,
+        copied: impl Fn(usize) -> bool,
+    ) -> Self {
+        let mut steps = Vec::new();
+        let entries = body
+            .iter()
+            .enumerate()
+            .map(|(i, stmt)| {
+                let start = steps.len();
+                if !copied(i)
+                    && !observer.sensitive(i)
+                    && let Some(entry) = (Binder {
+                        signals,
+                        steps: &mut steps,
+                    })
+                    .assignment(stmt, observer)
+                {
+                    entry
+                } else {
+                    steps.truncate(start);
+                    Assignment::default()
+                }
+            })
+            .collect();
+        Self {
+            entries,
+            steps,
+            stack: vec![ZERO; Binder::DEPTH * 2],
+        }
+    }
+
+    pub(in super::super) fn run(&mut self, index: usize, eval: &mut Eval<'_>) -> bool {
+        let Some(entry) = self.entries.get(index) else {
+            return false;
+        };
+        if entry.length == 0 {
+            return false;
+        }
+        let start = entry.start as usize;
+        let steps = &self.steps[start..start + usize::from(entry.length)];
+        let value = evaluate(steps, eval.backend.memory.as_slice(), &mut self.stack);
+        let i = entry.target as usize;
+        let target = eval.signals[i];
+        if entry.observed {
+            let old = read_lane(eval.backend, target, 0, target.width).expect("bound assignment");
+            let new = if target.is_4state {
+                value
+            } else {
+                (value.0 & !value.1, 0)
+            };
+            eval.put_lane(target, new.0, new.1);
+            eval.observer.after_word(eval.backend, i, old, new);
+        } else {
+            eval.put_lane(target, value.0, value.1);
+        }
+        true
+    }
+}
+
+fn evaluate(steps: &[Step], image: &[u64], stack: &mut [Word]) -> Word {
+    let mut top = 0;
+    for &step in steps {
+        let next = match step {
+            Step::Read(byte, plane, bit, width) => {
+                let byte = byte as usize;
+                let read =
+                    |offset| read_lane_plane(image, offset, usize::from(bit), usize::from(width));
+                (
+                    read(byte),
+                    if plane == 0 {
+                        0
+                    } else {
+                        read(byte + plane as usize)
+                    },
+                )
+            }
+            Step::Constant(bits, mask) => (u64::from(bits), u64::from(mask)),
+            Step::Unary(op, a, w, signed) => {
+                top -= 1;
+                unary(
+                    UNARY[usize::from(op)],
+                    stack[top],
+                    usize::from(a),
+                    usize::from(w),
+                    signed,
+                )
+                .expect("bound unary operation")
+            }
+            Step::Binary(op, a, w) => {
+                top -= 2;
+                binary(
+                    op,
+                    stack[top],
+                    stack[top + 1],
+                    usize::from(a),
+                    usize::from(w),
+                )
+                .expect("bound binary operation")
+            }
+            Step::Select(lsb, width) => {
+                top -= 1;
+                let (bits, mask) = stack[top];
+                let keep = narrow_mask(usize::from(width));
+                (bits >> lsb & keep, mask >> lsb & keep)
+            }
+            Step::Concat(width) => {
+                top -= 2;
+                let (a, am) = stack[top];
+                let (b, bm) = stack[top + 1];
+                (a << width | b, am << width | bm)
+            }
+            Step::Mux => {
+                top -= 3;
+                let a = stack[top + 1];
+                let b = stack[top + 2];
+                match truth(stack[top]) {
+                    ONE => a,
+                    ZERO => b,
+                    _ => merged_arms(a, b),
+                }
+            }
+        };
+        stack[top] = next;
+        top += 1;
+    }
+    debug_assert_eq!(top, 1);
+    stack[0]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn expr(width: usize, op: Op) -> Expr {
+        Expr {
+            width,
+            signed: false,
+            op,
+        }
+    }
+    fn bit(v: u8) -> Expr {
+        expr(1, Op::Const(v.into(), 0u8.into()))
+    }
+    fn mux(test: Expr, yes: Expr, no: Expr) -> Expr {
+        expr(
+            yes.width,
+            Op::Mux(Box::new(test), Box::new(yes), Box::new(no)),
+        )
+    }
+    #[test]
+    fn bound_assignment_keeps_both_planes_of_an_unaligned_selection() {
+        let signals = [SignalRef {
+            offset: 7,
+            width: 128,
+            is_4state: true,
+            array_layout: None,
+        }];
+        let mut image = [0u64; 5];
+        let mut bytes = [0u8; 40];
+        let bits = 0xabce_0199_2063_2713u64;
+        let mask = 0x40f0_4fec_0b54_f71eu64;
+        for (i, value) in [bits, mask].into_iter().enumerate() {
+            let start = 7 + 16 * i;
+            bytes[start..start + 16].copy_from_slice(&(u128::from(value) << 5).to_le_bytes());
+        }
+        for (out, &b) in image.iter_mut().zip(bytes.as_chunks::<8>().0) {
+            *out = u64::from_le_bytes(b);
+        }
+        let part = |lsb| expr(32, Op::Select(Box::new(expr(128, Op::Read(0))), lsb));
+        let both = expr(64, Op::Concat(vec![part(37), part(5)]));
+        for (v, m, want) in [
+            (1u8, 0u8, (bits, mask)),
+            (0, 1, (bits | mask, mask)),
+            (1, 1, (bits | mask, mask)),
+            (0, 0, (bits, mask)),
+        ] {
+            let tree = mux(
+                expr(1, Op::Const(v.into(), m.into())),
+                both.clone(),
+                both.clone(),
+            );
+            let mut steps = Vec::new();
+            Binder {
+                signals: &signals,
+                steps: &mut steps,
+            }
+            .expr(&tree, 0)
+            .unwrap();
+            assert_eq!(
+                evaluate(&steps, &image, &mut [ZERO; Binder::DEPTH * 2]),
+                want
+            );
+        }
+    }
+    #[test]
+    fn bound_assignment_checks_untaken_arms_and_limits_saved_operands() {
+        let mut steps = Vec::new();
+        let mut bind = Binder {
+            signals: &[],
+            steps: &mut steps,
+        };
+        let error = expr(1, Op::Error("untaken"));
+        assert!(bind.expr(&mux(bit(1), bit(1), error.clone()), 0).is_none());
+        let short = expr(
+            1,
+            Op::Binary(BinaryOp::LogicAnd, Box::new(bit(0)), Box::new(error)),
+        );
+        assert!(bind.expr(&short, 0).is_none());
+        bind.steps.clear();
+        let mut tree = bit(1);
+        for _ in 1..Binder::DEPTH {
+            tree = mux(bit(0), bit(0), tree);
+        }
+        bind.expr(&tree, 0).unwrap();
+        assert_eq!(
+            evaluate(bind.steps, &[], &mut [ZERO; Binder::DEPTH * 2]),
+            ONE
+        );
+        assert!(bind.expr(&mux(bit(0), bit(0), tree), 0).is_none());
+    }
+}

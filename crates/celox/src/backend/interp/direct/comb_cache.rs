@@ -64,6 +64,8 @@ pub(in crate::backend::interp) struct Cache {
     processes: Vec<Option<Vec<usize>>>,
     domains: Vec<Option<ClockWrites>>,
     copies: Vec<Option<WireCopy>>,
+    #[cfg(target_endian = "little")]
+    pub(super) assignments: scalar::Assignments,
     entries: Vec<Option<Entry>>,
     outputs: Vec<usize>,
     words: Vec<Word>,
@@ -483,6 +485,11 @@ impl Cache {
             .iter()
             .map(|s| WireCopy::bind(s, signals, observer, four_state))
             .collect();
+        #[cfg(target_endian = "little")]
+        if four_state {
+            cache.assignments =
+                scalar::Assignments::bind(body, signals, observer, |i| cache.copies[i].is_some());
+        }
         cache.pending = vec![u64::MAX; body.len().div_ceil(64)];
         let mut subscriptions = Vec::new();
         let mut writes = Vec::new();
