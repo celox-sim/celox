@@ -15,6 +15,8 @@ mod objects;
 mod observer;
 #[cfg(target_endian = "little")]
 mod position;
+#[cfg(target_endian = "little")]
+mod scalar;
 mod streams;
 mod testbench;
 mod vector;
@@ -2451,7 +2453,13 @@ impl Eval<'_> {
             return None;
         }
         let (value, mask) = self.lane_bits(i, bit, e.width)?;
-        let bytes = get_byte_size(e.width);
+        self.put_lane(target, value, mask);
+        Some(())
+    }
+
+    #[cfg(target_endian = "little")]
+    fn put_lane(&mut self, target: SignalRef, value: u64, mask: u64) {
+        let bytes = get_byte_size(target.width);
         celox_runtime::backend::SimBackend::mark_vcd_range(self.backend, target.offset, bytes);
         let image = &mut self.backend.memory.as_mut_bytes()[target.offset..];
         let data = if target.is_4state && self.backend.four_state {
@@ -2461,7 +2469,6 @@ impl Eval<'_> {
             value & !mask
         };
         image[..bytes].copy_from_slice(&data.to_le_bytes()[..bytes]);
-        Some(())
     }
 
     fn statement(&mut self, stmt: &Stmt, mut pending: Option<&mut Vec<Write>>) -> Exec<Flow> {
@@ -2473,7 +2480,16 @@ impl Eval<'_> {
                     && self.references.is_empty()
                     && self.signals[*i].width <= 64 =>
             {
-                if self.copy_lane(self.signals[*i], e).is_some() {
+                let target = self.signals[*i];
+                if self.backend.four_state
+                    && target.width == e.width
+                    && target.array_layout.is_none()
+                    && let Some((data, mask)) = self.scalar(e)
+                {
+                    self.put_lane(target, data, mask);
+                    return Ok(Flow::Next);
+                }
+                if self.copy_lane(target, e).is_some() {
                     return Ok(Flow::Next);
                 }
                 if let Some(value) = self.word(e) {
