@@ -4,7 +4,7 @@
 use super::*;
 
 mod bound;
-pub(super) use bound::Assignments;
+pub(super) use bound::{Assignments, ValueRange};
 
 type Word = (u64, u64);
 const ZERO: Word = (0, 0);

@@ -383,6 +383,14 @@ impl Binder<'_> {
     }
 }
 
+// Only whole-lane expression programs can produce a ValueRange.
+// A program that performs its own stores must retain the signal ID.
+#[derive(Clone, Copy)]
+pub(in super::super) struct ValueRange {
+    start: u32,
+    len: u16,
+}
+
 impl Assignments {
     pub(in super::super) fn bind(
         body: &[Stmt],
@@ -416,6 +424,32 @@ impl Assignments {
             steps,
             stack: vec![ZERO; Binder::DEPTH * 2],
         }
+    }
+
+    pub(in super::super) fn lane(&self, index: usize) -> Option<(ValueRange, u32, u8)> {
+        let entry = self.entries.get(index)?;
+        let Destination::Planes(bytes) = entry.destination else {
+            return None;
+        };
+        Some((
+            ValueRange {
+                start: entry.start,
+                len: entry.length,
+            },
+            entry.target,
+            bytes,
+        ))
+    }
+
+    #[inline]
+    pub(in super::super) fn evaluate_lane(&mut self, range: ValueRange, image: &mut [u64]) -> Word {
+        let start = range.start as usize;
+        evaluate(
+            &self.steps[start..start + usize::from(range.len)],
+            image,
+            &mut self.stack,
+        )
+        .expect("a bound whole-lane expression produces a value")
     }
 
     pub(in super::super) fn run(&mut self, index: usize, eval: &mut Eval<'_>) -> bool {
