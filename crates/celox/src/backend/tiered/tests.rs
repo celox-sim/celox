@@ -3778,6 +3778,48 @@ fn direct_wait_scan_rearms_shared_edges_after_checkpoint_restore() {
 }
 
 #[test]
+fn direct_narrow_samples_clip_both_planes_before_publication() {
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(
+            r#"module Top(input bit clk, input logic [7:0] d, input logic signed [5:0] pos,
+                         output logic [7:0] q, part, output bit [7:0] two);
+                always_ff @(posedge clk) begin
+                    q <= d;
+                    part[pos +: 8] <= d;
+                    two <= d;
+                end
+            endmodule"#,
+            std::path::Path::new("narrow_samples.sv"),
+        )],
+        "Top",
+    )
+    .four_state(true)
+    .build_interpreter()
+    .unwrap();
+    let clk = sim.simulator.event("clk");
+    let (d, pos, q, part, two) = (
+        sim.signal("d"),
+        sim.signal("pos"),
+        sim.signal("q"),
+        sim.signal("part"),
+        sim.signal("two"),
+    );
+    sim.simulator
+        .set_four_state(d, 0xb6u8.into(), 0x3cu8.into());
+    sim.simulator.set(pos, 62u8); // -2 in six bits
+    sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+    // Only the low six bits of part are sampled. Preserve the high bits
+    // written after sampling and ignore later changes of both operands.
+    sim.simulator.set(pos, 0u8);
+    sim.simulator.set(d, 0u8);
+    sim.simulator.set(part, 0xc0u8);
+    sim.simulator.backend.apply_ff_at(clk).unwrap();
+    assert_eq!(sim.get_four_state(q), (0xb6u8.into(), 0x3cu8.into()));
+    assert_eq!(sim.get_four_state(part), (0xedu8.into(), 0x0fu8.into()));
+    assert_eq!(sim.get_four_state(two), (0x82u8.into(), 0u8.into()));
+}
+
+#[test]
 fn direct_index_words_clip_negative_and_merge_unknown_coordinates() {
     let mut sim = crate::Simulation::from_sv_sources(
         vec![(
