@@ -3333,6 +3333,34 @@ fn flattens_partial_unpacked_array_selections() {
 }
 
 #[test]
+fn module_validation_checks_both_ordinary_and_selected_leaf_items() {
+    for (output, stmt) in [
+        ("wire", "assign q = a[0 +: 0];"),
+        ("logic", "always_comb q = a[0 +: 0];"),
+    ] {
+        for (open, close) in [("", ""), ("if (1) begin : active", "end")] {
+            let source = format!(
+                "module Top(input wire [3:0] a, output {output} q);
+                    {open} {stmt} {close}
+                 endmodule"
+            );
+            let error = analyze_source(&source, Path::new("selected.sv")).unwrap_err();
+            assert!(
+                error.to_string().contains("indexed part-select width 0"),
+                "{error}"
+            );
+        }
+        let source = format!(
+            "module Top(input wire [3:0] a, output {output} q);
+                if (0) begin : inactive {stmt} end
+                else begin : active assign q = a[1]; end
+             endmodule"
+        );
+        analyze_source(&source, Path::new("inactive.sv")).unwrap();
+    }
+}
+
+#[test]
 fn generated_assignment_validation_keeps_iteration_dependent_select_errors() {
     let err = analyze_source(
         "module Top(input wire [3:0] a, output wire [3:0] q);
