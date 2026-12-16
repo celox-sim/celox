@@ -2827,7 +2827,9 @@ impl Program {
         let mut evaluated = 0;
         self.cache.begin(&eval.backend.memory);
         #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
-        if self.comb_warmup != 0 {
+        let use_schedule = self.comb_warmup != 0 || self.cache.has_schedule();
+        #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+        if use_schedule {
             self.cache
                 .prepare_schedule(eval.backend, &self.signals, &self.observer, &self.comb);
         }
@@ -2840,7 +2842,7 @@ impl Program {
             // middle of a component. It can pass idle components in one
             // scan with the surrounding drivers.
             #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
-            let next = if self.comb_warmup != 0
+            let next = if use_schedule
                 && let Some(progress) = self.cache.scheduled(eval.backend, cursor, end)
             {
                 evaluated += progress.processed;

@@ -141,6 +141,7 @@ impl Transitions {
 
 pub(super) struct Inputs {
     pub(super) entries: Entries,
+    drivers: Option<comb_cache::DriverBatch>,
     signals: Arc<Vec<SignalRef>>,
     masks: Vec<Vec<usize>>,
     size: usize,
@@ -168,6 +169,11 @@ impl Inputs {
             }));
         }
         Some(Self {
+            drivers: if sparse {
+                None
+            } else {
+                program.cache.warm_schedule(size / 8, &program.feedback)
+            },
             entries: Entries {
                 edges,
                 processes: Slots::new(if sparse {
@@ -250,6 +256,15 @@ impl Inputs {
                     )
                 });
             }
+        }
+        if let Some(drivers) = self.drivers {
+            drivers.compile(
+                &self.signals,
+                &job.observer,
+                &job.comb,
+                MAX_BYTES.saturating_sub(bytes),
+                cancel,
+            );
         }
         // Reuse the worker once the clock entries are ready. Processes
         // use the same speculation budget and are charged only at demand.
