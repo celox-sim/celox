@@ -622,6 +622,10 @@ pub(super) fn expr_ident_name(expr: &Expr) -> Option<String> {
 /// `begin_keywords` directive selects (22.14): code that writes a name back
 /// into source text escapes it.
 pub fn normalize_identifier(text: &str) -> String {
+    identifier_key(text).to_owned()
+}
+
+pub(super) fn identifier_key(text: &str) -> &str {
     match text.strip_prefix('\\') {
         Some(name)
             if name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
@@ -629,9 +633,9 @@ pub fn normalize_identifier(text: &str) -> String {
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$') =>
         {
-            name.to_string()
+            name
         }
-        _ => text.to_string(),
+        _ => text,
     }
 }
 
