@@ -276,7 +276,19 @@ impl Preprocessor {
         // With no expansion boundaries every token remains adjacent to
         // its original neighbours. A bare CR after a // comment may cause
         // text() to insert a newline, so leave CR handling to that renderer.
-        if !self.options.strip_comments && !code.contains(['`', '\r']) {
+        // A file with only literal, retained directives also has no
+        // expansion boundaries. Check the complete word after each
+        // backtick. Treat comments and quoted backticks conservatively.
+        if !self.options.strip_comments
+            && !code.contains('\r')
+            && code.split('`').skip(1).all(|tail| {
+                let name = tail
+                    .split(|c: char| c.is_ascii_whitespace())
+                    .next()
+                    .unwrap_or_default();
+                retained_directive(name)
+            })
+        {
             let file = self.sources.add(path, code);
             crate::lexer::check(&self.sources, file)?;
             return Ok((code.to_owned(), Vec::new()));
@@ -286,8 +298,8 @@ impl Preprocessor {
     }
 
     /// The token stream for a parser that needs no source observations
-    /// or preprocessor warnings. Literal `` `timescale `` and `` `line ``
-    /// directives retain the original tokens. Apply the latter to the
+    /// or preprocessor warnings. Retained directives and literal `` `line ``
+    /// directives keep their original tokens. Apply the latter to the
     /// source map, using only directive tokens outside comments and strings.
     pub fn parser_tokens(&mut self, code: &str, path: &Path) -> Result<Vec<Token>, Error> {
         self.parser_input(code, path, false)
@@ -312,7 +324,7 @@ impl Preprocessor {
             tokens[i].text == "`"
                 && tokens
                     .get(i + 1)
-                    .is_some_and(|name| matches!(name.text.as_str(), "line" | "timescale"))
+                    .is_some_and(|name| parser_directive(&name.text))
         }) {
             return self.process(tokens, 0, false).map(|source| source.tokens);
         }
@@ -1343,41 +1355,49 @@ fn definition_line(tokens: &mut VecDeque<Token>) -> (Vec<Token>, Vec<Token>) {
     (line, original)
 }
 
+// These directives are handled by the parser. They do not change
+// preprocessing state or require preprocessing diagnostics.
+fn retained_directive(name: &str) -> bool {
+    matches!(name, "timescale" | "default_nettype" | "resetall")
+}
+
+pub(crate) fn parser_directive(name: &str) -> bool {
+    name == "line" || retained_directive(name)
+}
+
 fn passthrough(name: &str) -> bool {
-    matches!(
-        name,
-        "timescale"
-            | "default_nettype"
-            | "resetall"
-            | "celldefine"
-            | "endcelldefine"
-            | "unconnected_drive"
-            | "nounconnected_drive"
-            | "begin_keywords"
-            | "end_keywords"
-            | "line"
-            | "pragma"
-            | "default_decay_time"
-            | "default_trireg_strength"
-            | "delay_mode_distributed"
-            | "delay_mode_path"
-            | "delay_mode_unit"
-            | "delay_mode_zero"
-            | "uselib"
-            | "accelerate"
-            | "noaccelerate"
-            | "expand_vectornets"
-            | "noexpand_vectornets"
-            | "autoexpand_vectornets"
-            | "remove_gatenames"
-            | "noremove_gatenames"
-            | "remove_netnames"
-            | "noremove_netnames"
-            | "protect"
-            | "endprotect"
-            | "protected"
-            | "endprotected"
-    )
+    retained_directive(name)
+        || matches!(
+            name,
+            "celldefine"
+                | "endcelldefine"
+                | "unconnected_drive"
+                | "nounconnected_drive"
+                | "begin_keywords"
+                | "end_keywords"
+                | "line"
+                | "pragma"
+                | "default_decay_time"
+                | "default_trireg_strength"
+                | "delay_mode_distributed"
+                | "delay_mode_path"
+                | "delay_mode_unit"
+                | "delay_mode_zero"
+                | "uselib"
+                | "accelerate"
+                | "noaccelerate"
+                | "expand_vectornets"
+                | "noexpand_vectornets"
+                | "autoexpand_vectornets"
+                | "remove_gatenames"
+                | "noremove_gatenames"
+                | "remove_netnames"
+                | "noremove_netnames"
+                | "protect"
+                | "endprotect"
+                | "protected"
+                | "endprotected"
+        )
 }
 fn directive(name: &str) -> bool {
     passthrough(name)
