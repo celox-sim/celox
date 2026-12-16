@@ -1,8 +1,9 @@
-//! Materialize each immutable generate scope once per collector and input view.
+//! Reuse recent immutable generate scopes within a collector and input view.
 
 use super::*;
 
 type Key = [usize; 8];
+const MAX_VIEWS: usize = 64;
 
 pub(in crate::ast) struct ScopeViews<'a> {
     dimensions: &'a PackedDimensions,
@@ -30,23 +31,36 @@ impl<'a> ScopeViews<'a> {
         }
     }
 
+    // Siblings share a view. In a nested generate loop most views
+    // belong to a single iteration. Reclaim them before the next group.
+    fn key_for(&mut self, item: &Item) -> Key {
+        let k = key(item);
+        if self.views.len() >= MAX_VIEWS && !self.views.contains_key(&k) {
+            self.views.clear();
+            self.literal_views.clear();
+        }
+        k
+    }
+
     pub fn dimensions(&mut self, item: &'a Item) -> &PackedDimensions {
+        let k = self.key_for(item);
         &self
             .views
-            .entry(key(item))
+            .entry(k)
             .or_insert_with(|| (item, item.dimensions(self.dimensions)))
             .1
     }
 
     pub fn get(&mut self, item: &'a Item) -> (&PackedDimensions, &SharedMap<Expr>) {
+        let k = self.key_for(item);
         let dimensions = &self
             .views
-            .entry(key(item))
+            .entry(k)
             .or_insert_with(|| (item, item.dimensions(self.dimensions)))
             .1;
         let literals = &self
             .literal_views
-            .entry(key(item))
+            .entry(k)
             .or_insert_with(|| (item, item.parameter_literals(self.literals).into()))
             .1;
         (dimensions, literals)
@@ -100,6 +114,45 @@ mod tests {
             assert_eq!(active.len(), count);
             assert_eq!(views.views.len(), 1);
             assert_eq!(views.literal_views.len(), 1);
+        }
+    }
+
+    #[test]
+    fn generated_views_bound_distinct_iterations_and_revisit_their_literals() {
+        let session = &mut Session::default();
+        let tree = crate::source_tree::parse_scope_fixture(
+            "module Top(input wire [159:0] a, output wire [159:0] q);
+               for (genvar i=0;i<160;++i) begin : g
+                  assign q[i] = a[i];
+               end
+             endmodule",
+            Path::new("views.sv"),
+        )
+        .unwrap();
+        let tree = AnalysisContext::unspecialized(&tree);
+        let active = items(
+            &tree,
+            session,
+            &ConstEnv::default(),
+            &TypeAliases::default(),
+        )
+        .unwrap();
+        assert_eq!(active.len(), 160);
+        let dimensions = PackedDimensions::default();
+        let mut views = ScopeViews::new(&dimensions);
+        for (i, item) in active
+            .iter()
+            .enumerate()
+            .chain(active.iter().enumerate().take(1))
+        {
+            let (view, literals) = views.get(item);
+            assert_eq!(view.const_env.get("i"), Some(&(i as i128)));
+            assert_eq!(
+                &**literals,
+                &item.parameter_literals(&dimensions.parameter_values)
+            );
+            assert!(views.views.len() <= MAX_VIEWS);
+            assert!(views.literal_views.len() <= MAX_VIEWS);
         }
     }
 

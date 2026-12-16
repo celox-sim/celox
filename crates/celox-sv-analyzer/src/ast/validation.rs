@@ -401,18 +401,24 @@ pub(super) fn reject_silently_ignored_constructs(
     if elaborates_generate_items(syntax_tree) {
         let active = generate::items(syntax_tree, session, const_env, type_aliases)?;
         let mut views = generate::ScopeViews::new(&dimensions);
+        let mut validated = HashSet::default();
         for item in &active {
             item.procedure(syntax_tree.declarations())?;
             item.continuous_assignment(syntax_tree.declarations())?;
+            if validated.contains(&item.id) {
+                continue;
+            }
             let syntax_tree = &item.enter(syntax_tree);
             let syntax_tree = &item.scoped(syntax_tree);
-            validate_scope(
+            if validate_scope(
                 Some(item),
                 syntax_tree,
                 session,
                 views.dimensions(item),
                 &mut variables,
-            )?;
+            )? {
+                validated.insert(item.id);
+            }
         }
     }
     Ok(())
@@ -1155,7 +1161,7 @@ fn validate_scope(
     session: &mut Session,
     indexed_dimensions: &PackedDimensions,
     variables: &mut Option<HashMap<String, bool>>,
-) -> Converted<()> {
+) -> Converted<bool> {
     use celox_sv_syntax::{BodyItemKind, DataTypeKind, DimensionKind, ExprKind};
     let native = syntax_tree.declarations();
     let spans = syntax_tree.spans();
@@ -1227,17 +1233,16 @@ fn validate_scope(
         indexed_dimensions,
         item,
     )?;
-    let units = native
-        .units
-        .iter()
-        .chain(&native.nested_units)
-        .collect::<Vec<_>>();
     // The generic interconnect nets and ports of the scope (6.6.8), whose
     // uses outside port and terminal connections are rejected below.
     let mut interconnect_names: Vec<String> = Vec::new();
     for index in facts.port_starts.within(&ranges) {
         let (unit, port) = facts.ports[index];
-        let port = &units[unit].ports[port];
+        let unit = native
+            .units
+            .get(unit)
+            .unwrap_or_else(|| &native.nested_units[unit - native.units.len()]);
+        let port = &unit.ports[port];
         if !selected(port.tokens) {
             continue;
         }
@@ -1580,7 +1585,7 @@ fn validate_scope(
             )?;
         }
     }
-    let mut native_bits = candidates.into_iter().filter(|id| {
+    let mut native_bits = candidates.iter().copied().filter(|id| {
         let expression = native.expression(*id);
         let celox_sv_syntax::ExprKind::Call { expression: callee, .. } = expression.kind else { return false; };
         if !matches!(&native.expression(callee).kind, celox_sv_syntax::ExprKind::Name(name) if matches!(name.spelling.as_str(),"$bits"|"$size"|"$dimensions"|"$unpacked_dimensions"|"$left"|"$right"|"$low"|"$high"|"$increment"|"$isunbounded")) { return false; }
@@ -1602,7 +1607,27 @@ fn validate_scope(
         }
     }
 
-    Ok(())
+    // An elaborated copy of this same assignment visits exactly the same
+    // tokens. Only reuse structural checks: no timing constants, calls,
+    // data queries, range bounds, casts or replication counts. Each copy
+    // still binds its own lvalue and RHS against its generate environment.
+    Ok(
+        owner.is_some_and(|id| matches!(native.body_item(id).kind, BodyItemKind::Assign(_)))
+            && facts.module_specparams.is_empty()
+            && candidates.iter().all(|&id| {
+                !facts.constant_nodes.contains(&id)
+                    && match &native.expression(id).kind {
+                        ExprKind::Name(_) | ExprKind::Literal(_) => true,
+                        ExprKind::Select { dimension, .. } => {
+                            matches!(dimension.kind, DimensionKind::Index(_))
+                        }
+                        _ => false,
+                    }
+            })
+            && spans.types.within(&ranges).is_empty()
+            && facts.packed_dimension_starts.within(&ranges).is_empty()
+            && facts.override_dimension_starts.within(&ranges).is_empty(),
+    )
 }
 
 fn dimension_expressions(
