@@ -1483,6 +1483,19 @@ impl Job {
         result
     }
 
+    fn compiler<'a>(&'a self, layout: &'a MemoryLayout) -> Compiler<'a> {
+        Compiler {
+            functions: &self.functions,
+            active: Vec::new(),
+            services: None,
+            flow: Default::default(),
+            source: &self.source,
+            layout,
+            observer: &self.observer,
+            b: SIRBuilder::new(),
+        }
+    }
+
     /// A selected entry retains its original process or event ordinal.
     /// Its units and private services are installed together. Only a full
     /// build can publish a scheduler or a dense combinational entry.
@@ -1493,16 +1506,7 @@ impl Job {
         selected: Option<EntryKey>,
     ) -> Units {
         let runtime = self.runtime.as_ref();
-        let compiler = || Compiler {
-            functions: &self.functions,
-            active: Vec::new(),
-            services: None,
-            flow: Default::default(),
-            source: &self.source,
-            layout,
-            observer: &self.observer,
-            b: SIRBuilder::new(),
-        };
+        let compiler = || self.compiler(layout);
         let linked = || Compiler {
             services: Some(Vec::new()),
             ..compiler()
@@ -1887,7 +1891,7 @@ impl InterpBackend {
             )
         });
         self.hotspots = Some(
-            HotspotRuntime::with_setup(&self.layout, &options, move |layout, cancel| {
+            HotspotRuntime::with_setup(&self.layout, &options, move |layout, cancel, _options| {
                 let units = if comb_warmup(job.comb.len(), job.kernels.len()) == 0 {
                     job.prepare(layout, cancel, None)
                 } else {
@@ -1912,7 +1916,7 @@ impl InterpBackend {
                 if tx.send(units).is_ok() {
                     #[cfg(target_arch = "x86_64")]
                     if let (Some(inputs), Some(job)) = (warmup, sparse_job) {
-                        inputs.prepare(&job, layout, cancel);
+                        inputs.prepare(&job, layout, cancel, _options);
                     }
                 }
             })
@@ -1952,6 +1956,19 @@ impl InterpBackend {
                 .count(),
             _ => 0,
         }
+    }
+
+    #[cfg(all(test, target_arch = "x86_64"))]
+    pub(in crate::backend) fn wait_for_warmup(&self) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        // Setup finishes before the worker receives its first request.
+        assert!(
+            self.hotspots
+                .as_ref()
+                .unwrap()
+                .plan_direct(EntryKey::Comb, Box::new(move |_, _| tx.send(()).unwrap()))
+        );
+        rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
     }
 
     #[cfg(all(test, target_arch = "x86_64"))]
@@ -2303,9 +2320,12 @@ impl InterpBackend {
             if units.processes.len() <= id {
                 units.processes.resize_with(id + 1, || None);
             }
+            // A prepared loop can yield the same NBA site several times.
+            // Only the scheduler's ordered queue may batch those returns.
+            let nba_loop = program.kernels[id].nba_loop();
             let entry = ProcessEntry {
-                nba_loop: false,
-                scalar: true,
+                nba_loop,
+                scalar: !nba_loop,
                 code: code.clone(),
                 assertion_resume,
             };
@@ -2316,7 +2336,7 @@ impl InterpBackend {
             }
             #[cfg(test)]
             {
-                units.scalar_processes += 1;
+                units.scalar_processes += usize::from(!nba_loop);
             }
             return Some(code.run(self.memory.as_mut_slice()));
         }
