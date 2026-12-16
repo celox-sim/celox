@@ -89,8 +89,10 @@ impl Cache {
         (self.native.runs, self.native.expressions)
     }
 
+    // Return true while accumulating visits, including the one that
+    // queues the driver. The page can only be installed on a later pass.
     #[inline]
-    pub(in crate::backend::interp::direct) fn visit(&mut self, index: usize) {
+    pub(in crate::backend::interp::direct) fn record_warmup(&mut self, index: usize) -> bool {
         if let Some(n) = self.native.visits.get_mut(index)
             && *n < VISITS
         {
@@ -98,7 +100,9 @@ impl Cache {
             if *n == VISITS {
                 self.native.candidates.push(index);
             }
+            return true;
         }
+        false
     }
 
     fn candidate(&self, i: usize) -> Option<Candidate> {
@@ -301,6 +305,20 @@ impl Cache {
         end: usize,
     ) -> Option<Progress> {
         let code = self.native.code.as_ref()?;
+        // Avoid a native round trip when this word starts with a
+        // driver that still belongs to the interpreter. Leave its
+        // pending bit set until the ordered pass has executed it.
+        let bits = self.pending[cursor / 64] & (u64::MAX << (cursor % 64));
+        if bits != 0 {
+            let first = (cursor & !63) + bits.trailing_zeros() as usize;
+            if first < end && !code.has(first) {
+                return Some(Progress {
+                    cursor: first,
+                    calls: 0,
+                    processed: 0,
+                });
+            }
+        }
         let runtime = backend.hotspots.as_mut()?;
         let progress = code.run(
             backend.memory.as_mut_slice(),

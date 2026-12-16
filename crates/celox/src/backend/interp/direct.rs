@@ -2952,9 +2952,19 @@ impl Program {
             cursor = index + 1;
             let stmt = &self.comb[index];
             let copied = self.cache.copy_wire(index, eval.backend);
+            // Count copies as well as expressions toward a native page.
+            // A bound expression has no dynamic memory access. During
+            // the first few visits it can run without touching its AST
+            // or the individual compiler's dispatch table.
             #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
-            if self.comb_warmup != 0 {
-                self.cache.visit(index);
+            if self.comb_warmup != 0
+                && self.cache.record_warmup(index)
+                && !copied
+                && self.cache.assignments.run(index, &mut eval)
+            {
+                self.cache.completed(index, eval.backend);
+                evaluated += 1;
+                continue;
             }
             if !copied {
                 if self.cache.unchanged_memory(index, stmt, &mut eval)? {
