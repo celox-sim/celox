@@ -56,6 +56,31 @@ fn possible_writes(
 }
 
 impl Cache {
+    // Coalesce only adjacent or overlapping slots. The allocator may
+    // interleave clock operands, masks and ordinary signals.
+    pub(super) fn index_samples(&mut self, slots: impl Iterator<Item = SignalRef>) {
+        let mut ranges: Vec<_> = slots.map(span).collect();
+        ranges.sort_unstable_by_key(|r| r.start);
+        for range in ranges {
+            if let Some(last) = self.sample_slots.last_mut()
+                && range.start <= last.end
+            {
+                last.end = last.end.max(range.end);
+            } else {
+                self.sample_slots.push(range);
+            }
+        }
+    }
+
+    pub(super) fn overwrites_samples(&self, offset: usize, len: usize) -> bool {
+        let i = self.sample_slots.partition_point(|r| r.end <= offset);
+        len != 0
+            && self
+                .sample_slots
+                .get(i)
+                .is_some_and(|r| r.start < offset.saturating_add(len))
+    }
+
     pub(super) fn bind_clock(
         &mut self,
         domain: &Domain,
@@ -305,6 +330,27 @@ impl Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sample_storage_covers_both_planes_without_covering_holes() {
+        let mut cache = Cache::default();
+        let slot = |offset| SignalRef {
+            offset,
+            width: 12,
+            is_4state: true,
+            array_layout: None,
+        };
+        cache.index_samples([slot(32), slot(12), slot(10), slot(6)].into_iter());
+        assert_eq!(cache.sample_slots, [6..16, 32..36]);
+        for start in 0..40 {
+            for len in 0..=40 {
+                let overlaps =
+                    (start..start + len).any(|i| (6..16).contains(&i) || (32..36).contains(&i));
+                assert_eq!(cache.overwrites_samples(start, len), overlaps);
+            }
+        }
+        assert!(cache.overwrites_samples(3, usize::MAX));
+    }
 
     #[test]
     fn count_writes_on_one_clocked_path_including_aliases() {
