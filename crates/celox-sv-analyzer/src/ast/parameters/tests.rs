@@ -225,6 +225,51 @@ fn incremental_collection_binds_each_prefix_entry_once() {
 }
 
 #[test]
+fn shared_parameter_prefix_keeps_literal_masks_and_deferred_ranks() {
+    let session = &mut Session::default();
+    let tree = crate::source_tree::parse_scope_fixture(
+        r#"module Top;
+            parameter int N = 3;
+            parameter logic signed [N-1:0] A = -1;
+            parameter logic [2:0] X = 3'bx01;
+            parameter logic [3:0] FWD = LATER;
+            parameter LATER = 9;
+        endmodule"#,
+        Path::new("shared_parameter_prefix.sv"),
+    )
+    .unwrap();
+    let tree = AnalysisContext::unspecialized(&tree);
+    let base = ConstEnv::default();
+    let parameters = parameters_from_scope(
+        &tree,
+        session,
+        &TypeAliases::default(),
+        &base,
+        &HashMap::default(),
+    )
+    .unwrap();
+    let mut prefix = ParameterEnvironment::new(&tree, session, &[], &base, &[]);
+    let mut expected = ConstEnv::default();
+    for (index, param) in parameters.iter().enumerate() {
+        prefix.append(&tree, session, param);
+        expected.clear();
+        extend_const_env_with_parameters(&tree, session, &mut expected, &parameters[..=index]);
+        assert_eq!(prefix.bindings, expected);
+        assert_eq!(prefix.values, expected);
+        assert!(prefix.values.ptr_eq(&prefix.bindings));
+        if index < 3 {
+            assert!(prefix.constants.ptr_eq(&prefix.bindings));
+        }
+    }
+    assert!(!prefix.values.contains_key("X"));
+    assert!(prefix.literals.contains_key("X"));
+    assert!(!prefix.values.contains_key("FWD"));
+    assert!(!prefix.bindings.contains_key(&parameter_rank_marker("FWD")));
+    assert_eq!(prefix.constants[&parameter_rank_marker("FWD")], 1);
+    assert_eq!(prefix.constants["LATER"], 9);
+}
+
+#[test]
 fn incremental_prefix_matches_rebuilding_with_inherited_values_and_overrides() {
     let session = &mut Session::default();
     let tree = crate::source_tree::parse_scope_fixture(
