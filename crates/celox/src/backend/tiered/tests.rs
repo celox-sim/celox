@@ -3772,28 +3772,31 @@ fn check_wait_width(high_bit: usize) {
 
 #[test]
 fn direct_wait_scan_rearms_shared_edges_after_checkpoint_restore() {
-    let mut source = String::from("`timescale 1ns/1ns\nmodule Top; bit clk; always #2 clk = ~clk;");
-    for i in 0..70 {
-        source.push_str(&format!(
-            "bit [7:0] count{i}; initial forever begin @(posedge clk); count{i}++; end "
-        ));
-    }
-    source.push_str("endmodule");
-    let mut sim = crate::Simulation::from_sv_sources(
-        vec![(source.as_str(), std::path::Path::new("scan.sv"))],
-        "Top",
-    )
-    .four_state(true)
-    .build_interpreter()
-    .unwrap();
-    sim.run_until(5).unwrap();
-    let saved = sim.checkpoint().unwrap();
-    for _ in 0..2 {
-        sim.run_until(19).unwrap();
-        for i in [0, 1, 63, 64, 69] {
-            assert_eq!(sim.get(sim.signal(&format!("count{i}"))), 5u8.into());
+    for count in [8, 70] {
+        let mut source =
+            String::from("`timescale 1ns/1ns\nmodule Top; bit clk; always #2 clk = ~clk;");
+        for i in 0..count {
+            source.push_str(&format!(
+                "bit [7:0] count{i}; initial forever begin @(posedge clk); count{i}++; end "
+            ));
         }
-        sim.restore(&saved).unwrap();
+        source.push_str("endmodule");
+        let mut sim = crate::Simulation::from_sv_sources(
+            vec![(source.as_str(), std::path::Path::new("scan.sv"))],
+            "Top",
+        )
+        .four_state(true)
+        .build_interpreter()
+        .unwrap();
+        sim.run_until(5).unwrap();
+        let saved = sim.checkpoint().unwrap();
+        for _ in 0..2 {
+            sim.run_until(19).unwrap();
+            for i in 0..count {
+                assert_eq!(sim.get(sim.signal(&format!("count{i}"))), 5u8.into());
+            }
+            sim.restore(&saved).unwrap();
+        }
     }
 }
 
