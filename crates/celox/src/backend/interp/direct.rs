@@ -2941,7 +2941,11 @@ impl Program {
                     evaluated += 1;
                     continue;
                 }
-                if !eval.combinational(index, stmt)? {
+                #[cfg(target_endian = "little")]
+                let assigned = self.cache.assignments.run(index, &mut eval);
+                #[cfg(not(target_endian = "little"))]
+                let assigned = false;
+                if !assigned && !eval.combinational(index, stmt)? {
                     self.cache.unchanged(index);
                     continue;
                 }
