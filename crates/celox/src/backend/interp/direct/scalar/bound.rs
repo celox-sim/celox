@@ -29,6 +29,12 @@ const UNARY: [UnaryOp; 7] = [
     UnaryOp::Xor,
 ];
 
+fn unary_step(op: UnaryOp, input: u8, width: u8, signed: bool) -> Option<Step> {
+    let index = UNARY.iter().position(|candidate| *candidate == op)?;
+    unary(op, ZERO, usize::from(input), usize::from(width), signed)?;
+    Some(Step::Unary(index as u8, input, width, signed))
+}
+
 #[derive(Clone, Copy, Default)]
 struct Assignment {
     start: u32,
@@ -54,17 +60,28 @@ impl Binder<'_> {
         if source.width != total {
             return None;
         }
-        let (lane, bit, plane) = locate_lane(source, lsb, width)?;
-        let offset = u32::try_from(lane.offset + bit / 8).ok()?;
+        self.access(source, lsb, width, Step::Read)
+    }
+
+    fn access(
+        &mut self,
+        signal: SignalRef,
+        lsb: usize,
+        width: usize,
+        op: fn(u32, u32, u8, u8) -> Step,
+    ) -> Option<()> {
+        let (lane, bit, plane) = locate_lane(signal, lsb, width)?;
+        let byte = u32::try_from(lane.offset + bit / 8).ok()?;
         let distance = if lane.is_4state {
             u32::try_from(plane).ok()?
         } else {
             0
         };
         self.steps
-            .push(Step::Read(offset, distance, (bit % 8) as u8, width as u8));
+            .push(op(byte, distance, (bit % 8) as u8, width as u8));
         Some(())
     }
+
     // An expression contributes one value. Each level saves at most two
     // operands (the condition and true arm of a mux). Fold concatenations
     // left to right so their length does not increase the stack bound.
@@ -93,9 +110,7 @@ impl Binder<'_> {
                 if *op == UnaryOp::Ident && width == a.width {
                     return Some(());
                 }
-                let index = UNARY.iter().position(|candidate| candidate == op)?;
-                unary(*op, ZERO, a.width, width, e.signed)?;
-                Step::Unary(index as u8, a.width as u8, w, e.signed)
+                unary_step(*op, a.width as u8, w, e.signed)?
             }
             Op::Binary(op, a, b) if a.width == b.width => {
                 // Both inputs must bind, even for short-circuit operators.
@@ -135,12 +150,93 @@ impl Binder<'_> {
         Some(())
     }
 
+    fn independent(&self, target: SignalRef, e: &Expr) -> bool {
+        let (base, size) = comb_cache::extent(target);
+        let mut overlap = false;
+        e.reads(&mut |source| {
+            let (other, n) = comb_cache::extent(self.signals[source]);
+            overlap |= other < base.saturating_add(size) && base < other.saturating_add(n);
+        });
+        !overlap
+    }
+
+    // Only distribute operations whose result bits are independent of
+    // adjacent words. A mux can repeat its test because expr accepts only
+    // reads and pure operations, even in arms the test does not select.
+    fn lane(&mut self, e: &Expr, lsb: usize, width: usize, depth: usize) -> Option<()> {
+        if depth == Self::DEPTH || lsb.checked_add(width)? > e.width {
+            return None;
+        }
+        if width == e.width {
+            return self.expr(e, depth);
+        }
+        let w = width as u8;
+        match &e.op {
+            Op::Read(i) => self.read(*i, e.width, lsb, width)?,
+            Op::Select(base, start) => {
+                self.lane(base, start.checked_add(lsb)?, width, depth + 1)?
+            }
+            Op::Mux(test, a, b) if a.width == e.width && b.width == e.width => {
+                self.expr(test, depth + 1)?;
+                self.lane(a, lsb, width, depth + 1)?;
+                self.lane(b, lsb, width, depth + 1)?;
+                self.steps.push(Step::Mux);
+            }
+            Op::Binary(op @ (BinaryOp::And | BinaryOp::Or | BinaryOp::Xor), a, b)
+                if a.width == e.width && b.width == e.width =>
+            {
+                self.lane(a, lsb, width, depth + 1)?;
+                self.lane(b, lsb, width, depth + 1)?;
+                self.steps.push(Step::Binary(*op, w, w));
+            }
+            Op::Unary(UnaryOp::Ident, input) if input.width == e.width => {
+                self.lane(input, lsb, width, depth + 1)?;
+            }
+            // All lanes of a signed one-bit broadcast have the same value.
+            Op::Unary(UnaryOp::Ident, input) if input.width == 1 && e.signed => {
+                self.expr(input, depth + 1)?;
+                self.steps.push(unary_step(UnaryOp::Ident, 1, w, true)?);
+            }
+            Op::Const(value, mask) => {
+                let part = |number: &BigUint| {
+                    let bits = (number >> lsb).iter_u64_digits().next().unwrap_or(0);
+                    u32::try_from(bits & narrow_mask(width)).ok()
+                };
+                self.steps.push(Step::Constant(part(value)?, part(mask)?));
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+
+    // Store each member at its logical bit position. This also covers
+    // concatenations whose members straddle word boundaries.
+    fn wide(&mut self, target: SignalRef, offset: usize, e: &Expr, depth: usize) -> Option<()> {
+        // Limit replication of large expression trees to sixteen lanes.
+        if depth == Self::DEPTH || !(1..=16 * 64).contains(&e.width) {
+            return None;
+        }
+        if let Op::Concat(parts) = &e.op {
+            let mut bit = offset.checked_add(e.width)?;
+            for part in parts {
+                bit = bit.checked_sub(part.width)?;
+                self.wide(target, bit, part, depth + 1)?;
+            }
+            return (bit == offset).then_some(());
+        }
+        for lsb in (0..e.width).step_by(64) {
+            let width = (e.width - lsb).min(64);
+            self.lane(e, lsb, width, depth)?;
+            self.access(target, offset + lsb, width, Step::Store)?;
+        }
+        Some(())
+    }
+
     // Run sequential writes in source order. For parallel writes,
     // interleaving each store with RHS evaluation is only valid when
     // no operand can see the destination, including through an alias.
     fn stores(&mut self, id: usize, parts: &[Stmt], parallel: bool) -> Option<()> {
         let target = self.signals[id];
-        let (base, size) = comb_cache::extent(target);
         for part in parts {
             let Stmt::Store(i, pos, width, rhs) = part else {
                 return None;
@@ -156,26 +252,11 @@ impl Binder<'_> {
             {
                 return None;
             }
-            let (lane, bit, plane) = locate_lane(target, lsb.to_usize()?, *width)?;
             self.expr(rhs, 0)?;
-            if parallel {
-                let mut overlap = false;
-                rhs.reads(&mut |source| {
-                    let (other, n) = comb_cache::extent(self.signals[source]);
-                    overlap |= other < base.saturating_add(size) && base < other.saturating_add(n);
-                });
-                if overlap {
-                    return None;
-                }
+            if parallel && !self.independent(target, rhs) {
+                return None;
             }
-            let byte = u32::try_from(lane.offset + bit / 8).ok()?;
-            let distance = if lane.is_4state {
-                u32::try_from(plane).ok()?
-            } else {
-                0
-            };
-            self.steps
-                .push(Step::Store(byte, distance, (bit % 8) as u8, *width as u8));
+            self.access(target, lsb.to_usize()?, *width, Step::Store)?;
         }
         Some(())
     }
@@ -205,7 +286,18 @@ impl Binder<'_> {
             return None;
         }
         let start = self.steps.len();
-        self.expr(e, 0)?;
+        if e.width <= 64 {
+            self.expr(e, 0)?;
+        } else {
+            if observer.observed(*i) {
+                return None;
+            }
+            self.wide(target, 0, e, 0)?;
+            // Earlier stores must never change later RHS reads.
+            if !self.independent(target, e) {
+                return None;
+            }
+        }
         Some(Assignment {
             start: u32::try_from(start).ok()?,
             length: u16::try_from(self.steps.len() - start).ok()?,
@@ -520,6 +612,104 @@ mod tests {
             assert_eq!(image[0], (payload << 53) | (1 << 32));
             assert_eq!(image[1], if four { 0x1d << 53 } else { 0 });
         }
+    }
+
+    #[test]
+    fn bound_wide_copies_unaligned_members_across_word_boundaries() {
+        let source = SignalRef {
+            offset: 1,
+            width: 127,
+            is_4state: true,
+            array_layout: None,
+        };
+        let target = SignalRef {
+            offset: 33,
+            width: 81,
+            ..source
+        };
+        let data = 0x6382_9103_e702_1ed5_c58b_d3ce_8828_4d6au128;
+        let mask = 0x291a_139f_bab2_37be_287a_e8c6_488f_b116u128;
+        let mut image = [0; 7];
+        let bytes = memory_bytes(&mut image);
+        bytes[1..17].copy_from_slice(&data.to_le_bytes());
+        bytes[17..33].copy_from_slice(&mask.to_le_bytes());
+        bytes[55] = 0xae;
+        let from = expr(77, Op::Select(Box::new(expr(127, Op::Read(0))), 11));
+        let rhs = expr(
+            81,
+            Op::Concat(vec![
+                bit(1),
+                from,
+                expr(3, Op::Const(3u8.into(), 5u8.into())),
+            ]),
+        );
+        let mut bind = Binder {
+            signals: &[source],
+            steps: &mut Vec::new(),
+        };
+        assert!(bind.independent(target, &rhs));
+        assert!(!bind.independent(
+            SignalRef {
+                offset: 32,
+                ..target
+            },
+            &rhs
+        ));
+        bind.wide(target, 0, &rhs, 0).unwrap();
+        assert!(evaluate(bind.steps, &mut image, &mut [ZERO; Binder::DEPTH * 2]).is_none());
+        let bytes = memory_bytes(&mut image);
+        let read = |start: usize| {
+            let mut buf = [0; 16];
+            buf[..11].copy_from_slice(&bytes[start..start + 11]);
+            u128::from_le_bytes(buf)
+        };
+        let part = |n: u128| ((n >> 11) & ((1 << 77) - 1)) << 3;
+        assert_eq!(read(33), 1 << 80 | part(data) | 3);
+        assert_eq!(read(44), part(mask) | 5);
+        assert_eq!(bytes[55], 0xae);
+    }
+
+    #[test]
+    fn bound_wide_preserves_unknowns_in_broadcasts_and_muxes() {
+        let target = SignalRef {
+            offset: 0,
+            width: 73,
+            is_4state: true,
+            array_layout: None,
+        };
+        let mut asserted = expr(73, Op::Unary(UnaryOp::Ident, Box::new(bit(1))));
+        asserted.signed = true;
+        let x = expr(1, Op::Const(0u8.into(), 1u8.into()));
+        let value = 0x1d4u128 << 64 | 7;
+        let rhs = expr(73, Op::Const(value.into(), 0u8.into()));
+        let masked = expr(
+            73,
+            Op::Binary(
+                BinaryOp::And,
+                Box::new(asserted.clone()),
+                Box::new(rhs.clone()),
+            ),
+        );
+        let tree = mux(x, asserted, masked);
+        let mut bind = Binder {
+            signals: &[],
+            steps: &mut Vec::new(),
+        };
+        bind.wide(target, 0, &tree, 0).unwrap();
+        let mut image = [0; 3];
+        assert!(evaluate(bind.steps, &mut image, &mut [ZERO; Binder::DEPTH * 2]).is_none());
+        let all = (1u128 << 73) - 1;
+        let bytes = memory_bytes(&mut image);
+        assert_eq!(&bytes[..10], &all.to_le_bytes()[..10]);
+        assert_eq!(&bytes[10..20], &(all ^ value).to_le_bytes()[..10]);
+        bind.steps.clear();
+        let carry = expr(
+            73,
+            Op::Binary(BinaryOp::Add, Box::new(rhs.clone()), Box::new(rhs)),
+        );
+        assert!(bind.wide(target, 0, &carry, 0).is_none());
+        let invalid = mux(bit(1), tree, expr(73, Op::Error("unused")));
+        assert!(bind.wide(target, 0, &invalid, 0).is_none());
     }
 
     #[test]
