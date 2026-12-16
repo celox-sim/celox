@@ -540,7 +540,53 @@ fn schedule_sources_collecting(
     // their first final lowering, whose scheduling and foreign-writer context
     // is established below. The cache belongs only to this elaboration attempt.
     let mut discovery_analyses = HashMap::default();
+    // Reserve worker discovery for hierarchies with several definitions.
+    // Small direct jobs need never probe container CPU quotas.
+    let options =
+        (analyzed.len() >= 8 && analyzed[&top].packages.independent_modules()).then(parallel);
+    let workers = options.as_ref().map_or(1, |p| p.compile_workers);
+    let mut results = std::collections::VecDeque::new();
     while index < queue.len() {
+        // Only the keys already discovered are independent of the work
+        // we are about to do. Bound the number of private type tables
+        // kept at once even for a wide fan-out.
+        if workers > 1 && results.is_empty() && queue.len() - index >= 2 && design.can_fork() {
+            let keys = &queue[index..queue.len().min(index + 64)];
+            let order = (0..keys.len()).collect::<Vec<_>>();
+            let Ok(batch) = celox_frontend_core::tasks::run_ordered::<_, std::convert::Infallible>(
+                &order,
+                workers,
+                |n| {
+                    let key = &keys[n];
+                    let Some(base) = analyzed.get(&key.name) else {
+                        return Ok(None);
+                    };
+                    if !key.defparams.is_empty()
+                        || key
+                            .parameter_overrides
+                            .iter()
+                            .any(|p| p.bound_type.is_some() || p.bound_pattern.is_some())
+                    {
+                        return Ok(None);
+                    }
+                    let mut found = Vec::new();
+                    let result = design.independent(|context| {
+                        analyze_specialization(
+                            base,
+                            context,
+                            key,
+                            sv::ast::HierarchicalObjects::default(),
+                            &[],
+                            &mut found,
+                        )
+                        .ok()
+                    });
+                    Ok(result.map(|pending| (pending, found)))
+                },
+            )
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            results = batch.into();
+        }
         let key = queue[index].clone();
         index += 1;
         let base = analyzed
@@ -550,14 +596,28 @@ fn schedule_sources_collecting(
         // Discovery needs only instance bindings and reflected declarations.
         // Executable lowering is deferred until hierarchy and foreign writers
         // are known, rather than constructing and discarding a full SimModule.
-        let discovery = analyze_specialization(
-            base,
-            &mut design,
-            &key,
-            sv::ast::HierarchicalObjects::default(),
-            &[],
-            warnings,
-        )
+        let ready = results
+            .pop_front()
+            .flatten()
+            .and_then(|(pending, found)| design.accept_independent(pending).map(|ir| (ir, found)));
+        let discovery = if let Some((ir, found)) = ready {
+            #[cfg(test)]
+            super::tests::record_discovery(&key);
+            warnings.extend(found);
+            Ok(ir)
+        } else {
+            // Errors (including unresolved hierarchical names) and
+            // analyses with shared state need the preceding modules.
+
+            analyze_specialization(
+                base,
+                &mut design,
+                &key,
+                sv::ast::HierarchicalObjects::default(),
+                &[],
+                warnings,
+            )
+        }
         .and_then(|ir| {
             let source = ir
                 .modules()
@@ -1093,7 +1153,7 @@ fn schedule_sources_collecting(
     }
     // A failed direct binding still needs the port and driver diagnostics.
     // In containers, discovering the CPU quota can require walking cgroups.
-    let parallel = &parallel();
+    let parallel = &options.unwrap_or_else(parallel);
     let ref_ports::RefPortAnalysis {
         targets: ref_port_targets,
         same_instance_aliased,
