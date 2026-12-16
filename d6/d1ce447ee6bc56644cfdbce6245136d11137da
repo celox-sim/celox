@@ -4,3 +4,5 @@ rev 2 (rebase) 2026-12-16 14:22 UTC — Carry the default-feature scheduler test
 rev 1 (initial) 2026-12-16 14:22 UTC
 
 <!-- mergify-revision-data: {"schema_version":1,"pull_number":5967,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"4d56c9bd24d0e1fe7d077229034cee70ad04ccfc","timestamp_iso":"2026-12-16T14:22:26Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"4d56c9bd24d0e1fe7d077229034cee70ad04ccfc","new_sha":"d6d1ce447ee6bc56644cfdbce6245136d11137da","timestamp_iso":"2026-12-16T14:22:26Z","reason":"Carry the default-feature scheduler test corrections from the host replay change through the scalar mask optimization.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/4d56c9bd24d0e1fe7d077229034cee70ad04ccfc...d6d1ce447ee6bc56644cfdbce6245136d11137da"}]} -->
+
+Sync after #5964 landed and include the updated Nix toolchain from #5960.
