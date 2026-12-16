@@ -53,6 +53,17 @@ pub fn occurs(kind: CounterKind, old: &Value, new: &Value) -> bool {
     edge(kind, bit(old), bit(new))
 }
 
+// The two words contain the payload and unknown plane after conversion
+// to the destination width. Only a change event considers the high bits.
+#[inline]
+fn word_occurs(kind: CounterKind, old: (u64, u64), new: (u64, u64)) -> bool {
+    if kind == CounterKind::Changes {
+        return old != new;
+    }
+    let low = |(bits, mask): (u64, u64)| (bits & 1 != 0, mask & 1 != 0);
+    edge(kind, low(old), low(new))
+}
+
 /// Whether a least significant bit changing from `old` to `new`, each a
 /// value and an unknown flag, is an edge of `kind`.
 #[inline]
@@ -113,6 +124,14 @@ impl CountedRefs {
         }
     }
 
+    /// Count a write to a signal of up to 64 bits. Each pair contains
+    /// the payload and mask already truncated to the signal width.
+    #[inline]
+    pub fn bump_word<B: SimBackend>(&self, backend: &mut B, old: (u64, u64), new: (u64, u64)) {
+        debug_assert!(self.signal.width <= 64);
+        self.bump_where(backend, |kind| word_occurs(kind, old, new));
+    }
+
     /// Count the occurrences of a change from `old` to `new`.
     pub fn bump<B: SimBackend>(&self, backend: &mut B, old: &Value, new: &Value) {
         self.bump_where(backend, |kind| occurs(kind, old, new));
@@ -169,6 +188,14 @@ impl GatedWriteRefs {
     /// Count a change from `old` to `new`, judging the gate after it.
     pub fn bump<B: SimBackend>(&self, backend: &mut B, old: &Value, new: &Value) {
         if occurs(self.kind, old, new) {
+            self.count(backend);
+        }
+    }
+
+    /// Count the event on a narrow signal after both planes are stored.
+    /// As in [`CountedRefs::bump_word`], the caller clips the two planes.
+    pub fn bump_word<B: SimBackend>(&self, backend: &mut B, old: (u64, u64), new: (u64, u64)) {
+        if word_occurs(self.kind, old, new) {
             self.count(backend);
         }
     }
@@ -806,6 +833,30 @@ pub(crate) fn kind_index(kind: CounterKind) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn observed_word_edges_and_changes_match_two_integer_planes() {
+        for high in [1, 7, 31, 63] {
+            let planes = |v: u64| {
+                (
+                    v & 1 | (v >> 2 & 1) << high,
+                    v >> 1 & 1 | (v >> 3 & 1) << high,
+                )
+            };
+            let value = |(a, m): (u64, u64)| (a.into(), m.into());
+            for old in (0..16).map(planes) {
+                for new in (0..16).map(planes) {
+                    for kind in CounterKind::ALL {
+                        assert_eq!(
+                            word_occurs(kind, old, new),
+                            occurs(kind, &value(old), &value(new)),
+                            "{kind:?} {old:?} -> {new:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn packed_event_levels_match_scalar_reads_with_padding() {
