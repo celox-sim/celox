@@ -2458,6 +2458,48 @@ impl InterpBackend {
         Some(result.map(|()| bits))
     }
 
+    // Split clock entries retain the same shadows and publisher after
+    // admission. Keep subsequent samples out of the compiler dispatch
+    // frame, while polling the plan queue at the usual boundary.
+    #[inline]
+    pub(super) fn sample_direct(&mut self, program: &mut Program, id: usize) -> Option<Exec> {
+        if program.domains[id].edge.is_none() {
+            return self.dispatch_direct(program, EntryKey::EvalOnly(id));
+        }
+        let Compilation::Ready(units) = self.direct_units.as_deref_mut()? else {
+            return None;
+        };
+        units.poll_plan(self.hotspots.as_mut()?, program.comb_warmup);
+        self.run_bound_sample(program, id)
+    }
+
+    #[inline]
+    fn run_bound_sample(&mut self, program: &mut Program, id: usize) -> Option<Exec> {
+        let runtime = self.hotspots.as_mut()?;
+        let domain = &mut program.domains[id];
+        let edge = domain.edge.as_ref()?;
+        debug_assert!(self.emit_triggers);
+        #[cfg(target_arch = "x86_64")]
+        let active = !edge.masked
+            || program
+                .cache
+                .sample_mask(id, &mut self.memory, !domain.superseded.is_empty());
+        #[cfg(not(target_arch = "x86_64"))]
+        let active = true;
+        // Even an idle sample needs its publisher. A write between
+        // phases can require restoring the previously sampled value.
+        let result = if active {
+            runtime.run_cached(self.memory.len_words() * 8);
+            edge.sample.run(self.memory.as_mut_slice())
+        } else {
+            Ok(())
+        };
+        if result.is_ok() {
+            domain.sampled = ClockSample::Native;
+        }
+        Some(result)
+    }
+
     pub(in crate::backend::interp) fn dispatch_direct(
         &mut self,
         program: &mut Program,
@@ -2598,30 +2640,9 @@ impl InterpBackend {
             }));
         }
         if let EntryKey::EvalOnly(id) = key
-            && let Some(edge) = &program.domains[id].edge
+            && program.domains[id].edge.is_some()
         {
-            debug_assert!(self.emit_triggers);
-            #[cfg(target_arch = "x86_64")]
-            let active = !edge.masked
-                || program.cache.sample_mask(
-                    id,
-                    &mut self.memory,
-                    !program.domains[id].superseded.is_empty(),
-                );
-            #[cfg(not(target_arch = "x86_64"))]
-            let active = true;
-            // Even an idle sample needs its publisher. A write between
-            // phases can require restoring the previously sampled value.
-            let result = if active {
-                runtime.run_cached(size);
-                edge.sample.run(self.memory.as_mut_slice())
-            } else {
-                Ok(())
-            };
-            if result.is_ok() {
-                program.domains[id].sampled = ClockSample::Native;
-            }
-            return Some(result);
+            return self.run_bound_sample(program, id);
         }
         if let Some(code) = runtime.prepare(key, size) {
             if let Some(services) = units.services.get(&key) {
