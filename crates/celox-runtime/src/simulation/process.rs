@@ -555,7 +555,9 @@ impl<B: SimBackend> SimulationState<B> {
             if observing || group.max_delay > u64::MAX - self.scheduler.time {
                 return Ok(false);
             }
-            group.staged
+            // A plain wait or an assertion between two NBA producers
+            // still belongs to the same independent, ordered prefix.
+            group.staged | group.ordinary
         } else {
             group.ordinary
         };
@@ -573,7 +575,9 @@ impl<B: SimBackend> SimulationState<B> {
         };
         // The group can issue at most 64 sites per root. Near the
         // return limit, charge individual suspensions in execution order.
-        if staged && self.return_budget.saturating_sub(*returns) < u64::from(mask.count_ones()) * 64
+        if staged
+            && self.return_budget.saturating_sub(*returns)
+                < u64::from((mask & group.staged).count_ones()) * 64
         {
             return Ok(false);
         }
@@ -628,10 +632,11 @@ impl<B: SimBackend> SimulationState<B> {
             if let Some(a) = self.process_state.activations.get_mut(id) {
                 a.control.level_wait = false;
             }
-            if let Some(updates) = &sites {
+            let producer = group.staged & (1 << (id - base)) != 0;
+            if producer && let Some(updates) = &sites {
                 self.enqueue_staged(executor.backend_mut(), id, returns, updates[id - base])?;
             }
-            if staged || self.model.rearms_first_wait[id] {
+            if producer || self.model.rearms_first_wait[id] {
                 self.register_waiter(executor.backend_mut(), id, 0)?;
             } else {
                 match ProcessStatus::from_code(
