@@ -1038,7 +1038,7 @@ impl InterpBackend {
             .collect();
         let observer = Arc::new(observation.resolve(&backend, &signals));
         for stmt in &mut plan.comb {
-            comb_cache::pack(stmt, &signals, &observer);
+            comb_cache::pack(stmt, &signals, |dest| observer.observed(dest));
             vector::combine(stmt, &signals);
         }
         let cache = comb_cache::Cache::new(
