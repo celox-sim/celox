@@ -5726,6 +5726,11 @@ fn direct_sparse_ready_groups_stop_at_reports_and_writers() {
 #[test]
 #[cfg(target_arch = "x86_64")]
 fn direct_sparse_nba_loop_keeps_positions_order_and_budget() {
+    check_sparse_nba_loop(false);
+    check_sparse_nba_loop(true);
+}
+#[cfg(target_arch = "x86_64")]
+fn check_sparse_nba_loop(warmup: bool) {
     let mut source = String::from(
         "`timescale 1ns/1ns
         module Top(input logic cold, input logic [7:0] d, output logic [7:0] q);
@@ -5740,6 +5745,11 @@ fn direct_sparse_nba_loop_keeps_positions_order_and_budget() {
             q[2:1] <= d[2:1];
           end ",
     );
+    if warmup {
+        // A clocked domain enables the startup worker. Leave the loop as
+        // a regular process, so it must still yield at every NBA.
+        source.push_str("logic seen; always_ff @(posedge clk) seen <= cold; ");
+    }
     for i in 0..4096 {
         source.push_str(&format!("wire w{i} = ~cold;"));
     }
@@ -5757,6 +5767,12 @@ fn direct_sparse_nba_loop_keeps_positions_order_and_budget() {
         .four_state(true)
     };
     let mut sim = make().build_tiered().unwrap();
+    if warmup {
+        let Phase::Interpreting(Some(interp)) = &sim.simulator.backend.phase else {
+            panic!("expected sparse scheduler")
+        };
+        interp.wait_for_warmup();
+    }
     let mut reference = make().build_interpreter().unwrap();
     let calls = |sim: &crate::Simulation<TieredBackend>| {
         let Phase::Interpreting(Some(interp)) = &sim.simulator.backend.phase else {
@@ -5766,6 +5782,12 @@ fn direct_sparse_nba_loop_keeps_positions_order_and_budget() {
     };
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     let mut time = 0u64;
+    if warmup {
+        time = 2;
+        sim.run_until(time).unwrap();
+        reference.run_until(time).unwrap();
+        assert_eq!(calls(&sim), 9);
+    }
     while calls(&sim) < 9 {
         time += 8;
         sim.run_until(time).unwrap();

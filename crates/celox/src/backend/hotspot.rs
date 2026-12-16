@@ -218,14 +218,16 @@ impl HotspotRuntime {
         layout: &crate::backend::MemoryLayout,
         options: &SimulatorOptions,
     ) -> std::io::Result<Self> {
-        Self::with_setup(layout, options, |_, _| {})
+        Self::with_setup(layout, options, |_, _, _| {})
     }
 
     /// Prepare input on the same worker that will compile the entries.
     pub(crate) fn with_setup(
         layout: &crate::backend::MemoryLayout,
         options: &SimulatorOptions,
-        setup: impl FnOnce(&crate::backend::MemoryLayout, &CompileCancel) + Send + 'static,
+        setup: impl FnOnce(&crate::backend::MemoryLayout, &CompileCancel, &SimulatorOptions)
+        + Send
+        + 'static,
     ) -> std::io::Result<Self> {
         // The compiler, direct planner and sparse pass can each have
         // one outstanding request. No sender waits on a full queue.
@@ -240,7 +242,7 @@ impl HotspotRuntime {
             .name("celox-jit-hotspot".into())
             .spawn(move || {
                 if !worker_cancel.is_cancelled() {
-                    setup(&layout, &worker_cancel);
+                    setup(&layout, &worker_cancel, &worker_options);
                 }
                 let options = worker_options;
                 let mut uses = RegionUses::default();
