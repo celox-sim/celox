@@ -242,10 +242,11 @@ fn inputs(stmt: &Stmt, visit: &mut dyn FnMut(Input, Option<(usize, usize)>)) {
 }
 
 // A repeated write to a watched signal can produce a pulse even if the
-// final value stays unchanged. A parallel scatter samples every RHS first,
-// so disjoint constant slices of one destination cannot do that.
+// final value stays unchanged. With disjoint constant slices each bit
+// is written at most once, even in a sequential block. This only proves
+// when a visit can be skipped. Keep the original RHS and store order.
 fn disjoint_scatter(stmt: &Stmt) -> bool {
-    let Stmt::Parallel(parts) = stmt else {
+    let (Stmt::Parallel(parts) | Stmt::Block(parts)) = stmt else {
         return false;
     };
     let Some(Stmt::Store(target, ..)) = parts.first() else {
@@ -1346,28 +1347,34 @@ mod tests {
             op: Op::Const(n.into(), Default::default()),
         };
         let store = |pos, width| Stmt::Store(7, pos, width, literal(0));
-        let disjoint = |pos| {
-            disjoint_scatter(&Stmt::Parallel(vec![
-                store(literal(10), 3),
-                store(literal(0), 6),
-                store(pos, 4),
-            ]))
-        };
-        assert!(disjoint(literal(6)));
-        assert!(!disjoint(literal(5)));
-        assert!(!disjoint(literal(7)));
-        assert!(!disjoint(Expr {
-            op: Op::Read(2),
-            ..literal(6)
-        }));
-        assert!(!disjoint(Expr {
-            op: Op::Const(6u8.into(), 1u8.into()),
-            ..literal(6)
-        }));
-        assert!(!disjoint(Expr {
-            width: 4,
-            signed: true,
-            ..literal(15)
-        }));
+        for group in [Stmt::Parallel, Stmt::Block] {
+            let disjoint = |pos| {
+                disjoint_scatter(&group(vec![
+                    store(literal(10), 3),
+                    store(literal(0), 6),
+                    store(pos, 4),
+                ]))
+            };
+            assert!(disjoint(literal(6)));
+            assert!(!disjoint(literal(5)));
+            assert!(!disjoint(literal(7)));
+            assert!(!disjoint(Expr {
+                op: Op::Read(2),
+                ..literal(6)
+            }));
+            assert!(!disjoint(Expr {
+                op: Op::Const(6u8.into(), 1u8.into()),
+                ..literal(6)
+            }));
+            assert!(!disjoint(Expr {
+                width: 4,
+                signed: true,
+                ..literal(15)
+            }));
+            assert!(!disjoint_scatter(&group(vec![
+                store(literal(0), 1),
+                Stmt::Store(8, literal(1), 1, literal(1)),
+            ])));
+        }
     }
 }
