@@ -69,12 +69,10 @@ impl PreparedHotspotScheduler {
         bind_scheduler_callees(&mut unit, base as u32, &calls)?;
         HotspotCode::validate_units(std::slice::from_ref(&unit))?;
         let mut native = options.x86_options.clone();
-        // A large standalone time loop spends much of its first compilation
-        // in MIR optimization and register allocation. Use the linear allocator
-        // for the first image and its callees. Compile the optimizing image
-        // during execution. Tiny loops are cheaper to optimize just once.
+        // Sharing Comb still leaves the whole time loop to compile. Use the
+        // linear allocator for a large first image and its private callees,
+        // then optimize while it runs. A shared Comb keeps its own code.
         native.baseline = cfg!(target_arch = "x86_64")
-            && !share_comb
             && inline_budget.is_some()
             && unit
                 .blocks
