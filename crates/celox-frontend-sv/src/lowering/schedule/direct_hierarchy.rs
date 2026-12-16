@@ -129,7 +129,14 @@ struct Shared<'a> {
     names: &'a [String],
     time_format: bool,
     dump_ports: bool,
+    nets: &'a ResolvedNets,
 }
+
+// A leaf has no child connections to bind in the shared design. Its
+// local plan depends on its specialization and the fixed hierarchy-wide
+// options. Record a first use without copying the plan. Only retain a
+// template on repeat use, before connect relocates the local addresses.
+type LeafPlans = HashMap<ModuleId, Option<Box<Plan>>>;
 
 impl Hierarchy<'_> {
     fn resolve_nets(&self) -> Option<ResolvedNets> {
@@ -236,8 +243,16 @@ impl Hierarchy<'_> {
             names: &names,
             time_format,
             dump_ports,
+            nets: &nets,
         };
-        let mut plan = self.instance(key, 0, shared, design, &nets, diagnostic)?;
+        let mut plan = self.instance(
+            key,
+            0,
+            shared,
+            design,
+            &mut LeafPlans::default(),
+            diagnostic,
+        )?;
         if !self.references.is_empty()
             || self.virtual_instances.is_some()
             || !plan.bindings.is_empty()
@@ -557,7 +572,7 @@ impl Hierarchy<'_> {
         depth: usize,
         properties: Shared<'_>,
         design: &mut sv::Design,
-        nets: &ResolvedNets,
+        leaves: &mut LeafPlans,
         diagnostic: &mut direct::Diagnostics,
     ) -> Option<Plan> {
         let Shared {
@@ -565,6 +580,7 @@ impl Hierarchy<'_> {
             names: property_names,
             time_format,
             dump_ports,
+            nets,
         } = properties;
         let resolved = nets.get(key);
         let id = match resolved {
@@ -574,6 +590,17 @@ impl Hierarchy<'_> {
         if depth >= self.ids.len() || !key.force_signals.is_empty() {
             return None;
         }
+        let children = match resolved {
+            Some(graph) => graph.instances.as_slice(),
+            None => self.instances.get(&id)?.instances(),
+        };
+        // Resolved interconnects can specialize the same module body
+        // with different port descriptors. Bind each such graph separately.
+        let reusable = depth != 0 && resolved.is_none() && children.is_empty();
+        if reusable && let Some(Some(template)) = leaves.get(&id) {
+            return Some((**template).clone());
+        }
+        let warnings = diagnostic.warnings.len();
         let module = self.source(key)?;
         if depth == 0
             && module
@@ -644,10 +671,6 @@ impl Hierarchy<'_> {
         } else {
             module
         };
-        let children = match resolved {
-            Some(graph) => graph.instances.as_slice(),
-            None => self.instances.get(&id)?.instances(),
-        };
         let mut plan = direct::lower_with(
             module,
             self.four_state,
@@ -706,7 +729,7 @@ impl Hierarchy<'_> {
                         check_union_port_connections(module, source, &connections, design).ok()?;
                     }
                     let child =
-                        self.instance(&key, depth + 1, properties, design, nets, ctx.diagnostic)?;
+                        self.instance(&key, depth + 1, properties, design, leaves, ctx.diagnostic)?;
                     connect(ctx, plan, child, source, &connections, instance, index).or_else(
                         || {
                             ctx.diagnostic.failure = Some(format!(
@@ -729,6 +752,17 @@ impl Hierarchy<'_> {
         })?;
         let base = self.modules.get(&key.name)?;
         plan.scale = super::super::specialize::scope_time_scale(&base.packages, &base.name).ok()?;
+        // Emit diagnostics for every instance, including repeated warnings.
+        if reusable
+            && diagnostic.warnings.len() == warnings
+            && diagnostic.error.is_none()
+            && diagnostic.failure.is_none()
+        {
+            leaves
+                .entry(id)
+                .and_modify(|slot| *slot = Some(Box::new(plan.clone())))
+                .or_default();
+        }
         Some(plan)
     }
 }
@@ -1125,6 +1159,66 @@ mod tests {
                 assert!(plan.ff.is_empty(), "{writer}");
             }
         }
+    }
+
+    fn compare_leaf_plans(source: &str, mode: Interpretation) {
+        let bind = |text: &str| {
+            let Lowered::Direct(plan) = lower(text, mode).unwrap() else {
+                panic!("expected a direct plan");
+            };
+            // Include local addresses, port drivers, process and report scopes,
+            // event sites and initialization, even for private variables.
+            format!("{plan:?}")
+        };
+        // Vary an unused type parameter to require a distinct specialization per
+        // instance, preserving source positions and all generated names.
+        let independent = source.replace(".TAG(logic [0:0])", ".TAG(logic [i:0])");
+        assert_ne!(source, independent);
+        assert_eq!(bind(source), bind(&independent));
+    }
+
+    #[test]
+    fn direct_leaf_templates_keep_independent_ports_and_clocked_state() {
+        let source = "module Cell #(parameter int N=4, parameter type TAG=logic)(input logic clk, input logic [N-1:0] d, output logic [N-1:0] q);
+                      logic [N-1:0] last;
+                      always_ff @(posedge clk) begin
+                          last <= d;
+                          q <= last ^ d;
+                      end
+                  endmodule
+                  module Top(input logic clk, input logic [15:0] a, output wire [15:0] y, output wire [15:0] z);
+                      for (genvar i=0; i<4; i++) begin : row
+                          Cell #(.TAG(logic [0:0])) cells(clk, a[4*i +: 4], y[4*i +: 4]);
+                      end
+                      Cell #(.N(8)) lo(clk, a[7:0], z[7:0]);
+                      Cell #(.N(8)) hi(clk, a[15:8], z[15:8]);
+                  endmodule";
+        for mode in [Interpretation::Timed, Interpretation::Rtl] {
+            compare_leaf_plans(source, mode);
+        }
+    }
+
+    #[test]
+    fn direct_leaf_templates_relocate_timed_process_and_report_scopes() {
+        let source = r#"module Child #(parameter type TAG=logic)(input logic clk, input logic d, output logic q);
+                      initial begin
+                          q = 0;
+                          forever begin
+                              @(posedge clk);
+                              q <= d;
+                              $display("%m %b", d);
+                          end
+                      end
+                  endmodule
+                  module Parent #(parameter type TAG=logic)(input logic clk, input logic d, output wire q);
+                      Child #(.TAG(TAG)) leaf(clk, d, q);
+                  endmodule
+                  module Top(input logic clk, input logic [3:0] a, output wire [3:0] y);
+                      for (genvar i=0; i<4; i++) begin : row
+                          Parent #(.TAG(logic [0:0])) bank(clk, a[i], y[i]);
+                      end
+                  endmodule"#;
+        compare_leaf_plans(source, Interpretation::Timed);
     }
 
     #[test]
