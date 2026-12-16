@@ -1160,9 +1160,12 @@ fn lower_execution_unit_for_target(
     let mut sir_exit_mir_blocks: HashMap<crate::BlockId, BlockId> = HashMap::default();
 
     let mut mask_map = RegMap::new(max_sir_regs);
-    // Pre-allocate mask VRegs for 4-state
+    // Phi destinations need a mask before we visit their incoming edges.
+    // Ordinary instructions install their own masks when lowered. Reserving
+    // placeholders for them would leave unused VRegs and spill descriptors
+    // through every pass up to compaction.
     if four_state {
-        for sir_reg_id in &sir_registers {
+        for sir_reg_id in block_ids.iter().flat_map(|id| &eu.blocks[id].params) {
             let mvreg = func.vregs.alloc();
             mask_map.set(*sir_reg_id, mvreg);
             func.spill_descs.push(SpillDesc::transient());
@@ -1561,10 +1564,7 @@ fn lower_execution_unit_for_target(
         four_state,
     );
 
-    // Update spill_descs to match final vreg count
-    while func.spill_descs.len() < func.vregs.count() as usize {
-        func.spill_descs.push(SpillDesc::transient());
-    }
+    debug_assert_eq!(func.spill_descs.len(), func.vregs.count() as usize);
 
     (func, wide_value_verifications)
 }
@@ -1671,11 +1671,8 @@ impl<'a> ISelContext<'a> {
     /// Allocate a fresh VReg with the given spill descriptor.
     fn alloc_vreg(&mut self, desc: SpillDesc) -> VReg {
         let vreg = self.vregs.alloc();
-        // Grow spill_descs if needed
-        while self.spill_descs.len() <= vreg.0 as usize {
-            self.spill_descs.push(SpillDesc::transient());
-        }
-        self.spill_descs[vreg.0 as usize] = desc;
+        debug_assert_eq!(self.spill_descs.len(), vreg.0 as usize);
+        self.spill_descs.push(desc);
         vreg
     }
 
