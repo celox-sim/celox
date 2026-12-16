@@ -35,6 +35,8 @@ fn fold_position(expr: &mut Expr) -> Option<Position> {
             op @ (BinaryOp::Add
             | BinaryOp::Sub
             | BinaryOp::Mul
+            | BinaryOp::DivU
+            | BinaryOp::DivS
             | BinaryOp::GeS
             | BinaryOp::GeU
             | BinaryOp::LeS
@@ -45,6 +47,14 @@ fn fold_position(expr: &mut Expr) -> Option<Position> {
         ) => {
             // Visit both sides even when only one is constant.
             match (fold_position(a), fold_position(b)) {
+                // A quotient such as BYTES / 4 often sizes both bounds
+                // of an array. Leave division by zero to the evaluator:
+                // a four-state address then contains unknown bits.
+                (Some(Fixed(_)), Some(Fixed(0)))
+                    if matches!(op, BinaryOp::DivU | BinaryOp::DivS) =>
+                {
+                    return None;
+                }
                 (Some(Fixed(lhs)), Some(Fixed(rhs))) => celox_sir::interp::alu_binary_u64(
                     op, lhs, rhs, a.width, b.width, expr.width, a.signed,
                 ),
@@ -792,6 +802,30 @@ pub(in crate::lowering) fn capture_bound(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn select_position_folds_only_known_nonzero_divisors() {
+        let quotient = |op, a, b| Expr {
+            width: 8,
+            signed: op == BinaryOp::DivS,
+            op: Op::Binary(op, Box::new(a), Box::new(b)),
+        };
+        for (op, expected) in [(BinaryOp::DivS, 254), (BinaryOp::DivU, 62)] {
+            let mut index = quotient(op, number(-8, 8), number(4, 8));
+            assert!(matches!(fold_position(&mut index), Some(Position::Fixed(v)) if v == expected));
+            for divisor in [
+                number(0, 8),
+                Expr {
+                    op: Op::Const(4u8.into(), 1u8.into()),
+                    ..number(0, 8)
+                },
+            ] {
+                let mut index = quotient(op, number(16, 8), divisor);
+                assert!(fold_position(&mut index).is_none());
+                assert!(matches!(index.op, Op::Binary(..)));
+            }
+        }
+    }
 
     #[test]
     fn select_position_folding_preserves_sensitivity_and_unknowns() {
