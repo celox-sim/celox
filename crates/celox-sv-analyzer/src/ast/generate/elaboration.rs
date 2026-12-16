@@ -24,12 +24,14 @@ enum Job {
         parent: Arc<Scope>,
         ordinal: usize,
         value: i128,
+        control: LoopControl,
     },
     Update {
         id: BodyItemId,
         iteration: Arc<Scope>,
         ordinal: usize,
         value: i128,
+        control: LoopControl,
     },
 }
 fn mismatch() -> AnalyzerError {
@@ -238,19 +240,28 @@ impl<'a, 'b> Elaborator<'a, 'b> {
                 parent,
                 ordinal,
                 value,
-            } => self.loop_job(id, parent, ordinal, value, jobs),
+                control,
+            } => self.loop_job(id, parent, ordinal, value, control, jobs),
             Job::Update {
                 id,
                 iteration,
                 ordinal,
                 value,
+                mut control,
             } => {
-                let next = self.next_value(id, value, &iteration)?;
+                let next = match control
+                    .delta
+                    .and_then(|delta| (value as i32).checked_add(delta))
+                {
+                    Some(result) => i128::from(result),
+                    None => self.next_value(id, value, &iteration, &mut control)?,
+                };
                 jobs.push(Job::Loop {
                     id,
                     parent: iteration,
                     ordinal,
                     value: next,
+                    control,
                 });
                 Ok(())
             }
@@ -351,6 +362,7 @@ impl<'a, 'b> Elaborator<'a, 'b> {
                         parent: Self::loop_scope(scope, name),
                         ordinal: number,
                         value,
+                        control: LoopControl::default(),
                     });
                 }
                 _ => unreachable!(),
@@ -543,6 +555,7 @@ impl<'a, 'b> Elaborator<'a, 'b> {
         parent: Arc<Scope>,
         ordinal: usize,
         value: i128,
+        mut control: LoopControl,
         jobs: &mut Vec<Job>,
     ) -> Result<(), AnalyzerError> {
         let BodyItemKind::Loop {
@@ -562,8 +575,26 @@ impl<'a, 'b> Elaborator<'a, 'b> {
         Arc::make_mut(&mut iteration)
             .env
             .insert(name.clone(), value);
-        if !self.condition(*condition, &iteration, "loop-generate condition")? {
-            return Ok(());
+        if let Some(range) = &control.range {
+            if !range.contains(&(value as i32)) {
+                return Ok(());
+            }
+        } else {
+            let bound = self.expression(*condition, &iteration)?;
+            if !self.condition_value(bound.as_ref(), &iteration, "loop-generate condition")? {
+                return Ok(());
+            }
+            if let Some((operator, n)) = bound.as_ref().and_then(|b| {
+                int_operand(self.tree.declarations(), *condition, b, &iteration, &name)
+            }) {
+                control.range = match operator {
+                    BinaryOp::Lt => n.checked_sub(1).map(|last| i32::MIN..=last),
+                    BinaryOp::Le => Some(i32::MIN..=n),
+                    BinaryOp::Gt => n.checked_add(1).map(|first| first..=i32::MAX),
+                    BinaryOp::Ge => Some(n..=i32::MAX),
+                    _ => None,
+                };
+            }
         }
         self.remaining = self
             .remaining
@@ -574,6 +605,7 @@ impl<'a, 'b> Elaborator<'a, 'b> {
             iteration: iteration.clone(),
             ordinal,
             value,
+            control,
         });
         jobs.push(Job::Block {
             id: *body,
@@ -588,8 +620,9 @@ impl<'a, 'b> Elaborator<'a, 'b> {
         id: BodyItemId,
         value: i128,
         scope: &Scope,
+        control: &mut LoopControl,
     ) -> Result<i128, AnalyzerError> {
-        let BodyItemKind::Loop { step, .. } =
+        let BodyItemKind::Loop { step, variable, .. } =
             &self.tree.syntax_tree.declarations().body_item(id).kind
         else {
             return Err(mismatch());
@@ -611,6 +644,23 @@ impl<'a, 'b> Elaborator<'a, 'b> {
                 operator, right, ..
             } => {
                 let rhs = self.expression(*right, scope)?;
+                if operator == "="
+                    && let Some((op, n)) = rhs.as_ref().and_then(|r| {
+                        int_operand(
+                            self.tree.declarations(),
+                            *right,
+                            r,
+                            scope,
+                            &variable.spelling,
+                        )
+                    })
+                {
+                    control.delta = match op {
+                        BinaryOp::Add => Some(n),
+                        BinaryOp::Sub => n.checked_neg(),
+                        _ => None,
+                    }
+                }
                 rhs.and_then(|rhs| {
                     next_assignment(&self.tree.functions, value, operator, rhs, &scope.env)
                 })
@@ -708,6 +758,76 @@ impl<'a, 'b> Elaborator<'a, 'b> {
         Ok(selected.or(default))
     }
 }
+// The control belongs to one invocation of the loop. Nested loops and
+// other instances may have different bounds for the very same syntax.
+#[derive(Default)]
+struct LoopControl {
+    range: Option<std::ops::RangeInclusive<i32>>,
+    delta: Option<i32>,
+}
+
+#[cfg(test)]
+thread_local! {
+    static REUSE: std::cell::Cell<bool>=const {std::cell::Cell::new(true)};
+    static BOUND: std::cell::Cell<usize>=const {std::cell::Cell::new(0)};
+}
+
+// Bind and evaluate the first comparison and update in the ordinary
+// order. Only reuse operations on the signed 32-bit genvar and a known,
+// invariant operand of the same type. Check the syntax as well as the
+// bound value: folding a call or a select can hide a use of the genvar.
+fn int_operand<'a>(
+    native: &celox_sv_syntax::Declarations,
+    id: ExprId,
+    bound: &'a ConstExpr,
+    scope: &Scope,
+    genvar: &str,
+) -> Option<(&'a BinaryOp, i32)> {
+    let ExprKind::Binary { left, right, .. } = &native.expression(id).kind else {
+        return None;
+    };
+    if !matches!(&native.expression(*left).kind,ExprKind::Name(n) if n.spelling==genvar) {
+        return None;
+    }
+    let operand = &native.expression(*right).kind;
+    let ConstExpr::Binary { left, op, right } = bound else {
+        return None;
+    };
+    if !matches!(left.as_ref(),ConstExpr::Ident(name) if name==genvar) {
+        return None;
+    }
+    let n = match operand {
+        ExprKind::Literal(text) => selects::fixed_int_text(text)?,
+        ExprKind::Name(name) if name.spelling != genvar => {
+            let name = &name.spelling;
+            let value = *scope.env.get(name)?;
+            let ty = parameter_type_from_const_env(&scope.env, name)?;
+            if scope.env.get(&parameter_marker(name)) != Some(&value)
+                || !ty.signed
+                || ty.width != 32
+            {
+                return None;
+            }
+            i32::try_from(value).ok()?
+        }
+        _ => return None,
+    };
+    match right.as_ref() {
+        ConstExpr::Literal(text) if selects::fixed_int_text(text)? == n => {}
+        ConstExpr::Ident(name) if matches!(operand, ExprKind::Name(raw) if &raw.spelling==name) => {
+        }
+        _ => return None,
+    }
+    #[cfg(test)]
+    {
+        if !REUSE.get() {
+            return None;
+        }
+        BOUND.set(BOUND.get() + 1);
+    }
+    Some((op, n))
+}
+
 fn step_name(step: &ForStep, native: &celox_sv_syntax::Declarations) -> Option<String> {
     let id = match step {
         ForStep::Assignment { left, .. } => *left,
@@ -748,6 +868,69 @@ fn next_assignment(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn genvar_controls_agree_with_per_iteration_binding() {
+        for (source, cached) in [
+            (
+                "for (genvar i=-2; i<2; i=i+1) begin : outer
+                for(genvar j=4; j>=0; j=j-2) begin : inner
+                    wire signed [31:0] v = i*5+j;
+                end
+              end",
+                true,
+            ),
+            (
+                "localparam int N=6; localparam int Step=2;
+              for (genvar i=0; i<N; i=i+Step) begin : g
+                  wire [3:0] v=i;
+              end",
+                true,
+            ),
+            (
+                "for (genvar i=2; i>=0; i=i-1) begin : outer
+                  localparam int N=i+2;
+                  for(genvar j=0; j<N; j++) begin : inner
+                      wire [3:0] v=i+j;
+                  end
+              end",
+                true,
+            ),
+            (
+                "for (genvar i=2147483646; i>=2147483646; i=i+1) begin : g
+                  wire signed [31:0] v=i;
+              end",
+                true,
+            ),
+            (
+                "for (genvar i=0; i < (i<3 ? 5 : 0); i=i+(i==1 ? 2 : 1)) begin : g
+                  wire [2:0] v=i;
+              end",
+                false,
+            ),
+            (
+                "for (genvar i=-1; i<32'd2; i++) begin : g
+                  wire signed [31:0] v=i;
+              end",
+                false,
+            ),
+            (
+                "for (genvar i=0; i<32'sbx; i++) begin : g
+                  wire [1:0] v=i;
+              end",
+                false,
+            ),
+        ] {
+            let text = format!("module Top(); {source} endmodule");
+            let analyze = || crate::analyze_source(&text, Path::new("genvar_controls.sv"));
+            BOUND.set(0);
+            let shared = analyze();
+            assert_eq!(BOUND.get() > 0, cached, "{source}");
+            REUSE.set(false);
+            let ordinary = analyze();
+            REUSE.set(true);
+            assert_eq!(shared.unwrap(), ordinary.unwrap(), "{source}");
+        }
+    }
     #[test]
     fn root_function_seeding_defers_explicit_region_declarations() {
         let session = &mut Session::default();
