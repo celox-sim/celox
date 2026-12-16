@@ -45,13 +45,13 @@ impl ParsedSource {
         // Inspect expanded directives. A macro may supply the directive or its
         // value, and a discarded duplicate declaration may have contained one.
         if !tree.directives.iter().any(|range| {
-            tree.tokens[range.range()]
-                .iter()
+            tree.token_slice()
+                .range(range.range())
                 .any(|token| token.text == "default_nettype")
         }) {
             return Ok(Vec::new());
         }
-        crate::syntax::net_permissions(&tree.tokens, None)
+        crate::syntax::net_permissions(tree.token_slice(), None)
     }
 
     /// Bind a standalone scope with fixed integral declarations directly.
@@ -621,9 +621,10 @@ impl ParsedSource {
             let Ok(unit) = scope.root_unit() else {
                 continue;
             };
-            let tokens = &scope.declarations().tokens;
-            let significant: Vec<_> = tokens[unit.tokens.range()]
-                .iter()
+            let significant: Vec<_> = scope
+                .declarations()
+                .token_slice()
+                .range(unit.tokens.range())
                 .filter(|token| !token.is_trivia())
                 .collect();
             let is_name = |index: usize| {
@@ -634,7 +635,7 @@ impl ParsedSource {
                     ) || (token.kind == TokenKind::SystemIdentifier && token.text == "$root")
                 })
             };
-            let text = |index: usize| significant.get(index).map(|token| token.text.as_str());
+            let text = |index: usize| significant.get(index).map(|token| token.text);
             for start in 0..significant.len() {
                 if !is_name(start)
                     || start
@@ -644,7 +645,7 @@ impl ParsedSource {
                 {
                     continue;
                 }
-                let mut components = vec![ast::normalize_identifier(&significant[start].text)];
+                let mut components = vec![ast::normalize_identifier(significant[start].text)];
                 let mut at = start + 1;
                 loop {
                     if text(at) == Some("[")
@@ -686,7 +687,7 @@ impl ParsedSource {
                         }
                     }
                     if text(at) == Some(".") && is_name(at + 1) {
-                        components.push(ast::normalize_identifier(&significant[at + 1].text));
+                        components.push(ast::normalize_identifier(significant[at + 1].text));
                         at += 2;
                     } else {
                         break;

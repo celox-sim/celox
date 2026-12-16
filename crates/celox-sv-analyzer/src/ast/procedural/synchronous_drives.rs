@@ -67,10 +67,11 @@ impl BodyBuilder<'_, '_, '_> {
         // procedure's own declarations would rebind for it here.
         if let clocking::OutputSkew::Delay(value) = output {
             let tokens = native.expression(value).tokens;
-            if let Some(name) = native.tokens[tokens.start..tokens.end]
-                .iter()
+            if let Some(name) = native
+                .token_slice()
+                .range(tokens.range())
                 .filter(|token| token.kind == celox_sv_syntax::TokenKind::Identifier)
-                .map(|token| crate::normalize_identifier(&token.text))
+                .map(|token| crate::normalize_identifier(token.text))
                 .find(|name| self.names.binds(name))
             {
                 return Err(unsupported(format!(

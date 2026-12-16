@@ -39,7 +39,7 @@ fn child(
                         return Ok(ChildCell {
                             key: (id, index),
                             authored: crate::normalize_identifier(
-                                &native.tokens[declaration.tokens.start].text,
+                                native.token_slice().at(declaration.tokens.start).text,
                             ),
                             bound: crate::normalize_identifier(&declaration.name.spelling),
                         });

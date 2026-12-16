@@ -207,17 +207,17 @@ fn implicit_net_permissions(
     let source = preprocessor
         .parser_tokens(code, path)
         .map_err(|error| AnalyzerError::Parse(error.to_string()))?;
-    net_permissions(&source, declared)
+    net_permissions(celox_sv_syntax::TokenSlice::new(&source), declared)
 }
 
 pub(crate) fn net_permissions(
-    source: &[celox_sv_syntax::Token],
+    source: celox_sv_syntax::TokenSlice<'_>,
     mut declared: Option<&mut fxhash::FxHashSet<String>>,
 ) -> Result<Vec<(String, bool)>, AnalyzerError> {
     let tokens: Vec<_> = source
         .iter()
         .filter(|t| !t.is_trivia())
-        .map(|t| t.text.as_str())
+        .map(|t| t.text)
         .collect();
     let mut modules = Vec::new();
     let mut implicit_nets_allowed = true;
