@@ -1538,9 +1538,13 @@ impl<'a> Elaborator<'a, '_> {
         // Bind all declarations before lowering expressions, including forward references.
         let mut declared = HashSet::default();
         if let Some((genvar, value)) = index {
-            declared.insert(genvar.to_string());
             scope.constant_types.remove(genvar);
-            forget_variable(&mut scope.env, genvar);
+            // loop_scope already removed all inherited variable and
+            // element markers. Only an intervening block binding could
+            // have introduced another variable with this name.
+            if !scope.indices_only {
+                forget_variable(&mut scope.env, genvar);
+            }
             // The implicit localparam in each loop body (IEEE 1800-2023 27.4)
             // must override inherited literals during expression substitution.
             // Mark it as a bounded value parameter for queries such as $isunbounded.
@@ -1551,6 +1555,16 @@ impl<'a> Elaborator<'a, '_> {
                 genvar.to_string(),
                 Expr::Literal(format_typed_parameter_literal(value, 32, true)),
             );
+            // loop_scope already prepared the inherited parameter
+            // dimensions. With only assignments and nested loops the
+            // genvar is this block's only declaration.
+            if scope.indices_only {
+                if self.keep_parameters {
+                    self.record_parameter(&scope, genvar, Default::default());
+                }
+                return Ok(scope);
+            }
+            declared.insert(genvar.to_owned());
         }
         // Native declarations remain in their owning scope. Carry qualified
         // bindings with every item rather than leaking a sibling's typedefs.
