@@ -648,6 +648,38 @@ impl Observer {
         self.observed(index).then(|| backend.get_four_state(signal))
     }
 
+    // Compare every changed slice, including X-to-Z transitions. The
+    // gate is evaluated after the write, so it may read the destination.
+    #[cfg(target_endian = "little")]
+    pub(super) fn after_word(
+        &self,
+        backend: &mut InterpBackend,
+        index: usize,
+        old: (u64, u64),
+        new: (u64, u64),
+    ) {
+        let changed = (old.0 ^ new.0) | (old.1 ^ new.1);
+        if changed == 0 {
+            return;
+        }
+        if let Some(counted) = self.counters.get(&index) {
+            counted.bump_word(backend, old, new);
+        }
+        if let Some(terms) = self.gated.get(&index) {
+            for term in terms {
+                term.bump_word(backend, old, new);
+            }
+        }
+        if let Some(slices) = self.slices.get(&index) {
+            for slice in slices {
+                if slice.lsb < 64 && (changed >> slice.lsb) & narrow_mask(slice.width) != 0 {
+                    let count = backend.get_as::<u32>(slice.counter);
+                    backend.set(slice.counter, count.wrapping_add(1));
+                }
+            }
+        }
+    }
+
     pub(super) fn after(
         &self,
         backend: &mut InterpBackend,
