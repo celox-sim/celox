@@ -1,3 +1,6 @@
-Fix #5999 CI. Preserve the order of a four-state testbench reset write and the following clock while retaining coincident derived edges.
+Revision history for #5999:
 
-Sync the remaining performance changes after #5998 and its dependencies landed.
+rev 2 (content) 2026-12-16 19:41 UTC — Fix #5999 CI. Preserve the order of a four-state testbench reset write and the following clock while retaining coincident derived edges.  Sync the remaining performance changes after #5998 and its dependencies landed.
+rev 1 (initial) 2026-12-16 19:41 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5999,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"97f6a9707986f3c48a5f23c3fe30520b97e9a12c","timestamp_iso":"2026-12-16T19:41:27Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"97f6a9707986f3c48a5f23c3fe30520b97e9a12c","new_sha":"3e0a517959a820e4090e010b08f6039bc938b5c7","timestamp_iso":"2026-12-16T19:41:27Z","reason":"Fix #5999 CI. Preserve the order of a four-state testbench reset write and the following clock while retaining coincident derived edges.\n\nSync the remaining performance changes after #5998 and its dependencies landed.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/97f6a9707986f3c48a5f23c3fe30520b97e9a12c...3e0a517959a820e4090e010b08f6039bc938b5c7"}]} -->
