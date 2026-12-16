@@ -535,13 +535,10 @@ impl Compiler<'_> {
         self.b.switch_to_block(exit);
     }
 
-    pub(super) fn runtime_comb(
-        &mut self,
-        body: &Arc<Vec<Stmt>>,
-        feedback: &[celox_frontend_core::direct::Feedback],
-    ) -> Vec<Unit> {
+    pub(super) fn runtime_comb(&mut self, job: &Job) -> Vec<Unit> {
+        let body = &job.comb;
         let mut units = Vec::new();
-        let mut groups = feedback.iter().peekable();
+        let mut groups = job.feedback.iter().peekable();
         let mut skip = 0;
         for (i, s) in body.iter().enumerate() {
             if i < skip {
@@ -555,6 +552,10 @@ impl Compiler<'_> {
             }
             if let Some(group) = groups.next_if(|g| g.range.start == i) {
                 skip = group.range.end;
+                if let Some(unit) = job.feedback_unit(self.layout, group) {
+                    self.b.inline_execution_unit(&unit);
+                    continue;
+                }
                 let group = group.clone();
                 let body = body.clone();
                 self.service(move |e, _| {

@@ -5356,6 +5356,60 @@ fn direct_wait_term_bits_survive_process_scans_and_cover_the_high_bit() {
 }
 
 #[test]
+fn direct_sparse_feedback_preserves_unknowns_and_rejects_oscillation() {
+    let mut source = String::from(
+        "module Top(input logic cold, invert, input logic [7:0] d, output wire [7:0] a, b);
+         assign a = invert ? ~b : d;
+         assign b = a;",
+    );
+    for i in 0..4096 {
+        source.push_str(&format!("wire w{i} = ~cold;"));
+    }
+    for i in 0..64 {
+        source.push_str(&format!(
+            "bit r{i}; initial begin @(posedge cold); r{i}=1; end "
+        ));
+    }
+    source.push_str("endmodule");
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(source.as_str(), std::path::Path::new("feedback_driver.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_tiered()
+    .unwrap();
+    let input = sim.signal("d");
+    let invert = sim.signal("invert");
+    let a = sim.signal("a");
+    let b = sim.signal("b");
+    sim.simulator.set(invert, 0u8);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    for i in (0..=u8::MAX).cycle() {
+        sim.simulator.set(input, i);
+        sim.simulator.eval_comb().unwrap();
+        let stats = sim.hotspot_stats().unwrap();
+        if stats.compiled_calls != 0 {
+            assert_eq!(stats.compiled_entries, 1, "{stats:?}");
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{stats:?}");
+    }
+    for (value, mask) in [(0u8, 0u8), (0, 0xff), (0xff, 0xff), (0xa5, 0x3c), (0xa5, 0)] {
+        sim.simulator
+            .set_four_state(input, value.into(), mask.into());
+        sim.simulator.eval_comb().unwrap();
+        for signal in [a, b] {
+            assert_eq!(sim.get_four_state(signal), (value.into(), mask.into()));
+        }
+    }
+    sim.simulator.set(invert, 1u8);
+    assert!(matches!(
+        sim.simulator.eval_comb(),
+        Err(celox_runtime::SimulatorErrorCode::DetectedTrueLoop)
+    ));
+}
+
+#[test]
 fn direct_sparse_driver_compiles_parallel_slices_as_one_assignment() {
     let mut source = String::from(
         "module Top(input logic cold, input logic [7:0] d, output logic [7:0] hi, lo);
