@@ -7,11 +7,10 @@
 const STACK_SIZE: usize = 8 * 1024 * 1024;
 
 /// Run task `index` for each index of `order`, on up to `workers` threads.
-/// The tasks are taken in the order of `order`, but the results come back by
-/// task index. The first task that fails stops the others from taking more
-/// tasks; of the tasks that failed, the error of the one with the lowest
-/// index is returned. With one worker or one task, the tasks run in `order`
-/// on the calling thread.
+/// The caller is one of the workers. Tasks are claimed in `order` and
+/// results are returned by task index. Workers stop taking tasks on the
+/// first failure. Of the tasks that failed, the error with the lowest
+/// index is returned.
 pub fn run_ordered<T: Send, E: Send>(
     order: &[usize],
     workers: usize,
@@ -56,43 +55,52 @@ pub fn run_ordered_with<S, T: Send, E: Send>(
         let stopped = AtomicBool::new(false);
         // The tasks log as the calling thread does.
         let dispatcher = tracing::dispatcher::get_default(Clone::clone);
+        let work = || {
+            let mut state = state();
+            let mut results = Vec::new();
+            let mut failure = None;
+            while !stopped.load(Ordering::Relaxed) {
+                let position = next.fetch_add(1, Ordering::Relaxed);
+                let Some(&index) = order.get(position) else {
+                    break;
+                };
+                match task(&mut state, index) {
+                    Ok(result) => results.push((index, result)),
+                    Err(error) => {
+                        stopped.store(true, Ordering::Relaxed);
+                        failure = Some((index, error));
+                        break;
+                    }
+                }
+            }
+            (results, failure)
+        };
         std::thread::scope(|scope| {
-            let handles = (0..workers.min(order.len()))
+            // Reserve one worker for the caller so each batch needs one
+            // fewer thread to start and join.
+            let handles = (1..workers.min(order.len()))
                 .map(|_| {
-                    let next = &next;
-                    let stopped = &stopped;
-                    let state = &state;
-                    let task = &task;
+                    let work = &work;
                     let dispatcher = dispatcher.clone();
                     std::thread::Builder::new()
                         .stack_size(STACK_SIZE)
                         .spawn_scoped(scope, move || {
                             let _logging = tracing::dispatcher::set_default(&dispatcher);
-                            let mut state = state();
-                            let mut results = Vec::new();
-                            let mut failure = None;
-                            while !stopped.load(Ordering::Relaxed) {
-                                let position = next.fetch_add(1, Ordering::Relaxed);
-                                let Some(&index) = order.get(position) else {
-                                    break;
-                                };
-                                match task(&mut state, index) {
-                                    Ok(result) => results.push((index, result)),
-                                    Err(error) => {
-                                        stopped.store(true, Ordering::Relaxed);
-                                        failure = Some((index, error));
-                                        break;
-                                    }
-                                }
-                            }
-                            (results, failure)
+                            work()
                         })
                         .expect("spawn a compile task thread")
                 })
                 .collect::<Vec<_>>();
+            // Join every worker even if a task on this thread panics. Its
+            // state is private to the invocation and is dropped on unwind.
+            let local = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
             let mut panic = None;
-            for handle in handles {
-                match handle.join() {
+            for result in handles
+                .into_iter()
+                .map(|handle| handle.join())
+                .chain([local])
+            {
+                match result {
                     Ok((completed, failed)) => {
                         results.extend(completed);
                         // Of the tasks that failed before the others
@@ -175,6 +183,41 @@ mod tests {
         )
         .expect("no panic");
         assert_eq!(result, Err(3));
+    }
+
+    #[test]
+    fn parallel_tasks_return_the_lowest_failing_index() {
+        // Keep each worker on its first task until the other has started.
+        let barrier = std::sync::Barrier::new(2);
+        let result = run_ordered_with(
+            &[1, 0],
+            2,
+            || std::thread::current().id(),
+            |worker, index| {
+                barrier.wait();
+                assert_eq!(*worker, std::thread::current().id());
+                Err::<(), _>(index)
+            },
+        )
+        .expect("workers must join");
+        assert_eq!(result.unwrap_err(), 0);
+    }
+
+    #[test]
+    fn parallel_tasks_return_a_caller_panic_as_a_join_error() {
+        let caller = std::thread::current().id();
+        let panic = run_ordered_with(
+            &[0, 1],
+            2,
+            || {
+                if std::thread::current().id() == caller {
+                    panic!("caller worker");
+                }
+            },
+            |(), i| Ok::<_, ()>(i),
+        )
+        .unwrap_err();
+        assert_eq!(panic.downcast_ref::<&str>(), Some(&"caller worker"));
     }
 
     #[test]
