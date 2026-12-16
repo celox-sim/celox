@@ -1,0 +1,1 @@
+Fix the default-feature CI regression in the host replay change. Check that only the shared replay stays outlined at the final tier and bound the work needed to exercise nested wait scans on the CI runner.
