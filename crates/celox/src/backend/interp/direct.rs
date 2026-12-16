@@ -1616,13 +1616,47 @@ impl Eval<'_> {
         ))
     }
 
+    // Sample the previous planes at publication. An earlier write in
+    // the same slot can have modified a neighboring part of this word.
+    #[cfg(target_endian = "little")]
+    fn observed_word(&mut self, write: &Write, data: u64, unknown: u64) -> Option<()> {
+        let signal = self.signals[write.dest];
+        if signal.array_layout.is_some()
+            || write.width == 0
+            || write.offset.checked_add(write.width)? > signal.width
+        {
+            return None;
+        }
+        let old = self.lane_bits(write.dest, 0, signal.width)?;
+        let field = narrow_mask(write.width) << write.offset;
+        let merge = |prev: u64, v: u64| (prev & !field) | ((v << write.offset) & field);
+        let bits = merge(old.0, data);
+        let mask = merge(old.1, unknown);
+        let new = if self.backend.four_state && signal.is_4state {
+            (bits, mask)
+        } else {
+            (bits & !mask, 0)
+        };
+        self.put_lane(signal, new.0, new.1);
+        self.observer.after_word(self.backend, write.dest, old, new);
+        Some(())
+    }
+
     fn apply(&mut self, write: Write) {
+        let observed = self.observer.observed(write.dest);
+        #[cfg(target_endian = "little")]
+        if let SampledValue::Word(bits, mask) = &write.value
+            && observed
+            && self.observed_word(&write, *bits, *mask).is_some()
+        {
+            return;
+        }
         #[cfg(target_endian = "little")]
         if let SampledValue::Word(bits, mask) = &write.value
             && self.signals[write.dest].width == write.width
             && (1..=64).contains(&write.width)
             && self.references.is_empty()
-            && !self.observer.observed(write.dest)
+            && !observed
         {
             let signal = self.signals[write.dest];
             if *mask == 0 {
@@ -1637,7 +1671,7 @@ impl Eval<'_> {
         }
         if write.width != self.signals[write.dest].width
             && let Some((signal, bit, plane)) = self.lane(write.dest, write.offset, write.width)
-            && !self.observer.observed(write.dest)
+            && !observed
         {
             celox_runtime::backend::SimBackend::mark_vcd_signal(
                 self.backend,
@@ -1658,7 +1692,7 @@ impl Eval<'_> {
             return;
         }
         if let Some((part, start)) = self.subword(write.dest, write.offset, write.width)
-            && !self.observer.observed(write.dest)
+            && !observed
         {
             let value = if part.width == write.width {
                 write.value.into_value()
