@@ -290,13 +290,22 @@ impl Preprocessor {
     /// directives retain the original tokens. Apply the latter to the
     /// source map, using only directive tokens outside comments and strings.
     pub fn parser_tokens(&mut self, code: &str, path: &Path) -> Result<Vec<Token>, Error> {
+        self.parser_input(code, path, false)
+    }
+
+    pub(crate) fn parser_input(
+        &mut self,
+        code: &str,
+        path: &Path,
+        execution: bool,
+    ) -> Result<Vec<Token>, Error> {
         if self.options.strip_comments {
             return self
                 .preprocess_file(code, path, 0, false)
                 .map(|source| source.tokens);
         }
         let file = self.sources.add(path, code);
-        let (tokens, directives) = crate::lexer::for_parser(&self.sources, file)?;
+        let (tokens, directives) = crate::lexer::for_parser(&mut self.sources, file, execution)?;
         // Classify the whole stream before mutating the source map. A
         // later macro needs the same tokens and original directive order.
         if !directives.iter().all(|&i| {

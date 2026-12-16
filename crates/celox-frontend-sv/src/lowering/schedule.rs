@@ -450,8 +450,12 @@ fn schedule_sources_collecting(
         && parameter_overrides.is_empty()
         && force_signals.is_empty()
     {
-        let parsed =
-            sv::ParsedSource::parse_units(sources, analysis_options.first_duplicate_module)?;
+        let (code, path) = sources[0];
+        let parsed = vec![sv::ParsedSource::parse_for_execution(
+            code,
+            path,
+            analysis_options.first_duplicate_module,
+        )?];
         let mut found = direct::Diagnostics::default();
         if let [source] = parsed.as_slice()
             && let Some((module, scale)) = source.flat_module(top, &analysis_options)
