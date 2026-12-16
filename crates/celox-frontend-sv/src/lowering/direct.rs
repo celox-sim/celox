@@ -157,6 +157,7 @@ pub(super) fn lower_with(
         &constants,
         &parameters,
         &HashMap::default(),
+        four_state,
         &mut warnings,
     )
     .ok()?;

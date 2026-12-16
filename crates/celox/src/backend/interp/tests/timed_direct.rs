@@ -15,6 +15,51 @@ fn simulation(source: &str) -> crate::Simulation<InterpBackend> {
 }
 
 #[test]
+fn direct_resident_x_preserves_strided_defaults_and_partial_writes() {
+    let mut sim = simulation(
+        "`timescale 1ns/1ns
+        module tb;
+            logic [64:0] mem[0:256];
+            wire [64:0] first=mem[0], last=mem[256];
+            wire [8:0] floating;
+            logic [8:0] explicit_value=9'h155;
+            initial begin
+               #2; mem[256][7:0]=8'h35;
+               #2; $finish;
+            end
+        endmodule",
+    );
+    sim.run_until(1).unwrap();
+    let snapshot = sim.checkpoint().unwrap();
+    let all = (1u128 << 65) - 1;
+    for _ in 0..2 {
+        assert_eq!(
+            sim.get_four_state(sim.signal("last")),
+            (all.into(), all.into())
+        );
+        assert_eq!(
+            sim.get_four_state(sim.signal("floating")),
+            (0u8.into(), 511u16.into())
+        );
+        assert_eq!(
+            sim.get_four_state(sim.signal("explicit_value")),
+            (0x155u16.into(), 0u8.into())
+        );
+        sim.run_until(3).unwrap();
+        assert_eq!(
+            sim.get_four_state(sim.signal("first")),
+            (all.into(), all.into())
+        );
+        let mask = all & !255u128;
+        assert_eq!(
+            sim.get_four_state(sim.signal("last")),
+            ((mask | 0x35).into(), mask.into())
+        );
+        sim.restore(&snapshot).unwrap();
+    }
+}
+
+#[test]
 fn direct_cached_scalar_copy_counts_four_state_edges_after_restore() {
     let wires = (0..80)
         .map(|n| format!("wire w{n}; assign w{n} = source;\n"))
