@@ -2425,6 +2425,12 @@ impl Eval<'_> {
 
     fn test(&mut self, e: &Expr) -> Exec<bool> {
         #[cfg(target_endian = "little")]
+        if self.backend.four_state
+            && let Some(value) = self.scalar_test(e)
+        {
+            return Ok(value);
+        }
+        #[cfg(target_endian = "little")]
         if let Some(v) = self.word(e) {
             return Ok(v != 0);
         }
