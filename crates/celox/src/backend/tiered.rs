@@ -1199,14 +1199,23 @@ impl TieredBackend {
             })
             .collect();
         let disabled = options.tier_promotion == crate::TierPromotion::Never;
-        // Reserve before the host can obtain a pointer. Only touch scratch
-        // pages and start the worker if execution survives the warmup.
+        // Reserve before the host can obtain a pointer. The logical image
+        // grows only when the worker starts.
         if !disabled {
             interp.reserve_image_capacity(
                 interp.image_word_len() + super::hotspot::SCRATCH_BYTES / 8,
             );
         }
-        Self {
+        // On a large sparse plan the worker can build the first clock
+        // and process entries from immutable data while the simulator
+        // initializes the design. Keep short runs on small plans cheap.
+        #[cfg(target_arch = "x86_64")]
+        let prepare = matches!(
+            options.tier_promotion,
+            crate::TierPromotion::Always | crate::TierPromotion::AfterSteps(0)
+        ) && interp.can_prepare_direct_entries();
+        #[cfg_attr(not(target_arch = "x86_64"), allow(unused_mut))]
+        let mut backend = Self {
             phase: Phase::Interpreting(Some(Box::new(interp))),
             promotion: Promotion::Disabled,
             events,
@@ -1232,7 +1241,12 @@ impl TieredBackend {
             promoted_hotspot_stats: None,
             design_profile: DesignProfile::default(),
             deferred_hotspots: (!disabled).then(|| (Box::new(options.clone()), runtime)),
+        };
+        #[cfg(target_arch = "x86_64")]
+        if prepare {
+            backend.start_deferred_hotspots();
         }
+        backend
     }
 
     #[cfg(hotspot_jit)]

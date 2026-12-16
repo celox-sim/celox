@@ -1833,11 +1833,25 @@ impl Units {
     }
 }
 impl InterpBackend {
+    #[cfg(target_arch = "x86_64")]
+    pub(in crate::backend) fn can_prepare_direct_entries(&self) -> bool {
+        self.emit_triggers
+            && self.four_state
+            && self.layout.trace.is_none()
+            && self.layout.settle.is_none()
+            && self
+                .direct
+                .as_ref()
+                .is_some_and(|program| program.comb_warmup != 0 && !program.domains.is_empty())
+    }
+
     pub(crate) fn start_direct_jit(
         &mut self,
         options: &SimulatorOptions,
         runtime: Arc<RuntimeProgram>,
     ) -> Result<(), SimulatorError> {
+        #[cfg(target_arch = "x86_64")]
+        let prepare = self.can_prepare_direct_entries();
         let Some(program) = self.direct.as_mut() else {
             return Ok(());
         };
@@ -1866,13 +1880,7 @@ impl InterpBackend {
         // the initial blocks. Only immutable layout and plan data cross
         // this boundary. The live masks stay in the simulation image.
         #[cfg(target_arch = "x86_64")]
-        let warmup = (program.comb_warmup != 0
-            && self.emit_triggers
-            && self.four_state
-            && self.layout.trace.is_none()
-            && self.layout.settle.is_none()
-            && !program.domains.is_empty())
-        .then(|| {
+        let warmup = prepare.then(|| {
             warmup::Inputs::new(
                 program,
                 self.memory.len_words() * 8 + crate::backend::hotspot::SCRATCH_BYTES,
