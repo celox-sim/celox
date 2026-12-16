@@ -1,5 +1,5 @@
-//! Prepare clock and process entries on the existing JIT worker after the
-//! sparse plan is live. The simulation thread owns admission, including
+//! Prepare clock pairs before the full scheduler, or prepare clock and
+//! process entries once a sparse plan is live. The simulation thread owns admission, including
 //! the code budget, slot bounds and pairing of sample with publication.
 use super::*;
 use std::time::{Duration, Instant};
@@ -86,6 +86,59 @@ impl<const N: usize> Slots<N> {
     }
 }
 
+// A transition never leaves a sample outstanding. A split sample or
+// publication must still use the domain's ordinary queue and private slots.
+#[derive(Default)]
+enum Transition {
+    #[default]
+    Waiting,
+    Unavailable,
+    Ready([Arc<HotspotCode>; 2]),
+}
+
+pub(in crate::backend::interp::direct) struct Transitions {
+    pending: Slots<2>,
+    entries: Vec<Transition>,
+}
+
+impl Transitions {
+    pub(super) fn run(
+        &mut self,
+        key: EntryKey,
+        runtime: &mut HotspotRuntime,
+        memory: &mut MemoryImage,
+    ) -> Option<Exec> {
+        let EntryKey::EvalApply(id) = key else {
+            return None;
+        };
+        let size = memory.len_words() * 8;
+        let entry = &mut self.entries[id];
+        if matches!(entry, Transition::Waiting) {
+            let mut slot = self.pending.0[id].try_lock().ok()?;
+            if !matches!(*slot, Slot::Prepared(..)) {
+                return None;
+            }
+            let Slot::Prepared(code, time) = std::mem::replace(&mut *slot, Slot::Claimed) else {
+                unreachable!()
+            };
+            drop(slot);
+            *entry = match runtime.admit_scalars(size, code.map(|pair| *pair), time) {
+                Some(pair) => Transition::Ready(pair),
+                None => Transition::Unavailable,
+            };
+        }
+        let Transition::Ready([sample, publish]) = entry else {
+            return None;
+        };
+        runtime.run_cached_group(size, 2);
+        Some(
+            sample
+                .run(memory.as_mut_slice())
+                .and_then(|()| publish.run(memory.as_mut_slice())),
+        )
+    }
+}
+
 pub(super) struct Inputs {
     pub(super) entries: Entries,
     signals: Arc<Vec<SignalRef>>,
@@ -94,19 +147,47 @@ pub(super) struct Inputs {
 }
 
 impl Inputs {
-    pub(super) fn new(program: &Program, size: usize) -> Self {
+    pub(super) fn new(
+        program: &mut Program,
+        shadows: &[Vec<AbsoluteAddr>],
+        size: usize,
+    ) -> Option<Self> {
+        let sparse = program.comb_warmup != 0;
         let count = program.domains.len().min(MAX_DOMAINS);
-        Self {
+        // Keep short runs cheap. On the path to the full scheduler,
+        // only speculate for a small set of clocks with substantial
+        // sampled work. The sparse worker has its own demand policy.
+        if !sparse && (program.domains.len() > 16 || !shadows.iter().any(|body| body.len() >= 64)) {
+            return None;
+        }
+        let edges = Slots::new(count);
+        if !sparse {
+            program.transitions = Some(Box::new(Transitions {
+                pending: edges.clone(),
+                entries: (0..count).map(|_| Transition::default()).collect(),
+            }));
+        }
+        Some(Self {
             entries: Entries {
-                edges: Slots::new(count),
-                processes: Slots::new(program.kernels.len().min(MAX_PROCESSES)),
+                edges,
+                processes: Slots::new(if sparse {
+                    program.kernels.len().min(MAX_PROCESSES)
+                } else {
+                    0
+                }),
             },
             signals: program.signals.clone(),
             masks: (0..count)
-                .map(|i| program.cache.masks(i).to_vec())
+                .map(|i| {
+                    if sparse {
+                        program.cache.masks(i).to_vec()
+                    } else {
+                        Vec::new()
+                    }
+                })
                 .collect(),
             size,
-        }
+        })
     }
 
     pub(super) fn prepare(
