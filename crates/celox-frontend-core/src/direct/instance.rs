@@ -503,14 +503,55 @@ enum ClockSource {
 
 // A signed extension from width one repeats both the payload and the
 // X/Z plane. Outer changes of signedness preserve those bits.
-fn repeats_one_bit(mut value: &Expr) -> bool {
+fn repeated_bit(mut value: &Expr) -> Option<&Expr> {
     while let Op::Unary(UnaryOp::Ident, inner) = &value.op {
         if inner.width != value.width {
-            return value.signed && inner.width == 1;
+            return (value.signed && inner.width == 1).then_some(inner);
         }
         value = inner;
     }
-    false
+    None
+}
+
+// Parallel connections often assemble a bus from distinct ports of
+// identical pass-through gates. Require one complete, gap-free driver
+// in lane order. Every part must copy the same bit, possibly repeated.
+fn uniform_bus(parts: &[Stmt], source: impl Fn(&Expr) -> Option<usize>) -> Option<(usize, usize)> {
+    let Stmt::Store(bus, ..) = parts.first()? else {
+        return None;
+    };
+    let mut end = 0usize;
+    let mut common = None;
+    for part in parts {
+        let Stmt::Store(i, pos, width, value) = part else {
+            return None;
+        };
+        let Op::Const(bits, mask) = &pos.op else {
+            return None;
+        };
+        if i != bus
+            || *width == 0
+            || *width != value.width
+            || mask.bits() != 0
+            || usize::try_from(bits).ok()? != end
+        {
+            return None;
+        }
+        end = end.checked_add(*width)?;
+        let bit = if *width == 1 {
+            value
+        } else {
+            repeated_bit(value)?
+        };
+        let input = source(bit)?;
+        if common
+            .replace(input)
+            .is_some_and(|previous| previous != input)
+        {
+            return None;
+        }
+    }
+    Some((*bus, end))
 }
 
 // For partial bus drivers, check all neighboring writes before relying
@@ -532,7 +573,7 @@ fn broadcasts(stmt: &Stmt, bus: usize, width: usize) -> Option<Vec<std::ops::Ran
         if *i != bus || mask.bits() != 0 || *n == 0 || end > width || value.width != *n {
             return None;
         }
-        stores.push((start..end, repeats_one_bit(value)));
+        stores.push((start..end, repeated_bit(value).is_some()));
     }
     stores.sort_unstable_by_key(|(r, _)| r.start);
     if stores
@@ -622,7 +663,9 @@ impl Plan {
         let mut first_read = vec![usize::MAX; n];
         for (id, stmt) in body.iter_mut().enumerate() {
             stmt.visit(&mut |i| first_read[i] = first_read[i].min(id), &mut |i| {
-                if written[i].replace(id).is_some() {
+                // A single parallel driver can write multiple lanes. Its
+                // coverage and disjointness are checked before sharing.
+                if written[i].replace(id).is_some_and(|prior| prior != id) {
                     mark.referenced[i] = true;
                 }
             });
@@ -646,8 +689,39 @@ impl Plan {
             removed.push(i);
         }
         let mut candidates = Vec::new();
+        let mut uniform = crate::HashSet::default();
         let mut buses = HashMap::default();
         for (id, stmt) in body.iter().enumerate() {
+            if let Stmt::Parallel(parts) = stmt
+                && let Some((bus, width)) = uniform_bus(parts, |bit| {
+                    let input = match &bit.op {
+                        Op::Read(i) if self.variables[*i].width == 1 => *i,
+                        Op::Select(base, index) if *index < base.width => {
+                            let Op::Read(i) = base.op else {
+                                return None;
+                            };
+                            if base.width != self.variables[i].width
+                                || (base.width != 1 && !uniform.contains(&i))
+                            {
+                                return None;
+                            }
+                            i
+                        }
+                        _ => return None,
+                    };
+                    (!indirect[input]
+                        && written[input].is_none_or(|driver| driver < id)
+                        && self.variables[input].array_dims.is_empty())
+                    .then_some(aliases[input])
+                })
+                && bus >= top
+                && !used[bus]
+                && !indirect[bus]
+                && self.variables[bus].width == width
+                && self.variables[bus].array_dims.iter().all(|&n| n == 1)
+            {
+                uniform.insert(bus);
+            }
             let Stmt::Assign(i, expr) = stmt else {
                 continue;
             };
@@ -697,7 +771,10 @@ impl Plan {
             if indirect[j]
                 || written[j].is_some_and(|last| last >= id)
                 || target.is_4state != source.is_4state
-                || !source.array_dims.is_empty()
+                // A singleton unpacked array has only one packed word
+                // to select from. Never forward the array itself.
+                || (!source.array_dims.is_empty()
+                    && (bit.is_none() || source.array_dims.iter().any(|&n| n != 1)))
             {
                 continue;
             }
@@ -720,6 +797,9 @@ impl Plan {
                     let Some(driver) = written[j] else {
                         return Vec::new();
                     };
+                    if uniform.contains(&j) {
+                        return std::iter::once(0..source.width).collect();
+                    }
                     if let Stmt::Assign(bus, value) = &body[driver] {
                         // Require a private bus with a single continuous
                         // driver. A procedural write could split the lanes.
@@ -727,7 +807,7 @@ impl Plan {
                             && j >= top
                             && !used[j]
                             && value.width == source.width
-                            && repeats_one_bit(value)
+                            && repeated_bit(value).is_some()
                         {
                             return std::iter::once(0..source.width).collect();
                         }

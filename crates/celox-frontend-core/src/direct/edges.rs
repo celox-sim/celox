@@ -956,6 +956,88 @@ mod tests {
     }
 
     #[test]
+    fn clock_bus_copies_follow_complete_private_broadcasts() {
+        let store = |bus, bit: u8, value: Expr| {
+            Stmt::Store(
+                bus,
+                Expr {
+                    op: Op::Const(bit.into(), 0u8.into()),
+                    width: 4,
+                    signed: false,
+                },
+                value.width,
+                value,
+            )
+        };
+        let select = |bus, width, bit| Expr {
+            op: Op::Select(Box::new(Expr { width, ..read(bus) }), bit),
+            ..read(0)
+        };
+        let repeat = |bit| Expr {
+            op: Op::Unary(UnaryOp::Ident, Box::new(select(4, 2, bit))),
+            signed: true,
+            width: 2,
+        };
+        let make = |second| {
+            let mut p = plan(15);
+            p.instances.push(super::super::Instance {
+                path: vec![("child".into(), 0)],
+                name: "child".into(),
+                first: 2,
+                indexed: false,
+                scale: p.scale,
+            });
+            for var in &mut p.variables {
+                var.metadata.is_4state = true;
+            }
+            p.variables[4].metadata.width = 2;
+            p.variables[5].metadata.width = 4;
+            p.comb.extend([
+                Stmt::Assign(2, read(0)),
+                Stmt::Assign(3, read(second)),
+                Stmt::Parallel(vec![store(4, 0, read(2)), store(4, 1, read(3))]),
+                Stmt::Parallel(vec![store(5, 0, repeat(0)), store(5, 2, repeat(1))]),
+            ]);
+            for bit in 0..4 {
+                let clk = 6 + bit;
+                p.variables[clk].metadata.kind = DomainKind::ClockPosedge;
+                p.comb.push(Stmt::Assign(clk, select(5, 4, bit)));
+                p.ff.push((clk, vec![Stmt::Assign(10 + bit, read(14))]));
+            }
+            p
+        };
+        let clocks = |mut p: Plan| {
+            p.forward_private_wires();
+            p.ff.into_iter().map(|(clk, _)| clk).collect::<Vec<_>>()
+        };
+        assert_eq!(clocks(make(0)), [6, 6, 6, 6]);
+        assert_eq!(clocks(make(1)), [6, 6, 8, 8]);
+        let mut procedural = make(0);
+        procedural.procedural_outputs.push(4);
+        assert_eq!(clocks(procedural), [6, 6, 8, 8]);
+        let mut overlap = make(0);
+        overlap.comb[2] = Stmt::Parallel(vec![store(4, 0, read(2)), store(4, 0, read(3))]);
+        assert_eq!(clocks(overlap), [6, 6, 8, 8]);
+        let mut partial = make(0);
+        partial.comb[2] = Stmt::Parallel(vec![store(4, 0, read(2))]);
+        assert_eq!(clocks(partial), [6, 6, 8, 8]);
+        let mut later = make(0);
+        later.comb.push(Stmt::Assign(
+            4,
+            Expr {
+                width: 2,
+                ..read(1)
+            },
+        ));
+        assert_eq!(clocks(later), [6, 6, 8, 8]);
+        let mut array = make(1);
+        array.variables[5].metadata.array_dims = vec![1];
+        assert_eq!(clocks(array.clone()), [6, 6, 8, 8]);
+        array.variables[5].metadata.array_dims = vec![2];
+        assert_eq!(clocks(array), [6, 7, 8, 9]);
+    }
+
+    #[test]
     fn clock_batches_keep_their_own_settled_driver() {
         use crate::direct::{Action, Process};
 
