@@ -5390,7 +5390,7 @@ fn direct_sparse_ready_groups_stop_at_reports_and_writers() {
         let check = match i {
             3 | 11 | 65 => "fail === 1'b0",
             61 => "!fail",
-            _ => "cold === 1'b0",
+            _ => "!cold",
         };
         source.push_str(&format!(
             "check_{i}: assert property (@(posedge clk) {check}) else $error(\"failed {i}\"); "
@@ -5412,11 +5412,11 @@ fn direct_sparse_ready_groups_stop_at_reports_and_writers() {
         let Phase::Interpreting(Some(interp)) = &sim.simulator.backend.phase else {
             panic!("expected sparse scheduler");
         };
-        interp.grouped_calls()
+        (interp.scalar_assertions(), interp.grouped_calls())
     };
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     let mut time = 0u64;
-    while grouped(&sim) < 72 {
+    while grouped(&sim).0 != 72 || grouped(&sim).1 < 72 {
         time += 8;
         sim.run_until(time).unwrap();
         reference.run_until(time).unwrap();
@@ -5433,11 +5433,11 @@ fn direct_sparse_ready_groups_stop_at_reports_and_writers() {
     for _ in 0..2 {
         sim.simulator.set(sim.signal("fail"), 1u8);
         reference.simulator.set(reference.signal("fail"), 1u8);
-        let before = grouped(&sim);
+        let before = grouped(&sim).1;
         let seen: u8 = sim.simulator.get_as(sim.signal("seen"));
         sim.run_until(time + 2).unwrap();
         reference.run_until(time + 2).unwrap();
-        assert!(grouped(&sim) > before + 72);
+        assert!(grouped(&sim).1 > before + 72);
         let actual: u8 = sim.simulator.get_as(sim.signal("seen"));
         assert_ne!(seen, actual);
         assert_eq!(
@@ -5446,6 +5446,22 @@ fn direct_sparse_ready_groups_stop_at_reports_and_writers() {
         );
         let events = sim.drain_runtime_events();
         assert_eq!(events.len(), 4);
+        assert_eq!(events, reference.drain_runtime_events());
+        sim.restore(&saved).unwrap();
+        reference.restore(&plain).unwrap();
+    }
+    // Logical negation of X or Z also produces an unknown. The
+    // conversion in the assertion predicate maps either result to zero.
+    for bit in [0u8, 1u8] {
+        sim.simulator
+            .set_four_state(sim.signal("cold"), bit.into(), 1u8.into());
+        reference
+            .simulator
+            .set_four_state(reference.signal("cold"), bit.into(), 1u8.into());
+        sim.run_until(time + 2).unwrap();
+        reference.run_until(time + 2).unwrap();
+        let events = sim.drain_runtime_events();
+        assert_eq!(events.len(), 68);
         assert_eq!(events, reference.drain_runtime_events());
         sim.restore(&saved).unwrap();
         reference.restore(&plain).unwrap();
