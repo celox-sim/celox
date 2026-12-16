@@ -1,1 +1,3 @@
 Replay #6000 on the corrected testbench ordering in #5999.
+
+Sync the remaining performance changes after #5998 and its dependencies landed.
