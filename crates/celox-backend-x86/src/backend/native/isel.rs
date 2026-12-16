@@ -94,6 +94,44 @@ use packed_bit_store::{PackedBitStorePlan, PackedBitStorePlans, find_packed_bit_
 use sparse::{find_sparse_worklist_run, sparse_descriptor_table};
 use target_policy::TargetIselPolicy;
 
+/// The four-state selector only needs to distinguish one use from zero
+/// or many. Count operands in the block order already computed for ISel.
+/// Two-state plans need the exact sites, including blocks those plans
+/// replace, so reuse their counts from before block removal.
+struct SingleUseRegisters(Vec<u8>);
+
+impl SingleUseRegisters {
+    fn collect(
+        unit: &ExecutionUnit<RegionedAbsoluteAddr>,
+        blocks: &[crate::BlockId],
+        capacity: usize,
+        sites: Option<&HashMap<RegisterId, Vec<SirUseSite>>>,
+    ) -> Self {
+        let mut counts = vec![0u8; capacity];
+        if let Some(sites) = sites {
+            for (reg, uses) in sites {
+                counts[reg.0] = uses.len().min(2) as u8;
+            }
+        } else {
+            let mut count = |reg: RegisterId| {
+                counts[reg.0] = counts[reg.0].saturating_add(1);
+            };
+            for id in blocks {
+                let block = &unit.blocks[id];
+                for instruction in &block.instructions {
+                    collect_sir_inst_uses(instruction, &mut count);
+                }
+                celox_sir::analysis::visit_terminator_uses(&block.terminator, &mut count);
+            }
+        }
+        Self(counts)
+    }
+
+    fn contains(&self, reg: &RegisterId) -> bool {
+        self.0[reg.0] == 1
+    }
+}
+
 /// Maps SIR RegisterId → MIR VReg for the current execution unit.
 struct RegMap {
     map: Vec<Option<VReg>>,
@@ -1111,7 +1149,7 @@ fn lower_execution_unit_for_target(
         .is_some()
         .then(|| func.intern_constant_table(sparse_descriptor_table(layout)));
     let native_priority_encode = !four_state;
-    let sir_use_sites = Some(collect_sir_use_sites(eu));
+    let sir_use_sites = (!four_state).then(|| collect_sir_use_sites(eu));
     let exact_constants = (!four_state).then(|| collect_exact_sir_constants(eu));
     let selector_branch_table_plans = if !four_state {
         find_selector_branch_table_plans(
@@ -1181,13 +1219,12 @@ fn lower_execution_unit_for_target(
         wide_regs: WideRegMap::default(),
         reg_addrs: crate::HashMap::default(),
         transpose_tiles: transpose::TileCache::default(),
-        single_use_registers: sir_use_sites
-            .as_ref()
-            .unwrap()
-            .iter()
-            .filter(|(_, uses)| uses.len() == 1)
-            .map(|(register, _)| *register)
-            .collect(),
+        single_use_registers: SingleUseRegisters::collect(
+            eu,
+            &block_ids,
+            max_sir_regs,
+            sir_use_sites.as_ref(),
+        ),
         associative_children: HashSet::default(),
         case_compared_values: HashSet::default(),
         packed_planes: HashMap::default(),
@@ -1631,7 +1668,7 @@ struct ISelContext<'a> {
     reg_addrs: crate::HashMap<RegisterId, (RegionedAbsoluteAddr, usize)>,
     /// Block-local SSA tile results shared by bit-transpose Concat columns.
     transpose_tiles: transpose::TileCache,
-    single_use_registers: HashSet<RegisterId>,
+    single_use_registers: SingleUseRegisters,
     associative_children: HashSet<RegisterId>,
     case_compared_values: HashSet<RegisterId>,
     packed_planes: HashMap<RegisterId, packed_state::PackedPlanes>,

@@ -214,6 +214,34 @@ fn guarded_signed_comparisons_preserve_operand_widths() {
 }
 
 #[test]
+fn single_use_counts_include_branches_and_saturate() {
+    let mut unit = dense_branch_table_fixture();
+    // The selector already has four uses. A further 253 in the same
+    // instruction would wrap a byte counter back to a single use.
+    let selector = RegisterId(0);
+    let concat = RegisterId(300);
+    unit.register_map
+        .insert(concat, RegisterType::Logic { width: 506 });
+    let entry = unit.blocks.get_mut(&unit.entry_block_id).unwrap();
+    entry
+        .instructions
+        .push(SIRInstruction::Concat(concat, vec![selector; 253]));
+
+    let blocks = ordered_sir_blocks(&unit);
+    let sites = collect_sir_use_sites(&unit);
+    let counts = SingleUseRegisters::collect(&unit, &blocks, concat.0 + 1, None);
+    let from_sites = SingleUseRegisters::collect(&unit, &[], concat.0 + 1, Some(&sites));
+    assert!(!counts.contains(&selector));
+    assert!(!counts.contains(&concat));
+    assert!(counts.contains(&RegisterId(4))); // branch condition
+    for reg in unit.register_map.keys() {
+        let single = sites.get(reg).is_some_and(|uses| uses.len() == 1);
+        assert_eq!(counts.contains(reg), single, "{reg:?}");
+        assert_eq!(from_sites.contains(reg), single, "{reg:?}");
+    }
+}
+
+#[test]
 fn recognizes_full_domain_selector_branch_spine() {
     let fixture = dense_branch_table_fixture();
     let constants = collect_exact_sir_constants(&fixture);
