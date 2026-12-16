@@ -161,6 +161,31 @@ macro_rules! four_state_scheduler {
                 run(&mut sim, 120);
             }
 
+            /// An X-to-zero transition on the derived reset coincides with a
+            /// second domain clearing the data it samples. Check compiled slots
+            /// with both full and selective settling against the pre-NBA value.
+            #[test]
+            fn coincident_reset_samples_before_the_first_nba_wave() {
+                let mut sim = simulation(
+                    r#";
+  bit clk;
+  logic reset_n = 1, pad_n = 1, enable, data, sampled;
+  wire local_n = pad_n & enable;
+  initial begin #1 clk = 1; #1 clk = 0; #1 reset_n = 0; end
+  initial #3 pad_n = 0;
+  always_ff @(posedge clk or negedge reset_n)
+    if (!reset_n) begin enable <= 1; data <= 0; end
+    else data <= 1;
+  always_ff @(posedge clk or negedge local_n)
+    if (!local_n) sampled <= data; else sampled <= 0;"#,
+                );
+                run(&mut sim, 2);
+                assert_eq!(value(&mut sim, "local_n").1, 1);
+                run(&mut sim, 3);
+                assert_eq!(value(&mut sim, "data"), (0, 0));
+                assert_eq!(value(&mut sim, "sampled"), (1, 0));
+            }
+
             /// IEEE 1800-2023 9.4.2.1: any changed OR term wakes the
             /// process. Changes while its body is delayed do not carry into
             /// its next wait. Include late terms and mask-only transitions.

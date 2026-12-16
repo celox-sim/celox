@@ -824,6 +824,9 @@ add = ["native-image"]
 [sv.cases."string_format::sformatf_runtime_formats"]
 add = ["native-image"]
 
+[sv.cases."timing::coincident_direct_and_derived_resets"]
+add = ["interpreter", "hotspot", "tiered"]
+
 [sv.cases."timing::comb_startup_ignores_final_four_state"]
 add = ["interpreter"]
 

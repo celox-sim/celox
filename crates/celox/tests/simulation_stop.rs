@@ -360,7 +360,7 @@ fn host_reversal_uses_the_level_at_the_stop() {
 }
 
 #[test]
-fn unrelated_host_write_keeps_pre_stop_transients_filtered() {
+fn unrelated_host_write_preserves_the_settled_pre_stop_edge_once() {
     let source = r#"
         module Top(input logic clk, hold, unrelated, output logic gated,
                    output int edges);
@@ -390,12 +390,15 @@ fn unrelated_host_write_keeps_pre_stop_transients_filtered() {
         sim.run_until(5).unwrap();
         assert!(sim.is_stopped());
         assert_eq!(sim.get(gated), 1u8.into());
+        assert_eq!(sim.get(edges), 0u32.into());
+        // Both clocks have risen. The NBA which clears enable has
+        // not run yet. Resuming must consume the gated edge once.
         sim.modify(|io| io.set(unrelated, 1u8)).unwrap();
         assert_eq!(sim.step().unwrap(), Some(5));
         assert_eq!(sim.get(gated), 0u8.into());
-        assert_eq!(sim.get(edges), 0u32.into());
+        assert_eq!(sim.get(edges), 1u32.into());
         assert_eq!(sim.step().unwrap(), None);
-        assert_eq!(sim.get(edges), 0u32.into());
+        assert_eq!(sim.get(edges), 1u32.into());
     }
     check_backends!(source, check);
 }

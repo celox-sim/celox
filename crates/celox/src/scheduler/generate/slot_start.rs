@@ -375,9 +375,12 @@ impl Plan {
             );
         }
         if !self.gating.is_empty() {
-            for bit in [GATES_JUDGED_BIT, GATE_SOURCE_EDGED_BIT] {
-                g.store_at(slots.defer_limit_settle, bit, SCHEDULER_FLAG_WIDTH, fresh);
-            }
+            g.store_at(
+                slots.defer_limit_settle,
+                GATES_JUDGED_BIT,
+                SCHEDULER_FLAG_WIDTH,
+                fresh,
+            );
         }
         let count = g.load(slots.count, SCHEDULER_TIME_WIDTH);
         let one = g.constant(1, SCHEDULER_TIME_WIDTH);
@@ -465,15 +468,6 @@ impl Plan {
         // next edge until the slot ends. A run without clocks skips them.
         let zero = g.constant(0, self.event_bits);
         g.store(slots.exit_arg, self.event_bits, zero);
-        if !self.gating.is_empty() {
-            let clear = g.constant(0, SCHEDULER_FLAG_WIDTH);
-            g.store_at(
-                slots.defer_limit_settle,
-                GATE_SOURCE_EDGED_BIT,
-                SCHEDULER_FLAG_WIDTH,
-                clear,
-            );
-        }
         (host_entry, host_levels)
     }
 

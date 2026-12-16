@@ -199,19 +199,7 @@ impl<B: SimBackend> SimulationState<B> {
     {
         executor.eval_comb()?;
         if round.track_stable_edges {
-            // Combinational settling before an active scheduled source domain
-            // commits may expose transient derived-clock edges. In that case,
-            // keep only the source event and rediscover stable edges after the
-            // commit. If the source edge is inactive, preserve derived edges
-            // while filtering out the scheduled signal's own transition.
-            if round.scheduled_trigger_ids.is_empty() {
-                self.replace_triggers_with_stable_edges(executor.backend_mut());
-            } else {
-                executor.backend_mut().clear_triggered_bits();
-                for id in round.scheduled_trigger_ids.iter() {
-                    executor.backend_mut().mark_triggered_bit(id);
-                }
-            }
+            self.mark_settled_and_scheduled(executor.backend_mut(), &round.scheduled_trigger_ids);
             // Derived clocks judged at an earlier settle of the round keep
             // their edge until their domain evaluates; their baseline
             // already moved.
