@@ -133,6 +133,43 @@ endmodule
     assert_eq!(sim.get(sim.signal("q")), 15u8.into());
 }
 
+#[test]
+fn a_host_write_before_domains_can_add_an_edge_to_the_same_wave() {
+    let source = r#"`timescale 1ns/1ns
+module Top;
+    logic clk = 0;
+    logic [7:0] d = 0;
+    wire gated = clk & d[0];
+    logic [7:0] q = 0;
+    logic [7:0] sampled = 0;
+    logic active = 0;
+    always #5 clk = ~clk;
+    always #7 active = ~active;
+    always_ff @(posedge clk) q <= d;
+    always_ff @(posedge gated) sampled <= q + 1;
+endmodule
+"#;
+    fn check<B: SimBackend + 'static>(mut sim: Simulation<B>) {
+        let clk = sim.signal("clk");
+        let observer = Edges {
+            clk,
+            watched: sim.signal("q"),
+            write: Some(sim.signal("d")),
+            level: 0,
+            seen: mpsc::channel().0,
+        };
+        sim.observe_slots(Box::new(observer), &[clk]);
+        sim.run_until(6).unwrap();
+        // The observer's write makes the gated clock rise before q commits.
+        assert_eq!(sim.get(sim.signal("q")), 5u8.into());
+        assert_eq!(sim.get(sim.signal("sampled")), 1u8.into());
+    }
+    let build = || Simulation::from_sv_sources(vec![(source, Path::new("top.sv"))], "Top");
+    check(build().build_native().unwrap());
+    check(build().build_interpreter().unwrap());
+    check(build().build_tiered().unwrap());
+}
+
 /// At the end of every slot, records changes of `watched` and sets `flag`
 /// once `watched` reaches `at`.
 struct Settled {
