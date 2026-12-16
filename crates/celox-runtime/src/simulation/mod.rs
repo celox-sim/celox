@@ -181,7 +181,7 @@ pub struct SimulationState<B: SimBackend> {
     queues: ready::Queues,
     /// Static processes with no effects on another process's wait
     /// or on a clock. The backend checks the current continuation.
-    group_masks: Vec<u64>,
+    group_masks: Vec<ready::Group>,
     /// The number of activations whose parent each activation is, by
     /// activation: one with children is not reused, as they name it.
     activation_children: Vec<u32>,

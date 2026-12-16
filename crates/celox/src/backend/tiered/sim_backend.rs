@@ -268,6 +268,28 @@ impl SimBackend for TieredBackend {
     }
 
     #[inline]
+    fn stage_ready_group(
+        &mut self,
+        base: usize,
+        bits: u64,
+        sites: &mut [u64; 64],
+    ) -> Result<u64, SimulatorErrorCode> {
+        let Phase::Interpreting(Some(i)) = &mut self.phase else {
+            return Ok(0);
+        };
+        // A group is a single adoption boundary. Keep step-based adoption
+        // exact while an image can still arrive between two invocations.
+        if matches!(self.promotion, Promotion::Pending(_)) {
+            return Ok(0);
+        }
+        let ran = i.stage_ready_group(base, bits, sites)?;
+        self.interpreted_steps = self
+            .interpreted_steps
+            .saturating_add(u64::from(ran.count_ones()));
+        Ok(ran)
+    }
+
+    #[inline]
     fn run_ready_group(&mut self, base: usize, bits: u64) -> Result<u64, SimulatorErrorCode> {
         let Phase::Interpreting(Some(i)) = &mut self.phase else {
             return Ok(0);

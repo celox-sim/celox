@@ -37,6 +37,17 @@ pub trait UnitExecutor {
         Ok(None)
     }
 
+    /// As in SimBackend::stage_ready_group, with no intervening host work.
+    #[doc(hidden)]
+    fn stage_ready_group(
+        &mut self,
+        _base: usize,
+        _bits: u64,
+        _sites: &mut [u64; 64],
+    ) -> Result<u64, Halt> {
+        Ok(0)
+    }
+
     /// As in SimBackend::run_ready_group, with no intervening host work.
     #[doc(hidden)]
     fn run_ready_group(&mut self, _base: usize, _bits: u64) -> Result<u64, Halt> {

@@ -2788,6 +2788,17 @@ impl SimBackend for InterpBackend {
 
     #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
     #[inline]
+    fn stage_ready_group(
+        &mut self,
+        base: usize,
+        bits: u64,
+        sites: &mut [u64; 64],
+    ) -> Result<u64, SimulatorErrorCode> {
+        self.stage_group(base, bits, sites)
+    }
+
+    #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+    #[inline]
     fn run_ready_group(&mut self, base: usize, bits: u64) -> Result<u64, SimulatorErrorCode> {
         self.run_group(base, bits)
     }
