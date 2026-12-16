@@ -152,6 +152,36 @@ impl ParsedSource {
         self.index.names()
     }
 
+    /// Estimate independent analysis work from generate loops and body
+    /// size. Only inspect direct items, including explicit generate
+    /// regions. Even a short loop body can elaborate into many items.
+    #[doc(hidden)]
+    pub fn module_workload(&self, module: &str) -> (usize, usize) {
+        use celox_sv_syntax::BodyItemKind;
+        let Some(unit) = self
+            .index
+            .scopes(module)
+            .iter()
+            .find_map(|scope| scope.root_unit().ok())
+        else {
+            return (0, 0);
+        };
+        let native = self.declarations();
+        let loops = unit
+            .items
+            .iter()
+            .map(|&id| match &native.body_item(id).kind {
+                BodyItemKind::Loop { .. } => 1,
+                BodyItemKind::Region(items) => items
+                    .iter()
+                    .filter(|&&id| matches!(native.body_item(id).kind, BodyItemKind::Loop { .. }))
+                    .count(),
+                _ => 0,
+            })
+            .sum();
+        (loops, unit.body.end - unit.body.start)
+    }
+
     /// Native declaration arenas with original token origins. Opaque body forms
     /// retain token ranges and are checked by semantic support boundaries.
     pub fn declarations(&self) -> &celox_sv_syntax::Declarations {

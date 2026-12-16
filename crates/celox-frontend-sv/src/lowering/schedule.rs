@@ -552,7 +552,17 @@ fn schedule_sources_collecting(
         // kept at once even for a wide fan-out.
         if workers > 1 && results.is_empty() && queue.len() - index >= 2 && design.can_fork() {
             let keys = &queue[index..queue.len().min(index + 64)];
-            let order = (0..keys.len()).collect::<Vec<_>>();
+            // Issue potentially expensive siblings first. run_ordered
+            // returns results by index, so publication, type IDs and
+            // diagnostics still follow the original discovery queue.
+            let mut order = (0..keys.len()).collect::<Vec<_>>();
+            order.sort_by_cached_key(|&i| {
+                std::cmp::Reverse(
+                    analyzed
+                        .get(&keys[i].name)
+                        .map(|module| module.parsed().module_workload(&module.name)),
+                )
+            });
             let Ok(batch) = celox_frontend_core::tasks::run_ordered::<_, std::convert::Infallible>(
                 &order,
                 workers,
