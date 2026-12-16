@@ -102,6 +102,35 @@ fn signal_copy_accepts_an_aliased_four_state_view() {
 }
 
 #[test]
+fn signal_copy_handles_mask_only_changes_and_overlapping_planes() {
+    let mut sim = Simulator::builder(
+        "module Top (a: input logic<256>, b: input logic<256>) {}",
+        "Top",
+    )
+    .four_state(true)
+    .build_interpreter()
+    .unwrap();
+    let a = sim.try_child_signal(&[], "a").unwrap();
+    let b = sim.try_child_signal(&[], "b").unwrap();
+    for width in [1usize, 9, 32, 64, 65, 127] {
+        let from = celox_runtime::SignalRef { width, ..a };
+        let to = celox_runtime::SignalRef { width, ..b };
+        let high = BigUint::from(1u8) << (width - 1);
+        let data = high.clone() | BigUint::from(1u8);
+        sim.backend.set_four_state(from, data.clone(), high.clone());
+        sim.backend.set_four_state(to, data.clone(), 0u8.into());
+        celox_runtime::copy_signal(&mut sim.backend, from, to);
+        assert_eq!(sim.backend.get_four_state(to), (data.clone(), high.clone()));
+        let overlap = celox_runtime::SignalRef {
+            offset: from.offset + 1,
+            ..from
+        };
+        celox_runtime::copy_signal(&mut sim.backend, from, overlap);
+        assert_eq!(sim.backend.get_four_state(overlap), (data, high));
+    }
+}
+
+#[test]
 fn signal_copy_marks_the_destination_for_vcd_tracking() {
     use celox_runtime::backend::SimBackend as _;
     let dir = tempfile::tempdir().unwrap();
