@@ -1570,15 +1570,45 @@ impl<B: SimBackend> Simulation<B> {
             }
             return Ok(steps);
         }
+        self.run_unwatched_slots::<false>(max_steps, interrupt)
+    }
+
+    /// CLI output can stay on the simulation thread while every step
+    /// returns to the host. Stop at an event, a scheduler handoff, or the
+    /// caller's usual step boundary. Return None before taking any steps
+    /// if the caller should use the ordinary run loop.
+    #[doc(hidden)]
+    pub fn run_slots_until_output(
+        &mut self,
+        max_steps: u64,
+        interrupt: impl FnMut() -> bool,
+    ) -> Option<Result<u64, RuntimeErrorCode>> {
+        if self.reports.fail_on.is_some()
+            || self.shadow.is_some()
+            || self.simulator.runtime_event_drain_active()
+            || self.simulator.backend.runs_compiled_scheduler()
+        {
+            return None;
+        }
+        self.reports.failure = None;
+        Some(self.run_unwatched_slots::<true>(max_steps, interrupt))
+    }
+
+    fn run_unwatched_slots<const INLINE: bool>(
+        &mut self,
+        max_steps: u64,
+        mut interrupt: impl FnMut() -> bool,
+    ) -> Result<u64, RuntimeErrorCode> {
         let was_stopped = self.is_stopped();
         self.end_idle_slot(self.state.next_event_time().unwrap_or(u64::MAX))?;
-        if !was_stopped && self.is_stopped() {
-            return Ok(steps);
+        if (!was_stopped && self.is_stopped()) || (INLINE && self.simulator.has_runtime_events()) {
+            return Ok(0);
         }
-        let mut observer = SlotSteps {
+        let mut observer = SlotSteps::<_, INLINE> {
             left: max_steps,
             compiled: 0,
             interrupt: &mut interrupt,
+            yield_to_host: false,
         };
         self.state
             .run_slots_observed(&mut self.simulator, &mut observer)?;
@@ -1859,22 +1889,27 @@ const SLOT_BATCH: u64 = 1 << 16;
 
 /// Counts the steps of [`Simulation::run_slots`] and ends its run when they
 /// run out or the caller interrupts it.
-struct SlotSteps<'a, F> {
+struct SlotSteps<'a, F, const INLINE: bool> {
+    yield_to_host: bool,
     left: u64,
     /// The compiled slots before the current step.
     compiled: u64,
     interrupt: &'a mut F,
 }
 
-impl<B: SimBackend, F: FnMut() -> bool> celox_runtime::StepObserver<Simulator<B>>
-    for SlotSteps<'_, F>
+impl<B: SimBackend, F: FnMut() -> bool, const INLINE: bool>
+    celox_runtime::StepObserver<Simulator<B>> for SlotSteps<'_, F, INLINE>
 {
+    fn one_slot(&self) -> bool {
+        INLINE
+    }
+
     fn budget(&self, _: &SimulationState<B>) -> u64 {
         self.left.min(SLOT_BATCH)
     }
 
     fn interrupts(&mut self, _: &SimulationState<B>) -> bool {
-        self.left == 0 || (self.interrupt)()
+        self.left == 0 || self.yield_to_host || (self.interrupt)()
     }
 
     fn reads_scheduling_state(&self) -> bool {
@@ -1888,12 +1923,16 @@ impl<B: SimBackend, F: FnMut() -> bool> celox_runtime::StepObserver<Simulator<B>
     fn after_step(
         &mut self,
         state: &SimulationState<B>,
-        _: &mut Simulator<B>,
+        simulator: &mut Simulator<B>,
         _: u64,
         _: &Result<Option<u64>, celox_runtime::SimulatorErrorCode>,
     ) -> Result<(), celox_runtime::SimulatorErrorCode> {
         let compiled = state.scheduler_stats().compiled_slots - self.compiled;
         self.left = self.left.saturating_sub(compiled.max(1));
+        if INLINE {
+            self.yield_to_host =
+                simulator.backend.runs_compiled_scheduler() || simulator.has_runtime_events();
+        }
         Ok(())
     }
 }
