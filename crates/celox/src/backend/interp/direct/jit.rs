@@ -147,6 +147,10 @@ enum Staged {
 }
 
 struct ProcessEntry {
+    // The scalar emitter only produces plain waits and sampled
+    // assertions. Other entries can suspend at a host boundary.
+    #[cfg(target_arch = "x86_64")]
+    scalar: bool,
     code: Arc<HotspotCode>,
     #[cfg(target_arch = "x86_64")]
     assertion_resume: Option<usize>,
@@ -188,6 +192,8 @@ pub(crate) struct Units {
     processes: Vec<Option<ProcessEntry>>,
     #[cfg(all(test, target_arch = "x86_64"))]
     scalar_processes: usize,
+    #[cfg(all(test, target_arch = "x86_64"))]
+    grouped_calls: usize,
     #[cfg(all(test, target_arch = "x86_64"))]
     scalar_edges: usize,
     edges: Vec<Option<Arc<Edge>>>,
@@ -1840,6 +1846,14 @@ impl InterpBackend {
     }
 
     #[cfg(all(test, target_arch = "x86_64"))]
+    pub(in crate::backend) fn grouped_calls(&self) -> usize {
+        match self.direct_units.as_deref() {
+            Some(Compilation::Ready(units)) => units.grouped_calls,
+            _ => 0,
+        }
+    }
+
+    #[cfg(all(test, target_arch = "x86_64"))]
     pub(in crate::backend) fn scalar_assertions(&self) -> usize {
         match self.direct_units.as_deref() {
             Some(Compilation::Ready(units)) => units
@@ -1899,6 +1913,49 @@ impl InterpBackend {
 
     pub(in crate::backend::interp) fn direct_needs_services(&self, key: EntryKey) -> bool {
         matches!(self.direct_units.as_deref(),Some(Compilation::Ready(units)) if units.services.contains_key(&key))
+    }
+
+    // These entries cannot call services, trigger a halt or end a slot.
+    // A report continuation must return to the host in Reactive order.
+    // Poll the compiler once for the whole run of immutable entries.
+    #[cfg(target_arch = "x86_64")]
+    pub(in crate::backend::interp) fn run_group(
+        &mut self,
+        base: usize,
+        mut bits: u64,
+    ) -> Exec<u64> {
+        let Some(Compilation::Ready(units)) = self.direct_units.as_deref_mut() else {
+            return Ok(0);
+        };
+        let (Some(program), Some(runtime)) = (self.direct.as_mut(), self.hotspots.as_mut()) else {
+            return Ok(0);
+        };
+        let mut ran = 0u64;
+        while bits != 0 {
+            let id = base + bits.trailing_zeros() as usize;
+            let Some(Some(entry)) = units.processes.get(id) else {
+                break;
+            };
+            if !entry.scalar || entry.report_pending(self.memory.as_slice()) {
+                break;
+            }
+            program.cache.process(id);
+            if let Err(error) = entry.code.run(self.memory.as_mut_slice()) {
+                program.cache.invalidate();
+                return Err(error);
+            }
+            ran |= bits.isolate_lowest_one();
+            bits &= bits - 1;
+        }
+        if ran != 0 {
+            units.poll_plan(runtime, program.comb_warmup);
+            runtime.run_cached_group(self.memory.len_words() * 8, ran.count_ones());
+            #[cfg(test)]
+            if ran.count_ones() > 1 {
+                units.grouped_calls += ran.count_ones() as usize;
+            }
+        }
+        Ok(ran)
     }
 
     // Service-free entries have a stable binding after their first run.
@@ -2035,6 +2092,7 @@ impl InterpBackend {
                 units.processes.resize_with(id + 1, || None);
             }
             let entry = ProcessEntry {
+                scalar: true,
                 code: code.clone(),
                 assertion_resume,
             };
@@ -2147,6 +2205,8 @@ impl InterpBackend {
                     units.processes.resize_with(id + 1, || None);
                 }
                 units.processes[id] = Some(ProcessEntry {
+                    #[cfg(target_arch = "x86_64")]
+                    scalar: false,
                     code: code.clone(),
                     #[cfg(target_arch = "x86_64")]
                     assertion_resume: None,

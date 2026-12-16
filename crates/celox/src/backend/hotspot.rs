@@ -972,8 +972,12 @@ impl HotspotRuntime {
     /// The direct program can retain immutable entries. Continue polling
     /// at the same safepoints as a normal table lookup.
     pub(crate) fn run_cached(&mut self, state_size: usize) {
+        self.run_cached_group(state_size, 1);
+    }
+
+    pub(crate) fn run_cached_group(&mut self, state_size: usize, count: u32) {
         self.poll_compiler(state_size);
-        self.stats.compiled_calls = self.stats.compiled_calls.saturating_add(1);
+        self.stats.compiled_calls = self.stats.compiled_calls.saturating_add(count.into());
     }
 
     pub(crate) fn prepare(

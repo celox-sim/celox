@@ -5,6 +5,30 @@
 use super::ProcessState;
 use std::collections::BTreeSet;
 
+// If a writer can wake another process it might also change an
+// earlier process's wait baseline. Only defer rearm across a group
+// when every member is independent in both respects.
+pub(super) fn group_masks<B: crate::backend::SimBackend>(
+    model: &super::ResolvedSchedule<B>,
+) -> Vec<u64> {
+    if model.waits_by_offset.is_none() || model.scalar_events.is_none() {
+        return Vec::new();
+    }
+    let mut masks = vec![0u64; model.processes.len().div_ceil(64).min(64)];
+    for (id, p) in model.processes.iter().take(4096).enumerate() {
+        if (model.rearms_first_wait[id] || p.assertion)
+            && p.frame.is_none()
+            && p.call_top.is_none()
+            && p.deadline.is_none()
+            && matches!(model.process_events[id].as_deref(), Some([]))
+            && matches!(model.wait_listeners[id].as_deref(),Some(ids) if ids.iter().all(|x|x.process==id))
+        {
+            masks[id / 64] |= 1u64 << (id % 64);
+        }
+    }
+    masks
+}
+
 #[derive(Default)]
 pub(super) struct Queues {
     pub(super) ready: ReadySet,
@@ -132,6 +156,30 @@ impl ReadySet {
         true
     }
 
+    /// Prefix of eligible IDs in the word of the just-popped process.
+    /// A hole is fine. An ineligible ready process ends the prefix.
+    #[inline]
+    pub(super) fn prefix(&self, first: usize, allowed: u64) -> u64 {
+        let word = self.words[first / 64] | (1u64 << (first % 64));
+        let blocked = word & !allowed;
+        word & blocked.isolate_lowest_one().wrapping_sub(1)
+    }
+
+    #[inline]
+    pub(super) fn consume(&mut self, first: usize, bits: u64) {
+        let rest = bits & !(1u64 << (first % 64));
+        if rest == 0 {
+            return;
+        }
+        let slot = first / 64;
+        debug_assert_eq!(self.words[slot] & rest, rest);
+        self.words[slot] &= !rest;
+        self.count -= rest.count_ones() as usize;
+        if self.words[slot] == 0 {
+            self.blocks &= !(1u64 << slot);
+        }
+    }
+
     #[inline]
     pub(super) fn pop_first(&mut self) -> Option<usize> {
         let id = if self.blocks == 0 {
@@ -214,5 +262,25 @@ mod tests {
         assert_eq!(queues.capture(&state), expected);
         queues.restore(&mut state);
         assert_eq!(queues.capture(&state), state);
+    }
+
+    #[test]
+    fn prefix_stops_before_a_ready_barrier_and_consumes_only_the_executed_bits() {
+        let mut ready = ReadySet::default();
+        ready.extend([64, 66, 68, 69, 127, 128, 4096]);
+        let first = ready.pop_first().unwrap();
+        let mask = ready.prefix(first, !(1 << 5));
+        assert_eq!(mask, 0b10101);
+        ready.consume(first, mask & 7);
+        assert_eq!(ready.len(), 5);
+        let next = ready.pop_first().unwrap();
+        assert_eq!(next, 68);
+        let tail = ready.prefix(next, u64::MAX);
+        assert_eq!(tail, (1 << 63) | (1 << 5) | (1 << 4));
+        ready.consume(next, tail);
+        assert_eq!(ready.len(), 2);
+        assert_eq!(ready.pop_first(), Some(128));
+        assert_eq!(ready.pop_first(), Some(4096));
+        assert!(ready.is_empty());
     }
 }

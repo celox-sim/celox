@@ -5365,3 +5365,89 @@ fn direct_sparse_assertion_samples_before_nba_and_reports_after_restore() {
         sim.restore(&checkpoint).unwrap();
     }
 }
+
+#[test]
+#[cfg(target_arch = "x86_64")]
+fn direct_sparse_ready_groups_stop_at_reports_and_writers() {
+    let mut source = String::from(
+        "`timescale 1ns/1ns
+        module Top(input logic cold, input bit fail, output bit seen);
+          bit clk, pulse;
+          always #1 clk = ~clk;
+          always @(posedge pulse) seen = ~seen; ",
+    );
+    for i in 0..4096 {
+        source.push_str(&format!("wire w{i} = ~cold;"));
+    }
+    for i in 0..72 {
+        if i == 9 {
+            // The pulse is over before the end of this ready word.
+            source.push_str("always @(posedge clk) pulse = 1; ");
+        }
+        if i == 12 {
+            source.push_str("always @(posedge clk) pulse = 0; ");
+        }
+        let check = match i {
+            3 | 11 | 65 => "fail === 1'b0",
+            61 => "!fail",
+            _ => "cold === 1'b0",
+        };
+        source.push_str(&format!(
+            "check_{i}: assert property (@(posedge clk) {check}) else $error(\"failed {i}\"); "
+        ));
+    }
+    source.push_str("endmodule");
+    let make = || {
+        crate::Simulation::from_sv_sources(
+            vec![(source.as_str(), std::path::Path::new("ready_groups.sv"))],
+            "Top",
+        )
+        .four_state(true)
+    };
+    let mut sim = make().build_tiered().unwrap();
+    let mut reference = make().build_interpreter().unwrap();
+    sim.simulator.set(sim.signal("cold"), 0u8);
+    reference.simulator.set(reference.signal("cold"), 0u8);
+    let grouped = |sim: &crate::Simulation<TieredBackend>| {
+        let Phase::Interpreting(Some(interp)) = &sim.simulator.backend.phase else {
+            panic!("expected sparse scheduler");
+        };
+        interp.grouped_calls()
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let mut time = 0u64;
+    while grouped(&sim) < 72 {
+        time += 8;
+        sim.run_until(time).unwrap();
+        reference.run_until(time).unwrap();
+        assert!(
+            time < 100000 && std::time::Instant::now() < deadline,
+            "{:?}",
+            sim.hotspot_stats()
+        );
+    }
+    assert!(sim.drain_runtime_events().is_empty());
+    assert!(reference.drain_runtime_events().is_empty());
+    let saved = sim.checkpoint().unwrap();
+    let plain = reference.checkpoint().unwrap();
+    for _ in 0..2 {
+        sim.simulator.set(sim.signal("fail"), 1u8);
+        reference.simulator.set(reference.signal("fail"), 1u8);
+        let before = grouped(&sim);
+        let seen: u8 = sim.simulator.get_as(sim.signal("seen"));
+        sim.run_until(time + 2).unwrap();
+        reference.run_until(time + 2).unwrap();
+        assert!(grouped(&sim) > before + 72);
+        let actual: u8 = sim.simulator.get_as(sim.signal("seen"));
+        assert_ne!(seen, actual);
+        assert_eq!(
+            actual,
+            reference.simulator.get_as::<u8>(reference.signal("seen"))
+        );
+        let events = sim.drain_runtime_events();
+        assert_eq!(events.len(), 4);
+        assert_eq!(events, reference.drain_runtime_events());
+        sim.restore(&saved).unwrap();
+        reference.restore(&plain).unwrap();
+    }
+}

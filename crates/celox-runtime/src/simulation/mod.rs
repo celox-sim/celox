@@ -179,6 +179,9 @@ pub struct SimulationState<B: SimBackend> {
     process_wakeups: BinaryHeap<ProcessWakeup>,
     process_state: ProcessState,
     queues: ready::Queues,
+    /// Static processes with no effects on another process's wait
+    /// or on a clock. The backend checks the current continuation.
+    group_masks: Vec<u64>,
     /// The number of activations whose parent each activation is, by
     /// activation: one with children is not reused, as they name it.
     activation_children: Vec<u32>,
@@ -274,6 +277,7 @@ impl<B: SimBackend> SimulationState<B> {
 
     /// Every process of `model` starts at time zero, in list order.
     pub fn new(backend: &B, model: ResolvedSchedule<B>) -> Self {
+        let group_masks = ready::group_masks(&model);
         let process_state = ProcessState {
             domain_counters: model
                 .counted
@@ -319,6 +323,7 @@ impl<B: SimBackend> SimulationState<B> {
             model,
             process_state,
             queues: ready::Queues::default(),
+            group_masks,
             activation_children: Vec::new(),
             reusable_activations: BinaryHeap::new(),
             reuses: 0,
