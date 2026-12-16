@@ -4,10 +4,22 @@
 use super::*;
 
 #[derive(Clone, Copy)]
+enum BitOp {
+    Read,
+    Not,
+    Broadcast(u8),
+    And,
+    Or,
+}
+
+#[derive(Clone, Copy)]
 enum Step {
     // Byte address, distance to the mask plane (zero for a two-state
     // signal), starting bit in the byte, and number of bits.
     Read(u32, u32, u8, u8),
+    Bit(u32, u32, u8, BitOp),
+    And,
+    Or,
     Store(u32, u32, u8, u8),
     Constant(u32, u32),
     Unary(u8, u8, u8, bool),
@@ -60,7 +72,13 @@ impl Binder<'_> {
         if source.width != total {
             return None;
         }
-        self.access(source, lsb, width, Step::Read)
+        self.access(source, lsb, width, |byte, plane, shift, width| {
+            if width == 1 {
+                Step::Bit(byte, plane, shift, BitOp::Read)
+            } else {
+                Step::Read(byte, plane, shift, width)
+            }
+        })
     }
 
     fn access(
@@ -110,7 +128,23 @@ impl Binder<'_> {
                 if *op == UnaryOp::Ident && width == a.width {
                     return Some(());
                 }
-                unary_step(*op, a.width as u8, w, e.signed)?
+                let step = unary_step(*op, a.width as u8, w, e.signed)?;
+                if a.width == 1
+                    && let Some(Step::Bit(_, _, _, action @ BitOp::Read)) = self.steps.last_mut()
+                {
+                    match op {
+                        UnaryOp::BitNot | UnaryOp::LogicNot => {
+                            *action = BitOp::Not;
+                            return Some(());
+                        }
+                        UnaryOp::Ident if e.signed => {
+                            *action = BitOp::Broadcast(w);
+                            return Some(());
+                        }
+                        _ => {}
+                    }
+                }
+                step
             }
             Op::Binary(op, a, b) if a.width == b.width => {
                 // Both inputs must bind, even for short-circuit operators.
@@ -122,7 +156,24 @@ impl Binder<'_> {
                     _ => *op,
                 };
                 binary(op, ZERO, ZERO, a.width, width)?;
-                Step::Binary(op, a.width as u8, w)
+                // Fuse only the right-hand read. It is the one consumed
+                // immediately, even when the left operand is a subtree.
+                if a.width == 1
+                    && matches!(op, BinaryOp::And | BinaryOp::Or)
+                    && let Some(Step::Bit(_, _, _, action @ BitOp::Read)) = self.steps.last_mut()
+                {
+                    *action = if op == BinaryOp::And {
+                        BitOp::And
+                    } else {
+                        BitOp::Or
+                    };
+                    return Some(());
+                }
+                match op {
+                    BinaryOp::And => Step::And,
+                    BinaryOp::Or => Step::Or,
+                    _ => Step::Binary(op, a.width as u8, w),
+                }
             }
             Op::Mux(test, yes, no) if yes.width == width && no.width == width => {
                 self.expr(test, depth + 1)?;
@@ -378,6 +429,40 @@ fn evaluate(steps: &[Step], image: &mut [u64], stack: &mut [Word]) -> Option<Wor
     let mut top = 0;
     for &step in steps {
         let next = match step {
+            Step::Bit(byte, plane, shift, op) => {
+                let bytes = memory_bytes(image);
+                let byte = byte as usize;
+                let bit = u64::from(bytes[byte] >> shift & 1);
+                let mask = if plane == 0 {
+                    0
+                } else {
+                    u64::from(bytes[byte + plane as usize] >> shift & 1)
+                };
+                match op {
+                    BitOp::Not => ((bit ^ 1) | mask, mask),
+                    BitOp::Broadcast(width) => {
+                        let keep = narrow_mask(usize::from(width));
+                        (bit.wrapping_neg() & keep, mask.wrapping_neg() & keep)
+                    }
+                    BitOp::And => {
+                        top -= 1;
+                        bitwise_and(stack[top], (bit, mask))
+                    }
+                    BitOp::Or => {
+                        top -= 1;
+                        bitwise_or(stack[top], (bit, mask))
+                    }
+                    BitOp::Read => (bit, mask),
+                }
+            }
+            Step::And | Step::Or => {
+                top -= 2;
+                if matches!(step, Step::And) {
+                    bitwise_and(stack[top], stack[top + 1])
+                } else {
+                    bitwise_or(stack[top], stack[top + 1])
+                }
+            }
             Step::Read(byte, plane, bit, width) => {
                 let byte = byte as usize;
                 let read =
@@ -490,6 +575,67 @@ mod tests {
             Op::Mux(Box::new(test), Box::new(yes), Box::new(no)),
         )
     }
+    #[test]
+    fn bound_bit_operations_preserve_all_four_states_and_operand_order() {
+        let signals = [SignalRef {
+            offset: 1,
+            width: 16,
+            is_4state: true,
+            array_layout: None,
+        }];
+        let read = |bit| expr(1, Op::Select(Box::new(expr(16, Op::Read(0))), bit));
+        let eval = |tree: &Expr, a: Word, b: Word, length| {
+            let mut steps = Vec::new();
+            Binder {
+                signals: &signals,
+                steps: &mut steps,
+            }
+            .expr(tree, 0)
+            .unwrap();
+            assert_eq!(steps.len(), length);
+            let mut image = [0u64; 1];
+            let bytes = memory_bytes(&mut image);
+            bytes[1] = (a.0 as u8) << 3;
+            bytes[2] = (b.0 as u8) << 7;
+            bytes[3] = (a.1 as u8) << 3;
+            bytes[4] = (b.1 as u8) << 7;
+            evaluate(&steps, &mut image, &mut [ZERO; Binder::DEPTH * 2]).unwrap()
+        };
+        let states = [ZERO, ONE, X, (0, 1)];
+        let inverted = [ONE, ZERO, X, X];
+        let and = [
+            [ZERO; 4],
+            [ZERO, ONE, X, X],
+            [ZERO, X, X, X],
+            [ZERO, X, X, X],
+        ];
+        let or = [[ZERO, ONE, X, X], [ONE; 4], [X, ONE, X, X], [X, ONE, X, X]];
+        for (i, a) in states.into_iter().enumerate() {
+            for op in [UnaryOp::BitNot, UnaryOp::LogicNot] {
+                let tree = expr(1, Op::Unary(op, Box::new(read(3))));
+                assert_eq!(eval(&tree, a, ZERO, 1), inverted[i]);
+            }
+            let mut broadcast = expr(64, Op::Unary(UnaryOp::Ident, Box::new(read(3))));
+            broadcast.signed = true;
+            assert_eq!(
+                eval(&broadcast, a, ZERO, 1),
+                (a.0 * u64::MAX, a.1 * u64::MAX)
+            );
+            for (j, b) in states.into_iter().enumerate() {
+                for (op, table) in [(BinaryOp::And, &and), (BinaryOp::Or, &or)] {
+                    let tree = expr(1, Op::Binary(op, Box::new(read(3)), Box::new(read(15))));
+                    assert_eq!(eval(&tree, a, b, 2), table[i][j]);
+                    // The last read already includes a NOT. The outer
+                    // operation must consume its result, never replace it.
+                    let rhs = expr(1, Op::Unary(UnaryOp::BitNot, Box::new(read(15))));
+                    let tree = expr(1, Op::Binary(op, Box::new(read(3)), Box::new(rhs)));
+                    let col = [1, 0, 2, 2][j];
+                    assert_eq!(eval(&tree, a, b, 3), table[i][col]);
+                }
+            }
+        }
+    }
+
     #[test]
     fn bound_assignment_keeps_both_planes_of_an_unaligned_selection() {
         let signals = [SignalRef {
