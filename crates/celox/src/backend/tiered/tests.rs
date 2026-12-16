@@ -5352,6 +5352,71 @@ fn direct_wide_parallel_assignment_preserves_unordered_data_and_mask_lanes() {
 }
 
 #[test]
+fn private_wait_samples_preserve_duplicate_terms_and_four_state_rearm() {
+    use crate::DeadStorePolicy;
+    let mut source = String::from(
+        r#"
+        `timescale 1ns/1ns
+        module Child(input logic [7:0] d, output bit [7:0] hits);
+            wire [7:0] bus = {d[0],d[7:1]};
+            always @(bus[7:0] or bus) begin
+                if (bus[7] === 1'b1) hits = hits + 2;
+                else hits = hits + 1;
+            end
+        endmodule
+        module Top(input logic [7:0] d, output wire [7:0] hits);
+            Child u_child(.d(d), .hits(hits));
+    "#,
+    );
+    // Reach the private wiring pass without relying on the size of the child.
+    for i in 0..64 {
+        source.push_str(&format!("wire w{i} = ~d[1]; "));
+    }
+    source.push_str("endmodule");
+    for policy in [DeadStorePolicy::Off, DeadStorePolicy::PreserveTopPorts] {
+        let mut sim = crate::Simulation::from_sv_sources(
+            vec![(source.as_str(), std::path::Path::new("private_wait.sv"))],
+            "Top",
+        )
+        .four_state(true)
+        .dead_store_policy(policy)
+        .build_tiered()
+        .unwrap();
+        let site = sim
+            .simulator
+            .program
+            .runtime_schema
+            .wait_sites
+            .iter()
+            .find(|w| w.terms.len() == 2)
+            .unwrap();
+        assert_eq!(
+            site.terms[0] == site.terms[1],
+            policy == DeadStorePolicy::PreserveTopPorts
+        );
+        let d = sim.signal("d");
+        let hits = sim.signal("hits");
+        sim.modify(|io| io.set(d, 0u8)).unwrap();
+        sim.run_until(1).unwrap();
+        let saved = sim.checkpoint().unwrap();
+        let start = sim.get(hits);
+        for _ in 0..2 {
+            for (i, (data, mask, delta)) in
+                [(1u8, 0u8, 2u8), (1, 1, 3), (0, 1, 4), (0, 1, 4), (0, 0, 5)]
+                    .into_iter()
+                    .enumerate()
+            {
+                sim.modify(|io| io.set_four_state(d, data.into(), mask.into()))
+                    .unwrap();
+                sim.run_until(i as u64 + 2).unwrap();
+                assert_eq!(sim.get(hits), &start + delta);
+            }
+            sim.restore(&saved).unwrap();
+        }
+    }
+}
+
+#[test]
 fn direct_wait_rearms_sampled_terms_from_their_own_operands() {
     use crate::backend::SimBackend;
     let mut source = String::from(

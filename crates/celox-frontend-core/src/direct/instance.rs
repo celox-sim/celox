@@ -3,6 +3,8 @@
 
 use super::*;
 
+mod samples;
+
 #[derive(Clone, Debug)]
 pub struct Instance {
     pub path: Vec<(String, usize)>,
@@ -14,6 +16,7 @@ pub struct Instance {
 
 /// One pass handles both instance offsets and references to signals
 /// owned by another instance. The latter are already absolute indices.
+#[derive(Default)]
 struct Relocation<'a> {
     offset: usize,
     sites: usize,
@@ -21,6 +24,8 @@ struct Relocation<'a> {
     aliases: &'a [usize],
     // Nonempty only while collecting slots used outside continuous wiring.
     referenced: &'a mut [bool],
+    // A separate read set is only used by the identity walk for wait samples.
+    reads: &'a mut [bool],
 }
 
 impl Relocation<'_> {
@@ -84,6 +89,7 @@ impl FunctionStep {
 impl Expr {
     fn relocate(&mut self, base: &mut Relocation<'_>) {
         match &mut self.op {
+            Op::Read(i) if !base.reads.is_empty() => base.reads[*i] = true,
             Op::Read(i) => *i = base.index(*i),
             Op::Checked(site, condition, value) => {
                 *site += base.sites;
@@ -105,6 +111,8 @@ impl Expr {
                 }
             }
             Op::Invoke(call) => {
+                // A reference argument can be written through a call.
+                let reads = std::mem::take(&mut base.reads);
                 call.function = base.index(call.function);
                 for slot in &mut call.parameters {
                     *slot = base.index(*slot);
@@ -120,6 +128,7 @@ impl Expr {
                 for arg in call.arguments.iter_mut().chain(&mut call.dependencies) {
                     arg.relocate(base);
                 }
+                base.reads = reads;
             }
             Op::Error(_) | Op::String(..) | Op::Const(..) | Op::Time(_) => {}
             Op::Unary(_, e)
@@ -341,6 +350,7 @@ impl Process {
         self.relocate_actions(
             &mut Relocation {
                 referenced: &mut [],
+                reads: &mut [],
                 offset: 0,
                 sites: 0,
                 externs: 0,
@@ -553,6 +563,7 @@ impl Plan {
         // process frames, waits, and testbench requests. Leave combinational
         // code out of this walk so its private temporaries remain eligible.
         let mut body = std::mem::take(&mut self.comb);
+        let samples = self.forward_wait_samples(&mut body);
         let mut used = vec![false; n];
         let mut mark = Relocation {
             offset: 0,
@@ -560,6 +571,7 @@ impl Plan {
             externs: 0,
             aliases: &[],
             referenced: &mut used,
+            reads: &mut [],
         };
         // Distinguish a clock used only as a trigger from one whose
         // actual level is read. Keep the full walk of the clocked bodies.
@@ -628,6 +640,11 @@ impl Plan {
         // could make the copy differ from a direct read.
         let mut aliases: Vec<_> = (0..n).collect();
         let mut removed = Vec::new();
+        for (i, j) in samples {
+            aliases[i] = j;
+            used[i] = true;
+            removed.push(i);
+        }
         let mut candidates = Vec::new();
         let mut buses = HashMap::default();
         for (id, stmt) in body.iter().enumerate() {
@@ -761,6 +778,7 @@ impl Plan {
                 externs: 0,
                 aliases: &aliases,
                 referenced: &mut [],
+                reads: &mut [],
             };
             body.retain_mut(|stmt| {
                 let keep = !matches!(stmt, Stmt::Assign(i, _) if aliases[*i] != *i);
@@ -855,6 +873,7 @@ impl Plan {
         self.relocate(
             &mut Relocation {
                 referenced: &mut [],
+                reads: &mut [],
                 offset: 0,
                 sites: 0,
                 externs: 0,
@@ -931,6 +950,7 @@ impl Plan {
         child.relocate(
             &mut Relocation {
                 referenced: &mut [],
+                reads: &mut [],
                 offset: base,
                 sites: self.sites.len(),
                 externs: self
