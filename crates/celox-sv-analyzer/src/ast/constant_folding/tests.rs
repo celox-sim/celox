@@ -3,6 +3,32 @@ use std::{cell::Cell, fmt::Write, path::Path};
 use super::*;
 
 #[test]
+fn nested_resizes_do_not_retry_an_unresolved_operand_at_every_level() {
+    let syntax = crate::source_tree::SourceTree::empty();
+    let tree = AnalysisContext::unspecialized(&syntax);
+    let lookups = Cell::new(0);
+    let expr = (0..12).fold(Expr::Ident("unbound".into()), |expr, _| Expr::Resize {
+        expr: Box::new(expr),
+        width: 32,
+        signed: false,
+    });
+    let result = eval_const_integral_expr_preserving_mask(
+        &tree,
+        &mut Session::default(),
+        &expr,
+        &ConstEnv::default(),
+        &|name| {
+            assert_eq!(name, "unbound");
+            lookups.set(lookups.get() + 1);
+            None
+        },
+    );
+    assert!(result.is_none());
+    // One contextual and one self-determined attempt at the innermost cast.
+    assert!(lookups.get() <= 2, "{} type lookups", lookups.get());
+}
+
+#[test]
 fn lazy_types_preserve_width_signedness_and_masks_across_expression_shapes() {
     let session = &mut Session::default();
     let syntax = crate::source_tree::SourceTree::empty();
