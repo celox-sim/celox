@@ -174,24 +174,30 @@ pub fn copy_signal<B: backend::SimBackend>(backend: &mut B, from: SignalRef, to:
         backend.set_four_state(to, value, mask);
         return;
     }
-    let planes = if backend.layout().four_state && from.is_4state {
-        2
+    // A sampled variable often holds its value over many slots. Check
+    // both planes of the actual destination, including after a restore.
+    // Tracing and partitioned settle retain their write notifications.
+    let image = timing::StateView::new(backend);
+    let source = image.planes(from).expect("contiguous source");
+    let dest = image.bytes_at(to.offset, source.len());
+    if backend.layout().trace.is_none() && backend.layout().settle.is_none() && source == dest {
+        return;
+    }
+    // Snapshot before marking the destination. Signal views may overlap.
+    // Use the tracked write instead of exposing a mutable view of the
+    // image. It marks settle partitions. Mark VCD activity separately.
+    // Keep both planes of up to 64 data bits on the stack.
+    let mut small = [0u8; 16];
+    let large;
+    let value = if let Some(storage) = small.get_mut(..source.len()) {
+        storage.copy_from_slice(source);
+        &*storage
     } else {
-        1
+        large = source.to_vec();
+        large.as_slice()
     };
-    let bytes = celox_state_layout::get_byte_size(from.width) * planes;
-    let (memory, size) = backend.memory_as_ptr();
-    assert!(from.offset + bytes <= size && to.offset + bytes <= size);
-    // SAFETY: both ranges are in the backend's memory. Read through a
-    // temporary so aliased ranges copy like `memmove`. Writing through
-    // `write_memory` (not a raw mutable view) keeps settle/VCD change
-    // tracking alive: a retained raw view would make every settle run
-    // every partition from then on. `write_memory` marks only the
-    // settle range, so mark the destination for VCD activity too, or a
-    // waveform dump sparse-scanning marked groups can skip it.
-    let value = unsafe { std::slice::from_raw_parts(memory.add(from.offset), bytes) }.to_vec();
     backend.mark_vcd_signal(to);
-    backend.write_memory(to.offset, &value);
+    backend.write_memory(to.offset, value);
 }
 
 #[cfg(test)]
