@@ -1103,29 +1103,37 @@ impl<'a> Elaborator<'a, '_> {
         scope: &Scope,
         detail: &str,
     ) -> Result<bool, AnalyzerError> {
+        let expr = self.expression(root, scope)?;
+        self.condition_value(expr.as_ref(), scope, detail)
+    }
+    fn condition_value(
+        &self,
+        expr: Option<&ConstExpr>,
+        scope: &Scope,
+        detail: &str,
+    ) -> Result<bool, AnalyzerError> {
         let lookup = |name: &str| {
             parameter_type_from_const_env(&scope.env, name).map(|ty| (ty.width, ty.signed))
         };
-        self.expression(root, scope)?
-            .and_then(|expr| {
-                // Preserve four-state truth first (IEEE 1800-2023 12.4).
-                // The numeric interpreter additionally handles user functions
-                // kept symbolic for declaration-contract specialization.
-                typecheck::eval_const_integral_literal_with_lookup(&expr, &*scope.env, &lookup)
-                    .map(|literal| typecheck::integral_literal_truth(&literal) == Some(true))
-                    .or_else(|| {
-                        typecheck::eval_const_expr_with_types_in_env(
-                            &expr,
-                            &const_functions::Environment {
-                                constants: &*scope.env,
-                                functions: &self.tree.functions,
-                            },
-                            &lookup,
-                        )
-                        .map(|value| value != 0)
-                    })
-            })
-            .ok_or_else(|| AnalyzerError::Unsupported(detail.to_string()))
+        expr.and_then(|expr| {
+            // Preserve four-state truth first (IEEE 1800-2023 12.4).
+            // The numeric interpreter additionally handles user functions
+            // kept symbolic for declaration-contract specialization.
+            typecheck::eval_const_integral_literal_with_lookup(expr, &*scope.env, &lookup)
+                .map(|literal| typecheck::integral_literal_truth(&literal) == Some(true))
+                .or_else(|| {
+                    typecheck::eval_const_expr_with_types_in_env(
+                        expr,
+                        &const_functions::Environment {
+                            constants: &*scope.env,
+                            functions: &self.tree.functions,
+                        },
+                        &lookup,
+                    )
+                    .map(|value| value != 0)
+                })
+        })
+        .ok_or_else(|| AnalyzerError::Unsupported(detail.to_string()))
     }
 
     fn push(&mut self, id: celox_sv_syntax::BodyItemId, scope: &Scope) {
