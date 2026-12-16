@@ -141,16 +141,18 @@ impl LayoutSource<AbsoluteAddr> for Storage<'_> {
         if schema.processes.len() >= 64 {
             for site in &schema.wait_sites {
                 for &(signal, _) in &site.terms {
-                    access_rank.insert(signal, 1);
+                    access_rank.insert(signal, u32::MAX - 1);
                 }
             }
             for watch in &schema.watches {
                 for (_, counter) in watch.counters() {
-                    access_rank.insert(counter, 2);
+                    access_rank.insert(counter, u32::MAX);
                 }
             }
-            for &event in &self.0.design.events.ordered_events {
-                access_rank.insert(event, 0);
+            // Event levels are sampled in topological order. Give them
+            // distinct ranks so the layout can pack them in that order.
+            for (rank, &event) in self.0.design.events.ordered_events.iter().enumerate() {
+                access_rank.insert(event, u32::try_from(rank).unwrap_or(u32::MAX));
             }
         }
         LayoutInput {
