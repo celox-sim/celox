@@ -402,7 +402,7 @@ pub(super) fn reject_silently_ignored_constructs(
         let active = generate::items(syntax_tree, session, const_env, type_aliases)?;
         let mut views = generate::ScopeViews::new(&dimensions);
         let mut validated = HashSet::default();
-        for item in &active {
+        for item in active.iter() {
             item.procedure(syntax_tree.declarations())?;
             item.continuous_assignment(syntax_tree.declarations())?;
             if validated.contains(&item.id) {

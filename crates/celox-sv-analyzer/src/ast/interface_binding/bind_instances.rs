@@ -53,6 +53,7 @@ impl ModuleBinding<'_> {
                 let tree = &tree.with_functions(current.constant_functions.clone());
                 for item in
                     generate::items(tree, session, &current.const_env, &current.type_aliases)?
+                        .iter()
                 {
                     if let celox_sv_syntax::BodyItemKind::Instance(native) =
                         tree.declarations().body_item(item.id).kind
@@ -63,7 +64,7 @@ impl ModuleBinding<'_> {
                             ))
                     {
                         self.imported.interface_declarations.insert(item.id);
-                        pending.push_back((item.id, Some(item)));
+                        pending.push_back((item.id, Some(item.clone())));
                     }
                 }
                 if let Some(dependencies) = dependencies {

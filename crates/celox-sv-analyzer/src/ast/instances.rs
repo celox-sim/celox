@@ -37,7 +37,7 @@ pub(super) fn instances_from_scope(
     let mut views = generate::ScopeViews::new(packed_dimensions);
     let mut defparams = Vec::new();
     let mut configured_values = HashMap::default();
-    for item in &active {
+    for item in active.iter() {
         if let celox_sv_syntax::BodyItemKind::Defparam(assignments) =
             &syntax_tree.declarations().body_item(item.id).kind
         {

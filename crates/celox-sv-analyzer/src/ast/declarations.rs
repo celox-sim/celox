@@ -429,12 +429,13 @@ pub(super) fn signals_from_scope_with_declaration_ranges(
     // in its generate block, whose typedefs `item` binds (IEEE 1800-2023
     // 6.18).
     let declarations = types::scope_type_declarations(syntax_tree)?;
-    for mut item in generate::items(syntax_tree, session, const_env, type_aliases)? {
+    for item in generate::items(syntax_tree, session, const_env, type_aliases)?.iter() {
+        let mut env = std::borrow::Cow::Borrowed(&*item.env);
         let syntax_tree = &item.scoped(syntax_tree);
         if preserve_parameters {
-            let names = item.env.keys().cloned().collect::<Vec<_>>();
+            let names = env.keys().cloned().collect::<Vec<_>>();
             for name in names {
-                item.env.remove(&local_parameter_marker(&name));
+                env.to_mut().remove(&local_parameter_marker(&name));
             }
         }
         let syntax_tree = &item.enter(syntax_tree);
@@ -445,7 +446,7 @@ pub(super) fn signals_from_scope_with_declaration_ranges(
             session,
             &item.type_aliases(type_aliases),
             Some(&declarations),
-            &item.env,
+            &env,
             None,
             &mut signals,
         )?;

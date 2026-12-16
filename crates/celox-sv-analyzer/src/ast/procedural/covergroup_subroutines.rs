@@ -993,7 +993,7 @@ pub(in crate::ast) fn scope_subroutines(
         generate::subroutine_items(tree, session, const_env, &packed_dimensions.type_aliases)?;
     let mut views = generate::ScopeViews::with_literals(packed_dimensions, parameter_literals);
     let mut subroutines = Vec::new();
-    for item in &active {
+    for item in active.iter() {
         let celox_sv_syntax::BodyItemKind::Covergroup(id) = native.body_item(item.id).kind else {
             continue;
         };
