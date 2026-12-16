@@ -5079,6 +5079,95 @@ fn direct_wide_parallel_assignment_preserves_unordered_data_and_mask_lanes() {
 }
 
 #[test]
+fn direct_wait_rearms_sampled_terms_from_their_own_operands() {
+    use crate::backend::SimBackend;
+    let mut source = String::from(
+        r#"
+        `timescale 1ns/1ns
+        module Top(input logic [1:0] a,b,c, input bit spare);
+            logic [1:0] seen;
+            bit [7:0] hits;
+            always @(a[0] or b[0] or c[0] or seen[0]) begin
+                seen = c;
+                hits = hits + 1;
+            end
+    "#,
+    );
+    // Exercise the wait index and the sparse combinational cache.
+    for i in 0..64 {
+        source.push_str(&format!(
+            "wire gate{i} = spare & b[1]; bit r{i}; initial begin @(posedge gate{i}); r{i} = 1; end "
+        ));
+    }
+    source.push_str("endmodule");
+    let make = || {
+        crate::Simulation::from_sv_sources(
+            vec![(source.as_str(), std::path::Path::new("wait_select.sv"))],
+            "Top",
+        )
+        .four_state(true)
+    };
+    let mut sim = make().build_interpreter().unwrap();
+    let schema = &sim.simulator.program.runtime_schema;
+    let id = schema
+        .wait_sites
+        .iter()
+        .find(|s| s.terms.len() == 4)
+        .unwrap()
+        .process;
+    let n = schema.processes.len();
+    let a = sim.signal("a");
+    let backend = &mut sim.simulator.backend;
+    assert!(backend.process_rearms_first_wait(id));
+    let mut pending = vec![0; n.div_ceil(64)];
+    assert!(backend.take_wait_changes(&mut pending, n));
+    backend.run_process(id).unwrap();
+    assert_eq!(backend.take_wait_terms(id), u64::MAX);
+    pending.fill(0);
+    backend.set(a, 1u8);
+    assert!(backend.take_wait_changes(&mut pending, n));
+    // The operand write matters for rearm. Only the continuous
+    // driver can publish the selected bit to a suspended waiter.
+    assert_eq!(pending[id / 64] & (1 << (id % 64)), 0);
+    assert_eq!(backend.wait_term_changes()[id], 1);
+    backend.run_process(id).unwrap();
+    // The body writes seen before sampling. The other two samples
+    // read unchanged inputs, so neither needs a new baseline.
+    assert_eq!(backend.take_wait_terms(id), 0b1001);
+
+    let mut sim = make().build_tiered().unwrap();
+    let a = sim.signal("a");
+    let b = sim.signal("b");
+    let c = sim.signal("c");
+    let hits = sim.signal("hits");
+    sim.modify(|io| {
+        io.set(a, 0u8);
+        io.set(b, 0u8);
+        io.set(c, 0u8);
+    })
+    .unwrap();
+    sim.run_until(1).unwrap();
+    let start = sim.get(hits);
+    let saved = sim.checkpoint().unwrap();
+    for _ in 0..2 {
+        sim.modify(|io| io.set(b, 2u8)).unwrap();
+        sim.run_until(2).unwrap();
+        assert_eq!(sim.get(hits), start);
+        sim.modify(|io| io.set(c, 1u8)).unwrap();
+        sim.run_until(3).unwrap();
+        assert_eq!(sim.get(hits), &start + 1u8);
+        sim.modify(|io| io.set_four_state(a, 1u8.into(), 1u8.into()))
+            .unwrap();
+        sim.run_until(4).unwrap();
+        sim.modify(|io| io.set_four_state(a, 0u8.into(), 1u8.into()))
+            .unwrap();
+        sim.run_until(5).unwrap();
+        assert_eq!(sim.get(hits), &start + 3u8);
+        sim.restore(&saved).unwrap();
+    }
+}
+
+#[test]
 fn direct_wait_term_bits_survive_process_scans_and_cover_the_high_bit() {
     use crate::backend::SimBackend;
     let mut source =
