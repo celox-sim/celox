@@ -3,9 +3,12 @@
 //! A hole (e.g. a driver with a call) returns its ordinal to the same
 //! ordered pass. Feedback ranges keep their regular fixed-point boundary.
 use super::*;
+use crate::backend::compile_cancel::CompileCancel;
 use crate::backend::native::scalar_driver::{
     Counter, Output,
-    schedule::{self, Action, Driver, Layout, PreparedPage, Progress, Schedule, Watch},
+    schedule::{
+        self, Action, Driver, Layout, PageBuilder, PreparedPage, Progress, Schedule, Watch,
+    },
 };
 use std::{
     sync::mpsc,
@@ -169,7 +172,7 @@ impl Cache {
         {
             return;
         }
-        if self.native.visits.is_empty() {
+        if self.native.visits.is_empty() && self.native.code.is_none() {
             self.native.visits.resize(self.entries.len(), 0);
         }
         if let Some(rx) = &self.native.pending {
@@ -200,9 +203,67 @@ impl Cache {
         if self.native.candidates.len() < BATCH {
             return;
         }
+        let n = self.native.candidates.len().min(PAGE_ENTRIES);
+        let base = self.native.candidates.len() - n;
+        let ids = &mut self.native.candidates[base..];
+        ids.sort_unstable();
+        let Some((batch, rx)) = self.page(backend.memory.len_words(), base) else {
+            self.native.candidates.truncate(base);
+            return;
+        };
+        let budget = runtime.pass_budget();
+        let signals = signals.clone();
+        let statements = statements.clone();
+        let observer = observer.clone();
+        // Keep the indices until the worker accepts the request.
+        let submitted = runtime.plan_direct(
+            EntryKey::Comb,
+            Box::new(move |_, cancel| {
+                batch.compile(&signals, &observer, &statements, budget, cancel);
+            }),
+        );
+        if submitted {
+            self.native.pending = Some(rx);
+            self.native.candidates.truncate(base);
+        }
+    }
+
+    // Prepare at most one page of assignments for a small dense plan.
+    // A worker can build it before lowering the full scheduler. Live
+    // state, pending drivers and feedback boundaries stay on this thread.
+    pub(in crate::backend::interp::direct) fn warm_schedule(
+        &mut self,
+        state: usize,
+        feedback: &[celox_frontend_core::direct::Feedback],
+    ) -> Option<Batch> {
+        if !(BATCH..=1024).contains(&self.entries.len()) || self.copies.len() != self.entries.len()
+        {
+            return None;
+        }
+        // The sparse visitor skips whole feedback components. Preserve
+        // the same holes when binding drivers before the first visit.
+        debug_assert!(self.native.candidates.is_empty());
+        let mut cursor = 0;
+        for group in feedback {
+            self.native.candidates.extend(cursor..group.range.start);
+            cursor = group.range.end;
+        }
+        self.native.candidates.extend(cursor..self.entries.len());
+        let page = self.page(state, 0);
+        self.native.candidates = Vec::new();
+        let (batch, rx) = page?;
+        self.native.pending = Some(rx);
+        Some(batch)
+    }
+
+    pub(in crate::backend::interp::direct) fn has_schedule(&self) -> bool {
+        self.native.code.is_some()
+    }
+
+    fn page(&mut self, state: usize, base: usize) -> Option<(Batch, mpsc::Receiver<Compiled>)> {
         let start = Instant::now();
         let layout = Layout {
-            state: backend.memory.len_words(),
+            state,
             pending: self.pending.len(),
             previous: self.previous.len(),
             activity: self.waits.activity_words().len(),
@@ -210,85 +271,26 @@ impl Cache {
         if self.native.code.is_none() {
             self.native.code = Schedule::new(self.entries.len(), layout);
         }
-        let Some(pass) = &self.native.code else {
-            return;
-        };
-        let target = pass.builder();
-        let n = self.native.candidates.len().min(PAGE_ENTRIES);
-        let base = self.native.candidates.len() - n;
-        let ids = &mut self.native.candidates[base..];
-        ids.sort_unstable();
-        let batch = self.native.candidates[base..]
+        let target = self.native.code.as_ref()?.builder();
+
+        let batch: Vec<_> = self.native.candidates[base..]
             .iter()
             .filter_map(|&i| self.candidate(i))
-            .collect::<Vec<_>>();
+            .collect();
         if batch.is_empty() {
-            self.native.candidates.truncate(base);
-            return;
+            return None;
         }
-        let budget = runtime.pass_budget();
-        let signals = signals.clone();
-        let statements = statements.clone();
-        let observer = observer.clone();
         let (tx, rx) = mpsc::channel();
-        let setup = start.elapsed();
-        // The worker can be occupied with a clocked process or promotion.
-        // Keep the candidate indices on the simulation thread until the
-        // request is accepted. A page becomes visible only between passes.
-        let submitted = runtime.plan_direct(
-            EntryKey::Comb,
-            Box::new(move |_, cancel| {
-                let start = Instant::now();
-                let mut assignments = 0;
-                let (actions, activity): (Vec<_>, Vec<_>) = batch
-                    .into_iter()
-                    .map(|c| ((c.index, c.wire, c.writes), c.activity))
-                    .unzip();
-                let drivers = actions
-                    .into_iter()
-                    .zip(&activity)
-                    .filter_map(|((i, wire, writes), active)| {
-                        let scalar = wire.is_none();
-                        let action = match wire {
-                            Some(action) => action,
-                            None => {
-                                let (ops, out) = super::super::jit::bind(
-                                    &signals,
-                                    &observer,
-                                    i,
-                                    &statements[i],
-                                )?;
-                                Action::expression(ops, out)
-                            }
-                        };
-                        let driver = Driver {
-                            action,
-                            writes,
-                            activity: active,
-                        };
-                        if !driver.valid(layout) {
-                            return None;
-                        }
-                        assignments += usize::from(scalar);
-                        Some((i, driver))
-                    })
-                    .collect::<Vec<_>>();
-                if !cancel.is_cancelled() {
-                    // Each driver has one assignment. The cache reconciles
-                    // unrelated stores before running the next pass.
-                    let page = target.prepare_assignments(&drivers, budget);
-                    let _ = tx.send(Compiled {
-                        page,
-                        assignments,
-                        time: setup + start.elapsed(),
-                    });
-                }
-            }),
-        );
-        if submitted {
-            self.native.pending = Some(rx);
-            self.native.candidates.truncate(base);
-        }
+        Some((
+            Batch {
+                target,
+                layout,
+                candidates: batch,
+                tx,
+                setup: start.elapsed(),
+            },
+            rx,
+        ))
     }
 
     #[inline]
@@ -314,5 +316,76 @@ impl Cache {
             self.native.runs += usize::from(progress.processed > 0);
         }
         Some(progress)
+    }
+}
+
+pub(in crate::backend::interp::direct) struct Batch {
+    target: PageBuilder,
+    layout: Layout,
+    candidates: Vec<Candidate>,
+    tx: mpsc::Sender<Compiled>,
+    setup: Duration,
+}
+
+impl Batch {
+    pub(in crate::backend::interp::direct) fn compile(
+        self,
+        signals: &[SignalRef],
+        observer: &Observer,
+        statements: &[Stmt],
+        budget: usize,
+        cancel: &CompileCancel,
+    ) {
+        if cancel.is_cancelled() {
+            return;
+        }
+        let Self {
+            target,
+            layout,
+            candidates: batch,
+            tx,
+            setup,
+        } = self;
+        let start = Instant::now();
+        let mut assignments = 0;
+        let (actions, activity): (Vec<_>, Vec<_>) = batch
+            .into_iter()
+            .map(|c| ((c.index, c.wire, c.writes), c.activity))
+            .unzip();
+        let drivers = actions
+            .into_iter()
+            .zip(&activity)
+            .filter_map(|((i, wire, writes), active)| {
+                let scalar = wire.is_none();
+                let action = match wire {
+                    Some(action) => action,
+                    None => {
+                        let (ops, out) =
+                            super::super::jit::bind(signals, observer, i, &statements[i])?;
+                        Action::expression(ops, out)
+                    }
+                };
+                let driver = Driver {
+                    action,
+                    writes,
+                    activity: active,
+                };
+                if !driver.valid(layout) {
+                    return None;
+                }
+                assignments += usize::from(scalar);
+                Some((i, driver))
+            })
+            .collect::<Vec<_>>();
+        if !cancel.is_cancelled() {
+            // Each driver has one assignment. The cache reconciles
+            // unrelated stores before running the next pass.
+            let page = target.prepare_assignments(&drivers, budget);
+            let _ = tx.send(Compiled {
+                page,
+                assignments,
+                time: setup + start.elapsed(),
+            });
+        }
     }
 }

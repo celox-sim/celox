@@ -11,6 +11,8 @@ pub(super) use clock::GROUP;
 #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
 mod schedule;
 use activity::{Activity, Readers};
+#[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+pub(super) use schedule::Batch as DriverBatch;
 
 struct Writes {
     readers: Readers,
