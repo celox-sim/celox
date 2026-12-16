@@ -1,6 +1,43 @@
 use super::*;
 
 #[test]
+fn state_insert_fits_a_word_without_truncating_wide_offsets() {
+    assert!(std::mem::size_of::<Option<StateInsertDesc>>() <= 8);
+    let desc = SpillDesc::transient().with_state_insert_fragment(VReg(2), 63, 31, 1);
+    let last = desc.state_insert.unwrap();
+    assert_eq!(
+        (
+            last.value_bit_offset(),
+            last.bit_offset(),
+            last.width_bits()
+        ),
+        (63, 31, 1)
+    );
+    assert!(last.fits(OpSize::S32));
+    assert!(!last.fits(OpSize::S16));
+    assert!(!last.complete_value);
+    let full = SpillDesc::transient()
+        .with_state_insert(VReg(1), 0, 64)
+        .state_insert
+        .unwrap();
+    assert!(full.fits(OpSize::S64));
+    assert!(full.complete_value);
+    for (src, dst, width) in [
+        (64, 0, 1),
+        (0, 63, 2),
+        (0, 0, 0),
+        (0, 0, 65),
+        (256, 0, 1),
+        (0, 256, 1),
+        (0, 0, 257),
+        (0, usize::MAX, 2),
+    ] {
+        let desc = SpillDesc::transient().with_state_insert_fragment(VReg(2), src, dst, width);
+        assert!(desc.state_insert.is_none());
+    }
+}
+
+#[test]
 fn uses_keeps_all_machine_operands_inline() {
     let values = (0..MAX_USES as u32).map(VReg).collect::<Vec<_>>();
     let uses = Uses::from_slice(&values);
