@@ -351,6 +351,15 @@ pub(super) fn bind_static_frames(schema: &mut RuntimeSchema<AbsoluteAddr>, kerne
 }
 
 impl Source {
+    #[cfg(target_arch = "x86_64")]
+    pub(super) fn sample_slots(&self) -> impl Iterator<Item = &AbsoluteAddr> {
+        self.shadows
+            .iter()
+            .zip(&self.masks)
+            .filter(|(_, masks)| !masks.is_empty())
+            .flat_map(|(slots, masks)| slots.iter().chain(masks))
+    }
+
     pub(super) fn reserve(
         design: &mut RuntimeDesign,
         schema: &mut RuntimeSchema<AbsoluteAddr>,
