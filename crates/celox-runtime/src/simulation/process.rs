@@ -231,6 +231,9 @@ impl<B: SimBackend> SimulationState<B> {
             || refs.deadline.is_some()
             || refs.program.is_some()
             || !refs.host_requests.is_empty()
+            // An overflowing delay must stop at the issuing continuation,
+            // before evaluating any later site or rearming the wait.
+            || refs.nba_sites.iter().any(|s| s.delay > u64::MAX - self.scheduler.time)
         {
             return Ok(false);
         }
@@ -549,7 +552,7 @@ impl<B: SimBackend> SimulationState<B> {
         };
         let staged = group.staged & (1 << (first % 64)) != 0;
         let allowed = if staged {
-            if observing {
+            if observing || group.max_delay > u64::MAX - self.scheduler.time {
                 return Ok(false);
             }
             group.staged

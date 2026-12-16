@@ -359,7 +359,8 @@ pub(super) use process::{assertion, compile as process};
 // A forward-only body stages each site at most once per wake. Preserve
 // site order, including mutually exclusive branches. The private delay
 // slot is zero at this wait and carries the selected sites until return.
-// Only the scheduler can publish those writes.
+// The scheduler uses the static delay of each selected site to queue
+// its private value, in exactly the same order as individual returns.
 pub(super) fn staged(p: &Program, id: usize, size: usize) -> Option<HotspotCode> {
     let k = p.kernels.get(id)?;
     let process = &k.process;
@@ -413,7 +414,7 @@ pub(super) fn staged(p: &Program, id: usize, size: usize) -> Option<HotspotCode>
     for (i, action) in body.iter().enumerate() {
         let pc = wait + 1 + i;
         match action {
-            Action::Nonblocking(_, Sample::Fixed(_), width, e, Sample::Fixed(0), None, false) => {
+            Action::Nonblocking(_, Sample::Fixed(_), width, e, Sample::Fixed(_), None, false) => {
                 let n = k.nonblocking.get(&pc)?;
                 if n.pending.is_some()
                     || n.delay.is_some()
