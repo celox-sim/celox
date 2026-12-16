@@ -5,110 +5,52 @@ use super::*;
 pub(super) fn guard_zero_divisions(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
-    expr: Expr,
+    mut expr: Expr,
 ) -> Expr {
-    let functions = &tree.functions;
+    guard_operand(tree, session, &mut expr);
+    expr
+}
+
+/// Mutate only the divisions that need a guard. Most bound expressions
+/// have no division, so rebuilding every Box and argument list is costly.
+/// Return whether the subtree may contain a call with a site.
+fn guard_operand(tree: &AnalysisContext<'_>, session: &mut Session, expr: &mut Expr) -> bool {
     // Binding an enclosing expression can visit an already guarded operand.
     // Its children were guarded when it was constructed. Wrapping it again
     // loses the operation's type when the internal unknown arm is lowered.
-    if matches!(&expr, Expr::Mux { then_expr, .. }
+    if matches!(&*expr, Expr::Mux { then_expr, .. }
         if matches!(&**then_expr, Expr::Literal(text) if text == crate::DIV_ZERO_UNKNOWN_LITERAL))
     {
-        return expr;
+        return true;
     }
-    match expr {
-        Expr::Ident(_) | Expr::Literal(_) => expr,
-        Expr::Select {
-            expr,
-            msb,
-            lsb,
-            signed,
-        } => Expr::Select {
-            expr: Box::new(guard_zero_divisions(tree, session, *expr)),
-            msb,
-            lsb,
-            signed,
-        },
-        Expr::Concat(parts) => Expr::Concat(
-            parts
-                .into_iter()
-                .map(|expr| guard_zero_divisions(tree, session, expr))
-                .collect(),
-        ),
-        Expr::RepeatConcat { count, parts } => Expr::RepeatConcat {
-            count,
-            parts: parts
-                .into_iter()
-                .map(|expr| guard_zero_divisions(tree, session, expr))
-                .collect(),
-        },
-        Expr::Resize {
-            expr,
-            width,
-            signed,
-        } => Expr::Resize {
-            expr: Box::new(guard_zero_divisions(tree, session, *expr)),
-            width,
-            signed,
-        },
-        Expr::Unary { op, expr } => Expr::Unary {
-            op,
-            expr: Box::new(guard_zero_divisions(tree, session, *expr)),
-        },
-        Expr::Binary { left, op, right } => {
-            let left = Box::new(guard_zero_divisions(tree, session, *left));
-            let right = Box::new(guard_zero_divisions(tree, session, *right));
-            let operation = Expr::Binary {
-                left,
-                op,
-                right: right.clone(),
-            };
-            let divisor_is_nonzero = expr_to_const(session, (*right).clone())
-                .and_then(|right| eval_ast_const_expr(functions, &right, &ConstEnv::default()))
-                .is_some_and(|right| right != 0);
-            if matches!(op, BinaryOp::Div | BinaryOp::Mod) && !divisor_is_nonzero {
-                Expr::Mux {
-                    condition: Box::new(Expr::Binary {
-                        left: right,
-                        op: BinaryOp::EqCase,
-                        right: Box::new(Expr::Literal("0".to_string())),
-                    }),
-                    then_expr: Box::new(Expr::Literal(crate::DIV_ZERO_UNKNOWN_LITERAL.to_string())),
-                    else_expr: Box::new(operation),
-                }
-            } else {
-                operation
-            }
-        }
-        Expr::Mux {
-            condition,
-            then_expr,
-            else_expr,
-        } => Expr::Mux {
-            condition: Box::new(guard_zero_divisions(tree, session, *condition)),
-            then_expr: Box::new(guard_zero_divisions(tree, session, *then_expr)),
-            else_expr: Box::new(guard_zero_divisions(tree, session, *else_expr)),
-        },
-        Expr::Inside { expr, items } => Expr::Inside {
-            expr: Box::new(guard_zero_divisions(tree, session, *expr)),
-            items: items
-                .into_iter()
-                .map(|item| item.map(&mut |operand| guard_zero_divisions(tree, session, operand)))
-                .collect(),
-        },
-        Expr::Call {
-            callee,
-            args,
-            arg_order,
-        } => Expr::Call {
-            arg_order: arg_order.clone(),
-            callee,
-            args: args
-                .into_iter()
-                .map(|arg| arg.map(|expr| guard_zero_divisions(tree, session, expr)))
-                .collect(),
-        },
+    let mut calls = matches!(expr, Expr::Call { .. });
+    expr.for_each_operand_mut(|operand| calls |= guard_operand(tree, session, operand));
+    let Expr::Binary { op, right, .. } = expr else {
+        return calls;
+    };
+    let division = matches!(op, BinaryOp::Div | BinaryOp::Mod);
+    // Converting a call to a constant expression can allocate a call
+    // site. Keep that visit even when its value does not affect a guard.
+    if !division && !calls {
+        return false;
     }
+    let divisor_is_nonzero = expr_to_const(session, (**right).clone())
+        .and_then(|right| eval_ast_const_expr(&tree.functions, &right, &ConstEnv::default()))
+        .is_some_and(|right| right != 0);
+    if division && !divisor_is_nonzero {
+        let divisor = right.clone();
+        let operation = std::mem::replace(expr, Expr::Literal(String::new()));
+        *expr = Expr::Mux {
+            condition: Box::new(Expr::Binary {
+                left: divisor,
+                op: BinaryOp::EqCase,
+                right: Box::new(Expr::Literal("0".to_string())),
+            }),
+            then_expr: Box::new(Expr::Literal(crate::DIV_ZERO_UNKNOWN_LITERAL.to_string())),
+            else_expr: Box::new(operation),
+        };
+    }
+    calls
 }
 
 pub(super) fn identifier_expression(

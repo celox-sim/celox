@@ -189,6 +189,48 @@ impl LValue {
     }
 }
 
+impl Expr {
+    /// Visit the immediate expression operands in source order. Select
+    /// bounds and repeat counts are already separate constant expressions.
+    pub(super) fn for_each_operand_mut(&mut self, mut apply: impl FnMut(&mut Expr)) {
+        match self {
+            Self::Ident(_) | Self::Literal(_) => {}
+            Self::Select { expr, .. } | Self::Resize { expr, .. } | Self::Unary { expr, .. } => {
+                apply(expr)
+            }
+            Self::Concat(parts) | Self::RepeatConcat { parts, .. } => {
+                parts.iter_mut().for_each(apply)
+            }
+            Self::Binary { left, right, .. } => {
+                apply(left);
+                apply(right);
+            }
+            Self::Mux {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                apply(condition);
+                apply(then_expr);
+                apply(else_expr);
+            }
+            Self::Call { args, .. } => args.iter_mut().flatten().for_each(apply),
+            Self::Inside { expr, items } => {
+                apply(expr);
+                for item in items {
+                    match item {
+                        InsideItem::Value(value) => apply(value),
+                        InsideItem::Range { low, high } => {
+                            apply(low);
+                            apply(high);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 impl InsideItem {
     /// The operand expressions of the item.
     pub(super) fn exprs(&self) -> Vec<&Expr> {
