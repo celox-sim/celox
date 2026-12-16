@@ -1214,6 +1214,35 @@ mod tests {
     }
 
     #[test]
+    fn direct_resident_x_omits_only_implicit_variables() {
+        let p = plan(
+            "module tb;
+            logic [64:0] mem[0:256];
+            logic [8:0] data;
+            wire [8:0] floating;
+        endmodule",
+        )
+        .unwrap();
+        let mem = signal(&p, "mem");
+        let data = signal(&p, "data");
+        let net = signal(&p, "floating");
+        assert!(
+            p.initial
+                .iter()
+                .all(|v| v.address != mem && v.address != data)
+        );
+        let initial = p.initial.iter().find(|v| v.address == net).unwrap();
+        assert_eq!(
+            initial.data,
+            celox_design::InitialStateData::Packed {
+                value: 0u8.into(),
+                mask: 511u16.into(),
+                written_mask: 511u16.into()
+            }
+        );
+    }
+
+    #[test]
     fn timed_edges_use_waits_for_vectors_and_independent_signals() {
         use celox_design::CounterKind::{Falls, Rises};
         let plan = plan(
