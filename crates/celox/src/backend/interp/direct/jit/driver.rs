@@ -354,7 +354,7 @@ fn slice(
 mod edge;
 pub(super) use edge::compile as edge;
 mod process;
-pub(super) use process::{assertion, compile as process};
+pub(super) use process::{Assertion, AssertionStep, assertion, compile as process};
 
 // A forward-only body stages each site at most once per wake. Preserve
 // site order, including mutually exclusive branches. The private delay
