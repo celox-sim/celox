@@ -69,7 +69,10 @@ pub(crate) enum Compilation {
 
 use crate::backend::native::backend::HotspotCode;
 
-struct Edge {
+// A pair is installed once, after both halves are ready. The sparse
+// scheduler can promote combinational work without replacing an edge
+// or its private shadow layout.
+pub(super) struct Edge {
     #[cfg(target_arch = "x86_64")]
     masked: bool,
     sample: Arc<HotspotCode>,
@@ -77,32 +80,31 @@ struct Edge {
     slots: Arc<Vec<AbsoluteAddr>>,
 }
 
-// Keep the matching publisher alive from sample to publication. Usually
-// the sampled values stay in the design's private shadow slots. Only a
-// second edge before publication requires saving a separate snapshot.
-pub(super) struct Publication {
-    edge: Arc<Edge>,
-    saved: Vec<(SignalRef, BigUint, BigUint)>,
-}
+// Only a second sample before publication needs a private copy.
+pub(super) type Saved = Vec<(SignalRef, BigUint, BigUint)>;
 
-impl Publication {
-    pub(super) fn save(&mut self, backend: &InterpBackend) {
-        self.saved.extend(self.edge.slots.iter().map(|addr| {
-            let slot = backend.resolve_signal(addr);
-            let (data, mask) = backend.get_four_state(slot);
-            (slot, data, mask)
-        }));
+impl Edge {
+    pub(super) fn save(&self, backend: &InterpBackend) -> Saved {
+        self.slots
+            .iter()
+            .map(|addr| {
+                let slot = backend.resolve_signal(addr);
+                let (data, mask) = backend.get_four_state(slot);
+                (slot, data, mask)
+            })
+            .collect()
     }
 
-    pub(super) fn run(
-        mut self,
+    pub(super) fn publish(
+        &self,
         backend: &mut InterpBackend,
         cache: &mut comb_cache::Cache,
         id: usize,
+        saved: &mut [(SignalRef, BigUint, BigUint)],
     ) -> Exec {
         #[cfg(target_arch = "x86_64")]
-        if self.edge.masked {
-            if !cache.publish_mask(id, &mut backend.memory, !self.saved.is_empty()) {
+        if self.masked {
+            if !cache.publish_mask(id, &mut backend.memory, !saved.is_empty()) {
                 return Ok(());
             }
         } else {
@@ -110,7 +112,7 @@ impl Publication {
         }
         #[cfg(not(target_arch = "x86_64"))]
         cache.domain(id);
-        for (slot, data, mask) in &mut self.saved {
+        for (slot, data, mask) in saved.iter_mut() {
             let newer = backend.get_four_state(*slot);
             backend.set_four_state(*slot, std::mem::take(data), std::mem::take(mask));
             (*data, *mask) = newer;
@@ -118,9 +120,9 @@ impl Publication {
         if let Some(runtime) = &mut backend.hotspots {
             runtime.run_cached(backend.memory.len_words() * 8);
         }
-        let result = self.edge.publish.run(backend.memory.as_mut_slice());
-        for (slot, data, mask) in self.saved {
-            backend.set_four_state(slot, data, mask);
+        let result = self.publish.run(backend.memory.as_mut_slice());
+        for (slot, data, mask) in saved {
+            backend.set_four_state(*slot, std::mem::take(data), std::mem::take(mask));
         }
         result
     }
@@ -275,7 +277,6 @@ pub(crate) struct Units {
     grouped_calls: usize,
     #[cfg(all(test, target_arch = "x86_64"))]
     scalar_edges: usize,
-    edges: Vec<Option<Arc<Edge>>>,
     paired: HashMap<usize, Arc<Vec<AbsoluteAddr>>>,
     services: std::collections::BTreeMap<EntryKey, Arc<Services>>,
     groups: std::collections::BTreeMap<EntryKey, Vec<Unit>>,
@@ -2462,6 +2463,7 @@ impl InterpBackend {
         }
         #[cfg(target_arch = "x86_64")]
         if let EntryKey::EvalOnly(id) = key
+            && program.domains[id].edge.is_none()
             && program.comb_warmup != 0
             && self.emit_triggers
             && self.four_state
@@ -2483,17 +2485,12 @@ impl InterpBackend {
                 )
             })
         {
-            let slots = Arc::new(slots.clone());
-            if units.edges.len() <= id {
-                units.edges.resize_with(id + 1, || None);
-            }
-            units.edges[id] = Some(Arc::new(Edge {
+            program.domains[id].edge = Some(Box::new(Edge {
                 masked: !program.cache.masks(id).is_empty(),
                 sample,
                 publish,
-                slots: slots.clone(),
+                slots: Arc::new(slots.clone()),
             }));
-            units.paired.insert(id, slots);
             sparse.requested.insert(key);
             #[cfg(test)]
             {
@@ -2501,34 +2498,29 @@ impl InterpBackend {
             }
         }
         if let EntryKey::EvalOnly(id) = key
+            && program.domains[id].edge.is_none()
             && let Some(slots) = units.paired.get(&id)
         {
-            debug_assert!(self.emit_triggers);
             // Never sample into shadows until their publisher is available.
-            if units.edges.len() <= id {
-                units.edges.resize_with(id + 1, || None);
-            }
-            let edge = match &units.edges[id] {
-                Some(edge) => edge.clone(),
-                None => {
-                    let [sample, publish] = match runtime.prepare_edge(id, size) {
-                        Ok(pair) => pair,
-                        Err(missing) => {
-                            runtime.submit_direct(missing, &mut units.groups);
-                            return None;
-                        }
-                    };
-                    let edge = Arc::new(Edge {
-                        #[cfg(target_arch = "x86_64")]
-                        masked: false,
-                        sample: sample.clone(),
-                        publish: publish.clone(),
-                        slots: slots.clone(),
-                    });
-                    units.edges[id] = Some(edge.clone());
-                    edge
+            let [sample, publish] = match runtime.prepare_edge(id, size) {
+                Ok(pair) => pair,
+                Err(missing) => {
+                    runtime.submit_direct(missing, &mut units.groups);
+                    return None;
                 }
             };
+            program.domains[id].edge = Some(Box::new(Edge {
+                #[cfg(target_arch = "x86_64")]
+                masked: false,
+                sample: sample.clone(),
+                publish: publish.clone(),
+                slots: slots.clone(),
+            }));
+        }
+        if let EntryKey::EvalOnly(id) = key
+            && let Some(edge) = &program.domains[id].edge
+        {
+            debug_assert!(self.emit_triggers);
             #[cfg(target_arch = "x86_64")]
             let active = !edge.masked
                 || program.cache.sample_mask(
@@ -2547,10 +2539,7 @@ impl InterpBackend {
                 Ok(())
             };
             if result.is_ok() {
-                program.domains[id].native = Some(Publication {
-                    edge,
-                    saved: Vec::new(),
-                });
+                program.domains[id].sampled = ClockSample::Native;
             }
             return Some(result);
         }
