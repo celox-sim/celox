@@ -197,7 +197,7 @@ impl ModuleBinding<'_> {
             let tree = if let Some(alias) = alias {
                 let scoped = generated_item
                     .as_ref()
-                    .map_or_else(|| tree.clone(), |item| item.scoped(tree));
+                    .map_or_else(|| Cow::Borrowed(tree), |item| item.scoped(tree));
                 let active_scope = scope::imported(&scoped);
                 let binding = self.child_binding(
                     alias,
