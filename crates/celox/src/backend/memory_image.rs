@@ -90,8 +90,15 @@ pub(crate) struct MemoryImage {
 
 impl MemoryImage {
     pub(crate) fn zeroed(logical_words: usize) -> Self {
+        Self::zeroed_with_spare(logical_words, 0)
+    }
+
+    pub(super) fn zeroed_with_spare(logical_words: usize, spare_words: usize) -> Self {
+        let capacity_words = logical_words
+            .checked_add(spare_words)
+            .expect("simulation memory allocation size overflow");
         Self {
-            allocation: Arc::new(MemoryAllocation::zeroed(logical_words)),
+            allocation: Arc::new(MemoryAllocation::zeroed(capacity_words)),
             logical_words,
             raw_view_exposed: false,
         }

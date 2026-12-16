@@ -1962,6 +1962,36 @@ fn a_shared_interpreter_runs_the_programs_own_function_units() {
 
 #[cfg(hotspot_jit)]
 #[test]
+fn direct_tier_reserves_scratch_in_the_first_allocation() {
+    let scratch = crate::backend::hotspot::SCRATCH_BYTES / 8;
+    for (tiered, policy, spare) in [
+        (false, crate::TierPromotion::Always, 0),
+        (true, crate::TierPromotion::Never, 0),
+        (true, crate::TierPromotion::AfterSteps(64), scratch),
+        (true, crate::TierPromotion::Always, scratch),
+    ] {
+        let options = SimulatorOptions {
+            tier_promotion: policy,
+            ..Default::default()
+        };
+        let plan = celox_frontend_core::direct::Plan {
+            name: "Top".into(),
+            ..Default::default()
+        };
+        let (interp, runtime) = InterpBackend::direct(plan, &options, false, tiered).unwrap();
+        let words = interp.image_word_len();
+        assert_eq!(words, interp.layout().merged_total_size.div_ceil(8));
+        assert_eq!(interp.image_word_capacity(), words + spare);
+        if tiered {
+            let pointer = interp.memory_as_ptr();
+            let backend = TieredBackend::from_interpreter(interp, &options, Arc::new(runtime));
+            assert_eq!(backend.memory_as_ptr(), pointer);
+        }
+    }
+}
+
+#[cfg(hotspot_jit)]
+#[test]
 fn direct_tier_compiles_the_scheduler_after_startup() {
     let source = "`timescale 1ns/1ns
 module Top(output logic [15:0] y);
