@@ -193,16 +193,26 @@ impl LayoutSource<AbsoluteAddr> for Storage<'_> {
 pub(super) struct Domain {
     body: Arc<Vec<Stmt>>,
     pending: Vec<Write>,
-    pub(super) sampled: bool,
+    sampled: ClockSample,
     #[cfg(hotspot_jit)]
-    native: Option<jit::Publication>,
+    edge: Option<Box<jit::Edge>>,
     superseded: std::collections::VecDeque<Batch>,
+}
+
+// The domain can have a compiled split edge even when a combined
+// transition sampled through the interpreter. Publish only what ran.
+#[derive(PartialEq, Eq)]
+enum ClockSample {
+    Idle,
+    Writes,
+    #[cfg(hotspot_jit)]
+    Native,
 }
 
 enum Batch {
     Writes(Vec<Write>),
     #[cfg(hotspot_jit)]
-    Native(jit::Publication),
+    Native(jit::Saved),
 }
 
 struct Nba {
@@ -552,9 +562,9 @@ impl InterpBackend {
             domains.push(Domain {
                 body: Arc::default(),
                 pending: Vec::new(),
-                sampled: false,
+                sampled: ClockSample::Idle,
                 #[cfg(hotspot_jit)]
-                native: None,
+                edge: None,
                 superseded: Default::default(),
             });
         }
@@ -2939,7 +2949,7 @@ impl Eval<'_> {
 
 impl Program {
     pub(super) fn transition(&mut self, backend: &mut InterpBackend, id: usize) -> Exec {
-        if self.domains[id].sampled {
+        if self.domains[id].sampled != ClockSample::Idle {
             // Preserve older outstanding samples and publish them in order.
             self.sample(backend, id)?;
         } else {
@@ -2953,7 +2963,7 @@ impl Program {
             // Calling sample here could queue a second, split plan between
             // submitting a combined plan and installing its code.
             self.cache.sample(id);
-            self.domains[id].sampled = true;
+            self.domains[id].sampled = ClockSample::Writes;
             self.sample_body(backend, id)?;
         }
         self.publish(backend, id)
@@ -2964,18 +2974,16 @@ impl Program {
         // The timed scheduler publishes every edge, even if a second
         // sample superseded it before the NBA region. An untimed host
         // may combine several samples in a single publication instead.
-        if backend.emit_triggers && domain.sampled {
-            let prior = Batch::Writes(std::mem::take(&mut domain.pending));
-            #[cfg(hotspot_jit)]
-            let prior = if let Some(mut native) = domain.native.take() {
-                native.save(backend);
-                Batch::Native(native)
-            } else {
-                prior
+        if backend.emit_triggers && domain.sampled != ClockSample::Idle {
+            let prior = match domain.sampled {
+                ClockSample::Idle => unreachable!(),
+                ClockSample::Writes => Batch::Writes(std::mem::take(&mut domain.pending)),
+                #[cfg(hotspot_jit)]
+                ClockSample::Native => Batch::Native(domain.edge.as_ref().unwrap().save(backend)),
             };
             domain.superseded.push_back(prior);
         }
-        domain.sampled = true;
+        domain.sampled = ClockSample::Writes;
         #[cfg(hotspot_jit)]
         if let Some(result) = backend.dispatch_direct(self, EntryKey::EvalOnly(id)) {
             self.cache.sample(id);
@@ -3012,14 +3020,25 @@ impl Program {
         let domain = &mut self.domains[id];
         let older = domain.superseded.pop_front();
         #[cfg(hotspot_jit)]
-        if let Some(Batch::Native(native)) = older {
-            return native.run(backend, &mut self.cache, id);
+        if let Some(Batch::Native(mut saved)) = older {
+            return domain
+                .edge
+                .as_ref()
+                .unwrap()
+                .publish(backend, &mut self.cache, id, &mut saved);
         }
         if older.is_none() {
-            domain.sampled = false;
             #[cfg(hotspot_jit)]
-            if let Some(native) = domain.native.take() {
-                return native.run(backend, &mut self.cache, id);
+            let native = domain.sampled == ClockSample::Native;
+            domain.sampled = ClockSample::Idle;
+            #[cfg(hotspot_jit)]
+            if native {
+                return domain.edge.as_ref().unwrap().publish(
+                    backend,
+                    &mut self.cache,
+                    id,
+                    &mut [],
+                );
             }
         }
         self.cache.domain(id);

@@ -4946,6 +4946,44 @@ fn sparse_clock_pair(mut source: String) -> crate::Simulation<TieredBackend> {
 
 #[cfg(target_arch = "x86_64")]
 #[test]
+fn direct_sparse_clock_keeps_the_bound_pair_across_combined_and_overlapping_edges() {
+    let mut sim = sparse_clock_pair(
+        "module Top(input bit clk, cold, input logic [7:0] d, output logic [7:0] q);
+         always_ff @(posedge clk) q <= d; "
+            .into(),
+    );
+    let clk = sim.simulator.event("clk");
+    let (d, q) = (sim.signal("d"), sim.signal("q"));
+    // A combined edge can still be warming up while its split pair is bound.
+    sim.simulator.set(d, 0x34u8);
+    sim.simulator.backend.eval_apply_ff_at(clk).unwrap();
+    assert_eq!(sim.get_four_state(q), (0x34u8.into(), 0u8.into()));
+
+    let before = sim.hotspot_stats().unwrap().compiled_calls;
+    for (data, mask) in [(0x39u8, 0xd0u8), (0x5a, 0x0f)] {
+        sim.simulator.set_four_state(d, data.into(), mask.into());
+        sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+    }
+    // A combined edge with earlier samples pending consumes the oldest
+    // publication and leaves its own sample at the back of the queue.
+    sim.simulator.set(d, 0x77u8);
+    sim.simulator.backend.eval_apply_ff_at(clk).unwrap();
+    assert_eq!(sim.get_four_state(q), (0x39u8.into(), 0xd0u8.into()));
+    sim.simulator.set(d, 0x8au8);
+    sim.simulator.backend.apply_ff_at(clk).unwrap();
+    assert_eq!(sim.get_four_state(q), (0x5au8.into(), 0x0fu8.into()));
+    sim.simulator.backend.apply_ff_at(clk).unwrap();
+    assert_eq!(sim.get_four_state(q), (0x77u8.into(), 0u8.into()));
+    assert_eq!(sim.hotspot_stats().unwrap().compiled_calls, before + 6);
+
+    sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+    sim.simulator.backend.apply_ff_at(clk).unwrap();
+    assert_eq!(sim.get_four_state(q), (0x8au8.into(), 0u8.into()));
+    assert_eq!(sim.hotspot_stats().unwrap().compiled_calls, before + 8);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
 fn direct_sparse_clock_skips_idle_calls_but_keeps_the_sampled_value() {
     let mut sim = sparse_clock_pair(String::from(
         "module Top(input bit clk, input bit cold, input logic [7:0] d, output logic [7:0] q);
