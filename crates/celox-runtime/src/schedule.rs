@@ -499,7 +499,10 @@ impl<B: SimBackend> ResolvedSchedule<B> {
 
         // Gates and expression probes can read signals other than the
         // term itself. Keep their full, ordered evaluation.
-        let waits_by_offset = (processes.len() >= 32
+        // Even a single word of waiters can be scanned many times
+        // between edges. Index shared signals once for modest process
+        // counts, keeping tiny testbenches on the short sequential scan.
+        let waits_by_offset = (processes.len() >= 8
             && wait_gates.is_empty()
             && processes.iter().all(|p| {
                 p.frame.as_ref().is_none_or(|frame| {
