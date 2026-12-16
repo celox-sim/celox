@@ -355,7 +355,10 @@ fn assemble<'a, 'b: 'a>(
     assignments: bool,
 ) -> Result<Page, encode::Error> {
     let mut a = encode::assembler()?;
-    let mut search = a.create_label();
+    let mut resume = a.create_label();
+    let mut mask = a.create_label();
+    let mut leave_word = a.create_label();
+    let mut finish = a.create_label();
     let mut chunk = a.create_label();
     let mut tail = a.create_label();
     let mut scalar = a.create_label();
@@ -364,6 +367,9 @@ fn assemble<'a, 'b: 'a>(
 
     // All pages share this register convention. rbx is the cursor,
     // rbp points to the frame and r12..r15 hold the four arrays.
+    // r11 holds the complete current pending word, including bits
+    // behind the cursor that must survive for the next pass. Scalar
+    // bodies preserve it even when control moves between pages.
     for r in [rbp, rbx, r12, r13, r14, r15] {
         a.push(r)?;
     }
@@ -376,15 +382,17 @@ fn assemble<'a, 'b: 'a>(
     let limit = qword_ptr(rbp + offset_of!(Frame, end) as i32);
     let jumps = qword_ptr(rbp + offset_of!(Frame, jumps) as i32);
 
-    a.set_label(&mut search)?;
     a.cmp(rbx, limit)?;
     a.jae(done)?;
     a.mov(ecx, ebx)?;
     a.shr(ebx, 6)?;
+    a.mov(r11, qword_ptr(r13 + rbx * 8))?;
+    a.set_label(&mut mask)?;
     a.mov(rax, -1i64)?;
     a.shl(rax, cl)?;
-    a.and(rax, qword_ptr(r13 + rbx * 8))?;
+    a.and(rax, r11)?;
     a.jnz(hit)?;
+    a.mov(qword_ptr(r13 + rbx * 8), r11)?;
     // Long inactive runs are common on sparse passes. Test eight whole
     // words with two independent reductions. The first word was masked
     // above. Never load past ceil(end / 64), even on the final page.
@@ -412,6 +420,7 @@ fn assemble<'a, 'b: 'a>(
     a.jae(done)?;
     a.set_label(&mut scalar)?;
     a.mov(rax, qword_ptr(r13 + rbx * 8))?;
+    a.mov(r11, rax)?;
     a.test(rax, rax)?;
     a.jnz(hit)?;
     a.inc(ebx)?;
@@ -421,12 +430,31 @@ fn assemble<'a, 'b: 'a>(
     a.shl(ebx, 6)?;
     a.add(ebx, eax)?;
     a.cmp(rbx, limit)?;
-    a.jae(done)?;
+    a.jae(leave_word)?;
     a.mov(rdx, jumps)?;
     a.jmp(qword_ptr(rdx + rbx * 8))?;
+
+    // A driver advanced within this word. Keep any newly scheduled
+    // consumers in r11 and select only those at or above the cursor.
+    a.set_label(&mut resume)?;
+    a.mov(ecx, ebx)?;
+    a.shr(ebx, 6)?;
+    a.jmp(mask)?;
+
+    // The initial empty interval and the end of the scan have no
+    // current word. Only a partial word or an unpublished entry needs
+    // a writeback. Both can be reached from any installed page.
     a.set_label(&mut done)?;
     a.mov(rbx, limit)?;
+    a.jmp(finish)?;
     let mut entries = vec![a.instructions().len()];
+    a.set_label(&mut leave_word)?;
+    a.mov(ecx, ebx)?;
+    a.shr(ecx, 6)?;
+    a.mov(qword_ptr(r13 + rcx * 8), r11)?;
+    a.cmp(rbx, limit)?;
+    a.cmova(rbx, limit)?;
+    a.set_label(&mut finish)?;
     a.mov(qword_ptr(rbp + offset_of!(Frame, cursor) as i32), rbx)?;
     a.xor(eax, eax)?;
     for r in [r15, r14, r13, r12, rbx, rbp] {
@@ -441,25 +469,30 @@ fn assemble<'a, 'b: 'a>(
         entries.push(a.instructions().len());
         d.action.emit(&mut a)?;
         a.inc(qword_ptr(rbp + offset_of!(Frame, processed) as i32))?;
-        let selected = qword_ptr(r13 + (i / 64 * 8) as i32);
-        clear(&mut a, selected, 1u64 << (i % 64))?;
+        a.btr(r11, (i % 64) as u32)?;
         a.inc(ebx)?;
         for &(block, bits) in d.activity {
             update(&mut a, qword_ptr(r15 + (block * 8) as i32), bits)?;
         }
-        // The scalar emitter leaves the packed store in rax. Clearing
-        // the selected bit and marking waiters use rdx as scratch.
+        // The packed store is still in rax. Marking waiters only
+        // uses rdx as scratch.
         let packed = if assignments { Packed::bind(d) } else { None };
         for w in &d.writes {
             observe(&mut a, w, i, packed)?;
         }
-        if drivers.peek().is_some_and(|(next, _)| *next == i + 1) {
+        if i % 64 == 63 {
+            // Publish the old word before testing the next one. The
+            // last driver may have scheduled either side of the boundary.
+            a.mov(qword_ptr(r13 + (i / 64 * 8) as i32), r11)?;
+            a.mov(ebx, (i / 64 + 1) as u32)?;
+            a.jmp(chunk)?;
+        } else if drivers.peek().is_some_and(|(next, _)| *next == i + 1) {
             a.cmp(rbx, limit)?;
-            a.jae(done)?;
-            a.test(byte_ptr(r13 + ((i + 1) / 8) as i32), 1u32 << ((i + 1) % 8))?;
-            a.jz(search)?;
+            a.jae(leave_word)?;
+            a.bt(r11, ((i + 1) % 64) as u32)?;
+            a.jnc(resume)?;
         } else {
-            a.jmp(search)?;
+            a.jmp(resume)?;
         }
     }
     let bytes = encode::local(&a, &mut entries)?;
@@ -473,15 +506,6 @@ fn assemble<'a, 'b: 'a>(
         miss,
         offsets,
     })
-}
-
-fn clear(a: &mut CodeAssembler, word: AsmMemoryOperand, bit: u64) -> Result<(), IcedError> {
-    if bit <= i32::MAX as u64 {
-        a.and(word, !(bit as i32))
-    } else {
-        a.mov(rdx, !bit)?;
-        a.and(word, rdx)
-    }
 }
 
 fn update(a: &mut CodeAssembler, word: AsmMemoryOperand, bits: u64) -> Result<(), IcedError> {
@@ -597,7 +621,14 @@ fn observe(
             }
             a.jz(skip)?;
         }
-        update(a, qword_ptr(r13 + (s.block * 8) as i32), bits)?;
+        if s.block != index / 64 {
+            update(a, qword_ptr(r13 + (s.block * 8) as i32), bits)?;
+        } else if bits <= i32::MAX as u64 {
+            a.or(r11, bits as i32)?;
+        } else {
+            a.mov(rdx, bits)?;
+            a.or(r11, rdx)?;
+        }
         if mask != cover {
             a.set_label(&mut skip)?;
             a.nop()?;
@@ -875,6 +906,64 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn sparse_pending_word_survives_partial_scans_misses_and_page_changes() {
+        let mut pass = Schedule::new(66, image(66)).unwrap();
+        let copy = |src: usize, i: usize| Action::wire(src * 8, 1, 0, bit((i + 1) * 8)).unwrap();
+        let mut last = driver(63, copy(56, 63), 1, 1, 1);
+        last.writes[0].listeners.push(Listener {
+            mask: 256,
+            block: 0,
+            bits: 1 << 17,
+        });
+        pass.extend_sparse(
+            &[
+                (33, driver(33, copy(0, 33), 1, 0, 1 | (1 << 33) | (1 << 55))),
+                (63, last),
+            ],
+            16 * 1024,
+        )
+        .unwrap();
+        pass.extend_sparse(
+            &[
+                (
+                    55,
+                    driver(55, copy(34, 55), 256, 0, (1 << 31) | (1 << 61) | (1 << 63)),
+                ),
+                (64, driver(64, copy(64, 64), 1, 0, 1 << 20)),
+            ],
+            16 * 1024,
+        )
+        .unwrap();
+
+        let mut state = [0; 67];
+        state[0] = 0x101;
+        let mut prev = [0; 66];
+        let mut pending = [(1 << 32) | (1 << 33), 1 << 59];
+        let mut run = |start, end, p: &mut [u64]| {
+            let progress = pass
+                .run(&mut state, p, &mut prev, &mut [0], start, end)
+                .unwrap();
+            (progress.cursor, progress.processed)
+        };
+        // Leave the new consumer just past the end of a partial word.
+        assert_eq!(run(33, 52, &mut pending), (52, 1));
+        let retained = 1 | (1 << 32);
+        assert_eq!(pending, [retained | (1 << 55), 1 << 59]);
+        // The second page must publish its changes before returning through
+        // the first page's miss entry, without consuming the missing bit.
+        assert_eq!(run(52, 66, &mut pending), (61, 1));
+        let retained = retained | (1 << 31) | (1 << 61);
+        assert_eq!(pending, [retained | (1 << 63), 1 << 59]);
+        // The last driver in the word schedules work on both sides.
+        assert_eq!(run(62, 66, &mut pending), (66, 2));
+        assert_eq!(pending, [retained | (1 << 17) | (1 << 20), 1 << 59]);
+        assert_eq!(
+            (state[34], state[56], state[64], state[65]),
+            (0x101, 0x101, 0x101, 0x101)
+        );
     }
 
     #[test]
