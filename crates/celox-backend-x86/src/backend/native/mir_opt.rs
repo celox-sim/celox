@@ -156,10 +156,7 @@ pub(crate) fn compact_vregs(func: &mut MFunction) -> VRegCompaction {
             // The dense mapping never increases an ID. Rewriting original
             // operands from low to high therefore cannot revisit a newly
             // assigned ID as if it were an old operand.
-            let mut sources = inst.uses().into_iter().collect::<Vec<_>>();
-            sources.sort_unstable();
-            sources.dedup();
-            for source in sources {
+            for source in inst.uses().sorted_unique() {
                 inst.rewrite_use(source, remap(source));
             }
             if let Some(destination) = inst.def_mut() {
