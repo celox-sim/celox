@@ -58,6 +58,9 @@ pub struct ResolvedSchedule<B: SimBackend> {
     /// Byte offsets, unknown-bit selectors and event IDs in the same order, for
     /// schedules whose edge sources are all scalar and contiguous.
     pub(crate) scalar_events: Option<Vec<(usize, u8, usize)>>,
+    /// The value and mask bytes of four-state scalars packed in event
+    /// order, when the same order also indexes the edge baselines.
+    pub(crate) event_bytes: Option<std::ops::Range<usize>>,
     pub(crate) domain_kinds: Vec<Option<DomainKind>>,
     pub(crate) event_info: Vec<EventInfo<B>>,
     pub(crate) signal_to_id: FxHashMap<SignalRef, usize>,
@@ -263,6 +266,16 @@ impl SchedulerRefs {
             .iter()
             .position(|&(id, clock)| id == event && clock == signal)
     }
+}
+
+fn event_bytes(events: &[(usize, u8, usize)]) -> Option<std::ops::Range<usize>> {
+    let start = events.first()?.0;
+    let end = start.checked_add(events.len().checked_mul(2)?)?;
+    events
+        .iter()
+        .enumerate()
+        .all(|(i, &(offset, mask, id))| mask == 1 && offset == start + i * 2 && id == i)
+        .then_some(start..end)
 }
 
 impl<B: SimBackend> ResolvedSchedule<B> {
@@ -640,7 +653,7 @@ impl<B: SimBackend> ResolvedSchedule<B> {
                 probes.push(probe);
             }
         }
-        let scalar_events = topo_signals
+        let scalar_events: Option<Vec<_>> = topo_signals
             .iter()
             .map(|(signal, id)| {
                 (signal.width == 1 && signal.array_layout.is_none()).then_some((
@@ -651,6 +664,7 @@ impl<B: SimBackend> ResolvedSchedule<B> {
             })
             .collect();
         Self {
+            event_bytes: scalar_events.as_deref().and_then(event_bytes),
             scalar_events,
             topo_signals,
             domain_kinds,
@@ -922,6 +936,22 @@ pub fn host_watch<B: SimBackend>(backend: &B, model: &ScheduleModel<AbsoluteAddr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn event_bytes_require_distinct_pairs_in_baseline_order() {
+        assert_eq!(super::event_bytes(&[]), None);
+        assert_eq!(super::event_bytes(&[(3, 1, 0), (5, 1, 1)]), Some(3..7));
+        for other in [
+            (3, 1, 1),
+            (4, 1, 1),
+            (6, 1, 1),
+            (5, 0, 1),
+            (5, 1, 0),
+            (5, 1, usize::MAX),
+        ] {
+            assert_eq!(super::event_bytes(&[(3, 1, 0), other]), None);
+        }
+    }
 
     #[test]
     fn event_source_ranges_include_aliases_and_both_array_planes() {
