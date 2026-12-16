@@ -151,6 +151,13 @@ pub fn compile(steps: &[Step], first_write: usize, size: usize) -> Option<JitCod
 
 fn build(steps: &[Step]) -> Result<Vec<u8>, encode::Error> {
     let mut a = encode::assembler()?;
+    // A branch can land on a test without running the preceding store.
+    let mut targeted = vec![false; steps.len() + 1];
+    for step in steps {
+        if let Step::Unless(_, target) | Step::Jump(target) = step {
+            targeted[*target] = true;
+        }
+    }
     let mut labels = (0..=steps.len())
         .map(|_| a.create_label())
         .collect::<Vec<_>>();
@@ -204,6 +211,24 @@ fn build(steps: &[Step]) -> Result<Vec<u8>, encode::Error> {
                 }
             }
             Step::Unless(ops, to) => {
+                if let [Operation::Read(at, 1, 0), Operation::Truncate(1)] = ops.as_slice() {
+                    // A single known one is 0x0001 in adjacent byte planes.
+                    // A preceding scalar store leaves its zero-padded word
+                    // in eax. Arbitrary input can have nonzero padding.
+                    let forwarded = !targeted[i]
+                        && i > 0
+                        && matches!(
+                            &steps[i - 1], Step::Write(_, out)
+                            if out.four_state && out.width == 1 && out.offset == *at as usize
+                        );
+                    if !forwarded {
+                        a.movzx(eax, word_ptr(rdi + *at))?;
+                        a.and(eax, 0x101)?;
+                    }
+                    a.cmp(eax, 1)?;
+                    a.jne(labels[*to])?;
+                    continue;
+                }
                 match ops.as_slice() {
                     // These two-state tests need no value or unknown
                     // registers. The validated load covers the selected byte.
@@ -244,6 +269,55 @@ mod tests {
             changes: None,
             rises: None,
             falls: None,
+        }
+    }
+
+    #[test]
+    fn packed_guard_distinguishes_unknowns_and_respects_incoming_jumps() {
+        let bit = |offset| Output {
+            width: 1,
+            ..word(offset)
+        };
+        let steps = [
+            Step::Unless(vec![Read(0, 0, 0), Truncate(1)], 2),
+            Step::Write(vec![Read(1, 1, 0), Truncate(1), Not], bit(3)),
+            Step::Unless(vec![Read(3, 1, 0), Truncate(1)], 4),
+            Step::Write(vec![Constant(1, 0)], bit(5)),
+            Step::Write(vec![Read(1, 1, 0), Truncate(1)], bit(7)),
+            Step::Unless(vec![Read(7, 1, 0), Truncate(1)], 7),
+            Step::Write(vec![Constant(1, 0)], bit(9)),
+        ];
+        let code = compile(&steps, 3, 11).unwrap();
+        for run in 0..=1 {
+            for input in 0..4 {
+                for old in 0..4 {
+                    let data = input & 1;
+                    let mask = input >> 1;
+                    let mut image = [
+                        run,
+                        data | 0xfe,
+                        mask | 0xfe,
+                        (old & 1) | 0xfe,
+                        (old >> 1) | 0xfe,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                    ];
+                    // SAFETY: The exclusive array covers the complete validated block.
+                    assert_eq!(unsafe { code.call(&mut image) }, 0);
+                    let inverted = [(data ^ 1) | mask, mask];
+                    if run == 1 {
+                        assert_eq!(image[3..5], inverted);
+                    }
+                    let taken = if run == 1 { input == 0 } else { old == 1 };
+                    assert_eq!(image[5..7], [u8::from(taken), 0]);
+                    assert_eq!(image[7..9], [data, mask]);
+                    assert_eq!(image[9..11], [u8::from(input == 1), 0]);
+                }
+            }
         }
     }
 
