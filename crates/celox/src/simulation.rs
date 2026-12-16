@@ -426,6 +426,9 @@ impl<B: SimBackend> HostBoundary for Simulator<B> {
         event: B::Event,
         timestamp: u64,
     ) -> Result<(), RuntimeErrorCode> {
+        if self.components.is_empty() {
+            return Ok(());
+        }
         let writes = self
             .components
             .fire(event.id(), timestamp)
