@@ -72,6 +72,38 @@ fn runs_multiple_sources_and_preserves_display_and_write_output() {
 }
 
 #[test]
+fn inline_output_preserves_order_and_reports_a_late_stop() {
+    let source = r#"
+        module Top;
+            integer n;
+            string name;
+            initial begin
+                name = "tick";
+                for (n=0; n<40; n=n+1) begin
+                    #1;
+                    $write("%s", name);
+                    $display("=%0d", n);
+                    $fflush();
+                end
+                #1;
+                $stop;
+                $display("after stop");
+            end
+        endmodule
+    "#;
+    let expected: String = (0..40).map(|n| format!("tick={n}\n")).collect();
+    for backend in ["interpreter", "tiered"] {
+        let output = run(&[("events.sv", source)], &["--backend", backend]);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("requested $stop"),
+            "{output:?}"
+        );
+        assert_eq!(output.stdout, expected.as_bytes(), "{backend}");
+    }
+}
+
+#[test]
 fn no_remaining_events_is_success() {
     let output = run(
         &[(
