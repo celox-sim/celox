@@ -160,28 +160,46 @@ impl Pair<'_> {
         }
     }
 
-    fn branch(
+    fn branch<'a>(
         &mut self,
-        cond: &Expr,
-        yes: &[Stmt],
-        no: &[Stmt],
+        mut cond: &'a Expr,
+        mut yes: &'a [Stmt],
+        mut no: &'a [Stmt],
         depth: usize,
         parallel: bool,
     ) -> Option<()> {
-        let test = self.sample(cond)?;
-        let begin = self.guard(test);
-        self.body(yes, depth + 1, parallel)?;
-        if !no.is_empty() {
+        // A case is lowered to an if / else-if chain. Only nested bodies
+        // need a deeper stack. Every taken arm jumps to the same end,
+        // in both the sampler and the publisher.
+        let mut exits = Vec::new();
+        loop {
+            let test = self.sample(cond)?;
+            let begin = self.guard(test);
+            self.body(yes, depth + 1, parallel)?;
+            if no.is_empty() {
+                self.close_guard(begin);
+                break;
+            }
+            exits.push(self.steps.each_ref().map(Vec::len));
             for block in &mut self.steps {
                 block.push(Step::Jump(0));
             }
+            self.close_guard(begin);
+            if let [Stmt::If(next, arm, rest)] = no {
+                if self.steps.iter().any(|steps| steps.len() >= 8192) {
+                    return None;
+                }
+                cond = next;
+                yes = arm;
+                no = rest;
+            } else {
+                self.body(no, depth + 1, parallel)?;
+                break;
+            }
         }
-        let otherwise = self.steps.each_ref().map(Vec::len);
-        self.close_guard(begin);
-        if !no.is_empty() {
-            self.body(no, depth + 1, parallel)?;
-            for (block, from) in self.steps.iter_mut().zip(otherwise) {
-                block[from - 1] = Step::Jump(block.len());
+        for exit in exits {
+            for (block, from) in self.steps.iter_mut().zip(exit) {
+                block[from] = Step::Jump(block.len());
             }
         }
         Some(())

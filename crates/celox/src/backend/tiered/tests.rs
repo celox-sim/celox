@@ -5159,6 +5159,38 @@ fn direct_sparse_byte_lanes_sample_masks_and_guarded_array_reads() {
 
 #[cfg(target_arch = "x86_64")]
 #[test]
+fn direct_sparse_case_chains_keep_the_sampled_arm() {
+    let mut src = String::from(
+        "module Top(input bit clk, cold, input logic [7:0] sel, d,
+                    output logic [7:0] q, output logic hit);
+         always_ff @(posedge clk) begin
+             case (sel) ",
+    );
+    for i in 0..80 {
+        src.push_str(&format!("8'd{i}: q <= d ^ 8'd{i}; "));
+    }
+    src.push_str("default: q <= 8'hfe; endcase hit <= sel == 8'd79; end ");
+    let mut sim = sparse_clock_pair(src);
+    let clk = sim.simulator.event("clk");
+    let sel = sim.signal("sel");
+    let d = sim.signal("d");
+    let q = sim.signal("q");
+    let hit = sim.signal("hit");
+    for i in [0u8, 1, 31, 32, 48, 79, 80, 255] {
+        sim.simulator.set(sel, i);
+        sim.simulator.set(d, 0x93u8);
+        sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+        sim.simulator.set(sel, !i);
+        sim.simulator.set(d, 0u8);
+        sim.simulator.backend.apply_ff_at(clk).unwrap();
+        let expected = if i < 80 { 0x93 ^ i } else { 0xfe };
+        assert_eq!(sim.get_four_state(q), (expected.into(), 0u8.into()));
+        assert_eq!(sim.get(hit), u8::from(i == 79).into());
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
 fn direct_sparse_indexed_bit_keeps_other_bits_and_unknown_states() {
     let mut sim = sparse_clock_pair(
         "module Top(input bit clk, cold, input logic [3:0] idx,
