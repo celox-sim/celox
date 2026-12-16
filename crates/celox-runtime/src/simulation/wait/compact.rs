@@ -126,8 +126,11 @@ impl CompactTerm {
         if raw.len() != self.len as usize {
             return false;
         }
-        let n = raw.len();
-        raw.copy_from_slice(&value.to_le_bytes()[..n]);
+        match raw.len() {
+            1 => raw[0] = value as u8,
+            2 => raw.copy_from_slice(&(value as u16).to_le_bytes()),
+            n => raw.copy_from_slice(&value.to_le_bytes()[..n]),
+        }
         true
     }
 
@@ -207,6 +210,17 @@ impl CompactTerm {
             Baseline::Raw(raw) | Baseline::RawCounter { raw, .. } => raw,
             _ => unreachable!(),
         };
+        // For a changed one-bit signal with two known levels the new
+        // level determines the edge. Keep the checkpoint bytes current
+        // even on an edge of the opposite polarity.
+        if self.width == 1 && (self.value | value) <= 1 {
+            if (self.kind == CounterKind::Rises) == (value == 1) {
+                return true;
+            }
+            raw[0] = value as u8;
+            self.value = value;
+            return false;
+        }
         let now = value.to_le_bytes();
         let n = raw.len();
         if planes_occur(self.kind, raw, &now[..n], self.width as usize) {

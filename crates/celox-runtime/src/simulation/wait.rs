@@ -298,6 +298,16 @@ impl<B: SimBackend> SimulationState<B> {
             // No spawned activations, gates or expression probes. Raw
             // baselines refer to shared storage, never activation cells.
             let listeners = writer.and_then(|id| self.model.wait_listeners[id].as_deref());
+            let by_signal = if let Some(signal) = only {
+                let Some(ids) = index.get(&signal.offset) else {
+                    return Ok(());
+                };
+                Some(ids)
+            } else if matches!(listeners, Some([])) {
+                return Ok(());
+            } else {
+                None
+            };
             if listeners.is_none() && only.is_none() {
                 let tracked =
                     backend.take_wait_changes(&mut self.wait_scan.pending, self.kernel_count);
@@ -307,6 +317,20 @@ impl<B: SimBackend> SimulationState<B> {
                     self.wait_scan.pending.fill(u64::MAX);
                 }
                 self.wait_scan.tracked = tracked;
+                // Only a complete write barrier supersedes the raw scan
+                // and its unconditional terms. Include changes carried
+                // over from earlier partial and driven-only observations.
+                if tracked
+                    && self
+                        .wait_scan
+                        .pending
+                        .iter()
+                        .copied()
+                        .fold(0, |bits, word| bits | word)
+                        == 0
+                {
+                    return Ok(());
+                }
             }
             let state = StateView::new(&*backend);
             let processes = &self.model.processes;
@@ -367,11 +391,9 @@ impl<B: SimBackend> SimulationState<B> {
                         }
                     }
                 };
-                if let Some(signal) = only {
-                    if let Some(ids) = index.get(&signal.offset) {
-                        for &id in ids {
-                            observe(id, u64::MAX);
-                        }
+                if let Some(ids) = by_signal {
+                    for &id in ids {
+                        observe(id, u64::MAX);
                     }
                 } else if let Some(listeners) = listeners {
                     for listener in listeners {
