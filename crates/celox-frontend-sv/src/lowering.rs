@@ -395,13 +395,23 @@ pub(crate) struct LoweredSvModule {
 struct AnalyzedSvModule {
     name: String,
     interface_member_paths: HashMap<String, sv::InterfaceMemberPath>,
-    source: std::sync::Arc<sv::ParsedSource>,
+    // Discovery and specialization share the syntax of a compilation
+    // unit. Direct lowering can release it once all analyses are final.
+    source: Option<std::sync::Arc<sv::ParsedSource>>,
     implicit_nets_allowed: bool,
     /// The positional interface of every module in all sources, used to bind
     /// positional port and parameter connections.
     interfaces: std::sync::Arc<sv::ModuleInterfaces>,
     /// The packages declared in all sources, analyzed once.
     packages: std::sync::Arc<sv::Packages>,
+}
+
+impl AnalyzedSvModule {
+    fn parsed(&self) -> &sv::ParsedSource {
+        self.source
+            .as_deref()
+            .expect("syntax retained until every specialization is analyzed")
+    }
 }
 
 #[derive(Clone)]

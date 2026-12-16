@@ -1097,12 +1097,25 @@ fn schedule_sources_collecting(
                 referenced,
             )
         };
+    // Direct binding consumes only the specialized analyses. If every
+    // reachable specialization is present, subsequent port diagnostics
+    // also use those analyses. Release the source trees before flattening
+    // the hierarchy and materializing the initial state.
+    let direct =
+        interpretation != Interpretation::Disabled && forced.is_empty() && force_signals.is_empty();
+    if direct
+        && module_ids
+            .values()
+            .all(|id| analyses.contains_key(id) || discovery_analyses.contains_key(id))
+    {
+        for module in analyzed.values_mut() {
+            module.source = None;
+        }
+    }
     // Virtual member references and module-class dispatch use the same
     // concrete instance numbers on both execution paths.
     let mut binding_failure = None;
-    if interpretation != Interpretation::Disabled
-        && forced.is_empty()
-        && force_signals.is_empty()
+    if direct
         && let base = &analyzed[&top]
         && let Some(mut plan) = (direct_hierarchy::Hierarchy {
             modules: &analyzed,
