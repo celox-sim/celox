@@ -68,13 +68,13 @@ impl Pair<'_> {
         slot: usize,
         direction: Direction,
     ) -> Option<Transfer> {
-        let memory = self.p.signals[i];
+        let memory = self.signals[i];
         if !memory.is_4state
             || pos.signed
             || width == 0
             || !aligned(pos, width, 0)
                 && !position::whole_elements(pos, width, memory.width, |j| {
-                    self.p.signals[j].width == 32
+                    self.signals[j].width == 32
                 })
         {
             return None;
@@ -115,7 +115,7 @@ impl Pair<'_> {
         let Op::Read(i) = base.op else {
             return None;
         };
-        if self.p.signals[i].width != base.width {
+        if self.signals[i].width != base.width {
             return None;
         }
         let load = self.indexed(i, pos, e.width, slot, Direction::Load)?;
@@ -123,12 +123,12 @@ impl Pair<'_> {
     }
 
     pub(super) fn store_element(&mut self, i: usize, pos: &Expr, e: &Expr) -> Option<()> {
-        let signal = self.p.signals[i];
+        let signal = self.signals[i];
         if e.width == 1 && !pos.signed && signal.array_layout.is_none() && signal.width <= 64 {
             // The index and value are sampled at the edge. Read the other
             // bits at publication to retain intervening and earlier writes.
             let mut word = Expression {
-                signals: &self.p.signals,
+                signals: self.signals,
                 ops: Vec::new(),
             };
             word.read(i, signal.width, 0)?;
@@ -140,11 +140,11 @@ impl Pair<'_> {
             ops.push(Emit::InsertBit(signal.width as u8));
             self.steps[1].push(Step::Write(
                 ops,
-                destination(&self.p.signals, i, &self.p.observer)?,
+                destination(self.signals, i, self.observer)?,
             ));
             return Some(());
         }
-        if self.p.observer.observed(i) || self.p.observer.needs_service(i) {
+        if self.observer.observed(i) || self.observer.needs_service(i) {
             return None;
         }
         let offset = self.sample(pos)?;

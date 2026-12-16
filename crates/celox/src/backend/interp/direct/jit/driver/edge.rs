@@ -7,8 +7,10 @@ mod lane;
 mod memory;
 
 pub(in crate::backend::interp::direct::jit) fn compile(
-    p: &Program,
-    id: usize,
+    signals: &[SignalRef],
+    observer: &Observer,
+    body: &[Stmt],
+    masks: &[usize],
     slots: &[AbsoluteAddr],
     layout: &MemoryLayout,
     size: usize,
@@ -17,13 +19,13 @@ pub(in crate::backend::interp::direct::jit) fn compile(
         return None;
     }
     let mut pair = Pair {
-        p,
+        signals,
+        observer,
         slots: slots.iter(),
         layout,
         steps: [Vec::new(), Vec::new()],
     };
-    let body = &p.domains.get(id)?.body;
-    let masks = p.cache.masks(id);
+
     // Cut only between complete top-level groups. A mask word and all
     // of its forward branches must stay within a single mapping. Sample
     // slots span mappings, and the scheduler still publishes the two
@@ -71,7 +73,8 @@ pub(in crate::backend::interp::direct::jit) fn compile(
 }
 
 struct Pair<'a> {
-    p: &'a Program,
+    signals: &'a [SignalRef],
+    observer: &'a Observer,
     slots: std::slice::Iter<'a, AbsoluteAddr>,
     layout: &'a MemoryLayout,
     steps: [Vec<Step>; 2],
@@ -80,7 +83,7 @@ struct Pair<'a> {
 impl Pair<'_> {
     fn expression(&self, e: &Expr) -> Option<Vec<Emit>> {
         let mut ops = Expression {
-            signals: &self.p.signals,
+            signals: self.signals,
             ops: Vec::with_capacity(12),
         };
         ops.expression(e, 0)?;
@@ -198,13 +201,13 @@ impl Pair<'_> {
                     };
                     (*i, e, true)
                 }
-                Stmt::Assign(i, e) if e.width > 64 && e.width == self.p.signals[*i].width => {
+                Stmt::Assign(i, e) if e.width > 64 && e.width == self.signals[*i].width => {
                     self.transfer(*i, 0, e)?;
                     continue;
                 }
                 Stmt::Assign(i, e) => (*i, e, false),
                 Stmt::Store(i, pos, w, e) if *w == e.width => {
-                    let signal = self.p.signals[*i];
+                    let signal = self.signals[*i];
                     if !matches!(pos.op, Op::Const(..)) {
                         self.store_element(*i, pos, e)?;
                     } else if signal.width > 64 || signal.array_layout.is_some() {
@@ -220,13 +223,13 @@ impl Pair<'_> {
                         self.transfer(*i, n.to_usize()?, e)?;
                     } else {
                         let value = self.sample(e)?;
-                        self.steps[1].push(slice(self.p, *i, pos, *w, value)?);
+                        self.steps[1].push(slice(self.signals, self.observer, *i, pos, *w, value)?);
                     }
                     continue;
                 }
                 _ => return None,
             };
-            let out = destination(&self.p.signals, i, &self.p.observer)?;
+            let out = destination(self.signals, i, self.observer)?;
             if usize::from(out.width) != rhs.width {
                 return None;
             }

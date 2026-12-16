@@ -94,7 +94,7 @@ impl Pair<'_> {
             let n = (e.width - start).min(56);
             let data = shadow.checked_add(start / 8)?;
             let mut value = Expression {
-                signals: &self.p.signals,
+                signals: self.signals,
                 ops: Vec::new(),
             };
             value.part(e, start, n, 0)?;
@@ -109,13 +109,13 @@ impl Pair<'_> {
     }
 
     pub(super) fn transfer(&mut self, i: usize, bit: usize, e: &Expr) -> Option<()> {
-        let signal = self.p.signals[i];
+        let signal = self.signals[i];
         let whole = bit == 0
             && e.width == signal.width
             && signal.array_layout.is_none()
             && signal.is_4state
             && signal.width.is_multiple_of(64);
-        if self.p.observer.needs_service(i)
+        if self.observer.needs_service(i)
             || bit.checked_add(e.width)? > signal.width
             || !(1..=4096).contains(&e.width)
         {
@@ -123,8 +123,8 @@ impl Pair<'_> {
         }
         let shadow = self.slot(e)?;
         let stride = get_byte_size(e.width);
-        let changes = if self.p.observer.observed(i) {
-            let counters = self.p.observer.counters(i)?;
+        let changes = if self.observer.observed(i) {
+            let counters = self.observer.counters(i)?;
             if !whole || counters.rises.is_some() || counters.falls.is_some() {
                 return None;
             }
@@ -161,7 +161,7 @@ impl Pair<'_> {
             let total = (low + n).next_multiple_of(8).min(lane.width - within + low);
             let high = total - low - n;
             let mut write = Expression {
-                signals: &self.p.signals,
+                signals: self.signals,
                 ops: Vec::with_capacity(10),
             };
             if high > 0 {
