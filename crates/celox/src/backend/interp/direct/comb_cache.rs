@@ -1151,7 +1151,7 @@ impl Cache {
 
 // A subview of an unpacked array retains the full distance between
 // planes. Cover the last element even when each element has padding.
-fn extent(signal: SignalRef) -> (usize, usize) {
+pub(super) fn extent(signal: SignalRef) -> (usize, usize) {
     let (data, plane) = signal.array_layout.map_or_else(
         || {
             let bytes = get_byte_size(signal.width);
