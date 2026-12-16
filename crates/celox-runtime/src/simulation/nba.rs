@@ -561,6 +561,41 @@ impl<B: SimBackend> SimulationState<B> {
     }
 }
 
+impl crate::timing::NbaBatch<'_> {
+    /// The next invocation resumes after the last successful issue.
+    /// On a budget overrun the scheduler must charge the extra issue
+    /// before attempting that resumption.
+    pub fn invocations(&self) -> u64 {
+        self.issued.min(self.remaining).saturating_add(1)
+    }
+
+    /// Snapshot the operands now, including a dynamic position. A
+    /// zero-width write still consumes one kernel return.
+    pub fn issue<B: SimBackend>(
+        &mut self,
+        backend: &B,
+        site: usize,
+    ) -> Result<bool, crate::SimulatorErrorCode> {
+        let refs = self
+            .sites
+            .get(site)
+            .ok_or(crate::SimulatorErrorCode::InternalError)?;
+        if let Some((lsb, width)) = refs.range(backend) {
+            self.queue.push(NbaUpdate {
+                target: refs.target,
+                lsb,
+                width,
+                value: read(backend, refs.value),
+                string_index: None,
+                drive: false,
+                at_event: BigUint::default(),
+            });
+        }
+        self.issued = self.issued.saturating_add(1);
+        Ok(self.issued <= self.remaining)
+    }
+}
+
 impl NbaSiteRefs {
     /// The bit position and the number of bits the site writes now, or
     /// `None` when it writes nothing.

@@ -176,6 +176,29 @@ impl<B: SimBackend> UnitExecutor for Simulator<B> {
         self.runtime_finish()
     }
 
+    fn run_nba_batch(
+        &mut self,
+        index: usize,
+        batch: &mut celox_runtime::timing::NbaBatch<'_>,
+    ) -> Result<bool, Halt> {
+        if self.observation.observer.is_some()
+            || self
+                .observation
+                .value_change_kernels
+                .get(index)
+                .copied()
+                .unwrap_or_default()
+        {
+            return Ok(false);
+        }
+        let Some(result) = self.backend.run_nba_batch(index, batch) else {
+            return Ok(false);
+        };
+        result.map_err(|error| self.decorate_runtime_error(error))?;
+        self.runtime_finish()?;
+        Ok(true)
+    }
+
     fn stage_wait_updates(&mut self, process: usize) -> Result<Option<u64>, Halt> {
         if self
             .observation

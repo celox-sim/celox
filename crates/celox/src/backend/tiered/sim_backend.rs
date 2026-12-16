@@ -240,6 +240,22 @@ impl SimBackend for TieredBackend {
         }
     }
 
+    fn run_nba_batch(
+        &mut self,
+        index: usize,
+        batch: &mut celox_runtime::timing::NbaBatch<'_>,
+    ) -> Option<Result<(), SimulatorErrorCode>> {
+        if matches!(self.promotion, Promotion::Pending(_)) {
+            return None;
+        }
+        let Phase::Interpreting(Some(i)) = &mut self.phase else {
+            return None;
+        };
+        let result = i.run_nba_batch(index, batch)?;
+        self.interpreted_steps = self.interpreted_steps.saturating_add(batch.invocations());
+        Some(result)
+    }
+
     fn stage_wait_updates(&mut self, index: usize) -> Option<Result<u64, SimulatorErrorCode>> {
         let Phase::Interpreting(Some(i)) = &mut self.phase else {
             return None;
