@@ -3057,6 +3057,24 @@ impl Program {
         Some(writes)
     }
 
+    fn process_eval<'a>(&'a self, backend: &'a mut InterpBackend, k: &Kernel) -> Eval<'a> {
+        Eval {
+            index_values: Vec::new(),
+            fixed_source: None,
+            depth: 0,
+            references: Vec::new(),
+            backend,
+            signals: &self.signals,
+            functions: &self.functions,
+            sites: &self.sites,
+            observer: &self.observer,
+            time: self.time,
+            working: None,
+            random: k.random,
+            signed_random: k.signed_random,
+        }
+    }
+
     pub(super) fn process(&mut self, backend: &mut InterpBackend, index: usize) -> Exec {
         self.cache.process(index);
         #[cfg(hotspot_jit)]
@@ -3101,21 +3119,7 @@ impl Program {
                 .get(resume - k.continuations.len())
                 .ok_or(SimulatorErrorCode::InternalError)?
         };
-        let mut eval = Eval {
-            index_values: Vec::new(),
-            fixed_source: None,
-            depth: 0,
-            references: Vec::new(),
-            backend,
-            signals: &self.signals,
-            functions: &self.functions,
-            sites: &self.sites,
-            observer: &self.observer,
-            time: self.time,
-            working: None,
-            random: k.random,
-            signed_random: k.signed_random,
-        };
+        let mut eval = self.process_eval(backend, k);
         if pc > 0
             && let Action::Probe(i, expr) = &k.process.actions[pc - 1]
         {

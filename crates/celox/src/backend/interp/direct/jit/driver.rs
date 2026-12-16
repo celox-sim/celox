@@ -68,6 +68,13 @@ impl Expression<'_> {
             Op::Unary(op, a) => {
                 self.expression(a, depth + 1)?;
                 match op {
+                    // Case comparisons already produce a known result.
+                    UnaryOp::ToTwoState
+                        if w == a.width
+                            && matches!(
+                                a.op,
+                                Op::Binary(BinaryOp::NeCase | BinaryOp::EqCase, ..)
+                            ) => {}
                     UnaryOp::Xor if w == 1 => self.ops.push(Emit::Parity),
                     UnaryOp::And | UnaryOp::Or if w == 1 => {
                         // Reduce by comparing against all ones or all zeroes.
@@ -336,7 +343,7 @@ fn slice(
 mod edge;
 pub(super) use edge::compile as edge;
 mod process;
-pub(super) use process::compile as process;
+pub(super) use process::{assertion, compile as process};
 
 // A forward-only body stages each site at most once per wake. Preserve
 // site order, including mutually exclusive branches. The private delay
