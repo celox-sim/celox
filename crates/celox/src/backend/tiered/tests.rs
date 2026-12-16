@@ -5081,6 +5081,84 @@ fn direct_sparse_clock_skips_idle_calls_but_keeps_the_sampled_value() {
 
 #[cfg(target_arch = "x86_64")]
 #[test]
+fn direct_sparse_byte_lanes_sample_masks_and_guarded_array_reads() {
+    let mut sim = sparse_clock_pair(
+        "module Top(input bit clk, cold, write_en, input logic read_en,
+                    input logic [4:0] addr, input logic [7:0] byte_in,
+                    input logic [31:0] other, output logic [31:0] q, rev);
+             logic [31:0] words [0:15];
+             always_ff @(posedge clk) begin
+                 if (write_en) begin
+                     words[addr][15:8] <= byte_in;
+                     words[addr][31:24] <= 8'h5a;
+                 end
+                 q <= read_en ? words[addr] : other;
+                 rev <= read_en ? other : words[addr];
+             end "
+            .into(),
+    );
+    let clk = sim.simulator.event("clk");
+    let address = sim.signal("addr");
+    let byte = sim.signal("byte_in");
+    let other = sim.signal("other");
+    let read_en = sim.signal("read_en");
+    let write_en = sim.signal("write_en");
+    let q = sim.signal("q");
+    let rev = sim.signal("rev");
+    let words = sim.signal("words");
+    sim.simulator
+        .set_four_state(words, 0x1234_5678u32.into(), 0u8.into());
+    sim.simulator.set(other, 0xabcdef01u32);
+    sim.simulator.set(address, 0u8);
+    sim.simulator
+        .set_four_state(byte, 0x82u8.into(), 0x09u8.into());
+    sim.simulator.set(write_en, 1u8);
+    sim.simulator.set(read_en, 1u8);
+    sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+    sim.simulator.set(address, 1u8);
+    sim.simulator.set(byte, 0u8);
+    sim.simulator.set(read_en, 0u8);
+    sim.simulator
+        .set_four_state(words, 0x1122_3344u32.into(), 0u8.into());
+    sim.simulator.backend.apply_ff_at(clk).unwrap();
+    assert_eq!(sim.get_four_state(rev), (0xabcd_ef01u32.into(), 0u8.into()));
+    assert_eq!(sim.get_four_state(q), (0x1234_5678u32.into(), 0u8.into()));
+    assert_eq!(
+        sim.get_four_state(words),
+        (0x5a22_8244u32.into(), 0x900u32.into())
+    );
+
+    sim.simulator.set(write_en, 0u8);
+    sim.simulator.set(address, 0u8);
+    sim.simulator.set(other, 0x5a22_8245u32);
+    sim.simulator
+        .set_four_state(read_en, 1u8.into(), 1u8.into());
+    sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+    sim.simulator.backend.apply_ff_at(clk).unwrap();
+    assert_eq!(
+        sim.get_four_state(q),
+        (0x5a22_8b45u32.into(), 0x901u32.into())
+    );
+
+    sim.simulator.set(write_en, 1u8);
+    sim.simulator.set(read_en, 1u8);
+    assert_eq!(sim.get_four_state(rev), sim.get_four_state(q));
+    for mask in [0u8, 1] {
+        sim.simulator
+            .set_four_state(address, 16u8.into(), mask.into());
+        sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+        sim.simulator.backend.apply_ff_at(clk).unwrap();
+        assert_eq!(sim.get_four_state(rev), (0x5a22_8245u32.into(), 0u8.into()));
+        assert_eq!(sim.get_four_state(q), (u32::MAX.into(), u32::MAX.into()));
+        assert_eq!(
+            sim.get_four_state(words),
+            (0x5a22_8244u32.into(), 0x900u32.into())
+        );
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
 fn direct_sparse_indexed_bit_keeps_other_bits_and_unknown_states() {
     let mut sim = sparse_clock_pair(
         "module Top(input bit clk, cold, input logic [3:0] idx,

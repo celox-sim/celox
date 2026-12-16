@@ -113,7 +113,12 @@ impl Pair<'_> {
             self.steps[0].push(read);
             return Some(offset);
         }
-        let ops = self.expression(e)?;
+        let ops = if let Some((read, select)) = self.selected_read(e, offset) {
+            self.steps[0].push(read);
+            select
+        } else {
+            self.expression(e)?
+        };
         let width = u8::try_from(e.width).ok()?;
         self.steps[0].push(Step::Write(
             ops,

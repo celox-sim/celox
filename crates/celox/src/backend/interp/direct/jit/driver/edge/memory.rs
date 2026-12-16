@@ -45,7 +45,15 @@ fn aligned(e: &Expr, width: usize, depth: usize) -> bool {
         return true;
     }
     match &e.op {
-        Op::ElementOffset(inner, stride, 0) if *stride == width && inner.width == e.width => true,
+        // A fixed lane within a row is also aligned when both the
+        // distance between rows and that lane divide into whole transfers.
+        Op::ElementOffset(inner, stride, lane)
+            if inner.width == e.width
+                && stride.is_multiple_of(width)
+                && lane.is_multiple_of(width) =>
+        {
+            true
+        }
         Op::Const(v, m) => !m.is_zero() || v.to_usize().is_some_and(|n| n.is_multiple_of(width)),
         Op::Mux(_, a, b) if e.width == a.width && e.width == b.width => {
             aligned(a, width, depth + 1) && aligned(b, width, depth + 1)
@@ -90,6 +98,17 @@ impl Pair<'_> {
                     layout.plane_size,
                 )
             }
+            // A continuous byte plane can be addressed in smaller units
+            // without changing the sampled bit position. Keep the mask
+            // plane at its actual offset and exclude padded rows.
+            Some(layout)
+                if width.is_multiple_of(8)
+                    && layout.element_width.is_multiple_of(width)
+                    && layout.element_stride.checked_mul(8)? == layout.element_width
+                    && layout.element_count.checked_mul(layout.element_width)? == memory.width =>
+            {
+                (memory.width / width, width / 8, layout.plane_size)
+            }
             // A flat packed vector has the same layout only for complete
             // byte-aligned elements. There is no padding between them.
             None if width.is_multiple_of(8) && memory.width.is_multiple_of(width) => {
@@ -120,6 +139,45 @@ impl Pair<'_> {
         }
         let load = self.indexed(i, pos, e.width, slot, Direction::Load)?;
         Some(Step::Indexed(self.expression(pos)?, load))
+    }
+
+    // Use the private sample slot for the row, then overwrite it with
+    // the selected value. Both arms are pure. In particular, a condition
+    // containing X still merges the two planes bit by bit.
+    pub(super) fn selected_read(&self, e: &Expr, slot: usize) -> Option<(Step, Vec<Emit>)> {
+        let Op::Mux(cond, yes, no) = &e.op else {
+            return None;
+        };
+        if cond.width != 1
+            || !(1..=64).contains(&e.width)
+            || e.width != yes.width
+            || e.width != no.width
+        {
+            return None;
+        }
+        let (read, other, first) = if let Some(read) = self.read_element(yes, slot) {
+            (read, no, true)
+        } else {
+            (self.read_element(no, slot)?, yes, false)
+        };
+        let mut ops = self.expression(cond)?;
+        let mut other = self.expression(other)?;
+        let row = [
+            Emit::Read(slot.try_into().ok()?, e.width.div_ceil(8) as i32, 0),
+            Emit::Truncate(e.width as u8),
+        ];
+        ops.push(Emit::Save);
+        if first {
+            ops.extend(row);
+            ops.push(Emit::Save);
+            ops.append(&mut other);
+        } else {
+            ops.append(&mut other);
+            ops.push(Emit::Save);
+            ops.extend(row);
+        }
+        ops.push(Emit::Select);
+        Some((read, ops))
     }
 
     pub(super) fn store_element(&mut self, i: usize, pos: &Expr, e: &Expr) -> Option<()> {
