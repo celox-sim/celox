@@ -598,7 +598,7 @@ fn compile_scheduler_callees(
     let called: Vec<Vec<usize>> = callees
         .iter()
         .map(|unit| {
-            let mut called = scheduler_callees_called(unit)
+            let mut called = scheduler_callees_called(unit, crate::scheduler::CALLEE_PLACEHOLDER)
                 .map(|callee| {
                     position.get(&callee).copied().ok_or_else(|| {
                         codegen_message("a native scheduler callee calls the settle's own code")
@@ -722,18 +722,19 @@ fn compile_scheduler_callees(
     Ok(jits.into_iter().map(Option::unwrap).collect())
 }
 
-/// The scheduler callees `unit` calls, by their index in
-/// [`LaidOutProgram::scheduler_callees`].
-fn scheduler_callees_called(
+/// Indices within the scheduler's callee table. The hotspot generator
+/// places this table directly after the program's external functions.
+pub(super) fn scheduler_callees_called(
     unit: &ExecutionUnit<RegionedAbsoluteAddr>,
+    base: u32,
 ) -> impl Iterator<Item = usize> + '_ {
     unit.blocks
         .values()
         .flat_map(|block| &block.instructions)
-        .filter_map(|instruction| match instruction {
+        .filter_map(move |instruction| match instruction {
             SIRInstruction::ExternCall { func, .. } => {
                 celox_sir::extern_abi::native_kernel_index(*func)?
-                    .checked_sub(crate::scheduler::CALLEE_PLACEHOLDER)
+                    .checked_sub(base)
                     .map(|index| index as usize)
             }
             _ => None,
