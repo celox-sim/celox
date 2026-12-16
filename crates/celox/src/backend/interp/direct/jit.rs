@@ -23,7 +23,7 @@ type Schedule = celox_design::schedule::ScheduleModel<AbsoluteAddr>;
 
 // Large direct schedulers batch drivers and can run the entire batch on
 // each settle, just like standalone Comb. Wait for sustained work before
-// replacing the sparse interpreter. Individual kernels can compile now.
+// replacing the sparse interpreter. Individual kernels can compile earlier.
 const FULL_COMB_PASSES: usize = 2048;
 
 pub(super) fn comb_warmup(drivers: usize, kernels: usize) -> usize {
@@ -1902,11 +1902,17 @@ impl Eval<'_> {
 }
 
 impl Units {
-    fn request(&mut self, key: EntryKey, runtime: &HotspotRuntime) {
+    fn request(&mut self, key: EntryKey, runtime: &mut HotspotRuntime) {
         let Some(sparse) = &mut self.sparse else {
             return;
         };
         if sparse.pending.is_some() || sparse.requested.contains(&key) {
+            return;
+        }
+        if let EntryKey::Process(id) = key
+            && let Some(kernel) = sparse.job.kernels.get(id)
+            && runtime.defer_sparse_process(id, kernel.process.actions.len())
+        {
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();

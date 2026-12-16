@@ -32,9 +32,10 @@ const LARGE_HOT_COST: Duration = Duration::from_millis(500);
 // (including outlined kernels), in addition to startup block regions.
 const MAX_CODE_BYTES: usize = 64 * 1024 * 1024;
 const HOT_COST: Duration = Duration::from_millis(2);
-// An installed standalone scheduler covers the normal time loop. Wait
-// for repeated demand outside it before duplicating one of its bodies.
+// Wait for reuse before duplicating an installed scheduler's bodies
+// or preparing an expensive, infrequently woken process.
 const DIRECT_REUSE_CALLS: u64 = 32;
+const LARGE_PROCESS_ACTIONS: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum EntryKey {
@@ -87,6 +88,16 @@ struct Entry {
     block_regions: bool,
     large_attempted: bool,
     code: Option<EntryCode>,
+}
+
+impl Entry {
+    fn wait_for_reuse(&mut self) -> bool {
+        if self.calls >= DIRECT_REUSE_CALLS {
+            return false;
+        }
+        self.calls += 1;
+        true
+    }
 }
 
 enum EntryCode {
@@ -816,6 +827,18 @@ impl HotspotRuntime {
         None
     }
 
+    /// Large case trees can occupy the worker for thousands of cycles
+    /// after a single wake. Leave it available for active driver pages
+    /// until the process keeps requesting its own native entry.
+    pub(crate) fn defer_sparse_process(&mut self, id: usize, actions: usize) -> bool {
+        actions >= LARGE_PROCESS_ACTIONS
+            && self
+                .entries
+                .entry(EntryKey::Process(id))
+                .or_default()
+                .wait_for_reuse()
+    }
+
     /// Prepare input on the compiler thread. The planner receives the
     /// result on its own channel, independently of native entry completion.
     pub(crate) fn plan_direct(&self, key: EntryKey, build: Preparation) -> bool {
@@ -845,8 +868,7 @@ impl HotspotRuntime {
             // driving individual entries after the handoff.
             let covered = self.standalone_scheduler && self.has_compiled_scheduler();
             let entry = self.entries.entry(key).or_default();
-            if covered && entry.calls < DIRECT_REUSE_CALLS {
-                entry.calls += 1;
+            if covered && entry.wait_for_reuse() {
                 return;
             }
             let group = group.remove();
@@ -1322,6 +1344,25 @@ module Top (
     always_ff (clk) { q = d; }
 }
 "#;
+
+    #[test]
+    fn sparse_process_admission_tracks_each_large_kernel_independently() {
+        let sim = crate::SimulatorBuilder::<Simulator>::new(WIDE, "Top")
+            .build_interpreter()
+            .unwrap();
+        let mut runtime =
+            HotspotRuntime::new(sim.backend.layout(), &SimulatorOptions::default()).unwrap();
+        assert!(!runtime.defer_sparse_process(0, LARGE_PROCESS_ACTIONS - 1));
+        assert!(runtime.entries.is_empty());
+        for _ in 0..DIRECT_REUSE_CALLS {
+            assert!(runtime.defer_sparse_process(1, LARGE_PROCESS_ACTIONS));
+        }
+        assert!(runtime.defer_sparse_process(2, LARGE_PROCESS_ACTIONS + 1));
+        // A full queue may require retrying an admitted request.
+        for _ in 0..2 {
+            assert!(!runtime.defer_sparse_process(1, LARGE_PROCESS_ACTIONS));
+        }
+    }
 
     #[test]
     fn scheduler_handoff_retains_direct_inputs_until_repeated_demand() {
