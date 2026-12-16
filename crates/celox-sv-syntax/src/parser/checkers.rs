@@ -119,8 +119,9 @@ impl Parser<'_> {
                 let mut at = decl.header.tokens.end;
                 for &child in &decl.items {
                     let child = self.body_items[child.0].tokens;
-                    if self.tokens[at..child.start]
-                        .iter()
+                    if self
+                        .tokens
+                        .range(at..child.start)
                         .any(|t| !t.is_trivia() && t.text != ";")
                     {
                         return Err(
@@ -129,8 +130,9 @@ impl Parser<'_> {
                     }
                     at = child.end;
                 }
-                if self.tokens[at..decl.body.end]
-                    .iter()
+                if self
+                    .tokens
+                    .range(at..decl.body.end)
                     .find(|t| !t.is_trivia() && t.text != ";")
                     .is_none_or(|token| token.text != "endchecker")
                 {
@@ -257,8 +259,8 @@ impl Parser<'_> {
                         let ty = &self.types[id.0];
                         if !decl.local
                             && ty.packed_dimensions.iter().any(|dimension| {
-                                self.tokens[dimension.tokens.range()]
-                                    .iter()
+                                self.tokens
+                                    .range(dimension.tokens.range())
                                     .any(|token| token.identifier().is_some())
                             })
                         {

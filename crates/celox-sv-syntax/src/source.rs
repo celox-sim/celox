@@ -81,6 +81,9 @@ pub struct SourceMap {
     imported: bool,
     /// A single execution input with trivia retained only in its source text.
     pub(crate) compact_file: Option<FileId>,
+    /// For an unexpanded execution source these offsets replace the
+    /// owned spellings and macro state of individual tokens.
+    pub(crate) token_spans: Vec<crate::lexer::TokenSpan>,
     files: Vec<SourceFile>,
     expansions: Vec<Expansion>,
 }

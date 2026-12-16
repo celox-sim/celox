@@ -15,7 +15,7 @@ impl Parser<'_> {
         let word = |at: usize| {
             self.indices
                 .get(at)
-                .map_or("", |index| self.tokens[*index].text.as_str())
+                .map_or("", |index| self.tokens.at(*index).text)
         };
         let mut names = Vec::new();
         for at in 0..self.indices.len() {
@@ -37,7 +37,7 @@ impl Parser<'_> {
         let Some(token) = self.token() else {
             return false;
         };
-        let word = token.text.strip_prefix('\\').unwrap_or(&token.text);
+        let word = token.text.strip_prefix('\\').unwrap_or(token.text);
         matches!(
             token.kind,
             TokenKind::Identifier | TokenKind::EscapedIdentifier

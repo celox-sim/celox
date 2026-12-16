@@ -534,10 +534,10 @@ impl Parser<'_> {
                 }
                 BodyItemKind::Unconverted { category, .. } if category == "genvar" => genvars
                     .extend(
-                        self.tokens[item.tokens.start..item.tokens.end]
-                            .iter()
+                        self.tokens
+                            .range(item.tokens.start..item.tokens.end)
                             .filter(|token| token.text != "genvar")
-                            .filter_map(Token::identifier),
+                            .filter_map(crate::TokenView::identifier),
                     ),
                 _ => {}
             }

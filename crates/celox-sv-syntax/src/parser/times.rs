@@ -7,7 +7,7 @@ impl Parser<'_> {
             .token()
             .filter(|token| token.kind == TokenKind::Number)
             .ok_or_else(|| self.error("expected a time literal"))?;
-        let text = token.text.clone();
+        let text = token.text.to_owned();
         self.at += 1;
         // A unit may be part of the numeric token or a separate token after
         // trivia/macro expansion. Preserve both token origins in the range.

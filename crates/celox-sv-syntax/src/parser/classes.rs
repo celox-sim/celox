@@ -7,7 +7,7 @@ impl Parser<'_> {
         let mut cursor = self.at;
         while self.indices.get(cursor).is_some_and(|index| {
             matches!(
-                self.tokens[*index].text.as_str(),
+                self.tokens.at(*index).text,
                 "static" | "protected" | "local" | "rand" | "randc"
             )
         }) {
@@ -16,11 +16,11 @@ impl Parser<'_> {
         let Some(index) = self.indices.get(cursor) else {
             return false;
         };
-        let token = &self.tokens[*index];
+        let token = self.tokens.at(*index);
         let next = self
             .indices
             .get(cursor + 1)
-            .map(|index| self.tokens[*index].text.as_str())
+            .map(|index| self.tokens.at(*index).text)
             .unwrap_or("");
         if token.text == "virtual" {
             // Method qualifiers may follow `virtual` (Syntax 8-1). Look
@@ -28,23 +28,24 @@ impl Parser<'_> {
             let mut method = cursor + 1;
             while self.indices.get(method).is_some_and(|index| {
                 matches!(
-                    self.tokens[*index].text.as_str(),
+                    self.tokens.at(*index).text,
                     "protected" | "local" | "static"
                 )
             }) {
                 method += 1;
             }
             if next == "class"
-                || self.indices.get(method).is_some_and(|index| {
-                    matches!(self.tokens[*index].text.as_str(), "function" | "task")
-                })
+                || self
+                    .indices
+                    .get(method)
+                    .is_some_and(|index| matches!(self.tokens.at(*index).text, "function" | "task"))
             {
                 return false;
             }
         }
-        super::expressions::builtin(&token.text)
+        super::expressions::builtin(token.text)
             || matches!(
-                token.text.as_str(),
+                token.text,
                 "const"
                     | "var"
                     | "automatic"
@@ -126,7 +127,7 @@ impl Parser<'_> {
         let mut at = keyword;
         while at > 0 {
             at -= 1;
-            let flag = match self.tokens[self.indices[at]].text.as_str() {
+            let flag = match self.tokens.at(self.indices[at]).text {
                 "static" => &mut qualifiers.is_static,
                 "virtual" => &mut qualifiers.is_virtual,
                 "pure" => &mut qualifiers.is_pure,
@@ -280,8 +281,10 @@ impl Parser<'_> {
 
     pub(super) fn class_header(&mut self) -> Result<Vec<BodyItemId>> {
         let mut items = Vec::new();
-        let interface = self.at > 0 && self.tokens[self.indices[self.at - 1]].text == "interface";
-        let virtual_class = self.at > 0 && self.tokens[self.indices[self.at - 1]].text == "virtual";
+        let interface =
+            self.at > 0 && self.tokens.at(self.indices[self.at - 1]).text == "interface";
+        let virtual_class =
+            self.at > 0 && self.tokens.at(self.indices[self.at - 1]).text == "virtual";
         let start = self.indices[self.at];
         self.expect("class")?;
         // Preserve the original parser's accepted pre-2023 class lifetime form.
