@@ -3,6 +3,9 @@
 //! inside a wider object, provided the entire slice fits a single lane.
 use super::*;
 
+mod bound;
+pub(super) use bound::Assignments;
+
 type Word = (u64, u64);
 const ZERO: Word = (0, 0);
 const ONE: Word = (1, 0);
@@ -116,6 +119,12 @@ fn binary(op: BinaryOp, (a, am): Word, (b, bm): Word, input: usize, width: usize
     })
 }
 
+// An ambiguous integral conditional turns even shared Z bits into X.
+fn merged_arms((a, am): Word, (b, bm): Word) -> Word {
+    let mask = (a ^ b) | am | bm;
+    (a | mask, mask)
+}
+
 impl Eval<'_> {
     // Never execute a call or consume a saved index while probing a
     // tree. The ordinary direct evaluator can still execute it once.
@@ -172,13 +181,7 @@ impl Eval<'_> {
                 match truth(self.scalar(test)?) {
                     ONE => self.scalar(yes)?,
                     ZERO => self.scalar(no)?,
-                    _ => {
-                        let (a, am) = self.scalar(yes)?;
-                        let (b, bm) = self.scalar(no)?;
-                        // An ambiguous integral conditional turns even shared Z bits into X.
-                        let mask = (a ^ b) | am | bm;
-                        (a | mask, mask)
-                    }
+                    _ => merged_arms(self.scalar(yes)?, self.scalar(no)?),
                 }
             }
             Op::Concat(parts) => {
