@@ -162,3 +162,85 @@ fn deep_and_long_covergroup_bodies_clone_and_drop_on_the_default_stack() {
         drop(copy);
     }
 }
+
+#[test]
+fn execution_trivia_keeps_origins_and_original_spelling() {
+    let path = Path::new("input.sv");
+    let code = format!(
+        r#"/* {} */
+     `line 42 "generated.sv" 0
+     `timescale 1ns/1ps
+     module M;
+         wire \escaped.name  = 1 /* λ */ + 2;
+         string msg = "/* `define */"; // `resetall
+     endmodule
+"#,
+        "abc".repeat(12000)
+    )
+    .replace('\n', "\r\n");
+    let full = Declarations::parse(&code, path).unwrap();
+    let small = Declarations::parse_for_execution(&code, path, |_| true)
+        .unwrap()
+        .unwrap();
+    assert!(full.contiguous_text().is_none());
+    assert_eq!(small.contiguous_text().unwrap().as_ref(), code);
+    assert!(small.tokens.len() < full.tokens.len());
+    assert!(
+        full.tokens
+            .iter()
+            .filter(|t| !t.is_trivia())
+            .eq(small.tokens.iter().filter(|t| !t.is_trivia()))
+    );
+    assert_eq!(full.time_directives.len(), 1);
+    assert_eq!(small.time_directives.len(), 1);
+    assert_eq!(
+        small.token_text(small.units[0].tokens),
+        full.token_text(full.units[0].tokens)
+    );
+    assert_eq!(small.token_text(TokenRange::default()), "");
+    assert_eq!(
+        small.token_text(TokenRange {
+            start: 0,
+            end: small.tokens.len()
+        }),
+        code
+    );
+    let mut pp = Preprocessor::new(Options::default());
+    assert_eq!(pp.parser_tokens(&code, path).unwrap(), full.tokens);
+}
+
+#[test]
+fn execution_trivia_preserves_eof_and_directive_errors() {
+    let path = Path::new("input.sv");
+    for tail in [
+        "`line 42 \"generated.sv\" 0\nmodule M; wire w; /* no end */\r\n  ",
+        "`line 24 \"new.sv\" 0 // error\nmodule M; endmodule",
+        "module M;\n`line 123 \"new.sv\" 0\n wire ;\nendmodule",
+        "`timescale 1ns/\n",
+        "`",
+    ] {
+        let code = format!("/*{}*/ \n{tail}", "x".repeat(35000));
+        let error = Declarations::parse(&code, path).unwrap_err();
+        let actual = Declarations::parse_for_execution(&code, path, |_| true).unwrap_err();
+        assert_eq!(error.kind, actual.kind);
+        assert_eq!(error.to_string(), actual.to_string(), "{tail}");
+    }
+}
+
+#[test]
+fn execution_trivia_keeps_full_tokens_when_the_stream_can_change() {
+    let path = Path::new("input.sv");
+    for body in [
+        "`define X 3\nmodule T; wire w=`X; endmodule",
+        "`begin_keywords \"1364-2001\"\nmodule T; wire logic; endmodule\n`end_keywords",
+        "module T; endmodule module Child; endmodule bind T Child u();",
+    ] {
+        let code = format!("module M; /*{}*/ endmodule\n{body}", "x".repeat(35000));
+        let full = Declarations::parse(&code, path).unwrap();
+        let tree = Declarations::parse_for_execution(&code, path, |_| true)
+            .unwrap()
+            .unwrap();
+        assert!(tree.contiguous_text().is_none());
+        assert_eq!(tree.tokens, full.tokens);
+    }
+}

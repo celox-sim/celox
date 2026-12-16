@@ -226,6 +226,9 @@ pub(crate) struct Spans {
 /// trees. Its hash is computed once, so lookups by it do not rehash the file.
 #[derive(Clone, Debug)]
 pub(crate) struct SourceText {
+    // Timescale scopes are indexed by token number. The same source
+    // bytes with omitted trivia have different scope positions.
+    compact: bool,
     hash: u64,
     text: std::sync::Arc<str>,
 }
@@ -233,24 +236,31 @@ pub(crate) struct SourceText {
 impl SourceText {
     pub(super) fn new(native: &Declarations) -> Self {
         use std::hash::{Hash, Hasher};
-        let text = native
-            .tokens
-            .iter()
-            .map(|token| token.text.as_str())
-            .collect::<String>();
+        let text = native.contiguous_text().cloned().unwrap_or_else(|| {
+            native
+                .tokens
+                .iter()
+                .map(|token| token.text.as_str())
+                .collect::<String>()
+                .into()
+        });
         let mut hasher = fxhash::FxHasher::default();
+        let compact = native.contiguous_text().is_some();
+        compact.hash(&mut hasher);
         text.hash(&mut hasher);
         Self {
+            compact,
             hash: hasher.finish(),
-            text: text.into(),
+            text,
         }
     }
 }
 
 impl PartialEq for SourceText {
     fn eq(&self, other: &Self) -> bool {
-        std::sync::Arc::ptr_eq(&self.text, &other.text)
-            || (self.hash == other.hash && self.text == other.text)
+        self.compact == other.compact
+            && (std::sync::Arc::ptr_eq(&self.text, &other.text)
+                || (self.hash == other.hash && self.text == other.text))
     }
 }
 
