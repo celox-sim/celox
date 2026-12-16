@@ -9,7 +9,7 @@ use super::host::SimulationExecutor;
 use super::nba::{restore_working_image, working_image};
 use super::{EventInfo, SimulationState, Suspended};
 use crate::{
-    SimulatorErrorCode,
+    SignalRef, SimulatorErrorCode,
     backend::SimBackend,
     scheduler::SimEvent,
     timing::{Halt, read, write_gated},
@@ -597,6 +597,13 @@ impl<B: SimBackend> SimulationState<B> {
         self.continue_round(executor, current_time, round, events_to_process, entry)
     }
 
+    fn trigger_signal(&self, id: usize) -> Option<SignalRef> {
+        self.model
+            .topo_signals
+            .get(self.model.signal_index_by_id[id])
+            .map(|&(signal, _)| signal)
+    }
+
     /// The rest of a round from its process phase. A `$stop` there suspends
     /// the round, and the next step continues it here.
     pub(super) fn continue_round<E>(
@@ -647,25 +654,18 @@ impl<B: SimBackend> SimulationState<B> {
             // round here, with those domains still triggered, and the
             // next round runs the processes first. The publication above
             // may not have observed its waits yet.
+            let mut marked = None;
             if !round.reactive && round.deferred.is_empty() {
-                let pending_ids: Vec<usize> = executor
-                    .backend()
-                    .get_triggered_bits()
+                let bits = executor.backend().get_triggered_bits();
+                // Use the publication list as scratch until evaluation starts.
+                // Keep event ids without a signal as well, for carry-over.
+                newly_triggered.extend(bits.iter().filter(|&id| {
+                    !triggered_domains.contains(self.model.event_info[id].canonical_id)
+                }));
+                let has_signal = newly_triggered
                     .iter()
-                    .filter(|&id| {
-                        !triggered_domains.contains(self.model.event_info[id].canonical_id)
-                    })
-                    .collect();
-                let pending: Vec<_> = pending_ids
-                    .iter()
-                    .filter_map(|&id| {
-                        self.model
-                            .topo_signals
-                            .get(self.model.signal_index_by_id[id])
-                    })
-                    .map(|&(signal, _)| signal)
-                    .collect();
-                if !pending.is_empty() {
+                    .any(|&id| self.trigger_signal(id).is_some());
+                if has_signal {
                     self.observe_driven(executor.backend_mut())?;
                     // A process woken directly by another NBA in this
                     // publication also runs before the next NBA wave. Its
@@ -679,27 +679,47 @@ impl<B: SimBackend> SimulationState<B> {
                                 .last_site(process)
                                 .and_then(|site| self.model.processes[process].wait_sites.get(site))
                                 .is_some_and(|terms| {
-                                    terms.iter().any(|term| pending.contains(&term.signal))
+                                    newly_triggered
+                                        .iter()
+                                        .filter_map(|&id| self.trigger_signal(id))
+                                        .any(|signal| {
+                                            terms.iter().any(|term| term.signal == signal)
+                                        })
                                 })
                         });
                     if woke_on_pending {
-                        for id in pending_ids {
+                        for &id in &newly_triggered {
                             round.carried_triggers.insert(id);
                         }
                         break;
                     }
                 }
+                newly_triggered.clear();
+                // Indexed waits only read signal state. Expression probes
+                // can run a backend entry, so rediscover triggers after them.
+                if !has_signal
+                    || self.model.waits_by_offset.is_some()
+                        && self.model.processes.len() == self.kernel_count
+                {
+                    marked = Some(bits);
+                }
             }
             woke_on_publication = false;
             // The host sees the wave's edges before its domains commit, and
             // its writes are in state before they evaluate.
-            if executor.observes_domains() {
-                self.observe_domains(executor, current_time, &mut round)?;
+            if executor.observes_domains()
+                && self.observe_domains(executor, current_time, &mut round)?
+            {
+                marked = None;
             }
 
             loop {
                 let mut any_new_sequential_trigger = false;
-                let marked_bits = executor.backend().get_triggered_bits();
+                // Only the initial wave can use the pre-publication scan.
+                // A host update or domain evaluation may add new edges.
+                let marked_bits = marked
+                    .take()
+                    .unwrap_or_else(|| executor.backend().get_triggered_bits());
                 executor.backend_mut().clear_triggered_bits();
 
                 let mut can_use_eval_apply =
