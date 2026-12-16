@@ -334,7 +334,26 @@ impl<B: SimBackend> SimulationState<B> {
             && self.model.scalar_events.is_some()
             && self.process_state.nba_events.is_empty()
             && self.process_state.nba_observers.is_empty();
+        // Compare only in the indexed region. It has no intervening
+        // host callbacks or event triggers. In particular, do this at
+        // publication, after every preceding update of the same bits.
+        let compare = indexed
+            && self.model.event_sources.is_some()
+            && self.four_state
+            && executor.backend().layout().trace.is_none()
+            && executor.backend().layout().settle.is_none();
         for update in queued {
+            if compare && {
+                let state = crate::timing::StateView::new(executor.backend());
+                update.unchanged(|offset| state.word_at(offset))
+            } {
+                // An earlier producer may have changed the target since
+                // a waiter last sampled it. Preserve this observation point.
+                if !self.process_state.waiters.is_empty() {
+                    self.observe(executor.backend_mut(), Some(update.target))?;
+                }
+                continue;
+            }
             let new = NbaValue::Queued(&update.value);
             self.publish_update(executor.backend_mut(), update, new)?;
             if !self.process_state.nba_observers.is_empty() {
@@ -679,6 +698,51 @@ impl NbaUpdate {
         }
     }
 
+    // Compare both planes of a packed slice, or a slice contained in
+    // one unpacked element. Padding and neighboring bits are irrelevant.
+    // A word past the end of the image or a slice spanning two elements
+    // needs the full publication path.
+    fn unchanged(&self, word_at: impl Fn(usize) -> Option<u64>) -> bool {
+        if !self.target.is_4state
+            || self.string_index.is_some()
+            || self.drive
+            || !(1..=64).contains(&self.width)
+            || self
+                .lsb
+                .checked_add(self.width)
+                .is_none_or(|end| end > self.target.width)
+        {
+            return false;
+        }
+        let (base, lsb, stride) = match self.target.array_layout {
+            Some(array) if array.element_width != 0 => {
+                let lsb = self.lsb % array.element_width;
+                if lsb + self.width > array.element_width {
+                    return false;
+                }
+                (
+                    self.target.offset + self.lsb / array.element_width * array.element_stride,
+                    lsb,
+                    array.plane_size,
+                )
+            }
+            Some(_) => return false,
+            None => (self.target.offset, self.lsb, self.target.width.div_ceil(8)),
+        };
+        let shift = lsb % 8;
+        if shift + self.width > 64 {
+            return false;
+        }
+        let addr = base + lsb / 8;
+        let same = |offset, word: &BigUint| {
+            word_at(offset).is_some_and(|old| {
+                ((old >> shift) ^ word.iter_u64_digits().next().unwrap_or(0)) & low_bits(self.width)
+                    == 0
+            })
+        };
+        same(addr, &self.value.0) && same(addr + stride, &self.value.1)
+    }
+
     // Keep the original plane distance so the mask of a selected element
     // stays in the same place. Event observation still uses the full signal.
     fn array_window(&self) -> (SignalRef, usize) {
@@ -724,6 +788,65 @@ impl NbaUpdate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unchanged_queued_slices_use_the_published_data_and_mask() {
+        let mut update = NbaUpdate {
+            target: SignalRef {
+                offset: 3,
+                width: 96,
+                is_4state: true,
+                array_layout: None,
+            },
+            lsb: 16,
+            width: 64,
+            value: (0x8000_0000_0000_0001u64.into(), (1u64 << 62).into()),
+            string_index: None,
+            drive: false,
+            at_event: Default::default(),
+        };
+        let mut bytes = [0xff; 48];
+        let same = |update: &NbaUpdate, bytes: &[u8]| {
+            update.unchanged(|i| Some(u64::from_le_bytes(*bytes.get(i..)?.first_chunk()?)))
+        };
+        // Publish a first write, then a second to the same range. Even
+        // a change confined to the unknown plane must be published.
+        assert!(!same(&update, &bytes));
+        bytes[5..13].copy_from_slice(&0x8000_0000_0000_0001u64.to_le_bytes());
+        bytes[17..25].copy_from_slice(&(1u64 << 62).to_le_bytes());
+        assert!(same(&update, &bytes));
+        assert!(!same(&update, &bytes[..24]));
+        bytes[24] ^= 0x40;
+        assert!(!same(&update, &bytes));
+        bytes[24] ^= 0x40;
+        bytes[12] ^= 0x80;
+        assert!(!same(&update, &bytes));
+
+        // The third 11-bit element starts at byte 7 and its mask at
+        // byte 23. The other bits of each byte deliberately differ.
+        update.target.width = 44;
+        update.target.array_layout = Some(crate::SignalArrayLayout {
+            element_count: 4,
+            element_width: 11,
+            element_stride: 2,
+            plane_size: 16,
+        });
+        update.lsb = 22 + 6;
+        update.width = 5;
+        update.value = (0b10110u8.into(), 0b11001u8.into());
+        bytes[7..9].copy_from_slice(&((0b10110u16 << 6) | 0x3f).to_le_bytes());
+        bytes[23..25].copy_from_slice(&((0b11001u16 << 6) | 0xf800).to_le_bytes());
+        assert!(same(&update, &bytes));
+        bytes[23] ^= 0x40;
+        assert!(!same(&update, &bytes));
+        update.width = 6;
+        assert!(!update.unchanged(|_| panic!("cross-element read")));
+        update.width = 0;
+        assert!(!update.unchanged(|_| panic!("empty range")));
+        update.width = 1;
+        update.string_index = Some(0);
+        assert!(!update.unchanged(|_| panic!("string character")));
+    }
 
     #[test]
     fn narrow_array_publication_matches_full_plane_merge() {
