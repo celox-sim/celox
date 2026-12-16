@@ -229,15 +229,21 @@ impl<B: SimBackend> SimulationState<B> {
         E: SimulationExecutor<Backend = B>,
     {
         self.settle_marked(executor, round)?;
+        self.mark_host_edges(executor.backend_mut(), round, before_host);
+        Ok(())
+    }
+
+    // The global baseline may precede another transition (including
+    // a filtered pre-stop edge). Compare with the levels immediately
+    // before the host's writes. Mark new edges alongside the pending
+    // sources, before the first NBA publication can change their inputs.
+    fn mark_host_edges(&mut self, backend: &mut B, round: &mut Round, before_host: &[u8]) {
         for (index, &was) in before_host.iter().enumerate() {
             let (signal, id) = self.model.topo_signals[index];
             if id == usize::MAX {
                 continue;
             }
-            let is = self.level(executor.backend(), signal);
-            // The global baseline may precede a pre-stop transition, including
-            // one deliberately filtered until its scheduled source commits.
-            // Only changes from the stopped state belong to this host settle.
+            let is = self.level(backend, signal);
             round.previous(id, is, || was);
             if was == is {
                 continue;
@@ -250,14 +256,38 @@ impl<B: SimBackend> SimulationState<B> {
             };
             if triggered {
                 round.edge_approved.insert(id);
-                executor.backend_mut().mark_triggered_bit(id);
+                backend.mark_triggered_bit(id);
             }
             // Opposite-edge aliases also need the intermediate level for a
-            // reversal by the continuation. Unchanged pre-stop levels retain
-            // their baseline until the pending source domains commit.
+            // reversal in this round. Leave unaffected baselines alone.
             self.record_level(id, is);
         }
-        Ok(())
+    }
+
+    fn observe_domains<E>(
+        &mut self,
+        executor: &mut E,
+        current_time: u64,
+        round: &mut Round,
+    ) -> Result<bool, Halt>
+    where
+        E: SimulationExecutor<Backend = B>,
+    {
+        // `after` is scratch between transition scans. `before` may still
+        // hold the baseline of a deferred evaluation.
+        let mut levels = std::mem::take(&mut round.after);
+        self.event_values(executor.backend(), &mut levels);
+        let wrote = executor.before_domains(current_time)?;
+        if wrote {
+            for (signal, value) in executor.take_host_writes() {
+                self.observe_host_write(signal, &value);
+            }
+            executor.eval_comb()?;
+            self.mark_host_edges(executor.backend_mut(), round, &levels);
+            self.observe_driven(executor.backend_mut())?;
+        }
+        round.after = levels;
+        Ok(wrote)
     }
 
     /// Clocks computed from a changed scheduled or process-driven signal,
@@ -663,12 +693,8 @@ impl<B: SimBackend> SimulationState<B> {
             woke_on_publication = false;
             // The host sees the wave's edges before its domains commit, and
             // its writes are in state before they evaluate.
-            if executor.before_domains(current_time)? {
-                for (signal, value) in executor.take_host_writes() {
-                    self.observe_host_write(signal, &value);
-                }
-                executor.eval_comb()?;
-                self.observe_driven(executor.backend_mut())?;
+            if executor.observes_domains() {
+                self.observe_domains(executor, current_time, &mut round)?;
             }
 
             loop {
