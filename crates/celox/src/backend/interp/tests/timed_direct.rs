@@ -60,6 +60,80 @@ fn direct_resident_x_preserves_strided_defaults_and_partial_writes() {
 }
 
 #[test]
+fn direct_retained_clock_samples_keep_masks_and_publish_overlapping_edges_in_order() {
+    let mut src = String::from("module tb(input bit clk, cold, input logic [7:0] d, other");
+    for i in 0..131 {
+        src.push_str(&format!(", output logic [7:0] q{i}"));
+    }
+    src.push_str("); always_ff @(posedge clk) begin ");
+    for i in 0..130 {
+        src.push_str(&format!("q{i} <= d; "));
+    }
+    src.push_str("q130 <= other; end ");
+    for i in 0..4096 {
+        src.push_str(&format!("wire w{i} = ~cold;"));
+    }
+    src.push_str("endmodule");
+    let mut sim = simulation(&src);
+    let clk = sim.simulator.event("clk");
+    let (d, other, first, high, last) = (
+        sim.signal("d"),
+        sim.signal("other"),
+        sim.signal("q0"),
+        sim.signal("q127"),
+        sim.signal("q130"),
+    );
+    let skipped = |sim: &crate::Simulation<InterpBackend>| {
+        sim.simulator
+            .backend
+            .direct
+            .as_ref()
+            .unwrap()
+            .cache
+            .skipped_clock_words()
+    };
+    let value = (BigUint::from(0xefu8), BigUint::from(0x35u8));
+    sim.simulator
+        .set_four_state(d, value.0.clone(), value.1.clone());
+    sim.simulator.eval_comb().unwrap();
+    for i in 0..4u8 {
+        sim.simulator.set(other, i);
+        sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+        sim.simulator.backend.apply_ff_at(clk).unwrap();
+        assert_eq!(sim.get(last), i.into());
+    }
+    assert!(skipped(&sim) > 0);
+    let saved = sim.checkpoint().unwrap();
+    for _ in 0..2 {
+        // The first word remains unchanged while the last word runs.
+        // Change the RHS and both ends of that idle word after sampling.
+        sim.simulator.set(other, 7u8);
+        sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+        sim.simulator.set(d, 0x48u8);
+        sim.simulator.set(first, 0u8);
+        sim.simulator.set(high, 0x93u8);
+        sim.simulator.backend.apply_ff_at(clk).unwrap();
+        for output in [first, high] {
+            assert_eq!(sim.get_four_state(output), value);
+        }
+        assert_eq!(sim.get(last), 7u8.into());
+        for _ in 0..3 {
+            sim.simulator.backend.eval_apply_ff_at(clk).unwrap();
+        }
+        assert_eq!(sim.get(first), 0x48u8.into());
+        sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+        sim.simulator.set(d, 0x98u8);
+        sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+        sim.simulator.set(first, 0u8);
+        sim.simulator.backend.apply_ff_at(clk).unwrap();
+        assert_eq!(sim.get(first), 0x48u8.into());
+        sim.simulator.backend.apply_ff_at(clk).unwrap();
+        assert_eq!(sim.get(first), 0x98u8.into());
+        sim.restore(&saved).unwrap();
+    }
+}
+
+#[test]
 fn direct_cached_scalar_copy_counts_four_state_edges_after_restore() {
     let wires = (0..80)
         .map(|n| format!("wire w{n}; assign w{n} = source;\n"))
