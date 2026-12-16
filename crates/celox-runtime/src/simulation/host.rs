@@ -27,6 +27,12 @@ pub trait UnitExecutor {
         Ok(None)
     }
 
+    /// As in SimBackend::run_ready_group, with no intervening host work.
+    #[doc(hidden)]
+    fn run_ready_group(&mut self, _base: usize, _bits: u64) -> Result<u64, Halt> {
+        Ok(0)
+    }
+
     fn run_process(&mut self, index: usize) -> Result<(), Halt> {
         Ok(self.backend_mut().run_process(index)?)
     }
