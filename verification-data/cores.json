@@ -10,13 +10,13 @@
   "groups": {
     "cores": {
       "2state": {
-        "passed": 11,
-        "failed": 9,
+        "passed": 12,
+        "failed": 8,
         "skipped": 0,
         "executed": 20,
         "upstream_input_issues": 0,
-        "pass_percent": 55.0,
-        "tags_passed": 5,
+        "pass_percent": 60.0,
+        "tags_passed": 6,
         "tags_tested": 11,
         "skipped_by_tag": {},
         "by_tag": {
@@ -45,7 +45,7 @@
             "executed": 1
           },
           "ibex": {
-            "passed": 0,
+            "passed": 1,
             "executed": 1
           },
           "rsd": {
@@ -67,24 +67,24 @@
         },
         "by_execution_mode": {
           "elaboration": {
-            "fail": 9,
-            "pass": 11
+            "fail": 8,
+            "pass": 12
           }
         },
         "by_failure_category": {
           "compile_error": 6,
           "timeout": 1,
-          "unsupported": 2
+          "unsupported": 1
         }
       },
       "4state": {
-        "passed": 11,
-        "failed": 9,
+        "passed": 12,
+        "failed": 8,
         "skipped": 0,
         "executed": 20,
         "upstream_input_issues": 0,
-        "pass_percent": 55.0,
-        "tags_passed": 5,
+        "pass_percent": 60.0,
+        "tags_passed": 6,
         "tags_tested": 11,
         "skipped_by_tag": {},
         "by_tag": {
@@ -113,7 +113,7 @@
             "executed": 1
           },
           "ibex": {
-            "passed": 0,
+            "passed": 1,
             "executed": 1
           },
           "rsd": {
@@ -135,14 +135,14 @@
         },
         "by_execution_mode": {
           "elaboration": {
-            "fail": 9,
-            "pass": 11
+            "fail": 8,
+            "pass": 12
           }
         },
         "by_failure_category": {
           "compile_error": 6,
           "timeout": 1,
-          "unsupported": 2
+          "unsupported": 1
         }
       }
     }
@@ -351,21 +351,21 @@
     {
       "test": "generated/fusesoc/ibex-sim.sv",
       "state_mode": "2state",
-      "result": "fail",
+      "result": "pass",
       "mode": "elaboration",
       "tags": "ibex",
-      "failure_category": "unsupported",
-      "diagnostic": "unsupported_construct",
+      "failure_category": "",
+      "diagnostic": "",
       "input_issue": ""
     },
     {
       "test": "generated/fusesoc/ibex-sim.sv",
       "state_mode": "4state",
-      "result": "fail",
+      "result": "pass",
       "mode": "elaboration",
       "tags": "ibex",
-      "failure_category": "unsupported",
-      "diagnostic": "unsupported_construct",
+      "failure_category": "",
+      "diagnostic": "",
       "input_issue": ""
     },
     {
@@ -550,7 +550,7 @@
     }
   ],
   "driver_profile": "release",
-  "measured_at": "2026-12-12T20:38:01.105028+00:00",
-  "celox_revision": "4cad83aa26165daee7a21d6f0a6caf23709c6abd",
-  "run_url": "https://github.com/celox-sim/celox/actions/runs/49018634669"
+  "measured_at": "2026-12-16T03:01:27.020102+00:00",
+  "celox_revision": "a797499b41909ca6ddf64f83611f2bc703ea9503",
+  "run_url": "https://github.com/celox-sim/celox/actions/runs/49700075763"
 }
