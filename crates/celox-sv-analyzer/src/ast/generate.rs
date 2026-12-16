@@ -236,6 +236,13 @@ impl Item {
         }
     }
 
+    /// A module item enters the same validation environment as its
+    /// containing module unless it adds parameter values or dimensions.
+    /// Every generate or checker block, even an unnamed one, adds a block.
+    pub(super) fn inherits_module_bindings(&self) -> bool {
+        self.blocks.is_empty() && self.literals.is_empty() && self.parameter_dimensions.is_empty()
+    }
+
     pub fn scope_name(&self) -> &str {
         &self.scope
     }
