@@ -1405,6 +1405,64 @@ impl Compiler<'_> {
         }
         self.finish_unit()
     }
+    /// Run all drivers in source order, then compare the final state
+    /// with the snapshot from the start of this iteration. An intermediate
+    /// write can be undone by another driver in the same component.
+    fn feedback(
+        &mut self,
+        body: &[Stmt],
+        group: &celox_frontend_core::direct::Feedback,
+    ) -> Option<Unit> {
+        let remaining = self.reg(16, false);
+        let head = self.b.new_block_with(vec![remaining]);
+        let check = self.b.new_block();
+        let done = self.b.new_block();
+        let fail = self.b.new_block();
+        let budget = self.reg(16, false);
+        self.b.emit(I::Imm(budget, SIRValue::new(FEEDBACK_LIMIT)));
+        self.b.seal_block(Term::Jump(head, vec![budget]));
+        self.b.switch_to_block(head);
+        let mut saved = Vec::with_capacity(group.signals.len());
+        for &i in &group.signals {
+            let a = self.source.addresses[i];
+            saved.push((a, self.load(a)?));
+        }
+        for stmt in body {
+            self.statement(stmt)?;
+        }
+        // Case comparison includes both planes, even when only a mask
+        // bit or the distinction between X and Z changed.
+        let mut changed = self.reg(1, false);
+        self.b.emit(I::Imm(changed, SIRValue::new(0u8)));
+        for (a, prev) in saved {
+            let now = self.load(a)?;
+            let neq = self.reg(1, false);
+            self.b.emit(I::Binary(neq, prev, BinaryOp::NeCase, now));
+            let bits = self.reg(1, false);
+            self.b.emit(I::Binary(bits, changed, BinaryOp::Or, neq));
+            changed = bits;
+        }
+        self.b.seal_block(Term::Branch {
+            cond: changed,
+            true_block: (check, vec![]),
+            false_block: (done, vec![]),
+        });
+        self.b.switch_to_block(check);
+        let one = self.reg(16, false);
+        self.b.emit(I::Imm(one, SIRValue::new(1u8)));
+        let ticks = self.reg(16, false);
+        self.b.emit(I::Binary(ticks, remaining, BinaryOp::Sub, one));
+        self.b.seal_block(Term::Branch {
+            cond: ticks,
+            true_block: (head, vec![ticks]),
+            false_block: (fail, vec![]),
+        });
+        self.b.switch_to_block(fail);
+        self.b.seal_block(Term::Error(1));
+        self.b.switch_to_block(done);
+        self.finish_unit()
+    }
+
     fn finish_unit(&mut self) -> Option<Unit> {
         let mut unit = self.b.flush_eu()?;
         // A forever loop, jump or finish can make the lexical end of
@@ -1498,6 +1556,34 @@ impl Job {
         }
     }
 
+    fn feedback_unit(
+        &self,
+        layout: &MemoryLayout,
+        group: &celox_frontend_core::direct::Feedback,
+    ) -> Option<Unit> {
+        // Bound both the number of live snapshots and the work admitted
+        // as a single driver. Event controls must still rearm per iteration.
+        if group.range.len() > 128
+            || group.signals.is_empty()
+            || group.signals.len() > 128
+            || group.range.clone().any(|i| self.observer.sensitive(i))
+            || group.signals.iter().any(|&i| {
+                let addr = self.source.addresses[i];
+                !(1..=64).contains(&layout.widths[&addr])
+                    || layout.unpacked_arrays.contains_key(&addr)
+            })
+        {
+            return None;
+        }
+        let body = &self.comb[group.range.clone()];
+        let mut count = 0;
+        updates::operands(body, &mut |e| {
+            count += 1;
+            (count <= 256 && comb_cache::pure_with_indices(e, false)).then_some(())
+        })?;
+        self.compiler(layout).feedback(body, group)
+    }
+
     /// A selected entry retains its original process or event ordinal.
     /// Its units and private services are installed together. Only a full
     /// build can publish a scheduler or a dense combinational entry.
@@ -1569,7 +1655,7 @@ impl Job {
             complete = false;
             sir.updates.observe.clear();
             let mut c = linked();
-            let group = c.runtime_comb(&self.comb, &self.feedback);
+            let group = c.runtime_comb(self);
             units.link_group(EntryKey::Comb, group, c);
         }
         let event = match selected {
@@ -1703,6 +1789,26 @@ impl Job {
 // propagation. Compile only the selected assignment, never the entire
 // fanout of the signal that caused it to run.
 impl Eval<'_> {
+    pub(super) fn sparse_feedback(
+        &mut self,
+        group: &celox_frontend_core::direct::Feedback,
+    ) -> Option<Exec> {
+        let Compilation::Ready(units) = self.backend.direct_units.as_deref()? else {
+            return None;
+        };
+        let job = &units.sparse.as_ref()?.job;
+        // The sparse schedule stops before the component. No individual
+        // driver in this range can use the same entry.
+        self.backend.hotspots.as_mut()?.run_driver(
+            group.range.start,
+            true,
+            self.backend.memory.as_mut_slice(),
+            #[cfg(target_arch = "x86_64")]
+            || None,
+            || job.feedback_unit(&self.backend.layout, group),
+        )
+    }
+
     pub(super) fn sparse_driver(&mut self, index: usize, stmt: &Stmt) -> Option<Exec> {
         if !matches!(stmt, Stmt::Assign(..) | Stmt::Parallel(_)) {
             return None;

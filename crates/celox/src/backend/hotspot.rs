@@ -158,10 +158,10 @@ fn driver_warmup(drivers: usize) -> u16 {
         .max(MIN_DRIVER_CALLS)
 }
 
-// A wide assignment cannot use the scalar compiler. Its interpreter
-// allocates intermediate values for each operation. Amortize a worker
+// Wide assignments and feedback loops cannot use the scalar compiler.
+// They allocate intermediates on each visit. Amortize a worker
 // request over fewer visits, retaining the large-design scaling.
-fn wide_driver_warmup(drivers: usize) -> u16 {
+fn expensive_driver_warmup(drivers: usize) -> u16 {
     driver_warmup(drivers).div_ceil(32)
 }
 
@@ -753,7 +753,7 @@ impl HotspotRuntime {
     pub(crate) fn run_driver(
         &mut self,
         id: usize,
-        wide: bool,
+        expensive: bool,
         memory: &mut [u64],
         #[cfg(target_arch = "x86_64")] scalar: impl FnOnce() -> Option<HotspotCode>,
         lower: impl FnOnce() -> Option<ExecutionUnit<RegionedAbsoluteAddr>>,
@@ -768,8 +768,8 @@ impl HotspotRuntime {
             Driver::Warming(remaining) => {
                 // Inspect only selected drivers. Do not walk the entire
                 // statement list when installing the sparse plan.
-                if wide {
-                    *remaining = (*remaining).min(wide_driver_warmup(count));
+                if expensive {
+                    *remaining = (*remaining).min(expensive_driver_warmup(count));
                 }
                 #[cfg(target_arch = "x86_64")]
                 if *remaining == self.scalar_at
@@ -1275,9 +1275,9 @@ mod tests {
                     .is_none()
             );
         };
-        assert_eq!(wide_driver_warmup(2), 16);
-        assert_eq!(wide_driver_warmup(65_537), 17);
-        for _ in 1..wide_driver_warmup(2) {
+        assert_eq!(expensive_driver_warmup(2), 16);
+        assert_eq!(expensive_driver_warmup(65_537), 17);
+        for _ in 1..expensive_driver_warmup(2) {
             select(&mut runtime, 0);
             select(&mut runtime, 1);
         }
