@@ -4833,7 +4833,7 @@ fn direct_sparse_clock_reuses_samples_and_rechecks_overridden_outputs() {
         let Phase::Interpreting(Some(interp)) = &sim.simulator.backend.phase else {
             panic!("expected sparse scheduler")
         };
-        if interp.skipped_clock_words() > 1 {
+        if interp.scalar_edges() > 0 && interp.skipped_clock_words() > 1 {
             break;
         }
         assert!(

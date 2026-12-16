@@ -210,6 +210,9 @@ impl LayoutSource<AbsoluteAddr> for Storage<'_> {
 pub(super) struct Domain {
     body: Arc<Vec<Stmt>>,
     pending: Vec<Write>,
+    // Complete ordered NBA batches, one per group, including sampled
+    // dynamic destinations. Allocate them only on a sparse timed edge.
+    retained: Vec<Vec<Write>>,
     sampled: ClockSample,
     #[cfg(hotspot_jit)]
     edge: Option<Box<jit::Edge>>,
@@ -222,6 +225,7 @@ pub(super) struct Domain {
 enum ClockSample {
     Idle,
     Writes,
+    Retained,
     #[cfg(hotspot_jit)]
     Native,
 }
@@ -581,6 +585,7 @@ impl InterpBackend {
             domains.push(Domain {
                 body: Arc::default(),
                 pending: Vec::new(),
+                retained: Vec::new(),
                 sampled: ClockSample::Idle,
                 #[cfg(hotspot_jit)]
                 edge: None,
@@ -1076,8 +1081,9 @@ impl InterpBackend {
             &signals,
             &observer,
             &backend,
+            &domains,
             #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
-            jit.as_ref().map(|source| (domains.as_slice(), source)),
+            jit.as_ref(),
         );
         backend.direct = Some(Box::new(Program {
             #[cfg(hotspot_jit)]
@@ -3023,7 +3029,6 @@ impl Program {
             // Until the transition is ready, execute the direct statements.
             // Calling sample here could queue a second, split plan between
             // submitting a combined plan and installing its code.
-            self.cache.sample(id);
             self.domains[id].sampled = ClockSample::Writes;
             self.sample_body(backend, id)?;
         }
@@ -3039,6 +3044,11 @@ impl Program {
             let prior = match domain.sampled {
                 ClockSample::Idle => unreachable!(),
                 ClockSample::Writes => Batch::Writes(std::mem::take(&mut domain.pending)),
+                // An older edge can be published after any destination
+                // has changed. Preserve its skipped groups as well.
+                ClockSample::Retained => {
+                    Batch::Writes(domain.retained.iter().flatten().cloned().collect())
+                }
                 #[cfg(hotspot_jit)]
                 ClockSample::Native => Batch::Native(domain.edge.as_ref().unwrap().save(backend)),
             };
@@ -3050,7 +3060,6 @@ impl Program {
             self.cache.sample(id);
             return result;
         }
-        self.cache.sample(id);
         self.sample_body(backend, id)
     }
 
@@ -3071,15 +3080,39 @@ impl Program {
             signed_random: None,
         };
         let domain = &mut self.domains[id];
-        for s in domain.body.iter() {
-            eval.statement(s, Some(&mut domain.pending))?;
+        let count = domain.body.len().div_ceil(comb_cache::GROUP);
+        if domain.superseded.is_empty()
+            && domain.pending.is_empty()
+            && let Some(groups) = self.cache.sample_groups(id, &eval.backend.memory, count)
+        {
+            if domain.retained.is_empty() {
+                domain.retained.resize_with(count, Vec::new);
+            }
+            for i in groups {
+                let writes = &mut domain.retained[i];
+                writes.clear();
+                let start = i * comb_cache::GROUP;
+                let end = (start + comb_cache::GROUP).min(domain.body.len());
+                for s in &domain.body[start..end] {
+                    eval.statement(s, Some(writes))?;
+                }
+            }
+            domain.sampled = ClockSample::Retained;
+        } else {
+            for s in domain.body.iter() {
+                eval.statement(s, Some(&mut domain.pending))?;
+            }
         }
+        // Record blocking writes after the mask selection has flushed
+        // earlier changes, just as a compiled sample does.
+        self.cache.sample(id);
         Ok(())
     }
 
     pub(super) fn publish(&mut self, backend: &mut InterpBackend, id: usize) -> Exec {
         let domain = &mut self.domains[id];
         let older = domain.superseded.pop_front();
+        let retained = older.is_none() && domain.sampled == ClockSample::Retained;
         #[cfg(hotspot_jit)]
         if let Some(Batch::Native(mut saved)) = older {
             return domain
@@ -3102,7 +3135,6 @@ impl Program {
                 );
             }
         }
-        self.cache.domain(id);
         let mut eval = Eval {
             index_values: Vec::new(),
             fixed_source: None,
@@ -3118,6 +3150,18 @@ impl Program {
             random: None,
             signed_random: None,
         };
+        if retained {
+            for i in self
+                .cache
+                .publish_groups(id, &eval.backend.memory, domain.retained.len())
+            {
+                for write in &domain.retained[i] {
+                    eval.apply(write.clone());
+                }
+            }
+            return Ok(());
+        }
+        self.cache.domain(id);
         if let Some(Batch::Writes(batch)) = older {
             for write in batch {
                 eval.apply(write);
