@@ -94,6 +94,8 @@ pub struct ResolvedSchedule<B: SimBackend> {
     /// Each counter that triggers a domain: the counter, the event id, and
     /// where its last seen value is kept ([`ProcessState::domain_counters`]).
     pub(crate) counted_triggers: Vec<CountedTrigger>,
+    /// A short byte range covering all the trigger counters, when dense.
+    pub(crate) counter_bytes: Option<std::ops::Range<usize>>,
     /// Occurrence probes by the offset of their signal.
     pub(crate) probes_by_offset: FxHashMap<usize, Vec<ProbeRefs>>,
     /// Whether any process has a nonblocking site with a pending flag.
@@ -276,6 +278,17 @@ fn event_bytes(events: &[(usize, u8, usize)]) -> Option<std::ops::Range<usize>> 
         .enumerate()
         .all(|(i, &(offset, mask, id))| mask == 1 && offset == start + i * 2 && id == i)
         .then_some(start..end)
+}
+
+fn counter_bytes(triggers: &[CountedTrigger]) -> Option<std::ops::Range<usize>> {
+    // A range comparison pays for larger scans of adjacent counters.
+    // Allow a four-state mask and one word of padding per counter.
+    if triggers.len() < 8 {
+        return None;
+    }
+    let start = triggers.iter().map(|t| t.offset).min()?;
+    let end = triggers.iter().map(|t| t.offset).max()?.checked_add(4)?;
+    (end - start <= triggers.len().checked_mul(12)?).then_some(start..end)
 }
 
 impl<B: SimBackend> ResolvedSchedule<B> {
@@ -624,7 +637,7 @@ impl<B: SimBackend> ResolvedSchedule<B> {
             .enumerate()
             .map(|(index, counted)| (counted.refs.signal.offset, index))
             .collect();
-        let counted_triggers = counted
+        let counted_triggers: Vec<_> = counted
             .iter()
             .enumerate()
             .flat_map(|(index, counted)| {
@@ -694,6 +707,7 @@ impl<B: SimBackend> ResolvedSchedule<B> {
             gated_writes,
             counted,
             counted_by_offset,
+            counter_bytes: counter_bytes(&counted_triggers),
             counted_triggers,
             probes_by_offset,
             has_named_waits: model
@@ -939,6 +953,21 @@ pub fn host_watch<B: SimBackend>(backend: &B, model: &ScheduleModel<AbsoluteAddr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counter_range_covers_unaligned_and_aliased_words_but_skips_sparse_scans() {
+        let mut triggers = [5, 45, 29, 29, 13, 21, 37, 53].map(|offset| super::CountedTrigger {
+            offset,
+            id: 0,
+            seen: (0, 0),
+        });
+        assert_eq!(super::counter_bytes(&triggers[..7]), None);
+        assert_eq!(super::counter_bytes(&triggers), Some(5..57));
+        triggers[1].offset = 101;
+        assert_eq!(super::counter_bytes(&triggers), None);
+        triggers[1].offset = usize::MAX;
+        assert_eq!(super::counter_bytes(&triggers), None);
+    }
 
     #[test]
     fn event_bytes_require_distinct_pairs_in_baseline_order() {

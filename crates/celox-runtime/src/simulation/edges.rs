@@ -137,6 +137,15 @@ impl<B: SimBackend> SimulationState<B> {
     // Scan with one shared view until a write is necessary. Marking a
     // trigger may mutate backend storage, so renew the view after each hit.
     fn mark_moved_counters(&mut self, backend: &mut B, mut mark: impl FnMut(usize)) {
+        if let Some(range) = &self.model.counter_bytes {
+            let state = crate::timing::StateView::new(backend);
+            let current = state.bytes_at(range.start, range.len());
+            if current == self.quiet_counters {
+                return;
+            }
+            self.quiet_counters.clear();
+            self.quiet_counters.extend_from_slice(current);
+        }
         let mut triggers = self.model.counted_triggers.iter();
         while !triggers.as_slice().is_empty() {
             let state = crate::timing::StateView::new(backend);
@@ -151,6 +160,9 @@ impl<B: SimBackend> SimulationState<B> {
                 true
             });
             if let Some(trigger) = changed {
+                // A mark can change storage seen later in this scan.
+                // Only a pass without any marks certifies the snapshot.
+                self.quiet_counters.clear();
                 backend.mark_triggered_bit(trigger.id);
                 mark(trigger.id);
             }
