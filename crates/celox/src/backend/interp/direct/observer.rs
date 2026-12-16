@@ -43,6 +43,113 @@ pub(super) struct Observer {
     slices: HashMap<usize, Vec<SliceCounter<SignalRef>>>,
 }
 
+// A host read or declaration initializer can settle continuous drivers
+// before timed level controls arm. Record whether this first settle has
+// happened in the image so a checkpoint on either side can restore it.
+pub(super) struct InitialWaits<A> {
+    pub(super) settled: A,
+    terms: Vec<(usize, usize)>,
+}
+
+pub(super) fn initial_waits(
+    processes: &[Process],
+    addresses: &[AbsoluteAddr],
+    design: &mut RuntimeDesign,
+    schema: &RuntimeSchema<AbsoluteAddr>,
+) -> Option<InitialWaits<AbsoluteAddr>> {
+    let mut terms = Vec::new();
+    for (id, p) in processes.iter().enumerate() {
+        if !p.repeats
+            || p.program.is_some()
+            || p.frame.is_some()
+            || p.deadline.is_some()
+            || p.assertion
+            || p.kind != celox_design::ProcessKind::Regular
+        {
+            continue;
+        }
+        // Only baseline samples can precede the event control. The body
+        // will take the next samples when it loops back to that control.
+        let first = p
+            .actions
+            .iter()
+            .find(|a| !matches!(a, Action::Sample(_, e) if comb_cache::pure(e)));
+        if !matches!(first, Some(Action::Wait(0))) {
+            continue;
+        }
+        for &(input, kind) in &p.waits[0] {
+            if kind == CounterKind::Changes && schema.comb_writes.contains(&addresses[input]) {
+                terms.push((id, input));
+            }
+        }
+    }
+    (!terms.is_empty()).then(|| InitialWaits {
+        settled: design.allocate_testbench_slot(1, false),
+        terms,
+    })
+}
+
+impl InitialWaits<AbsoluteAddr> {
+    pub(super) fn resolve(self, backend: &InterpBackend) -> InitialWaits<SignalRef> {
+        InitialWaits {
+            settled: backend.resolve_signal(&self.settled),
+            terms: self.terms,
+        }
+    }
+}
+
+// An undriven Z and an initial all-X drive both lack a resolved bit.
+// Keep partially known baselines so a change to any other bit still
+// counts. Later events use the normal X/Z counters.
+fn initial_value(backend: &InterpBackend, signal: SignalRef) -> Option<SampledValue> {
+    #[cfg(target_endian = "little")]
+    if let Some((bits, mask)) = read_lane(backend, signal, 0, signal.width) {
+        return (mask != narrow_mask(signal.width)).then_some(SampledValue::Word(bits, mask));
+    }
+    let (bits, mask) = backend.get_four_state(signal);
+    (mask != low_mask(signal.width))
+        .then(|| SampledValue::Wide(SIRValue::new_four_state(bits, mask)))
+}
+
+impl Program {
+    #[cold]
+    pub(super) fn first_settle(&mut self, backend: &mut InterpBackend) -> Exec {
+        let waits = self.initial_waits.as_ref().unwrap();
+        let settled = waits.settled;
+        let mut pending = Vec::with_capacity(waits.terms.len());
+        for terms in waits.terms.chunk_by(|a, b| a.0 == b.0) {
+            let kernel = &self.kernels[terms[0].0];
+            if backend.get_as::<u16>(kernel.resume) != 0 {
+                continue;
+            }
+            // A selection or other expression waits on a synthetic signal.
+            // Arm it against the declaration values, just as the process
+            // would do on entry. Initializing the slot is not an event.
+            let mut eval = self.process_eval(backend, kernel);
+            for action in &kernel.process.actions {
+                let Action::Sample(i, expr) = action else {
+                    break;
+                };
+                let value = eval.expr(expr)?;
+                eval.store_signal(eval.signals[*i], value);
+            }
+            for &(id, i) in terms {
+                pending.push((id, i, initial_value(backend, self.signals[i])));
+            }
+        }
+        self.settle(backend)?;
+        for (id, i, baseline) in pending {
+            if initial_value(backend, self.signals[i]) != baseline {
+                // The first continuation enters the body following Wait(0).
+                // The scheduler still runs it once in normal active order.
+                backend.set(self.kernels[id].resume, 1u16);
+            }
+        }
+        backend.set(settled, 1u8);
+        Ok(())
+    }
+}
+
 pub(super) fn declare(
     comb: &[Stmt],
     domains: &[Domain],
