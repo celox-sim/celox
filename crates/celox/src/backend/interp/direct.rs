@@ -3078,7 +3078,7 @@ impl Program {
         }
         domain.sampled = ClockSample::Writes;
         #[cfg(hotspot_jit)]
-        if let Some(result) = backend.dispatch_direct(self, EntryKey::EvalOnly(id)) {
+        if let Some(result) = backend.sample_direct(self, id) {
             self.cache.sample(id);
             return result;
         }
