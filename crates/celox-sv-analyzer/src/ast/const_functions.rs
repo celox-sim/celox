@@ -707,18 +707,13 @@ pub(super) fn constant_call_names<'a>(
     let mut names = HashSet::default();
     // Of each function declared in the sources, by its name, the names its
     // body calls.
-    let mut bodies: HashMap<String, HashSet<String>> = HashMap::default();
-    // The names the bodies name alone, which call a function that needs no
-    // arguments (13.5.5) of the name, if there is one.
-    let mut bare_bodies: HashMap<String, HashSet<String>> = HashMap::default();
-    let mut without_arguments: HashSet<String> = HashSet::default();
-    // The names alone the scan counts in constant parts of code that runs
-    // at simulation time, which call a function that needs no arguments of
-    // the name, if there is one.
-    let mut bare_calls: Vec<String> = Vec::new();
-    for tree in trees {
+    let mut bodies: HashMap<&str, HashSet<&str>> = HashMap::default();
+    // A call by name alone may refer to a function declared in a later
+    // file. Find all such names before scanning expressions (13.5.5).
+    let trees: Vec<_> = trees.collect();
+    let mut without_arguments: HashSet<&str> = HashSet::default();
+    for tree in &trees {
         let native = tree.declarations();
-        let constant = super::validation::Facts::of(tree).constant_nodes();
         without_arguments.extend(
             native
                 .subroutines
@@ -738,24 +733,33 @@ pub(super) fn constant_call_names<'a>(
                         )
                         .all(|port| port.default.is_some())
                 })
-                .map(|subroutine| instances::normalize_identifier(&subroutine.name.spelling)),
+                .map(|subroutine| instances::identifier_key(&subroutine.name.spelling)),
         );
+    }
+    for tree in trees {
+        let native = tree.declarations();
+        let constant = super::validation::Facts::of(tree).constant_nodes();
         // A method of an object is no constant function (13.4.3): only a
         // function of a scope, by its name or through `::`, is.
         let callee = |id| match &native
             .expression(super::expression_binding::ungroup(id, native))
             .kind
         {
-            ExprKind::Name(name) => Some(instances::normalize_identifier(&name.spelling)),
+            ExprKind::Name(name) => Some(instances::identifier_key(&name.spelling)),
             ExprKind::Member {
                 separator, name, ..
-            } if separator == "::" => Some(instances::normalize_identifier(&name.spelling)),
+            } if separator == "::" => Some(instances::identifier_key(&name.spelling)),
             _ => None,
         };
         // Each call, with whether it is a constant value itself, and whether
         // it is a name alone: a function with defaults for all its formals
         // may be called by its name (13.5.5).
-        let calls: Vec<(celox_sv_syntax::TokenRange, String, bool, bool)> = native
+        // A bare name that cannot call a function never adds a
+        // call-graph edge. Preserve explicit constant nodes and names
+        // outside runtime code, even if they have no declaration here.
+        // For the latter only the union of the runtime ranges matters.
+        let mut bare_values = Vec::new();
+        let calls: Vec<(celox_sv_syntax::TokenRange, &str, bool, bool)> = native
             .expression_nodes()
             .filter_map(|(id, expression)| match &expression.kind {
                 ExprKind::Call {
@@ -768,7 +772,7 @@ pub(super) fn constant_call_names<'a>(
                 )),
                 ExprKind::Name(name) => Some((
                     expression.tokens,
-                    instances::normalize_identifier(&name.spelling),
+                    instances::identifier_key(&name.spelling),
                     constant.contains(&id),
                     true,
                 )),
@@ -778,13 +782,28 @@ pub(super) fn constant_call_names<'a>(
                     separator, name, ..
                 } if separator == "::" => Some((
                     expression.tokens,
-                    instances::normalize_identifier(&name.spelling),
+                    instances::identifier_key(&name.spelling),
                     constant.contains(&id),
                     true,
                 )),
                 _ => None,
             })
+            .filter(|&(tokens, name, is_constant, bare)| {
+                if !bare || without_arguments.contains(name) {
+                    return true;
+                }
+                if is_constant {
+                    names.insert(name);
+                } else {
+                    bare_values.push((tokens.start, name));
+                }
+                false
+            })
             .collect();
+        // Only build nesting events around possible calls.
+        let mut positions: Vec<usize> = calls.iter().map(|(t, ..)| t.start).collect();
+        positions.sort_unstable();
+        let mut runtime = Vec::new();
         // What runs at simulation time: the subroutines, with the defaults of
         // their formals, the procedural statements, declarations among them,
         // and the initializers of variables, nets and class properties.
@@ -860,6 +879,16 @@ pub(super) fn constant_call_names<'a>(
         }
         let mut events: Vec<(usize, u8, std::cmp::Reverse<usize>, Event)> = Vec::new();
         let mut region = |tokens: celox_sv_syntax::TokenRange, region: Region| {
+            if matches!(
+                region,
+                Region::Statement | Region::Initializer | Region::Subroutine(_) | Region::Solved
+            ) {
+                runtime.push(tokens);
+            }
+            let first = positions.partition_point(|&at| at < tokens.start);
+            if positions.get(first).is_none_or(|&at| at >= tokens.end) {
+                return;
+            }
             events.push((
                 tokens.start,
                 1,
@@ -1193,6 +1222,12 @@ pub(super) fn constant_call_names<'a>(
                 _ => {}
             }
         }
+        let runtime = crate::source_tree::Ranges::new(runtime);
+        for (at, name) in bare_values {
+            if !runtime.covers(at) {
+                names.insert(name);
+            }
+        }
         for (index, (tokens, ..)) in calls.iter().enumerate() {
             events.push((tokens.start, 2, std::cmp::Reverse(0), Event::Call(index)));
         }
@@ -1207,7 +1242,7 @@ pub(super) fn constant_call_names<'a>(
                     }
                 }
                 Event::Call(index) => {
-                    let (_, name, constant, bare) = &calls[index];
+                    let (_, name, constant, bare) = calls[index];
                     // Outside the code that runs at simulation time, in a
                     // constant part of it, or in a select or a system
                     // function argument of a constraint.
@@ -1216,7 +1251,7 @@ pub(super) fn constant_call_names<'a>(
                     for (region, _) in open.iter().rev() {
                         match region {
                             Region::Constant => break,
-                            Region::Query if !*bare => break,
+                            Region::Query if !bare => break,
                             Region::Query => {}
                             Region::QueryDimension => break,
                             Region::ConstantInSolved => in_constant = true,
@@ -1230,59 +1265,30 @@ pub(super) fn constant_call_names<'a>(
                             }
                         }
                     }
-                    if *constant || counted {
-                        // A name alone in a constant part of code that runs
-                        // at simulation time calls a function only if one
-                        // of the name needs no arguments (13.5.5), which all
-                        // the sources tell; otherwise it names a value.
-                        let runtime = open.iter().any(|(region, _)| {
-                            matches!(
-                                region,
-                                Region::Statement
-                                    | Region::Initializer
-                                    | Region::Subroutine(_)
-                                    | Region::Solved
-                            )
-                        });
-                        if *bare && runtime && !*constant {
-                            bare_calls.push(name.clone());
-                        } else {
-                            names.insert(name.clone());
-                        }
+                    if constant || counted {
+                        names.insert(name);
                     }
                     if let Some(subroutine) = open.iter().rev().find_map(|(region, _)| match region
                     {
                         Region::Subroutine(subroutine) => Some(*subroutine),
                         _ => None,
                     }) {
-                        if *bare { &mut bare_bodies } else { &mut bodies }
-                            .entry(instances::normalize_identifier(
+                        bodies
+                            .entry(instances::identifier_key(
                                 &native.subroutines[subroutine].name.spelling,
                             ))
                             .or_default()
-                            .insert(name.clone());
+                            .insert(name);
                     }
                 }
             }
         }
     }
-    names.extend(
-        bare_calls
-            .into_iter()
-            .filter(|name| without_arguments.contains(name)),
-    );
-    for (function, named) in bare_bodies {
-        bodies.entry(function).or_default().extend(
-            named
-                .into_iter()
-                .filter(|name| without_arguments.contains(name)),
-        );
-    }
-    let mut pending: Vec<String> = names.iter().cloned().collect();
+    let mut pending: Vec<_> = names.iter().copied().collect();
     while let Some(name) = pending.pop() {
-        for called in bodies.get(&name).into_iter().flatten() {
-            if names.insert(called.clone()) {
-                pending.push(called.clone());
+        for &called in bodies.get(name).into_iter().flatten() {
+            if names.insert(called) {
+                pending.push(called);
             }
         }
     }
@@ -1290,7 +1296,7 @@ pub(super) fn constant_call_names<'a>(
     if let Some(missed) = SCAN_MISSES.with(|missed| missed.get()) {
         names.remove(missed);
     }
-    names
+    names.into_iter().map(str::to_owned).collect()
 }
 
 /// The error of a constant expression that calls `name`, a function the
@@ -1433,6 +1439,38 @@ mod scan_tests {
         let tree =
             crate::source_tree::parse_source(source, std::path::Path::new("scan.sv")).unwrap();
         super::constant_call_names(std::iter::once(&tree))
+    }
+
+    #[test]
+    fn bare_calls_use_formal_defaults_from_later_sources() {
+        let parse = |source| {
+            crate::source_tree::parse_source(source, std::path::Path::new("scan.sv")).unwrap()
+        };
+        let caller = parse(
+            r"module M;
+                function int outer(); return K::\helper  + K::value; endfunction
+                localparam int WIDTH = outer() + WIDTH_OVERRIDE;
+                initial $display(uncalled);
+            endmodule",
+        );
+        let callee = parse(
+            "class K;
+                static int value;
+                static function int helper(int n = 2); return twice(n); endfunction
+                static function int twice(int n); return 2*n; endfunction
+            endclass",
+        );
+        let names = super::constant_call_names([&caller, &callee].into_iter());
+        assert_eq!(
+            names,
+            super::constant_call_names([&callee, &caller].into_iter())
+        );
+        for name in ["outer", "helper", "twice", "WIDTH_OVERRIDE"] {
+            assert!(names.contains(name), "{name}");
+        }
+        for name in ["value", "uncalled", "n"] {
+            assert!(!names.contains(name), "{name}");
+        }
     }
 
     #[test]
