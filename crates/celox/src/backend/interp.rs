@@ -2097,6 +2097,7 @@ impl InterpBackend {
             functions,
             handles,
             id_to_addr,
+            0,
         )?;
         backend.eval_comb_units = eval_comb_units;
         backend.updates = updates;
@@ -2113,6 +2114,7 @@ impl InterpBackend {
         functions: Functions,
         handles: HashMap<AbsoluteAddr, celox_sir::EventEntries<InterpEventRef>>,
         id_to_addr: Vec<AbsoluteAddr>,
+        spare_words: usize,
     ) -> Result<Self, SimulatorError> {
         let four_state = options.four_state;
         let id_to_event = id_to_addr
@@ -2170,7 +2172,7 @@ impl InterpBackend {
         }
 
         let num_u64 = layout.merged_total_size.div_ceil(8);
-        let mut memory = MemoryImage::zeroed(num_u64);
+        let mut memory = MemoryImage::zeroed_with_spare(num_u64, spare_words);
         let runtime_event_buffer =
             Arc::new(RuntimeEventBuffer::new(layout.runtime_event_buffer_size));
         let comb_capture_enabled = vec![0u8; layout.runtime_event_site_layouts.len().max(1)];
