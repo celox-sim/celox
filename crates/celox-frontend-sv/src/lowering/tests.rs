@@ -822,11 +822,18 @@ fn independent_discovery_publishes_the_same_timed_plan_in_source_order() {
     let mut names = Vec::new();
     for n in 0..11 {
         let width = if n % 3 == 0 { 6 } else { n + 1 };
+        let generated = match n {
+            7 => "for (genvar i=0; i<2; ++i) begin: g wire local_clk = clk; end",
+            10 => {
+                "generate for (genvar i=0; i<3; ++i) begin: g wire local_clk = clk; end endgenerate"
+            }
+            _ => "",
+        };
         write!(
             modules,
             "module M{n}(input logic clk, output logic [{width}:0] q);
             logic [{width}:0] r[0:3]; always @(posedge clk) begin
-              r[0] <= q; q <= r[0] + 1; end endmodule "
+              r[0] <= q; q <= r[0] + 1; end {generated} endmodule "
         )
         .unwrap();
         write!(
@@ -838,6 +845,11 @@ fn independent_discovery_publishes_the_same_timed_plan_in_source_order() {
     }
     source.push_str("endmodule ");
     source.push_str(&modules);
+    let parsed = sv::ParsedSource::parse(&source, Path::new("siblings.sv")).unwrap();
+    assert_eq!(parsed.module_workload("M0").0, 0);
+    assert_eq!(parsed.module_workload("M7").0, 1);
+    assert_eq!(parsed.module_workload("M10").0, 1);
+    assert_eq!(parsed.module_workload("Missing"), (0, 0));
     let compile = |source: &str, workers| {
         INDEPENDENT.set(Some(Vec::new()));
         let mut warnings = Vec::new();
