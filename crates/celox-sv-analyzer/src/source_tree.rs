@@ -362,72 +362,74 @@ fn later_module_declarations(
     tokens: &[celox_sv_syntax::Token],
     declared: &mut fxhash::FxHashSet<String>,
 ) -> (Vec<std::ops::Range<usize>>, Vec<String>) {
-    let significant: Vec<usize> = tokens
-        .iter()
-        .enumerate()
-        .filter(|(_, token)| !token.is_trivia())
-        .map(|(index, _)| index)
-        .collect();
-    let text = |position: usize| {
-        significant
-            .get(position)
-            .map(|&index| tokens[index].text.as_str())
+    // Walk module boundaries in token order without allocating a second
+    // index of every non-trivia token in the compilation unit.
+    let next = |from: usize| {
+        tokens[from..]
+            .iter()
+            .position(|t| !t.is_trivia())
+            .map(|i| i + from)
     };
+    let prev = |end: usize| tokens[..end].iter().rposition(|t| !t.is_trivia());
+    let text = |i: usize| tokens[i].text.as_str();
+    let mut boundaries = tokens.iter().enumerate().filter_map(|(i, token)| {
+        (!token.is_trivia()
+            && matches!(token.text.as_str(), "module" | "macromodule" | "endmodule"))
+        .then_some(i)
+    });
     let mut dropped = Vec::new();
     let mut names = Vec::new();
-    let mut position = 0;
-    while position < significant.len() {
-        let keyword = matches!(text(position), Some("module" | "macromodule"));
-        if !keyword || (position > 0 && text(position - 1) == Some("extern")) {
-            position += 1;
+    let mut after_label = 0;
+    while let Some(start) = boundaries.next() {
+        if start < after_label
+            || text(start) == "endmodule"
+            || prev(start).is_some_and(|i| text(i) == "extern")
+        {
             continue;
         }
-        let mut name_at = position + 1;
-        if matches!(text(name_at), Some("static" | "automatic")) {
-            name_at += 1;
+        let Some(mut at) = next(start + 1) else { break };
+        if matches!(text(at), "static" | "automatic") {
+            let Some(id) = next(at + 1) else { break };
+            at = id;
         }
-        let Some(name) = text(name_at).map(str::to_owned) else {
+        let name = text(at);
+        // Consume the matching endmodule, past any nested declarations.
+        let mut depth = 1usize;
+        let Some(mut end) = boundaries.find(|&i| {
+            if text(i) == "endmodule" {
+                depth -= 1;
+            } else {
+                depth += 1;
+            }
+            depth == 0
+        }) else {
             break;
         };
-        // The matching `endmodule`, past nested module declarations.
-        let mut depth = 0usize;
-        let mut end = position;
-        while end < significant.len() {
-            match text(end) {
-                Some("module" | "macromodule") => depth += 1,
-                Some("endmodule") => {
-                    depth -= 1;
-                    if depth == 0 {
-                        break;
-                    }
-                }
-                _ => {}
-            }
-            end += 1;
+        if let Some(colon) = next(end + 1)
+            && text(colon) == ":"
+        {
+            end = next(colon + 1).unwrap_or(colon);
         }
-        if end >= significant.len() {
-            break;
-        }
-        // An end label, `endmodule : name`.
-        if text(end + 1) == Some(":") {
-            end += 2;
-        }
+        after_label = end + 1;
         // `\M ` and `M` name the same module (IEEE 1800-2023 5.6.1).
-        if !declared.insert(crate::ast::instances::normalize_identifier(&name)) {
-            // The attribute instances in front of the declaration belong to
-            // it (A.1.2, 5.12) and go with it.
-            let mut start = position;
-            while start > 0 && text(start - 1) == Some("*)") {
-                let Some(open) = (0..start - 1).rev().find(|&at| text(at) == Some("(*")) else {
+        if !declared.insert(crate::ast::instances::normalize_identifier(name)) {
+            // Drop all attribute instances attached to this declaration
+            // as well (A.1.2, 5.12).
+            let mut first = start;
+            while let Some(stop) = prev(first)
+                && text(stop) == "*)"
+            {
+                let Some(open) = tokens[..stop]
+                    .iter()
+                    .rposition(|t| !t.is_trivia() && t.text == "(*")
+                else {
                     break;
                 };
-                start = open;
+                first = open;
             }
-            let last = significant[end.min(significant.len() - 1)];
-            dropped.push(significant[start]..last + 1);
-            names.push(name);
+            dropped.push(first..after_label);
+            names.push(name.to_owned());
         }
-        position = end + 1;
     }
     (dropped, names)
 }

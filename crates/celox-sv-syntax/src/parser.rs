@@ -129,12 +129,24 @@ impl Declarations {
     }
 
     pub fn from_tokens(sources: SourceMap, mut tokens: Vec<Token>) -> Result<Self> {
-        keywords::escape_unreserved_keywords(&mut tokens);
-        let indices = tokens
-            .iter()
-            .enumerate()
-            .filter_map(|(i, t)| (!t.is_trivia()).then_some(i))
-            .collect();
+        // Neither keyword escaping nor UDP discovery can change which
+        // tokens are trivia. Only revisit the stream if their markers occur.
+        let mut has_keywords = false;
+        let mut has_primitive = false;
+        let mut indices = Vec::with_capacity(tokens.len());
+        for (i, token) in tokens.iter().enumerate() {
+            if !token.is_trivia() {
+                indices.push(i);
+                match token.text.as_str() {
+                    "begin_keywords" => has_keywords = true,
+                    "primitive" => has_primitive = true,
+                    _ => {}
+                }
+            }
+        }
+        if has_keywords {
+            keywords::escape_unreserved_keywords(&mut tokens);
+        }
         let mut parser = Parser {
             sources: &sources,
             tokens: &tokens,
@@ -186,7 +198,9 @@ impl Declarations {
             checker_headers: Vec::new(),
             checker_edges: fxhash::FxHashMap::default(),
         };
-        parser.primitive_names = parser.primitive_names();
+        if has_primitive {
+            parser.primitive_names = parser.primitive_names();
+        }
         let mut units = parser.units()?;
         parser.expand_checkers(&mut units)?;
         let source_items = parser.source_items;

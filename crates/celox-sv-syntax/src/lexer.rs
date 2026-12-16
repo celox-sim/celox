@@ -113,16 +113,27 @@ fn lex_with_context(
     mut directive: impl FnMut(usize),
 ) -> Result<Vec<Token>, Error> {
     let source = &sources.file(file).text;
-    // Large generated files contain hundreds of thousands of tokens. A
-    // count-only pass avoids copying the whole array during growth and
-    // doesn't over-reserve for comments, strings or whitespace.
+    // Size the token buffer exactly for large sources. Keep the scan's
+    // boundaries and kinds instead of recognizing every token twice. A
+    // token always has nonzero length, so zero can refer to a long token.
+    let mut spans = Vec::new();
+    let mut long = Vec::new();
     let capacity = if !macro_quote && source.len() >= 256 * 1024 {
-        check(sources, file)?
+        spans.reserve((source.len() / 4).min(1 << 20));
+        scan(sources, file, false, |kind, start, end| {
+            let len = end - start;
+            let short = u8::try_from(len).unwrap_or_else(|_| {
+                long.push(len);
+                0
+            });
+            spans.push((kind, short));
+        })?;
+        spans.len()
     } else {
         (source.len() / 2).min(16_384)
     };
     let mut tokens = Vec::with_capacity(capacity);
-    scan(sources, file, macro_quote, |kind, start, at| {
+    let mut emit = |kind, start: usize, at: usize| {
         if source.as_bytes()[start] == b'`' {
             directive(tokens.len());
         }
@@ -140,7 +151,23 @@ fn lex_with_context(
             contributors: Vec::new(),
             disabled_macros: Default::default(),
         });
-    })?;
+    };
+    if spans.is_empty() {
+        scan(sources, file, macro_quote, emit)?;
+    } else {
+        let mut long = long.into_iter();
+        let mut start = 0;
+        for (kind, short) in spans {
+            let len = if short == 0 {
+                long.next().expect("recorded long token")
+            } else {
+                usize::from(short)
+            };
+            emit(kind, start, start + len);
+            start += len;
+        }
+        debug_assert_eq!(start, source.len());
+    }
     Ok(tokens)
 }
 
@@ -471,6 +498,36 @@ fn error(sources: &SourceMap, file: FileId, at: usize, message: &str) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_lexer_retains_long_spans_and_directive_positions() {
+        let source = format!(
+            "/* {} */\r\n`timescale 1ns/1ps\nmodule {}; wire {}; endmodule\n`resetall\n",
+            "λ`".repeat(90_000),
+            "a".repeat(255),
+            "b".repeat(256)
+        );
+        let mut sources = SourceMap::default();
+        let file = sources.add(std::path::Path::new("large.sv"), source.as_str());
+        let (tokens, directives) = for_parser(&sources, file).unwrap();
+        let mut i = 0;
+        scan(&sources, file, false, |kind, start, end| {
+            let token = &tokens[i];
+            assert_eq!(token.kind, kind);
+            assert_eq!(token.text, source[start..end]);
+            assert_eq!(token.origin.spelling, Span { file, start, end });
+            i += 1;
+        })
+        .unwrap();
+        assert_eq!(i, tokens.len());
+        assert_eq!(
+            directives
+                .iter()
+                .map(|&i| tokens[i + 1].text.as_str())
+                .collect::<Vec<_>>(),
+            ["timescale", "resetall"]
+        );
+    }
 
     #[test]
     fn lossless_tokens_have_original_utf8_byte_locations() {

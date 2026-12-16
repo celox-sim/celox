@@ -124,3 +124,26 @@ fn native_global_functions_remain_visible_after_the_using_module() {
     let ir = crate::analyze::analyze_source(Source::from_syntax(&tree).unwrap()).unwrap();
     assert_eq!(ir.modules()[0].parameters()[0].resolved_value(), Some(6));
 }
+
+#[test]
+fn later_module_declarations_keep_prototypes_and_skip_nested_names() {
+    let code = r"extern module T();
+        module static T; endmodule : T
+        (* a *) /* between */ (* b *) macromodule automatic \T ;
+        module Inner; endmodule endmodule : \T
+        module Inner; endmodule";
+    let mut pp = celox_sv_syntax::Preprocessor::new(Default::default());
+    let tokens = pp
+        .parser_tokens(code, std::path::Path::new("duplicates.sv"))
+        .unwrap();
+    let mut declared = fxhash::FxHashSet::default();
+    let (ranges, names) = crate::source_tree::later_module_declarations(&tokens, &mut declared);
+    assert_eq!(names, [r"\T"]);
+    assert_eq!(ranges.len(), 1);
+    let dropped = &tokens[ranges[0].clone()];
+    assert_eq!(dropped.first().unwrap().text, "(*");
+    assert_eq!(dropped.last().unwrap().text, r"\T");
+    assert_eq!(dropped.iter().filter(|t| t.text == "endmodule").count(), 2);
+    assert_eq!(declared.len(), 2);
+    assert!(declared.contains("T") && declared.contains("Inner"));
+}
