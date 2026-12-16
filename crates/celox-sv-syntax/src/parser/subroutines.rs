@@ -17,7 +17,7 @@ impl Parser<'_> {
         let word = |at: usize| {
             self.indices
                 .get(at)
-                .map(|index| self.tokens[*index].text.as_str())
+                .map(|index| self.tokens.at(*index).text)
                 .unwrap_or("")
         };
         loop {
@@ -55,7 +55,7 @@ impl Parser<'_> {
             }
             return self.indices.get(at).is_some_and(|index| {
                 matches!(
-                    self.tokens[*index].kind,
+                    self.tokens.at(*index).kind,
                     TokenKind::Identifier | TokenKind::EscapedIdentifier
                 )
             });
@@ -68,7 +68,7 @@ impl Parser<'_> {
             let name = if matches!(self.peek(), "$unit" | "$root") {
                 let token = self.token().unwrap();
                 let name = Name {
-                    spelling: token.text.clone(),
+                    spelling: token.text.to_owned(),
                     origin: token.origin,
                 };
                 self.at += 1;
@@ -370,13 +370,13 @@ impl Parser<'_> {
                 while self
                     .indices
                     .get(cursor)
-                    .is_some_and(|index| self.tokens[*index].text == "(*")
+                    .is_some_and(|index| self.tokens.at(*index).text == "(*")
                 {
                     cursor += 1;
                     while self
                         .indices
                         .get(cursor)
-                        .is_some_and(|index| self.tokens[*index].text != "*)")
+                        .is_some_and(|index| self.tokens.at(*index).text != "*)")
                     {
                         cursor += 1;
                     }
@@ -388,12 +388,12 @@ impl Parser<'_> {
                 let word = self
                     .indices
                     .get(cursor)
-                    .map(|index| self.tokens[*index].text.as_str())
+                    .map(|index| self.tokens.at(*index).text)
                     .unwrap_or("");
                 let next = self
                     .indices
                     .get(cursor + 1)
-                    .map(|index| self.tokens[*index].text.as_str())
+                    .map(|index| self.tokens.at(*index).text)
                     .unwrap_or("");
                 if ports.is_none()
                     && (matches!(word, "input" | "output" | "inout" | "ref")

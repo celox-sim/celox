@@ -576,7 +576,7 @@ impl Parser<'_> {
                     parser
                         .indices
                         .get(parser.at + offset)
-                        .map(|index| &parser.tokens[*index])
+                        .map(|index| parser.tokens.at(*index))
                         .is_some_and(|token| {
                             matches!(
                                 token.kind,
@@ -594,7 +594,7 @@ impl Parser<'_> {
                         let first = if self.peek() == "$unit" {
                             let token = self.token().expect("a `$unit` token");
                             let name = Name {
-                                spelling: token.text.clone(),
+                                spelling: token.text.to_owned(),
                                 origin: token.origin,
                             };
                             self.at += 1;
@@ -663,7 +663,7 @@ impl Parser<'_> {
         let name = if matches!(self.peek(), "$root" | "$unit") {
             let token = self.token().unwrap();
             let name = Name {
-                spelling: token.text.clone(),
+                spelling: token.text.to_owned(),
                 origin: token.origin,
             };
             self.at += 1;
@@ -939,7 +939,7 @@ impl Parser<'_> {
         let word = |at: usize| {
             self.indices
                 .get(at)
-                .map(|index| self.tokens[*index].text.as_str())
+                .map(|index| self.tokens.at(*index).text)
                 .unwrap_or("")
         };
         loop {
@@ -990,7 +990,7 @@ impl Parser<'_> {
             .get(cursor)
             .filter(|index| {
                 matches!(
-                    self.tokens[**index].kind,
+                    self.tokens.at(**index).kind,
                     TokenKind::Identifier | TokenKind::EscapedIdentifier
                 )
             })
@@ -1001,7 +1001,7 @@ impl Parser<'_> {
         let mut stack = Vec::new();
         let mut previous = "";
         for index in &self.indices[self.at..] {
-            let word = self.tokens[*index].text.as_str();
+            let word = self.tokens.at(*index).text;
             if word == ";" && stack.is_empty() {
                 break;
             }
@@ -1029,7 +1029,7 @@ impl Parser<'_> {
         let start = self.at;
         let token = self.token().unwrap();
         let name = Name {
-            spelling: token.text.clone(),
+            spelling: token.text.to_owned(),
             origin: token.origin,
         };
         self.at += 1;

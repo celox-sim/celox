@@ -1556,10 +1556,10 @@ impl Parser<'_> {
     /// Clocking events written alike, `@(posedge clk)` twice.
     fn same_clock(&self, left: TimingControlId, right: TimingControlId) -> bool {
         let words = |id: TimingControlId| {
-            self.tokens[self.timing_controls[id.0].tokens.range()]
-                .iter()
+            self.tokens
+                .range(self.timing_controls[id.0].tokens.range())
                 .filter(|token| !token.is_trivia())
-                .map(|token| token.text.as_str())
+                .map(|token| token.text)
         };
         words(left).eq(words(right))
     }

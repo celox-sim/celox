@@ -76,8 +76,9 @@ impl Parser<'_> {
     fn implicit_nets(&self, unit: &Unit) -> Vec<ScopeNets> {
         let mut header = ScopeItems::default();
         for &imports in &unit.imports {
-            if self.tokens[imports.range()]
-                .iter()
+            if self
+                .tokens
+                .range(imports.range())
                 .any(|token| token.text == "*")
             {
                 header.declared.insert(WILDCARD);
@@ -305,11 +306,11 @@ impl Parser<'_> {
     fn declares(&self, scope: &ScopeItems<'_>, name: &str) -> bool {
         scope.declared.contains(name)
             || scope.opaque.iter().any(|tokens| {
-                self.tokens[tokens.range()].iter().any(|token| {
+                self.tokens.range(tokens.range()).any(|token| {
                     matches!(
                         token.kind,
                         TokenKind::Identifier | TokenKind::EscapedIdentifier
-                    ) && token.text.strip_prefix('\\').unwrap_or(&token.text) == name
+                    ) && token.text.strip_prefix('\\').unwrap_or(token.text) == name
                 })
             })
     }

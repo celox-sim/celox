@@ -26,7 +26,7 @@ impl Parser<'_> {
         let word = |cursor: usize| {
             self.indices
                 .get(cursor)
-                .map(|index| self.tokens[*index].text.as_str())
+                .map(|index| self.tokens.at(*index).text)
                 .unwrap_or("")
         };
         if matches!(word(cursor), "extern" | "pure") {

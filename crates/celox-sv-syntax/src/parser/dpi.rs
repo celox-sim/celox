@@ -6,7 +6,7 @@ impl Parser<'_> {
             && self
                 .indices
                 .get(self.at + 1)
-                .is_some_and(|index| self.tokens[*index].kind == TokenKind::String)
+                .is_some_and(|index| self.tokens.at(*index).kind == TokenKind::String)
     }
 
     pub(super) fn dpi_declaration(&mut self) -> Result<DpiId> {
@@ -18,10 +18,10 @@ impl Parser<'_> {
         let Some(specifier) = self.token().filter(|token| token.kind == TokenKind::String) else {
             return Err(self.error("expected a DPI specifier string"));
         };
-        if !matches!(specifier.text.as_str(), "\"DPI-C\"" | "\"DPI\"") {
+        if !matches!(specifier.text, "\"DPI-C\"" | "\"DPI\"") {
             return Err(self.error("expected `\"DPI-C\"` or `\"DPI\"`"));
         }
-        let specifier = specifier.text.clone();
+        let specifier = specifier.text.to_owned();
         self.at += 1;
         let property = if self.eat("pure") {
             Some(DpiProperty::Pure)
