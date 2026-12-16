@@ -39,12 +39,28 @@ impl PreparedHotspotScheduler {
             },
         )?;
         let base = program.runtime().runtime_schema.extern_functions.len();
-        let shared: Vec<_> = outlined
+        let mut shared: Vec<_> = outlined
             .iter()
             .map(|unit| {
                 share_comb && matches!(&program.sir.updates.observe[..], [comb] if unit == comb)
             })
             .collect();
+        // A kernel run can call an outlined scan or wait body. The generator
+        // adds a caller after its children, so their scratch sizes will be
+        // known when compiling it. Even a body equal to Comb must be private
+        // here: the host may still be compiling its copy.
+        let mut children = Vec::with_capacity(outlined.len());
+        for (index, body) in outlined.iter().enumerate() {
+            let mut called = Vec::new();
+            for child in super::compile_program::scheduler_callees_called(body, base as u32) {
+                if child >= index {
+                    return Err(codegen_message("invalid hotspot scheduler callee order"));
+                }
+                shared[child] = false;
+                called.push(child);
+            }
+            children.push(called);
+        }
         let calls = shared
             .iter()
             .enumerate()
@@ -104,14 +120,33 @@ impl PreparedHotspotScheduler {
             || cancel.is_cancelled(),
         )
         .map_err(hotspot_pipeline_error)?;
-        let mut callees = Vec::with_capacity(outlined.len());
-        for (body, shared) in outlined.into_iter().zip(shared) {
+        let mut callees: Vec<Option<Arc<HotspotCode>>> = Vec::with_capacity(outlined.len());
+        for ((mut body, shared), called) in outlined.into_iter().zip(shared).zip(children) {
             if cancel.is_cancelled() {
                 return Err(crate::backend::compile_cancel::cancelled_error());
             }
             let code = if shared {
                 None
             } else {
+                let mut nested;
+                let options = if called.is_empty() {
+                    options
+                } else {
+                    // Match the entry convention of the actual callee. A
+                    // private region already has the state base installed.
+                    bind_scheduler_callees(&mut body, base as u32, &calls)?;
+                    nested = options.clone();
+                    nested.x86_options =
+                        nested
+                            .x86_options
+                            .with_native_callees(called.iter().map(|&child| {
+                                callees[child]
+                                    .as_ref()
+                                    .expect("private scheduler callee")
+                                    .required_state_size
+                            }));
+                    &nested
+                };
                 Some(Arc::new(HotspotCode::compile_entry(
                     &[body],
                     program.layout(),
