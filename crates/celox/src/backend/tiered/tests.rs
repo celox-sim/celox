@@ -3695,7 +3695,8 @@ fn check_wait_width(high_bit: usize) {
             "bit [7:0] count{i}; initial forever begin @(posedge clk or bus or x); count{i}++; end "
         ));
     }
-    source.push_str("endmodule");
+    source
+        .push_str("bit [7:0] falls; initial forever begin @(negedge clk); falls++; end endmodule");
     let mut sim = crate::Simulation::from_sv_sources(
         vec![(source.as_str(), std::path::Path::new("host_edges.sv"))],
         "Top",
@@ -3745,6 +3746,25 @@ fn check_wait_width(high_bit: usize) {
                     "step {time} process {i}"
                 );
             }
+        }
+        for (step, (data, mask, rises, falls)) in [
+            (0u8, 0u8, 8u8, 2u8),
+            (0, 0, 8, 2), // No new changes since the last observation.
+            (0, 1, 9, 2),
+            (1, 1, 9, 2), // Z and X are both unknown.
+            (0, 0, 9, 3),
+            (1, 0, 10, 3),
+            (1, 1, 10, 4),
+            (1, 0, 11, 4),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            sim.modify(|io| io.set_four_state(clk, data.into(), mask.into()))
+                .unwrap();
+            sim.run_until(step as u64 + 12).unwrap();
+            assert_eq!(sim.get(sim.signal("count65")), rises.into());
+            assert_eq!(sim.get(sim.signal("falls")), falls.into());
         }
         sim.restore(&saved).unwrap();
     }
