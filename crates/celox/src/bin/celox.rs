@@ -635,10 +635,10 @@ fn simulate_sv_inner<B: celox::SimBackend>(
     // Both interpreted execution and the initial tier return to the host
     // every slot. Drain short runs here to avoid cloning the layout and
     // starting a writer before the simulation has warmed up.
-    let inline_slots = match backend {
-        runner::Backend::Interpreter | runner::Backend::Tiered => 8,
-        _ => 0,
-    };
+    let starts_on_host = matches!(
+        backend,
+        runner::Backend::Interpreter | runner::Backend::Tiered
+    );
     let mut steps = 0;
     while !simulation.is_finished()
         && let Some(next) = simulation.next_event_time()
@@ -648,12 +648,25 @@ fn simulate_sv_inner<B: celox::SimBackend>(
         }
         // Without state files to save at time steps, slots run in the
         // compiled scheduler where it can.
-        if steps >= inline_slots
-            && !saves.saves_at_steps()
-            && let Some(run) = run_sv_slots(simulation, max_steps - steps, saves, output)?
-        {
-            steps += run;
-            continue;
+        if (!starts_on_host || steps >= 8) && !saves.saves_at_steps() {
+            let remaining = max_steps - steps;
+            // A process reporting every clock otherwise parks and wakes a
+            // writer at every clock. Start the concurrent drain when the
+            // scheduler can actually run across slot boundaries.
+            if starts_on_host
+                && let Some(run) = simulation.run_slots_until_output(remaining, || {
+                    saves.signal.as_ref().is_some_and(|s| s.pending())
+                })
+            {
+                drain_sv_output(simulation, output, &mut saves.failed)?;
+                steps += run.map_err(|error| error.to_string())?;
+                saves.service_signal(simulation);
+                continue;
+            }
+            if let Some(run) = run_sv_slots(simulation, remaining, saves, output)? {
+                steps += run;
+                continue;
+            }
         }
         saves.before(simulation, next)?;
         let step = simulation.step();

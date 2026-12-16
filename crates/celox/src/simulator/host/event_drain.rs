@@ -118,6 +118,18 @@ impl<B: SimBackend> Simulator<B> {
         Ok(())
     }
 
+    fn events_pending(&self, pending: &PendingRuntimeEvents) -> bool {
+        !pending.events.is_empty()
+            || pending.missed != 0
+            || !pending.deferred.waiting.is_empty()
+            || self.runtime_events.read_seq.load(Ordering::Acquire)
+                != self.runtime_event_write_seq()
+    }
+
+    pub(crate) fn has_runtime_events(&self) -> bool {
+        self.events_pending(&self.pending_host_events.lock().unwrap())
+    }
+
     pub(super) fn collect_formatted_runtime_events(
         &mut self,
         ctx: RuntimeFormatContext<'_>,
@@ -127,12 +139,7 @@ impl<B: SimBackend> Simulator<B> {
         // Most clock boundaries produce no reports. Preserve queued host
         // records, losses and deferred string snapshots, but avoid the
         // collector and formatter when neither queue has any new work.
-        if pending.events.is_empty()
-            && pending.missed == 0
-            && pending.deferred.waiting.is_empty()
-            && self.runtime_events.read_seq.load(Ordering::Acquire)
-                == self.runtime_event_write_seq()
-        {
+        if !self.events_pending(&pending) {
             return Vec::new();
         }
         pending.extend(
@@ -169,12 +176,7 @@ impl<B: SimBackend> Simulator<B> {
         }
         let queue = Arc::clone(&self.pending_host_events);
         let mut pending = queue.lock().unwrap();
-        if pending.events.is_empty()
-            && pending.missed == 0
-            && pending.deferred.waiting.is_empty()
-            && self.runtime_events.read_seq.load(Ordering::Acquire)
-                == self.runtime_event_write_seq()
-        {
+        if !self.events_pending(&pending) {
             return Vec::new();
         }
         pending.extend(
