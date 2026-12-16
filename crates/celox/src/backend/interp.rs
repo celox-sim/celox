@@ -2777,6 +2777,12 @@ impl SimBackend for InterpBackend {
         self.run_staged_updates(index)
     }
 
+    #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+    #[inline]
+    fn run_ready_group(&mut self, base: usize, bits: u64) -> Result<u64, SimulatorErrorCode> {
+        self.run_group(base, bits)
+    }
+
     fn process_rearms_first_wait(&self, index: usize) -> bool {
         self.direct
             .as_ref()
