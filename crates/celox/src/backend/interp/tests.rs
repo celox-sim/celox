@@ -686,6 +686,123 @@ fn direct_sv_sorts_drivers_and_preserves_wide_four_state_planes() {
 }
 
 #[test]
+fn direct_sv_first_settle_uses_declarations_for_event_expressions() {
+    let source = r#"`timescale 1ns/1ns
+    module Top(output int low, high, both, inverted, driven, composite);
+      logic [1:0] d = 2'b01;
+      wire [1:0] net_value = 2'b01;
+      always @(d[0]) low++;
+      always @(d[1]) high++;
+      always @(d[1] or d[0]) both++;
+      always @(~d[0]) inverted++;
+      always @(net_value[0]) driven++;
+      always @({d, net_value[0]}) composite++;
+      initial begin #2 d = 0; #2 d = 3; #1 $finish; end
+    endmodule"#;
+    for defer in [false, true] {
+        let mut sim = crate::Simulation::from_sv_sources(
+            vec![(source, std::path::Path::new("event_expressions.sv"))],
+            "Top",
+        )
+        .four_state(true)
+        .defer_initialization(defer)
+        .build_interpreter()
+        .unwrap();
+        assert!(sim.simulator.backend.direct.is_some());
+        let outputs =
+            ["low", "high", "both", "inverted", "driven", "composite"].map(|s| sim.signal(s));
+        let initial = sim.checkpoint().unwrap();
+        for settle in [true, false] {
+            if settle {
+                sim.eval_comb().unwrap();
+            }
+            for (time, expected) in [
+                (1, [0u8, 0, 0, 0, 1, 1]),
+                (3, [1, 0, 1, 1, 1, 2]),
+                (5, [2, 1, 2, 2, 1, 3]),
+            ] {
+                sim.run_until(time).unwrap();
+                assert_eq!(
+                    outputs.map(|signal| sim.get(signal)),
+                    expected.map(BigUint::from),
+                    "defer={defer}, settle={settle}, time={time}"
+                );
+            }
+            sim.restore(&initial).unwrap();
+        }
+    }
+}
+
+#[test]
+fn direct_sv_first_settle_survives_deferred_initialization_and_restore() {
+    let source = r#"`timescale 1ns/1ns
+    module Top(output int hits, resolved, unknowns, declared, initial_wait, selected);
+      logic d = 1;
+      logic a;
+      wire enable = 1'b1;
+      wire [96:0] code = {96'bx, enable};
+      wire x = a & enable;
+      always @(code or a) hits = hits + 1;
+      always @* resolved = enable ? 7 : 3;
+      always @(code[0]) selected = selected + 1;
+      always @(x) unknowns = unknowns + 1;
+      always @(d) declared = declared + 1;
+      initial @(enable) initial_wait = 1;
+      initial begin #2 a = 0; d = 0; #1 $finish; end
+    endmodule"#;
+    for defer in [false, true] {
+        let mut sim = crate::Simulation::from_sv_sources(
+            vec![(source, std::path::Path::new("first_settle.sv"))],
+            "Top",
+        )
+        .four_state(true)
+        .defer_initialization(defer)
+        .build_interpreter()
+        .unwrap();
+        assert!(sim.simulator.backend.direct.is_some());
+        let outputs = [
+            "hits",
+            "resolved",
+            "unknowns",
+            "declared",
+            "initial_wait",
+            "selected",
+        ]
+        .map(|s| sim.signal(s));
+        let initial = sim.checkpoint().unwrap();
+        for _ in 0..2 {
+            // Reading the dirty image settles continuous drivers before
+            // any regular process arms. Do not run process bodies inline.
+            sim.modify(|_| {}).unwrap();
+            assert_eq!(sim.get(outputs[0]), BigUint::from(0u8));
+            sim.run_until(1).unwrap();
+            assert_eq!(
+                outputs.map(|i| sim.get(i)),
+                [1u8, 7, 0, 0, 0, 1].map(BigUint::from),
+                "defer={defer}"
+            );
+            let armed = sim.checkpoint().unwrap();
+            for _ in 0..2 {
+                sim.run_until(3).unwrap();
+                assert_eq!(
+                    outputs.map(|i| sim.get(i)),
+                    [2u8, 7, 1, 1, 0, 1].map(BigUint::from),
+                    "defer={defer}"
+                );
+                sim.restore(&armed).unwrap();
+            }
+            sim.restore(&initial).unwrap();
+        }
+        // Without the read, normal wait tracking catches the first
+        // drive. Neither the full-width nor the selected wait fires twice.
+        sim.run_until(1).unwrap();
+        for name in ["hits", "selected"] {
+            assert_eq!(sim.get(sim.signal(name)), BigUint::from(1u8));
+        }
+    }
+}
+
+#[test]
 fn direct_sv_restores_delayed_process_and_samples_ff_on_its_edge() {
     let source = "`timescale 1ns/1ns
         module Top;

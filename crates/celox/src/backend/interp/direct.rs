@@ -353,6 +353,7 @@ pub(super) struct Program {
     signals: Arc<Vec<SignalRef>>,
     observer: Arc<Observer>,
     startup: Vec<Vec<Action>>,
+    initial_waits: Option<Box<observer::InitialWaits<SignalRef>>>,
     comb: Arc<Vec<Stmt>>,
     pub(super) cache: comb_cache::Cache,
     #[cfg(hotspot_jit)]
@@ -867,6 +868,11 @@ impl InterpBackend {
             &addresses,
             &staging,
         );
+        let initial_waits = if options.four_state {
+            observer::initial_waits(&plan.processes, &addresses, &mut design, &schema)
+        } else {
+            None
+        };
         let observation = observer::declare(
             &plan.comb,
             &domains,
@@ -1095,6 +1101,7 @@ impl InterpBackend {
             cache,
             signals: Arc::new(signals),
             startup: plan.startup,
+            initial_waits: initial_waits.map(|w| Box::new(w.resolve(&backend))),
             #[cfg(hotspot_jit)]
             comb_warmup: jit::comb_warmup(plan.comb.len(), kernels.len()),
             comb: Arc::new(plan.comb),
@@ -2821,6 +2828,15 @@ impl Program {
     }
 
     pub(super) fn comb(&mut self, backend: &mut InterpBackend) -> Exec {
+        if let Some(waits) = &self.initial_waits
+            && backend.get_as::<u8>(waits.settled) == 0
+        {
+            return self.first_settle(backend);
+        }
+        self.settle(backend)
+    }
+
+    fn settle(&mut self, backend: &mut InterpBackend) -> Exec {
         if let Some(settle) = &backend.layout.settle {
             let image = backend.memory.as_mut_bytes();
             let offset = settle.flags_offset;
