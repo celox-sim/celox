@@ -233,6 +233,11 @@ pub(super) fn lower_slice(
     }
 
     if ctx.four_state {
-        lower_slice_mask(ctx, block, *dst, *src, *bit_offset, *width);
+        if src_width <= 64 && *width <= 64 && ctx.const_mask_value(*src) == Some(0) {
+            let zero = ctx.get_mask(*src, block);
+            ctx.set_mask(*dst, zero);
+        } else {
+            lower_slice_mask(ctx, block, *dst, *src, *bit_offset, *width);
+        }
     }
 }
