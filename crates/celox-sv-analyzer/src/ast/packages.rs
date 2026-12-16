@@ -119,6 +119,74 @@ pub struct Design {
     pub(super) virtual_interface_calls: virtual_interface_calls::Specializations,
 }
 
+/// A completed discovery with private type IDs. Only the design can
+/// publish its IR, after interning those types in discovery order.
+#[doc(hidden)]
+pub struct IndependentModule {
+    ir: crate::ir::Ir,
+    types: semantic_types::TyTable,
+}
+
+impl Packages {
+    /// No shared packages, unit declarations or interface definitions.
+    #[doc(hidden)]
+    pub fn independent_modules(&self) -> bool {
+        self.packages.is_empty()
+            && self.units.is_empty()
+            && self.interface_names.is_empty()
+            && self.interface_sources.is_empty()
+    }
+}
+
+impl Design {
+    /// A preceding module may have introduced a nominal declaration or
+    /// a class specialization. Those designs need the full shared session.
+    #[doc(hidden)]
+    pub fn can_fork(&self) -> bool {
+        self.foreign.revision() == 0
+            && self
+                .virtual_interfaces
+                .as_ref()
+                .is_none_or(|v| v.interfaces.is_empty())
+            && self.virtual_interface_calls.is_empty()
+            && self.types.structural()
+    }
+
+    /// Analyze a sibling against the interned prefix. Keep only successful,
+    /// self-contained results. In particular, allocating an effectful call
+    /// site needs the count after all earlier siblings have been analyzed.
+    #[doc(hidden)]
+    pub fn independent(
+        &self,
+        run: impl FnOnce(&mut Design) -> Option<crate::ir::Ir>,
+    ) -> Option<IndependentModule> {
+        let mut branch = Self {
+            types: self.types.fork_structural(),
+            call_sites: self.call_sites,
+            ..Self::default()
+        };
+        let ir = run(&mut branch)?;
+        if branch.call_sites != self.call_sites || !branch.can_fork() || !ir.structural() {
+            return None;
+        }
+        Some(IndependentModule {
+            ir,
+            types: branch.types,
+        })
+    }
+
+    /// A prior sibling that needed shared state can invalidate the rest
+    /// of a batch. Recheck before publishing any of the private IDs.
+    #[doc(hidden)]
+    pub fn accept_independent(&mut self, mut module: IndependentModule) -> Option<crate::ir::Ir> {
+        if !self.can_fork() {
+            return None;
+        }
+        self.types.incorporate(module.types, &mut module.ir);
+        Some(module.ir)
+    }
+}
+
 impl Design {
     /// The declarations of the interfaces virtual interface types name, and
     /// of the specializations the analyses of the design named, whose
@@ -2455,6 +2523,53 @@ mod tests {
             );
             assert_eq!(scope_analyses(&source), 2, "{body}");
         }
+    }
+
+    #[test]
+    fn independent_discovery_translates_array_elements_and_preserves_nominal_identity() {
+        let source = crate::ParsedSource::parse(
+            "module Narrow(input logic [2:0] n); endmodule
+             module Wide(input logic [12:0] w, input logic [12:0] u[1:4]); endmodule
+             module Nominal; typedef enum bit {A, B} kind; kind k; endmodule",
+            Path::new("fork.sv"),
+        )
+        .unwrap();
+        let packages = crate::ParsedSource::analyze_packages(&[&source]).unwrap();
+        assert!(packages.independent_modules());
+        let analyze = |design: &mut Design, name: &str| {
+            source
+                .analyze_module(
+                    name,
+                    &HashMap::default(),
+                    &[],
+                    &[],
+                    source.module_interfaces(),
+                    &packages,
+                    design,
+                )
+                .unwrap()
+        };
+        let mut design = packages.design();
+        let narrow = design.independent(|d| Some(analyze(d, "Narrow"))).unwrap();
+        let wide = design.independent(|d| Some(analyze(d, "Wide"))).unwrap();
+        let narrow = design.accept_independent(narrow).unwrap();
+        let wide = design.accept_independent(wide).unwrap();
+        let id = |ir: &crate::ir::Ir, n: usize| {
+            ir.modules()[0].ports()[n].r#type().semantic_type().unwrap()
+        };
+        assert_ne!(id(&narrow, 0), id(&wide, 0));
+        let semantic_types::TyData::Array { element, .. } = design.types.data(id(&wide, 1)) else {
+            panic!("expected fixed array");
+        };
+        assert_eq!(*element, id(&wide, 0));
+        assert!(
+            design
+                .independent(|d| Some(analyze(d, "Nominal")))
+                .is_none()
+        );
+        let later = design.independent(|d| Some(analyze(d, "Wide"))).unwrap();
+        analyze(&mut design, "Nominal");
+        assert!(design.accept_independent(later).is_none());
     }
 
     #[test]
