@@ -463,6 +463,7 @@ fn assemble<'a, 'b: 'a>(
     a.ret()?;
 
     let mut indices = Vec::new();
+    let mut listeners = Vec::new();
     let mut drivers = drivers.peekable();
     while let Some((i, d)) = drivers.next() {
         indices.push(i);
@@ -478,7 +479,7 @@ fn assemble<'a, 'b: 'a>(
         // uses rdx as scratch.
         let packed = if assignments { Packed::bind(d) } else { None };
         for w in &d.writes {
-            observe(&mut a, w, i, packed)?;
+            observe(&mut a, w, i, packed, &mut listeners)?;
         }
         if i % 64 == 63 {
             // Publish the old word before testing the next one. The
@@ -556,6 +557,7 @@ fn observe(
     w: &Watch,
     index: usize,
     packed: Option<Packed>,
+    listeners: &mut Vec<Listener>,
 ) -> Result<(), IcedError> {
     let mut same = a.create_label();
     let base = r14 + (w.snapshot * 8) as i32;
@@ -600,6 +602,9 @@ fn observe(
         a.mov(prior, rdx)?;
         (0, u64::MAX)
     };
+    // These ORs only set pending bits. Group equal tests after clipping
+    // to the stored field, without changing the order of driver execution.
+    listeners.clear();
     for s in &w.listeners {
         // A driver which reads its own output is never admitted by the
         // scheduler. Preserve other producers of the same destination.
@@ -611,6 +616,17 @@ fn observe(
         if bits == 0 || mask == 0 {
             continue;
         }
+        listeners.push(Listener {
+            mask,
+            block: s.block,
+            bits,
+        });
+    }
+    listeners.sort_unstable_by_key(|s| s.mask);
+    let mut groups = listeners.chunk_by(|a, b| a.mask == b.mask).peekable();
+    while let Some(group) = groups.next() {
+        let mask = group[0].mask;
+        let last = groups.peek().is_none();
         let mut skip = a.create_label();
         if mask != cover {
             if mask <= u32::MAX as u64 {
@@ -619,19 +635,20 @@ fn observe(
                 a.mov(rdx, mask)?;
                 a.test(rax, rdx)?;
             }
-            a.jz(skip)?;
+            a.jz(if last { same } else { skip })?;
         }
-        if s.block != index / 64 {
-            update(a, qword_ptr(r13 + (s.block * 8) as i32), bits)?;
-        } else if bits <= i32::MAX as u64 {
-            a.or(r11, bits as i32)?;
-        } else {
-            a.mov(rdx, bits)?;
-            a.or(r11, rdx)?;
+        for &Listener { block, bits, .. } in group {
+            if block != index / 64 {
+                update(a, qword_ptr(r13 + (block * 8) as i32), bits)?;
+            } else if bits <= i32::MAX as u64 {
+                a.or(r11, bits as i32)?;
+            } else {
+                a.mov(rdx, bits)?;
+                a.or(r11, rdx)?;
+            }
         }
-        if mask != cover {
+        if mask != cover && !last {
             a.set_label(&mut skip)?;
-            a.nop()?;
         }
     }
     a.set_label(&mut same)?;
@@ -780,6 +797,57 @@ mod tests {
             pass.run(&mut state, &mut pending, &mut previous, &mut [0], 0, 4)
                 .unwrap();
             assert_eq!(pending, [0]);
+        }
+    }
+
+    #[test]
+    fn shared_tests_notify_every_matching_block_after_clipping() {
+        let action = Action::wire(0, 1, 0, bit(33 * 8 + 4)).unwrap();
+        let data = 1u64 << 32;
+        let unknown = 1u64 << 40;
+        let mut d = driver(32, action, data | 1, 0, (1 << 32) | (1 << 31));
+        d.writes[0].listeners.extend([
+            Listener {
+                mask: unknown,
+                block: 1,
+                bits: 1 << 33,
+            },
+            Listener {
+                mask: data,
+                block: 1,
+                bits: 1 << 47,
+            },
+            Listener {
+                mask: unknown | 2,
+                block: 0,
+                bits: 1 << 60,
+            },
+            Listener {
+                mask: 1,
+                block: 0,
+                bits: 1 << 28,
+            },
+        ]);
+        let mut pass = Schedule::new(128, image(128)).unwrap();
+        let page = pass
+            .builder()
+            .prepare_assignments(&[(32, d)], 16384)
+            .unwrap();
+        pass.install(page, 16384).unwrap();
+        let mut state = [0; 129];
+        let mut previous = [0; 128];
+        for (value, expected) in [
+            (1, [1 << 31, 1 << 47]),
+            (0x101, [1 << 60, 1 << 33]),
+            (0, [(1 << 60) | (1 << 31), (1 << 47) | (1 << 33)]),
+            (0, [0, 0]),
+        ] {
+            state[0] = value;
+            let mut pending = [1 << 32, 0];
+            pass.run(&mut state, &mut pending, &mut previous, &mut [0], 32, 33)
+                .unwrap();
+            assert_eq!(pending, expected);
+            assert_eq!(previous[32], value << 32);
         }
     }
 
