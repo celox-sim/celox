@@ -1108,10 +1108,10 @@ struct Write {
 }
 
 /// Keep a scalar RHS inline through concatenation staging and NBA publication.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum SampledValue {
     #[cfg(target_endian = "little")]
-    Word(u64),
+    Word(u64, u64),
     Wide(SIRValue),
 }
 
@@ -1119,7 +1119,7 @@ impl SampledValue {
     fn into_value(self) -> SIRValue {
         match self {
             #[cfg(target_endian = "little")]
-            Self::Word(bits) => SIRValue::new(bits),
+            Self::Word(bits, mask) => SIRValue::new_four_state(bits, mask),
             Self::Wide(value) => value,
         }
     }
@@ -1127,7 +1127,7 @@ impl SampledValue {
     fn low_bits(&self) -> (u64, u64) {
         match self {
             #[cfg(target_endian = "little")]
-            Self::Word(bits) => (*bits, 0),
+            Self::Word(bits, mask) => (*bits, *mask),
             Self::Wide(value) => (
                 value.payload.iter_u64_digits().next().unwrap_or(0),
                 value.mask.iter_u64_digits().next().unwrap_or(0),
@@ -1413,14 +1413,25 @@ impl Eval<'_> {
         result
     }
 
+    #[cfg(target_endian = "little")]
+    fn sample_word(&self, rhs: &Expr) -> Option<(u64, u64)> {
+        if self.backend.four_state
+            && let Some(value) = self.scalar(rhs)
+        {
+            return Some(value);
+        }
+        self.word(rhs).map(|bits| (bits, 0))
+    }
+
     fn sample_value(&mut self, rhs: &Expr, skip: usize) -> Exec<SampledValue> {
         #[cfg(target_endian = "little")]
-        if let Some(bits) = self.word(rhs) {
-            return Ok(SampledValue::Word(if skip >= 64 {
-                0
+        if let Some((bits, mask)) = self.sample_word(rhs) {
+            // A signed part select below bit zero clips both planes.
+            return Ok(if skip >= 64 {
+                SampledValue::Word(0, 0)
             } else {
-                bits >> skip
-            }));
+                SampledValue::Word(bits >> skip, mask >> skip)
+            });
         }
         let mut value = self.expr_general(rhs)?;
         if skip != 0 {
@@ -1576,14 +1587,22 @@ impl Eval<'_> {
 
     fn apply(&mut self, write: Write) {
         #[cfg(target_endian = "little")]
-        if let SampledValue::Word(bits) = &write.value
+        if let SampledValue::Word(bits, mask) = &write.value
             && self.signals[write.dest].width == write.width
-            && write.width <= 64
+            && (1..=64).contains(&write.width)
             && self.references.is_empty()
             && !self.observer.observed(write.dest)
         {
-            self.backend.set(self.signals[write.dest], *bits);
-            return;
+            let signal = self.signals[write.dest];
+            if *mask == 0 {
+                self.backend.set(signal, *bits);
+                return;
+            }
+            if signal.array_layout.is_none() {
+                let keep = narrow_mask(write.width);
+                self.put_lane(signal, *bits & keep, *mask & keep);
+                return;
+            }
         }
         if write.width != self.signals[write.dest].width
             && let Some((signal, bit, plane)) = self.lane(write.dest, write.offset, write.width)
@@ -2877,11 +2896,19 @@ impl Program {
 const FEEDBACK_LIMIT: u16 = 10_000;
 
 impl Eval<'_> {
+    fn feedback_value(&mut self, i: usize) -> SampledValue {
+        #[cfg(target_endian = "little")]
+        if let Some((bits, mask)) = self.lane_bits(i, 0, self.signals[i].width) {
+            return SampledValue::Word(bits, mask);
+        }
+        SampledValue::Wide(self.read(i))
+    }
+
     fn settle(&mut self, body: &[Stmt], group: &celox_frontend_core::direct::Feedback) -> Exec {
         let mut saved = Vec::with_capacity(group.signals.len());
         for _ in 0..FEEDBACK_LIMIT {
             saved.clear();
-            saved.extend(group.signals.iter().map(|&i| self.read(i)));
+            saved.extend(group.signals.iter().map(|&i| self.feedback_value(i)));
             for i in group.range.clone() {
                 self.combinational(i, &body[i])?;
             }
@@ -2889,7 +2916,7 @@ impl Eval<'_> {
                 .signals
                 .iter()
                 .zip(&saved)
-                .all(|(&i, v)| self.read(i) == *v)
+                .all(|(&i, v)| self.feedback_value(i) == *v)
             {
                 return Ok(());
             }
