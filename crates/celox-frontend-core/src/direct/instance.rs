@@ -538,7 +538,7 @@ fn broadcasts(stmt: &Stmt, bus: usize, width: usize) -> Option<Vec<std::ops::Ran
 }
 
 impl Plan {
-    /// Forward private scalar nets to ordered combinational readers and
+    /// Forward private packed nets to ordered combinational readers and
     /// share identical clock copies. Return the slots whose stores were removed
     /// so the host applies the same visibility rules as other dead stores.
     pub fn forward_private_wires(&mut self) -> Vec<usize> {
@@ -636,14 +636,35 @@ impl Plan {
             if *i < top
                 || used[*i]
                 || first_read[*i] <= id
-                || expr.width != 1
-                || target.width != 1
+                || expr.width != target.width
+                || target.width == 0
                 || !target.array_dims.is_empty()
             {
                 continue;
             }
-            let (j, bit) = match &expr.op {
-                Op::Read(j) if self.variables[*j].width == 1 => (*j, None),
+            // A packed assignment preserves every bit of a same-width
+            // read, even across a change in signedness. A resize inside
+            // the expression could have discarded bits or extended the
+            // sign. Keep clock and broadcast recognition scalar.
+            let mut read = expr;
+            if target.width > 1 {
+                if clocks.contains_key(i) || target.value_kind.is_handle() {
+                    continue;
+                }
+                while let Op::Unary(UnaryOp::Ident, inner) = &read.op {
+                    if inner.width != target.width {
+                        break;
+                    }
+                    read = inner;
+                }
+            }
+            let (j, bit) = match &read.op {
+                Op::Read(j)
+                    if self.variables[*j].width == target.width
+                        && !self.variables[*j].value_kind.is_handle() =>
+                {
+                    (*j, None)
+                }
                 Op::Select(base, bit) if clocks.contains_key(i) => {
                     let Op::Read(j) = base.op else { continue };
                     if base.width != self.variables[j].width || *bit >= base.width {
