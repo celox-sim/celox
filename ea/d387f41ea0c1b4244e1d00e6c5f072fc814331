@@ -1,0 +1,1 @@
+Synchronize the unchanged patch with master after #5858 merged. Stack sync replayed it over the updated build dependencies.
