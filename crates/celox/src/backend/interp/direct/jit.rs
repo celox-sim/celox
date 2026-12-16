@@ -102,7 +102,9 @@ impl Publication {
     ) -> Exec {
         #[cfg(target_arch = "x86_64")]
         if self.edge.masked {
-            cache.publish_mask(id, &mut backend.memory, !self.saved.is_empty());
+            if !cache.publish_mask(id, &mut backend.memory, !self.saved.is_empty()) {
+                return Ok(());
+            }
         } else {
             cache.domain(id);
         }
@@ -437,9 +439,9 @@ impl Source {
                 #[cfg(target_arch = "x86_64")]
                 if options.four_state && comb_warmup(drivers, schema.processes.len()) != 0 {
                     let mut words = Vec::new();
-                    // A few independent groups must fit before guards
-                    // and publication bookkeeping begin to pay off.
-                    if !slots.is_empty() && domain.body.len() >= 4 * comb_cache::GROUP {
+                    // Even a single group can skip both native calls while
+                    // its sampled inputs and destinations stay unchanged.
+                    if !slots.is_empty() {
                         for _ in 0..domain.body.len().div_ceil(comb_cache::GROUP * 64) {
                             let slot = design.allocate_testbench_slot(64, false);
                             schema.comb_writes.insert(slot);
@@ -2409,16 +2411,23 @@ impl InterpBackend {
                     edge
                 }
             };
-            runtime.run_cached(size);
             #[cfg(target_arch = "x86_64")]
-            if edge.masked {
-                program.cache.sample_mask(
+            let active = !edge.masked
+                || program.cache.sample_mask(
                     id,
                     &mut self.memory,
                     !program.domains[id].superseded.is_empty(),
                 );
-            }
-            let result = edge.sample.run(self.memory.as_mut_slice());
+            #[cfg(not(target_arch = "x86_64"))]
+            let active = true;
+            // Even an idle sample needs its publisher. A write between
+            // phases can require restoring the previously sampled value.
+            let result = if active {
+                runtime.run_cached(size);
+                edge.sample.run(self.memory.as_mut_slice())
+            } else {
+                Ok(())
+            };
             if result.is_ok() {
                 program.domains[id].native = Some(Publication {
                     edge,
