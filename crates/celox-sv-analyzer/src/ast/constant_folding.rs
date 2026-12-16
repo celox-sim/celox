@@ -361,13 +361,17 @@ fn eval_const_integral_expr_preserving_mask(
         } => {
             // The width is the context of the operand's context-determined
             // operands (IEEE 1800-2023 6.24.1, 11.6.1).
-            if let Some(operand) = constant_with_folded_selections_with_lookup(
+            // Both evaluation paths require a constant operand. If folding
+            // a nested selection or cast failed, retrying it below would
+            // double the work at every outer cast.
+            let operand = constant_with_folded_selections_with_lookup(
                 tree,
                 session,
                 expr,
                 const_env,
                 parameter_types,
-            ) && let Some(literal) = typecheck::eval_const_integral_literal_with_lookup(
+            )?;
+            if let Some(literal) = typecheck::eval_const_integral_literal_with_lookup(
                 &crate::ir::ConstExpr::Resize {
                     expr: Box::new(operand),
                     width: *width,
