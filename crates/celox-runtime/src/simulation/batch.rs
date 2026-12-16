@@ -150,6 +150,18 @@ impl<B: SimBackend> SimulationState<B> {
         }
     }
 
+    /// A process or the host can change a gate input alongside a scheduled
+    /// edge. Include all settled edges before an active commit or #0 advances
+    /// the baseline, so the domains sample the same pre-NBA state (IEEE
+    /// 1800-2023 4.5). Retain scheduled pulses even when their settled levels
+    /// no longer show an edge.
+    pub(super) fn mark_settled_and_scheduled(&self, backend: &mut B, scheduled: &BitSet) {
+        self.replace_triggers_with_stable_edges(backend);
+        for id in scheduled.iter() {
+            backend.mark_triggered_bit(id);
+        }
+    }
+
     pub(super) fn replace_triggers_with_stable_edges(&self, backend: &mut B) {
         if self.four_state {
             self.replace_triggers_in::<true>(backend);
@@ -281,19 +293,7 @@ impl<B: SimBackend> SimulationState<B> {
 
         executor.eval_comb()?;
         if track_stable_edges {
-            // Combinational settling before an active scheduled source domain
-            // commits may expose transient derived-clock edges. In that case,
-            // keep only the source event and rediscover stable edges after the
-            // commit. If the source edge is inactive, preserve derived edges
-            // while filtering out the scheduled signal's own transition.
-            if scheduled_trigger_ids.is_empty() {
-                self.replace_triggers_with_stable_edges(executor.backend_mut());
-            } else {
-                executor.backend_mut().clear_triggered_bits();
-                for id in scheduled_trigger_ids.iter() {
-                    executor.backend_mut().mark_triggered_bit(id);
-                }
-            }
+            self.mark_settled_and_scheduled(executor.backend_mut(), &scheduled_trigger_ids);
         }
         // Clocks computed from a changed scheduled signal, such as
         // `clk & enable`, change at the same instant, in the active region

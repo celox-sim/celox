@@ -429,7 +429,16 @@ pub(super) fn step_process_events<B: SimBackend>(
     // reset). Preserve the queue's old baseline until it detects that change.
     // Dirty combinational logic may propagate such a change, so it also takes
     // the queue path even when no event signal has changed yet.
-    let direct_edges = !events.is_empty()
+    let clocks_only = !events.is_empty()
+        && events.iter().all(|(event, _)| {
+            matches!(
+                edges[event.id()].kind,
+                Some(
+                    celox_design::DomainKind::ClockPosedge | celox_design::DomainKind::ClockNegedge
+                )
+            )
+        });
+    let direct_edges = clocks_only
         && !sim.dirty
         && !state.has_unsampled_event_changes(&sim.backend)
         && sim.vcd_writer.is_none()
@@ -439,21 +448,25 @@ pub(super) fn step_process_events<B: SimBackend>(
         && schema.time_slots.is_empty()
         && schema.watches.is_empty()
         && schema.comb_observers.is_empty()
-        && schema.sample_shadows.is_empty()
-        && events.iter().all(|(event, _)| {
-            matches!(
-                edges[event.id()].kind,
-                Some(
-                    celox_design::DomainKind::ClockPosedge | celox_design::DomainKind::ClockNegedge
-                )
-            )
-        });
+        && schema.sample_shadows.is_empty();
     if !direct_edges
         && sim.dirty
         && let Err(error) = settle_testbench(sim)
     {
         sim.component_simulation = Some(state);
         return ExecResult::Fail(format!("eval_comb: {error}"));
+    }
+    // An asynchronous reset written by a TB statement precedes the
+    // next clock request. This includes 1 -> X, which has no binary
+    // value to enqueue. Complete that edge before driving the clocks.
+    // Explicit reset_gen moves remain in the simultaneous batch.
+    if !direct_edges
+        && clocks_only
+        && state.has_unsampled_reset_edge(&sim.backend)
+        && let Err(error) = state.settle_at(sim, time)
+    {
+        sim.component_simulation = Some(state);
+        return ExecResult::Fail(error.to_string());
     }
     for (clock, reset) in resets {
         sim.components
