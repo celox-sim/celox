@@ -126,10 +126,7 @@ impl<B: SimBackend> SimulationState<B> {
     where
         E: SimulationExecutor<Backend = B>,
     {
-        if self.slot_resumed.len() == RESUMED_PROCESSES {
-            self.slot_resumed.pop_front();
-        }
-        self.slot_resumed.push_back(process);
+        self.note_resumption(process);
         // A static root without handles or children needs only its event
         // baselines rearmed. Its backend still executes the body, including
         // the stores to continuation, status and delay used by checkpoints.
@@ -245,10 +242,7 @@ impl<B: SimBackend> SimulationState<B> {
             bits &= bits - 1;
             self.queue_nba(executor.backend_mut(), process, site)?;
             *returns += 1;
-            if self.slot_resumed.len() == RESUMED_PROCESSES {
-                self.slot_resumed.pop_front();
-            }
-            self.slot_resumed.push_back(process);
+            self.note_resumption(process);
         }
         Ok(true)
     }
@@ -488,6 +482,107 @@ impl<B: SimBackend> SimulationState<B> {
         }
     }
 
+    #[inline]
+    fn note_resumption(&mut self, process: usize) {
+        if self.slot_resumed.len() == RESUMED_PROCESSES {
+            self.slot_resumed.pop_front();
+        }
+        self.slot_resumed.push_back(process);
+    }
+
+    // Only enter from pop_first. The stopped process, spawned
+    // activations and event observers have their own priority rules.
+    #[inline]
+    fn try_group<E: SimulationExecutor<Backend = B>>(
+        &mut self,
+        executor: &mut E,
+        first: usize,
+        reactive: bool,
+        observing: bool,
+    ) -> Result<bool, Halt> {
+        let Some(&allowed) = self.group_masks.get(first / 64) else {
+            return Ok(false);
+        };
+        if self.shows_updates
+            || self.kernel_count != self.model.processes.len()
+            || allowed & (1 << (first % 64)) == 0
+        {
+            return Ok(false);
+        }
+        let base = first / 64 * 64;
+        let mask = if observing {
+            self.queues.observed.prefix(first, allowed)
+        } else {
+            self.region_ready(reactive).prefix(first, allowed)
+        };
+        // charge_pass already accounted for the first Observed invocation.
+        if observing
+            && self.round_budget.saturating_sub(self.slot_passes) < u64::from(mask.count_ones() - 1)
+        {
+            return Ok(false);
+        }
+        // As for a single static wait, let the first activation initialize
+        // the frames. Do not bypass handle publication or child release.
+        let activations = &self.process_state.activations;
+        if activations.is_empty() {
+            if !self.frame_kernels.is_empty() {
+                return Ok(false);
+            }
+        } else {
+            let mut tail = mask;
+            while tail != 0 {
+                let process = base + tail.trailing_zeros() as usize;
+                let Some(a) = activations.get(process) else {
+                    return Ok(false);
+                };
+                if a.kernel != process || !a.live || !a.pending.is_empty() || a.control.exposed {
+                    return Ok(false);
+                }
+                tail &= tail - 1;
+            }
+        }
+        let mut ran = executor.run_ready_group(base, mask)?;
+        if ran == 0 {
+            return Ok(false);
+        }
+        debug_assert_eq!(ran & mask, ran);
+        debug_assert_eq!(ran.trailing_zeros(), mask.trailing_zeros());
+        if observing {
+            self.slot_passes += u64::from(ran.count_ones() - 1);
+            self.queues.observed.consume(first, ran);
+        } else {
+            self.region_ready(reactive).consume(first, ran);
+        }
+        self.continued = None;
+        while ran != 0 {
+            let id = base + ran.trailing_zeros() as usize;
+            ran &= ran - 1;
+            self.note_resumption(id);
+            if let Some(a) = self.process_state.activations.get_mut(id) {
+                a.control.level_wait = false;
+            }
+            if self.model.rearms_first_wait[id] {
+                self.register_waiter(executor.backend_mut(), id, 0)?;
+            } else {
+                match ProcessStatus::from_code(
+                    executor.backend().get_as(self.model.processes[id].status),
+                ) {
+                    Some(ProcessStatus::Wait) => {
+                        self.register_waiter(executor.backend_mut(), id, 0)?
+                    }
+                    Some(ProcessStatus::AssertionObserved) => {
+                        self.queues.observed.insert(id);
+                    }
+                    Some(ProcessStatus::AssertionReactive) => {
+                        self.queues.reactive.insert(id);
+                    }
+                    _ => return Err(SimulatorErrorCode::InternalError.into()),
+                }
+            }
+        }
+        Ok(true)
+    }
+
     /// Resume the stopped process first, then run ready processes in declaration
     /// order, including those they wake, recording the event signals each changes.
     fn run_ready<E>(
@@ -511,16 +606,29 @@ impl<B: SimBackend> SimulationState<B> {
         if let Some(process) = resume_process {
             self.region_ready(reactive).remove(&process);
         }
-        while let Some(process) = resume_process
-            .take()
-            .or_else(|| {
-                let id = self.ready_observer(reactive)?;
-                self.region_ready(reactive).remove(&id);
-                Some(id)
-            })
-            .or_else(|| self.next_spawned(reactive))
-            .or_else(|| self.region_ready(reactive).pop_first())
-        {
+        loop {
+            let priority = resume_process
+                .take()
+                .or_else(|| {
+                    let id = self.ready_observer(reactive)?;
+                    self.region_ready(reactive).remove(&id);
+                    Some(id)
+                })
+                .or_else(|| self.next_spawned(reactive));
+            let process = if let Some(process) = priority {
+                process
+            } else if let Some(process) = self.region_ready(reactive).pop_first() {
+                // The first observation may also pick up unrelated writes.
+                if observed
+                    && self.process_state.nba_observers.is_empty()
+                    && self.try_group(executor, process, reactive, false)?
+                {
+                    continue;
+                }
+                process
+            } else {
+                break;
+            };
             loop {
                 let again = self.run_process(executor, current_time, process, returns);
                 if matches!(again, Err(Halt::Stop)) {
@@ -581,6 +689,9 @@ impl<B: SimBackend> SimulationState<B> {
                 .observed
                 .pop_first()
                 .expect("nonempty observed queue");
+            if self.try_group(executor, process, false, true)? {
+                continue;
+            }
             loop {
                 match self.run_process(executor, time, process, &mut returns) {
                     Ok(true) => continue,

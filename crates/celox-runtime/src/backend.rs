@@ -186,6 +186,15 @@ pub trait SimBackend {
         None
     }
 
+    /// Execute a prefix of the set bits, in ascending order from `base`.
+    /// Return exactly the bits consumed. Stop before any host call, event
+    /// report or suspension other than the first wait or an assertion yield.
+    /// The scheduler has excluded inter-process wakes and observed updates.
+    #[doc(hidden)]
+    fn run_ready_group(&mut self, _base: usize, _bits: u64) -> Result<u64, SimulatorErrorCode> {
+        Ok(0)
+    }
+
     /// A successful invocation of this repeating root always returns at its
     /// only plain event wait. It has no frame, deferred reports, deadline or
     /// other suspension. Used when resolving the schedule, before tier changes.

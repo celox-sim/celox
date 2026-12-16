@@ -194,6 +194,21 @@ impl<B: SimBackend> UnitExecutor for Simulator<B> {
         Ok(Some(mask))
     }
 
+    #[inline]
+    fn run_ready_group(&mut self, base: usize, bits: u64) -> Result<u64, Halt> {
+        if self.observation.observer.is_some() {
+            return Ok(0);
+        }
+        let mask = self
+            .backend
+            .run_ready_group(base, bits)
+            .map_err(|e| self.decorate_runtime_error(e))?;
+        if mask != 0 {
+            self.runtime_finish()?;
+        }
+        Ok(mask)
+    }
+
     fn run_process(&mut self, index: usize) -> Result<(), Halt> {
         self.run_process_checked(index)?;
         self.runtime_finish()
