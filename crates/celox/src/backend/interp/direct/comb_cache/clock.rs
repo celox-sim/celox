@@ -9,11 +9,49 @@ pub(in crate::backend::interp::direct) const GROUP: usize = 2;
 
 pub(super) struct Clock {
     pub(super) blocks: std::ops::Range<usize>,
-    offsets: Vec<usize>,
+    #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+    pub(super) offsets: Vec<usize>,
+    storage: Option<Storage>,
     always: Vec<u64>,
     selected: Vec<u64>,
     #[cfg(test)]
     skipped: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Storage {
+    Interpreted,
+    #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+    Native,
+}
+
+impl Clock {
+    // Iterate in source order and ignore the padding of the final word.
+    fn groups(&self, count: usize) -> impl Iterator<Item = usize> + '_ {
+        self.selected
+            .iter()
+            .enumerate()
+            .flat_map(|(i, &word)| {
+                let mut bits = word;
+                std::iter::from_fn(move || {
+                    if bits == 0 {
+                        return None;
+                    }
+                    let group = i * 64 + bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    Some(group)
+                })
+            })
+            .take_while(move |&group| group < count)
+    }
+
+    #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+    fn write_masks(&self, memory: &mut MemoryImage) {
+        debug_assert_eq!(self.offsets.len(), self.selected.len());
+        for (&offset, bits) in self.offsets.iter().zip(&self.selected) {
+            memory.write_bytes(offset, &bits.to_le_bytes());
+        }
+    }
 }
 
 fn span(signal: SignalRef) -> std::ops::Range<usize> {
@@ -58,6 +96,7 @@ fn possible_writes(
 impl Cache {
     // Coalesce only adjacent or overlapping slots. The allocator may
     // interleave clock operands, masks and ordinary signals.
+    #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
     pub(super) fn index_samples(&mut self, slots: impl Iterator<Item = SignalRef>) {
         let mut ranges: Vec<_> = slots.map(span).collect();
         ranges.sort_unstable_by_key(|r| r.start);
@@ -72,6 +111,7 @@ impl Cache {
         }
     }
 
+    #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
     pub(super) fn overwrites_samples(&self, offset: usize, len: usize) -> bool {
         let i = self.sample_slots.partition_point(|r| r.end <= offset);
         len != 0
@@ -84,17 +124,16 @@ impl Cache {
     pub(super) fn bind_clock(
         &mut self,
         domain: &Domain,
-        offsets: Vec<usize>,
         signals: &[SignalRef],
         observer: &Observer,
         subscriptions: &mut Vec<(usize, usize, u64)>,
     ) -> Option<Clock> {
-        if offsets.is_empty() {
+        if domain.body.is_empty() {
             return None;
         }
         let start = self.pending.len();
-        let blocks = start..start + offsets.len();
-        let mut always = vec![0; offsets.len()];
+        let blocks = start..start + domain.body.len().div_ceil(GROUP * 64);
+        let mut always = vec![0; blocks.len()];
         let mut force = |bit: usize| always[bit / 64] |= 1u64 << (bit % 64);
         let mut active = Vec::new();
         let mut outputs = Vec::new();
@@ -102,8 +141,10 @@ impl Cache {
         for (bit, chunk) in domain.body.chunks(GROUP).enumerate() {
             let before = active.len();
             outputs.clear();
+            // Shared index temporaries can span more than one group.
+            // Preserve their original first use by sampling that body whole.
             for stmt in chunk {
-                clock_statement(stmt, &mut active, &mut outputs)?;
+                clock_statement(stmt, &mut active, &mut outputs, false)?;
             }
             if active.len() != before {
                 force(bit);
@@ -214,18 +255,21 @@ impl Cache {
                 always[bit / 64] |= 1u64 << (bit % 64);
             }
         }
-        // Until a complete native sample has run the shadow image is cold.
+        // The first sample in each storage format must populate every group.
         self.pending.resize(blocks.end, u64::MAX);
         Some(Clock {
             selected: vec![0; blocks.len()],
             blocks,
-            offsets,
+            #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+            offsets: Vec::new(),
+            storage: None,
             always,
             #[cfg(test)]
             skipped: 0,
         })
     }
 
+    #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
     pub(in crate::backend::interp::direct) fn masks(&self, id: usize) -> &[usize] {
         self.clocks
             .get(id)
@@ -233,18 +277,61 @@ impl Cache {
             .map_or(&[], |c| &c.offsets)
     }
 
+    pub(in crate::backend::interp::direct) fn sample_groups<'a>(
+        &'a mut self,
+        id: usize,
+        memory: &MemoryImage,
+        count: usize,
+    ) -> Option<impl Iterator<Item = usize> + use<'a>> {
+        self.clocks.get(id)?.as_ref()?;
+        self.domains.get(id)?.as_ref()?;
+        self.select(id, memory, false, Storage::Interpreted);
+        Some(self.clocks[id].as_ref().unwrap().groups(count))
+    }
+
+    pub(in crate::backend::interp::direct) fn publish_groups<'a>(
+        &'a mut self,
+        id: usize,
+        memory: &MemoryImage,
+        count: usize,
+    ) -> impl Iterator<Item = usize> + use<'a> {
+        self.publication(id, memory, false);
+        self.clocks[id].as_ref().unwrap().groups(count)
+    }
+
+    #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
     pub(in crate::backend::interp::direct) fn sample_mask(
         &mut self,
         id: usize,
         memory: &mut MemoryImage,
         superseded: bool,
     ) -> bool {
+        let active = self.select(id, memory, superseded, Storage::Native);
+        if active {
+            self.clocks[id].as_ref().unwrap().write_masks(memory);
+        }
+        active
+    }
+
+    fn select(
+        &mut self,
+        id: usize,
+        memory: &MemoryImage,
+        superseded: bool,
+        storage: Storage,
+    ) -> bool {
         let full_scan = !self.flush(memory);
         let clock = self.clocks[id].as_mut().unwrap();
-        let full = superseded || full_scan;
-        // These words are only inputs to a native call. A dormant
-        // single-word domain needs no store to the image. Still clear
-        // the selection so only intervening writes can reactivate it.
+        // Native shadow slots and retained interpreter writes are
+        // independent. Changing execution tiers needs one full sample.
+        let previous = clock.storage.replace(storage);
+        #[cfg(test)]
+        if previous != Some(storage) {
+            clock.skipped = 0;
+        }
+        let full = superseded || full_scan || previous != Some(storage);
+        // An idle domain still needs to clear its selection so only
+        // intervening writes can reactivate the publication.
         if !full
             && clock.blocks.len() == 1
             && self.pending[clock.blocks.start] | clock.always[0] == 0
@@ -262,7 +349,6 @@ impl Cache {
             let value = if full { u64::MAX } else { selected };
             active |= value;
             clock.selected[i] = value;
-            memory.write_bytes(clock.offsets[i], &value.to_le_bytes());
             #[cfg(test)]
             if value == 0 {
                 clock.skipped += 1;
@@ -271,36 +357,39 @@ impl Cache {
         active != 0
     }
 
+    #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
     pub(in crate::backend::interp::direct) fn publish_mask(
         &mut self,
         id: usize,
         memory: &mut MemoryImage,
         saved: bool,
     ) -> bool {
+        let active = self.publication(id, memory, saved);
+        if active {
+            self.clocks[id].as_ref().unwrap().write_masks(memory);
+        }
+        active
+    }
+
+    fn publication(&mut self, id: usize, memory: &MemoryImage, saved: bool) -> bool {
         let full_scan = !self.flush(memory);
-        let clock = self.clocks[id].as_ref().unwrap();
-        let full = saved || full_scan;
-        if !full
-            && clock.blocks.len() == 1
-            && self.pending[clock.blocks.start] | clock.selected[0] == 0
-        {
+        if saved || full_scan {
+            self.domain(id);
+            self.clocks[id].as_mut().unwrap().selected.fill(u64::MAX);
+            return true;
+        }
+        let clock = self.clocks[id].as_mut().unwrap();
+        if clock.blocks.len() == 1 && self.pending[clock.blocks.start] | clock.selected[0] == 0 {
             return false;
         }
         let groups = &self.domains[id].as_ref().unwrap().groups;
-        if full {
-            for &offset in &clock.offsets {
-                memory.write_bytes(offset, &u64::MAX.to_le_bytes());
-            }
-            self.domain(id);
-            return true;
-        }
         let mut active = 0;
         for (i, &pending) in self.pending[clock.blocks.clone()].iter().enumerate() {
             // Keep intervening changes pending for the next sample. This
             // publication must still read the original sampled operands.
             let mut bits = clock.selected[i] | pending;
             active |= bits;
-            memory.write_bytes(clock.offsets[i], &bits.to_le_bytes());
+            clock.selected[i] = bits;
             while bits != 0 && !self.rescan {
                 let bit = bits.trailing_zeros() as usize;
                 let Some(writes) = groups.get(i * 64 + bit) else {
@@ -331,6 +420,7 @@ impl Cache {
 mod tests {
     use super::*;
 
+    #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
     #[test]
     fn sample_storage_covers_both_planes_without_covering_holes() {
         let mut cache = Cache::default();
