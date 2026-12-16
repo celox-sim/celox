@@ -295,8 +295,15 @@ fn plain(signal: SignalRef) -> Option<Output> {
 
 // Form {old_high, rhs, old_low} before the single observed write. This
 // preserves both planes of untouched bits even when rhs aliases the slice.
-fn slice(p: &Program, i: usize, pos: &Expr, width: usize, rhs: Vec<Emit>) -> Option<Step> {
-    let out = destination(&p.signals, i, &p.observer)?;
+fn slice(
+    signals: &[SignalRef],
+    observer: &Observer,
+    i: usize,
+    pos: &Expr,
+    width: usize,
+    rhs: Vec<Emit>,
+) -> Option<Step> {
+    let out = destination(signals, i, observer)?;
     let Op::Const(value, mask) = &pos.op else {
         return None;
     };
@@ -307,7 +314,7 @@ fn slice(p: &Program, i: usize, pos: &Expr, width: usize, rhs: Vec<Emit>) -> Opt
     let end = lo.checked_add(width)?;
     let hi = usize::from(out.width).checked_sub(end)?;
     let mut e = Expression {
-        signals: &p.signals,
+        signals,
         ops: Vec::with_capacity(16),
     };
     if hi > 0 {

@@ -49,7 +49,7 @@ pub(in crate::backend::interp::direct::jit) fn compile(
         let step = match action {
             Action::Assign(i, e) => write(e, destination(&p.signals, *i, &p.observer)?)?,
             Action::Execute(Stmt::Store(i, pos, width, e)) if *width == e.width => {
-                slice(p, *i, pos, *width, expression(e)?)?
+                slice(&p.signals, &p.observer, *i, pos, *width, expression(e)?)?
             }
             // Sampling a baseline must not publish a value change.
             Action::Sample(i, e) => write(e, plain(*p.signals.get(*i)?)?)?,
