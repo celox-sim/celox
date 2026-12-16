@@ -70,19 +70,25 @@ fn unary(
     })
 }
 
+#[inline]
+fn bitwise_and((a, am): Word, (b, bm): Word) -> Word {
+    let possible = (a | am) & (b | bm);
+    (possible, possible & (am | bm))
+}
+
+#[inline]
+fn bitwise_or((a, am): Word, (b, bm): Word) -> Word {
+    let ones = (a & !am) | (b & !bm);
+    (ones | am | bm, !ones & (am | bm))
+}
+
 // Only equal-width inputs reach this helper. Mixed widths require
 // operand-specific promotion before interpreting their mask bits.
 fn binary(op: BinaryOp, (a, am): Word, (b, bm): Word, input: usize, width: usize) -> Option<Word> {
     let unknown = am | bm;
     Some(match op {
-        BinaryOp::And if width == input => {
-            let possible = (a | am) & (b | bm);
-            (possible, possible & unknown)
-        }
-        BinaryOp::Or if width == input => {
-            let ones = (a & !am) | (b & !bm);
-            (ones | unknown, !ones & unknown)
-        }
+        BinaryOp::And if width == input => bitwise_and((a, am), (b, bm)),
+        BinaryOp::Or if width == input => bitwise_or((a, am), (b, bm)),
         BinaryOp::Xor if width == input => ((a ^ b) | unknown, unknown),
         BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul if width == input => {
             let all = narrow_mask(width);
