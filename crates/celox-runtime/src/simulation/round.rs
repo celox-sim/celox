@@ -18,6 +18,10 @@ use crate::{
 /// Bookkeeping of one round of a time slot.
 #[derive(Default)]
 pub(super) struct Round {
+    // A domain can be reached through multiple event aliases. Retain
+    // the canonical set and the ordered publication list between rounds.
+    triggered_domains: BitSet,
+    newly_triggered: Vec<usize>,
     /// The round's process phase is the reactive region set's: it runs
     /// program processes, and the design activity they create follows it
     /// (IEEE 1800-2023 4.5).
@@ -610,15 +614,15 @@ impl<B: SimBackend> SimulationState<B> {
             Err(halt) => return Err(halt),
         }
 
-        let num_events = executor.backend().num_events();
-        let mut triggered_domains = BitSet::with_capacity(num_events);
-        let mut discovered_in_this_step = BitSet::with_capacity(num_events);
+        let mut triggered_domains = std::mem::take(&mut round.triggered_domains);
+        triggered_domains.make_empty();
+        let mut newly_triggered = std::mem::take(&mut round.newly_triggered);
         let mut comb_already_done = false;
         let mut deferred_pending = !round.deferred.is_empty();
         let mut woke_on_publication = false;
         loop {
             let mut any_new_outer_loop_trigger = false;
-            let mut newly_triggered = Vec::new();
+            newly_triggered.clear();
             // Processes an NBA publication woke run in the Active region
             // of the next iteration, before the domains that same update
             // triggers evaluate (IEEE 1800-2023 4.4-4.5, 9.4.2): end the
@@ -692,7 +696,6 @@ impl<B: SimBackend> SimulationState<B> {
                     can_use_eval_apply = !info.is_cascaded;
                     if can_use_eval_apply {
                         if let Some(event) = info.eval_ff_event {
-                            discovered_in_this_step.insert(single_id);
                             triggered_domains.insert(info.canonical_id);
                             any_new_outer_loop_trigger = true;
                             executor.stage_external_event(event, current_time)?;
@@ -725,9 +728,6 @@ impl<B: SimBackend> SimulationState<B> {
                 }
 
                 for id in marked_bits.iter() {
-                    if discovered_in_this_step.contains(id) {
-                        continue;
-                    }
                     let info = self.model.event_info[id];
                     if triggered_domains.contains(info.canonical_id) {
                         continue;
@@ -743,7 +743,6 @@ impl<B: SimBackend> SimulationState<B> {
                     {
                         continue;
                     }
-                    discovered_in_this_step.insert(id);
                     triggered_domains.insert(info.canonical_id);
                     any_new_sequential_trigger = true;
                     newly_triggered.push(info.canonical_id);
@@ -850,6 +849,8 @@ impl<B: SimBackend> SimulationState<B> {
 
         self.rearm_clocks(current_time, &events_to_process)?;
 
+        round.triggered_domains = triggered_domains;
+        round.newly_triggered = newly_triggered;
         self.scratch = Some(round);
         Ok(())
     }
