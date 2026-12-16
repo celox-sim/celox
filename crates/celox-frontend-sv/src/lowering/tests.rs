@@ -126,6 +126,18 @@ std::thread_local! {
     static ANALYSES: std::cell::RefCell<Option<Vec<LoweredSvModuleKey>>> = const {
         std::cell::RefCell::new(None)
     };
+    #[allow(clippy::disallowed_types, reason = "test-local observation of ordered discovery")]
+    static INDEPENDENT: std::cell::RefCell<Option<Vec<String>>> = const {
+        std::cell::RefCell::new(None)
+    };
+}
+
+pub(super) fn record_discovery(key: &LoweredSvModuleKey) {
+    INDEPENDENT.with_borrow_mut(|records| {
+        if let Some(records) = records {
+            records.push(key.name.clone());
+        }
+    });
 }
 
 pub(super) fn record_analysis(key: &LoweredSvModuleKey) {
@@ -799,6 +811,83 @@ fn level_list_retry_demotes_a_split_interconnect_clone() {
         2,
         "the initial block and the clone's list"
     );
+}
+
+#[test]
+fn independent_discovery_publishes_the_same_timed_plan_in_source_order() {
+    use celox_frontend_core::direct::{Interpretation, Lowered};
+    use std::fmt::Write;
+    let mut modules = String::new();
+    let mut source = String::from("module Top(input logic clk);");
+    let mut names = Vec::new();
+    for n in 0..11 {
+        let width = if n % 3 == 0 { 6 } else { n + 1 };
+        write!(
+            modules,
+            "module M{n}(input logic clk, output logic [{width}:0] q);
+            logic [{width}:0] r[0:3]; always @(posedge clk) begin
+              r[0] <= q; q <= r[0] + 1; end endmodule "
+        )
+        .unwrap();
+        write!(
+            source,
+            "wire [{width}:0] a{n}; M{n} u{n} (.clk(clk),.q(a{n})); "
+        )
+        .unwrap();
+        names.push(format!("M{n}"));
+    }
+    source.push_str("endmodule ");
+    source.push_str(&modules);
+    let compile = |source: &str, workers| {
+        INDEPENDENT.set(Some(Vec::new()));
+        let mut warnings = Vec::new();
+        let plan = lower_sources(
+            &[(source, Path::new("siblings.sv"))],
+            "Top",
+            &[],
+            &[],
+            &[],
+            true,
+            || celox_frontend_core::ParallelScheduleOptions {
+                compile_workers: workers,
+                ..Default::default()
+            },
+            &FrontendTraceOptions::default(),
+            None,
+            false,
+            &mut warnings,
+            Default::default(),
+            &[],
+            Interpretation::Timed,
+        );
+        let result = match plan {
+            Ok(Lowered::Direct(plan)) => Ok(format!(
+                "{:?} {:?} {:?} {:?} {:?}",
+                plan.instances, plan.variables, plan.comb, plan.ff, plan.processes
+            )),
+            Ok(Lowered::Scheduled(_)) => panic!("expected a direct plan"),
+            Err(error) => Err(error.to_string()),
+        };
+        (result, format!("{warnings:?}"), INDEPENDENT.take().unwrap())
+    };
+    let (serial, warnings, single) = compile(&source, 1);
+    assert!(single.is_empty());
+    assert!(serial.is_ok(), "{serial:?}");
+    for workers in [2, 5] {
+        let (result, found, used) = compile(&source, workers);
+        assert_eq!(used, names);
+        assert_eq!(result, serial);
+        assert_eq!(found, warnings);
+    }
+
+    // Discovery may complete siblings in either order. The first error
+    // must still name the first undeclared child.
+    let invalid = source
+        .replace("M1 u1", "MissingEarly u1")
+        .replace("M4 u4", "MissingLate u4");
+    let error = compile(&invalid, 1).0.unwrap_err();
+    assert!(error.contains("MissingEarly"), "{error}");
+    assert_eq!(compile(&invalid, 4).0.unwrap_err(), error);
 }
 
 #[test]
