@@ -207,7 +207,13 @@ pub(super) fn lower_mux(
             return;
         }
 
-        if ctx.four_state {
+        // A wide mask's low word alone cannot establish that the whole
+        // condition or arm is known.
+        let known = ctx.four_state
+            && [*cond, *then_val, *else_val]
+                .into_iter()
+                .all(|r| ctx.sir_width(&r) <= 64 && ctx.const_mask_value(r) == Some(0));
+        if ctx.four_state && !known {
             let tm = ctx.get_mask(*then_val, block);
             let em = ctx.get_mask(*else_val, block);
             let (value, mask) = lower_four_state_mux_chunk(
@@ -224,6 +230,10 @@ pub(super) fn lower_mux(
             ctx.emit_mov(block, dst_vreg, value);
             ctx.set_mask(*dst, mask);
         } else {
+            if known {
+                let zero = ctx.get_mask(*cond, block);
+                ctx.set_mask(*dst, zero);
+            }
             let selected = ctx.alloc_vreg(SpillDesc::transient());
             block.push(MInst::Select {
                 dst: selected,
