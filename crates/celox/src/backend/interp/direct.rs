@@ -970,7 +970,7 @@ impl InterpBackend {
         // The direct tier knows its maximum scratch space before initializing
         // the state image. Reserve it here to avoid moving the whole image
         // when the tiered backend takes ownership. The JIT exposes the
-        // extra words only when it starts after warmup.
+        // extra words only when the worker starts.
         #[cfg(hotspot_jit)]
         let spare_words = if _tiered && options.tier_promotion != crate::TierPromotion::Never {
             crate::backend::hotspot::SCRATCH_BYTES / 8

@@ -4331,6 +4331,52 @@ fn direct_sparse_process_runs_the_body_only_on_wakeup() {
     assert!(sim.hotspot_stats().unwrap().compiled_calls >= before + 20);
 }
 
+#[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+#[test]
+fn direct_sparse_warmup_respects_promotion_policy() {
+    use crate::TierPromotion::{Always, Never};
+    let mut src = String::from(
+        "module Top(input bit clk, input bit cold, input logic d, output logic q);
+        always_ff @(posedge clk) q <= d;",
+    );
+    for i in 0..4096 {
+        src.push_str(&format!("wire w{i}=~cold;"));
+    }
+    for i in 0..64 {
+        src.push_str(&format!(
+            "bit r{i}; initial begin @(posedge cold); r{i}=1; end "
+        ));
+    }
+    src.push_str("endmodule");
+    for (policy, four_state, deferred, started) in [
+        (Always, true, false, true),
+        (Always, false, true, false),
+        (Never, true, false, false),
+    ] {
+        let mut sim = crate::Simulation::from_sv_sources(
+            vec![(src.as_str(), std::path::Path::new("sparse_warmup.sv"))],
+            "Top",
+        )
+        .four_state(four_state)
+        .tier_promotion(policy)
+        .build_tiered()
+        .unwrap();
+        let backend = &sim.simulator.backend;
+        assert!(backend.is_direct(), "{policy:?} four_state={four_state}");
+        assert_eq!(backend.deferred_hotspots.is_some(), deferred, "{policy:?}");
+        assert_eq!(
+            backend.hotspot_stats().is_some(),
+            started || deferred,
+            "{policy:?}"
+        );
+        assert_eq!(
+            sim.simulator.cancel_background_compilation(),
+            started || deferred
+        );
+        assert!(!sim.simulator.cancel_background_compilation());
+    }
+}
+
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn direct_sparse_scalar_edges_keep_the_guard_and_merge_at_publication() {
