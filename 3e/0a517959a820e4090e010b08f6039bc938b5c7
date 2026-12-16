@@ -1,0 +1,3 @@
+Fix #5999 CI. Preserve the order of a four-state testbench reset write and the following clock while retaining coincident derived edges.
+
+Sync the remaining performance changes after #5998 and its dependencies landed.
