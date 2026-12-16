@@ -65,6 +65,8 @@ pub(super) struct Item {
     /// The symbols the scope that elaborated the item imports.
     imported: Arc<scope::ScopeSymbols>,
     pub id: celox_sv_syntax::BodyItemId,
+    /// Its enclosing generate blocks declare only loop indices.
+    pub indices_only: bool,
     pub env: SharedEnv,
     pub literals: SharedMap<Expr>,
     parameter_dimensions: Arc<VariablePackedDimensions>,
@@ -668,6 +670,7 @@ struct Scope {
     blocks: Vec<String>,
     unnamed_scope_len: usize,
     in_loop: bool,
+    indices_only: bool,
     env: SharedEnv,
     literals: SharedMap<Expr>,
     // An iteration inherits its surrounding declarations until it binds one of its own.
@@ -1113,6 +1116,7 @@ impl<'a> Elaborator<'a, '_> {
 
     fn push(&mut self, id: celox_sv_syntax::BodyItemId, scope: &Scope) {
         self.items.push(Item {
+            indices_only: scope.indices_only,
             imported: scope::imported(&self.tree),
             id,
             env: scope.env.clone(),
@@ -1986,6 +1990,7 @@ fn module_constant_functions(
             _ => {}
         }
         roots.push(Item {
+            indices_only: false,
             imported: scope::imported(tree),
             id,
             env: env.clone().into(),
