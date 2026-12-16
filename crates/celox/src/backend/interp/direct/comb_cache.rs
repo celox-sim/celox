@@ -282,11 +282,16 @@ fn scatter_ranges(parts: &[Stmt], target: usize) -> Option<Vec<(usize, usize, us
         .then_some(ranges)
 }
 
-// Publish a complete parallel assignment to a packed signal with
-// one store. Preserve the original stores for watched destinations and
-// expressions whose evaluation order matters, including captured indices.
-pub(super) fn pack(stmt: &mut Stmt, signals: &[SignalRef], observer: &Observer) -> Option<()> {
-    let Stmt::Parallel(parts) = stmt else {
+// Publish a complete set of disjoint slices with one store. Parallel
+// assignments already sample every RHS before any write. For sequential
+// stores also prove that no RHS can read a previously written slice.
+pub(super) fn pack(
+    stmt: &mut Stmt,
+    signals: &[SignalRef],
+    observed: impl FnOnce(usize) -> bool,
+) -> Option<()> {
+    let sequential = matches!(stmt, Stmt::Block(_));
+    let (Stmt::Parallel(parts) | Stmt::Block(parts)) = stmt else {
         return None;
     };
     let Stmt::Store(dest, ..) = parts.first()? else {
@@ -297,7 +302,7 @@ pub(super) fn pack(stmt: &mut Stmt, signals: &[SignalRef], observer: &Observer) 
     if !(1..=4096).contains(&signal.width)
         || parts.len() > 128
         || signal.array_layout.is_some()
-        || observer.observed(dest)
+        || observed(dest)
         || parts.len() > signal.width
     {
         return None;
@@ -310,6 +315,22 @@ pub(super) fn pack(stmt: &mut Stmt, signals: &[SignalRef], observer: &Observer) 
         };
         if start != next || *width == 0 || *width != rhs.width || !pure_with_indices(rhs, false) {
             return None;
+        }
+        if sequential {
+            // Distinct signal indices may name overlapping memory. Include
+            // mask bytes and the padding between unpacked array elements.
+            let (start, size) = extent(signal);
+            let mut overlap = false;
+            rhs.input_ranges(&mut |source, _| {
+                if let Input::Signal(i) = source {
+                    let (offset, len) = extent(signals[i]);
+                    overlap |=
+                        start < offset.saturating_add(len) && offset < start.saturating_add(size);
+                }
+            });
+            if overlap {
+                return None;
+            }
         }
         next = end;
     }
@@ -1337,6 +1358,83 @@ mod tests {
         assert_eq!(cache.next(2, 3), None);
         word.observe(12, &mut old, &subscription, &mut cache.pending);
         assert_eq!(cache.next(2, 3), Some(2));
+    }
+
+    #[test]
+    fn pack_sequential_slices_preserves_dependencies_and_original_bit_order() {
+        let signal = |offset, width| SignalRef {
+            offset,
+            width,
+            is_4state: true,
+            array_layout: None,
+        };
+        let signals = [
+            signal(8, 16),
+            signal(5, 8),
+            signal(9, 8),
+            signal(11, 8),
+            signal(12, 8),
+        ];
+        let store = |bit: u8, src| {
+            Stmt::Store(
+                0,
+                Expr {
+                    width: 32,
+                    signed: false,
+                    op: Op::Const(bit.into(), Default::default()),
+                },
+                8,
+                Expr {
+                    width: 8,
+                    signed: false,
+                    op: if src == 0 {
+                        Op::Select(
+                            Box::new(Expr {
+                                width: 16,
+                                signed: false,
+                                op: Op::Read(0),
+                            }),
+                            0,
+                        )
+                    } else {
+                        Op::Read(src)
+                    },
+                },
+            )
+        };
+        let parts = |src| vec![store(0, 1), store(8, src)];
+        let mut independent = Stmt::Block(parts(4));
+        pack(&mut independent, &signals, |_| false).unwrap();
+        let Stmt::Assign(
+            0,
+            Expr {
+                op: Op::Concat(fields),
+                ..
+            },
+        ) = independent
+        else {
+            panic!("expected a packed assignment");
+        };
+        assert!(matches!(
+            fields.as_slice(),
+            [
+                Expr {
+                    op: Op::Read(4),
+                    ..
+                },
+                Expr {
+                    op: Op::Read(1),
+                    ..
+                }
+            ]
+        ));
+        for src in [0, 2, 3] {
+            let mut dependent = Stmt::Block(parts(src));
+            assert!(pack(&mut dependent, &signals, |_| false).is_none());
+            assert!(matches!(dependent, Stmt::Block(_)));
+        }
+        assert!(pack(&mut Stmt::Block(parts(4)), &signals, |_| true).is_none());
+        assert!(pack(&mut Stmt::Parallel(parts(2)), &signals, |_| false).is_some());
     }
 
     #[test]
