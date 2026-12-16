@@ -36,7 +36,11 @@ pub(in crate::backend::interp::direct::jit) fn compile(
     }
     let mut blocks = Vec::new();
     for (i, word) in words.enumerate() {
-        if let Some(&offset) = masks.get(i) {
+        // The dispatcher already skipped a fully idle edge. A body
+        // consisting of just one group has no additional mask to test.
+        if body.len() > comb_cache::GROUP
+            && let Some(&offset) = masks.get(i)
+        {
             let offset = i32::try_from(offset).ok()?;
             let first = pair.guard(vec![Emit::Read(offset, 0, 0)]);
             for (bit, group) in word.chunks(comb_cache::GROUP).enumerate() {
