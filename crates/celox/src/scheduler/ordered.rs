@@ -404,17 +404,8 @@ impl Plan {
         g.store_levels(current);
         let counted = self.counted_edges(g, true);
         let active = g.binary(self.event_bits, active, BinaryOp::Or, counted);
-        let stable = g.binary(self.event_bits, stable, BinaryOp::Or, counted);
+        let triggers = g.binary(self.event_bits, active, BinaryOp::Or, stable);
         let zero = g.constant(0, self.event_bits);
-        let edged = if self.gating.is_empty() {
-            g.binary(1, active, BinaryOp::Ne, zero)
-        } else {
-            let source = self.source_edged(g, counted);
-            g.equals(source, 1)
-        };
-        let extra = g.b.alloc_bit(self.event_bits, false);
-        g.b.emit(SIRInstruction::Mux(extra, edged, zero, stable));
-        let triggers = g.binary(self.event_bits, active, BinaryOp::Or, extra);
         g.store(g.slots.exit_arg, self.event_bits, zero);
         g.store_at(g.slots.exit_arg, self.event_bits, self.event_bits, zero);
         let quiet = g.binary(1, triggers, BinaryOp::Eq, zero);

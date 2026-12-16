@@ -136,15 +136,6 @@ impl Plan {
             // consuming here would hide them from a wave a drained
             // process resumes into.
             let counted = self.counted_edges(g, self.ordered.is_some());
-            if !self.gating.is_empty() {
-                let edged = self.source_edged(g, counted);
-                g.store_at(
-                    slots.defer_limit_settle,
-                    GATE_SOURCE_EDGED_BIT,
-                    SCHEDULER_FLAG_WIDTH,
-                    edged,
-                );
-            }
             let active = g.load(slots.exit_arg, self.event_bits);
             let active = g.binary(self.event_bits, active, BinaryOp::Or, counted);
             g.store(slots.exit_arg, self.event_bits, active);
@@ -647,15 +638,6 @@ impl Plan {
             self.save_clock_levels(g, tracked);
             let zero = g.constant(0, self.event_bits);
             g.store(slots.exit_arg, self.event_bits, zero);
-            if !self.gating.is_empty() {
-                let clear = g.constant(0, SCHEDULER_FLAG_WIDTH);
-                g.store_at(
-                    slots.defer_limit_settle,
-                    GATE_SOURCE_EDGED_BIT,
-                    SCHEDULER_FLAG_WIDTH,
-                    clear,
-                );
-            }
             g.b.seal_block(SIRTerminator::Jump(pick, Vec::new()));
             g.b.switch_to_block(drained);
             if let Some(done) = observer_done {
@@ -725,15 +707,6 @@ impl Plan {
                     self.save_clock_levels(g, tracked);
                     let zero = g.constant(0, self.event_bits);
                     g.store(slots.exit_arg, self.event_bits, zero);
-                    if !self.gating.is_empty() {
-                        let clear = g.constant(0, SCHEDULER_FLAG_WIDTH);
-                        g.store_at(
-                            slots.defer_limit_settle,
-                            GATE_SOURCE_EDGED_BIT,
-                            SCHEDULER_FLAG_WIDTH,
-                            clear,
-                        );
-                    }
                 }
                 let zero = g.constant(0, g.ready_bits);
                 let any = g.binary(1, ready, BinaryOp::Ne, zero);

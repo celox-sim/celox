@@ -188,7 +188,6 @@ const MIN_EVENT_BITS: usize = 64;
 const SITE_BITS: usize = 8;
 // Bytes in the private scheduler control word, after the assertion phase.
 const GATES_JUDGED_BIT: usize = 24;
-const GATE_SOURCE_EDGED_BIT: usize = 32;
 /// A kernel may need promotion into the next Active batch.
 const DEFERRED_ACTIVE_BIT: usize = 40;
 

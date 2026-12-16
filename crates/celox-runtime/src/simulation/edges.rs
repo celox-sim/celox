@@ -38,6 +38,20 @@ impl<B: SimBackend> SimulationState<B> {
         })
     }
 
+    /// Whether a settled asynchronous reset has an active edge relative
+    /// to the queue's last sample, including transitions to X or Z.
+    pub fn has_unsampled_reset_edge(&self, backend: &B) -> bool {
+        use celox_design::DomainKind::{ResetAsyncHigh, ResetAsyncLow};
+        self.model.topo_signals.iter().any(|&(_, id)| {
+            id != usize::MAX
+                && matches!(
+                    self.model.domain_kinds[id],
+                    Some(ResetAsyncLow | ResetAsyncHigh)
+                )
+                && self.stable_edge_triggered(backend, id)
+        })
+    }
+
     // The four-state paths of the level helpers stay out of line, so that a
     // two-state design's callers keep the size and inlining they had before.
 

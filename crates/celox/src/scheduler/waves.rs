@@ -50,11 +50,10 @@ impl Plan {
 
     /// The domains of a slot of a design with derived clocks, as the
     /// reference loop's waves run them: combinational logic settles; the
-    /// domains of the events with an active edge evaluate together with
-    /// those of the clocks computed combinationally from a changed source
-    /// whose level moved to their active edge, judged now, whose levels
-    /// become their baseline; without an active edge, every tracked event
-    /// whose level moved to its active edge since the slot started. After
+    /// domains of scheduled and counted edges evaluate together with
+    /// those of all tracked events that settled to an active edge. A process
+    /// may drive a gate input alongside a source clock, and the resulting
+    /// edge must sample the same pre-NBA state (IEEE 1800-2023 4.5). After
     /// each wave commits and logic settles, the domains not run yet whose
     /// clocks moved to their active edge run in another, until none does.
     /// The domains run in the slot collect in `exit_arg`.
@@ -106,17 +105,8 @@ impl Plan {
         let stable = self.stable_edges(g, tracked, levels);
         let counted = self.counted_edges(g, true);
         let active = g.binary(self.event_bits, active, BinaryOp::Or, counted);
-        let stable = g.binary(self.event_bits, stable, BinaryOp::Or, counted);
+        let triggers = g.binary(self.event_bits, active, BinaryOp::Or, stable);
         let zero = g.constant(0, self.event_bits);
-        let edged = if self.gating.is_empty() {
-            g.binary(1, active, BinaryOp::Ne, zero)
-        } else {
-            let byte = self.source_edged(g, counted);
-            g.equals(byte, 1)
-        };
-        let stable_extra = g.b.alloc_bit(self.event_bits, false);
-        g.b.emit(SIRInstruction::Mux(stable_extra, edged, zero, stable));
-        let triggers = g.binary(self.event_bits, active, BinaryOp::Or, stable_extra);
         g.store(slots.exit_arg, self.event_bits, triggers);
         let quiet = g.binary(1, triggers, BinaryOp::Eq, zero);
         g.count_judgment("active waves: first", quiet);
@@ -337,17 +327,8 @@ impl Plan {
         let stable = self.stable_edges(g, tracked, levels);
         let counted = self.counted_edges(g, true);
         let active = g.binary(self.event_bits, active, BinaryOp::Or, counted);
-        let stable = g.binary(self.event_bits, stable, BinaryOp::Or, counted);
+        let triggers = g.binary(self.event_bits, active, BinaryOp::Or, stable);
         let zero = g.constant(0, self.event_bits);
-        let edged = if self.gating.is_empty() {
-            g.binary(1, active, BinaryOp::Ne, zero)
-        } else {
-            let byte = self.source_edged(g, counted);
-            g.equals(byte, 1)
-        };
-        let stable_extra = g.b.alloc_bit(self.event_bits, false);
-        g.b.emit(SIRInstruction::Mux(stable_extra, edged, zero, stable));
-        let triggers = g.binary(self.event_bits, active, BinaryOp::Or, stable_extra);
         g.store(slots.exit_arg, self.event_bits, triggers);
         let quiet = g.binary(1, triggers, BinaryOp::Eq, zero);
         g.count_judgment("waves: first", quiet);
@@ -568,25 +549,6 @@ impl Plan {
         edges
     }
 
-    /// Whether source/counting events, rather than only pre-judged gate
-    /// edges, require preserving the source-before-derived commit order.
-    pub(super) fn source_edged(&self, g: &mut Generator<'_>, counted: RegisterId) -> RegisterId {
-        let flag = g.load_at(
-            g.slots.defer_limit_settle,
-            GATE_SOURCE_EDGED_BIT,
-            SCHEDULER_FLAG_WIDTH,
-        );
-        let prior = g.equals(flag, 1);
-        let zero = g.constant(0, self.event_bits);
-        let counted = g.binary(1, counted, BinaryOp::Ne, zero);
-        let edged = g.binary(1, prior, BinaryOp::Or, counted);
-        let byte = g.b.alloc_bit(SCHEDULER_FLAG_WIDTH, false);
-        let one = g.constant(1, SCHEDULER_FLAG_WIDTH);
-        let zero = g.constant(0, SCHEDULER_FLAG_WIDTH);
-        g.b.emit(SIRInstruction::Mux(byte, edged, one, zero));
-        byte
-    }
-
     /// Reference `judge_derived_edges`: capture gate edges at the first
     /// settle after clock sources run, before newly woken processes run.
     /// Only positive-delay kernels and host clocks drive event signals;
@@ -611,13 +573,6 @@ impl Plan {
         });
         g.b.switch_to_block(first);
         let mut active = g.load(slots.exit_arg, self.event_bits);
-        let original = self.source_edged(g, active);
-        g.store_at(
-            slots.defer_limit_settle,
-            GATE_SOURCE_EDGED_BIT,
-            SCHEDULER_FLAG_WIDTH,
-            original,
-        );
         let levels = g.load_levels();
         let (active, updated) = match self.judge_gates_batched(g, tracked, levels, active) {
             Some(judged) => judged,
