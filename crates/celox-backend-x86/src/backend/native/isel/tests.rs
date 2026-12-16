@@ -95,3 +95,56 @@ fn assert_indexed_state_accesses_have_alias_ranges(function: &MFunction) {
 mod packed_muxes;
 
 mod packed_state;
+
+#[test]
+fn four_state_masks_only_reserve_phi_destinations() {
+    let entry = SirBlockId(0);
+    let exit = SirBlockId(1);
+    let value = RegisterId(3);
+    let param = RegisterId(8);
+    let unit = ExecutionUnit {
+        entry_block_id: entry,
+        blocks: [
+            (
+                entry,
+                BasicBlock {
+                    id: entry,
+                    params: vec![],
+                    instructions: vec![SIRInstruction::Imm(
+                        value,
+                        SIRValue::new_four_state(0x25u8, 0x80u8),
+                    )],
+                    terminator: SIRTerminator::Jump(exit, vec![value]),
+                },
+            ),
+            (
+                exit,
+                BasicBlock {
+                    id: exit,
+                    params: vec![param],
+                    instructions: vec![],
+                    terminator: SIRTerminator::Return,
+                },
+            ),
+        ]
+        .into_iter()
+        .collect(),
+        register_map: [value, param]
+            .into_iter()
+            .map(|r| (r, RegisterType::Logic { width: 8 }))
+            .collect(),
+    };
+    let mut func = lower_execution_unit(&unit, &empty_layout(), true);
+    // Two values, one incoming mask and one mask phi. No dead VReg
+    // for the constant's mask should need a compaction pass.
+    assert_eq!(func.spill_descs.len(), 4);
+    assert_eq!(func.blocks[1].phis.len(), 2);
+    assert!(func.blocks[1].phis.iter().any(|phi| {
+        let incoming = phi.sources[0].1;
+        matches!(
+            func.spill_descs[incoming.0 as usize].kind,
+            SpillKind::Remat { value: 0x80 }
+        )
+    }));
+    assert_eq!(mir_opt::compact_vregs(&mut func).after, 4);
+}
