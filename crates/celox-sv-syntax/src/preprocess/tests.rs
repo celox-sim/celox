@@ -38,6 +38,9 @@ fn parser_tokens_preserve_spelling_expansions_and_source_locations() {
             "`line 42 \"logical.sv\" 0\nmodule m; endmodule",
             "/* `line 2 */ \"inside `line text\" \n// `line bad\n",
             "`line 10 \"a.sv\" 0\r\nwire x;\n  `line 2 \"b.sv\" 1\nwire y;\n",
+            "`line 31 \"first.sv\" 0\n// `define COMMENTED_OUT\n`timescale\t1ns/1ps\nwire \\x`y ; \"pass `MISSING\" /* `undef X */",
+            "`line 21 \"second.sv\" 0\n`define WORD 32\nwire [`WORD-1:0] q;\n",
+            "`line 4 \"third.sv\" 0\n`ifdef NOT_DEFINED\n`line 2 \"inactive.sv\" 0\n`endif\nwire x;\n",
             "wire x; // end\rwire y;\n",
             "module plain; wire \\data ; /* keep */ endmodule // EOF",
             "`include \"ignored.svh\"\n`define W 8\n",
@@ -76,6 +79,9 @@ fn parser_tokens_preserve_lexical_and_directive_errors() {
         "module broken; /* missing end",
         "`pragma // missing name",
         "`ifdef UNFINISHED\n",
+        "`timescale 1ns/1ps\n`",
+        "`line 3 \"later.sv\" 0\n`UNKNOWN",
+        "/* `define x */ `\"",
         "``",
     ] {
         assert_eq!(

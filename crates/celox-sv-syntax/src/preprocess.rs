@@ -290,30 +290,34 @@ impl Preprocessor {
     /// directives retain the original tokens. Apply the latter to the
     /// source map, using only directive tokens outside comments and strings.
     pub fn parser_tokens(&mut self, code: &str, path: &Path) -> Result<Vec<Token>, Error> {
-        if !self.options.strip_comments
-            && code
-                .split('`')
-                .skip(1)
-                .all(|s| s.starts_with("timescale ") || s.starts_with("line "))
-        {
-            let file = self.sources.add(path, code);
-            let tokens = lex(&self.sources, file)?;
-            if code.contains("`line ") {
-                for (i, name) in tokens.windows(2).enumerate() {
-                    if name[0].text == "`" && name[1].text == "line" {
-                        let rest = &tokens[i + 2..];
-                        let end = rest
-                            .iter()
-                            .position(|t| t.kind == TokenKind::Newline)
-                            .unwrap_or(rest.len());
-                        self.update_line(name[0].origin, &rest[..end])?;
-                    }
-                }
-            }
-            return Ok(tokens);
+        if self.options.strip_comments {
+            return self
+                .preprocess_file(code, path, 0, false)
+                .map(|source| source.tokens);
         }
-        self.preprocess_file(code, path, 0, false)
-            .map(|source| source.tokens)
+        let file = self.sources.add(path, code);
+        let (tokens, directives) = crate::lexer::for_parser(&self.sources, file)?;
+        // Classify the whole stream before mutating the source map. A
+        // later macro needs the same tokens and original directive order.
+        if !directives.iter().all(|&i| {
+            tokens[i].text == "`"
+                && tokens
+                    .get(i + 1)
+                    .is_some_and(|name| matches!(name.text.as_str(), "line" | "timescale"))
+        }) {
+            return self.process(tokens, 0, false).map(|source| source.tokens);
+        }
+        for i in directives {
+            if tokens[i + 1].text == "line" {
+                let rest = &tokens[i + 2..];
+                let end = rest
+                    .iter()
+                    .position(|t| t.kind == TokenKind::Newline)
+                    .unwrap_or(rest.len());
+                self.update_line(tokens[i].origin, &rest[..end])?;
+            }
+        }
+        Ok(tokens)
     }
 
     fn update_line(&mut self, origin: Origin, line_tokens: &[Token]) -> Result<(), Error> {

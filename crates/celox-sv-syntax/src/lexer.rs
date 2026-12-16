@@ -88,17 +88,29 @@ impl Token {
 /// conventions (IEEE 1800-2023 22.6). Preprocessor operators are indivisible
 /// tokens so that quotes inside macro text are not mistaken for string literals.
 pub fn lex(sources: &SourceMap, file: FileId) -> Result<Vec<Token>, Error> {
-    lex_with_context(sources, file, false)
+    lex_with_context(sources, file, false, |_| {})
 }
 
 pub(crate) fn lex_quoted(sources: &SourceMap, file: FileId) -> Result<Vec<Token>, Error> {
-    lex_with_context(sources, file, true)
+    lex_with_context(sources, file, true, |_| {})
+}
+
+/// Record only token boundaries that can start preprocessing syntax.
+/// A backtick inside a string, comment or escaped identifier is data.
+pub(crate) fn for_parser(
+    sources: &SourceMap,
+    file: FileId,
+) -> Result<(Vec<Token>, Vec<usize>), Error> {
+    let mut directives = Vec::new();
+    let tokens = lex_with_context(sources, file, false, |at| directives.push(at))?;
+    Ok((tokens, directives))
 }
 
 fn lex_with_context(
     sources: &SourceMap,
     file: FileId,
     macro_quote: bool,
+    mut directive: impl FnMut(usize),
 ) -> Result<Vec<Token>, Error> {
     let source = &sources.file(file).text;
     // Large generated files contain hundreds of thousands of tokens. A
@@ -111,6 +123,9 @@ fn lex_with_context(
     };
     let mut tokens = Vec::with_capacity(capacity);
     scan(sources, file, macro_quote, |kind, start, at| {
+        if source.as_bytes()[start] == b'`' {
+            directive(tokens.len());
+        }
         tokens.push(Token {
             kind,
             text: source[start..at].to_owned(),
