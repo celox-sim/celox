@@ -8,6 +8,7 @@ enum Step {
     // Byte address, distance to the mask plane (zero for a two-state
     // signal), starting bit in the byte, and number of bits.
     Read(u32, u32, u8, u8),
+    Store(u32, u32, u8, u8),
     Constant(u32, u32),
     Unary(u8, u8, u8, bool),
     Binary(BinaryOp, u8, u8),
@@ -134,7 +135,68 @@ impl Binder<'_> {
         Some(())
     }
 
+    // Run sequential writes in source order. For parallel writes,
+    // interleaving each store with RHS evaluation is only valid when
+    // no operand can see the destination, including through an alias.
+    fn stores(&mut self, id: usize, parts: &[Stmt], parallel: bool) -> Option<()> {
+        let target = self.signals[id];
+        let (base, size) = comb_cache::extent(target);
+        for part in parts {
+            let Stmt::Store(i, pos, width, rhs) = part else {
+                return None;
+            };
+            let Op::Const(lsb, mask) = &pos.op else {
+                return None;
+            };
+            if *i != id
+                || *width != rhs.width
+                || pos.width == 0
+                || !mask.is_zero()
+                || pos.signed && lsb.bit(pos.width as u64 - 1)
+            {
+                return None;
+            }
+            let (lane, bit, plane) = locate_lane(target, lsb.to_usize()?, *width)?;
+            self.expr(rhs, 0)?;
+            if parallel {
+                let mut overlap = false;
+                rhs.reads(&mut |source| {
+                    let (other, n) = comb_cache::extent(self.signals[source]);
+                    overlap |= other < base.saturating_add(size) && base < other.saturating_add(n);
+                });
+                if overlap {
+                    return None;
+                }
+            }
+            let byte = u32::try_from(lane.offset + bit / 8).ok()?;
+            let distance = if lane.is_4state {
+                u32::try_from(plane).ok()?
+            } else {
+                0
+            };
+            self.steps
+                .push(Step::Store(byte, distance, (bit % 8) as u8, *width as u8));
+        }
+        Some(())
+    }
+
     fn assignment(&mut self, stmt: &Stmt, observer: &Observer) -> Option<Assignment> {
+        if let Stmt::Parallel(parts) | Stmt::Block(parts) = stmt {
+            let start = self.steps.len();
+            let Stmt::Store(i, ..) = parts.first()? else {
+                return None;
+            };
+            if observer.observed(*i) {
+                return None;
+            }
+            self.stores(*i, parts, matches!(stmt, Stmt::Parallel(_)))?;
+            return Some(Assignment {
+                start: u32::try_from(start).ok()?,
+                length: u16::try_from(self.steps.len() - start).ok()?,
+                target: u32::try_from(*i).ok()?,
+                observed: false,
+            });
+        }
         let Stmt::Assign(i, e) = stmt else {
             return None;
         };
@@ -197,9 +259,13 @@ impl Assignments {
         }
         let start = entry.start as usize;
         let steps = &self.steps[start..start + usize::from(entry.length)];
-        let value = evaluate(steps, eval.backend.memory.as_slice(), &mut self.stack);
         let i = entry.target as usize;
         let target = eval.signals[i];
+        let Some(value) = evaluate(steps, eval.backend.memory.as_mut_slice(), &mut self.stack)
+        else {
+            celox_runtime::backend::SimBackend::mark_vcd_signal(eval.backend, target);
+            return true;
+        };
         if entry.observed {
             let old = read_lane(eval.backend, target, 0, target.width).expect("bound assignment");
             let new = if target.is_4state {
@@ -216,7 +282,7 @@ impl Assignments {
     }
 }
 
-fn evaluate(steps: &[Step], image: &[u64], stack: &mut [Word]) -> Word {
+fn evaluate(steps: &[Step], image: &mut [u64], stack: &mut [Word]) -> Option<Word> {
     let mut top = 0;
     for &step in steps {
         let next = match step {
@@ -232,6 +298,33 @@ fn evaluate(steps: &[Step], image: &[u64], stack: &mut [Word]) -> Word {
                         read(byte + plane as usize)
                     },
                 )
+            }
+            Step::Store(byte, plane, bit, width) => {
+                top -= 1;
+                let (bits, mask) = stack[top];
+                let mem = memory_bytes(image);
+                let start = usize::from(bit);
+                let width = usize::from(width);
+                let mut store = |base: usize, value: u64| {
+                    if start + width <= 8 {
+                        let field = (narrow_mask(width) as u8) << start;
+                        mem[base] = (mem[base] & !field) | ((value as u8) << start & field);
+                    } else {
+                        pack_u64(
+                            &mut mem[base..base + (start + width).div_ceil(8)],
+                            start,
+                            width,
+                            value,
+                        );
+                    }
+                };
+                if plane != 0 {
+                    store(byte as usize, bits);
+                    store(byte as usize + plane as usize, mask);
+                } else {
+                    store(byte as usize, bits & !mask);
+                }
+                continue;
             }
             Step::Constant(bits, mask) => (u64::from(bits), u64::from(mask)),
             Step::Unary(op, a, w, signed) => {
@@ -282,8 +375,8 @@ fn evaluate(steps: &[Step], image: &[u64], stack: &mut [Word]) -> Word {
         stack[top] = next;
         top += 1;
     }
-    debug_assert_eq!(top, 1);
-    stack[0]
+    debug_assert!(top <= 1);
+    (top == 1).then_some(stack[0])
 }
 
 #[cfg(test)]
@@ -345,11 +438,90 @@ mod tests {
             .expr(&tree, 0)
             .unwrap();
             assert_eq!(
-                evaluate(&steps, &image, &mut [ZERO; Binder::DEPTH * 2]),
+                evaluate(&steps, &mut image, &mut [ZERO; Binder::DEPTH * 2]).unwrap(),
                 want
             );
         }
     }
+    fn store(lsb: u8, value: Expr) -> Stmt {
+        let pos = expr(128, Op::Const(lsb.into(), 0u8.into()));
+        Stmt::Store(0, pos, value.width, value)
+    }
+
+    #[test]
+    fn bound_slices_forward_sequential_values_and_exclude_parallel_aliases() {
+        let target = SignalRef {
+            offset: 1,
+            width: 15,
+            is_4state: true,
+            array_layout: None,
+        };
+        // The subview covers a byte of the target's mask, even though
+        // the signal IDs and the start addresses differ.
+        let alias = SignalRef {
+            offset: 3,
+            width: 5,
+            is_4state: false,
+            array_layout: None,
+        };
+        let signals = [target, alias];
+        let mut steps = Vec::new();
+        let mut bind = Binder {
+            signals: &signals,
+            steps: &mut steps,
+        };
+        let value = expr(5, Op::Const(0x1cu8.into(), 0x11u8.into()));
+        let read = expr(5, Op::Select(Box::new(expr(15, Op::Read(0))), 1));
+        let parts = [store(1, value), store(6, read)];
+        assert!(bind.stores(0, &parts, true).is_none());
+        bind.steps.clear();
+        assert!(
+            bind.stores(0, &[store(2, expr(5, Op::Read(1)))], true)
+                .is_none()
+        );
+        bind.steps.clear();
+        bind.stores(0, &parts, false).unwrap();
+        let mut image = [0x101u64];
+        assert!(evaluate(bind.steps, &mut image, &mut [ZERO; Binder::DEPTH * 2]).is_none());
+        assert_eq!(
+            image[0],
+            0x101 | (0x1c << 9) | (0x1c << 14) | (0x11 << 25) | (0x11 << 30)
+        );
+    }
+
+    #[test]
+    fn bound_slices_address_strided_arrays_and_convert_each_plane() {
+        for four in [false, true] {
+            let target = SignalRef {
+                offset: 2,
+                width: 30,
+                is_4state: four,
+                array_layout: Some(celox_runtime::SignalArrayLayout {
+                    element_count: 3,
+                    element_width: 10,
+                    element_stride: 2,
+                    plane_size: 8,
+                }),
+            };
+            let mut steps = Vec::new();
+            let mut bind = Binder {
+                signals: &[target],
+                steps: &mut steps,
+            };
+            let value = expr(5, Op::Const(0x1bu8.into(), 0x1du8.into()));
+            // A part spanning two physical elements is not a single lane.
+            assert!(bind.stores(0, &[store(19, value.clone())], true).is_none());
+            bind.steps.clear();
+            bind.stores(0, &[store(25, value), store(10, bit(1))], true)
+                .unwrap();
+            let mut image = [0u64; 2];
+            assert!(evaluate(bind.steps, &mut image, &mut [ZERO; Binder::DEPTH * 2]).is_none());
+            let payload: u64 = if four { 0x1b } else { 0x02 };
+            assert_eq!(image[0], (payload << 53) | (1 << 32));
+            assert_eq!(image[1], if four { 0x1d << 53 } else { 0 });
+        }
+    }
+
     #[test]
     fn bound_assignment_checks_untaken_arms_and_limits_saved_operands() {
         let mut steps = Vec::new();
@@ -371,7 +543,7 @@ mod tests {
         }
         bind.expr(&tree, 0).unwrap();
         assert_eq!(
-            evaluate(bind.steps, &[], &mut [ZERO; Binder::DEPTH * 2]),
+            evaluate(bind.steps, &mut [], &mut [ZERO; Binder::DEPTH * 2]).unwrap(),
             ONE
         );
         assert!(bind.expr(&mux(bit(0), bit(0), tree), 0).is_none());
