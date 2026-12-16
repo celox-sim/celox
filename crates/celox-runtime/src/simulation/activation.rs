@@ -762,6 +762,7 @@ impl<B: SimBackend> SimulationState<B> {
 
     pub(super) fn rebuild_activation_models(&mut self) {
         self.wait_scan.reset();
+        self.quiet_counters.clear();
         self.model.processes.truncate(self.kernel_count);
         for index in 0..self.process_state.activations.len() {
             let kernel = self.process_state.activations[index].kernel;

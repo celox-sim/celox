@@ -151,8 +151,25 @@ impl LayoutSource<AbsoluteAddr> for Storage<'_> {
             }
             // Event levels are sampled in topological order. Give them
             // distinct ranks so the layout can pack them in that order.
-            for (rank, &event) in self.0.design.events.ordered_events.iter().enumerate() {
-                access_rank.insert(event, u32::try_from(rank).unwrap_or(u32::MAX));
+            // Domain counters are read in a separate scan. Keep them
+            // adjacent after the levels, ahead of wait-only counters.
+            let counters = schema.watches.iter().flat_map(|watch| {
+                watch
+                    .domains
+                    .iter()
+                    .filter_map(|&(_, kind)| watch.counter(kind))
+            });
+            for (rank, address) in self
+                .0
+                .design
+                .events
+                .ordered_events
+                .iter()
+                .copied()
+                .chain(counters)
+                .enumerate()
+            {
+                access_rank.insert(address, u32::try_from(rank).unwrap_or(u32::MAX));
             }
         }
         LayoutInput {
