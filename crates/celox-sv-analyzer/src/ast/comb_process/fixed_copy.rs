@@ -200,9 +200,138 @@ impl Binding<'_, '_> {
     }
 }
 
+pub(super) enum Template {
+    General,
+    Bits { copy: Box<BitCopy>, first: usize },
+}
+
+// A bit copy through a fixed set of unpacked and packed dimensions.
+// Each coordinate is an implicit localparam of an enclosing loop.
+pub(super) struct BitCopy {
+    target: Bit,
+    source: Bit,
+}
+
+struct Bit {
+    name: String,
+    axes: Vec<(String, selects::FixedAxis)>,
+    signed: bool,
+}
+
+impl Bit {
+    fn bind(tree: &AnalysisContext<'_>, d: &PackedDimensions, mut id: ExprId) -> Option<Self> {
+        let native = tree.declarations();
+        let mut indices = Vec::new();
+        while let ExprKind::Select {
+            expression,
+            dimension,
+        } = &native.expression(id).kind
+        {
+            let DimensionKind::Index(i) = dimension.kind else {
+                return None;
+            };
+            let ExprKind::Name(n) = &native.expression(i).kind else {
+                return None;
+            };
+            if !d.generate_shadowed.as_ref()?.contains(&n.spelling) {
+                return None;
+            }
+            indices.push(n.spelling.clone());
+            id = *expression;
+        }
+        let ExprKind::Name(n) = &native.expression(id).kind else {
+            return None;
+        };
+        let name = &n.spelling;
+        let v = d.get(name)?;
+        if v.unpacked.is_empty()
+            || v.packed.is_empty()
+            || v.dpi_open.is_some()
+            || v.packed.len() + v.unpacked.len() != indices.len()
+        {
+            return None;
+        }
+        let axes = indices
+            .into_iter()
+            .rev()
+            .zip(selects::fixed_axes(tree, d, v))
+            .map(|(index, axis)| Some((index, axis?)))
+            .collect::<Option<Vec<_>>>()?;
+        // Check the entire shape, not only this iteration's offset.
+        axes.iter()
+            .try_fold(1i32, |product, (_, axis)| product.checked_mul(axis.width))?;
+        Some(Self {
+            name: name.clone(),
+            axes,
+            signed: v.signed_element_depth == Some(v.packed.len()),
+        })
+    }
+    fn offset(&self, item: &generate::Item) -> Option<String> {
+        let mut start = 0;
+        for (name, axis) in &self.axes {
+            let index = i32::try_from(*item.env.get(name)?).ok()?;
+            start = axis.position(start, index)?;
+        }
+        Some(start.to_string())
+    }
+}
+
+impl BitCopy {
+    // The caller has verified the ordinary fixed copy, including the
+    // signal types, against the fully bound first iteration. Declaration
+    // bounds containing a genvar cannot yield a fixed axis. Only the
+    // coordinates change between instances of this item, and every
+    // coordinate must pass its bounds check again before use.
+    pub(super) fn bind(
+        item: &generate::Item,
+        tree: &AnalysisContext<'_>,
+        d: &PackedDimensions,
+        first: &CombProcess,
+    ) -> Option<Self> {
+        let n = tree.declarations();
+        let celox_sv_syntax::BodyItemKind::Assign(a) = n.body_item(item.id).kind else {
+            return None;
+        };
+        let [p] = n.assign_statement(a).assignments.as_slice() else {
+            return None;
+        };
+        let copy = Self {
+            target: Bit::bind(tree, d, p.left)?,
+            source: Bit::bind(tree, d, p.right)?,
+        };
+        (copy.instantiate(item)? == *first).then_some(copy)
+    }
+    pub(super) fn instantiate(&self, item: &generate::Item) -> Option<CombProcess> {
+        let lhs = self.target.offset(item)?;
+        let rhs = self.source.offset(item)?;
+        let lhs = LValue::Select {
+            name: self.target.name.clone(),
+            msb: ConstExpr::Literal(lhs.clone()),
+            lsb: ConstExpr::Literal(lhs),
+            signed: self.target.signed,
+            array_slice_width: None,
+            array_slice_reversed: false,
+            window: None,
+            is_2state: false,
+        };
+        let rhs = Expr::Select {
+            expr: Box::new(Expr::Ident(self.source.name.clone())),
+            msb: ConstExpr::Literal(rhs.clone()),
+            lsb: ConstExpr::Literal(rhs),
+            signed: self.source.signed,
+        };
+        Some(CombProcess::new(
+            CombProcessKind::ContinuousAssign,
+            None,
+            vec![Assignment::new(lhs, rhs)],
+        ))
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     static DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(super) static BIT_COPIES:std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static REUSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -221,6 +350,32 @@ mod tests {
         DISABLED.set(false);
         assert_eq!(shared, regular);
         hits
+    }
+
+    #[test]
+    fn repeated_bit_copies_recheck_each_index_and_preserve_signedness() {
+        BIT_COPIES.set(0);
+        compare(
+            "module Top(input wire signed [3:1] data [1:2], output wire [1:2] q [3:1]);
+              for (genvar i=1; i<=2; i++) begin : rows
+                  for (genvar j=3; j>=1; j--) begin : columns
+                      assign q[j][i] = data[i][j];
+                  end
+              end
+            endmodule",
+        );
+        assert_eq!(BIT_COPIES.get(), 5);
+        BIT_COPIES.set(0);
+        compare(
+            "module Top(input wire [1:0] data [1:0], output wire [1:0] q [0:2]);
+              for (genvar i=0; i<3; i++) begin : rows
+                  for (genvar j=0; j<2; j++) begin : columns
+                      assign q[i][j] = data[i][j];
+                  end
+              end
+            endmodule",
+        );
+        assert_eq!(BIT_COPIES.get(), 3);
     }
 
     #[test]
