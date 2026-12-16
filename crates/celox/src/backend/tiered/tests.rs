@@ -5535,6 +5535,47 @@ fn direct_sparse_packed_rows_keep_the_sampled_address_and_both_planes() {
 
 #[cfg(target_arch = "x86_64")]
 #[test]
+fn direct_sparse_raw_writes_keep_unrelated_clock_samples_live() {
+    let mut sim = sparse_clock_pair(
+        "module Top(input bit clk, cold, input logic [7:0] d, unrelated,
+         output logic [7:0] q); always_ff @(posedge clk) q <= d; "
+            .into(),
+    );
+    let clk = sim.simulator.event("clk");
+    let (d, q, unrelated) = (sim.signal("d"), sim.signal("q"), sim.signal("unrelated"));
+    let skipped = |sim: &crate::Simulation<TieredBackend>| {
+        let Phase::Interpreting(Some(interp)) = &sim.simulator.backend.phase else {
+            panic!("expected sparse scheduler");
+        };
+        interp.skipped_clock_words()
+    };
+    let backend = &mut sim.simulator.backend;
+    backend.write_memory(d.offset, &[0x35, 0x42]);
+    sim.simulator.eval_comb().unwrap();
+    let backend = &mut sim.simulator.backend;
+    for _ in 0..3 {
+        backend.eval_only_ff_at(clk).unwrap();
+        backend.apply_ff_at(clk).unwrap();
+    }
+    assert_eq!(sim.get_four_state(q), (0x35u8.into(), 0x42u8.into()));
+    let before = skipped(&sim);
+    let backend = &mut sim.simulator.backend;
+    backend.write_memory(unrelated.offset, &[0xff]);
+    backend.eval_only_ff_at(clk).unwrap();
+    // Restore q from the saved operand, then sample the new mask on
+    // the following edge.
+    backend.write_memory(q.offset, &[0xfa, 0]);
+    backend.write_memory(d.offset + 1, &[0x81]);
+    backend.apply_ff_at(clk).unwrap();
+    assert!(skipped(&sim) > before);
+    assert_eq!(sim.get_four_state(q), (0x35u8.into(), 0x42u8.into()));
+    sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+    sim.simulator.backend.apply_ff_at(clk).unwrap();
+    assert_eq!(sim.get_four_state(q), (0x35u8.into(), 0x81u8.into()));
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
 fn direct_sparse_exclusive_ram_port_tracks_writes_between_sample_and_commit() {
     let mut sim = sparse_clock_pair(
         "module Top(input bit clk, cold, we, input logic [6:0] row,

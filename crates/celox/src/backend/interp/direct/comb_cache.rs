@@ -56,6 +56,8 @@ pub(in crate::backend::interp) struct Cache {
     #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
     clocks: Vec<Option<clock::Clock>>,
     #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+    sample_slots: Vec<std::ops::Range<usize>>,
+    #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
     ports: Vec<clock::port::Port>,
     pending: Vec<u64>,
     dirty: Vec<usize>,
@@ -567,6 +569,11 @@ impl Cache {
         }
         #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
         if let Some((domains, source)) = clocks {
+            cache.index_samples(
+                source
+                    .sample_slots()
+                    .map(|slot| backend.resolve_signal(slot)),
+            );
             for (domain, masks) in domains.iter().zip(&source.masks) {
                 let offsets = masks
                     .iter()
@@ -892,9 +899,13 @@ impl Cache {
     }
 
     pub(in crate::backend::interp) fn written(&mut self, offset: usize, len: usize) {
-        // Untyped writes, including checkpoint restores, may replace
-        // private sample slots. Honor them even during a pending rescan.
-        self.invalidate_samples();
+        // Only writes that can replace a private sample (including
+        // checkpoint restores) make all cached operands cold. Ordinary
+        // writes still wake the groups that read or drive their range.
+        #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+        if self.overwrites_samples(offset, len) {
+            self.invalidate_samples();
+        }
         self.track_range(offset, len);
     }
 
