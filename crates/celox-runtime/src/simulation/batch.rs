@@ -91,6 +91,65 @@ impl<B: SimBackend> SimulationState<B> {
         settled_edge::<FOUR_STATE>(self.model.domain_kinds[id], was, is)
     }
 
+    // Judge each derived domain at its settled level and advance its
+    // baseline even for a transition that does not trigger this edge.
+    // Only a missing event signal is unconditionally approved.
+    pub(super) fn judge_derived(
+        &mut self,
+        backend: &mut B,
+        source: usize,
+        mut approve: impl FnMut(usize),
+    ) {
+        let derived = &self.model.combinational_derived[source];
+        if let Some(events) = &self.model.scalar_events {
+            let mut ids = derived.iter();
+            while !ids.as_slice().is_empty() {
+                // A mark can write backend storage. Share a view across
+                // inactive gates and renew it after each mark.
+                let state = crate::timing::StateView::new(backend);
+                let hit = ids.find(|&&id| {
+                    let Some(&(offset, mask, _)) = events.get(self.model.signal_index_by_id[id])
+                    else {
+                        return true;
+                    };
+                    let is = state.scalar_level(offset, mask);
+                    let was = self.last_levels[id];
+                    if was == is {
+                        return false;
+                    }
+                    // scalar_level already strips the padding of both planes.
+                    self.last_levels[id] = is;
+                    let kind = self.model.domain_kinds[id];
+                    if self.four_state {
+                        settled_edge::<true>(kind, was, is)
+                    } else {
+                        settled_edge::<false>(kind, was, is)
+                    }
+                });
+                if let Some(&id) = hit {
+                    backend.mark_triggered_bit(id);
+                    approve(id);
+                }
+            }
+            return;
+        }
+        for index in 0..derived.len() {
+            let id = self.model.combinational_derived[source][index];
+            if self.stable_edge_triggered(backend, id) {
+                backend.mark_triggered_bit(id);
+                approve(id);
+            }
+            if let Some(&(signal, _)) = self
+                .model
+                .topo_signals
+                .get(self.model.signal_index_by_id[id])
+            {
+                let level = self.level(backend, signal);
+                self.record_level(id, level);
+            }
+        }
+    }
+
     pub(super) fn replace_triggers_with_stable_edges(&self, backend: &mut B) {
         if self.four_state {
             self.replace_triggers_in::<true>(backend);
@@ -229,24 +288,11 @@ impl<B: SimBackend> SimulationState<B> {
             self.mark_counted_domains_in_batch(executor.backend_mut(), &mut edge_approved);
         }
         for &source in &gating_sources {
-            for index in 0..self.model.combinational_derived[source].len() {
-                let id = self.model.combinational_derived[source][index];
-                if self.stable_edge_triggered(executor.backend(), id) {
-                    executor.backend_mut().mark_triggered_bit(id);
-                    edge_approved
-                        .get_or_insert_with(|| BitSet::with_capacity(num_events))
-                        .insert(id);
-                }
-                let Some(&(signal, _)) = self
-                    .model
-                    .topo_signals
-                    .get(self.model.signal_index_by_id[id])
-                else {
-                    continue;
-                };
-                let level = self.level(executor.backend(), signal);
-                self.record_level(id, level);
-            }
+            self.judge_derived(executor.backend_mut(), source, |id| {
+                edge_approved
+                    .get_or_insert_with(|| BitSet::with_capacity(num_events))
+                    .insert(id);
+            });
         }
 
         self.report_update(executor)?;
