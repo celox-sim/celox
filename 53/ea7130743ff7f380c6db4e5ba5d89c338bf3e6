@@ -1,1 +1,6 @@
-Sync #5860 after it reached master without a tree change. Retain the validated sibling and lexer patches.
+Revision history for #5865:
+
+rev 2 (rebase) 2026-12-16 01:45 UTC — Sync #5860 after it reached master without a tree change. Retain the validated sibling and lexer patches.
+rev 1 (initial) 2026-12-16 01:45 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5865,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"8031d81bf11b38e214eb0ad63d4b5c5e440c5c63","timestamp_iso":"2026-12-16T01:45:29Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"8031d81bf11b38e214eb0ad63d4b5c5e440c5c63","new_sha":"53ea7130743ff7f380c6db4e5ba5d89c338bf3e6","timestamp_iso":"2026-12-16T01:45:29Z","reason":"Sync #5860 after it reached master without a tree change. Retain the validated sibling and lexer patches.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/8031d81bf11b38e214eb0ad63d4b5c5e440c5c63...53ea7130743ff7f380c6db4e5ba5d89c338bf3e6"}]} -->
