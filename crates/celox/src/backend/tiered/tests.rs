@@ -4884,6 +4884,44 @@ fn sparse_clock_pair(mut source: String) -> crate::Simulation<TieredBackend> {
 
 #[cfg(target_arch = "x86_64")]
 #[test]
+fn direct_sparse_clock_skips_idle_calls_but_keeps_the_sampled_value() {
+    let mut sim = sparse_clock_pair(String::from(
+        "module Top(input bit clk, input bit cold, input logic [7:0] d, output logic [7:0] q);
+         always_ff @(posedge clk) q <= d; ",
+    ));
+    let clk = sim.simulator.event("clk");
+    let (d, q) = (sim.signal("d"), sim.signal("q"));
+    let value = (
+        num_bigint::BigUint::from(0xa5u8),
+        num_bigint::BigUint::from(0x31u8),
+    );
+    sim.simulator
+        .set_four_state(d, value.0.clone(), value.1.clone());
+    // Settle the initial image before exercising the split edge API.
+    sim.simulator.eval_comb().unwrap();
+    // The first publication itself dirties q. Let that change settle.
+    for _ in 0..2 {
+        sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+        sim.simulator.backend.apply_ff_at(clk).unwrap();
+    }
+    assert_eq!(sim.get_four_state(q), value);
+    let before = sim.hotspot_stats().unwrap().compiled_calls;
+    sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+    sim.simulator.backend.apply_ff_at(clk).unwrap();
+    sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+    assert_eq!(sim.hotspot_stats().unwrap().compiled_calls, before);
+    sim.simulator.set(d, 0x12u8);
+    sim.simulator.set(q, 0xe0u8);
+    sim.simulator.backend.apply_ff_at(clk).unwrap();
+    assert_eq!(sim.hotspot_stats().unwrap().compiled_calls, before + 1);
+    assert_eq!(sim.get_four_state(q), value);
+    sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+    sim.simulator.backend.apply_ff_at(clk).unwrap();
+    assert_eq!(sim.get_four_state(q), (0x12u8.into(), 0u8.into()));
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
 fn direct_sparse_indexed_bit_keeps_other_bits_and_unknown_states() {
     let mut sim = sparse_clock_pair(
         "module Top(input bit clk, cold, input logic [3:0] idx,

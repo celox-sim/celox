@@ -213,13 +213,15 @@ impl Cache {
         id: usize,
         memory: &mut MemoryImage,
         superseded: bool,
-    ) {
+    ) -> bool {
         let full_scan = !self.flush(memory);
         let clock = self.clocks[id].as_mut().unwrap();
         let full = superseded || full_scan;
+        let mut active = 0;
         for (i, bits) in self.pending[clock.blocks.clone()].iter_mut().enumerate() {
             let selected = std::mem::take(bits) | clock.always[i];
             let value = if full { u64::MAX } else { selected };
+            active |= value;
             clock.selected[i] = value;
             memory.write_bytes(clock.offsets[i], &value.to_le_bytes());
             #[cfg(test)]
@@ -227,6 +229,7 @@ impl Cache {
                 clock.skipped += 1;
             }
         }
+        active != 0
     }
 
     pub(in crate::backend::interp::direct) fn publish_mask(
@@ -234,7 +237,7 @@ impl Cache {
         id: usize,
         memory: &mut MemoryImage,
         saved: bool,
-    ) {
+    ) -> bool {
         let full_scan = !self.flush(memory);
         let clock = self.clocks[id].as_ref().unwrap();
         let full = saved || full_scan;
@@ -244,12 +247,14 @@ impl Cache {
                 memory.write_bytes(offset, &u64::MAX.to_le_bytes());
             }
             self.domain(id);
-            return;
+            return true;
         }
+        let mut active = 0;
         for (i, &pending) in self.pending[clock.blocks.clone()].iter().enumerate() {
             // Keep intervening changes pending for the next sample. This
             // publication must still read the original sampled operands.
             let mut bits = clock.selected[i] | pending;
+            active |= bits;
             memory.write_bytes(clock.offsets[i], &bits.to_le_bytes());
             while bits != 0 && !self.rescan {
                 let bit = bits.trailing_zeros() as usize;
@@ -268,6 +273,7 @@ impl Cache {
                 bits &= bits - 1;
             }
         }
+        active != 0
     }
 
     #[cfg(test)]
