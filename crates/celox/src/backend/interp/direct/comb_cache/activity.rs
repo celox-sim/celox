@@ -103,7 +103,10 @@ pub(super) struct Activity {
 impl Activity {
     pub(super) fn new(p: &Program) -> Self {
         let mut activity = Self::default();
-        if p.kernels.len() < 64 {
+        // The runtime indexes shared waits starting at eight processes.
+        // Even within one word, marking only the affected listeners avoids
+        // comparing every sampled input between consecutive writes.
+        if p.kernels.len() < 8 {
             return activity;
         }
         for (process, kernel) in p.kernels.iter().enumerate() {

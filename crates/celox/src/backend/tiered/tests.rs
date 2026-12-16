@@ -3551,14 +3551,27 @@ fn direct_comb_dirty_chain_propagates_across_bitmap_words() {
 
 #[test]
 fn direct_wait_tracks_comb_writes_across_blocks_and_raw_access() {
+    check_wait_fanout(70);
+}
+
+#[test]
+fn direct_wait_tracks_comb_writes_in_a_single_word() {
+    check_wait_fanout(8);
+}
+
+fn check_wait_fanout(processes: usize) {
     use crate::backend::SimBackend;
     use num_bigint::BigUint;
     let mut source =
         String::from("`timescale 1ns/1ns\nmodule Top(input bit gate, input logic [69:0] d);");
+    // Keep the same sparse driver cache and vary the number of waiters.
     for i in 0..70 {
-        source.push_str(&format!(
-            "wire line{i} = d[{i}] & gate; bit [7:0] count{i}; initial forever begin @(posedge line{i}); count{i}++; end "
-        ));
+        source.push_str(&format!("wire line{i} = d[{i}] & gate; "));
+        if processes == 70 || i < 5 || matches!(i, 63 | 64 | 69) {
+            source.push_str(&format!(
+                "bit [7:0] count{i}; initial forever begin @(posedge line{i}); count{i}++; end "
+            ));
+        }
     }
     source.push_str("endmodule");
     let mut sim = crate::Simulation::from_sv_sources(
@@ -3571,7 +3584,7 @@ fn direct_wait_tracks_comb_writes_across_blocks_and_raw_access() {
     let gate = sim.signal("gate");
     let data = sim.signal("d");
     let n = sim.simulator.program.runtime_schema.processes.len();
-    assert!(n >= 70);
+    assert_eq!(n, processes);
     let mut pending = vec![0; n.div_ceil(64)];
     assert!(sim.simulator.backend.take_wait_changes(&mut pending, n));
     assert!(pending.iter().all(|&mask| mask == u64::MAX));
