@@ -67,17 +67,21 @@ impl PreparedProcess {
 /// event, least significant bit first. Read a word at a time: few bits are
 /// set.
 pub fn triggered_bits_from_bytes(bytes: &[u8]) -> bit_set::BitSet {
-    let mut bits = bit_set::BitSet::with_capacity(bytes.len() * 8);
+    let mut bits = None;
     for (index, chunk) in bytes.chunks(8).enumerate() {
         let mut word = [0u8; 8];
         word[..chunk.len()].copy_from_slice(chunk);
         let mut word = u64::from_le_bytes(word);
+        if word == 0 {
+            continue;
+        }
+        let bits = bits.get_or_insert_with(|| bit_set::BitSet::with_capacity(bytes.len() * 8));
         while word != 0 {
             bits.insert(index * 64 + word.trailing_zeros() as usize);
             word &= word - 1;
         }
     }
-    bits
+    bits.unwrap_or_default()
 }
 
 /// Marker trait for backend-specific event handles.
@@ -495,6 +499,7 @@ mod tests {
         bytes[10] = 0x01;
         let bits: Vec<_> = triggered_bits_from_bytes(&bytes).iter().collect();
         assert_eq!(bits, [0, 2, 63, 80]);
+        assert!(triggered_bits_from_bytes(&[0; 65]).is_empty());
         assert!(triggered_bits_from_bytes(&[]).is_empty());
     }
 }
