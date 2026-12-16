@@ -3849,6 +3849,60 @@ fn direct_wait_scan_rearms_shared_edges_after_checkpoint_restore() {
 }
 
 #[test]
+fn direct_observed_word_tracks_partial_changes_and_gated_pulses_after_restore() {
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(
+            r#"`timescale 1ns/1ns
+            module Top;
+                logic [63:0] bus = '0;
+                bit enabled;
+                int changes, edges, gated;
+                initial forever begin @(bus); changes++; end
+                initial forever begin @(posedge bus); edges++; end
+                initial forever begin @(posedge bus iff enabled); gated++; end
+                initial begin
+                    #2 bus[63] = 1'bx;
+                    #1 bus[63] = 1'bz;
+                    #1 enabled = 1; bus[0] = 1; bus[0] = 0; enabled = 0;
+                    #1 bus = 64'h8000_0000_0000_0001;
+                    #1 bus[63] = 1;
+                end
+            endmodule"#,
+            std::path::Path::new("observed_word.sv"),
+        )],
+        "Top",
+    )
+    .four_state(true)
+    .build_interpreter()
+    .unwrap();
+    sim.run_until(1).unwrap();
+    let saved = sim.checkpoint().unwrap();
+    for _ in 0..2 {
+        for (time, changes, edges, gated) in [
+            (2, 1u32, 0u32, 0u32),
+            (3, 2, 0, 0),
+            (4, 3, 1, 1),
+            (5, 4, 2, 1),
+            (6, 4, 2, 1),
+        ] {
+            sim.run_until(time).unwrap();
+            for (name, expected) in [("changes", changes), ("edges", edges), ("gated", gated)] {
+                assert_eq!(
+                    sim.get(sim.signal(name)),
+                    expected.into(),
+                    "time {time} {name}"
+                );
+            }
+            if time == 4 {
+                // The zero-duration pulse must not disturb the upper Z bit.
+                assert_eq!(sim.get_four_state(sim.signal("bus")).1, (1u64 << 63).into());
+            }
+        }
+        sim.restore(&saved).unwrap();
+    }
+}
+
+#[test]
 fn direct_narrow_samples_clip_both_planes_before_publication() {
     let mut sim = crate::Simulation::from_sv_sources(
         vec![(
