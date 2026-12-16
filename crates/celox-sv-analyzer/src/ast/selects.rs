@@ -1397,6 +1397,17 @@ fn substitute_indexed_parameter_values(
         .filter(|(name, _)| !dimensions.const_env.contains_key(*name))
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect();
+    // With no parameter expressions there can be no chain. The
+    // numeric environment still supplies generate indices and enums.
+    if values.is_empty() {
+        return substitute_expr_constants_with_parameter_literals(
+            tree,
+            session,
+            expression,
+            &dimensions.const_env,
+            &values,
+        );
+    }
     // A value may name another parameter wider than 128 bits, such as a
     // default `Seed = SeedDefault` of a package (6.20.2): substitute until
     // no name is left. A chain of distinct parameters takes at most one step

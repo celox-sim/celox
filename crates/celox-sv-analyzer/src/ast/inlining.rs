@@ -319,7 +319,7 @@ pub(super) fn expand_expr_calls(
     depth: usize,
     apply_return_type: bool,
 ) -> Expr {
-    if depth > 32 {
+    if functions.is_empty() || depth > 32 {
         return expr;
     }
     match expr {
@@ -585,79 +585,19 @@ pub(super) fn expand_expr_calls(
     }
 }
 
-pub(super) fn substitute_expr_idents(expr: Expr, env: &HashMap<String, Expr>) -> Expr {
-    match expr {
-        Expr::Ident(name) => env.get(&name).cloned().unwrap_or(Expr::Ident(name)),
-        Expr::Literal(value) => Expr::Literal(value),
-        Expr::Select {
-            expr,
-            msb,
-            lsb,
-            signed,
-        } => Expr::Select {
-            expr: Box::new(substitute_expr_idents(*expr, env)),
-            msb,
-            lsb,
-            signed,
-        },
-        Expr::Concat(parts) => Expr::Concat(
-            parts
-                .into_iter()
-                .map(|part| substitute_expr_idents(part, env))
-                .collect(),
-        ),
-        Expr::RepeatConcat { count, parts } => Expr::RepeatConcat {
-            count,
-            parts: parts
-                .into_iter()
-                .map(|part| substitute_expr_idents(part, env))
-                .collect(),
-        },
-        Expr::Resize {
-            expr,
-            width,
-            signed,
-        } => Expr::Resize {
-            expr: Box::new(substitute_expr_idents(*expr, env)),
-            width,
-            signed,
-        },
-        Expr::Unary { op, expr } => Expr::Unary {
-            op,
-            expr: Box::new(substitute_expr_idents(*expr, env)),
-        },
-        Expr::Binary { left, op, right } => Expr::Binary {
-            left: Box::new(substitute_expr_idents(*left, env)),
-            op,
-            right: Box::new(substitute_expr_idents(*right, env)),
-        },
-        Expr::Mux {
-            condition,
-            then_expr,
-            else_expr,
-        } => Expr::Mux {
-            condition: Box::new(substitute_expr_idents(*condition, env)),
-            then_expr: Box::new(substitute_expr_idents(*then_expr, env)),
-            else_expr: Box::new(substitute_expr_idents(*else_expr, env)),
-        },
-        Expr::Inside { expr, items } => Expr::Inside {
-            expr: Box::new(substitute_expr_idents(*expr, env)),
-            items: items
-                .into_iter()
-                .map(|item| item.map(&mut |operand| substitute_expr_idents(operand, env)))
-                .collect(),
-        },
-        Expr::Call {
-            callee,
-            args,
-            arg_order,
-        } => Expr::Call {
-            arg_order: arg_order.clone(),
-            callee,
-            args: args
-                .into_iter()
-                .map(|arg| arg.map(|arg| substitute_expr_idents(arg, env)))
-                .collect(),
-        },
+pub(super) fn substitute_expr_idents(mut expr: Expr, env: &HashMap<String, Expr>) -> Expr {
+    fn substitute(expr: &mut Expr, env: &HashMap<String, Expr>) {
+        if let Expr::Ident(name) = expr {
+            if let Some(value) = env.get(name) {
+                *expr = value.clone();
+            }
+        } else {
+            expr.for_each_operand_mut(|operand| substitute(operand, env));
+        }
     }
+
+    if !env.is_empty() {
+        substitute(&mut expr, env);
+    }
+    expr
 }
