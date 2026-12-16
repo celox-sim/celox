@@ -380,6 +380,23 @@ fn elaborates_generate_items(tree: &SyntaxTree) -> bool {
     })
 }
 
+// The root visit excludes generate controls. These leaf items cannot
+// contain a control. Opaque items, nested units and parameter declarations
+// still get the separate per-item checks in their own lexical context.
+fn checked_at_root(tree: &AnalysisContext<'_>, item: &generate::Item) -> bool {
+    use celox_sv_syntax::BodyItemKind;
+    tree.generate_scope.is_none()
+        && item.inherits_module_bindings()
+        && matches!(
+            tree.declarations().body_item(item.id).kind,
+            BodyItemKind::Assign(_)
+                | BodyItemKind::Procedure(_)
+                | BodyItemKind::Net(_)
+                | BodyItemKind::Data(_)
+                | BodyItemKind::Instance(_)
+        )
+}
+
 pub(super) fn reject_silently_ignored_constructs(
     syntax_tree: &AnalysisContext<'_>,
     session: &mut Session,
@@ -405,7 +422,7 @@ pub(super) fn reject_silently_ignored_constructs(
         for item in active.iter() {
             item.procedure(syntax_tree.declarations())?;
             item.continuous_assignment(syntax_tree.declarations())?;
-            if validated.contains(&item.id) {
+            if checked_at_root(syntax_tree, item) || validated.contains(&item.id) {
                 continue;
             }
             let syntax_tree = &item.enter(syntax_tree);
