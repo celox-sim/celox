@@ -78,7 +78,7 @@ impl BodyBuilder<'_, '_, '_> {
                 Some(unit) => unit.tokens,
                 None => celox_sv_syntax::TokenRange {
                     start: 0,
-                    end: native.tokens.len(),
+                    end: native.token_slice().len(),
                 },
             };
             let within = |tokens: celox_sv_syntax::TokenRange| {

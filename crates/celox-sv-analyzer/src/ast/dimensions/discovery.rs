@@ -1450,9 +1450,10 @@ pub(in crate::ast) fn nearest_block_variable(
             BodyItemKind::PackageBinding(_) => true,
             BodyItemKind::Modport(_)
             | BodyItemKind::Covergroup(_)
-            | BodyItemKind::Unconverted { .. } => native.tokens[item.tokens.range()]
-                .iter()
-                .any(|token| instances::normalize_identifier(&token.text) == wanted),
+            | BodyItemKind::Unconverted { .. } => native
+                .token_slice()
+                .range(item.tokens.range())
+                .any(|token| instances::normalize_identifier(token.text) == wanted),
             _ => imports::item_names(id, tree).contains(wanted),
         };
         if !declares {
@@ -1504,9 +1505,10 @@ fn hides(
     let named = |declared: &celox_sv_syntax::Name| name(declared) == wanted;
     let spelled = |tokens: TokenRange| {
         !contains(tokens, target)
-            && native.tokens[tokens.range()]
-                .iter()
-                .any(|token| instances::normalize_identifier(&token.text) == wanted)
+            && native
+                .token_slice()
+                .range(tokens.range())
+                .any(|token| instances::normalize_identifier(token.text) == wanted)
     };
     let member = |id: celox_sv_syntax::TypeId| {
         matches!(

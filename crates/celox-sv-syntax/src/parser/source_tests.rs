@@ -244,3 +244,41 @@ fn execution_trivia_keeps_full_tokens_when_the_stream_can_change() {
         assert_eq!(tree.tokens, full.tokens);
     }
 }
+
+#[test]
+fn borrowed_tokens_preserve_expansion_locations_spelling_and_order() {
+    let code = "`define NAME M\nmodule `NAME; /* π */ logic \\signal.with.dots ; endmodule\n";
+    let tree = Declarations::parse(code, Path::new("tokens.sv")).unwrap();
+    let tokens = tree.token_slice();
+    assert_eq!(tokens.len(), tree.tokens.len());
+    assert!(!tokens.is_empty());
+    assert!(tokens.iter().any(|t| t.origin.expansion.is_some()));
+    assert!(
+        tokens
+            .iter()
+            .any(|t| t.identifier() == Some("signal.with.dots"))
+    );
+    for (index, owned) in tree.tokens.iter().enumerate() {
+        let view = tokens.get(index).unwrap();
+        assert_eq!(view, tokens.at(index));
+        assert_eq!(view.kind, owned.kind);
+        assert_eq!(view.text, owned.text);
+        assert_eq!(view.origin, owned.origin);
+        assert_eq!(view.is_trivia(), owned.is_trivia());
+        assert_eq!(view.identifier(), owned.identifier());
+    }
+    let range = tree.units[0].tokens.range();
+    assert!(
+        tokens
+            .get_range(range.clone())
+            .unwrap()
+            .rev()
+            .map(|t| t.origin)
+            .eq(tree.tokens[range].iter().rev().map(|t| t.origin))
+    );
+    let end = tokens.len();
+    assert!(tokens.get(end).is_none());
+    assert!(tokens.get_range(end..end).unwrap().next().is_none());
+    assert!(tokens.get_range(end..end + 1).is_none());
+    assert!(tokens.get_range(end..0).is_none());
+}

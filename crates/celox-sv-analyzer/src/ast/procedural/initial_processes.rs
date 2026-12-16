@@ -689,9 +689,8 @@ pub(crate) fn process_site(
 ) -> Option<crate::procedural::ProcessSite> {
     let native = tree.declarations();
     let token = native
-        .tokens
-        .get(tokens.start..tokens.end)?
-        .iter()
+        .token_slice()
+        .get_range(tokens.range())?
         .find(|token| !token.is_trivia())?;
     let span = native.sources.invocation(token.origin);
     let file = native.sources.file(span.file);

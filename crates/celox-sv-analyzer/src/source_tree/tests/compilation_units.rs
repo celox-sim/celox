@@ -137,7 +137,10 @@ fn later_module_declarations_keep_prototypes_and_skip_nested_names() {
         .parser_tokens(code, std::path::Path::new("duplicates.sv"))
         .unwrap();
     let mut declared = fxhash::FxHashSet::default();
-    let (ranges, names) = crate::source_tree::later_module_declarations(&tokens, &mut declared);
+    let (ranges, names) = crate::source_tree::later_module_declarations(
+        celox_sv_syntax::TokenSlice::new(&tokens),
+        &mut declared,
+    );
     assert_eq!(names, [r"\T"]);
     assert_eq!(ranges.len(), 1);
     let dropped = &tokens[ranges[0].clone()];
