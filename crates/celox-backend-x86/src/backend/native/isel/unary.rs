@@ -175,6 +175,10 @@ pub(super) fn lower_unary(
     // 4-state: compute result mask for unary ops
     if ctx.four_state {
         let s_m = ctx.get_mask(*src, block);
+        if ctx.const_mask_value(*src) == Some(0) {
+            ctx.set_mask(*dst, s_m);
+            return;
+        }
         if matches!(op, UnaryOp::ToTwoState) {
             let defined = ctx.alloc_vreg(SpillDesc::transient());
             block.push(MInst::BitNot {

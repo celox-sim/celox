@@ -1,6 +1,102 @@
 use super::*;
 
 #[test]
+fn scalar_masks_follow_known_values_but_keep_new_unknowns() {
+    let address = |id| AbsoluteAddr {
+        instance_id: InstanceId(0),
+        var_id: VarId(id),
+    };
+    let region = |id| RegionedAbsoluteAddr::from_absolute_addr(STABLE_REGION, address(id));
+    let mut layout = empty_layout();
+    layout.four_state = true;
+    layout.offsets = [(address(0), 0), (address(1), 8)].into_iter().collect();
+    layout.widths = [(address(0), 8), (address(1), 8)].into_iter().collect();
+    layout.is_4states = [(address(0), false), (address(1), true)]
+        .into_iter()
+        .collect();
+    layout.total_size = 16;
+    layout.merged_total_size = 16;
+
+    let compile = |wide_condition: bool, op: BinaryOp| {
+        let mut b = celox_sir::SIRBuilder::new();
+        let x = b.alloc_bit(8, false);
+        let inverted = b.alloc_logic(8);
+        let condition = b.alloc_logic(if wide_condition { 65 } else { 1 });
+        let rhs = b.alloc_logic(8);
+        let result = b.alloc_logic(8);
+        b.emit(SIRInstruction::Load(x, region(0), SIROffset::Static(0), 8));
+        b.emit(SIRInstruction::Unary(inverted, UnaryOp::BitNot, x));
+        if wide_condition {
+            // The low word is known zero. The high bit is X.
+            let high = BigUint::from(1u8) << 64usize;
+            b.emit(SIRInstruction::Imm(
+                condition,
+                SIRValue::new_four_state(high.clone(), high),
+            ));
+        } else {
+            b.emit(SIRInstruction::Slice(condition, x, 0, 1));
+        }
+        b.emit(SIRInstruction::Binary(rhs, x, op, x));
+        b.emit(SIRInstruction::Mux(result, condition, inverted, rhs));
+        b.emit(SIRInstruction::Store(
+            region(1),
+            SIROffset::Static(0),
+            8,
+            result,
+            vec![],
+            vec![],
+        ));
+        let entry_block_id = b.seal_block(SIRTerminator::Return);
+        let (blocks, register_map, _) = b.drain();
+        let unit = ExecutionUnit {
+            entry_block_id,
+            blocks,
+            register_map,
+        };
+        unit.verify();
+        let mut f = lower_execution_unit(&unit, &layout, true);
+        if !wide_condition && op == BinaryOp::Or {
+            // Only the value selection remains, even before MIR optimization.
+            let selects = f
+                .blocks
+                .iter()
+                .flat_map(|b| &b.insts)
+                .filter(|i| matches!(i, MInst::Select { .. }))
+                .count();
+            assert_eq!(selects, 1);
+        }
+        mir_legalize::legalize(&mut f);
+        mir_opt::optimize(&mut f);
+        let allocation = regalloc::run_regalloc(&mut f).unwrap();
+        let emitted = emit::emit(&f, &allocation.assignment, allocation.spill_frame_size).unwrap();
+        JitCode::new(&emitted.code).unwrap()
+    };
+    let run = |jit: &JitCode, x: u8| {
+        let mut state = [0u8; 16];
+        state[0] = x;
+        state[9] = 0xff;
+        assert_eq!(unsafe { jit.call(&mut state) }, 0);
+        (state[8], state[9])
+    };
+    let known = compile(false, BinaryOp::Or);
+    let wide = compile(true, BinaryOp::Or);
+    for x in 0..=255u8 {
+        assert_eq!(run(&known, x), (if x & 1 == 1 { !x } else { x }, 0));
+        assert_eq!(run(&wide, x), (255, 255));
+    }
+    for op in [
+        BinaryOp::DivU,
+        BinaryOp::DivS,
+        BinaryOp::RemU,
+        BinaryOp::RemS,
+    ] {
+        let jit = compile(false, op);
+        assert_eq!(run(&jit, 0), (255, 255), "{op:?}");
+        assert_eq!(run(&jit, 1), (254, 0), "{op:?}");
+    }
+}
+
+#[test]
 fn four_state_constant_binary_preserves_unknown_mask() {
     let output_var = VarId::default();
     let output_abs = AbsoluteAddr {

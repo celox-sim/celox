@@ -1507,11 +1507,11 @@ pub(super) fn lower_mux_condition_state(
     cond: RegisterId,
 ) -> (VReg, VReg) {
     let width = ctx.sir_width(&cond);
-    // A two-state one-bit condition, the canonical `Branch` condition, is
+    // A known one-bit condition, the canonical `Branch` condition, is
     // its own truth: 0 or 1 once its upper bits are known clear, with no
     // unknown bits. Selects on it are common after if-conversion, and the
     // general path below spends three instructions to recover that bit.
-    if !ctx.four_state && width == 1 && !ctx.wide_regs.contains_key(&cond) {
+    if width == 1 && !ctx.wide_regs.contains_key(&cond) && ctx.const_mask_value(cond) == Some(0) {
         let value = ctx.reg_map.get(cond);
         let is_true = if ctx.known_bits.get(&value).is_some_and(|&bits| bits <= 1) {
             value

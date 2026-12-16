@@ -162,6 +162,17 @@ pub(super) fn lower_binary(
         )
     {
         let l_m = ctx.get_mask(*lhs, block);
+        // Even known operands produce X for division or remainder by zero.
+        // Other scalar operations can reuse the known zero mask unchanged.
+        if masks_are_known_zero
+            && !matches!(
+                op,
+                BinaryOp::DivU | BinaryOp::DivS | BinaryOp::RemU | BinaryOp::RemS
+            )
+        {
+            ctx.set_mask(*dst, l_m);
+            return;
+        }
         let l_m = if matches!(op, BinaryOp::Sar) {
             sign_extend_scalar(ctx, block, l_m, ctx.sir_width(lhs))
         } else {
