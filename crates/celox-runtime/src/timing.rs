@@ -453,6 +453,20 @@ impl<'a> StateView<'a> {
         (self.memory[offset] & 1) | (unknown * celox_design::edges::LEVEL_UNKNOWN)
     }
 
+    /// Read four-state scalars from a range verified during schedule
+    /// resolution. Both bytes may contain nonzero padding.
+    #[inline]
+    pub(crate) fn event_levels(
+        &self,
+        bytes: std::ops::Range<usize>,
+    ) -> impl ExactSizeIterator<Item = u8> + '_ {
+        self.memory[bytes]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&[value, mask]| (value & 1) | ((mask & 1) * celox_design::edges::LEVEL_UNKNOWN))
+    }
+
     /// The value of a 32-bit two-state counter.
     pub fn counter(&self, counter: SignalRef) -> u32 {
         self.counter_at(counter.offset)
@@ -792,6 +806,22 @@ pub(crate) fn kind_index(kind: CounterKind) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packed_event_levels_match_scalar_reads_with_padding() {
+        let memory: Vec<u8> = (0..131)
+            .map(|i| 0xfe | if i % 2 == 1 { (i / 2) & 1 } else { (i / 4) & 1 })
+            .collect();
+        let view = StateView {
+            memory: &memory,
+            four_state: true,
+        };
+        assert!(
+            view.event_levels(1..131).eq((1..131)
+                .step_by(2)
+                .map(|offset| view.scalar_level(offset, 1)))
+        );
+    }
 
     #[test]
     fn scalar_words_preserve_unknowns_and_discard_padding() {

@@ -92,6 +92,17 @@ impl<B: SimBackend> SimulationState<B> {
 
     #[inline(always)]
     fn record_levels<const FOUR_STATE: bool>(&mut self, backend: &B) {
+        if let Some(bytes) = &self.model.event_bytes {
+            let state = crate::timing::StateView::new(backend);
+            for (last, level) in self
+                .last_levels
+                .iter_mut()
+                .zip(state.event_levels(bytes.clone()))
+            {
+                *last = level;
+            }
+            return;
+        }
         if let Some(events) = &self.model.scalar_events {
             let state = crate::timing::StateView::new(backend);
             for &(offset, mask, id) in events {
@@ -200,6 +211,11 @@ impl<B: SimBackend> SimulationState<B> {
     /// The edge level (see [`edge_level`]) of every event signal.
     pub(super) fn event_values(&self, backend: &B, values: &mut Vec<u8>) {
         values.clear();
+        if let Some(bytes) = &self.model.event_bytes {
+            let state = crate::timing::StateView::new(backend);
+            values.extend(state.event_levels(bytes.clone()));
+            return;
+        }
         if let Some(events) = &self.model.scalar_events {
             let state = crate::timing::StateView::new(backend);
             values.extend(
