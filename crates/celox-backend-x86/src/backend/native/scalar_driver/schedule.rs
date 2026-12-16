@@ -118,6 +118,7 @@ struct Frame {
     jumps: *const usize,
     cursor: usize,
     end: usize,
+    words: usize,
     calls: usize,
     processed: usize,
 }
@@ -191,6 +192,7 @@ impl Schedule {
             jumps: self.jumps.as_ptr(),
             cursor,
             end,
+            words: end.div_ceil(64),
             calls: 0,
             processed: 0,
         };
@@ -354,7 +356,9 @@ fn assemble<'a, 'b: 'a>(
 ) -> Result<Page, encode::Error> {
     let mut a = encode::assembler()?;
     let mut search = a.create_label();
-    let mut next_word = a.create_label();
+    let mut chunk = a.create_label();
+    let mut tail = a.create_label();
+    let mut scalar = a.create_label();
     let mut hit = a.create_label();
     let mut done = a.create_label();
 
@@ -381,15 +385,37 @@ fn assemble<'a, 'b: 'a>(
     a.shl(rax, cl)?;
     a.and(rax, qword_ptr(r13 + rbx * 8))?;
     a.jnz(hit)?;
-    a.set_label(&mut next_word)?;
+    // Long inactive runs are common on sparse passes. Test eight whole
+    // words with two independent reductions. The first word was masked
+    // above. Never load past ceil(end / 64), even on the final page.
+    let words = qword_ptr(rbp + offset_of!(Frame, words) as i32);
     a.inc(ebx)?;
-    a.mov(edx, ebx)?;
-    a.shl(edx, 6)?;
-    a.cmp(rdx, limit)?;
+    a.set_label(&mut chunk)?;
+    a.lea(edx, ptr(rbx + 7))?;
+    a.cmp(rdx, words)?;
+    a.jae(tail)?;
+    a.mov(rax, qword_ptr(r13 + rbx * 8))?;
+    a.mov(rdx, qword_ptr(r13 + rbx * 8 + 8))?;
+    for i in 1..4 {
+        a.or(rax, qword_ptr(r13 + rbx * 8 + i * 16))?;
+        a.or(rdx, qword_ptr(r13 + rbx * 8 + i * 16 + 8))?;
+    }
+    a.or(rax, rdx)?;
+    a.jnz(scalar)?;
+    a.add(ebx, 8)?;
+    a.jmp(chunk)?;
+
+    // Locate the first set bit in source order. A hit in the partial
+    // final word is still checked against the exact bit limit below.
+    a.set_label(&mut tail)?;
+    a.cmp(rbx, words)?;
     a.jae(done)?;
+    a.set_label(&mut scalar)?;
     a.mov(rax, qword_ptr(r13 + rbx * 8))?;
     a.test(rax, rax)?;
-    a.jz(next_word)?;
+    a.jnz(hit)?;
+    a.inc(ebx)?;
+    a.jmp(tail)?;
     a.set_label(&mut hit)?;
     a.bsf(rax, rax)?;
     a.shl(ebx, 6)?;
@@ -811,6 +837,44 @@ mod tests {
         assert_eq!(stop.processed, 1);
         assert_eq!(p, [0], "unchanged values do not propagate");
         assert_ne!(activity, [0], "the assignment still ran");
+    }
+
+    #[test]
+    fn sparse_scan_stops_at_first_unpublished_bit_across_empty_chunks() {
+        const N: usize = 19 * 64 + 5;
+        let mut pass = Schedule::new(N, image(N)).unwrap();
+        let wire = Action::wire(0, 1, 0, bit(8)).unwrap();
+        pass.extend_sparse(&[(0, driver(0, wire, 1, 0, 0))], 16 * 1024)
+            .unwrap();
+        let mut state = [0; N + 1];
+        let mut previous = [0; N];
+        for start in [1, 63, 64, 65, 129] {
+            for end in [8 * 64, 8 * 64 + 1, 9 * 64, 17 * 64 + 1, N] {
+                for first in start..=end {
+                    let mut pending = [0; N.div_ceil(64)];
+                    for i in [start - 1, first, end] {
+                        pending[i / 64] |= 1u64 << (i % 64);
+                    }
+                    let before = pending;
+                    let progress = pass
+                        .run(
+                            &mut state,
+                            &mut pending,
+                            &mut previous,
+                            &mut [0],
+                            start,
+                            end,
+                        )
+                        .unwrap();
+                    assert_eq!(
+                        (progress.cursor, progress.processed),
+                        (first, 0),
+                        "{start}..{end}"
+                    );
+                    assert_eq!(pending, before);
+                }
+            }
+        }
     }
 
     #[test]
