@@ -2829,90 +2829,90 @@ impl Program {
         }
         let mut groups = self.feedback.iter().enumerate().peekable();
         let mut cursor = 0;
-        while cursor < self.comb.len() {
-            let end = groups
-                .peek()
-                .map_or(self.comb.len(), |(_, group)| group.range.start);
-            while cursor < end {
-                #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
-                if self.comb_warmup != 0
-                    && let Some(progress) = self.cache.scheduled(eval.backend, cursor, end)
-                {
-                    evaluated += progress.processed;
-                    cursor = progress.cursor;
-                    if cursor == end {
-                        break;
-                    }
-                }
-                let Some(index) = self.cache.next(cursor, end) else {
-                    break;
+        let end = self.comb.len();
+        while cursor < end {
+            // Feedback members have no individual compiled entries. A
+            // native pass stops at the first pending member, even in the
+            // middle of a component. It can pass idle components in one
+            // scan with the surrounding drivers.
+            #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+            let next = if self.comb_warmup != 0
+                && let Some(progress) = self.cache.scheduled(eval.backend, cursor, end)
+            {
+                evaluated += progress.processed;
+                (progress.cursor < end).then_some(progress.cursor)
+            } else {
+                self.cache.next(cursor, end)
+            };
+            #[cfg(not(all(hotspot_jit, target_arch = "x86_64")))]
+            let next = self.cache.next(cursor, end);
+            let Some(index) = next else {
+                break;
+            };
+
+            while groups
+                .next_if(|(_, group)| group.range.end <= index)
+                .is_some()
+            {}
+            if let Some((id, group)) = groups.next_if(|(_, group)| group.range.start <= index) {
+                // Only completed_group retires these bits. A component
+                // with hidden state or observable pulses stays pending
+                // from the first pass, forcing a settle every time.
+                let indexed = self.cache.indexed_group(id);
+                #[cfg(hotspot_jit)]
+                let compiled = if self.comb_warmup != 0 {
+                    eval.sparse_feedback(group)
+                } else {
+                    None
                 };
-                cursor = index + 1;
-                let stmt = &self.comb[index];
-                let copied = self.cache.copy_wire(index, eval.backend);
-                #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
-                if self.comb_warmup != 0 {
-                    self.cache.visit(index);
-                }
-                if !copied {
-                    if self.cache.unchanged_memory(index, stmt, &mut eval)? {
-                        continue;
-                    }
-                    #[cfg(hotspot_jit)]
-                    if self.comb_warmup != 0
-                        && let Some(result) = eval.sparse_driver(index, stmt)
-                    {
-                        result?;
-                        self.cache.completed(index, eval.backend);
-                        evaluated += 1;
-                        continue;
-                    }
-                    if !eval.combinational(index, stmt)? {
-                        self.cache.unchanged(index);
-                        continue;
-                    }
+                #[cfg(not(hotspot_jit))]
+                let compiled: Option<Exec> = None;
+                compiled.unwrap_or_else(|| eval.settle(&self.comb, group))?;
+                if indexed {
+                    self.cache
+                        .completed_group(group.range.clone(), eval.backend);
+                } else {
+                    self.cache.refresh(&eval.backend.memory);
                 }
                 #[cfg(hotspot_jit)]
                 {
-                    evaluated += 1;
+                    evaluated += group.range.len();
                 }
-                if !copied {
-                    self.cache.completed(index, eval.backend);
-                }
-            }
-            let Some((id, group)) = groups.next() else {
-                break;
-            };
-            let indexed = self.cache.indexed_group(id);
-            if indexed
-                && self
-                    .cache
-                    .next(group.range.start, group.range.end)
-                    .is_none()
-            {
                 cursor = group.range.end;
                 continue;
             }
-            #[cfg(hotspot_jit)]
-            let compiled = if self.comb_warmup != 0 {
-                eval.sparse_feedback(group)
-            } else {
-                None
-            };
-            #[cfg(not(hotspot_jit))]
-            let compiled: Option<Exec> = None;
-            compiled.unwrap_or_else(|| eval.settle(&self.comb, group))?;
-            if indexed {
-                self.cache
-                    .completed_group(group.range.clone(), eval.backend);
-            } else {
-                self.cache.refresh(&eval.backend.memory);
+            cursor = index + 1;
+            let stmt = &self.comb[index];
+            let copied = self.cache.copy_wire(index, eval.backend);
+            #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+            if self.comb_warmup != 0 {
+                self.cache.visit(index);
+            }
+            if !copied {
+                if self.cache.unchanged_memory(index, stmt, &mut eval)? {
+                    continue;
+                }
+                #[cfg(hotspot_jit)]
+                if self.comb_warmup != 0
+                    && let Some(result) = eval.sparse_driver(index, stmt)
+                {
+                    result?;
+                    self.cache.completed(index, eval.backend);
+                    evaluated += 1;
+                    continue;
+                }
+                if !eval.combinational(index, stmt)? {
+                    self.cache.unchanged(index);
+                    continue;
+                }
             }
             #[cfg(hotspot_jit)]
             {
-                evaluated += group.range.len();
+                evaluated += 1;
             }
-            cursor = group.range.end;
+            if !copied {
+                self.cache.completed(index, eval.backend);
+            }
         }
         #[cfg(hotspot_jit)]
         jit::account_comb_pass(&mut self.comb_warmup, self.comb.len(), evaluated);

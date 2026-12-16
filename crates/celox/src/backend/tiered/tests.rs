@@ -4181,9 +4181,17 @@ fn direct_sparse_scheduler_preserves_intervening_drivers_and_restores() {
     src.push_str(");assign probe=y69;");
     for i in 0..140 {
         if i == 70 {
-            // Division is not a scalar entry. A native pass must stop at
-            // this ordinal, let it run, then select its consumers.
-            src.push_str("assign quotient = y69 / 8'd5;");
+            // The pass can scan past an idle cycle. A change to just
+            // one member of the next cycle must settle the whole group
+            // before the non-scalar division or its consumers execute.
+            src.push_str(
+                "wire [7:0] c1, c2, a, b;
+                 assign c1 = cold ? c2 : 8'd5;
+                 assign c2 = c1;
+                 assign a = cold ? b : y69;
+                 assign b = a;
+                 assign quotient = b / c2;",
+            );
         }
         let input = if i < 70 { "data" } else { "quotient" };
         src.push_str(&format!("assign y{i} = ({input} ^ 8'd{i}) + 8'd7;"));
