@@ -14,6 +14,7 @@ mod nba;
 mod persist;
 mod process;
 mod process_control;
+mod ready;
 mod round;
 mod stats;
 mod terminal;
@@ -177,6 +178,7 @@ pub struct SimulationState<B: SimBackend> {
     wait_scan: wait::WaitScan,
     process_wakeups: BinaryHeap<ProcessWakeup>,
     process_state: ProcessState,
+    queues: ready::Queues,
     /// The number of activations whose parent each activation is, by
     /// activation: one with children is not reused, as they name it.
     activation_children: Vec<u32>,
@@ -316,6 +318,7 @@ impl<B: SimBackend> SimulationState<B> {
             },
             model,
             process_state,
+            queues: ready::Queues::default(),
             activation_children: Vec::new(),
             reusable_activations: BinaryHeap::new(),
             reuses: 0,

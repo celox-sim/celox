@@ -345,13 +345,7 @@ impl<B: SimBackend> SimulationState<B> {
             // This scheduling boundary does not release join_none children.
             for id in std::iter::once(process).chain(children.into_iter().rev()) {
                 self.spawned.push_front(id);
-                let state = &mut self.process_state;
-                wake_in_region(
-                    &self.model.processes,
-                    &mut state.ready,
-                    &mut state.reactive,
-                    id,
-                );
+                wake_in_region(&self.model.processes, &mut self.queues, id);
             }
             return Ok(false);
         }
@@ -378,13 +372,7 @@ impl<B: SimBackend> SimulationState<B> {
             self.spawned.push_front(child);
         }
         for child in pending {
-            let state = &mut self.process_state;
-            wake_in_region(
-                &self.model.processes,
-                &mut state.ready,
-                &mut state.reactive,
-                child,
-            );
+            wake_in_region(&self.model.processes, &mut self.queues, child);
         }
     }
 
@@ -440,10 +428,10 @@ impl<B: SimBackend> SimulationState<B> {
                 activation.live = false;
                 activation.join = None;
                 state.waiters.remove(id);
-                state.ready.remove(&id);
+                self.queues.ready.remove(&id);
                 state.deferred_ready.remove(&id);
-                state.reactive.remove(&id);
-                state.observed.remove(&id);
+                self.queues.reactive.remove(&id);
+                self.queues.observed.remove(&id);
                 state.inactive.remove(&id);
                 state.re_inactive.remove(&id);
             }
@@ -486,12 +474,7 @@ impl<B: SimBackend> SimulationState<B> {
                     if state.activations[id].live
                         && state.activations[id].control.suspended.is_none()
                     {
-                        wake_in_region(
-                            &self.model.processes,
-                            &mut state.ready,
-                            &mut state.reactive,
-                            id,
-                        );
+                        wake_in_region(&self.model.processes, &mut self.queues, id);
                     }
                 }
             }
@@ -669,11 +652,11 @@ impl<B: SimBackend> SimulationState<B> {
             let state = &mut self.process_state;
             state.nba_observers.retain(|&observer| observer != id);
             state.waiters.remove(id);
-            state.ready.remove(&id);
+            self.queues.ready.remove(&id);
             state.deferred_ready.remove(&id);
             state.inactive.remove(&id);
-            state.reactive.remove(&id);
-            state.observed.remove(&id);
+            self.queues.reactive.remove(&id);
+            self.queues.observed.remove(&id);
             state.re_inactive.remove(&id);
             state.call_stacks.remove(&id);
             // The named events it waits for, or observes.

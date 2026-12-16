@@ -51,7 +51,7 @@ impl<B: SimBackend> SimulationState<B> {
             last_clock_values: self.sampled_events(1).collect(),
             last_clock_unknown: self.sampled_events(LEVEL_UNKNOWN).collect(),
             process_wakeups: self.process_wakeups.clone(),
-            process_state: self.process_state.clone(),
+            process_state: self.queues.capture(&self.process_state),
             declarations_pending: self.declarations_pending,
             host_pending: self.host_pending,
             finished: self.finished,
@@ -90,6 +90,7 @@ impl<B: SimBackend> SimulationState<B> {
         );
         self.process_wakeups.clone_from(&snapshot.process_wakeups);
         self.process_state.clone_from(&snapshot.process_state);
+        self.queues.restore(&mut self.process_state);
         self.rebuild_activation_models();
         // A checkpoint is taken between steps, when the children released
         // in the last one have all started; those a `$stop`, `$finish` or
@@ -175,7 +176,7 @@ impl<B: SimBackend> SimulationState<B> {
                 wakeups.sort_unstable();
                 wakeups
             },
-            process_state: self.process_state.clone(),
+            process_state: self.queues.capture(&self.process_state),
             host_pending: self.host_pending,
             finished: self.finished,
         }
@@ -219,11 +220,12 @@ impl<B: SimBackend> SimulationState<B> {
             .map(|(process, time)| Reverse((time, process)))
             .collect();
         self.process_state = parts.process_state;
+        self.queues.restore(&mut self.process_state);
         self.rebuild_activation_models();
         self.spawned.clear();
         self.declarations_pending = self.process_wakeups.iter().any(|Reverse((_, index))| {
             self.model.processes[*index].kind == celox_design::ProcessKind::Initializer
-        }) || self.process_state.ready.iter().any(|&index| {
+        }) || self.queues.ready.iter().any(|index| {
             self.model.processes[index].kind == celox_design::ProcessKind::Initializer
         });
         self.host_pending = parts.host_pending;
@@ -320,7 +322,7 @@ impl<B: SimBackend> SimulationState<B> {
                 .iter()
                 .map(|(process, waiter)| (process, waiter.clone()))
                 .collect(),
-            ready: state.ready.iter().copied().collect(),
+            ready: self.queues.ready.iter().collect(),
             deferred_ready: state.deferred_ready.iter().copied().collect(),
             inactive: state.inactive.iter().copied().collect(),
             nba_queue: state.nba_queue.clone(),
@@ -330,8 +332,8 @@ impl<B: SimBackend> SimulationState<B> {
             armed_triggers: state.armed_triggers.clone(),
             delayed_events: state.delayed_events.clone(),
             nba_events: state.nba_events[state.delivered_nba_events..].to_vec(),
-            reactive: state.reactive.iter().copied().collect(),
-            observed: state.observed.iter().copied().collect(),
+            reactive: self.queues.reactive.iter().collect(),
+            observed: self.queues.observed.iter().collect(),
             re_inactive: state.re_inactive.iter().copied().collect(),
             re_nba_queue: state.re_nba_queue.clone(),
             domain_counters: state.domain_counters.clone(),
