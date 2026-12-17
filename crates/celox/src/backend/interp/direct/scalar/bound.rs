@@ -3,6 +3,9 @@
 //! reads and operations together for the interpreter's sparse passes.
 use super::*;
 
+mod transpose;
+use transpose::Transpose;
+
 #[derive(Clone, Copy)]
 enum BitOp {
     Read,
@@ -57,6 +60,9 @@ enum Destination {
     // A whole four-state lane can carry its byte offset as the target
     // and the size of one plane here, without growing an assignment.
     Planes(u8),
+    // Like other slice stores, retain the signal for tracing. The start
+    // index addresses a transpose instead of a sequence of scalar steps.
+    Transpose,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -70,6 +76,7 @@ struct Assignment {
 #[derive(Default)]
 pub(in super::super) struct Assignments {
     entries: Vec<Assignment>,
+    transposes: Vec<Transpose>,
     steps: Vec<Step>,
     stack: Vec<Word>,
 }
@@ -455,6 +462,7 @@ impl Assignments {
         copied: impl Fn(usize) -> bool,
     ) -> Self {
         let mut steps = Vec::new();
+        let mut transposes = Vec::new();
         let entries = body
             .iter()
             .enumerate()
@@ -468,6 +476,20 @@ impl Assignments {
                     })
                     .assignment(stmt, observer)
                 {
+                    if entry.length >= 2 * 8 * 8
+                        && matches!(entry.destination, Destination::Signal)
+                        && let Some(matrix) = Transpose::bind(&steps[start..])
+                        && let Ok(index) = u32::try_from(transposes.len())
+                    {
+                        steps.truncate(start);
+                        transposes.push(matrix);
+                        return Assignment {
+                            start: index,
+                            length: 1,
+                            destination: Destination::Transpose,
+                            ..entry
+                        };
+                    }
                     entry
                 } else {
                     steps.truncate(start);
@@ -477,6 +499,7 @@ impl Assignments {
             .collect();
         Self {
             entries,
+            transposes,
             steps,
             stack: vec![ZERO; Binder::DEPTH * 2],
         }
@@ -516,10 +539,16 @@ impl Assignments {
             return false;
         }
         let start = entry.start as usize;
-        let steps = &self.steps[start..start + usize::from(entry.length)];
         let i = entry.target as usize;
-        let Some(value) = evaluate(steps, eval.backend.memory.as_mut_slice(), &mut self.stack)
-        else {
+        let image = eval.backend.memory.as_mut_slice();
+        let result = if matches!(entry.destination, Destination::Transpose) {
+            self.transposes[start].run(image);
+            None
+        } else {
+            let steps = &self.steps[start..start + usize::from(entry.length)];
+            evaluate(steps, image, &mut self.stack)
+        };
+        let Some(value) = result else {
             // Slice stores always retain the signal index for tracing.
             celox_runtime::backend::SimBackend::mark_vcd_signal(eval.backend, eval.signals[i]);
             return true;
