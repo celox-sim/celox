@@ -447,6 +447,13 @@ impl Cache {
         if clock.blocks.len() == 1 && self.pending[clock.blocks.start] | clock.selected[0] == 0 {
             return false;
         }
+        // A full sample (including the first one after a tier change)
+        // will publish every group. Use the domain's deduplicated writes
+        // once, keeping intervening changes pending for the next sample.
+        if clock.blocks.len() > 1 && clock.selected.iter().all(|&bits| bits == u64::MAX) {
+            self.clock_writes(id, |d| &d.deferred);
+            return true;
+        }
         let groups = &self.domains[id].as_ref().unwrap().groups;
         let mut active = 0;
         for (i, &pending) in self.pending[clock.blocks.clone()].iter().enumerate() {
@@ -484,6 +491,54 @@ impl Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clock_publication_reuses_full_writes_without_consuming_changes() {
+        let writes = |slots| Writes {
+            readers: Readers::default(),
+            slots,
+        };
+        let memory = MemoryImage::zeroed(64);
+        let mut cache = Cache {
+            clocks: vec![Some(Clock {
+                blocks: 1..3,
+                #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+                offsets: Vec::new(),
+                storage: None,
+                always: vec![0; 2],
+                selected: vec![u64::MAX; 2],
+                skipped: 0,
+            })],
+            domains: vec![Some(ClockWrites {
+                active: writes(vec![0]),
+                deferred: writes(vec![1, 2]),
+                groups: (0..65).map(|i| writes(vec![1 + i / 64])).collect(),
+            })],
+            words: (0..64)
+                .map(|index| Word {
+                    index,
+                    listeners: 0..0,
+                })
+                .collect(),
+            previous: vec![0; 64],
+            pending: vec![0, 4, 0],
+            ..Cache::default()
+        };
+
+        assert!(cache.publication(0, &memory, false));
+        assert_eq!(cache.dirty, [1, 2]);
+        assert!(!cache.rescan);
+        assert_eq!(cache.pending, [0, 4, 0]);
+
+        // The next sample and intervening write both select groups
+        // in the first mask word only.
+        cache.clocks[0].as_mut().unwrap().selected = vec![1, 0];
+        assert!(cache.publication(0, &memory, false));
+        assert!(cache.dirty.contains(&1));
+        assert!(!cache.dirty.contains(&2));
+        assert_eq!(cache.clocks[0].as_ref().unwrap().selected, [5, 0]);
+        assert_eq!(cache.pending, [0, 4, 0]);
+    }
 
     #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
     #[test]
