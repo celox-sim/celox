@@ -294,7 +294,7 @@ impl Cache {
             activity: self.waits.activity_words().len(),
         };
         if self.native.code.is_none() {
-            self.native.code = Schedule::new(self.entries.len(), layout);
+            self.native.code = Schedule::to_end(self.entries.len(), layout);
         }
         let target = self.native.code.as_ref()?.builder();
 
