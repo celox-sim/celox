@@ -505,6 +505,19 @@ impl Assignments {
         }
     }
 
+    // Only a whole, observed scalar can delegate its counter to the
+    // single-word cache. Keep the original assignment for other passes.
+    pub(in super::super) fn observed_lane(&self, index: usize) -> Option<(ValueRange, usize)> {
+        let entry = self.entries.get(index)?;
+        matches!(entry.destination, Destination::Observed).then_some((
+            ValueRange {
+                start: entry.start,
+                len: entry.length,
+            },
+            entry.target as usize,
+        ))
+    }
+
     pub(in super::super) fn lane(&self, index: usize) -> Option<(ValueRange, u32, u8)> {
         let entry = self.entries.get(index)?;
         let Destination::Planes(bytes) = entry.destination else {

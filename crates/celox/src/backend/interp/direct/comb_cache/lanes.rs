@@ -7,6 +7,57 @@ use super::*;
 enum Source {
     Copy(WireRead),
     Expression(scalar::ValueRange),
+    Counted(scalar::ValueRange, Change),
+}
+
+// Only a single change counter can be updated without calling the
+// observer. Edge counters, gated waits and slice counters need their
+// usual tests. As for all lanes, tracing and partitioning are disabled.
+#[derive(Clone, Copy)]
+struct Change {
+    offset: u32,
+    width: u8,
+}
+
+impl Change {
+    fn bind(observer: &Observer, slot: usize) -> Option<(Self, u32, u8)> {
+        let counters = observer.counters(slot)?;
+        let target = counters.signal;
+        let count = counters.changes?;
+        if counters.rises.is_some()
+            || counters.falls.is_some()
+            || observer.needs_service(slot)
+            || !target.is_4state
+            || !(1..=32).contains(&target.width)
+            || target.array_layout.is_some()
+            || count.width != 32
+            || count.is_4state
+            || count.array_layout.is_some()
+        {
+            return None;
+        }
+        let change = Self {
+            offset: u32::try_from(count.offset).ok()?,
+            width: target.width as u8,
+        };
+        Some((
+            change,
+            u32::try_from(target.offset).ok()?,
+            change.width.div_ceil(8),
+        ))
+    }
+
+    #[inline]
+    fn record(self, image: &mut [u64], delta: u64, plane_bits: usize) {
+        // Ignore the high padding bits in each plane and any neighbour.
+        if (delta | (delta >> plane_bits)) & narrow_mask(usize::from(self.width)) == 0 {
+            return;
+        }
+        let start = self.offset as usize;
+        let bytes = &mut memory_bytes(image)[start..start + 4];
+        let count = u32::from_le_bytes(bytes.try_into().unwrap());
+        bytes.copy_from_slice(&count.wrapping_add(1).to_le_bytes());
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -24,21 +75,21 @@ impl Lane {
     pub(super) fn wire(&self) -> Option<(WireRead, usize)> {
         match self.source {
             Source::Copy(read) => Some((read, self.target as usize)),
-            Source::Expression(_) => None,
+            Source::Expression(_) | Source::Counted(..) => None,
         }
     }
 }
 
 impl Cache {
-    pub(super) fn bind_lanes(&mut self) {
+    pub(super) fn bind_lanes(&mut self, observer: &Observer) {
         for i in 0..self.entries.len() {
-            if let Some(lane) = self.bind_lane(i) {
+            if let Some(lane) = self.bind_lane(i, observer) {
                 self.bindings[i] = Binding::Lane(lane);
             }
         }
     }
 
-    fn bind_lane(&mut self, index: usize) -> Option<Lane> {
+    fn bind_lane(&self, index: usize, observer: &Observer) -> Option<Lane> {
         let entry = self.entries[index].as_ref()?;
         if entry.always || entry.self_read {
             return None;
@@ -56,9 +107,12 @@ impl Cache {
                 u32::try_from(copy.target).ok()?,
                 copy.read.width.div_ceil(8),
             )
-        } else {
-            let (range, target, bytes) = self.assignments.lane(index)?;
+        } else if let Some((range, target, bytes)) = self.assignments.lane(index) {
             (Source::Expression(range), target, bytes)
+        } else {
+            let (range, slot) = self.assignments.observed_lane(index)?;
+            let (change, target, bytes) = Change::bind(observer, slot)?;
+            (Source::Counted(range, change), target, bytes)
         };
         let byte = target as usize;
         let bytes = usize::from(plane) * 2;
@@ -106,7 +160,7 @@ impl Cache {
     ) -> bool {
         let (data, unknown) = match lane.source {
             Source::Copy(read) => read.load(image),
-            Source::Expression(range) => {
+            Source::Expression(range) | Source::Counted(range, _) => {
                 if !allow_expression {
                     return false;
                 }
@@ -118,19 +172,25 @@ impl Cache {
         let bits = usize::from(lane.plane) * 8;
         let value = ((data & narrow_mask(bits)) | (unknown << bits)) << shift;
         let field = narrow_mask(bits * 2) << shift;
-        let word = &mut image[dst / 8];
-        *word = (*word & !field) | (value & field);
+        let old = image[dst / 8];
+        image[dst / 8] = (old & !field) | (value & field);
+        if let Source::Counted(_, change) = lane.source {
+            // Occurrences compare against the value before this write.
+            // The snapshot below may predate another writer.
+            change.record(image, (old ^ value) >> shift, bits);
+        }
+        let word = image[dst / 8];
         self.waits.driver(index);
         let id = lane.snapshot as usize;
         let previous = &mut self.previous[id];
-        let delta = *word ^ *previous;
+        let delta = word ^ *previous;
         if delta != 0 {
             if delta & !field != 0 {
                 // A different write may have changed an adjacent lane
                 // since the last comparison. Deliver that change too.
-                self.words[id].observe(*word, previous, &self.listeners, &mut self.pending);
+                self.words[id].observe(word, previous, &self.listeners, &mut self.pending);
             } else {
-                *previous = *word;
+                *previous = word;
                 let first = lane.first as usize;
                 notify(
                     delta,
@@ -189,10 +249,107 @@ mod tests {
         }
     }
 
+    fn counters(width: usize) -> celox_runtime::timing::CountedRefs {
+        celox_runtime::timing::CountedRefs {
+            signal: SignalRef {
+                offset: 10,
+                width,
+                is_4state: true,
+                array_layout: None,
+            },
+            changes: Some(SignalRef {
+                offset: 22,
+                width: 32,
+                is_4state: false,
+                array_layout: None,
+            }),
+            rises: None,
+            falls: None,
+        }
+    }
+
+    #[test]
+    fn counted_lane_tracks_writes_independently_of_snapshots() {
+        let mut cache = shared_word();
+        cache.bindings[0] = Binding::Other;
+        let c = counters(5);
+        let signals = [
+            c.signal,
+            SignalRef {
+                offset: 0,
+                ..c.signal
+            },
+        ];
+        let observer = Observer::for_counter(Some(c));
+        let stmt = Stmt::Assign(
+            0,
+            Expr {
+                width: 5,
+                signed: false,
+                op: Op::Read(1),
+            },
+        );
+        cache.assignments = scalar::Assignments::bind(&[stmt], &signals, &observer, |_| false);
+        cache.bind_lanes(&observer);
+        let Binding::Lane(lane) = cache.bindings[0] else {
+            panic!("counted assignment")
+        };
+        assert!(matches!(lane.source, Source::Counted(..)));
+        let mut image = [0u64; 4];
+        // An earlier writer changed the destination after the snapshot.
+        // Even the padding bits are initially set.
+        image[1] = 0xffff << 16;
+        cache.previous[0] = 1 << 32;
+        image[2] = u64::MAX;
+        image[3] = u64::MAX;
+        assert!(!cache.run_lane(lane, 0, false, &mut image));
+        for (bits, mask, count) in [
+            (31, 31, u32::MAX),
+            (15, 31, 0), // X to Z in the top bit, wrapping the counter
+            (15, 31, 0),
+            (15, 15, 1),
+            (15, 0, 2),
+            (0, 0, 3),
+        ] {
+            image[0] = bits | (mask << 8);
+            cache.pending = [1, 0].into();
+            assert!(cache.run_lane(lane, 0, true, &mut image));
+            assert_eq!(image[1], image[0] << 16);
+            assert_eq!(cache.previous[0], image[1]);
+            let bytes = memory_bytes(&mut image);
+            assert_eq!(&bytes[22..26], &count.to_le_bytes());
+            assert_eq!(bytes[21], 255);
+            assert_eq!(bytes[26], 255);
+        }
+        // Restoring a previous word must not hide a new write.
+        cache.previous[0] = 1 << 16;
+        image[0] = 1;
+        assert!(cache.run_lane(lane, 0, true, &mut image));
+        assert_eq!(&memory_bytes(&mut image)[22..26], &4u32.to_le_bytes());
+    }
+
+    #[test]
+    fn counted_lane_requires_a_single_plain_change_counter() {
+        let mut c = counters(32);
+        let eligible = |c| Change::bind(&Observer::for_counter(Some(c)), 0).is_some();
+        assert!(eligible(c));
+        c.rises = c.changes;
+        assert!(!eligible(c));
+        c.rises = None;
+        c.falls = c.changes;
+        assert!(!eligible(c));
+        c.falls = None;
+        c.changes.as_mut().unwrap().is_4state = true;
+        assert!(!eligible(c));
+        c.changes = None;
+        assert!(!eligible(c));
+        assert!(!eligible(counters(33)));
+    }
+
     #[test]
     fn direct_lane_delivers_data_mask_and_adjacent_changes() {
         let mut cache = shared_word();
-        cache.bind_lanes();
+        cache.bind_lanes(&Observer::for_counter(None));
         let Binding::Lane(lane) = cache.bindings[0] else {
             panic!("unobserved wire")
         };
@@ -223,13 +380,13 @@ mod tests {
             let entry = cache.entries[0].as_mut().unwrap();
             entry.self_read = self_read;
             entry.always = always;
-            assert!(cache.bind_lane(0).is_none());
+            assert!(cache.bind_lane(0, &Observer::for_counter(None)).is_none());
         }
         cache.entries[0].as_mut().unwrap().always = false;
         let Binding::Wire(copy) = &mut cache.bindings[0] else {
             unreachable!()
         };
         copy.target = 15;
-        assert!(cache.bind_lane(0).is_none());
+        assert!(cache.bind_lane(0, &Observer::for_counter(None)).is_none());
     }
 }

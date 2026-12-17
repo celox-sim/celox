@@ -774,7 +774,7 @@ impl Cache {
             .collect();
         #[cfg(target_endian = "little")]
         if four_state && !partitioned && backend.layout.trace.is_none() {
-            cache.bind_lanes();
+            cache.bind_lanes(observer);
         }
         cache.previous.resize(cache.words.len(), 0);
         let mut start = 0;
