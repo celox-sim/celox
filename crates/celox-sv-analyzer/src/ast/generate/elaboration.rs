@@ -938,11 +938,24 @@ mod tests {
         let tree = AnalysisContext::unspecialized(&tree);
         let env = ConstEnv::default();
         let aliases = TypeAliases::default();
-        let seeded =
-            items_with_literal_use(&tree, session, &env, &aliases, LiteralUse::RootSubroutines)
-                .unwrap();
-        let all = items_with_literal_use(&tree, session, &env, &aliases, LiteralUse::Subroutines)
-            .unwrap();
+        let seeded = items_with_literal_use(
+            &tree,
+            session,
+            &env,
+            &aliases,
+            LiteralUse::RootSubroutines,
+            None,
+        )
+        .unwrap();
+        let all = items_with_literal_use(
+            &tree,
+            session,
+            &env,
+            &aliases,
+            LiteralUse::Subroutines,
+            None,
+        )
+        .unwrap();
         assert_eq!(seeded.items.len(), 1);
         assert_eq!(all.items.len(), 2);
         assert!(
