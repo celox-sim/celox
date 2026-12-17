@@ -788,7 +788,7 @@ pub fn memory_reports(
     })
 }
 
-/// Memory input for a queue or dynamic array.
+/// Memory input for a queue, dynamic array or integral-indexed associative array.
 #[derive(Clone, Debug)]
 pub struct SequenceLoad {
     pub descriptor: Vec<u8>,

@@ -7,22 +7,39 @@
 use celox::Simulation;
 use std::path::Path;
 
-/// The displayed lines and the `$readmem` reports, as severity and message,
-/// of running `source` with `plusargs`.
-fn run(
-    source: &str,
-    four_state: bool,
-    plusargs: &[String],
-) -> (Vec<String>, Vec<(celox::Severity, String)>) {
+type Output = (Vec<String>, Vec<(celox::Severity, String)>);
+
+/// Check the contents and diagnostics against both direct backends.
+fn compare(source: &str, four_state: bool, plusargs: &[String]) -> Output {
+    let build = || {
+        Simulation::from_sv_sources(vec![(source, Path::new("readmem.sv"))], "Top")
+            .four_state(four_state)
+            .plusargs(plusargs.iter().cloned())
+    };
+    let expected = run(source, four_state, plusargs);
+    let mut interp = build().build_interpreter().unwrap();
+    interp.run_until(100).unwrap();
+    assert_eq!(output(interp.drain_runtime_events()), expected);
+    let mut tiered = build().build_tiered().unwrap();
+    tiered.run_until(100).unwrap();
+    assert_eq!(output(tiered.drain_runtime_events()), expected);
+    expected
+}
+
+fn run(source: &str, four_state: bool, plusargs: &[String]) -> Output {
     let mut sim = Simulation::from_sv_sources(vec![(source, Path::new("readmem.sv"))], "Top")
         .four_state(four_state)
         .plusargs(plusargs.iter().cloned())
         .build()
         .unwrap();
     sim.run_until(100).unwrap();
+    output(sim.drain_runtime_events())
+}
+
+fn output(events: Vec<celox::RuntimeEvent>) -> Output {
     let mut lines = Vec::new();
     let mut reports = Vec::new();
-    for event in sim.drain_runtime_events() {
+    for event in events {
         match event {
             celox::RuntimeEvent::Display { message } => {
                 lines.push(String::from_utf8_lossy(&message).into_owned())
@@ -79,7 +96,7 @@ fn run_time_loads_create_the_elements_of_their_addresses() {
     "#
     );
     for four_state in [false, true] {
-        let (lines, reports) = run(&source, four_state, &[format!("+mem={words}")]);
+        let (lines, reports) = compare(&source, four_state, &[format!("+mem={words}")]);
         assert_eq!(
             lines,
             [
@@ -117,8 +134,90 @@ fn ranged_loads_reach_the_upper_unsigned_64_bit_indices() {
         file.display()
     );
     for four_state in [false, true] {
-        let (lines, reports) = run(&source, four_state, &[]);
+        let (lines, reports) = compare(&source, four_state, &[]);
         assert_eq!(lines, ["u n=2 5 6"], "four-state {four_state}");
+        assert!(reports.is_empty(), "{reports:?}");
+    }
+}
+
+/// Bounds use the same index representation as the compiled backends.
+/// A signed bound can set the high bit of a 64-bit unsigned key. Narrow
+/// keys reject a range that would wrap before any words are stored.
+#[test]
+fn direct_range_checks_precede_narrowing() {
+    let source = r#"
+    `timescale 1ns/1ns
+    module Top;
+      logic [7:0] u [longint unsigned];
+      bit [7:0] b [bit [7:0]];
+      bit [7:0] s [byte];
+      initial begin
+        $sreadmemh(u, -2, -1, "ff ee");
+        $sreadmemh(s, -4, -2, "ab 22 33");
+        $sreadmemh(s, -129, -128, "77 88");
+        $sreadmemh(b, 256, 257, "10 20");
+        $sreadmemh(u, 66'h10000000000000001, 66'h10000000000000002, "11 12");
+        $display("%0d %h %h %0d %h %h %0d", u.num(), u[64'hfffffffffffffffe],
+                 u[64'hffffffffffffffff], s.num(), s[-4], s[-2], b.num());
+      end
+    endmodule
+    "#;
+    for four_state in [false, true] {
+        let (lines, reports) = compare(source, four_state, &[]);
+        assert_eq!(lines, ["2 ff ee 3 ab 33 0"]);
+        assert_eq!(reports.len(), 3);
+        for (severity, message) in reports {
+            assert_eq!(severity, celox::Severity::Error);
+            assert!(
+                message.contains("address is outside the destination range"),
+                "{message}"
+            );
+        }
+    }
+}
+
+/// A program load through an instance must update its memory, preserve
+/// unmentioned keys and create sparse addresses in both index layouts.
+#[test]
+fn direct_loads_reach_hierarchical_and_wildcard_memories() {
+    let dir = tempfile::tempdir().unwrap();
+    let hex = dir.path().join("program.hex");
+    std::fs::write(&hex, "@10000000 a1 xb @10 5z @10000000 c3").unwrap();
+    let source = format!(
+        r#"
+    `timescale 1ns/1ns
+    module Memory;
+      bit [7:0] mem [bit [31:0]];
+    endmodule
+    module Top;
+      Memory lmem();
+      Memory imem();
+      logic [7:0] wild [*];
+      initial begin
+        lmem.mem[5] = 8'h4e;
+        $readmemh("{file}", lmem.mem);
+        $readmemh("{file}", imem.mem);
+        $readmemh("{file}", wild);
+        lmem.mem[32'h10000000] = 8'hdd;
+        #1;
+        $display("%0d %h %h %h %h %h", lmem.mem.num(), lmem.mem[5],
+                 lmem.mem[16], lmem.mem[32'h10000001], lmem.mem[32'h10000000],
+                 imem.mem[32'h10000000]);
+        $display("%0d %h %h %h", wild.num(), wild[8'h10],
+                 wild[32'h10000000], wild[64'h10000001]);
+      end
+    endmodule
+    "#,
+        file = hex.display()
+    );
+    for four_state in [false, true] {
+        let (lines, reports) = compare(&source, four_state, &[]);
+        let wild = if four_state {
+            "3 5z c3 xb"
+        } else {
+            "3 50 c3 0b"
+        };
+        assert_eq!(lines, ["4 4e 50 0b dd c3", wild]);
         assert!(reports.is_empty(), "{reports:?}");
     }
 }
@@ -269,7 +368,7 @@ fn errors_end_a_load_at_run_time() {
     endmodule
     "#
     );
-    let (lines, reports) = run(&source, true, &[]);
+    let (lines, reports) = compare(&source, true, &[]);
     assert_eq!(lines, ["2 2 1 2 2 0"]);
     let expected = [
         (celox::Severity::Error, "invalid.hex"),
@@ -321,7 +420,7 @@ fn enum_index_directives_are_checked_when_encountered() {
     endmodule"#,
         path.display()
     );
-    let (lines, reports) = run(&source, false, &[]);
+    let (lines, reports) = compare(&source, false, &[]);
     assert_eq!(lines, ["2 a c 1"]);
     assert_eq!(reports.len(), 3, "{reports:?}");
     for ((severity, message), expected) in reports.iter().zip([
