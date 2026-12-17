@@ -1,1 +1,6 @@
-Preserve inferred array element boundaries on indexed NBA writes and reads after review on #6084. Add regression coverage for partial selects across the boundary.
+Revision history for #6084:
+
+rev 2 (content) 2026-12-17 17:41 UTC — Preserve inferred array element boundaries on indexed NBA writes and reads after review on #6084. Add regression coverage for partial selects across the boundary.
+rev 1 (initial) 2026-12-17 17:41 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6084,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"954692eddfb655434a8cab809ae33b1993ac0e89","timestamp_iso":"2026-12-17T17:41:38Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"954692eddfb655434a8cab809ae33b1993ac0e89","new_sha":"25ff4ed0426858a9c71811e5324300e155af7882","timestamp_iso":"2026-12-17T17:41:38Z","reason":"Preserve inferred array element boundaries on indexed NBA writes and reads after review on #6084. Add regression coverage for partial selects across the boundary.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/954692eddfb655434a8cab809ae33b1993ac0e89...25ff4ed0426858a9c71811e5324300e155af7882"}]} -->
