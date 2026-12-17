@@ -130,7 +130,7 @@ pub struct Progress {
 }
 
 pub struct Schedule {
-    layout: Layout,
+    target: PageBuilder,
     pages: Vec<JitCode>,
     miss: usize,
     jumps: Vec<usize>,
@@ -155,12 +155,25 @@ impl Schedule {
             return None;
         }
         Some(Self {
-            layout,
+            target: PageBuilder {
+                layout,
+                len,
+                fixed_end: false,
+            },
             pages: vec![],
             miss: 0,
             jumps: vec![0; len],
         })
     }
+    /// Specialize a pass that always scans to `len`. The cursor can
+    /// still start anywhere and a missing driver still interrupts the
+    /// scan. [`Self::run`] rejects shorter ranges on this schedule.
+    pub fn to_end(len: usize, layout: Layout) -> Option<Self> {
+        let mut pass = Self::new(len, layout)?;
+        pass.target.fixed_end = true;
+        Some(pass)
+    }
+
     pub fn has(&self, i: usize) -> bool {
         self.jumps.get(i).is_some_and(|&entry| entry != self.miss)
     }
@@ -174,9 +187,10 @@ impl Schedule {
         end: usize,
     ) -> Option<Progress> {
         let entry = self.pages.first()?;
-        let l = self.layout;
+        let l = self.target.layout;
         if cursor > end
             || end > self.jumps.len()
+            || self.target.fixed_end && end != self.target.len
             || state.len() < l.state
             || pending.len() < l.pending
             || previous.len() < l.previous
@@ -198,8 +212,9 @@ impl Schedule {
         };
         // SAFETY: only checked code can enter pages. All four exclusive
         // arrays cover the offsets checked at publication. The pending
-        // scan checks end before indexing jumps. Entries cannot call out,
-        // and all pages and the immutable table outlive this invocation.
+        // scan checks the dynamic end or uses a bound proven at assembly.
+        // Installation checks the same target, including the fixed end.
+        // Entries cannot call out, and the pages and table stay live.
         unsafe {
             (entry.fn_ptr)((&mut f as *mut Frame).cast());
         }
@@ -247,10 +262,7 @@ impl Schedule {
     /// A worker needs the image bounds and driver count, never a reference
     /// to the running scheduler or its dispatch table.
     pub fn builder(&self) -> PageBuilder {
-        PageBuilder {
-            layout: self.layout,
-            len: self.jumps.len(),
-        }
+        self.target
     }
 
     /// The driver set and the code budget may have changed while the page
@@ -283,6 +295,7 @@ impl Schedule {
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub struct PageBuilder {
+    fixed_end: bool,
     layout: Layout,
     len: usize,
 }
@@ -327,7 +340,7 @@ impl PageBuilder {
             bytes,
             miss: stop,
             offsets,
-        } = assemble(drivers, assignments).ok()?;
+        } = assemble(drivers, assignments, self.fixed_end.then_some(self.len)).ok()?;
         if bytes.len() > budget {
             return None;
         }
@@ -353,6 +366,7 @@ struct Page {
 fn assemble<'a, 'b: 'a>(
     drivers: impl Iterator<Item = (usize, &'a Driver<'b>)>,
     assignments: bool,
+    fixed_end: Option<usize>,
 ) -> Result<Page, encode::Error> {
     let mut a = encode::assembler()?;
     let mut resume = a.create_label();
@@ -490,8 +504,12 @@ fn assemble<'a, 'b: 'a>(
             a.jmp(chunk)?;
         } else if drivers.peek().is_some_and(|(next, _)| *next == i + 1) {
             a.inc(ebx)?;
-            a.cmp(rbx, limit)?;
-            a.jae(leave_word)?;
+            // Both indices were checked against the page's driver count.
+            // Only a shorter scan can stop between them.
+            if fixed_end.is_none() {
+                a.cmp(rbx, limit)?;
+                a.jae(leave_word)?;
+            }
             a.bt(r11, ((i + 1) % 64) as u32)?;
             a.jnc(resume)?;
         } else {
@@ -509,8 +527,12 @@ fn assemble<'a, 'b: 'a>(
             a.set_label(&mut found)?;
             a.bsf(rax, rax)?;
             a.lea(ebx, ptr(rax + (i + 1) as i32))?;
-            a.cmp(rbx, limit)?;
-            a.jae(leave_word)?;
+            // A gap can reach any set bit in this word, including
+            // padding or non-driver consumers in the final partial word.
+            if fixed_end.is_none_or(|end| i / 64 >= end / 64) {
+                a.cmp(rbx, limit)?;
+                a.jae(leave_word)?;
+            }
             a.mov(rdx, jumps)?;
             a.jmp(qword_ptr(rdx + rbx * 8))?;
         }
@@ -868,6 +890,52 @@ mod tests {
             assert_eq!(pending, expected);
             assert_eq!(previous[32], value << 32);
         }
+    }
+
+    #[test]
+    fn fixed_end_accepts_only_matching_pages_and_stops_before_padding() {
+        let copy = |i| {
+            (
+                i,
+                driver(0, Action::wire(0, 1, 0, bit(8)).unwrap(), 0x101, 0, 0),
+            )
+        };
+        let mut pass = Schedule::to_end(66, image(66)).unwrap();
+        let mut ranged = Schedule::new(66, image(66)).unwrap();
+        let first = [copy(2), copy(3), copy(63), copy(64)];
+        let budget = 16384;
+        let page = pass.builder().prepare(&first, budget).unwrap();
+        assert!(ranged.install(page, budget).is_none());
+        let page = ranged.builder().prepare(&first, budget).unwrap();
+        assert!(pass.install(page, budget).is_none());
+        pass.extend_sparse(&first, budget).unwrap();
+        let mut state = [0; 67];
+        state[0] = 0x101;
+        let mut pending = [(1 << 63) | 0b1101, (1 << 63) | 0b111];
+        assert!(
+            pass.run(&mut state, &mut pending, &mut [0; 66], &mut [0], 2, 3)
+                .is_none()
+        );
+        assert_eq!(state[1], 0);
+        let stop = pass
+            .run(&mut state, &mut pending, &mut [0; 66], &mut [0], 2, 66)
+            .unwrap();
+        assert_eq!((stop.cursor, stop.processed), (65, 4));
+        assert_eq!(state[1], 0x101);
+        assert_eq!(pending, [1, (1 << 63) | 0b110]);
+        pass.extend_sparse(&[copy(65)], budget).unwrap();
+        let done = pass
+            .run(
+                &mut state,
+                &mut pending,
+                &mut [0; 66],
+                &mut [0],
+                stop.cursor,
+                66,
+            )
+            .unwrap();
+        assert_eq!((done.cursor, done.processed), (66, 1));
+        assert_eq!(pending, [1, (1 << 63) | 0b100]);
     }
 
     #[test]
