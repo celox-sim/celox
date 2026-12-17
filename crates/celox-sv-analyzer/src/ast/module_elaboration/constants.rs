@@ -188,8 +188,16 @@ impl ScopeElaboration<'_> {
         // Hold the first evaluation through the declarations that can add
         // bindings. Keep the same snapshot only for a self-contained list
         // of integral parameters whose inputs cannot change on a later pass.
-        let initial =
-            (local_parameters && !self.parameters.is_empty()).then(|| self.const_env.clone());
+        let self_contained = local_parameters
+            && !self.parameters.is_empty()
+            && self
+                .applicable_parameter_overrides
+                .values()
+                .all(|v| matches!(v, ConstExpr::Literal(_)))
+            && fixed_parameters(syntax_tree, &self.parameters, &self.const_env)?;
+        #[cfg(test)]
+        let self_contained = self_contained && !DISABLE_REUSE.get();
+        let initial = self_contained.then(|| self.const_env.clone());
         self.declare_class_scopes(syntax_tree, session);
         self.type_aliases =
             type_aliases_from_scope_with_env(syntax_tree, session, &self.const_env)?.into();
@@ -202,7 +210,7 @@ impl ScopeElaboration<'_> {
         // with a member sized by a constant the second pass binds from a
         // package: its elements are published by the call after that pass,
         // which reports what still fails.
-        let _ = self.publish_array_elements(syntax_tree, session);
+        let _ = self.publish_array_elements(syntax_tree, session, self_contained);
         self.enum_constants = enum_member_constants_from_scope(
             syntax_tree,
             session,
@@ -241,14 +249,7 @@ impl ScopeElaboration<'_> {
             && self.enum_constants.declarations.is_empty()
             && self.enum_constants.numbers.is_empty()
             && self.type_aliases.is_empty()
-            && self.array_parameters.is_empty()
-            && self
-                .applicable_parameter_overrides
-                .values()
-                .all(|v| matches!(v, ConstExpr::Literal(_)))
-            && fixed_parameters(syntax_tree, &self.parameters, &self.const_env)?;
-        #[cfg(test)]
-        let fixed = fixed && !DISABLE_REUSE.get();
+            && self.array_parameters.is_empty();
         #[cfg(test)]
         if fixed {
             REUSED.set(REUSED.get() + 1);
@@ -321,7 +322,7 @@ impl ScopeElaboration<'_> {
         }
         self.declare_class_scopes(syntax_tree, session);
 
-        self.publish_array_elements(syntax_tree, session)?;
+        self.publish_array_elements(syntax_tree, session, fixed)?;
         self.declare_class_scopes(syntax_tree, session);
         if self.array_parameters.is_empty() {
             return Ok(parameterized);
@@ -411,6 +412,7 @@ impl ScopeElaboration<'_> {
         &mut self,
         syntax_tree: &AnalysisContext<'_>,
         session: &mut Session,
+        self_contained: bool,
     ) -> Result<(), AnalyzerError> {
         // Both the scope and its generate blocks may contribute array
         // parameters. Without either source the two publication passes
@@ -523,6 +525,8 @@ impl ScopeElaboration<'_> {
             session,
             &self.const_env,
             &self.type_aliases,
+            // A type alias can change the interpretation of a declaration.
+            (self_contained && self.type_aliases.is_empty()).then_some(&self.parameters),
         )?;
         self.generated_parameters = generated_parameters;
         for parameter in &local {
@@ -647,6 +651,7 @@ impl ScopeElaboration<'_> {
                             session,
                             &self.const_env,
                             &self.type_aliases,
+                            None,
                         )?;
                     self.generated_parameters = generated_parameters;
                     self.array_parameters.extend(local);
@@ -817,6 +822,21 @@ mod tests {
                 endmodule";
         assert!(compare(text, &[]) > 0);
         assert!(compare(text, &[("W", 3)]) > 0);
+    }
+
+    #[test]
+    fn generate_blocks_use_the_specialized_header_and_local_parameters() {
+        let text = "module Top #(
+                    parameter integer N=4, parameter logic [N-1:0] MASK='1
+                  )(output wire [N-1:0] q);
+                    localparam integer LAST=N-1;
+                    for(genvar i=0; i<N; i++) begin: bits
+                        localparam integer INDEX=LAST-i;
+                        assign q[i]=MASK[INDEX];
+                    end
+                  endmodule";
+        assert!(compare(text, &[]) > 0);
+        assert!(compare(text, &[("N", 7), ("MASK", 13)]) > 0);
     }
 
     #[test]

@@ -511,6 +511,7 @@ fn nested_loop_iterations_retain_each_implicit_parameter() {
         &ConstEnv::default(),
         &TypeAliases::default(),
         LiteralUse::All,
+        None,
     )
     .unwrap();
     assert_eq!(generated.items.len(), 6);
