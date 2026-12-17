@@ -270,6 +270,8 @@ fn build(ops: &[Operation], output: Output) -> Result<Vec<u8>, encode::Error> {
 fn emit(a: &mut CodeAssembler, ops: &[Operation]) -> Result<(), IcedError> {
     // rdi points at the state. rdx:rax holds the current mask and
     // payload. rsi:rcx holds the saved operand when it fits.
+    // Keep r11 free for the pending word when a scheduling page
+    // embeds this body, including previously compiled scalar code.
     let mut saved = false;
     for (at, &op) in ops.iter().enumerate() {
         use Operation::*;
