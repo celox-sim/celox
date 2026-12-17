@@ -123,8 +123,9 @@ impl ScopeElaboration<'_> {
         syntax_tree: &AnalysisContext<'t>,
         session: &mut Session,
     ) -> Result<AnalysisContext<'t>, AnalyzerError> {
+        let imported = &self.imported.constant_functions;
         let with_imported = |mut functions: const_functions::ConstantFunctions| {
-            functions.extend_missing(&self.imported.constant_functions);
+            functions.extend_missing(imported);
             functions
         };
         // The scope's tables are shared with the contexts that bind in it.
@@ -146,6 +147,11 @@ impl ScopeElaboration<'_> {
                 &self.imported.parameter_values,
             )));
         let syntax_tree = &preliminary;
+        let local_parameters = !self.is_package
+            && self.type_aliases.is_empty()
+            && self.imported.const_env.is_empty()
+            && self.imported.constant_types.is_empty()
+            && self.imported.parameter_values.is_empty();
         self.parameters = parameters_from_scope(
             syntax_tree,
             session,
@@ -179,6 +185,11 @@ impl ScopeElaboration<'_> {
             &self.parameters,
             &self.imported.parameter_values,
         );
+        // Hold the first evaluation through the declarations that can add
+        // bindings. Keep the same snapshot only for a self-contained list
+        // of integral parameters whose inputs cannot change on a later pass.
+        let initial =
+            (local_parameters && !self.parameters.is_empty()).then(|| self.const_env.clone());
         self.declare_class_scopes(syntax_tree, session);
         self.type_aliases =
             type_aliases_from_scope_with_env(syntax_tree, session, &self.const_env)?.into();
@@ -226,53 +237,25 @@ impl ScopeElaboration<'_> {
         self.type_aliases =
             type_aliases_from_scope_with_env(syntax_tree, session, &self.const_env)?.into();
         self.declare_class_scopes(syntax_tree, session);
-        // Constant casts are evaluated while parameter syntax is lowered.
-        // Repeat that lowering after enum constants become available so a
-        // cast operand such as `byte_t'(ENUM_MEMBER)` is not permanently
-        // discarded during the initial pass. Materialize only enum-member
-        // references so exported parameter expressions retain dependencies
-        // on other parameters for later specialization.
-        let outer = session
-            .enum_constant_types
-            .replace(self.enum_constant_types().into_iter().collect());
-        let parameters = parameters_from_scope(
-            syntax_tree,
-            session,
-            &self.type_aliases,
-            &self.const_env,
-            self.applicable_parameter_overrides,
-        );
-        session.enum_constant_types = outer;
-        self.parameters = parameters?;
-        let own: HashSet<String> = self
-            .parameters
-            .iter()
-            .map(|parameter| parameter.name().to_string())
-            .collect();
-        let own: HashSet<&str> = own.iter().map(String::as_str).collect();
-        for parameter in &mut self.parameters {
-            parameter.value = parameter.value.take().map(|value| {
-                parameters::substitute_wide_imported_literals(
-                    substitute_typed_parameter_literals(
-                        value,
-                        &self.enum_constants.numbers,
-                        &self.enum_constants.types,
-                    ),
-                    &own,
-                    &self.imported.parameter_values,
-                )
-            });
+        let fixed = initial.is_some_and(|prior| prior == self.const_env)
+            && self.enum_constants.declarations.is_empty()
+            && self.enum_constants.numbers.is_empty()
+            && self.type_aliases.is_empty()
+            && self.array_parameters.is_empty()
+            && self
+                .applicable_parameter_overrides
+                .values()
+                .all(|v| matches!(v, ConstExpr::Literal(_)))
+            && fixed_parameters(syntax_tree, &self.parameters, &self.const_env)?;
+        #[cfg(test)]
+        let fixed = fixed && !DISABLE_REUSE.get();
+        #[cfg(test)]
+        if fixed {
+            REUSED.set(REUSED.get() + 1);
         }
-        if self.name == self.override_module_name {
-            apply_parameter_overrides(&mut self.parameters, self.parameter_overrides)?;
+        if !fixed {
+            self.rebind_parameters(syntax_tree, session)?;
         }
-        parameters::extend_const_env_with_imported_parameters(
-            syntax_tree,
-            session,
-            &mut self.const_env,
-            &self.parameters,
-            &self.imported.parameter_values,
-        );
         // The parameters have their values: the covergroup types are named
         // by them from the type aliases below on.
         if !self.is_package {
@@ -325,13 +308,17 @@ impl ScopeElaboration<'_> {
                 &parameter_values,
             )));
         let syntax_tree = &parameterized;
-        parameters::extend_const_env_with_imported_parameters(
-            syntax_tree,
-            session,
-            &mut self.const_env,
-            &self.parameters,
-            &self.imported.parameter_values,
-        );
+        // No calls occur in a fixed list. Installing the parameterized
+        // functions therefore leaves all its values unchanged.
+        if !fixed {
+            parameters::extend_const_env_with_imported_parameters(
+                syntax_tree,
+                session,
+                &mut self.const_env,
+                &self.parameters,
+                &self.imported.parameter_values,
+            );
+        }
         self.declare_class_scopes(syntax_tree, session);
 
         self.publish_array_elements(syntax_tree, session)?;
@@ -361,6 +348,61 @@ impl ScopeElaboration<'_> {
             &variables,
         ));
         Ok(syntax_tree.with_functions(functions))
+    }
+
+    fn rebind_parameters(
+        &mut self,
+        syntax_tree: &AnalysisContext<'_>,
+        session: &mut Session,
+    ) -> Converted<()> {
+        // Constant casts are evaluated while parameter syntax is lowered.
+        // Repeat that lowering after enum constants become available so a
+        // cast operand such as `byte_t'(ENUM_MEMBER)` is not permanently
+        // discarded during the initial pass. Materialize only enum-member
+        // references so exported parameter expressions retain dependencies
+        // on other parameters for later specialization.
+        let outer = session
+            .enum_constant_types
+            .replace(self.enum_constant_types().into_iter().collect());
+        let parameters = parameters_from_scope(
+            syntax_tree,
+            session,
+            &self.type_aliases,
+            &self.const_env,
+            self.applicable_parameter_overrides,
+        );
+        session.enum_constant_types = outer;
+        self.parameters = parameters?;
+        let own: HashSet<String> = self
+            .parameters
+            .iter()
+            .map(|parameter| parameter.name().to_string())
+            .collect();
+        let own: HashSet<&str> = own.iter().map(String::as_str).collect();
+        for parameter in &mut self.parameters {
+            parameter.value = parameter.value.take().map(|value| {
+                parameters::substitute_wide_imported_literals(
+                    substitute_typed_parameter_literals(
+                        value,
+                        &self.enum_constants.numbers,
+                        &self.enum_constants.types,
+                    ),
+                    &own,
+                    &self.imported.parameter_values,
+                )
+            });
+        }
+        if self.name == self.override_module_name {
+            apply_parameter_overrides(&mut self.parameters, self.parameter_overrides)?;
+        }
+        parameters::extend_const_env_with_imported_parameters(
+            syntax_tree,
+            session,
+            &mut self.const_env,
+            &self.parameters,
+            &self.imported.parameter_values,
+        );
+        Ok(())
     }
 
     /// Publish the elements of the scope's array parameters whose value is
@@ -632,6 +674,85 @@ impl ScopeElaboration<'_> {
     }
 }
 
+/// Check the original syntax before reusing a successful numeric binding.
+/// Casts, calls and unresolved names can disappear during lowering. Every
+/// reference must name an earlier declaration, including references in
+/// packed bounds. Check the header and body in the same order as the binder.
+fn fixed_parameters(
+    tree: &AnalysisContext<'_>,
+    parameters: &[Parameter],
+    env: &ConstEnv,
+) -> Converted<bool> {
+    use celox_sv_syntax::{
+        BodyItemKind, DataTypeKind, DimensionKind, ExprId, ExprKind, ParameterKind,
+    };
+    fn known(tree: &AnalysisContext<'_>, id: ExprId, names: &HashSet<&str>, budget: u8) -> bool {
+        if budget == 0 {
+            return false;
+        }
+        let child = |id| known(tree, id, names, budget - 1);
+        match &tree.declarations().expression(id).kind {
+            ExprKind::Name(n) => names.contains(n.spelling.as_str()),
+            ExprKind::Literal(_) => true,
+            ExprKind::Group(v) | ExprKind::Unary { expression: v, .. } => child(*v),
+            ExprKind::Binary { left, right, .. } => child(*left) && child(*right),
+            ExprKind::Conditional {
+                condition,
+                then_expression,
+                else_expression,
+            } => child(*condition) && child(*then_expression) && child(*else_expression),
+            _ => false,
+        }
+    }
+
+    let declarations = tree.declarations();
+    let Some(unit) = tree.scope_handle().unit(declarations) else {
+        return Ok(false);
+    };
+    let body = tree
+        .body_membership()?
+        .into_iter()
+        .filter_map(|id| match declarations.body_item(id).kind {
+            BodyItemKind::Parameter(id) => Some(&declarations.parameter_declaration(id).parameters),
+            _ => None,
+        })
+        .flatten();
+    let mut names = HashSet::default();
+    for (idx, syntax) in unit.parameters.iter().flatten().chain(body).enumerate() {
+        let ParameterKind::Value {
+            data_type,
+            default: Some(value),
+            dimensions,
+        } = &syntax.kind
+        else {
+            return Ok(false);
+        };
+        let Some(bound) = parameters.get(idx) else {
+            return Ok(false);
+        };
+        let ty = declarations.data_type(*data_type);
+        let closed = |id| known(tree, id, &names, 32);
+        if bound.name() != syntax.name.spelling
+            || bound.floating.is_some()
+            || !bound.members.is_empty()
+            || !env.contains_key(bound.name())
+            || !dimensions.is_empty()
+            || !matches!(ty.kind, DataTypeKind::Implicit | DataTypeKind::Builtin(_))
+            || !closed(*value)
+            || !ty.packed_dimensions.iter().all(|d| {
+                matches!(
+                    d.kind,
+                    DimensionKind::Range { left, right } if closed(left) && closed(right)
+                )
+            })
+        {
+            return Ok(false);
+        }
+        names.insert(syntax.name.spelling.as_str());
+    }
+    Ok(names.len() == parameters.len())
+}
+
 /// Parameter value `value` as the name of a covergroup type writes it (see
 /// [`ScopeElaboration::covergroup_scope`]): a literal by the value it
 /// denotes, a real one when the parameter is `real`, so that `4'b1x0z` and
@@ -654,4 +775,80 @@ fn literal_text(value: &ConstExpr, real: bool) -> String {
         }
     }
     canonical_text::const_expr(value)
+}
+
+#[cfg(test)]
+thread_local! {
+    static DISABLE_REUSE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static REUSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    fn compare(text: &str, overrides: &[(&str, i128)]) -> usize {
+        let path = Path::new("fixed_parameters.sv");
+        let overrides = overrides.iter().map(|&(k, v)| (k.to_owned(), v)).collect();
+        let analyze = || {
+            crate::analyze_source_with_module_parameter_overrides(text, path, "Top", &overrides)
+                .unwrap()
+        };
+        REUSED.set(0);
+        let shared = analyze();
+        let hits = REUSED.get();
+        DISABLE_REUSE.set(true);
+        let regular = analyze();
+        DISABLE_REUSE.set(false);
+        assert_eq!(shared, regular);
+        hits
+    }
+
+    #[test]
+    fn reuse_header_and_body_parameters_in_declaration_order() {
+        let text = "module Top #(
+                    parameter int W=6, parameter signed [W-1:0] MASK=-1,
+                    parameter N=(W>2) ? W-1 : W
+                )(output wire [N-1:0] q);
+                    localparam [N-1:0] G=MASK;
+                    localparam H=G+N;
+                    assign q=H;
+                endmodule";
+        assert!(compare(text, &[]) > 0);
+        assert!(compare(text, &[("W", 3)]) > 0);
+    }
+
+    #[test]
+    fn rebind_parameters_with_calls_casts_and_enum_members() {
+        let text = "module Top(output wire [7:0] q);
+                   typedef enum logic [7:0] {BASE=10} mode_t;
+                   localparam int V=int'(BASE);
+                   localparam W=$clog2(V);
+                   assign q=W;
+                 endmodule";
+        assert_eq!(compare(text, &[]), 0);
+        assert_eq!(
+            compare(
+                "module Top #(parameter W=8, parameter N=$clog2(W))(output wire [N-1:0] q);
+                          assign q=N; endmodule",
+                &[]
+            ),
+            0
+        );
+    }
+
+    #[test]
+    fn keep_four_state_parameter_masks_during_rebinding() {
+        assert_eq!(
+            compare(
+                "module Top #(parameter [3:0] X=4'b1x0z)
+                  (output wire [3:0] q);
+                  localparam [3:0] Y=X;
+                  assign q=Y; endmodule",
+                &[]
+            ),
+            0
+        );
+    }
 }
