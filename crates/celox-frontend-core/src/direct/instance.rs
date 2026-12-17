@@ -467,28 +467,29 @@ impl Process {
     }
 }
 
+fn pure_sample(e: &Expr) -> bool {
+    match &e.op {
+        Op::Read(_) | Op::Const(..) => true,
+        Op::Unary(_, a) | Op::Select(a, _) | Op::Window(a, ..) | Op::ElementOffset(a, ..) => {
+            pure_sample(a)
+        }
+        Op::Binary(_, a, b) | Op::Slice(a, b) => pure_sample(a) && pure_sample(b),
+        Op::Mux(c, a, b) => pure_sample(c) && pure_sample(a) && pure_sample(b),
+        Op::Concat(parts) => parts.iter().all(pure_sample),
+        _ => false,
+    }
+}
+
 // Combining domains must not move a visible action, a blocking update,
 // or an evaluation with side effects past another process.
 fn sample_count(stmt: &Stmt) -> Option<usize> {
-    fn pure(e: &Expr) -> bool {
-        match &e.op {
-            Op::Read(_) | Op::Const(..) => true,
-            Op::Unary(_, a) | Op::Select(a, _) | Op::Window(a, ..) | Op::ElementOffset(a, ..) => {
-                pure(a)
-            }
-            Op::Binary(_, a, b) | Op::Slice(a, b) => pure(a) && pure(b),
-            Op::Mux(c, a, b) => pure(c) && pure(a) && pure(b),
-            Op::Concat(parts) => parts.iter().all(pure),
-            _ => false,
-        }
-    }
     match stmt {
-        Stmt::Assign(_, e) if pure(e) => Some(1),
-        Stmt::Store(_, pos, _, e) if pure(pos) && pure(e) => {
+        Stmt::Assign(_, e) if pure_sample(e) => Some(1),
+        Stmt::Store(_, pos, _, e) if pure_sample(pos) && pure_sample(e) => {
             Some(1 + usize::from(!matches!(pos.op, Op::Const(..))))
         }
         Stmt::Block(body) | Stmt::Parallel(body) => body.iter().map(sample_count).sum(),
-        Stmt::If(c, a, b) if pure(c) => {
+        Stmt::If(c, a, b) if pure_sample(c) => {
             Some(1 + a.iter().chain(b).map(sample_count).sum::<Option<usize>>()?)
         }
         _ => None,
@@ -591,14 +592,119 @@ fn broadcasts(stmt: &Stmt, bus: usize, width: usize) -> Option<Vec<std::ops::Ran
 }
 
 impl Plan {
+    /// Simplify continuous drivers when callers only require top-level ports.
+    /// Like wire forwarding, this needs a design without trace or force access.
+    /// Return all removed destinations for the host's dead store policy.
+    pub fn simplify_private_drivers(&mut self) -> Vec<usize> {
+        let Some(top) = self.private_start() else {
+            return Vec::new();
+        };
+        let mut removed = self.forward_private_wires();
+        let mut body = std::mem::take(&mut self.comb);
+        let n = self.variables.len();
+        let mut live = vec![false; n];
+        let mut mark = Relocation {
+            referenced: &mut live,
+            ..Default::default()
+        };
+        // Everything outside combinational logic is a root, including
+        // implicit users such as a wait, a frame, or a reference argument.
+        self.relocate(&mut mark, 0, None);
+        for (&alias, &owner) in self.bindings.iter().chain(&self.aliases) {
+            mark.index(alias);
+            mark.index(owner);
+        }
+        for &(slot, _, _) in &self.imports {
+            mark.index(slot);
+        }
+        for group in &self.feedback {
+            for &slot in &group.signals {
+                mark.index(slot);
+            }
+            for stmt in &mut body[group.range.clone()] {
+                stmt.relocate(&mut mark);
+            }
+        }
+
+        // A reverse pass suffices for single drivers whose readers all
+        // follow the assignment. Pin reads of a prior value and any
+        // competing write, including a partial store.
+        let mut seen = vec![false; n];
+        for stmt in &mut body {
+            if let Stmt::Assign(i, expr) = stmt
+                && pure_sample(expr)
+            {
+                expr.reads(&mut |i| seen[i] = true);
+                if std::mem::replace(&mut seen[*i], true) {
+                    mark.index(*i);
+                }
+            } else {
+                stmt.relocate(&mut mark);
+            }
+        }
+        let before = removed.len();
+        for stmt in body.iter().rev() {
+            let Stmt::Assign(i, expr) = stmt else {
+                continue;
+            };
+            let target = &self.variables[*i];
+            if !live[*i]
+                && *i >= top
+                && target.kind == celox_design::DomainKind::Other
+                && target.value_kind == celox_design::ValueKind::Bits
+                && target.array_dims.is_empty()
+            {
+                removed.push(*i);
+            } else {
+                live[*i] = true;
+                expr.reads(&mut |i| live[i] = true);
+            }
+        }
+        if removed.len() != before {
+            self.retain_drivers(
+                &mut body,
+                |stmt| !matches!(stmt, Stmt::Assign(i, _) if !live[*i]),
+            );
+        }
+        self.comb = body;
+        removed
+    }
+
+    // Count retained drivers before each feedback component boundary.
+    fn retain_drivers(&mut self, body: &mut Vec<Stmt>, mut keep: impl FnMut(&mut Stmt) -> bool) {
+        if self.feedback.is_empty() {
+            body.retain_mut(keep);
+            return;
+        }
+        let mut prefix = Vec::with_capacity(body.len() + 1);
+        let mut retained = 0;
+        body.retain_mut(|stmt| {
+            let keep = keep(stmt);
+            prefix.push(retained);
+            retained += usize::from(keep);
+            keep
+        });
+        prefix.push(retained);
+        for group in &mut self.feedback {
+            group.range = prefix[group.range.start]..prefix[group.range.end];
+        }
+    }
+
+    fn private_start(&self) -> Option<usize> {
+        if !self.startup.is_empty() || self.hidden_root {
+            return None;
+        }
+        Some(self.instances.first()?.first)
+    }
+
     /// Forward private packed nets to ordered combinational readers and
     /// share identical clock copies. Return the slots whose stores were removed
     /// so the host applies the same visibility rules as other dead stores.
     pub fn forward_private_wires(&mut self) -> Vec<usize> {
         let n = self.variables.len();
-        if self.instances.is_empty() || !self.startup.is_empty() || self.hidden_root {
+        let Some(top) = self.private_start() else {
             return Vec::new();
-        }
+        };
         // Run the same index walk used by hierarchy linking with an
         // identity mapping. This includes embedded references in calls,
         // process frames, waits, and testbench requests. Leave combinational
@@ -653,7 +759,6 @@ impl Plan {
                 mark.referenced[alias] = true;
             }
         }
-        let top = self.instances[0].first;
         // A function can mutate its caller's state between two drivers.
         let mut indirect = vec![false; n];
         for &slot in &self.call_writes {
@@ -849,9 +954,6 @@ impl Plan {
             self.share_private_clocks(candidates, &mut used, &mut aliases, &mut removed);
         }
         if !removed.is_empty() {
-            let mut prefix = Vec::with_capacity(body.len() + 1);
-            prefix.push(0);
-            let mut retained = 0;
             let mut base = Relocation {
                 offset: 0,
                 sites: 0,
@@ -860,19 +962,13 @@ impl Plan {
                 referenced: &mut [],
                 reads: &mut [],
             };
-            body.retain_mut(|stmt| {
-                let keep = !matches!(stmt, Stmt::Assign(i, _) if aliases[*i] != *i);
-                if keep {
-                    stmt.relocate(&mut base);
-                    retained += 1;
+            self.retain_drivers(&mut body, |stmt| {
+                if matches!(stmt, Stmt::Assign(i, _) if aliases[*i] != *i) {
+                    return false;
                 }
-                prefix.push(retained);
-                keep
+                stmt.relocate(&mut base);
+                true
             });
-            // Count retained drivers before each component boundary.
-            for group in &mut self.feedback {
-                group.range = prefix[group.range.start]..prefix[group.range.end];
-            }
         }
         self.comb = body;
         removed
