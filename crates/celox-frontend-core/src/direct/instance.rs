@@ -482,6 +482,65 @@ impl Process {
     }
 }
 
+// Positions are one-based so an input with no driver sorts before
+// the first statement. Saturating the read count preserves uniqueness.
+#[derive(Clone, Copy, Default)]
+struct DriverUse {
+    last_write: usize,
+    reads: u8,
+    movable: bool,
+}
+
+// Move a private expression to its only read. Leave that read at the
+// old site so the existing backwards liveness walk can retire the store
+// and remap feedback boundaries in one pass.
+fn substitute(
+    expr: &mut Expr,
+    prior: &mut [Stmt],
+    uses: &[DriverUse],
+    budget: &mut usize,
+    depth: usize,
+) -> bool {
+    if *budget == 0 || depth == 0 {
+        *budget = 0;
+        return false;
+    }
+    *budget -= 1;
+    if let Op::Read(i) = expr.op {
+        let source = uses[i];
+        if source.movable
+            && let Stmt::Assign(_, rhs) = &mut prior[source.last_write - 1]
+            && expr.width == rhs.width
+            && expr.signed == rhs.signed
+        {
+            std::mem::swap(expr, rhs);
+            return true;
+        }
+        return false;
+    }
+    let mut moved = false;
+    let mut visit = |child: &mut Expr| {
+        moved |= substitute(child, prior, uses, budget, depth - 1);
+    };
+    match &mut expr.op {
+        Op::Unary(_, a) | Op::Select(a, _) | Op::Window(a, ..) | Op::ElementOffset(a, ..) => {
+            visit(a)
+        }
+        Op::Binary(_, a, b) | Op::Slice(a, b) => {
+            visit(a);
+            visit(b);
+        }
+        Op::Mux(c, a, b) => {
+            visit(c);
+            visit(a);
+            visit(b);
+        }
+        Op::Concat(parts) => parts.iter_mut().for_each(visit),
+        _ => {}
+    }
+    moved
+}
+
 fn pure_sample(e: &Expr) -> bool {
     match &e.op {
         Op::Read(_) | Op::Const(..) => true,
@@ -611,6 +670,13 @@ impl Plan {
     /// Like wire forwarding, this needs a design without trace or force access.
     /// Return all removed destinations for the host's dead store policy.
     pub fn simplify_private_drivers(&mut self) -> Vec<usize> {
+        self.simplify_for_storage(false)
+    }
+
+    /// Simplify private drivers with the same visibility requirements as
+    /// [`Self::simplify_private_drivers`]. Four-state storage allows
+    /// expressions to move through assignments that retain both planes.
+    pub fn simplify_for_storage(&mut self, four_state: bool) -> Vec<usize> {
         let Some(top) = self.private_start() else {
             return Vec::new();
         };
@@ -644,18 +710,23 @@ impl Plan {
         // A reverse pass suffices for single drivers whose readers all
         // follow the assignment. Pin reads of a prior value and any
         // competing write, including a partial store.
-        let mut seen = vec![false; n];
-        for stmt in &mut body {
+        let mut uses = vec![DriverUse::default(); n];
+        for (index, stmt) in body.iter_mut().enumerate() {
             if let Stmt::Assign(i, expr) = stmt
                 && pure_sample(expr)
             {
-                expr.reads(&mut |i| seen[i] = true);
-                if std::mem::replace(&mut seen[*i], true) {
+                expr.reads(&mut |i| uses[i].reads = uses[i].reads.saturating_add(1));
+                if uses[*i].reads != 0 || uses[*i].last_write != 0 {
                     mark.index(*i);
                 }
+                uses[*i].last_write = index + 1;
             } else {
                 stmt.relocate(&mut mark);
+                stmt.visit(&mut |_| {}, &mut |i| uses[i].last_write = index + 1);
             }
+        }
+        if four_state {
+            self.inline_private_inputs(&mut body, &mut uses, &live, top);
         }
         let before = removed.len();
         for stmt in body.iter().rev() {
@@ -683,6 +754,62 @@ impl Plan {
         }
         self.comb = body;
         removed
+    }
+
+    fn inline_private_inputs(
+        &self,
+        body: &mut [Stmt],
+        uses: &mut [DriverUse],
+        pinned: &[bool],
+        top: usize,
+    ) {
+        // A reference or a call can modify a source between its two
+        // evaluation points even without a visible assignment.
+        for (&a, &b) in self.bindings.iter().chain(&self.aliases) {
+            uses[a].last_write = usize::MAX;
+            uses[b].last_write = usize::MAX;
+        }
+        for &i in &self.call_writes {
+            uses[i].last_write = usize::MAX;
+        }
+
+        for index in 0..body.len() {
+            let (prior, rest) = body.split_at_mut(index);
+            let Stmt::Assign(i, expr) = &mut rest[0] else {
+                continue;
+            };
+            if uses[*i].last_write != index + 1 || !pure_sample(expr) {
+                continue;
+            }
+            // Limit expansion to one layer of small expressions. In
+            // particular, long chains must not become deeply recursive.
+            let mut budget = 64;
+            let expanded = substitute(expr, prior, uses, &mut budget, 16);
+            let var = &self.variables[*i];
+            if expanded
+                || budget == 0
+                || *i < top
+                || pinned[*i]
+                || uses[*i].reads != 1
+                || var.kind != celox_design::DomainKind::Other
+                || var.value_kind != celox_design::ValueKind::Bits
+                || !var.array_dims.is_empty()
+                || !var.is_4state
+                || var.width != expr.width
+                || !(1..=64).contains(&var.width)
+            {
+                continue;
+            }
+
+            let mut reads = 0;
+            let mut stable = true;
+            expr.reads(&mut |slot| {
+                reads += 1;
+                stable &=
+                    uses[slot].last_write <= index && self.variables[slot].array_dims.is_empty();
+            });
+            uses[*i].movable = stable && reads <= 4;
+        }
     }
 
     // Count retained drivers before each feedback component boundary.
