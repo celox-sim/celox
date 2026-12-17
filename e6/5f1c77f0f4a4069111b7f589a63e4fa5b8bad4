@@ -1,0 +1,1 @@
+Require native loop checkpoints and feedback bounds on both hosts. The AArch64 sweep showed the previous test still expected host intervention for compiled loops.
