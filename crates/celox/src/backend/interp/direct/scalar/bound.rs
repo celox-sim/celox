@@ -189,36 +189,27 @@ impl Binder<'_> {
                 }
                 step
             }
-            Op::Binary(op, a, b)
-                if a.width == b.width || matches!(op, BinaryOp::Shl | BinaryOp::Shr) =>
-            {
-                // Both inputs must bind, even for short-circuit operators.
-                self.expr(a, depth + 1)?;
-                self.expr(b, depth + 1)?;
-                let op = match op {
-                    BinaryOp::LogicOr if width == 1 && a.width == 1 => BinaryOp::Or,
-                    BinaryOp::LogicAnd if width == 1 && a.width == 1 => BinaryOp::And,
-                    _ => *op,
-                };
-                binary(op, ZERO, ZERO, a.width, width)?;
-                // Fuse only the right-hand read. It is the one consumed
-                // immediately, even when the left operand is a subtree.
-                if a.width == 1
-                    && matches!(op, BinaryOp::And | BinaryOp::Or)
-                    && let Some(Step::Bit(_, _, _, action @ BitOp::Read)) = self.steps.last_mut()
-                {
-                    *action = if op == BinaryOp::And {
-                        BitOp::And
-                    } else {
-                        BitOp::Or
-                    };
-                    return Some(());
+            Op::Binary(op, a, b) => {
+                // A long left-associated expression needs only one saved
+                // value at a time. Keep short trees on the recursive path.
+                if depth >= Self::DEPTH / 2 && matches!(a.op, Op::Binary(..)) {
+                    let mut chain = Vec::new();
+                    let mut left = a.as_ref();
+                    while let Op::Binary(inner, x, y) = &left.op {
+                        if !(1..=64).contains(&left.width) || chain.len() >= usize::from(u16::MAX) {
+                            return None;
+                        }
+                        chain.push((*inner, x.width, y.as_ref(), left.width));
+                        left = x;
+                    }
+                    self.expr(left, depth + 1)?;
+                    for (inner, input, rhs, output) in chain.into_iter().rev() {
+                        self.binary_rhs(inner, input, rhs, output, depth)?;
+                    }
+                } else {
+                    self.expr(a, depth + 1)?;
                 }
-                match op {
-                    BinaryOp::And => Step::And,
-                    BinaryOp::Or => Step::Or,
-                    _ => Step::Binary(op, a.width as u8, w),
-                }
+                return self.binary_rhs(*op, a.width, b, width, depth);
             }
             Op::Mux(test, yes, no) if yes.width == width && no.width == width => {
                 self.expr(test, depth + 1)?;
@@ -243,6 +234,47 @@ impl Binder<'_> {
             _ => return None,
         };
         self.steps.push(step);
+        Some(())
+    }
+
+    // Keep the same width checks and operation order at every link.
+    // Both inputs must bind, even for short-circuit operators.
+    fn binary_rhs(
+        &mut self,
+        op: BinaryOp,
+        input: usize,
+        rhs: &Expr,
+        width: usize,
+        depth: usize,
+    ) -> Option<()> {
+        if input != rhs.width && !matches!(op, BinaryOp::Shl | BinaryOp::Shr) {
+            return None;
+        }
+        self.expr(rhs, depth + 1)?;
+        let op = match op {
+            BinaryOp::LogicOr if width == 1 && input == 1 => BinaryOp::Or,
+            BinaryOp::LogicAnd if width == 1 && input == 1 => BinaryOp::And,
+            _ => op,
+        };
+        binary(op, ZERO, ZERO, input, width)?;
+        // Fuse only the right-hand read. It is the one consumed
+        // immediately, even when the left operand is a subtree.
+        if input == 1
+            && matches!(op, BinaryOp::And | BinaryOp::Or)
+            && let Some(Step::Bit(_, _, _, action @ BitOp::Read)) = self.steps.last_mut()
+        {
+            *action = if op == BinaryOp::And {
+                BitOp::And
+            } else {
+                BitOp::Or
+            };
+            return Some(());
+        }
+        self.steps.push(match op {
+            BinaryOp::And => Step::And,
+            BinaryOp::Or => Step::Or,
+            _ => Step::Binary(op, input as u8, width as u8),
+        });
         Some(())
     }
 
@@ -747,6 +779,50 @@ mod tests {
             Op::Mux(Box::new(test), Box::new(yes), Box::new(no)),
         )
     }
+    #[test]
+    fn bound_binary_chains_preserve_order_widths_and_unknowns() {
+        let bind = |e: &Expr| {
+            let mut steps = Vec::new();
+            Binder {
+                signals: &[],
+                steps: &mut steps,
+            }
+            .expr(e, 0)?;
+            evaluate(&steps, &mut [], &mut [ZERO; Binder::DEPTH * 2])
+        };
+        let value = |n: u8| expr(8, Op::Const(n.into(), 0u8.into()));
+        let binary =
+            |op, left: Expr, right: Expr| expr(8, Op::Binary(op, Box::new(left), Box::new(right)));
+        let extend = |mut e: Expr| {
+            for _ in 0..96 {
+                e = binary(BinaryOp::Or, e, value(0));
+            }
+            e
+        };
+        // (11 - 3) >> 1 uses a one-bit count and an eight-bit result.
+        let sub = binary(BinaryOp::Sub, value(11), value(3));
+        let chain = extend(binary(BinaryOp::Shr, sub, bit(1)));
+        assert_eq!(bind(&chain), Some((4, 0)));
+        let z = expr(8, Op::Const(0u8.into(), 0x12u8.into()));
+        let unknown = binary(BinaryOp::And, z, value(0x0f));
+        assert_eq!(bind(&extend(unknown)), Some((2, 2)));
+        assert_eq!(bind(&extend(binary(BinaryOp::And, value(7), bit(1)))), None);
+        assert_eq!(
+            bind(&extend(binary(
+                BinaryOp::Or,
+                value(255),
+                expr(8, Op::Error("rhs"))
+            ))),
+            None
+        );
+        // A right-nested chain still requires a stack slot per level.
+        let mut right = value(0);
+        for _ in 0..Binder::DEPTH {
+            right = binary(BinaryOp::Or, value(1), right);
+        }
+        assert_eq!(bind(&right), None);
+    }
+
     #[test]
     fn bound_logical_shifts_use_the_whole_self_determined_count() {
         let signals = [SignalRef {
