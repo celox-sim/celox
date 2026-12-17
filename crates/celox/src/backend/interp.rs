@@ -201,7 +201,7 @@ struct Machine<'a> {
     scheduler_callees: &'a [ExecutionUnit<RegionedAbsoluteAddr>],
     /// Runs the call of a function unit in its native code, given the unit
     /// and the address of its entered frame, or answers `None` for the
-    /// interpreter to run it: the native image of [`ImageUnits::run`].
+    /// interpreter to run it. The lazy native backend installs this callback.
     native_calls: Option<NativeCalls<'a>>,
 }
 
@@ -258,6 +258,7 @@ impl Calls {
 /// call stack and call depth, as their generated code would: a frame is the
 /// same bytes in both, and a call boundary is the same contract
 /// (`celox_sir::FrameLayout`, the native function call ABI).
+#[cfg(lazy_native_functions)]
 pub(crate) struct ImageUnits {
     program: Arc<crate::ir::LaidOutProgram>,
     slots: HashMap<RegionedAbsoluteAddr, FrameSlot<RegionedAbsoluteAddr>>,
@@ -266,6 +267,7 @@ pub(crate) struct ImageUnits {
     image_bytes: usize,
 }
 
+#[cfg(lazy_native_functions)]
 impl ImageUnits {
     pub(crate) fn new(
         program: Arc<crate::ir::LaidOutProgram>,

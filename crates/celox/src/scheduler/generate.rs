@@ -99,6 +99,7 @@ impl Plan {
         self.generate_with_outlines(program, slots, None, 0)
     }
 
+    #[cfg(any(hotspot_jit, test))]
     pub(super) fn generate_with_outlines(
         &self,
         program: &LaidOutProgram,
@@ -110,9 +111,8 @@ impl Plan {
             .unit
     }
 
-    /// [`Self::generate_with_outlines`], with the activation counters the
-    /// unit increments when the plan counts them
-    /// ([`Plan::activation_profile`]).
+    /// Generate the scheduler unit and the activation counters it increments
+    /// when the plan counts them ([`Plan::activation_profile`]).
     pub(super) fn generate_profiled(
         &self,
         program: &LaidOutProgram,
