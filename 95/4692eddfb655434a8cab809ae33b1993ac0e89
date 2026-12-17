@@ -1,0 +1,1 @@
+Preserve inferred array element boundaries on indexed NBA writes and reads after review on #6084. Add regression coverage for partial selects across the boundary.
