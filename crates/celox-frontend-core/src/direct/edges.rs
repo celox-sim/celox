@@ -833,6 +833,102 @@ mod tests {
         }
     }
 
+    fn four_state_chain() -> Plan {
+        let mut p = private_logic();
+        for v in &mut p.variables {
+            v.metadata.is_4state = true;
+        }
+        p.comb = vec![Stmt::Assign(2, invert(0)), Stmt::Assign(1, invert(2))];
+        p
+    }
+
+    #[test]
+    fn private_expression_moves_to_one_later_consumer() {
+        let mut p = four_state_chain();
+        p.comb.push(Stmt::Assign(3, invert(0)));
+        p.feedback.push(super::super::Feedback {
+            range: 2..3,
+            signals: vec![3],
+        });
+        assert_eq!(p.simplify_for_storage(true), [2]);
+        assert_eq!(p.feedback[0].range, 1..2);
+        let [Stmt::Assign(1, e), Stmt::Assign(3, _)] = p.comb.as_slice() else {
+            panic!("expected the output and the component")
+        };
+        let Op::Unary(_, arg) = &e.op else {
+            panic!("output expression")
+        };
+        let Op::Unary(_, arg) = &arg.op else {
+            panic!("inlined expression")
+        };
+        assert!(matches!(arg.op, Op::Read(0)));
+    }
+
+    #[test]
+    fn private_expression_keeps_storage_for_conversions_and_shared_uses() {
+        for case in 0..8 {
+            let mut p = four_state_chain();
+            match case {
+                0 => p.variables[2].metadata.is_4state = false,
+                1 => p.variables[2].metadata.width = 2,
+                2 => {
+                    let Stmt::Assign(_, e) = &mut p.comb[0] else {
+                        unreachable!()
+                    };
+                    e.signed = true;
+                }
+                3 => p.ff.push((0, vec![Stmt::Assign(3, read(2))])),
+                4 => {
+                    p.aliases.insert(3, 2);
+                }
+                5 => {
+                    let mut e = invert(2);
+                    e.op = Op::Mux(Box::new(read(2)), Box::new(read(0)), Box::new(read(2)));
+                    p.comb[1] = Stmt::Assign(1, e);
+                }
+                6 => p.feedback.push(super::super::Feedback {
+                    range: 0..1,
+                    signals: vec![2],
+                }),
+                _ => {}
+            }
+            assert!(p.simplify_for_storage(case != 7).is_empty(), "{case}");
+            assert_eq!(p.comb.len(), 2);
+        }
+    }
+
+    #[test]
+    fn private_expression_keeps_the_value_read_before_an_intervening_write() {
+        let mut p = four_state_chain();
+        p.comb.insert(1, Stmt::Assign(0, invert(3)));
+        assert!(p.simplify_for_storage(true).is_empty());
+        assert_eq!(p.comb.len(), 3);
+        let mut p = four_state_chain();
+        p.call_writes.push(0);
+        assert!(p.simplify_for_storage(true).is_empty());
+        let mut p = four_state_chain();
+        p.comb.swap(0, 1);
+        assert!(p.simplify_for_storage(true).is_empty());
+    }
+
+    #[test]
+    fn private_expression_limits_substitution_to_one_layer() {
+        let mut p = four_state_chain();
+        p.comb = vec![
+            Stmt::Assign(2, invert(0)),
+            Stmt::Assign(3, invert(2)),
+            Stmt::Assign(4, invert(3)),
+            Stmt::Assign(1, invert(4)),
+        ];
+        let mut removed = p.simplify_for_storage(true);
+        removed.sort_unstable();
+        assert_eq!(removed, [2, 4]);
+        assert!(matches!(
+            p.comb.as_slice(),
+            [Stmt::Assign(3, _), Stmt::Assign(1, _)]
+        ));
+    }
+
     #[test]
     fn private_logic_prunes_only_the_dead_branch_of_a_shared_input() {
         let mut p = private_logic();
