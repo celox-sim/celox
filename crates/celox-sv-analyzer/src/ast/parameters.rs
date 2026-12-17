@@ -104,7 +104,12 @@ pub(super) fn binding_keys(name: &str, env: &ConstEnv, packed_count: usize) -> V
 // Removing a missing key from a shared persistent map can still detach
 // the path to it. A fresh declaration generally shadows no existing keys.
 fn clear_binding(env: &mut ConstEnv, name: &str, packed_count: usize) {
-    if env.is_empty() {
+    // In a small scope, rule out a shadow before allocating the whole
+    // set of projection keys. Every key in `binding_keys` ends with the
+    // binding name, even for a declaration with only a type or a mask.
+    // A shared suffix only requires the usual exact lookups. Cap the
+    // scan to keep the cost per declaration bounded in large packages.
+    if env.is_empty() || (env.len() <= 96 && !env.keys().any(|key| key.ends_with(name))) {
         return;
     }
     for key in binding_keys(name, env, packed_count) {
