@@ -2141,10 +2141,7 @@ fn native_services_keep_formatting_testbenches_compiled() {
     }
 }
 
-#[cfg(any(
-    all(target_arch = "x86_64", not(feature = "arm64-codegen")),
-    all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
-))]
+#[cfg(hotspot_jit)]
 #[test]
 fn native_loop_checkpoints_continue_without_reference_slots() {
     let source = r#"`timescale 1ns/1ns
@@ -2171,11 +2168,7 @@ fn native_loop_checkpoints_continue_without_reference_slots() {
                 num_bigint::BigUint::from(196611u32)
             );
             let stats = simulation.scheduler_stats();
-            if cfg!(all(target_arch = "x86_64", not(feature = "arm64-codegen"))) {
-                assert_eq!(stats.native_service_calls, 0, "{stats:?}");
-            } else {
-                assert!(stats.native_service_calls > 0, "{stats:?}");
-            }
+            assert_eq!(stats.native_service_calls, 0, "{stats:?}");
             assert!(
                 stats.compiled_slots > 0 && stats.checked_steps > 0,
                 "{stats:?}"

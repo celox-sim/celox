@@ -2983,13 +2983,14 @@ impl Program {
             // entry after warmup, including sparse runs below a page.
             #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
             let warming = self.comb_warmup != 0 && self.cache.record_warmup(index);
-            #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+            // AArch64 uses the portable per-driver compiler without a
+            // scalar page warmup. Bound expressions must still reach it.
+            #[cfg(all(hotspot_jit, target_arch = "aarch64", target_endian = "little"))]
+            let warming = false;
+            #[cfg(all(hotspot_jit, target_endian = "little"))]
             let allow_expression =
                 warming || self.comb_warmup == 0 || eval.backend.hotspots.is_none();
-            #[cfg(all(
-                target_endian = "little",
-                not(all(hotspot_jit, target_arch = "x86_64"))
-            ))]
+            #[cfg(all(target_endian = "little", not(hotspot_jit)))]
             let allow_expression = true;
             let bound = self.cache.run_bound(
                 index,
