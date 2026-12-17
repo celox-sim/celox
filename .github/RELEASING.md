@@ -44,6 +44,14 @@ separate inputs, a classic `Merge pull request #123` merge subject can incorrect
 produce a patch version while the changelog still displays a title containing
 `!`.
 
+`commit-search-depth` in each release configuration counts repository commits,
+including changes outside the package. Release Please stops at the previous
+release when it finds it. A short search can miss breaking changes and propose
+a patch release. Before releasing after a long gap, compare
+`git rev-list --count <previous-tag>..origin/master` with the configured depth.
+Leave room for the tag itself and for merges while preparing the release.
+Use the previous `aplite-vX.Y.Z` tag for Aplite and `vX.Y.Z` for Celox.
+
 ## Automated release train
 
 On each `master` push, Release Please calculates the next version and release
@@ -52,7 +60,7 @@ creates no branch or pull request, so ordinary changes do not trigger release
 PR CI. The planner uses the pinned dependency in `scripts/release-please/`;
 update its package and lockfile together when upgrading Release Please.
 
-Every Monday at 12:00 JST (and on manual dispatch), the release workflow creates
+A manual dispatch of `release.yml` on `master` creates
 or updates the release pull request against `master` and requests Mergify queueing.
 It closes the tracker with a link to the PR once preparation succeeds.
 `release:hold` on the tracker postpones PR creation and queueing. After a PR
