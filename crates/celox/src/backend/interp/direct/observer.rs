@@ -647,6 +647,17 @@ impl Declaration {
 }
 
 impl Observer {
+    #[cfg(all(test, target_endian = "little"))]
+    pub(super) fn for_counter(counter: Option<CountedRefs>) -> Self {
+        Self {
+            observed: vec![counter.is_some(), false],
+            gated: HashMap::default(),
+            sensitivity: HashMap::default(),
+            counters: counter.into_iter().map(|c| (0, c)).collect(),
+            slices: HashMap::default(),
+        }
+    }
+
     // Check without consuming the inputs of a procedure that must still run.
     // Sensitivity checks usually find unchanged inputs. Compare the live
     // bytes with the saved planes before allocating either BigUint pair.
