@@ -31,11 +31,13 @@ struct ClockWrites {
 fn clock_statement(
     s: &Stmt,
     active: &mut Vec<usize>,
-    deferred: &mut Vec<usize>,
+    deferred: &mut impl FnMut(usize, &Stmt),
     indices: bool,
 ) -> Option<()> {
     match s {
-        Stmt::Blocking(inner) | Stmt::Active(inner) => pure_statement(inner, active, indices)?,
+        Stmt::Blocking(inner) | Stmt::Active(inner) => {
+            pure_statement(inner, &mut |i, _| active.push(i), indices)?
+        }
         Stmt::Block(parts) => {
             for part in parts {
                 clock_statement(part, active, deferred, indices)?;
@@ -847,7 +849,7 @@ impl Cache {
                 let mut active = Vec::new();
                 let mut deferred = Vec::new();
                 for stmt in domain.body.iter() {
-                    clock_statement(stmt, &mut active, &mut deferred, true)?;
+                    clock_statement(stmt, &mut active, &mut |i, _| deferred.push(i), true)?;
                 }
                 let mut groups = Vec::new();
                 if cache.clocks.get(index).is_some_and(Option::is_some) {
@@ -855,7 +857,12 @@ impl Cache {
                     for chunk in domain.body.chunks(GROUP) {
                         outputs.clear();
                         for stmt in chunk {
-                            clock_statement(stmt, &mut Vec::new(), &mut outputs, true)?;
+                            clock_statement(
+                                stmt,
+                                &mut Vec::new(),
+                                &mut |i, _| outputs.push(i),
+                                true,
+                            )?;
                         }
                         groups.push(bind(&outputs));
                     }
@@ -1310,14 +1317,14 @@ pub(super) fn pure_with_indices(e: &Expr, allow_indices: bool) -> bool {
     }
 }
 pub(super) fn statement(s: &Stmt, writes: &mut Vec<usize>) -> Option<()> {
-    pure_statement(s, writes, true)
+    pure_statement(s, &mut |i, _| writes.push(i), true)
 }
 
-fn pure_statement(s: &Stmt, writes: &mut Vec<usize>, indices: bool) -> Option<()> {
+fn pure_statement(s: &Stmt, writes: &mut impl FnMut(usize, &Stmt), indices: bool) -> Option<()> {
     let pure = |e| pure_with_indices(e, indices);
     match s {
-        Stmt::Assign(i, e) if pure(e) => writes.push(*i),
-        Stmt::Store(i, pos, _, e) if pure(pos) && pure(e) => writes.push(*i),
+        Stmt::Assign(i, e) if pure(e) => writes(*i, s),
+        Stmt::Store(i, pos, _, e) if pure(pos) && pure(e) => writes(*i, s),
         Stmt::Block(parts) | Stmt::Parallel(parts) => {
             for part in parts {
                 pure_statement(part, writes, indices)?;
