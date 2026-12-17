@@ -168,32 +168,31 @@ fn emit_assignment(
     ops: &[Operation],
     output: Output,
 ) -> Result<(), IcedError> {
-    if packed_assignment(a, ops, output)? {
-        return Ok(());
+    let bytes = output.width.div_ceil(8);
+    if output.four_state
+        && matches!(bytes, 1 | 2 | 4)
+        && output.rises.is_none()
+        && output.falls.is_none()
+    {
+        emit_packed(a, ops, output, bytes)?;
+        output.store_packed(a, bytes)
+    } else {
+        emit_truncated(a, ops, output.width)?;
+        output.store(a)
     }
-    emit_truncated(a, ops, output.width)?;
-    output.store(a)
 }
 
 // Keep adjacent planes packed through a copy. The validated read covers
 // both planes, and shifting and masking them together discards any bits
 // crossing from the high plane into the low plane. As with Output::store,
 // leave the exact stored value in rax for the inline scheduler.
-fn packed_assignment(
+fn emit_packed(
     a: &mut CodeAssembler,
     ops: &[Operation],
     out: Output,
-) -> Result<bool, IcedError> {
+    bytes: u8,
+) -> Result<(), IcedError> {
     use Operation::*;
-    let bytes = out.width.div_ceil(8);
-    if !out.four_state
-        || !matches!(bytes, 1 | 2 | 4)
-        || out.changes.is_some()
-        || out.rises.is_some()
-        || out.falls.is_some()
-    {
-        return Ok(false);
-    }
     let bits = bytes * 8;
     let mask = (1u64 << out.width) - 1;
     match *ops {
@@ -238,15 +237,13 @@ fn packed_assignment(
                 a.mov(rax, packed)?;
             }
         }
-        _ => return Ok(false),
+        _ => {
+            emit_truncated(a, ops, out.width)?;
+            a.shl(rdx, u32::from(bits))?;
+            a.or(rax, rdx)?;
+        }
     }
-    let destination = rdi + out.offset as i32;
-    match bytes {
-        1 => a.mov(word_ptr(destination), ax)?,
-        2 => a.mov(dword_ptr(destination), eax)?,
-        _ => a.mov(qword_ptr(destination), rax)?,
-    }
-    Ok(true)
+    Ok(())
 }
 
 fn emit_truncated(a: &mut CodeAssembler, ops: &[Operation], width: u8) -> Result<(), IcedError> {
@@ -1106,6 +1103,49 @@ mod tests {
     fn execute(jit: &JitCode, image: &mut [u8; 64]) {
         // SAFETY: each caller compiles against exactly this image size.
         assert_eq!(unsafe { jit.call(image) }, 0);
+    }
+
+    #[test]
+    fn packed_changes_ignore_old_padding_and_count_both_planes() {
+        for width in (1..=16u8).chain(25..=32) {
+            let bytes = usize::from(width.div_ceil(8));
+            let mask = (1u64 << width) - 1;
+            let high = 1u64 << (width - 1);
+            let dst = 64 - 2 * bytes;
+            let out = Output {
+                offset: dst,
+                ..target(width, true)
+            };
+            let read = [Read(3, bytes as i32, 0), Truncate(width)];
+            let computed = [read[0], read[1], Save, Constant(0, 0), Xor];
+            for ops in [&read[..], &computed[..]] {
+                let jit = compile_to(ops, out, 64).unwrap();
+                for (data, unknown, delta_data, delta_mask) in [
+                    (0, 0, 0, 0),
+                    (mask, mask, 0, 0),
+                    (high, high, high, 0),
+                    (high, high, 0, high),
+                ] {
+                    let mut image = [0xabu8; 64];
+                    let mut put = |at: usize, v: u64| {
+                        image[at..at + bytes].copy_from_slice(&v.to_le_bytes()[..bytes])
+                    };
+                    put(3, data | !mask);
+                    put(3 + bytes, unknown | !mask);
+                    put(dst, (data ^ delta_data) | !mask);
+                    put(dst + bytes, (unknown ^ delta_mask) | !mask);
+                    image[16..20].fill(0xff);
+                    let mut expected = image;
+                    expected[dst..dst + bytes].copy_from_slice(&data.to_le_bytes()[..bytes]);
+                    expected[dst + bytes..].copy_from_slice(&unknown.to_le_bytes()[..bytes]);
+                    if delta_data | delta_mask != 0 {
+                        expected[16..24].fill(0);
+                    }
+                    execute(&jit, &mut image);
+                    assert_eq!(image, expected, "width {width}, {} operations", ops.len());
+                }
+            }
+        }
     }
 
     #[test]

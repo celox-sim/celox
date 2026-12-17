@@ -75,6 +75,50 @@ impl Output {
         true
     }
 
+    // A change counter needs only equality, including transitions between
+    // X and Z. Compare both planes at once. The new value in rax is
+    // already truncated, but the old image can have nonzero padding.
+    pub(super) fn store_packed(self, a: &mut CodeAssembler, bytes: u8) -> Result<(), IcedError> {
+        let dst = rdi + self.offset as i32;
+        if let Some(c) = self.changes {
+            if self.width == bytes * 8 {
+                match bytes {
+                    1 => a.cmp(word_ptr(dst), ax)?,
+                    2 => a.cmp(dword_ptr(dst), eax)?,
+                    _ => a.cmp(qword_ptr(dst), rax)?,
+                }
+            } else {
+                match bytes {
+                    1 => a.movzx(edx, word_ptr(dst))?,
+                    2 => a.mov(edx, dword_ptr(dst))?,
+                    _ => a.mov(rdx, qword_ptr(dst))?,
+                }
+                let mask = (1u64 << self.width) - 1;
+                let keep = mask | (mask << (bytes * 8));
+                if bytes == 4 {
+                    a.mov(r10, keep)?;
+                    a.and(rdx, r10)?;
+                    a.cmp(rdx, rax)?;
+                } else {
+                    a.and(edx, keep as u32)?;
+                    a.cmp(edx, eax)?;
+                }
+            }
+            let mut done = a.create_label();
+            a.je(done)?;
+            a.inc(dword_ptr(rdi + c.offset as i32))?;
+            if c.four_state {
+                a.mov(dword_ptr(rdi + c.offset as i32 + 4), 0i32)?;
+            }
+            a.set_label(&mut done)?;
+        }
+        match bytes {
+            1 => a.mov(word_ptr(dst), ax),
+            2 => a.mov(dword_ptr(dst), eax),
+            _ => a.mov(qword_ptr(dst), rax),
+        }
+    }
+
     pub(super) fn store(self, a: &mut CodeAssembler) -> Result<(), IcedError> {
         let size = self.width.div_ceil(8);
         let offset = self.offset as i32;
