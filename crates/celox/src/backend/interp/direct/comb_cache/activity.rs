@@ -96,7 +96,6 @@ pub(super) struct Activity {
     // scheduling pages and interpreted writes OR into the same buffer.
     pending: Vec<u64>,
     process_words: usize,
-    pub(super) process: Vec<Readers>,
     drivers: Vec<Readers>,
 }
 
@@ -171,14 +170,6 @@ impl Activity {
         }
         activity.process_words = p.kernels.len().div_ceil(64);
         activity.pending = vec![u64::MAX; activity.process_words + p.kernels.len()];
-        // Deferred updates go through the host write barrier on publication.
-        // A process can otherwise reach only its active outputs.
-        for i in 0..p.kernels.len() {
-            let readers = p.kernel_writes(i).map_or(Readers::ALL, |writes| {
-                activity.bind_writes(writes.into_iter(), Some(i))
-            });
-            activity.process.push(readers);
-        }
         let mut writes = Vec::new();
         for stmt in p.comb.iter() {
             writes.clear();
@@ -218,7 +209,7 @@ impl Activity {
         self.bind_writes(signals, None)
     }
 
-    fn bind_writes(
+    pub(super) fn bind_writes(
         &mut self,
         signals: impl Iterator<Item = SignalRef>,
         writer: Option<usize>,
@@ -306,8 +297,8 @@ impl Activity {
     }
 
     pub(super) fn take(&mut self, pending: &mut [u64], processes: usize) -> bool {
-        if self.process.is_empty()
-            || self.process.len() != processes
+        if self.pending.is_empty()
+            || self.terms().len() != processes
             || self.process_words != pending.len()
         {
             return false;
