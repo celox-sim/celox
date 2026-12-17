@@ -1004,7 +1004,7 @@ fn connect(
             }
             _ => return None,
         };
-        parent.comb.push(stmt);
+        direct::push_continuous(&mut parent.comb, stmt);
     }
     std::mem::swap(&mut ctx.sites, &mut parent.sites);
     // Declaration binding has already evaluated each default with the
