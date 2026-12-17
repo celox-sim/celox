@@ -489,12 +489,13 @@ pub(super) fn generate_array_parameters(
     session: &mut Session,
     const_env: &ConstEnv,
     type_aliases: &TypeAliases,
+    fixed: Option<&[Parameter]>,
 ) -> Converted<(Vec<ArrayParameter>, crate::ir::GeneratedParameterLiterals)> {
     let mut parameters = Vec::new();
     // An array parameter of a generate block is a constant variable of the
     // block, named by it (IEEE 1800-2023 27.2), whose type and value are
     // those of the block.
-    let generated = generate::items_and_parameters(tree, session, const_env, type_aliases)?;
+    let generated = generate::items_and_parameters(tree, session, const_env, type_aliases, fixed)?;
     for item in generated.items.iter() {
         if item.scope_name().is_empty() {
             continue;
