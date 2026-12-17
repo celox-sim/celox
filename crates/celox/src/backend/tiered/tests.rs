@@ -5227,6 +5227,43 @@ fn direct_shared_guard_keeps_unequal_arms_and_pending_samples_in_order() {
 
 #[cfg(target_arch = "x86_64")]
 #[test]
+fn direct_clock_literals_preserve_queued_guards_slices_and_following_operands() {
+    let mut sim = sparse_clock_pair(
+        "module Top(input bit clk, cold, input logic rst_n, input logic [3:0] d,
+                    output logic [7:0] q, output logic [3:0] saved);
+         always_ff @(posedge clk) begin
+            if (!rst_n) begin
+                q[7:4] <= 4'b10xz;
+                q[3:0] <= 4'bz1x0;
+            end else begin
+                q[7:4] <= d;
+                q[3:0] <= 4'h5;
+            end
+            if (!rst_n) saved <= 4'h9;
+            else saved <= d;
+         end "
+            .into(),
+    );
+    let clk = sim.simulator.event("clk");
+    let (rst, data) = (sim.signal("rst_n"), sim.signal("d"));
+    let (q, saved) = (sim.signal("q"), sim.signal("saved"));
+    sim.simulator.set(rst, 0u8);
+    sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+    sim.simulator.set(rst, 1u8);
+    sim.simulator.set(data, 0xcu8);
+    sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+    sim.simulator.set(data, 0u8);
+    sim.simulator.set(rst, 0u8);
+    sim.simulator.backend.apply_ff_at(clk).unwrap();
+    assert_eq!(sim.get_four_state(q), (0xa6u8.into(), 0x3au8.into()));
+    assert_eq!(sim.get(saved), 9u8.into());
+    sim.simulator.backend.apply_ff_at(clk).unwrap();
+    assert_eq!(sim.get(q), 0xc5u8.into());
+    assert_eq!(sim.get(saved), 0xcu8.into());
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
 fn direct_shared_guard_rechecks_after_a_blocking_write() {
     let mut sim = sparse_clock_pair(
         "module Top(input bit clk, cold, output bit enable, output bit q);

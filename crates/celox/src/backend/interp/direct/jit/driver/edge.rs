@@ -153,6 +153,13 @@ impl Pair<'_> {
     }
 
     fn sample(&mut self, e: &Expr) -> Option<Vec<Emit>> {
+        // A literal has the same value on every pending edge. Emit it at
+        // publication, consuming its slot to keep later operands aligned.
+        // Keep the first write when needed to anchor an all-literal block.
+        if !self.steps[0].is_empty() && matches!(e.op, Op::Const(..)) {
+            self.slot(e)?;
+            return self.expression(e);
+        }
         let offset = self.sample_to(e)?;
         let width = u8::try_from(e.width).ok().filter(|&w| w <= 64)?;
         Self::captured(offset, width)
