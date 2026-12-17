@@ -974,7 +974,7 @@ pub(super) struct Context<'a> {
     pub(super) unrolled: usize,
     named_blocks: Vec<u64>,
     event_copies: Vec<(usize, DomainKind, usize)>,
-    indices: Vec<(String, sv::ir::ConstExpr)>,
+    pub(super) indices: Vec<(String, sv::ir::ConstExpr)>,
     pub(super) flush_site: Option<usize>,
     // Calls can bind reports while a process is lowering an expression.
     // All code in the module shares this table until children are linked.
@@ -1089,12 +1089,13 @@ impl<'module> Context<'module> {
         Some(variable)
     }
 
-    fn clocked_loop_values(
-        &mut self,
+    pub(super) fn clocked_loop_values(
+        &self,
         init: &[SourceStmt],
         condition: Option<&SourceExpr>,
         step: &[SourceStmt],
         body: &[SourceStmt],
+        limit: usize,
     ) -> Option<procedural::LoopVariable> {
         // Preserve compact nested array loops with private iterators.
         // This specialization targets clocked loops with a visible counter.
@@ -1115,9 +1116,7 @@ impl<'module> Context<'module> {
             calls: self,
         };
         let remaining = procedural::MAX_UNROLLED_ITERATIONS.checked_sub(self.unrolled)?;
-        let variable = bounds.counted_values(init, condition, step, body, remaining.min(32))?;
-        self.unrolled += variable.values.len();
-        Some(variable)
+        bounds.counted_values(init, condition, step, body, remaining.min(limit))
     }
 
     fn event(&mut self, plan: &mut Plan, event: &sv::ir::FfEvent, reset: bool) -> Option<usize> {
@@ -1876,7 +1875,8 @@ impl<'module> Context<'module> {
                     && matches!(kind, sv::ir::LoopKind::For)
                     && !procedural::stmts_may_jump(body, false)
                     && let Some(variable) = if driver == Driver::Ff {
-                        self.clocked_loop_values(init, condition.as_ref(), step, body)
+                        self.clocked_loop_values(init, condition.as_ref(), step, body, 32)
+                            .inspect(|v| self.unrolled += v.values.len())
                     } else {
                         self.loop_values(init, condition.as_ref(), step, body)
                     }
