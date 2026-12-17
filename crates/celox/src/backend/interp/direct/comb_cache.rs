@@ -508,6 +508,7 @@ struct Word {
     listeners: std::ops::Range<usize>,
 }
 
+#[derive(Clone, Copy)]
 struct Listener {
     mask: u64,
     block: usize,
@@ -683,6 +684,7 @@ impl Cache {
                     });
                 }
             }
+            group_listeners(&mut cache.listeners, start);
             // Compare across holes of at most half a cache line. A padding
             // word participates in the snapshot but cannot wake a driver.
             const MAX_GAP: usize = 4;
@@ -1293,9 +1295,63 @@ impl Word {
         let delta = current ^ *previous;
         if delta != 0 {
             *previous = current;
-            notify(delta, &listeners[self.listeners.clone()], pending);
+            let range = &listeners[self.listeners.clone()];
+            if range.len() >= LARGE_FANOUT {
+                notify_many(delta, range, pending);
+            } else {
+                notify(delta, range, pending);
+            }
         }
     }
+}
+
+// A word can be shared by a high-fanout input and a frequently
+// changing neighbour. Keep runs of identical masks together so that
+// unrelated changes can skip the whole run.
+const LARGE_FANOUT: usize = 128;
+
+fn group_listeners(listeners: &mut Vec<Listener>, start: usize) {
+    if listeners.len() - start < LARGE_FANOUT {
+        return;
+    }
+    // Notifications only OR bits into the pending set. Driver order
+    // is determined by the pending scan, independent of this ordering.
+    listeners[start..].sort_unstable_by_key(|l| (l.mask, l.block));
+    let mut next = start;
+    for i in start..listeners.len() {
+        let entry = listeners[i];
+        if next > start
+            && listeners[next - 1].mask == entry.mask
+            && listeners[next - 1].block == entry.block
+        {
+            listeners[next - 1].statements |= entry.statements;
+        } else {
+            listeners[next] = entry;
+            next += 1;
+        }
+    }
+    listeners.truncate(next);
+}
+
+fn notify_many(delta: u64, mut listeners: &[Listener], pending: &mut [u64]) {
+    while listeners.len() >= 16 {
+        let mask = listeners[0].mask;
+        if listeners[15].mask != mask {
+            notify(delta, &listeners[..16], pending);
+            listeners = &listeners[16..];
+            continue;
+        }
+        // The slice starts at the smallest remaining mask. Distinct
+        // masks cannot occur between the two equal endpoints above.
+        let end = listeners.partition_point(|l| l.mask == mask);
+        if delta & mask != 0 {
+            for l in &listeners[..end] {
+                pending[l.block] |= l.statements;
+            }
+        }
+        listeners = &listeners[end..];
+    }
+    notify(delta, listeners, pending);
 }
 
 #[inline]
@@ -1354,6 +1410,53 @@ fn pure_statement(s: &Stmt, writes: &mut impl FnMut(usize, &Stmt), indices: bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_words_notify_only_subscribers_of_the_changed_bits() {
+        let prefix = Listener {
+            mask: 1,
+            block: 0,
+            statements: 1,
+        };
+        let mut listeners = vec![prefix];
+        // Interleave two high fanouts with short runs, including
+        // subscriptions to several bits in different pending words.
+        for i in 0..2048 {
+            let mask = match i % 4 {
+                0 | 2 => 1 << 63,
+                1 => 0x101,
+                _ => 1 << (i / 4 % 64),
+            };
+            listeners.push(Listener {
+                mask,
+                block: i / 64,
+                statements: 1 << (i % 64),
+            });
+        }
+        let original = listeners.clone();
+        group_listeners(&mut listeners, 1);
+        assert_eq!(listeners[0].mask, 1);
+        assert_eq!(listeners[0].statements, 1);
+        assert!(listeners.len() < original.len());
+        let word = Word {
+            index: 0,
+            listeners: 1..listeners.len(),
+        };
+        assert!(word.listeners.len() >= LARGE_FANOUT);
+        for delta in (0..64)
+            .map(|i| 1 << i)
+            .chain([0, 3, 0x8010_0000_0000_0100, u64::MAX])
+        {
+            let mut expected = [0x40; 32];
+            notify(delta, &original[1..], &mut expected);
+            let mut pending = [0x40; 32];
+            let old = 0x325;
+            let mut previous = old;
+            word.observe(old ^ delta, &mut previous, &listeners, &mut pending);
+            assert_eq!(pending, expected, "delta {delta:#018x}");
+            assert_eq!(previous, old ^ delta);
+        }
+    }
 
     #[test]
     fn pending_drivers_match_a_bit_scan_across_idle_runs() {
