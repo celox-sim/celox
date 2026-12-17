@@ -6192,21 +6192,37 @@ fn direct_sparse_driver_compiles_parallel_slices_as_one_assignment() {
 #[test]
 #[cfg(target_arch = "x86_64")]
 fn direct_sparse_staged_nbas_preserve_site_order_and_rearm_after_restore() {
-    check_sparse_staged_nbas(false);
-    check_sparse_staged_nbas(true);
+    check_sparse_staged_nbas(false, false);
+    check_sparse_staged_nbas(true, false);
+}
+
+#[test]
+#[cfg(target_arch = "x86_64")]
+fn direct_sparse_staged_blocking_writes_require_an_independent_group() {
+    check_sparse_staged_nbas(true, true);
 }
 
 #[cfg(target_arch = "x86_64")]
-fn check_sparse_staged_nbas(warmup: bool) {
+fn check_sparse_staged_nbas(warmup: bool, blocking: bool) {
     let mut source = String::from(
         "`timescale 1ns/1ns
         module Top(input logic cold, enable, input logic [7:0] d, output logic [7:0] q, prev);
           bit clk;
           always #1 clk = ~clk;
-          always @(posedge clk or negedge clk) begin
-            prev <= q;
-            q <= d;
-            if (enable) q[3:0] <= ~d[3:0];
+          logic [7:0] tmp;
+          bit first;
+          always @(clk) first = cold;
+          always @(posedge clk or negedge clk) begin ",
+    );
+    // The scheduler observes the first ready root individually before
+    // it admits a group on the same edge.
+    if blocking {
+        source.push_str("tmp = q; prev <= tmp; tmp = d; q <= tmp; ");
+    } else {
+        source.push_str("prev <= q; q <= d; ");
+    }
+    source.push_str(
+        "if (enable) q[3:0] <= ~d[3:0];
             else q[7:4] <= d[3:0];
           end ",
     );
@@ -6264,6 +6280,24 @@ fn check_sparse_staged_nbas(warmup: bool) {
             sim.hotspot_stats()
         );
     }
+    if blocking {
+        let id = sim
+            .simulator
+            .program
+            .runtime_schema
+            .wait_sites
+            .iter()
+            .find(|site| site.terms.len() == 2)
+            .unwrap()
+            .process;
+        let tmp = sim.signal("tmp");
+        // A single-process request must leave even an already compiled
+        // entry alone when it would overwrite an active variable.
+        sim.simulator.set(tmp, 0xa7u8);
+        assert!(sim.simulator.backend.stage_wait_updates(id).is_none());
+        assert_eq!(sim.simulator.get_as::<u8>(tmp), 0xa7);
+        reference.simulator.set(reference.signal("tmp"), 0xa7u8);
+    }
     let saved = sim.checkpoint().unwrap();
     let plain = reference.checkpoint().unwrap();
     for _ in 0..2 {
@@ -6287,6 +6321,12 @@ fn check_sparse_staged_nbas(warmup: bool) {
             let now = time + i as u64 + 1;
             sim.run_until(now).unwrap();
             reference.run_until(now).unwrap();
+            if blocking {
+                assert_eq!(
+                    sim.get_four_state(sim.signal("tmp")),
+                    reference.get_four_state(reference.signal("d"))
+                );
+            }
             for name in ["prev", "q"] {
                 assert_eq!(
                     sim.get_four_state(sim.signal(name)),
