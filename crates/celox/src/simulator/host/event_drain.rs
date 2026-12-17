@@ -24,6 +24,8 @@ pub(crate) struct RuntimeEventStream {
     /// Whether a runtime-event site records heap handles
     /// (`sites_record_handles`).
     pub(super) handles: bool,
+    /// A checked kernel can report a fatal event through the buffer.
+    pub(super) has_fatal: bool,
     pub(super) pacing: Arc<DrainPacing>,
     /// Runtime-event sequence up to which a timed simulation looked for
     /// `$finish` records.
@@ -41,6 +43,7 @@ impl RuntimeEventStream {
             drain_active: Arc::new(AtomicBool::new(false)),
             backpressure: Arc::new(AtomicBool::new(false)),
             handles: sites_record_handles(sites),
+            has_fatal: sites.iter().any(|site| site.kind.is_fatal()),
             pacing: Arc::default(),
             finish_scan_seq: 0,
         }

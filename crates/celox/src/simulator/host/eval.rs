@@ -154,6 +154,14 @@ impl<B: SimBackend> Simulator<B> {
         if self.frozen || self.declaration_phase {
             return Ok(());
         }
+        // Only observers need activation tracking and only a fatal record
+        // can change this result. The drain still sees all backend output.
+        if !self.runtime_events.has_fatal && self.program.runtime_schema.comb_observers.is_empty() {
+            return self
+                .backend
+                .eval_comb()
+                .map_err(|error| self.decorate_runtime_error(error));
+        }
         let (result, events) = self.eval_comb_capturing_events();
         let fatal_status = matches!(
             &result,
@@ -293,27 +301,28 @@ impl<B: SimBackend> Simulator<B> {
         })
     }
 
+    // The starting sequence is needed only to look up a fatal diagnostic
+    // from this kernel. Other event consumers keep their own cursors.
+    fn fatal_event_start(&self) -> Option<u64> {
+        self.runtime_events
+            .has_fatal
+            .then(|| self.runtime_event_write_seq())
+    }
+
     /// Keep a fatal report distinct from ordinary runtime faults before its
     /// backend status is decorated into a diagnostic.
     pub(super) fn checked_kernel_result(
         &self,
         result: Result<(), RuntimeErrorCode>,
-        start: u64,
+        start: Option<u64>,
     ) -> Result<(), RuntimeErrorCode> {
         result.map_err(|error| {
-                if self.program.runtime_schema.runtime_event_sites.is_empty() {
-                    return self.decorate_runtime_error(error);
-                }
-                let comb_fatal = matches!(&error,
-                    RuntimeErrorCode::DetectedTrueLoopCode(code) if self.comb_fatal_site(*code).is_some());
-                self.fatal_comb_capture_error(&self.peek_backend_runtime_events_from(start))
-                    .unwrap_or_else(|| if comb_fatal {
-                        RuntimeErrorCode::Fatal {
-                            message: "Fatal assertion (runtime event record overwritten)".into(),
-                            signals: Vec::new(),
-                        }
-                    } else { self.decorate_runtime_error(error) })
-            })
+            start
+                .and_then(|seq| {
+                    self.fatal_comb_capture_error(&self.peek_backend_runtime_events_from(seq))
+                })
+                .unwrap_or_else(|| self.decorate_runtime_error(error))
+        })
     }
 
     pub(crate) fn set_native_region_entry(&mut self, pending: bool) {
@@ -336,7 +345,7 @@ impl<B: SimBackend> Simulator<B> {
     }
 
     pub(crate) fn run_process_checked(&mut self, index: usize) -> Result<(), RuntimeErrorCode> {
-        let start = self.runtime_event_write_seq();
+        let start = self.fatal_event_start();
         // The scheduler is a generated unit (`scheduler::attach`).
         let generated = index >= self.program.runtime_schema.processes.len();
         let native_observers = self.native.file_io.is_some()
@@ -433,7 +442,7 @@ impl<B: SimBackend> Simulator<B> {
         &mut self,
         event: B::Event,
     ) -> Result<(), RuntimeErrorCode> {
-        let start = self.runtime_event_write_seq();
+        let start = self.fatal_event_start();
         let result = self.backend.eval_apply_ff_at(event);
         self.checked_kernel_result(result, start)
     }
@@ -442,7 +451,7 @@ impl<B: SimBackend> Simulator<B> {
         &mut self,
         event: B::Event,
     ) -> Result<(), RuntimeErrorCode> {
-        let start = self.runtime_event_write_seq();
+        let start = self.fatal_event_start();
         let result = self.backend.eval_comb_apply_ff_at(event);
         self.checked_kernel_result(result, start)
     }
@@ -451,13 +460,13 @@ impl<B: SimBackend> Simulator<B> {
         &mut self,
         event: B::Event,
     ) -> Result<(), RuntimeErrorCode> {
-        let start = self.runtime_event_write_seq();
+        let start = self.fatal_event_start();
         let result = self.backend.eval_only_ff_at(event);
         self.checked_kernel_result(result, start)
     }
 
     pub(crate) fn apply_ff_at_checked(&mut self, event: B::Event) -> Result<(), RuntimeErrorCode> {
-        let start = self.runtime_event_write_seq();
+        let start = self.fatal_event_start();
         let result = self.backend.apply_ff_at(event);
         self.checked_kernel_result(result, start)
     }

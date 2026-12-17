@@ -340,6 +340,42 @@ fn edges_that_run_nothing_leave_comb_stale_only_when_comb_reads_the_clock() {
 }
 
 #[test]
+fn checked_evaluation_leaves_clocked_output_for_the_drain() {
+    let mut sim = Simulator::builder(
+        r#"module Top (clk: input clock, d: input logic<8>, q: output logic<8>) {
+            always_ff {
+                q = d;
+                $display("ff=%0d", d);
+            }
+        }"#,
+        "Top",
+    )
+    .build_interpreter()
+    .unwrap();
+    assert!(!sim.runtime_events.has_fatal);
+    assert!(sim.program.runtime_schema.comb_observers.is_empty());
+    let clk = sim.event("clk");
+    let d = sim.signal("d");
+    for value in [3u8, 7] {
+        sim.modify(|io| io.set(d, value)).unwrap();
+        sim.tick(clk).unwrap();
+        sim.eval_comb().unwrap();
+    }
+    assert_eq!(
+        sim.drain_runtime_events(),
+        [
+            RuntimeEvent::Display {
+                message: b"ff=3".to_vec()
+            },
+            RuntimeEvent::Display {
+                message: b"ff=7".to_vec()
+            },
+        ]
+    );
+    assert!(sim.drain_runtime_events().is_empty());
+}
+
+#[test]
 fn comb_fatal_records_do_not_mask_unrelated_backend_errors() {
     let mut sim = Simulator::builder(
         r#"module Top {
@@ -412,6 +448,7 @@ fn comb_fatal_status_survives_overwritten_event_records() {
     )
     .build_interpreter()
     .unwrap();
+    assert!(sim.runtime_events.has_fatal);
     let (result, _) = sim.eval_comb_capturing_events();
     let buffer = sim.backend.runtime_event_buffer().unwrap();
     let layout = sim.backend.layout();
@@ -443,6 +480,8 @@ fn comb_fatal_status_survives_overwritten_event_records() {
     ));
     assert!(sim.fatal_comb_capture_error(&events).is_none());
     assert!(sim.check_comb_backend_result(result.clone()).is_ok());
+    assert!(matches!(sim.checked_kernel_result(result.clone(), Some(0)),
+                Err(RuntimeErrorCode::Fatal { message, .. }) if message.contains("overwritten")));
     assert!(matches!(sim.decorate_runtime_error(result.unwrap_err()),
                 RuntimeErrorCode::Fatal { message, .. } if message.contains("overwritten")));
     let drained = sim.drain_runtime_events();
