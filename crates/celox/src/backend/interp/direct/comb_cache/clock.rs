@@ -451,7 +451,7 @@ impl Cache {
         // will publish every group. Use the domain's deduplicated writes
         // once, keeping intervening changes pending for the next sample.
         if clock.blocks.len() > 1 && clock.selected.iter().all(|&bits| bits == u64::MAX) {
-            self.clock_writes(id, |d| &d.deferred);
+            self.record_writes(Writer::Publish(id));
             return true;
         }
         let groups = &self.domains[id].as_ref().unwrap().groups;

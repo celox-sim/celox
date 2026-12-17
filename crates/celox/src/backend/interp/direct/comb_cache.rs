@@ -19,6 +19,12 @@ struct Writes {
     slots: Vec<usize>,
 }
 
+enum Writer {
+    Process(usize),
+    Sample(usize),
+    Publish(usize),
+}
+
 struct ClockWrites {
     active: Writes,
     deferred: Writes,
@@ -67,7 +73,7 @@ pub(in crate::backend::interp) struct Cache {
     dirty: Vec<usize>,
     rescan: bool,
     pub(in crate::backend::interp) untracked: bool,
-    processes: Vec<Option<Vec<usize>>>,
+    processes: Vec<Option<Writes>>,
     domains: Vec<Option<ClockWrites>>,
     bindings: Vec<Binding>,
     #[cfg(target_endian = "little")]
@@ -827,13 +833,14 @@ impl Cache {
         let mut waits = Activity::new(program);
         let processes = (0..program.kernels.len())
             .map(|i| {
-                let mut signals = program.kernel_writes(i)?;
-                for action in &program.kernels[i].process.actions {
-                    if let Action::Nonblocking(index, ..) = action {
-                        signals.push(program.signals[*index]);
-                    }
-                }
-                Some(cache.slots(signals))
+                // A kernel samples its NBAs into private slots. Publication
+                // goes through the signal write barrier, possibly in a later
+                // slot. Only active writes can change the snapshot here.
+                let signals = program.kernel_writes(i)?;
+                Some(Writes {
+                    readers: waits.bind_writes(signals.iter().copied(), Some(i)),
+                    slots: cache.slots(signals),
+                })
             })
             .collect();
         let mut bind = |ids: &[usize]| {
@@ -887,43 +894,39 @@ impl Cache {
     }
 
     pub(in crate::backend::interp) fn process(&mut self, index: usize) {
-        self.waits.record(
-            self.waits
-                .process
-                .get(index)
-                .copied()
-                .unwrap_or(Readers::ALL),
-        );
-        if self.rescan || self.words.is_empty() {
-            return;
-        }
-        if let Some(Some(slots)) = self.processes.get(index)
-            && self.dirty.len().saturating_add(slots.len()) <= self.words.len() / 4
-        {
-            self.dirty.extend_from_slice(slots);
-        } else {
-            self.reconcile();
-        }
+        self.record_writes(Writer::Process(index));
     }
 
     pub(super) fn sample(&mut self, index: usize) {
-        self.clock_writes(index, |d| &d.active);
+        self.record_writes(Writer::Sample(index));
     }
 
     pub(super) fn domain(&mut self, index: usize) {
         if let Some(Some(clock)) = self.clocks.get(index) {
             self.pending[clock.blocks.clone()].fill(u64::MAX);
         }
-        self.clock_writes(index, |d| &d.deferred);
+        self.record_writes(Writer::Publish(index));
     }
 
     #[inline]
-    fn clock_writes(&mut self, index: usize, phase: impl FnOnce(&ClockWrites) -> &Writes) {
-        let Some(Some(domain)) = self.domains.get(index) else {
+    fn record_writes(&mut self, writer: Writer) {
+        let writes = match writer {
+            Writer::Process(i) => self.processes.get(i).and_then(Option::as_ref),
+            Writer::Sample(i) => self
+                .domains
+                .get(i)
+                .and_then(Option::as_ref)
+                .map(|d| &d.active),
+            Writer::Publish(i) => self
+                .domains
+                .get(i)
+                .and_then(Option::as_ref)
+                .map(|d| &d.deferred),
+        };
+        let Some(writes) = writes else {
             self.reconcile();
             return;
         };
-        let writes = phase(domain);
         self.waits.record(writes.readers);
         if self.rescan || writes.slots.is_empty() {
             return;
@@ -1410,6 +1413,75 @@ fn pure_statement(s: &Stmt, writes: &mut impl FnMut(usize, &Stmt), indices: bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_writes_track_only_active_outputs_before_nba_publication() {
+        // Both buses feed the snapshot. The process increments a
+        // immediately and queues two overlapping delayed updates
+        // to q. Other waiters enable the per-process activity index.
+        let mut src = String::from(
+            "`timescale 1ns/1ns
+            module tb;
+            bit clk, idle;
+            bit [15:0] sink;
+            logic [63:0] a = 0, q = 0;
+            wire [63:0] copy_a = a, copy_q = q;
+            bit [7:0] observed;
+            always @(clk) begin
+                a = a + 1;
+                q <= #2 a;
+                q[7:4] <= #2 4'b1xz0;
+            end
+            always @(copy_q) observed = observed + 1;
+            initial #2 clk = 1;",
+        );
+        for i in 0..128 {
+            src.push_str(&format!("wire w{i} = ~idle;"));
+        }
+        for i in 0..16 {
+            src.push_str(&format!(
+                "initial begin @(posedge idle); sink[{i}] = 1; end "
+            ));
+        }
+        src.push_str("endmodule");
+        let mut sim = crate::Simulation::from_sv_sources(
+            vec![(src.as_str(), std::path::Path::new("nba_slots.sv"))],
+            "tb",
+        )
+        .four_state(true)
+        .build_interpreter()
+        .unwrap();
+        let a = sim.signal("a");
+        let q = sim.signal("q");
+        let p = sim.simulator.backend.direct.as_ref().unwrap();
+        let id = p
+            .kernels
+            .iter()
+            .position(|k| !k.nonblocking.is_empty())
+            .unwrap();
+        let cache = &p.cache;
+        let writes = cache.processes[id].as_ref().unwrap();
+        let active = cache.slots([a]);
+        assert!(!active.is_empty());
+        assert!(!cache.slots([q]).is_empty());
+        assert_eq!(writes.slots, active);
+        assert!(!cache.waits.terms().is_empty());
+
+        sim.run_until(3).unwrap();
+        assert_eq!(sim.get(sim.signal("copy_a")), 1u8.into());
+        assert_eq!(sim.get(sim.signal("copy_q")), 0u8.into());
+        let hits = sim.get(sim.signal("observed"));
+        let checkpoint = sim.checkpoint().unwrap();
+        for _ in 0..2 {
+            sim.run_until(5).unwrap();
+            assert_eq!(
+                sim.get_four_state(sim.signal("copy_q")),
+                (0xc1u8.into(), 0x60u8.into())
+            );
+            assert_eq!(sim.get(sim.signal("observed")), &hits + 1u8);
+            sim.restore(&checkpoint).unwrap();
+        }
+    }
 
     #[test]
     fn shared_words_notify_only_subscribers_of_the_changed_bits() {
