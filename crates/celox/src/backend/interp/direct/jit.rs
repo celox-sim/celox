@@ -2429,7 +2429,7 @@ impl InterpBackend {
         let Compilation::Ready(units) = self.direct_units.as_deref_mut()? else {
             return None;
         };
-        units.sparse.as_ref()?;
+        let sparse = units.sparse.as_ref()?;
         let runtime = self.hotspots.as_mut()?;
         let size = self.memory.len_words() * 8;
         if units.staged.len() <= id {
@@ -2437,7 +2437,9 @@ impl InterpBackend {
         }
         let slot = &mut units.staged[id];
         if matches!(slot, Staged::Cold) {
-            *slot = match runtime.compile_scalars(size, || Some([driver::staged(p, id, size)?])) {
+            *slot = match sparse.warmup.staged.admit(id, runtime, size, || {
+                Some([driver::staged(k, &p.signals, size)?])
+            }) {
                 Some([code]) => Staged::Ready(code),
                 None => Staged::Ineligible,
             };

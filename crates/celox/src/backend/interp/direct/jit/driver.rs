@@ -361,8 +361,7 @@ pub(super) use process::{Assertion, AssertionStep, assertion, compile as process
 // slot is zero at this wait and carries the selected sites until return.
 // The scheduler uses the static delay of each selected site to queue
 // its private value, in exactly the same order as individual returns.
-pub(super) fn staged(p: &Program, id: usize, size: usize) -> Option<HotspotCode> {
-    let k = p.kernels.get(id)?;
+pub(super) fn staged(k: &Kernel, signals: &[SignalRef], size: usize) -> Option<HotspotCode> {
     let process = &k.process;
     if !process.repeats
         || process.deadline.is_some()
@@ -404,7 +403,7 @@ pub(super) fn staged(p: &Program, id: usize, size: usize) -> Option<HotspotCode>
     let expression = |e: &Expr| {
         let mut code = Expression {
             ops: Vec::with_capacity(12),
-            signals: &p.signals,
+            signals,
         };
         code.expression(e, 0)?;
         Some(code.ops)
@@ -450,7 +449,7 @@ pub(super) fn staged(p: &Program, id: usize, size: usize) -> Option<HotspotCode>
         let Action::Sample(i, e) = action else {
             return None;
         };
-        let to = plain(p.signals[*i])?;
+        let to = plain(signals[*i])?;
         if e.width != usize::from(to.width) {
             return None;
         }

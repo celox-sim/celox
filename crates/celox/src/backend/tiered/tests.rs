@@ -6021,6 +6021,12 @@ fn direct_sparse_driver_compiles_parallel_slices_as_one_assignment() {
 #[test]
 #[cfg(target_arch = "x86_64")]
 fn direct_sparse_staged_nbas_preserve_site_order_and_rearm_after_restore() {
+    check_sparse_staged_nbas(false);
+    check_sparse_staged_nbas(true);
+}
+
+#[cfg(target_arch = "x86_64")]
+fn check_sparse_staged_nbas(warmup: bool) {
     let mut source = String::from(
         "`timescale 1ns/1ns
         module Top(input logic cold, enable, input logic [7:0] d, output logic [7:0] q, prev);
@@ -6033,6 +6039,11 @@ fn direct_sparse_staged_nbas_preserve_site_order_and_rearm_after_restore() {
             else q[7:4] <= d[3:0];
           end ",
     );
+    if warmup {
+        // Give the sparse worker a clock domain to prepare before the
+        // single-wait process. Its NBA sites use a separate entry.
+        source.push_str("logic seen; always_ff @(posedge clk) seen <= cold; ");
+    }
     for i in 0..4096 {
         source.push_str(&format!("wire w{i} = ~cold;"));
     }
@@ -6051,6 +6062,19 @@ fn direct_sparse_staged_nbas_preserve_site_order_and_rearm_after_restore() {
     };
     let mut sim = make().build_tiered().unwrap();
     let mut reference = make().build_interpreter().unwrap();
+    if warmup {
+        let Phase::Interpreting(Some(interp)) = &sim.simulator.backend.phase else {
+            panic!("expected sparse scheduler")
+        };
+        interp.wait_for_warmup();
+        sim.run_until(0).unwrap();
+        reference.run_until(0).unwrap();
+        let Phase::Interpreting(Some(interp)) = &sim.simulator.backend.phase else {
+            panic!("expected sparse scheduler")
+        };
+        assert!(interp.has_prepared_staged_entry());
+        assert_eq!(interp.staged_calls(), 0);
+    }
     let calls = |sim: &crate::Simulation<TieredBackend>| {
         let Phase::Interpreting(Some(interp)) = &sim.simulator.backend.phase else {
             panic!("expected sparse scheduler");
