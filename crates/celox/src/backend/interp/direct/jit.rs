@@ -458,7 +458,6 @@ impl Source {
             // A delay which can be zero needs the ordered scheduler's
             // round budget and inactive-region services. Bind the ABI before
             // the simulator captures its immutable runtime metadata.
-            #[cfg(target_arch = "x86_64")]
             if !schema.nba_sites.is_empty() || schema.processes.iter().any(|p| !p.const_delays) {
                 crate::scheduler::declare_native_services(schema);
             }

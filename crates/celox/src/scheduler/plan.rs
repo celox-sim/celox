@@ -330,8 +330,7 @@ impl Plan {
             .iter()
             .position(|function| function.name == crate::simulator::native_io::SYMBOL)
             .and_then(|index| u32::try_from(index).ok());
-        let ordered_available = cfg!(all(target_arch = "x86_64", not(feature = "arm64-codegen")))
-            && service_function.is_some();
+        let ordered_available = cfg!(hotspot_jit) && service_function.is_some();
         let mut builder = PlanBuilder {
             program,
             slots,
