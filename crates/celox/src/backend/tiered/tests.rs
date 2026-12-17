@@ -5250,6 +5250,74 @@ fn direct_shared_guard_rechecks_after_a_blocking_write() {
 
 #[cfg(target_arch = "x86_64")]
 #[test]
+fn direct_clock_choice_samples_exhaustive_branches_once_per_queued_edge() {
+    let mut sim = sparse_clock_pair(
+        "module Top(input bit clk, cold, input logic [1:0] sel, input logic en,
+                    input logic [7:0] d, output logic [7:0] q, other);
+         always_ff @(posedge clk) begin
+            if (sel) q <= d;
+            else if (en) q <= 8'h42;
+            else q <= 8'h03;
+            other <= 8'h99;
+         end "
+            .into(),
+    );
+    let clk = sim.simulator.event("clk");
+    let (sel, en) = (sim.signal("sel"), sim.signal("en"));
+    let (d, q) = (sim.signal("d"), sim.signal("q"));
+    let other = sim.signal("other");
+    // A known one in a multi-bit X1 guard takes the first arm.
+    sim.simulator.set_four_state(sel, 3u8.into(), 2u8.into());
+    sim.simulator
+        .set_four_state(d, 0xb1u8.into(), 0x30u8.into());
+    sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+    sim.simulator.set_four_state(sel, 0u8.into(), 2u8.into());
+    sim.simulator.set(en, 1u8);
+    sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+    sim.simulator.set_four_state(en, 1u8.into(), 1u8.into());
+    sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+    sim.simulator.set(sel, 1u8);
+    sim.simulator.set(d, 0u8);
+    for (value, mask) in [(0xb1u8, 0x30u8), (0x42, 0), (3, 0)] {
+        sim.simulator.set(q, 0x55u8);
+        sim.simulator.set(other, 0u8);
+        sim.simulator.backend.apply_ff_at(clk).unwrap();
+        assert_eq!(sim.get_four_state(q), (value.into(), mask.into()));
+        assert_eq!(sim.get(other), 0x99u8.into());
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn direct_clock_choice_preserves_other_lanes_and_untaken_writes() {
+    let mut sim = sparse_clock_pair(
+        "module Top(input bit clk, cold, input logic sel, en, output logic [7:0] q, other);
+         always_ff @(posedge clk) begin
+            if (sel) q[3:0] <= 4'h5;
+            else q[7:4] <= 4'h9;
+            if (en) other <= 8'h31;
+         end "
+            .into(),
+    );
+    let clk = sim.simulator.event("clk");
+    let (sel, en) = (sim.signal("sel"), sim.signal("en"));
+    let (q, other) = (sim.signal("q"), sim.signal("other"));
+    for (v, expected) in [(0u8, 0x93u8), (1, 0x65)] {
+        sim.simulator.set(sel, v);
+        sim.simulator.set(en, 0u8);
+        sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+        sim.simulator.set(sel, 1 - v);
+        sim.simulator.set(en, 1u8);
+        sim.simulator.set(q, 0x63u8);
+        sim.simulator.set(other, 0x9cu8);
+        sim.simulator.backend.apply_ff_at(clk).unwrap();
+        assert_eq!(sim.get(q), expected.into());
+        assert_eq!(sim.get(other), 0x9cu8.into());
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
 fn direct_sparse_clock_keeps_the_bound_pair_across_combined_and_overlapping_edges() {
     let mut sim = sparse_clock_pair(
         "module Top(input bit clk, cold, input logic [7:0] d, output logic [7:0] q);
