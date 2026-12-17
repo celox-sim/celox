@@ -1371,6 +1371,90 @@ mod tests {
     }
 
     #[test]
+    fn indexed_nba_loop_keeps_the_visible_steps_and_fixed_sites() {
+        let p = plan(
+            "module Top(input logic clk, input logic [7:0] d, output logic [7:0] q);
+               integer i;
+               always @(posedge clk or negedge clk)
+                 for(i=7;i>=1;i=i-2)
+                   if(d[i]) q[i] <= 0;
+                   else q[i] <= d[i];
+             endmodule",
+        )
+        .unwrap();
+        let actions = &p.processes[0].actions;
+        let mut sites = Vec::new();
+        let mut stores = 0;
+        for (pc, action) in actions.iter().enumerate() {
+            match action {
+                Action::Assign(..) => stores += 1,
+                Action::Nonblocking(_, Sample::Fixed(lsb), 1, ..) => sites.push(*lsb),
+                Action::IfFalse(_, target) | Action::Jump(target) => assert!(*target > pc),
+                Action::Wait(0) => {}
+                _ => panic!("unexpected action {action:?}"),
+            }
+        }
+        assert_eq!(stores, 5);
+        assert_eq!(sites, [7, 7, 5, 5, 3, 3, 1, 1]);
+    }
+
+    #[test]
+    fn indexed_nba_loop_preserves_dynamic_and_out_of_range_issues() {
+        for header in [
+            "for(i=0;i<n;i=i+1) q[i] <= 1;",
+            "for(i=-1;i<8;i=i+1) q[i] <= 1;",
+            "for(i=0;i<9;i=i+1) q[i] <= 1;",
+            "for(i=0;i<8;i=i+1) begin if(n==i) break; q[i]<=1; end",
+            "for(i=0;i<8;i=i+1) begin q[i]<=1; i=i+1; end",
+        ] {
+            let p = plan(&format!(
+                "module Top(input logic clk, input integer n, output logic [7:0] q);
+               integer i;
+               always @(posedge clk or negedge clk) begin
+                 {header}
+               end
+             endmodule"
+            ))
+            .unwrap();
+            let actions = &p.processes[0].actions;
+            assert!(
+                actions
+                    .iter()
+                    .enumerate()
+                    .any(|(pc, op)| matches!(op,Action::Jump(to) if *to<pc)),
+                "{header}"
+            );
+            assert!(
+                actions
+                    .iter()
+                    .any(|op| matches!(op, Action::Nonblocking(_, Sample::Dynamic(_), ..))),
+                "{header}"
+            );
+        }
+    }
+
+    #[test]
+    fn indexed_nba_loop_checks_the_selected_array_element() {
+        for (start, fixed) in [(4, true), (6, false)] {
+            let p = plan(&format!(
+                "module Top(input bit clk);
+                    logic [7:0] q[0:1];
+                    integer i;
+                    always @(posedge clk or negedge clk)
+                        for(i={start};i<{start}+2;i=i+1) q[0][i +: 2] <= 2'b11;
+                 endmodule"
+            ))
+            .unwrap();
+            let actions = &p.processes[0].actions;
+            let dynamic = actions
+                .iter()
+                .enumerate()
+                .any(|(pc, op)| matches!(op,Action::Jump(to) if *to<pc));
+            assert_eq!(dynamic, !fixed, "{actions:?}");
+        }
+    }
+
+    #[test]
     fn timed_loop_branches_rejoin_at_the_correct_action() {
         let plan = plan(
             r#"module tb;

@@ -6669,21 +6669,66 @@ fn direct_sparse_ready_groups_stop_at_reports_and_writers() {
 }
 
 #[test]
-#[cfg(target_arch = "x86_64")]
-fn direct_sparse_nba_loop_keeps_positions_order_and_budget() {
-    check_sparse_nba_loop(false);
-    check_sparse_nba_loop(true);
-}
-#[cfg(target_arch = "x86_64")]
-fn check_sparse_nba_loop(warmup: bool) {
-    let mut source = String::from(
-        "`timescale 1ns/1ns
-        module Top(input logic cold, input logic [7:0] d, output logic [7:0] q);
+fn direct_sparse_nba_loop_preserves_element_bounds_on_both_sides() {
+    let src = "`timescale 1ns/1ns
+        module Top;
           bit clk;
           integer i;
+          logic [7:0] q [0:1], d [0:1];
+          logic [7:0] r;
+          wire [7:0] first = q[0], next_word = q[1];
+          always @(posedge clk or negedge clk) begin
+            for(i=6;i<8;i=i+1) q[0][i +: 2] <= 2'b11;
+            for(i=6;i<8;i=i+1) r[i] <= ^d[0][i +: 2];
+          end
+          initial begin
+            q[0] = 0; q[1] = 0;
+            d[0] = 8'h40; d[1] = 8'h01; r = 0;
+            #1 clk = 1;
+          end
+        endmodule";
+    let make = || {
+        crate::Simulation::from_sv_sources(vec![(src, std::path::Path::new("nba_array.sv"))], "Top")
+            .four_state(true)
+    };
+    fn check<B: crate::backend::SimBackend>(mut sim: crate::Simulation<B>) {
+        sim.run_until(2).unwrap();
+        assert_eq!(sim.get(sim.signal("first")), 0xc0u8.into());
+        assert_eq!(sim.get(sim.signal("next_word")), 0u8.into());
+        assert_eq!(
+            sim.get_four_state(sim.signal("r")),
+            (0xc0u8.into(), 0x80u8.into())
+        );
+    }
+    check(make().build_interpreter().unwrap());
+    check(make().build_tiered().unwrap());
+}
+
+#[test]
+#[cfg(target_arch = "x86_64")]
+fn direct_sparse_nba_loop_keeps_positions_order_and_budget() {
+    check_sparse_nba_loop(false, false);
+    check_sparse_nba_loop(true, false);
+}
+
+#[test]
+#[cfg(target_arch = "x86_64")]
+fn direct_sparse_nba_loop_stages_fixed_sites_and_preserves_the_budget() {
+    check_sparse_nba_loop(true, true);
+}
+#[cfg(target_arch = "x86_64")]
+fn check_sparse_nba_loop(warmup: bool, fixed: bool) {
+    let bound = if fixed { "8" } else { "limit" };
+    let mut source = format!(
+        "`timescale 1ns/1ns
+        module Top(input logic cold, input integer limit, input logic [7:0] d, output logic [7:0] q);
+          bit clk;
+          integer i;
+          bit first;
           always #1 clk = ~clk;
+          always @(clk) first = cold;
           always @(posedge clk) begin
-            for (i = 0; i < 8; i = i + 1) begin
+            for (i = 0; i < {bound}; i = i + 1) begin
               if (d[i]) q[i] <= ~d[i];
               else q[i] <= d[i];
             end
@@ -6691,8 +6736,8 @@ fn check_sparse_nba_loop(warmup: bool) {
           end ",
     );
     if warmup {
-        // A clocked domain enables the startup worker. Leave the loop as
-        // a regular process, so it must still yield at every NBA.
+        // A clocked domain enables the startup worker. The dynamic
+        // loop still has to suspend repeatedly at the same NBA sites.
         source.push_str("logic seen; always_ff @(posedge clk) seen <= cold; ");
     }
     for i in 0..4096 {
@@ -6719,21 +6764,28 @@ fn check_sparse_nba_loop(warmup: bool) {
         interp.wait_for_warmup();
     }
     let mut reference = make().build_interpreter().unwrap();
+    sim.simulator.set(sim.signal("limit"), 8u32);
+    reference.simulator.set(reference.signal("limit"), 8u32);
     let calls = |sim: &crate::Simulation<TieredBackend>| {
         let Phase::Interpreting(Some(interp)) = &sim.simulator.backend.phase else {
             panic!("expected sparse scheduler");
         };
-        interp.nba_resumptions()
+        if fixed {
+            interp.staged_calls()
+        } else {
+            interp.nba_resumptions()
+        }
     };
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     let mut time = 0u64;
-    if warmup {
+    if warmup && !fixed {
         time = 2;
         sim.run_until(time).unwrap();
         reference.run_until(time).unwrap();
         assert_eq!(calls(&sim), 9);
     }
-    while calls(&sim) < 9 {
+    let per_edge = if fixed { 1 } else { 9 };
+    while calls(&sim) < per_edge {
         time += 8;
         sim.run_until(time).unwrap();
         reference.run_until(time).unwrap();
@@ -6755,7 +6807,7 @@ fn check_sparse_nba_loop(warmup: bool) {
             .set_four_state(reference.signal("d"), data.into(), mask.into());
         sim.run_until(time + 2).unwrap();
         reference.run_until(time + 2).unwrap();
-        assert_eq!(calls(&sim), before + 9);
+        assert_eq!(calls(&sim), before + per_edge);
         assert_eq!(
             sim.get_four_state(sim.signal("q")),
             reference.get_four_state(reference.signal("q"))
@@ -6764,15 +6816,19 @@ fn check_sparse_nba_loop(warmup: bool) {
         sim.restore(&saved).unwrap();
         reference.restore(&plain).unwrap();
     }
-    // The three static sites produce nine suspensions. Stop on the
-    // same return as the interpreter even when the budget runs out.
+    // Both forms must stop at the same return as the interpreter
+    // when there is insufficient budget to stage a whole iteration.
     sim.state.set_slot_budgets(1024, 4);
     reference.state.set_slot_budgets(1024, 4);
     let before = calls(&sim);
     let error = sim.run_until(time + 2).unwrap_err();
     let expected = reference.run_until(time + 2).unwrap_err();
     assert_eq!(error.to_string(), expected.to_string());
-    assert!(calls(&sim) > before && calls(&sim) <= before + 4);
+    if fixed {
+        assert_eq!(calls(&sim), before);
+    } else {
+        assert!(calls(&sim) > before && calls(&sim) <= before + 4);
+    }
     assert_eq!(
         sim.get_four_state(sim.signal("i")),
         reference.get_four_state(reference.signal("i"))
