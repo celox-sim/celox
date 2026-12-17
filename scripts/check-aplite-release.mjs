@@ -17,6 +17,11 @@ export function checkApliteRelease(root = ".") {
   if ((releases["crates/aplite"] ?? "0.1.0") !== version) {
     throw new Error("Aplite release manifest and package version disagree");
   }
+  const dependencies = read("Cargo.toml").split("[workspace.dependencies]")[1]?.split(/^\[/m)[0] ?? "";
+  const requirement = /^aplite\s*=\s*\{[^}\n]*\bversion\s*=\s*"([^"]+)"/m.exec(dependencies)?.[1];
+  if (requirement !== version) {
+    throw new Error("Cargo.toml workspace dependency must require the current Aplite version");
+  }
   const entries = read("Cargo.lock").split("[[package]]").slice(1);
   const locked = entries.filter((entry) => /^name = "aplite"$/m.test(entry));
   if (locked.length !== 1 || /^version = "([^"]+)"$/m.exec(locked[0])?.[1] !== version) {

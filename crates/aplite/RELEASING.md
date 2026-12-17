@@ -6,9 +6,11 @@ at the repository root. Its version is not inherited from `workspace.package`.
 The initially empty manifest lets the Rust release strategy start at 0.1.0.
 
 The Aplite Release Management workflow opens a separate release PR, updates
-this crate's manifest and changelog plus only Aplite's entry in the shared
-Cargo.lock, and creates `aplite-vX.Y.Z` tags and GitHub Releases after that PR
-merges. Release PRs are reviewed and queued explicitly. Creating an Aplite
+this crate's manifest and changelog, and updates the Aplite dependency in the
+root `Cargo.toml` and Aplite's entry in `Cargo.lock`. Both workspace paths in
+`extra-files` start with `/` because relative paths resolve under `crates/aplite`.
+Release PRs are reviewed and queued explicitly. Merging a release PR creates
+an `aplite-vX.Y.Z` tag and a GitHub Release. Creating an Aplite
 release dispatches `publish-aplite.yml` at that exact tag. The workflow checks
 the version and published GitHub Release, runs Aplite tests and verifies its
 standalone package, then publishes with a short-lived crates.io OIDC token.
