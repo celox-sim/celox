@@ -51,3 +51,16 @@ test("release configurations separate tags and target the root workspace files",
   assert.match(workflow, /release-please--branches--master--components--aplite/);
   assert.doesNotMatch(workflow, /cargo publish|publish-crates.yml|napi-release/);
 });
+
+test("both release planners cover long gaps between releases", () => {
+  // At 1646982fb9, git rev-list --count <tag>..HEAD plus the tag itself.
+  // Aplite's breaking changes in #5559 and #5560 fall outside the default 500.
+  for (const [file, minimum] of [
+    ["release-please-aplite-config.json", 4123],
+    ["release-please-config.json", 1749],
+  ]) {
+    const config = JSON.parse(readFileSync(new URL(`../${file}`, import.meta.url), "utf8"));
+    const depth = config["commit-search-depth"];
+    assert.ok(Number.isSafeInteger(depth) && depth >= minimum, file);
+  }
+});
