@@ -101,6 +101,57 @@ fn depth_and_multiple_selections() {
 }
 
 #[test]
+fn runtime_dumpvars_preserves_private_combinational_drivers() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("private.vcd");
+    let mut source = format!(
+        r#"
+        module Child(input wire [3:0] d);
+            timeunit 1ps; timeprecision 1ps;
+            wire [3:0] passthrough = d;
+            wire [3:0] inverted = ~d;
+        endmodule
+        module Top;
+            timeunit 1ps; timeprecision 1ps;
+            logic [3:0] d;
+            Child child(.d(d));
+            initial begin
+                $dumpfile("{}");
+                $dumpvars(0, Top.child.passthrough, Top.child.inverted);
+                d = 4'b1010;
+                #1 d = 4'b10xz;
+            end
+    "#,
+        path.display()
+    );
+    // Reach the private wiring pass without relying on child size.
+    for i in 0..64 {
+        source.push_str(&format!("wire w{i} = ~d[1]; "));
+    }
+    source.push_str("endmodule");
+    let build = || {
+        Simulation::from_sv_sources(vec![(&source, Path::new("private.sv"))], "Top")
+            .four_state(true)
+            .dead_store_policy(celox::DeadStorePolicy::PreserveTopPorts)
+    };
+    let check = |text: String| {
+        for expected in [
+            "passthrough",
+            "inverted",
+            "b1010 ",
+            "b101 ",
+            "b10xz ",
+            "b01xx ",
+        ] {
+            assert!(text.contains(expected), "missing {expected} in {text}");
+        }
+        std::fs::remove_file(&path).unwrap();
+    };
+    check(capture(build().build_interpreter().unwrap(), &path));
+    check(capture(build().build_tiered().unwrap(), &path));
+}
+
+#[test]
 fn later_dumpvars_reports_runtime_error() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("late.vcd");

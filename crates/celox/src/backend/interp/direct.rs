@@ -406,7 +406,11 @@ impl InterpBackend {
             && options.signal_access.force_signals.is_empty()
             && !options.native_force_support
             && !options.observable_updates
-        {
+            // A source $dumpvars or $dumpports can select a private
+            // signal at run time, even without a host trace path.
+            && !plan.processes.iter().filter_map(|p| p.frame.as_ref()).any(|frame| {
+                frame.requests.iter().any(|site| site.kind == celox_design::HostRequestKind::Vcd)
+            }) {
             plan.forward_private_wires()
         } else {
             Vec::new()
