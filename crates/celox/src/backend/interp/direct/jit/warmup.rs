@@ -276,7 +276,10 @@ impl Inputs {
         }
         // Reuse the worker once the clock entries are ready. Processes
         // use the same speculation budget and are charged only at demand.
-        for (slot, kernel) in processes {
+        // Initial execution can claim successive process IDs while
+        // this worker is still preparing them. Approach from the other
+        // end so the two threads do not keep compiling the same bodies.
+        for (slot, kernel) in processes.rev() {
             if bytes >= MAX_BYTES || cancel.is_cancelled() {
                 break;
             }
