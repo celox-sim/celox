@@ -479,6 +479,67 @@ mod tests {
         }
     }
 
+    #[test]
+    fn append_child_reuses_subtree_storage_in_declaration_order() {
+        use celox_design::{InitialStateData, InitialStateValue};
+        let init = |address| InitialStateValue {
+            address,
+            data: InitialStateData::Writes(Vec::new()),
+        };
+        let mut parent = plan(1);
+        parent.variables[0].path.push("outer".into());
+        parent.initial = vec![init(0)];
+        parent.comb = vec![Stmt::Assign(0, read(0))];
+        let mut child = plan(3);
+        child.variables[0].path.push("inner".into());
+        child.initial = vec![init(2), init(0)];
+        child.comb = vec![Stmt::Assign(1, read(0)), Stmt::Assign(2, read(1))];
+        child.variables.reserve(1);
+        child.initial.reserve(1);
+        child.comb.reserve(1);
+        let vars = child.variables.as_ptr();
+        let values = child.initial.as_ptr();
+        let drivers = child.comb.as_ptr();
+
+        assert_eq!(parent.append("u", child), 1);
+        assert_eq!(parent.variables.as_ptr(), vars);
+        assert_eq!(parent.initial.as_ptr(), values);
+        assert_eq!(parent.comb.as_ptr(), drivers);
+        assert_eq!(parent.variables[0].path, ["outer"]);
+        assert_eq!(parent.variables[1].path, ["inner"]);
+        assert_eq!(parent.initial, [init(0), init(3), init(1)]);
+        let connections: Vec<_> = parent
+            .comb
+            .iter()
+            .map(|s| {
+                let Stmt::Assign(
+                    dst,
+                    Expr {
+                        op: Op::Read(src), ..
+                    },
+                ) = s
+                else {
+                    panic!()
+                };
+                (*dst, *src)
+            })
+            .collect();
+        assert_eq!(connections, [(0, 0), (2, 1), (3, 2)]);
+    }
+
+    #[test]
+    fn append_child_keeps_parent_storage_when_both_plans_fit() {
+        let mut parent = plan(2);
+        parent.variables.reserve(3);
+        let vars = parent.variables.as_ptr();
+        let mut child = plan(3);
+        child.variables.reserve(2);
+        assert_eq!(parent.append("u", child), 2);
+        assert_eq!(parent.variables.as_ptr(), vars);
+        assert_eq!(parent.variables.len(), 5);
+        assert_eq!(parent.instances[0].first, 2);
+    }
+
     fn sampled_wait() -> Plan {
         use super::super::{Action, Process};
         use celox_design::CounterKind::Changes;
