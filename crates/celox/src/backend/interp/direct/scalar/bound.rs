@@ -189,7 +189,9 @@ impl Binder<'_> {
                 }
                 step
             }
-            Op::Binary(op, a, b) if a.width == b.width => {
+            Op::Binary(op, a, b)
+                if a.width == b.width || matches!(op, BinaryOp::Shl | BinaryOp::Shr) =>
+            {
                 // Both inputs must bind, even for short-circuit operators.
                 self.expr(a, depth + 1)?;
                 self.expr(b, depth + 1)?;
@@ -745,6 +747,46 @@ mod tests {
             Op::Mux(Box::new(test), Box::new(yes), Box::new(no)),
         )
     }
+    #[test]
+    fn bound_logical_shifts_use_the_whole_self_determined_count() {
+        let signals = [SignalRef {
+            offset: 0,
+            width: 64,
+            is_4state: true,
+            array_layout: None,
+        }];
+        let shift = |op, width, count: Expr| {
+            let mut steps = Vec::new();
+            let input = expr(5, Op::Const(0b10110u8.into(), 0b01100u8.into()));
+            let tree = expr(width, Op::Binary(op, Box::new(input), Box::new(count)));
+            Binder {
+                signals: &signals,
+                steps: &mut steps,
+            }
+            .expr(&tree, 0)
+            .map(|()| steps)
+        };
+        let run = |steps: &[Step], mut image: [u64; 2]| {
+            evaluate(steps, &mut image, &mut [ZERO; Binder::DEPTH * 2]).unwrap()
+        };
+        for (op, expected) in [
+            (BinaryOp::Shl, (0b01100, 0b11000)),
+            (BinaryOp::Shr, (0b01011, 0b00110)),
+        ] {
+            let short = shift(op, 5, bit(1)).unwrap();
+            assert_eq!(run(&short, [0, 0]), expected);
+            let wide = shift(op, 5, expr(64, Op::Read(0))).unwrap();
+            assert_eq!(run(&wide, [1, 0]), expected);
+            for count in [5, 64, (1 << 40) | 1, u64::MAX] {
+                assert_eq!(run(&wide, [count, 0]), ZERO);
+            }
+            assert_eq!(run(&wide, [1, 1 << 56]), (31, 31));
+            assert_eq!(run(&wide, [u64::MAX, 1]), (31, 31));
+            // Widening the left operand would also require promotion.
+            assert!(shift(op, 8, bit(1)).is_none());
+        }
+    }
+
     #[test]
     fn bound_bit_operations_preserve_all_four_states_and_operand_order() {
         let signals = [SignalRef {
