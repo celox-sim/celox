@@ -361,7 +361,12 @@ pub(super) use process::{Assertion, AssertionStep, assertion, compile as process
 // slot is zero at this wait and carries the selected sites until return.
 // The scheduler uses the static delay of each selected site to queue
 // its private value, in exactly the same order as individual returns.
-pub(super) fn staged(k: &Kernel, signals: &[SignalRef], size: usize) -> Option<HotspotCode> {
+pub(super) fn staged(
+    k: &Kernel,
+    signals: &[SignalRef],
+    observer: &Observer,
+    size: usize,
+) -> Option<HotspotCode> {
     let process = &k.process;
     if !process.repeats
         || process.deadline.is_some()
@@ -413,6 +418,15 @@ pub(super) fn staged(k: &Kernel, signals: &[SignalRef], size: usize) -> Option<H
     for (i, action) in body.iter().enumerate() {
         let pc = wait + 1 + i;
         match action {
+            // The ready group checks scheduler listeners. Separately
+            // exclude counters, slices, gates and sensitivity services.
+            Action::Assign(i, e) if !observer.observed(*i) && !observer.sensitive(*i) => {
+                let to = plain(signals[*i])?;
+                if e.width != usize::from(to.width) {
+                    return None;
+                }
+                steps.push(Step::Write(expression(e)?, to));
+            }
             Action::Nonblocking(_, Sample::Fixed(_), width, e, Sample::Fixed(_), None, false) => {
                 let n = k.nonblocking.get(&pc)?;
                 if n.pending.is_some()

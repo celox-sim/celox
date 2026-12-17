@@ -305,7 +305,12 @@ impl Inputs {
             }
             if !kernel.nonblocking.is_empty() && kernel.process.actions.len() <= MAX_ACTIONS {
                 Slots::prepare(slot, &mut bytes, || {
-                    Some([driver::staged(kernel, &self.signals, self.size)?])
+                    Some([driver::staged(
+                        kernel,
+                        &self.signals,
+                        &job.observer,
+                        self.size,
+                    )?])
                 });
             }
         }
