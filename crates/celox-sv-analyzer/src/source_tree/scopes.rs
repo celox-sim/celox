@@ -74,7 +74,8 @@ pub(super) fn handles(native: &Declarations) -> Converted<Vec<ScopeHandle>> {
     Ok(result)
 }
 fn authored(handle: ScopeHandle, native: &Declarations) -> Converted<Vec<BodyItemId>> {
-    let ids = match handle.unit(native) {
+    let unit = handle.unit(native);
+    let mut ids = match unit {
         Some(unit) => unit.items.clone(),
         None => native
             .source_items
@@ -85,37 +86,44 @@ fn authored(handle: ScopeHandle, native: &Declarations) -> Converted<Vec<BodyIte
             })
             .collect(),
     };
-    let mut seen = HashSet::default();
-    if ids.iter().any(|id| !seen.insert(*id)) {
-        return Err(mismatch());
-    }
-    if let Some(unit) = handle.unit(native) {
-        if ids.iter().any(|id| {
-            let tokens = native.body_item(*id).tokens;
-            tokens.start < unit.body.start || tokens.end > unit.body.end
-        }) {
-            return Err(mismatch());
-        }
-    }
-    Ok(ids.into_iter().filter(|id| !ignored(native, *id)).collect())
-}
-impl View {
-    pub(super) fn ids(&self, native: &Declarations) -> Converted<Vec<BodyItemId>> {
-        let authored = authored(self.handle, native)?;
-        let Some(selected) = &self.selected else {
-            return Ok(authored);
-        };
-        let mut membership = HashSet::default();
-        if selected
-            .iter()
-            .any(|id| !membership.insert(*id) || !authored.contains(id))
+    // A repeated id would also repeat its token position. Check the
+    // usual case in the bounds walk, before filtering out directives.
+    // Synthesized items may share a position or appear out of order.
+    let mut previous = None;
+    let mut ordered = true;
+    for &id in &ids {
+        let tokens = native.body_item(id).tokens;
+        if let Some(unit) = unit
+            && (tokens.start < unit.body.start || tokens.end > unit.body.end)
         {
             return Err(mismatch());
         }
-        Ok(authored
-            .into_iter()
-            .filter(|id| membership.contains(id))
-            .collect())
+        ordered &= previous.is_none_or(|start| start < tokens.start);
+        previous = Some(tokens.start);
+    }
+    if !ordered {
+        let mut seen = HashSet::default();
+        if ids.iter().any(|id| !seen.insert(*id)) {
+            return Err(mismatch());
+        }
+    }
+    ids.retain(|id| !ignored(native, *id));
+    Ok(ids)
+}
+impl View {
+    pub(super) fn ids(&self, native: &Declarations) -> Converted<Vec<BodyItemId>> {
+        let mut ids = authored(self.handle, native)?;
+        let Some(selected) = &self.selected else {
+            return Ok(ids);
+        };
+        // Authored ids are unique. Filtering once in their order
+        // detects both a repeated selection and a foreign member.
+        let membership: HashSet<_> = selected.iter().copied().collect();
+        ids.retain(|id| membership.contains(id));
+        if ids.len() != selected.len() {
+            return Err(mismatch());
+        }
+        Ok(ids)
     }
 }
 pub(super) fn validate_source(tree: &SourceTree) -> Converted<()> {
