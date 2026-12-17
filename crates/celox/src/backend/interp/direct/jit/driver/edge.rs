@@ -122,9 +122,14 @@ impl Pair<'_> {
 
     fn sample_to(&mut self, e: &Expr) -> Option<usize> {
         let offset = self.slot(e)?;
+        self.sample_into(e, offset)?;
+        Some(offset)
+    }
+
+    fn sample_into(&mut self, e: &Expr, offset: usize) -> Option<()> {
         if let Some(read) = self.read_element(e, offset) {
             self.steps[0].push(read);
-            return Some(offset);
+            return Some(());
         }
         let ops = if let Some((read, select)) = self.selected_read(e, offset) {
             self.steps[0].push(read);
@@ -144,12 +149,16 @@ impl Pair<'_> {
                 falls: None,
             },
         ));
-        Some(offset)
+        Some(())
     }
 
     fn sample(&mut self, e: &Expr) -> Option<Vec<Emit>> {
         let offset = self.sample_to(e)?;
         let width = u8::try_from(e.width).ok().filter(|&w| w <= 64)?;
+        Self::captured(offset, width)
+    }
+
+    fn captured(offset: usize, width: u8) -> Option<Vec<Emit>> {
         Some(vec![
             Emit::Read(offset.try_into().ok()?, i32::from(width.div_ceil(8)), 0),
             Emit::Truncate(width),
@@ -241,6 +250,94 @@ impl Pair<'_> {
         }
     }
 
+    // One complete, deferred assignment. A partial store must still
+    // read the other bits at publication, after any intervening writes.
+    fn complete<'a>(&self, arm: &'a [Stmt]) -> Option<(usize, &'a Expr)> {
+        let (i, rhs) = match arm {
+            [Stmt::Assign(i, rhs)] => (*i, rhs),
+            [Stmt::Store(i, pos, width, rhs)]
+                if *width == rhs.width
+                    && pos.width != 0
+                    && matches!(&pos.op, Op::Const(n, m) if n.is_zero() && m.is_zero()) =>
+            {
+                (*i, rhs)
+            }
+            _ => return None,
+        };
+        (self.signals[i].width == rhs.width && (1..=64).contains(&rhs.width)).then_some((i, rhs))
+    }
+
+    // When every arm writes the same destination, select the value
+    // once, in the sampler. Only that arm may evaluate its RHS. The
+    // publisher needs neither the guards nor a copy of the branch tree.
+    fn choice<'a>(
+        &mut self,
+        mut cond: &'a Expr,
+        mut yes: &'a [Stmt],
+        mut no: &'a [Stmt],
+    ) -> Option<bool> {
+        let Some((target, _)) = self.complete(yes) else {
+            return Some(false);
+        };
+        let Some(out) = destination(self.signals, target, self.observer) else {
+            return Some(false);
+        };
+        // Check the entire chain before advancing the shared slot cursor.
+        let mut arms = Vec::new();
+        let last = loop {
+            let Some((i, rhs)) = self.complete(yes) else {
+                return Some(false);
+            };
+            if i != target || arms.len() >= 32 {
+                return Some(false);
+            }
+            let Some(test) = self.expression(cond) else {
+                return Some(false);
+            };
+            arms.push((cond, test, rhs));
+            if let [Stmt::If(next, arm, rest)] = no {
+                cond = next;
+                yes = arm;
+                no = rest;
+            } else {
+                let Some((j, rhs)) = self.complete(no) else {
+                    return Some(false);
+                };
+                if j != target {
+                    return Some(false);
+                }
+                break rhs;
+            }
+        };
+
+        // Consume the normal layout for saved and queued edges. Both
+        // halves agree to use the first value slot regardless of the arm.
+        let mut result = None;
+        let mut exits = Vec::with_capacity(arms.len());
+        for (guard, test, value) in arms {
+            self.slot(guard)?;
+            let slot = self.slot(value)?;
+            let begin = self.steps[0].len();
+            self.steps[0].push(Step::Unless(test, 0));
+            self.sample_into(value, *result.get_or_insert(slot))?;
+            exits.push(self.steps[0].len());
+            self.steps[0].push(Step::Jump(0));
+            let end = self.steps[0].len();
+            let Step::Unless(_, to) = &mut self.steps[0][begin] else {
+                unreachable!()
+            };
+            *to = end;
+        }
+        self.slot(last)?;
+        let slot = result?;
+        self.sample_into(last, slot)?;
+        for exit in exits {
+            self.steps[0][exit] = Step::Jump(self.steps[0].len());
+        }
+        self.steps[1].push(Step::Write(Self::captured(slot, out.width)?, out));
+        Some(true)
+    }
+
     fn branch<'a>(
         &mut self,
         mut cond: &'a Expr,
@@ -249,6 +346,9 @@ impl Pair<'_> {
         depth: usize,
         parallel: bool,
     ) -> Option<()> {
+        if self.choice(cond, yes, no)? {
+            return Some(());
+        }
         // A case is lowered to an if / else-if chain. Only nested bodies
         // need a deeper stack. Every taken arm jumps to the same end,
         // in both the sampler and the publisher.
