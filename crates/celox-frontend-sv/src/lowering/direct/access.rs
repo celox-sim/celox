@@ -411,7 +411,14 @@ impl Context<'_> {
                 None => low,
             };
             if let Ok(low) = usize::try_from(low)
-                && low.checked_add(width)? <= input.width
+                && let Some(end) = low.checked_add(width)
+                && end <= input.width
+                // Folding a loop index can place a packed select inside
+                // the allocation but outside the selected array element.
+                // Keep the guarded slice for any missing bits.
+                && (self.indices.is_empty()
+                    || var.and_then(|v| self.element_window(v, lsb))
+                        .is_none_or(|w| low >= w.lsb && end <= w.msb + 1))
             {
                 return Some(Expr {
                     signed,
@@ -459,6 +466,43 @@ impl Context<'_> {
             LValue::Ident(name) => Some(self.variables.get(self.names.get(name)?)?.width),
             LValue::Select { msb, lsb, .. } => self.select_width(msb, lsb),
         }
+    }
+
+    // A dynamic out-of-range NBA still suspends, whereas a static
+    // out-of-range store can disappear. Specialize only complete writes.
+    pub(in crate::lowering) fn fixed_nba_target(&self, lhs: &LValue) -> Option<()> {
+        let LValue::Select {
+            msb,
+            lsb,
+            window,
+            array_slice_width,
+            ..
+        } = lhs
+        else {
+            return None;
+        };
+        if window.as_ref().is_some_and(|w| w.at.is_some()) {
+            return None;
+        }
+        let var = self.variables.get(self.names.get(lhs.name())?)?;
+        let limits = window
+            .as_ref()
+            .map(|w| (i128::from(w.lsb), i128::from(w.msb)));
+        let (bits, _) =
+            constant_select_write(var, self.constant(msb)?, self.constant(lsb)?, limits)?;
+        let bits = bits?;
+        // As in write(), recover an implicit element window from the
+        // original position. A clipped or missing write needs its dynamic
+        // site, even when the adjacent element has storage for those bits.
+        if window.is_none()
+            && array_slice_width.is_none()
+            && let Some(element) = self.element_window(var, lsb)
+            && (bits.lsb < element.lsb || bits.msb > element.msb)
+        {
+            return None;
+        }
+        let size = bits.msb - bits.lsb + 1;
+        (size <= 64 && size == self.target_width(lhs)?).then_some(())
     }
 
     pub(in crate::lowering) fn write(
