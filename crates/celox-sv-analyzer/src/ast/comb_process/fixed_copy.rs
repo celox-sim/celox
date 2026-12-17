@@ -1,4 +1,4 @@
-//! Repeated assignments between fully selected integral signals. In a
+//! Repeated assignments of selected integral signals. In a
 //! generate loop with no other declarations, only the signed genvars can
 //! change the meaning of the subscripts. Bind and validate the first copy
 //! normally before specializing the same syntax in later iterations.
@@ -32,8 +32,7 @@ pub(super) fn assignment(
         item,
     };
     let lhs = scope.selection(pair.left, false)?;
-    let read = scope.selection(pair.right, true)?;
-    let rhs = expr_from_lvalue(tree, &session.types, &read, dimensions);
+    let rhs = scope.value(pair, session)?;
     Some(CombProcess::new(
         CombProcessKind::ContinuousAssign,
         None,
@@ -120,6 +119,62 @@ impl Binding<'_, '_> {
         Some(ConstExpr::Literal(text))
     }
 
+    // For a comparison or a mux each operand selects one bit or one
+    // array element. Changing an index cannot change the operand types.
+    // Keep indexed part selects (whose width may depend on a genvar)
+    // confined to plain copies.
+    fn value(&self, pair: &celox_sv_syntax::AssignmentSyntax, session: &Session) -> Option<Expr> {
+        let native = self.tree.declarations();
+        let id = expression_binding::ungroup(pair.right, native);
+        let read = |id| {
+            let selected = self.selection(id, true)?;
+            Some(expr_from_lvalue(
+                self.tree,
+                &session.types,
+                &selected,
+                self.dimensions,
+            ))
+        };
+        if matches!(native.expression(id).kind, ExprKind::Select { .. }) {
+            return read(id);
+        }
+        let indexed = |id| {
+            let id = expression_binding::ungroup(id, native);
+            let ExprKind::Select { dimension, .. } = &native.expression(id).kind else {
+                return None;
+            };
+            matches!(dimension.kind, DimensionKind::Index(_)).then_some(id)
+        };
+        indexed(pair.left)?;
+        let operand = |id| read(indexed(id)?).map(Box::new);
+        Some(match &native.expression(id).kind {
+            ExprKind::Conditional {
+                condition,
+                then_expression,
+                else_expression,
+            } => Expr::Mux {
+                condition: operand(*condition)?,
+                then_expr: operand(*then_expression)?,
+                else_expr: operand(*else_expression)?,
+            },
+            ExprKind::Binary {
+                left,
+                operator,
+                right,
+            } if matches!(operator.as_str(), "<" | ">" | "<=" | ">=" | "==" | "!=") => {
+                Expr::Binary {
+                    left: operand(*left)?,
+                    op: constants::binary_op_from_text(operator)?,
+                    right: operand(*right)?,
+                }
+            }
+            ExprKind::Literal(t) if typecheck::parse_small_bits(t).is_some() => {
+                Expr::Literal(t.clone())
+            }
+            _ => return None,
+        })
+    }
+
     fn selection(&self, mut expr: ExprId, read: bool) -> Option<LValue> {
         let n = self.tree.declarations();
         let d = self.dimensions;
@@ -152,8 +207,11 @@ impl Binding<'_, '_> {
         };
         let name = &name.spelling;
         let v = d.get(name)?;
-        if v.packed.is_empty()
-            || v.packed.len() + v.unpacked.len() != indices.len() + usize::from(range.is_some())
+        let element =
+            !v.unpacked.is_empty() && indices.len() == v.unpacked.len() && range.is_none();
+        let packed = !v.packed.is_empty()
+            && v.packed.len() + v.unpacked.len() == indices.len() + usize::from(range.is_some());
+        if !(element || packed)
             || v.real
             || v.is_2state
             || v.chandle
@@ -394,6 +452,53 @@ mod tests {
          endmodule",
         );
         assert!(hits >= 46, "{hits} copies");
+    }
+
+    #[test]
+    fn generated_element_comparisons_and_muxes_match_each_binding() {
+        let hits = compare(
+            "module Top(input wire signed [4:0] data [0:7],
+                         output wire signed [4:0] winner [3:0],
+                         output wire tied [0:3]);
+                wire smaller [0:3];
+                for (genvar i=0; i<4; ++i) begin : pairs
+                    assign smaller[i] = (data[2*i] < data[(2*i)+1]);
+                    assign winner[i] = smaller[i] ? data[2*i+1] : data[2*i];
+                    assign tied[i] = 1'b0;
+                end
+             endmodule",
+        );
+        assert_eq!(hits, 9);
+    }
+
+    #[test]
+    fn generated_element_operands_recheck_every_subscript() {
+        let hits = compare(
+            "module Top(input wire [2:0] a [2:0], input wire [2:0] b [0:3],
+                         input wire [1:0] pos,
+                         output wire [3:0] less, output wire [2:0] x [3:0]);
+                for (genvar i=0; i<4; ++i) begin : rows
+                    assign less[i] = a[i] <= b[i];
+                    assign x[i] = less[i] ? a[pos] : b[i];
+                end
+             endmodule",
+        );
+        // Only the comparisons at i=1 and i=2 are fixed in-range repeats.
+        assert_eq!(hits, 2);
+    }
+
+    #[test]
+    fn generated_comparison_keeps_context_of_each_indexed_target() {
+        assert_eq!(
+            compare(
+                "module Top(input wire [3:0] a, b, output wire [15:0] q);
+                    for (genvar i=0; i<4; ++i) begin : variable_width
+                        assign q[i*4 +: i+1] = a[i] == b[i];
+                    end
+                 endmodule"
+            ),
+            0
+        );
     }
 
     #[test]
