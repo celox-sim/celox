@@ -594,6 +594,82 @@ pub(super) fn level_wait(condition: Expr, process: &mut Process, flush: Option<u
     ]);
 }
 
+// Give each iteration its own fixed NBA operands and issue bit. Keep
+// the blocking initializer and steps, including the final counter value.
+// Only selects can use the induction variable as a constant. Reads in
+// conditions and values still see the ordinary active-region stores.
+fn indexed_nba_loop(
+    context: &mut Context<'_>,
+    init: &[Stmt],
+    condition: Option<&sv::ir::Expr>,
+    step: &[Stmt],
+    body: &[Stmt],
+    actions: &[Action],
+) -> Option<procedural::LoopVariable> {
+    let [
+        Stmt::Assign {
+            lhs: sv::ir::LValue::Ident(name),
+            nonblocking: false,
+            ..
+        },
+    ] = init
+    else {
+        return None;
+    };
+    if init.iter().chain(step).any(|s| context.observes_write(s)) {
+        return None;
+    }
+    let mut targets = Vec::new();
+    let mut calls = Vec::new();
+    let mut count = 0;
+    for item in body {
+        let mut ok = true;
+        item.walk(&mut |stmt| {
+            count += 1;
+            match stmt {
+                Stmt::If { .. } => {}
+                Stmt::Assign {
+                    nonblocking: true,
+                    lhs: lhs @ sv::ir::LValue::Select { lsb, .. },
+                    ..
+                } if lsb.reads(name) => targets.push(lhs),
+                _ => ok = false,
+            }
+            procedural::stmt_calls(stmt, &mut calls);
+        });
+        if !ok || count > 5 || !calls.is_empty() {
+            return None;
+        }
+    }
+    // A staged entry has one bit per site, including both arms of
+    // conditional writes. Bound code growth even for nested expressions.
+    let used = actions
+        .iter()
+        .filter(|a| matches!(a, Action::Nonblocking(..)))
+        .count();
+    let limit = 64usize
+        .checked_sub(used)?
+        .checked_div(targets.len())?
+        .min(16);
+    let variable = context.clocked_loop_values(init, condition, step, body, limit)?;
+    if variable.values.len() < 2 {
+        return None;
+    }
+    for &v in &variable.values {
+        context
+            .indices
+            .push((variable.name.clone(), variable.literal(v)?));
+        let valid = targets
+            .iter()
+            .all(|lhs| context.fixed_nba_target(lhs).is_some());
+        context.indices.pop();
+        if !valid {
+            return None;
+        }
+    }
+    Some(variable)
+}
+
 pub(super) fn lower_loop(
     plan: &mut Plan,
     context: &mut Context<'_>,
@@ -605,6 +681,32 @@ pub(super) fn lower_loop(
     step: &[Stmt],
     body: &[Stmt],
 ) -> Option<()> {
+    if matches!(kind, LoopKind::For)
+        && process.repeats
+        && process.frame.is_none()
+        && process.program.is_none()
+        && process.deadline.is_none()
+        && !process.assertion
+        && process.kind == ProcessKind::Regular
+        && process.waits.len() == 1
+        && context.pending_forks == 0
+        && scope.loops.is_empty()
+        && scope.blocks.is_empty()
+        && let Some(variable) =
+            indexed_nba_loop(context, init, condition, step, body, &process.actions)
+    {
+        context.unrolled += variable.values.len();
+        block(plan, context, init, process, scope)?;
+        for &v in &variable.values {
+            context
+                .indices
+                .push((variable.name.clone(), variable.literal(v)?));
+            block(plan, context, body, process, scope)?;
+            context.indices.pop();
+            block(plan, context, step, process, scope)?;
+        }
+        return Some(());
+    }
     // A suspended fork child identifies the iteration by its resume
     // entry in a portable state file. The counted loop's induction
     // variable is shared across iterations. Only the declarations in
