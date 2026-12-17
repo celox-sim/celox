@@ -90,6 +90,20 @@ fn binary(op: BinaryOp, (a, am): Word, (b, bm): Word, input: usize, width: usize
         BinaryOp::And if width == input => bitwise_and((a, am), (b, bm)),
         BinaryOp::Or if width == input => bitwise_or((a, am), (b, bm)),
         BinaryOp::Xor if width == input => ((a ^ b) | unknown, unknown),
+        BinaryOp::Shl | BinaryOp::Shr if width == input => {
+            // The count has its own width. Test the entire count before
+            // shifting, and preserve Z in both directions on retained bits.
+            let all = narrow_mask(width);
+            if bm != 0 {
+                (all, all)
+            } else if b >= width as u64 {
+                ZERO
+            } else if op == BinaryOp::Shl {
+                ((a << b) & all, (am << b) & all)
+            } else {
+                (a >> b, am >> b)
+            }
+        }
         BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul if width == input => {
             let all = narrow_mask(width);
             if unknown != 0 {
@@ -186,7 +200,9 @@ impl Eval<'_> {
                     right
                 }
             }
-            Op::Binary(op, a, b) if a.width == b.width => {
+            Op::Binary(op, a, b)
+                if a.width == b.width || matches!(op, BinaryOp::Shl | BinaryOp::Shr) =>
+            {
                 binary(*op, self.scalar(a)?, self.scalar(b)?, a.width, width)?
             }
             Op::Mux(test, yes, no) if yes.width == width && no.width == width => {
@@ -272,6 +288,8 @@ mod tests {
                         BinaryOp::Add,
                         BinaryOp::Sub,
                         BinaryOp::Mul,
+                        BinaryOp::Shl,
+                        BinaryOp::Shr,
                         BinaryOp::And,
                         BinaryOp::Or,
                         BinaryOp::Xor,
@@ -290,6 +308,8 @@ mod tests {
                                 | BinaryOp::Add
                                 | BinaryOp::Sub
                                 | BinaryOp::Mul
+                                | BinaryOp::Shl
+                                | BinaryOp::Shr
                         ) {
                             width
                         } else {
