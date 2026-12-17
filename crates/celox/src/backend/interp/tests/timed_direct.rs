@@ -60,6 +60,59 @@ fn direct_resident_x_preserves_strided_defaults_and_partial_writes() {
 }
 
 #[test]
+fn direct_clock_skips_independent_lanes_and_restores_intervening_writes() {
+    let mut src = String::from(
+        "module tb(input bit clk, cold, input logic [7:0] a, b, c, d, output logic [31:0] q);
+           always_ff @(posedge clk) begin
+              q[7:0]   <= a;
+              q[15:8]  <= b;
+              q[23:16] <= c;
+              q[31:24] <= d;
+           end ",
+    );
+    for i in 0..4096 {
+        src.push_str(&format!("wire w{i} = ~cold;"));
+    }
+    src.push_str("endmodule");
+    let mut sim = simulation(&src);
+    let clk = sim.simulator.event("clk");
+    let q = sim.signal("q");
+    let c = sim.signal("c");
+    for (name, value) in [("a", 1u8), ("b", 2), ("c", 3), ("d", 4)] {
+        sim.simulator.set(sim.signal(name), value);
+    }
+    sim.simulator.eval_comb().unwrap();
+    for _ in 0..4 {
+        sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+        sim.simulator.backend.apply_ff_at(clk).unwrap();
+        assert_eq!(sim.get(q), 0x04030201u32.into());
+    }
+    let skipped = sim
+        .simulator
+        .backend
+        .direct
+        .as_ref()
+        .unwrap()
+        .cache
+        .skipped_clock_words();
+    assert!(skipped > 0);
+
+    // A host write after an idle sample still needs every retained lane.
+    sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+    sim.simulator.set(q, 0u32);
+    sim.simulator
+        .set_four_state(c, 0x56u8.into(), 0x50u8.into());
+    sim.simulator.backend.apply_ff_at(clk).unwrap();
+    assert_eq!(sim.get_four_state(q), (0x04030201u32.into(), 0u8.into()));
+    sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+    sim.simulator.backend.apply_ff_at(clk).unwrap();
+    assert_eq!(
+        sim.get_four_state(q),
+        (0x04560201u32.into(), 0x00500000u32.into())
+    );
+}
+
+#[test]
 fn direct_retained_clock_samples_keep_masks_and_publish_overlapping_edges_in_order() {
     let mut src = String::from("module tb(input bit clk, cold, input logic [7:0] d, other");
     for i in 0..131 {
