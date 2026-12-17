@@ -270,6 +270,38 @@ fn shared_parameter_prefix_keeps_literal_masks_and_deferred_ranks() {
 }
 
 #[test]
+fn shared_parameter_prefix_after_shadowing_the_last_inherited_binding() {
+    let syntax = crate::source_tree::parse_scope_fixture(
+        "module Top #(parameter int N = 4, M = N + 1); endmodule",
+        Path::new("shadowed_parameter_prefix.sv"),
+    )
+    .unwrap();
+    let tree = AnalysisContext::unspecialized(&syntax);
+    let session = &mut Session::default();
+    let base = ConstEnv::from_iter([("N".into(), 17), (parameter_width_marker("N"), 32)]);
+    let parameters = parameters_from_scope(
+        &tree,
+        session,
+        &TypeAliases::default(),
+        &base,
+        &HashMap::default(),
+    )
+    .unwrap();
+    let mut prefix =
+        ParameterEnvironment::new(&tree, session, &[], &base, &["N".into(), "M".into()]);
+    assert!(prefix.bindings.is_empty());
+    assert_eq!(prefix.constants["N"], 17);
+    for parameter in &parameters {
+        prefix.append(&tree, session, parameter);
+        assert!(prefix.bindings.ptr_eq(&prefix.values));
+    }
+    assert_eq!(prefix.values["N"], 4);
+    assert_eq!(prefix.values["M"], 5);
+    assert_eq!(prefix.constants["N"], 4);
+    assert_eq!(base["N"], 17);
+}
+
+#[test]
 fn incremental_prefix_matches_rebuilding_with_inherited_values_and_overrides() {
     let session = &mut Session::default();
     let tree = crate::source_tree::parse_scope_fixture(
