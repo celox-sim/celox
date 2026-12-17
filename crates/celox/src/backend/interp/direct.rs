@@ -411,7 +411,7 @@ impl InterpBackend {
             && !plan.processes.iter().filter_map(|p| p.frame.as_ref()).any(|frame| {
                 frame.requests.iter().any(|site| site.kind == celox_design::HostRequestKind::Vcd)
             }) {
-            plan.simplify_private_drivers()
+            plan.simplify_for_storage(options.four_state)
         } else {
             Vec::new()
         };
