@@ -260,6 +260,40 @@ mod tests {
         );
     }
     #[test]
+    fn authored_items_keep_native_order_and_validate_nonadjacent_duplicates() {
+        let tree = parse_source(
+            "module A;logic a;logic b;logic c;endmodule",
+            Path::new("reordered-items.sv"),
+        )
+        .unwrap();
+        let mut scope = tree.scoped(tree.root_scopes().unwrap()[0]).unwrap();
+        let ids = scope.body_membership().unwrap();
+        let [a, b, c] = ids[..] else {
+            panic!("three items")
+        };
+        scope.declarations.units[0].items = vec![b, c, a];
+        assert_eq!(scope.body_membership().unwrap(), [b, c, a]);
+        let view = scope.with_body_membership(vec![a, b]).unwrap();
+        assert_eq!(view.body_membership().unwrap(), [b, a]);
+        scope.declarations.units[0].items.push(b);
+        assert!(scope.body_membership().is_err());
+    }
+
+    #[test]
+    fn authored_items_validate_ignored_directives_before_filtering() {
+        let tree = parse_source(
+            "module A;timeunit 1ns;logic a;endmodule",
+            Path::new("duplicate-time.sv"),
+        )
+        .unwrap();
+        let mut scope = tree.scoped(tree.root_scopes().unwrap()[0]).unwrap();
+        assert_eq!(scope.body_membership().unwrap().len(), 1);
+        let directive = scope.root_unit().unwrap().items[0];
+        scope.declarations.units[0].items.push(directive);
+        assert!(scope.body_membership().is_err());
+    }
+
+    #[test]
     fn selected_body_membership_rejects_duplicate_and_foreign_ids() {
         let tree = parse_source(
             "module A;logic a;endmodule module B;logic b;endmodule",
