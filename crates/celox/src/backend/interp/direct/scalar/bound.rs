@@ -135,6 +135,30 @@ impl Binder<'_> {
                 let keep = narrow_mask(width) as u32;
                 Step::Constant(bits.to_u32()? & keep, mask.to_u32()? & keep)
             }
+            Op::Unary(op @ (UnaryOp::And | UnaryOp::Or | UnaryOp::Xor), a)
+                if width == 1 && (65..=16 * 64).contains(&a.width) =>
+            {
+                // Limit cloning when e.g. a wide mux condition is
+                // itself a reduction. Depth alone would allow the
+                // generated program to grow exponentially.
+                let start = self.steps.len();
+                for lsb in (0..a.width).step_by(64) {
+                    let bits = (a.width - lsb).min(64);
+                    self.lane(a, lsb, bits, depth + 1)?;
+                    self.steps.push(unary_step(*op, bits as u8, 1, false)?);
+                    if lsb != 0 {
+                        self.steps.push(match op {
+                            UnaryOp::And => Step::And,
+                            UnaryOp::Or => Step::Or,
+                            _ => Step::Binary(BinaryOp::Xor, 1, 1),
+                        });
+                    }
+                    if self.steps.len() - start > 1024 {
+                        return None;
+                    }
+                }
+                return Some(());
+            }
             Op::Unary(op, a) => {
                 self.expr(a, depth + 1)?;
                 if *op == UnaryOp::Ident && width == a.width {
@@ -251,6 +275,38 @@ impl Binder<'_> {
                 self.lane(a, lsb, width, depth + 1)?;
                 self.lane(b, lsb, width, depth + 1)?;
                 self.steps.push(Step::Binary(*op, w, w));
+            }
+            Op::Concat(parts) if e.width <= 16 * 64 => {
+                // Select only the intersecting members in MSB order.
+                // A skipped expression must not consume a saved index,
+                // make a call or report a diagnostic.
+                let mut end = e.width;
+                let mut used = 0;
+                for part in parts {
+                    if part.width == 0 {
+                        return None;
+                    }
+                    let start = end.checked_sub(part.width)?;
+                    let lo = start.max(lsb);
+                    let hi = end.min(lsb + width);
+                    if lo < hi {
+                        self.lane(part, lo - start, hi - lo, depth + 1)?;
+                        if used != 0 {
+                            self.steps.push(Step::Concat((hi - lo) as u8));
+                        }
+                        used += hi - lo;
+                    } else if !comb_cache::pure_with_indices(part, false) {
+                        return None;
+                    }
+                    end = start;
+                }
+                if end != 0 || used != width {
+                    return None;
+                }
+            }
+            Op::Unary(UnaryOp::BitNot, input) if input.width == e.width => {
+                self.lane(input, lsb, width, depth + 1)?;
+                self.steps.push(unary_step(UnaryOp::BitNot, w, w, false)?);
             }
             Op::Unary(UnaryOp::Ident, input) if input.width == e.width => {
                 self.lane(input, lsb, width, depth + 1)?;
@@ -943,6 +999,100 @@ mod tests {
         assert!(bind.wide(target, 0, &carry, 0).is_none());
         let invalid = mux(bit(1), tree, expr(73, Op::Error("unused")));
         assert!(bind.wide(target, 0, &invalid, 0).is_none());
+    }
+
+    #[test]
+    fn bound_reduction_combines_known_and_unknown_lanes() {
+        for width in [65usize, 127, 128, 129, 144, 1024] {
+            let signal = SignalRef {
+                offset: 1,
+                width,
+                is_4state: true,
+                array_layout: None,
+            };
+            let len = width.div_ceil(8);
+            let mut image = [0; 34];
+            let top = BigUint::from(1u8) << (width - 1);
+            let mid = BigUint::from(1u8) << 63usize;
+            let ones = low_mask(width);
+            for op in [UnaryOp::And, UnaryOp::Or, UnaryOp::Xor] {
+                let mut steps = Vec::new();
+                Binder {
+                    signals: &[signal],
+                    steps: &mut steps,
+                }
+                .expr(
+                    &expr(1, Op::Unary(op, Box::new(expr(width, Op::Read(0))))),
+                    0,
+                )
+                .unwrap();
+                for data in [&BigUint::default(), &top, &mid, &ones, &(&ones ^ &mid)] {
+                    for mask in [&BigUint::default(), &top, &mid, &(&top | &mid)] {
+                        let bytes = memory_bytes(&mut image);
+                        for (at, plane) in [(1, data), (1 + len, mask)] {
+                            let input = plane.to_bytes_le();
+                            bytes[at..at + len].fill(0);
+                            bytes[at..at + input.len()].copy_from_slice(&input);
+                        }
+                        let (bits, x) =
+                            evaluate(&steps, &mut image, &mut [ZERO; Binder::DEPTH * 2]).unwrap();
+                        let input = SIRValue::new_four_state(data.clone(), mask.clone());
+                        let expected =
+                            crate::interpreter::alu_unary(&op, &input, width, false, 1).unwrap();
+                        assert_eq!(
+                            SIRValue::new_four_state(bits, x),
+                            expected,
+                            "{op:?} {width} {data} {mask}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bound_reduction_selects_overlapping_members_and_checks_skipped_operands() {
+        let mut bind = Binder {
+            signals: &[],
+            steps: &mut Vec::new(),
+        };
+        let data = 0x1_8000_0000_0012_3456u128;
+        let mask = 0x1_0000_0000_0000_0080u128;
+        let member = expr(65, Op::Const(data.into(), mask.into()));
+        let pair = expr(66, Op::Concat(vec![member, bit(0)]));
+        let inverted = expr(66, Op::Unary(UnaryOp::BitNot, Box::new(pair)));
+        for (lsb, width) in [(0, 64), (61, 5), (64, 2)] {
+            bind.steps.clear();
+            bind.lane(&inverted, lsb, width, 0).unwrap();
+            let select = |n: u128| (n >> lsb) as u64 & narrow_mask(width);
+            assert_eq!(
+                evaluate(bind.steps, &mut [], &mut [ZERO; Binder::DEPTH * 2]),
+                Some((select(!(data << 1) | (mask << 1)), select(mask << 1)))
+            );
+        }
+        let error = expr(65, Op::Concat(vec![expr(64, Op::Error("skipped")), bit(0)]));
+        assert!(bind.lane(&error, 0, 1, 0).is_none());
+    }
+
+    #[test]
+    fn bound_reduction_limits_replicated_mux_tests() {
+        let mut bind = Binder {
+            signals: &[],
+            steps: &mut Vec::new(),
+        };
+        let empty = expr(1024, Op::Const(0u8.into(), 0u8.into()));
+        let mut condition = bit(1);
+        for _ in 0..8 {
+            condition = expr(
+                1,
+                Op::Unary(
+                    UnaryOp::Or,
+                    Box::new(mux(condition, empty.clone(), empty.clone())),
+                ),
+            );
+        }
+        assert!(bind.expr(&condition, 0).is_none());
+        assert!(bind.steps.len() < 2048);
     }
 
     #[test]
