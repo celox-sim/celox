@@ -93,6 +93,52 @@ fn possible_writes(
     writes
 }
 
+// Sort by storage first to find aliases. Within one packed signal
+// sort all arms by the range they could update, then by group.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Destination {
+    bytes: (usize, usize),
+    signal: usize,
+    bits: (usize, usize),
+    group: usize,
+}
+
+fn written_bits(stmt: &Stmt, width: usize) -> Option<(usize, usize)> {
+    let Stmt::Store(_, pos, size, _) = stmt else {
+        return None;
+    };
+    let Op::Const(value, mask) = &pos.op else {
+        return None;
+    };
+    if !mask.is_zero()
+        || *size == 0
+        || pos.width == 0
+        || value.bits() > pos.width as u64
+        || pos.signed && value.bit(pos.width as u64 - 1)
+    {
+        return None;
+    }
+    let lo = value.to_usize()?;
+    let hi = lo.checked_add(*size)?;
+    (hi <= width).then_some((lo, hi))
+}
+
+// Overlap within a group is fine. Sampling and publication skip or
+// execute that whole group together, including all its branches.
+fn independent(groups: &[Destination]) -> bool {
+    let first = &groups[0];
+    let mut owner = first.group;
+    let mut end = 0;
+    for d in groups {
+        if d.signal != first.signal || d.bits.0 < end && d.group != owner {
+            return false;
+        }
+        end = end.max(d.bits.1);
+        owner = d.group;
+    }
+    true
+}
+
 impl Cache {
     // Coalesce only adjacent or overlapping slots. The allocator may
     // interleave clock operands, masks and ordinary signals.
@@ -136,22 +182,30 @@ impl Cache {
         let mut always = vec![0; blocks.len()];
         let mut force = |bit: usize| always[bit / 64] |= 1u64 << (bit % 64);
         let mut active = Vec::new();
-        let mut outputs = Vec::new();
         let mut destinations = Vec::new();
         for (bit, chunk) in domain.body.chunks(GROUP).enumerate() {
             let before = active.len();
-            outputs.clear();
             // Shared index temporaries can span more than one group.
             // Preserve their original first use by sampling that body whole.
             for stmt in chunk {
-                clock_statement(stmt, &mut active, &mut outputs, false)?;
+                clock_statement(
+                    stmt,
+                    &mut active,
+                    &mut |i, write| {
+                        let signal = signals[i];
+                        let range = span(signal);
+                        destinations.push(Destination {
+                            bytes: (range.start, range.end),
+                            signal: i,
+                            bits: written_bits(write, signal.width).unwrap_or((0, usize::MAX)),
+                            group: bit,
+                        });
+                    },
+                    false,
+                )?;
             }
             if active.len() != before {
                 force(bit);
-            }
-            for &i in &outputs {
-                let range = span(signals[i]);
-                destinations.push((range.start, range.end, bit, observer.observed(i)));
             }
         }
         // Preserve ordered writes across groups, and any intermediate
@@ -161,16 +215,27 @@ impl Cache {
         // in a group, even if a large block writes many of them repeatedly.
         let mut budget = vec![512; domain.body.len().div_ceil(GROUP)];
         let mut rest = destinations.as_slice();
-        while let Some(&(_, mut end, bit, _)) = rest.first() {
+        while let Some(first) = rest.first() {
+            let bit = first.group;
+            let mut end = first.bytes.1;
             let mut n = 1;
-            while n < rest.len() && rest[n].0 < end {
-                end = end.max(rest[n].1);
+            while n < rest.len() && rest[n].bytes.0 < end {
+                end = end.max(rest[n].bytes.1);
                 n += 1;
             }
             let (overlap, tail) = rest.split_at(n);
             if n > 1 {
-                let shared = overlap.iter().any(|&(_, _, group, _)| group != bit);
-                let watched = overlap.iter().any(|&(_, _, _, watched)| watched);
+                let shared = overlap.iter().any(|d| d.group != bit);
+                let watched = overlap.iter().any(|d| observer.observed(d.signal));
+                if shared
+                    && !watched
+                    && signals[first.signal].array_layout.is_none()
+                    && independent(overlap)
+                {
+                    // Outside writes still wake every subscriber of the signal.
+                    rest = tail;
+                    continue;
+                }
                 let lo = bit * GROUP;
                 let hi = (lo + GROUP).min(domain.body.len());
                 if shared
@@ -178,12 +243,12 @@ impl Cache {
                         && possible_writes(
                             &domain.body[lo..hi],
                             signals,
-                            &(overlap[0].0..end),
+                            &(first.bytes.0..end),
                             &mut budget[bit],
                         ) > 1
                 {
-                    for &(_, _, group, _) in overlap {
-                        force(group);
+                    for d in overlap {
+                        force(d.group);
                     }
                 }
             }
@@ -440,6 +505,58 @@ mod tests {
             }
         }
         assert!(cache.overwrites_samples(3, usize::MAX));
+    }
+
+    #[test]
+    fn packed_clock_lanes_require_known_in_range_positions() {
+        let literal = |v: u16, m: u16| Expr {
+            width: 16,
+            signed: false,
+            op: Op::Const(v.into(), m.into()),
+        };
+        let lane = |pos, width| written_bits(&Stmt::Store(0, pos, width, literal(1, 0)), 512);
+        assert_eq!(lane(literal(128, 0), 384), Some((128, 512)));
+        assert_eq!(lane(literal(129, 0), 384), None);
+        assert_eq!(lane(literal(0, 0), 0), None);
+        assert_eq!(lane(literal(1, 1), 4), None);
+        assert_eq!(
+            lane(
+                Expr {
+                    op: Op::Read(1),
+                    ..literal(0, 0)
+                },
+                1
+            ),
+            None
+        );
+        assert_eq!(
+            lane(
+                Expr {
+                    signed: true,
+                    width: 8,
+                    ..literal(128, 0)
+                },
+                1
+            ),
+            None
+        );
+        assert_eq!(written_bits(&Stmt::Assign(0, literal(0, 0)), 512), None);
+    }
+
+    #[test]
+    fn packed_clock_lanes_check_the_union_of_arms_and_storage_aliases() {
+        let store = |signal, group, lo, hi| Destination {
+            bytes: (0, 16),
+            signal,
+            bits: (lo, hi),
+            group,
+        };
+        let mut writes = [store(0, 0, 0, 24), store(0, 0, 8, 16), store(0, 1, 24, 64)];
+        assert!(independent(&writes));
+        writes[2] = store(0, 1, 16, 64);
+        assert!(!independent(&writes));
+        writes[2] = store(1, 1, 32, 64);
+        assert!(!independent(&writes));
     }
 
     #[test]
