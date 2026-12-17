@@ -608,6 +608,116 @@ mod tests {
         assert!(p.forward_private_wires().is_empty());
     }
 
+    fn private_logic() -> Plan {
+        let mut p = plan(16);
+        p.instances.push(super::super::Instance {
+            path: vec![("child".into(), 0)],
+            name: "child".into(),
+            first: 2,
+            indexed: false,
+            scale: p.scale,
+        });
+        p
+    }
+
+    fn invert(i: usize) -> Expr {
+        Expr {
+            width: 1,
+            signed: false,
+            op: Op::Unary(celox_design::UnaryOp::BitNot, Box::new(read(i))),
+        }
+    }
+
+    #[test]
+    fn private_logic_prunes_only_the_dead_branch_of_a_shared_input() {
+        let mut p = private_logic();
+        p.comb = vec![
+            Stmt::Assign(2, invert(0)),
+            Stmt::Assign(3, invert(2)),
+            Stmt::Assign(4, invert(3)),
+            Stmt::Assign(5, invert(2)),
+            Stmt::Assign(1, invert(5)),
+            Stmt::Assign(6, invert(0)),
+            Stmt::Assign(7, invert(6)),
+            Stmt::Assign(8, invert(7)),
+        ];
+        p.feedback.push(super::super::Feedback {
+            range: 6..7,
+            signals: vec![7],
+        });
+        let mut removed = p.simplify_private_drivers();
+        removed.sort_unstable();
+        assert_eq!(removed, [3, 4, 8]);
+        assert_eq!(p.comb.len(), 5);
+        assert_eq!(p.feedback[0].range, 4..5);
+        assert!(matches!(p.comb[4], Stmt::Assign(7, _)));
+    }
+
+    #[test]
+    fn private_logic_pins_prior_values_aliases_and_non_combinational_users() {
+        let mut p = private_logic();
+        p.comb = vec![
+            Stmt::Assign(2, invert(3)),
+            Stmt::Assign(3, invert(0)), // read before its driver
+            Stmt::Assign(4, invert(4)), // reads its own previous value
+            Stmt::Assign(5, invert(0)),
+            Stmt::Assign(5, invert(1)),
+            Stmt::Assign(6, invert(0)),
+            Stmt::Assign(7, invert(0)),
+            Stmt::Assign(8, invert(0)),
+            Stmt::Assign(9, invert(0)),
+            Stmt::Assign(10, invert(0)),
+            Stmt::Assign(11, invert(0)),
+            Stmt::Assign(12, invert(0)),
+            Stmt::Eval(read(12)),
+        ];
+        p.aliases.insert(6, 7);
+        p.ff.push((0, vec![Stmt::Assign(13, read(8))]));
+        p.call_writes.push(9);
+        p.sample_shadows.push((10, 14));
+        p.bindings.insert(11, 15);
+        assert_eq!(p.simplify_private_drivers(), [2]);
+        assert_eq!(p.comb.len(), 12);
+    }
+
+    #[test]
+    fn private_logic_follows_forwarded_inputs_and_excludes_startup_and_hidden_roots() {
+        let mut p = private_logic();
+        p.comb = vec![
+            Stmt::Assign(2, invert(0)),
+            Stmt::Assign(3, read(2)),
+            Stmt::Assign(1, invert(3)),
+            Stmt::Assign(4, invert(0)),
+        ];
+        p.hidden_root = true;
+        assert!(p.simplify_private_drivers().is_empty());
+        p.hidden_root = false;
+        p.startup
+            .push(vec![super::super::Action::Assign(0, read(4))]);
+        assert!(p.simplify_private_drivers().is_empty());
+        p.startup.clear();
+        assert_eq!(p.simplify_private_drivers(), [3, 4]);
+        assert_eq!(p.comb.len(), 2);
+        assert!(matches!(p.comb[0], Stmt::Assign(2, _)));
+        let mut reads = Vec::new();
+        p.comb[1].visit(&mut |i| reads.push(i), &mut |_| {});
+        assert_eq!(reads, [2]);
+    }
+
+    #[test]
+    fn private_logic_preserves_effectful_assignments_and_their_inputs() {
+        let mut p = private_logic();
+        let mut expr = read(0);
+        expr.op = Op::Checked(0, Box::new(read(2)), Box::new(read(3)));
+        p.comb = vec![
+            Stmt::Assign(2, invert(0)),
+            Stmt::Assign(3, invert(1)),
+            Stmt::Assign(4, expr),
+        ];
+        assert!(p.simplify_private_drivers().is_empty());
+        assert_eq!(p.comb.len(), 3);
+    }
+
     #[test]
     fn forward_only_private_wires_with_ordered_readers() {
         let mut plan = plan(13);
