@@ -32,6 +32,8 @@ type SharedSlot<const N: usize> = std::sync::Mutex<Slot<N>>;
 pub(super) struct Entries {
     pub(super) edges: Slots<2>,
     pub(super) processes: Slots<1>,
+    // Staged writes return a site mask, never a process continuation.
+    pub(super) staged: Slots<1>,
 }
 
 #[derive(Clone, Default)]
@@ -162,6 +164,15 @@ impl Inputs {
             return None;
         }
         let edges = Slots::new(count);
+        let processes = if sparse {
+            program.kernels.len().min(MAX_PROCESSES)
+        } else {
+            0
+        };
+        let staged = program.kernels[..processes]
+            .iter()
+            .rposition(|k| !k.nonblocking.is_empty())
+            .map_or(0, |i| i + 1);
         if !sparse {
             program.transitions = Some(Box::new(Transitions {
                 pending: edges.clone(),
@@ -176,11 +187,8 @@ impl Inputs {
             },
             entries: Entries {
                 edges,
-                processes: Slots::new(if sparse {
-                    program.kernels.len().min(MAX_PROCESSES)
-                } else {
-                    0
-                }),
+                processes: Slots::new(processes),
+                staged: Slots::new(staged),
             },
             signals: program.signals.clone(),
             masks: (0..count)
@@ -286,6 +294,35 @@ impl Inputs {
                 )?])
             });
         }
+        // Prepare short, single-wait NBA bodies with the remaining budget.
+        // Only the simulator can check the wait position and admit the code.
+        for (slot, kernel) in self.entries.staged.0.iter().zip(job.kernels.iter()) {
+            if bytes >= MAX_BYTES || cancel.is_cancelled() {
+                break;
+            }
+            if !kernel.nonblocking.is_empty() && kernel.process.actions.len() <= MAX_ACTIONS {
+                Slots::prepare(slot, &mut bytes, || {
+                    Some([driver::staged(kernel, &self.signals, self.size)?])
+                });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+impl InterpBackend {
+    pub(in crate::backend) fn has_prepared_staged_entry(&self) -> bool {
+        let Some(Compilation::Ready(units)) = self.direct_units.as_deref() else {
+            return false;
+        };
+        units.sparse.as_ref().is_some_and(|sparse| {
+            sparse
+                .warmup
+                .staged
+                .0
+                .iter()
+                .any(|slot| matches!(*slot.lock().unwrap(), Slot::Prepared(Some(_), _)))
+        })
     }
 }
 
