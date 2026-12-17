@@ -588,6 +588,150 @@ mod tests {
         p
     }
 
+    fn sampled_edges() -> Plan {
+        use super::super::{Action, Process, Sample};
+        use celox_design::CounterKind::{Falls, Rises};
+        let mut p = private_logic();
+        for v in &mut p.variables {
+            v.metadata.is_4state = true;
+        }
+        p.variables[0].metadata.width = 2;
+        for j in 0..2 {
+            let mut base = read(0);
+            base.width = 2;
+            let selected = Expr {
+                width: 1,
+                signed: false,
+                op: Op::Select(Box::new(base), 0),
+            };
+            let slot = 2 + j;
+            p.comb.push(Stmt::Assign(slot, selected.clone()));
+            let write = |e| {
+                Action::Nonblocking(4 + j, Sample::Fixed(0), 1, e, Sample::Fixed(0), None, false)
+            };
+            p.processes.push(Process {
+                sv_index: Some(j),
+                deadline: None,
+                assertion: false,
+                frame: None,
+                program: None,
+                origin: Default::default(),
+                kind: Default::default(),
+                repeats: true,
+                waits: vec![vec![(slot, Rises), (1, Falls)]],
+                actions: vec![
+                    Action::Sample(slot, selected),
+                    Action::Wait(0),
+                    Action::IfFalse(read(1), 5),
+                    write(read(6)),
+                    Action::Jump(6),
+                    write(read(7)),
+                ],
+            });
+        }
+        p
+    }
+
+    #[test]
+    fn sampled_edge_joins_in_order_without_moving_the_first_wait() {
+        use super::super::Action;
+        let mut p = sampled_edges();
+        let mut later = p.processes[0].clone();
+        later.sv_index = Some(2);
+        later.waits.clear();
+        later.repeats = false;
+        later.actions = vec![Action::Finish];
+        p.processes.push(later);
+        assert_eq!(p.simplify_private_drivers(), [3]);
+        assert_eq!(p.processes.len(), 3);
+        let first = &p.processes[0];
+        assert!(matches!(
+            &first.actions[..],
+            [
+                Action::Sample(2, _),
+                Action::Wait(0),
+                Action::IfFalse(_, 5),
+                Action::Nonblocking(4, ..),
+                Action::Jump(6),
+                Action::Nonblocking(4, ..),
+                Action::IfFalse(_, 9),
+                Action::Nonblocking(5, ..),
+                Action::Jump(10),
+                Action::Nonblocking(5, ..)
+            ]
+        ));
+        let second = &p.processes[1];
+        assert!(!second.repeats && second.waits.is_empty() && second.actions.is_empty());
+        assert_eq!(p.processes[2].sv_index, Some(2));
+    }
+
+    #[test]
+    fn sampled_edge_keeps_distinct_waits_and_observed_samples() {
+        use super::super::{Action, Sample};
+        for case in 0..16 {
+            let mut p = sampled_edges();
+            let next = &mut p.processes[1];
+            match case {
+                0 => next.waits[0][0].1 = celox_design::CounterKind::Falls,
+                1 => next.waits[0][1].0 = 9,
+                2 => next.origin.scope = Some("other".to_owned()),
+                3 => next.actions[3] = Action::Assign(5, read(9)),
+                4 => next.actions[4] = Action::Jump(2),
+                5 => {
+                    let Action::Nonblocking(_, _, _, _, delay, ..) = &mut next.actions[3] else {
+                        unreachable!()
+                    };
+                    *delay = Sample::Fixed(1);
+                }
+                6 => p.comb.push(Stmt::Assign(1, invert(3))),
+                7 => p.comb.insert(1, Stmt::Assign(0, read(8))),
+                8 => p.comb[1] = Stmt::Assign(3, invert(1)),
+                9 => {
+                    p.aliases.insert(8, 2);
+                }
+                10 => p.processes.insert(1, p.processes[0].clone()),
+                11 => p.feedback.push(super::super::Feedback {
+                    range: 0..1,
+                    signals: vec![2],
+                }),
+                12 => next.assertion = true,
+                13 => p.initial.push(celox_design::InitialStateValue {
+                    address: 3,
+                    data: celox_design::InitialStateData::Packed {
+                        value: 1u8.into(),
+                        mask: 0u8.into(),
+                        written_mask: 1u8.into(),
+                    },
+                }),
+                14 => {
+                    let mut other = next.clone();
+                    other.repeats = false;
+                    other.actions.clear();
+                    other.waits.clear();
+                    p.processes.insert(1, other);
+                }
+                _ => {
+                    let Action::Sample(_, e) = &mut next.actions[0] else {
+                        unreachable!()
+                    };
+                    let Op::Select(_, bit) = &mut e.op else {
+                        unreachable!()
+                    };
+                    *bit = 1;
+                }
+            }
+            p.simplify_private_drivers();
+            assert!(
+                p.processes
+                    .iter()
+                    .filter(|p| p.repeats && p.waits.len() == 1)
+                    .count()
+                    == if case == 10 { 3 } else { 2 },
+                "{case}"
+            );
+        }
+    }
+
     #[test]
     fn private_wait_samples_keep_term_order_and_branch_targets() {
         use super::super::Action;

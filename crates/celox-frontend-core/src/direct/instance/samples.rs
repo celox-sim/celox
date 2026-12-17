@@ -1,20 +1,22 @@
 //! A full-width event expression normally has a continuous result and
 //! an extra assignment on every arm. Its operand can supply both values
 //! when it is a private wire written only by one earlier driver.
+//! Adjacent edge-triggered assignments can also share a private sample
+//! and its wait while keeping nonblocking updates in issue order.
 use super::*;
 use celox_design::{CounterKind, DomainKind, ValueKind};
 
+fn regular_wait(p: &Process) -> bool {
+    p.repeats
+        && p.waits.len() == 1
+        && p.kind == ProcessKind::Regular
+        && !p.assertion
+        && p.frame.is_none()
+        && p.deadline.is_none()
+        && p.program.is_none()
+}
+
 fn plain_wait(p: &Process) -> bool {
-    if !p.repeats
-        || p.waits.len() != 1
-        || p.kind != ProcessKind::Regular
-        || p.assertion
-        || p.frame.is_some()
-        || p.deadline.is_some()
-        || p.program.is_some()
-    {
-        return false;
-    }
     let samples = p
         .actions
         .iter()
@@ -27,6 +29,113 @@ fn plain_wait(p: &Process) -> bool {
             Action::Assign(..) | Action::Execute(..) => true,
             _ => false,
         })
+}
+
+// A fixed select of a packed vector, such as a generated clock bit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SelectedBit {
+    source: usize,
+    offset: usize,
+}
+
+fn selected_bit(e: &Expr, vars: &[VariableInfo]) -> Option<SelectedBit> {
+    let Op::Select(a, offset) = &e.op else {
+        return None;
+    };
+    let Op::Read(source) = a.op else {
+        return None;
+    };
+    let v = &vars[source];
+    (e.width == 1
+        && *offset < a.width
+        && a.width == v.width
+        && v.array_dims.is_empty()
+        && v.value_kind == ValueKind::Bits)
+        .then_some(SelectedBit {
+            source,
+            offset: *offset,
+        })
+}
+
+// Only forward branches and nonblocking assignments may follow the
+// wait. Each RHS is sampled now and the update is published later.
+fn sampled_edge(p: &Process, vars: &[VariableInfo]) -> Option<SelectedBit> {
+    let [Action::Sample(i, e), Action::Wait(0), body @ ..] = &p.actions[..] else {
+        return None;
+    };
+    let &(slot, CounterKind::Rises | CounterKind::Falls) = p.waits[0].first()? else {
+        return None;
+    };
+    if p.sv_index.is_none() || slot != *i || vars[slot].width != 1 {
+        return None;
+    }
+    let mut writes = false;
+    for (pc, a) in body.iter().enumerate() {
+        let forward = |to: usize| to > pc + 2 && to <= p.actions.len();
+        match a {
+            Action::Nonblocking(_, Sample::Fixed(_), _, rhs, Sample::Fixed(0), None, false)
+                if pure_sample(rhs) =>
+            {
+                writes = true
+            }
+            Action::IfFalse(cond, to) if forward(*to) && pure_sample(cond) => {}
+            Action::Jump(to) if forward(*to) => {}
+            _ => return None,
+        }
+    }
+    if !writes {
+        return None;
+    }
+    selected_bit(e, vars)
+}
+
+struct EdgeGroup {
+    first: usize,
+    last: usize,
+    driver: usize,
+    bit: SelectedBit,
+}
+
+impl EdgeGroup {
+    // Two continuous samples must also agree between arms. Bound the
+    // search and reject any intervening write or call that could change
+    // the selected vector during a pass.
+    fn stable_through(&self, driver: usize, body: &[Stmt]) -> bool {
+        let lo = self.driver.min(driver);
+        let hi = self.driver.max(driver);
+        lo < hi
+            && hi - lo <= 64
+            && body[lo + 1..hi].iter().all(|stmt| {
+                matches!(stmt, Stmt::Assign(slot, e) if *slot != self.bit.source && pure_sample(e))
+            })
+    }
+}
+
+// The private samples are equal both on entry and on each settle.
+// Keep the first sample and wait at their original position, including
+// at time zero. Branches to the original end now enter the next body.
+fn join(
+    first: &mut Process,
+    next: &Process,
+    actions: &mut Vec<Action>,
+    terms: &[(usize, CounterKind)],
+) -> bool {
+    // Bound the combined code size and stay within a 64-site mask.
+    if first.actions.len() + actions.len() > 64
+        || first.origin.scope != next.origin.scope
+        || first.waits[0][0].1 != terms[0].1
+        || first.waits[0][1..] != terms[1..]
+    {
+        return false;
+    }
+    let shift = first.actions.len() - 2;
+    for mut action in std::mem::take(actions).into_iter().skip(2) {
+        if let Action::IfFalse(_, to) | Action::Jump(to) = &mut action {
+            *to += shift;
+        }
+        first.actions.push(action);
+    }
+    true
 }
 
 fn identity(e: &Expr, variables: &[VariableInfo]) -> Option<usize> {
@@ -45,19 +154,25 @@ struct Access {
     driver: Option<usize>,
     waiter: Option<(usize, usize)>,
     sampled: bool,
+    initialized: bool,
 }
 
 impl Plan {
     // Called with the combinational body detached. Temporarily separate
-    // plain event loops so their reads can coexist with the chosen driver.
+    // eligible event loops so their reads can coexist with the chosen driver.
     // All other observers and writers, including clocked code, private call
     // storage, and host or frame references, pin the entire signal.
     pub(super) fn forward_wait_samples(&mut self, body: &mut [Stmt]) -> Vec<(usize, usize)> {
         let mut waits = Vec::new();
         for (id, p) in self.processes.iter_mut().enumerate() {
-            if plain_wait(p) {
+            if !regular_wait(p) {
+                continue;
+            }
+            let edge = sampled_edge(p, &self.variables);
+            if edge.is_some() || plain_wait(p) {
                 waits.push((
                     id,
+                    edge,
                     std::mem::take(&mut p.actions),
                     std::mem::take(&mut p.waits),
                 ));
@@ -98,7 +213,7 @@ impl Plan {
                 stmt.relocate(&mut mark);
             }
         }
-        for (_, actions, _) in &mut waits {
+        for (_, _, actions, _) in &mut waits {
             for action in actions {
                 match action {
                     Action::Sample(slot, e) => {
@@ -107,7 +222,8 @@ impl Plan {
                         }
                         e.relocate(&mut mark);
                     }
-                    Action::Assign(slot, e) => {
+                    // An edge candidate has only fixed, zero-delay sites.
+                    Action::Assign(slot, e) | Action::Nonblocking(slot, _, _, e, _, _, _) => {
                         mark.index(*slot);
                         e.relocate(&mut mark);
                     }
@@ -119,15 +235,20 @@ impl Plan {
             }
         }
 
-        for (id, _, sites) in &waits {
+        for (id, edge, _, sites) in &waits {
             for (ordinal, &(slot, kind)) in sites[0].iter().enumerate() {
+                let first_edge = ordinal == 0 && edge.is_some();
                 if access[slot].sampled
-                    && (kind != CounterKind::Changes
+                    && ((!first_edge && kind != CounterKind::Changes)
                         || access[slot].waiter.replace((*id, ordinal)).is_some())
                 {
                     mark.index(slot);
                 }
             }
+        }
+        // Hidden event copies in initial state can start at different levels.
+        for init in &self.initial {
+            access[init.address].initialized = true;
         }
         let variables = &self.variables;
         let top = self.instances[0].first;
@@ -142,7 +263,43 @@ impl Plan {
                 && v.array_dims.is_empty()
         };
         let mut forwarded = Vec::new();
-        for (id, mut actions, mut sites) in waits {
+        let mut previous: Option<EdgeGroup> = None;
+        for (id, edge, mut actions, mut sites) in waits {
+            if let Some(bit) = edge {
+                let slot = sites[0][0].0;
+                if private(slot)
+                    && !access[slot].initialized
+                    && !read[slot]
+                    && access[slot].waiter == Some((id, 0))
+                    && let Some(driver) = access[slot].driver
+                    && let Stmt::Assign(_, rhs) = &body[driver]
+                    && selected_bit(rhs, variables) == Some(bit)
+                {
+                    let (before, tail) = self.processes.split_at_mut(id);
+                    if let Some(group) = &mut previous
+                        && group.last + 1 == id
+                        && group.bit == bit
+                        && group.stable_through(driver, body)
+                        && join(&mut before[group.first], &tail[0], &mut actions, &sites[0])
+                    {
+                        // Keep all process indices stable, including the
+                        // first process of any subsequent program.
+                        tail[0].repeats = false;
+                        group.last = id;
+                        continue;
+                    }
+                    previous = Some(EdgeGroup {
+                        first: id,
+                        last: id,
+                        driver,
+                        bit,
+                    });
+                }
+                self.processes[id].actions = actions;
+                self.processes[id].waits = sites;
+                continue;
+            }
+
             let mut removed = 0;
             actions.retain_mut(|a| match a {
                 Action::Sample(slot, e) => {
