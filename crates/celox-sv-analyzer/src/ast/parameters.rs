@@ -1054,7 +1054,14 @@ impl<'a> ParameterEnvironment<'a> {
         for name in &shadowed {
             clear_binding(&mut bindings, name, 0);
         }
-        let mut values = ConstEnv::default();
+        // Removing the last inherited key can leave an empty trie with
+        // its own root. Share that empty prefix so `append` can keep the
+        // evaluation and local values in one map as declarations arrive.
+        let mut values = if bindings.is_empty() {
+            bindings.clone()
+        } else {
+            ConstEnv::default()
+        };
         let mut types = parameter_types_from_const_env(&bindings);
         let mut literals = scope::imported(tree)
             .parameter_values
