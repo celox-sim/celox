@@ -14,6 +14,21 @@ pub struct Instance {
     pub scale: TimeScale,
 }
 
+// A wrapper often contributes just a few declarations before an entire
+// subtree. If growing the parent would allocate, use the child's spare
+// capacity to prepend those declarations, preserving all local offsets.
+fn append_child<T>(parent: &mut Vec<T>, mut child: Vec<T>) {
+    let total = parent.len() + child.len();
+    if total > parent.capacity() && total <= child.capacity() {
+        if !parent.is_empty() {
+            child.splice(..0, parent.drain(..));
+        }
+        *parent = child;
+    } else {
+        parent.append(&mut child);
+    }
+}
+
 /// One pass handles both instance offsets and references to signals
 /// owned by another instance. The latter are already absolute indices.
 #[derive(Default)]
@@ -1153,7 +1168,7 @@ impl Plan {
             self.instances.push(instance);
         }
         self.evcd_ports.append(&mut child.evcd_ports);
-        self.variables.append(&mut child.variables);
+        append_child(&mut self.variables, child.variables);
         self.imports
             .extend(child.imports.into_iter().map(|(i, p, v)| (base + i, p, v)));
         self.call_writes.append(&mut child.call_writes);
@@ -1162,14 +1177,14 @@ impl Plan {
             .append(&mut child.procedural_outputs);
         self.functions
             .extend(child.functions.into_iter().map(|(i, f)| (i + base, f)));
-        self.sample_shadows.append(&mut child.sample_shadows);
-        self.initial_copies.append(&mut child.initial_copies);
-        for mut init in child.initial {
+        append_child(&mut self.sample_shadows, child.sample_shadows);
+        append_child(&mut self.initial_copies, child.initial_copies);
+        for init in &mut child.initial {
             init.address += base;
-            self.initial.push(init);
         }
-        self.comb.append(&mut child.comb);
-        self.ff.append(&mut child.ff);
+        append_child(&mut self.initial, child.initial);
+        append_child(&mut self.comb, child.comb);
+        append_child(&mut self.ff, child.ff);
         self.reset_clock_map.extend(child.reset_clock_map);
         let relocate_scope = |scope: &mut Option<String>| {
             let suffix = scope
