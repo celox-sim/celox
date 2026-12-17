@@ -3,6 +3,33 @@ use std::{fmt::Write, path::Path};
 use super::*;
 
 #[test]
+fn clearing_a_binding_finds_marker_only_shadows_and_preserves_shared_suffixes() {
+    for name in ["A", "pkg::A"] {
+        let other = format!("other_{name}");
+        let unrelated = [
+            (other.clone(), 7),
+            (parameter_width_marker(&other), 3),
+            (variable_bits_marker(&other), 19),
+        ];
+        let base: ConstEnv = unrelated.into_iter().collect();
+        for key in binding_keys(name, &base, 2) {
+            let mut env = ConstEnv::default();
+            env.insert(key.clone(), 1);
+            clear_binding(&mut env, name, 2);
+            assert!(env.is_empty(), "missed {key}");
+
+            let mut env = base.clone();
+            env.insert(key.clone(), 1);
+            clear_binding(&mut env, name, 2);
+            assert_eq!(env, base, "clearing {key}");
+        }
+        let mut env = base.clone();
+        clear_binding(&mut env, "unrelated", 0);
+        assert!(base.ptr_eq(&env));
+    }
+}
+
+#[test]
 fn unresolved_local_parameter_masks_imported_bindings() {
     let session = &mut Session::default();
     let tree = crate::source_tree::parse_scope_fixture(
