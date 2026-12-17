@@ -8,6 +8,7 @@
 //! A repeated elaboration allocates as many call sites as the first one did,
 //! so later calls keep their sites.
 use super::*;
+use crate::ast::shared_map::Entries;
 
 mod sites;
 pub(in crate::ast) use sites::CallSites;
@@ -98,8 +99,8 @@ pub(super) fn items(
                     && entry.items.numeric_only
                     && entry.sites == 0))
             && entry.overrides == *tree.parameter_overrides
-            && entry.env == *env
-            && entry.aliases == *aliases
+            && entry.env.same_entries(env)
+            && entry.aliases.same_entries(aliases)
     }) {
         let items = entry.items.clone();
         session.next_call_site += entry.sites;
@@ -254,6 +255,34 @@ mod tests {
             end
         endmodule
     "#;
+
+    #[test]
+    fn generate_cache_compares_independent_snapshots_by_content() {
+        let syntax = crate::source_tree::parse_scope_fixture(
+            "module M; wire x; endmodule",
+            Path::new("memo.sv"),
+        )
+        .unwrap();
+        let tree = AnalysisContext::unspecialized(&syntax);
+        let session = &mut Session::default();
+        let previous = memoize(&tree, session);
+        let constants = |n| ConstEnv::from_iter([("N".into(), n)]);
+        let types = |kind| TypeAliases::from_iter([("T".into(), Type::new(kind))]);
+        let env = constants(1);
+        let aliases = types(TypeKind::Bit);
+        let mut lookup = |values: &ConstEnv, types: &TypeAliases| {
+            super::super::items(&tree, session, values, types).unwrap()
+        };
+        let first = lookup(&env, &aliases);
+        assert!(Arc::ptr_eq(&first, &lookup(&env, &aliases)));
+        assert!(Arc::ptr_eq(
+            &first,
+            &lookup(&constants(1), &types(TypeKind::Bit))
+        ));
+        assert!(!Arc::ptr_eq(&first, &lookup(&constants(2), &aliases)));
+        assert!(!Arc::ptr_eq(&first, &lookup(&env, &types(TypeKind::Logic))));
+        restore(session, previous);
+    }
 
     #[test]
     fn numeric_generate_reuses_the_full_walk_for_declarations() {
