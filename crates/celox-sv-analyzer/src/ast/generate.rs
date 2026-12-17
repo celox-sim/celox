@@ -756,7 +756,7 @@ pub(super) fn items(
     env: &ConstEnv,
     aliases: &TypeAliases,
 ) -> Result<Arc<[Item]>, AnalyzerError> {
-    Ok(items_and_parameters(tree, session, env, aliases)?.items)
+    Ok(items_and_parameters(tree, session, env, aliases, None)?.items)
 }
 
 pub(super) fn items_and_parameters(
@@ -764,8 +764,9 @@ pub(super) fn items_and_parameters(
     session: &mut Session,
     env: &ConstEnv,
     aliases: &TypeAliases,
+    fixed: Option<&[Parameter]>,
 ) -> Result<ElaboratedItems, AnalyzerError> {
-    items_with_literal_use(tree, session, env, aliases, LiteralUse::All)
+    items_with_literal_use(tree, session, env, aliases, LiteralUse::All, fixed)
 }
 
 /// Elaborate the same scopes and diagnostics, retaining module parameter
@@ -786,6 +787,7 @@ pub(super) fn subroutine_items(
         } else {
             LiteralUse::Subroutines
         },
+        None,
     )?
     .items)
 }
@@ -803,9 +805,10 @@ fn items_with_literal_use(
     env: &ConstEnv,
     aliases: &TypeAliases,
     literal_use: LiteralUse,
+    fixed: Option<&[Parameter]>,
 ) -> Result<ElaboratedItems, AnalyzerError> {
     memo::items(tree, session, env, aliases, literal_use, |session| {
-        elaborate(tree, session, env, aliases, literal_use)
+        elaborate(tree, session, env, aliases, literal_use, fixed)
     })
 }
 
@@ -840,8 +843,16 @@ fn elaborate(
     env: &ConstEnv,
     aliases: &TypeAliases,
     literal_use: LiteralUse,
+    fixed: Option<&[Parameter]>,
 ) -> Result<ElaboratedItems, AnalyzerError> {
-    let parameters = parameters_from_scope(tree, session, aliases, env, &tree.parameter_overrides)?;
+    let parameters = if let Some(fixed) = fixed {
+        // The module binder already checked these declarations in order.
+        // A closed numeric initializer cannot allocate call sites. Only
+        // the generate body needs a fresh elaboration on this cache miss.
+        fixed.to_vec()
+    } else {
+        parameters_from_scope(tree, session, aliases, env, &tree.parameter_overrides)?
+    };
     let flat = flat_without_parameters(tree);
     let needs_functions = !flat && elaboration::needs_functions(tree)?;
     // Literal bindings for numeric parameters are dropped below. When no
