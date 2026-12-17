@@ -150,6 +150,9 @@ enum Staged {
     Cold,
     Ineligible,
     Ready(Arc<HotspotCode>),
+    // Also writes blocking destinations. Only the independent ready
+    // group has ruled out waking another process or triggering a domain.
+    GroupOnly(Arc<HotspotCode>),
 }
 
 struct ProcessEntry {
@@ -2336,8 +2339,8 @@ impl InterpBackend {
         Some(result)
     }
 
-    // Each admitted entry writes only its own samples and operands.
-    // Sample the ready prefix in order, then let the scheduler charge
+    // The scheduler excludes inter-process wakes and event sources for
+    // the entire prefix. Execute blocking writes in order, then let it charge
     // suspensions and enqueue its writes before running another process.
     #[cfg(target_arch = "x86_64")]
     pub(in crate::backend::interp) fn stage_group(
@@ -2367,24 +2370,25 @@ impl InterpBackend {
             // Only the individual process path admits a cold entry.
             // An intervening scalar root has no private sites. The
             // scheduler will handle its wait or assertion yield.
-            let (result, delay) = if let Some(Staged::Ready(code)) = units.staged.get(id) {
-                let kernel = &program.kernels[id];
-                if !kernel.at_staged_wait(self.memory.as_slice()) {
-                    break;
-                }
-                program.cache.process(id);
-                calls += 1;
-                (code.run(self.memory.as_mut_slice()), Some(kernel.delay))
-            } else {
-                let Some(Some(entry)) = units.processes.get(id) else {
-                    break;
+            let (result, delay) =
+                if let Some(Staged::Ready(code) | Staged::GroupOnly(code)) = units.staged.get(id) {
+                    let kernel = &program.kernels[id];
+                    if !kernel.at_staged_wait(self.memory.as_slice()) {
+                        break;
+                    }
+                    program.cache.process(id);
+                    calls += 1;
+                    (code.run(self.memory.as_mut_slice()), Some(kernel.delay))
+                } else {
+                    let Some(Some(entry)) = units.processes.get(id) else {
+                        break;
+                    };
+                    let Some(result) = entry.run_scalar(&mut self.memory, program, id, &mut calls)
+                    else {
+                        break;
+                    };
+                    (result, None)
                 };
-                let Some(result) = entry.run_scalar(&mut self.memory, program, id, &mut calls)
-                else {
-                    break;
-                };
-                (result, None)
-            };
             sites[bit] = delay.map_or(0, |delay| take_staged_sites(&mut self.memory, delay));
             #[cfg(test)]
             if delay.is_some() {
@@ -2438,12 +2442,22 @@ impl InterpBackend {
         let slot = &mut units.staged[id];
         if matches!(slot, Staged::Cold) {
             *slot = match sparse.warmup.staged.admit(id, runtime, size, || {
-                Some([driver::staged(k, &p.signals, size)?])
+                Some([driver::staged(k, &p.signals, &p.observer, size)?])
             }) {
+                Some([code])
+                    if k.process
+                        .actions
+                        .iter()
+                        .any(|a| matches!(a, Action::Assign(..))) =>
+                {
+                    Staged::GroupOnly(code)
+                }
                 Some([code]) => Staged::Ready(code),
                 None => Staged::Ineligible,
             };
         }
+        // The individual staging hook may only write private samples
+        // and NBA operands. Keep the code for a subsequent group call.
         if !matches!(slot, Staged::Ready(_)) {
             return None;
         }
