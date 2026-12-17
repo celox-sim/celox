@@ -356,6 +356,7 @@ fn assemble<'a, 'b: 'a>(
 ) -> Result<Page, encode::Error> {
     let mut a = encode::assembler()?;
     let mut resume = a.create_label();
+    let mut empty = a.create_label();
     let mut mask = a.create_label();
     let mut leave_word = a.create_label();
     let mut finish = a.create_label();
@@ -392,6 +393,7 @@ fn assemble<'a, 'b: 'a>(
     a.shl(rax, cl)?;
     a.and(rax, r11)?;
     a.jnz(hit)?;
+    a.set_label(&mut empty)?;
     a.mov(qword_ptr(r13 + rbx * 8), r11)?;
     // Long inactive runs are common on sparse passes. Test eight whole
     // words with two independent reductions. The first word was masked
@@ -471,7 +473,6 @@ fn assemble<'a, 'b: 'a>(
         d.action.emit(&mut a)?;
         a.inc(qword_ptr(rbp + offset_of!(Frame, processed) as i32))?;
         a.btr(r11, (i % 64) as u32)?;
-        a.inc(ebx)?;
         for &(block, bits) in d.activity {
             update(&mut a, qword_ptr(r15 + (block * 8) as i32), bits)?;
         }
@@ -488,12 +489,30 @@ fn assemble<'a, 'b: 'a>(
             a.mov(ebx, (i / 64 + 1) as u32)?;
             a.jmp(chunk)?;
         } else if drivers.peek().is_some_and(|(next, _)| *next == i + 1) {
+            a.inc(ebx)?;
             a.cmp(rbx, limit)?;
             a.jae(leave_word)?;
             a.bt(r11, ((i + 1) % 64) as u32)?;
             a.jnc(resume)?;
         } else {
-            a.jmp(resume)?;
+            // At a gap the next driver may live on any page. Keep the
+            // indirect branch local to this producer so its common
+            // successor does not compete with the entire dispatch table.
+            // The unshifted word still carries work for the next pass.
+            let mut found = a.create_label();
+            a.mov(rax, r11)?;
+            a.shr(rax, (i % 64 + 1) as u32)?;
+            a.jnz(found)?;
+            a.mov(ebx, (i / 64) as u32)?;
+            a.jmp(empty)?;
+
+            a.set_label(&mut found)?;
+            a.bsf(rax, rax)?;
+            a.lea(ebx, ptr(rax + (i + 1) as i32))?;
+            a.cmp(rbx, limit)?;
+            a.jae(leave_word)?;
+            a.mov(rdx, jumps)?;
+            a.jmp(qword_ptr(rdx + rbx * 8))?;
         }
     }
     let bytes = encode::local(&a, &mut entries)?;
@@ -971,6 +990,30 @@ mod tests {
                         "{start}..{end}"
                     );
                     assert_eq!(pending, before);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sparse_gap_scan_preserves_lower_bits_and_respects_an_exclusive_limit() {
+        for i in 0..63 {
+            let mut pass = Schedule::new(66, image(66)).unwrap();
+            let action = Action::wire(0, 1, 0, bit((i + 1) * 8)).unwrap();
+            pass.extend_sparse(&[(i, driver(i, action, 1, 0, 0))], 4096)
+                .unwrap();
+            let earlier = (1u64 << i) - 1;
+            for bit in [i + 1, 63, 65] {
+                for end in [i + 1, bit, bit + 1] {
+                    let mut expected = [earlier, 0];
+                    expected[bit / 64] |= 1u64 << (bit % 64);
+                    let mut pending = expected;
+                    pending[0] |= 1u64 << i;
+                    let p = pass
+                        .run(&mut [0; 67], &mut pending, &mut [0; 66], &mut [0], i, end)
+                        .unwrap();
+                    assert_eq!((p.cursor, p.processed), (bit.min(end), 1));
+                    assert_eq!(pending, expected);
                 }
             }
         }
