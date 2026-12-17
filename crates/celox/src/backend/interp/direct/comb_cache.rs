@@ -1083,20 +1083,31 @@ impl Cache {
         }
     }
 
-    pub(super) fn next(&self, mut index: usize, end: usize) -> Option<usize> {
-        if self.pending.is_empty() {
+    pub(super) fn next(&self, index: usize, end: usize) -> Option<usize> {
+        if self.pending.is_empty() || index >= end {
             return (index < end).then_some(index);
         }
-        while index < end {
-            let bits = self.pending[index / 64] & (u64::MAX << (index % 64));
-            let base = index / 64 * 64;
-            if bits != 0 {
-                let found = base + bits.trailing_zeros() as usize;
-                return (found < end).then_some(found);
+        let mut block = index / 64;
+        let mut bits = self.pending[block] & (u64::MAX << (index % 64));
+        if bits == 0 {
+            // Only the cursor word needs masking. Skip long idle runs
+            // without recomputing the bit position in each word. The
+            // pending set may continue with clock groups past the drivers.
+            block += 1;
+            let mut rest = &self.pending[block..end.div_ceil(64)];
+            while let Some((chunk, tail)) = rest.split_first_chunk::<4>() {
+                if chunk.iter().fold(0, |any, &word| any | word) != 0 {
+                    break;
+                }
+                block += chunk.len();
+                rest = tail;
             }
-            index = base + 64;
+            let offset = rest.iter().position(|&word| word != 0)?;
+            bits = rest[offset];
+            block += offset;
         }
-        None
+        let found = block * 64 + bits.trailing_zeros() as usize;
+        (found < end).then_some(found)
     }
 
     #[inline]
@@ -1343,6 +1354,53 @@ fn pure_statement(s: &Stmt, writes: &mut impl FnMut(usize, &Stmt), indices: bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_drivers_match_a_bit_scan_across_idle_runs() {
+        let mut cache = Cache {
+            pending: vec![0; 67],
+            ..Default::default()
+        };
+        let live = [
+            0,
+            6,
+            63,
+            64,
+            127,
+            18 * 64,
+            18 * 64 + 4,
+            51 * 64 - 1,
+            66 * 64 + 7,
+        ];
+        for index in live {
+            cache.pending[index / 64] |= 1 << (index % 64);
+        }
+        let original = cache.pending.clone();
+        for end in [
+            0,
+            6,
+            64,
+            126,
+            127,
+            128,
+            18 * 64,
+            18 * 64 + 1,
+            51 * 64,
+            66 * 64 + 7,
+            67 * 64,
+        ] {
+            for cursor in 0..=end {
+                let expected = live.into_iter().find(|&i| (cursor..end).contains(&i));
+                assert_eq!(cache.next(cursor, end), expected, "{cursor}..{end}");
+            }
+        }
+        assert_eq!(cache.pending, original);
+        cache.pending.fill(0);
+        assert_eq!(cache.next(3, 67 * 64), None);
+        cache.pending.clear();
+        assert_eq!(cache.next(3, 10), Some(3));
+        assert_eq!(cache.next(10, 10), None);
+    }
 
     #[test]
     fn repeated_writes_recheck_length_and_colliding_offsets() {
