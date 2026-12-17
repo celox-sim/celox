@@ -984,6 +984,10 @@ impl NativeBackend {
     /// compile at their first call, so a unit the simulation never calls is
     /// never compiled. A program without function units, or a host whose
     /// generated code cannot enter the compiler, compiles as [`Self::new`].
+    #[cfg(any(
+        all(target_arch = "x86_64", not(feature = "arm64-codegen")),
+        all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
+    ))]
     pub(crate) fn new_shared(
         laid_out: &Arc<LaidOutProgram>,
         options: &SimulatorOptions,
