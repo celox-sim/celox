@@ -5184,6 +5184,72 @@ fn sparse_clock_pair(mut source: String) -> crate::Simulation<TieredBackend> {
 
 #[cfg(target_arch = "x86_64")]
 #[test]
+fn direct_shared_guard_keeps_unequal_arms_and_pending_samples_in_order() {
+    let mut sim = sparse_clock_pair(
+        "module Top(input bit clk, cold, input logic rst_n, enable,
+                    input logic [7:0] d, output logic [7:0] a, b);
+         always_ff @(posedge clk) begin
+            if (!rst_n) a <= 8'h11;
+            else if (enable) a <= d;
+            if (~rst_n) b <= 8'h42;
+            else b <= d ^ 8'h55;
+         end "
+            .into(),
+    );
+    let clk = sim.simulator.event("clk");
+    let rst = sim.signal("rst_n");
+    let (d, enable) = (sim.signal("d"), sim.signal("enable"));
+    let (a, b) = (sim.signal("a"), sim.signal("b"));
+    sim.simulator.set(rst, 0u8);
+    sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+    sim.simulator.set(enable, 1u8);
+    sim.simulator.set_four_state(rst, 1u8.into(), 1u8.into());
+    sim.simulator
+        .set_four_state(d, 0x39u8.into(), 0x20u8.into());
+    sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+    sim.simulator.set(rst, 0u8);
+    sim.simulator.set(d, 0u8);
+    sim.simulator.backend.apply_ff_at(clk).unwrap();
+    assert_eq!(sim.get(a), 0x11u8.into());
+    assert_eq!(sim.get(b), 0x42u8.into());
+    sim.simulator.backend.apply_ff_at(clk).unwrap();
+    assert_eq!(sim.get_four_state(a), (0x39u8.into(), 0x20u8.into()));
+    assert_eq!(sim.get_four_state(b), (0x6cu8.into(), 0x20u8.into()));
+
+    sim.simulator.set(rst, 1u8);
+    sim.simulator.set(enable, 0u8);
+    sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+    sim.simulator.set(a, 0x78u8);
+    sim.simulator.backend.apply_ff_at(clk).unwrap();
+    assert_eq!(sim.get(a), 0x78u8.into());
+    assert_eq!(sim.get(b), 0x55u8.into());
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn direct_shared_guard_rechecks_after_a_blocking_write() {
+    let mut sim = sparse_clock_pair(
+        "module Top(input bit clk, cold, output bit enable, output bit q);
+         always @(posedge clk) begin
+            if (enable) enable = 0;
+            else enable = 1;
+            if (enable) q <= 1; else q <= 0;
+         end "
+            .into(),
+    );
+    let clk = sim.simulator.event("clk");
+    let (enable, q) = (sim.signal("enable"), sim.signal("q"));
+    for v in [0u8, 1] {
+        sim.simulator.set(enable, v);
+        sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+        assert_eq!(sim.get(enable), (1 - v).into());
+        sim.simulator.backend.apply_ff_at(clk).unwrap();
+        assert_eq!(sim.get(q), (1 - v).into());
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
 fn direct_sparse_clock_keeps_the_bound_pair_across_combined_and_overlapping_edges() {
     let mut sim = sparse_clock_pair(
         "module Top(input bit clk, cold, input logic [7:0] d, output logic [7:0] q);
