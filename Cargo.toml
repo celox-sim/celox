@@ -63,7 +63,7 @@ wasmtime = { version = "51.0.0", default-features = false, features = [
     "anyhow", "async", "backtrace", "gc", "gc-copying", "gc-drc", "gc-null", "wat", "profiling", "parallel-compilation", "cranelift", "pooling-allocator", "demangle", "addr2line", "coredump", "debug-builtins", "runtime", "component-model", "component-model-async", "threads", "stack-switching", "std", "debug", "compile-time-builtins", "wit-parser",
 ] }
 # Aplite has an independent release version.
-aplite = { version = "0.1.0", path = "crates/aplite" }
+aplite = { version = "0.2.0", path = "crates/aplite" }
 celox                   = { version = "=0.15.0", path = "crates/celox", default-features = false } # x-release-please-version
 celox-analysis          = { version = "=0.15.0", path = "crates/celox-analysis" } # x-release-please-version
 celox-backend-arm64     = { version = "=0.15.0", path = "crates/celox-backend-arm64" } # x-release-please-version
