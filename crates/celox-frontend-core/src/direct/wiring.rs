@@ -73,7 +73,12 @@ impl Plan {
         Ok(())
     }
 
-    pub(super) fn resolve_wiring(&mut self, driver: &[Option<usize>], degree: &[usize]) -> bool {
+    pub(super) fn resolve_wiring(
+        &mut self,
+        driver: &[Option<usize>],
+        degree: &[usize],
+        ordered_parts: &mut crate::HashSet<usize>,
+    ) -> bool {
         let mut rewrites = Vec::new();
         for (i, stmt) in self.comb.iter().enumerate() {
             if degree[i] == 0 {
@@ -157,6 +162,7 @@ impl Plan {
                     block = candidate;
                 }
                 *stmt = block;
+                ordered_parts.insert(i);
                 changed = true;
             }
         }
