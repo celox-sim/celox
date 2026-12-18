@@ -105,9 +105,7 @@ impl Value {
 
 impl Parser<'_> {
     pub(super) fn data_type(&mut self) -> Result<TypeId> {
-        Ok(self
-            .expression_machine(Job::Type(TypeJob::Start))?
-            .data_type())
+        Ok(self.expression_machine(Job::StartType)?.data_type())
     }
     pub(super) fn implicit_type(&mut self) -> Result<TypeId> {
         let id = TypeId(self.types.len());
@@ -146,12 +144,20 @@ impl Parser<'_> {
     pub(super) fn type_job(
         &mut self,
         job: TypeJob,
+        type_jobs: &mut Vec<TypeJob>,
         jobs: &mut Vec<Job>,
         values: &mut Vec<Value>,
     ) -> Result<()> {
+        // One marker per continuation keeps type and expression jobs in
+        // source order under the same depth limit. Only type continuations
+        // need storage for a partial field, aggregate or enum item.
+        let mut resume = |step| {
+            type_jobs.push(step);
+            Job::ResumeType
+        };
         match job {
             TypeJob::Start => {
-                jobs.push(Job::Type(TypeJob::AfterAttributes { start: self.at }));
+                jobs.push(resume(TypeJob::AfterAttributes { start: self.at }));
                 jobs.push(Job::DropAttributes);
                 jobs.push(Job::Attributes);
             }
@@ -177,7 +183,7 @@ impl Parser<'_> {
                             return Err(self.error("aggregate signing requires `packed`"));
                         }
                         self.expect("{")?;
-                        jobs.push(Job::Type(TypeJob::StructNext(Aggregate {
+                        jobs.push(resume(TypeJob::StructNext(Aggregate {
                             start,
                             union,
                             soft,
@@ -191,19 +197,19 @@ impl Parser<'_> {
                     "enum" => {
                         self.at += 1;
                         if self.eat("{") {
-                            jobs.push(Job::Type(TypeJob::EnumItem(Enumeration {
+                            jobs.push(resume(TypeJob::EnumItem(Enumeration {
                                 start,
                                 base: None,
                                 items: Vec::new(),
                             })));
                         } else {
-                            jobs.push(Job::Type(TypeJob::EnumBase { start }));
-                            jobs.push(Job::Type(TypeJob::Start));
+                            jobs.push(resume(TypeJob::EnumBase { start }));
+                            jobs.push(Job::StartType);
                         }
                     }
                     "type" if self.nth(1) == "(" => {
                         self.at += 2;
-                        jobs.push(Job::Type(TypeJob::TypeOf { start }));
+                        jobs.push(resume(TypeJob::TypeOf { start }));
                         jobs.push(Job::Expression(0));
                     }
                     "virtual" => {
@@ -211,7 +217,7 @@ impl Parser<'_> {
                         self.eat("interface");
                         let name = self.name()?;
                         if self.eat("#") {
-                            jobs.push(Job::Type(TypeJob::VirtualArguments { start, name }));
+                            jobs.push(resume(TypeJob::VirtualArguments { start, name }));
                             jobs.push(Job::Arguments);
                         } else {
                             let modport = if self.eat(".") {
@@ -219,7 +225,7 @@ impl Parser<'_> {
                             } else {
                                 None
                             };
-                            jobs.push(Job::Type(TypeJob::Finish {
+                            jobs.push(resume(TypeJob::Finish {
                                 start,
                                 kind: DataTypeKind::VirtualInterface {
                                     name,
@@ -237,7 +243,7 @@ impl Parser<'_> {
                         } else {
                             None
                         };
-                        jobs.push(Job::Type(TypeJob::Finish {
+                        jobs.push(resume(TypeJob::Finish {
                             start,
                             kind: DataTypeKind::Interface {
                                 name: None,
@@ -249,18 +255,18 @@ impl Parser<'_> {
                     word if builtin(word) => {
                         let word = word.to_owned();
                         self.at += 1;
-                        jobs.push(Job::Type(TypeJob::Finish {
+                        jobs.push(resume(TypeJob::Finish {
                             start,
                             kind: DataTypeKind::Builtin(word),
                             signed: None,
                         }));
                     }
-                    "signed" | "unsigned" | "[" => jobs.push(Job::Type(TypeJob::Finish {
+                    "signed" | "unsigned" | "[" => jobs.push(resume(TypeJob::Finish {
                         start,
                         kind: DataTypeKind::Implicit,
                         signed: None,
                     })),
-                    _ => jobs.push(Job::Type(TypeJob::Named {
+                    _ => jobs.push(resume(TypeJob::Named {
                         start,
                         path: Vec::new(),
                     })),
@@ -281,7 +287,7 @@ impl Parser<'_> {
                     }
                     signed
                 };
-                jobs.push(Job::Type(TypeJob::Packed {
+                jobs.push(resume(TypeJob::Packed {
                     start,
                     kind,
                     signed,
@@ -348,14 +354,14 @@ impl Parser<'_> {
             TypeJob::Named { start, mut path } => {
                 let name = self.type_name()?;
                 if self.eat("#") {
-                    jobs.push(Job::Type(TypeJob::NamedArguments { start, path, name }));
+                    jobs.push(resume(TypeJob::NamedArguments { start, path, name }));
                     jobs.push(Job::Arguments);
                 } else {
                     path.push(TypeSegment {
                         name,
                         arguments: None,
                     });
-                    jobs.push(Job::Type(TypeJob::NamedNext { start, path }));
+                    jobs.push(resume(TypeJob::NamedNext { start, path }));
                 }
             }
             TypeJob::NamedArguments {
@@ -365,11 +371,11 @@ impl Parser<'_> {
             } => {
                 let arguments = Some(values.pop().unwrap().arguments());
                 path.push(TypeSegment { name, arguments });
-                jobs.push(Job::Type(TypeJob::NamedNext { start, path }));
+                jobs.push(resume(TypeJob::NamedNext { start, path }));
             }
             TypeJob::NamedNext { start, mut path } => {
                 if self.eat("::") {
-                    jobs.push(Job::Type(TypeJob::Named { start, path }));
+                    jobs.push(resume(TypeJob::Named { start, path }));
                 } else {
                     let kind = if self.eat(".") {
                         if path.len() != 1 || path[0].arguments.is_some() {
@@ -382,7 +388,7 @@ impl Parser<'_> {
                     } else {
                         DataTypeKind::Named(path)
                     };
-                    jobs.push(Job::Type(TypeJob::Finish {
+                    jobs.push(resume(TypeJob::Finish {
                         start,
                         kind,
                         signed: None,
@@ -396,7 +402,7 @@ impl Parser<'_> {
                 } else {
                     None
                 };
-                jobs.push(Job::Type(TypeJob::Finish {
+                jobs.push(resume(TypeJob::Finish {
                     start,
                     kind: DataTypeKind::VirtualInterface {
                         name,
@@ -409,7 +415,7 @@ impl Parser<'_> {
             TypeJob::TypeOf { start } => {
                 let expression = values.pop().unwrap().expression();
                 self.expect(")")?;
-                jobs.push(Job::Type(TypeJob::Finish {
+                jobs.push(resume(TypeJob::Finish {
                     start,
                     kind: DataTypeKind::TypeOf(expression),
                     signed: None,
@@ -430,7 +436,7 @@ impl Parser<'_> {
                         fields,
                         ..
                     } = state;
-                    jobs.push(Job::Type(TypeJob::Finish {
+                    jobs.push(resume(TypeJob::Finish {
                         start,
                         kind: DataTypeKind::Struct {
                             union,
@@ -442,7 +448,7 @@ impl Parser<'_> {
                         signed,
                     }));
                 } else {
-                    jobs.push(Job::Type(TypeJob::FieldAfterAttributes(state)));
+                    jobs.push(resume(TypeJob::FieldAfterAttributes(state)));
                     jobs.push(Job::DropAttributes);
                     jobs.push(Job::Attributes);
                 }
@@ -455,16 +461,16 @@ impl Parser<'_> {
                 } else {
                     None
                 };
-                jobs.push(Job::Type(TypeJob::StructType(state)));
-                jobs.push(Job::Type(TypeJob::Start));
+                jobs.push(resume(TypeJob::StructType(state)));
+                jobs.push(Job::StartType);
             }
             TypeJob::StructType(state) => {
                 let data_type = values.pop().unwrap().data_type();
-                jobs.push(Job::Type(TypeJob::FieldStart { state, data_type }));
+                jobs.push(resume(TypeJob::FieldStart { state, data_type }));
             }
             TypeJob::FieldStart { state, data_type } => {
                 let name = self.name()?;
-                jobs.push(Job::Type(TypeJob::FieldDimensions {
+                jobs.push(resume(TypeJob::FieldDimensions {
                     state,
                     data_type,
                     name,
@@ -486,24 +492,24 @@ impl Parser<'_> {
                     default: None,
                 };
                 if self.eat("=") {
-                    jobs.push(Job::Type(TypeJob::FieldValue { state, field }));
+                    jobs.push(resume(TypeJob::FieldValue { state, field }));
                     jobs.push(Job::Expression(0));
                 } else {
-                    jobs.push(Job::Type(TypeJob::FieldNext { state, field }));
+                    jobs.push(resume(TypeJob::FieldNext { state, field }));
                 }
             }
             TypeJob::FieldValue { state, mut field } => {
                 field.default = Some(values.pop().unwrap().expression());
-                jobs.push(Job::Type(TypeJob::FieldNext { state, field }));
+                jobs.push(resume(TypeJob::FieldNext { state, field }));
             }
             TypeJob::FieldNext { mut state, field } => {
                 let data_type = field.data_type;
                 state.fields.push(field);
                 if self.eat(",") {
-                    jobs.push(Job::Type(TypeJob::FieldStart { state, data_type }));
+                    jobs.push(resume(TypeJob::FieldStart { state, data_type }));
                 } else {
                     self.expect(";")?;
-                    jobs.push(Job::Type(TypeJob::StructNext(state)));
+                    jobs.push(resume(TypeJob::StructNext(state)));
                 }
             }
             TypeJob::EnumBase { start } => {
@@ -516,7 +522,7 @@ impl Parser<'_> {
                 }
                 let base = Some(base);
                 self.expect("{")?;
-                jobs.push(Job::Type(TypeJob::EnumItem(Enumeration {
+                jobs.push(resume(TypeJob::EnumItem(Enumeration {
                     start,
                     base,
                     items: Vec::new(),
@@ -524,7 +530,7 @@ impl Parser<'_> {
             }
             TypeJob::EnumItem(state) => {
                 let name = self.name()?;
-                jobs.push(Job::Type(TypeJob::EnumDimensions { state, name }));
+                jobs.push(resume(TypeJob::EnumDimensions { state, name }));
                 jobs.push(Job::Dimensions(Vec::new()));
             }
             TypeJob::EnumDimensions { state, name } => {
@@ -542,22 +548,22 @@ impl Parser<'_> {
                     value: None,
                 };
                 if self.eat("=") {
-                    jobs.push(Job::Type(TypeJob::EnumValue { state, item }));
+                    jobs.push(resume(TypeJob::EnumValue { state, item }));
                     jobs.push(Job::Expression(0));
                 } else {
-                    jobs.push(Job::Type(TypeJob::EnumNext { state, item }));
+                    jobs.push(resume(TypeJob::EnumNext { state, item }));
                 }
             }
             TypeJob::EnumValue { state, mut item } => {
                 let value = values.pop().unwrap().expression();
                 self.validate_constant_operators(value)?;
                 item.value = Some(value);
-                jobs.push(Job::Type(TypeJob::EnumNext { state, item }));
+                jobs.push(resume(TypeJob::EnumNext { state, item }));
             }
             TypeJob::EnumNext { mut state, item } => {
                 self.enum_members(item, &mut state.items)?;
                 if self.eat("}") {
-                    jobs.push(Job::Type(TypeJob::Finish {
+                    jobs.push(resume(TypeJob::Finish {
                         start: state.start,
                         kind: DataTypeKind::Enum {
                             base: state.base,
@@ -567,7 +573,7 @@ impl Parser<'_> {
                     }));
                 } else {
                     self.expect(",")?;
-                    jobs.push(Job::Type(TypeJob::EnumItem(state)));
+                    jobs.push(resume(TypeJob::EnumItem(state)));
                 }
             }
         }

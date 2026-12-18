@@ -498,6 +498,17 @@ fn compiler_directives_and_numeric_forms_preserve_header_boundaries() {
 }
 
 #[test]
+fn expression_steps_have_bounded_inline_storage() {
+    // The expression worklist accepts one million continuations. A deep
+    // expression should not reserve a field or enum item per operator.
+    let bytes = std::mem::size_of::<expressions::Job>();
+    assert!(
+        bytes <= 12 * std::mem::size_of::<usize>(),
+        "expression step occupies {bytes} bytes"
+    );
+}
+
+#[test]
 fn deep_and_long_expressions_parse_clone_and_drop_on_the_default_stack() {
     let depth = 10_000;
     for expression in [
