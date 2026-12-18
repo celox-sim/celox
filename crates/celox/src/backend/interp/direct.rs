@@ -2807,6 +2807,54 @@ impl Eval<'_> {
     }
 }
 
+#[cfg(target_endian = "little")]
+#[test]
+fn bound_feedback_publishes_settled_values_and_keeps_observed_edges() {
+    let source = "`timescale 1ns/1ns
+        module Top(output wire [16:0] value,output bit [7:0] edges,output wire [79:0] downstream);
+            bit sel;
+            always #5 sel=~sel;
+            wire [7:0] a,b;
+            assign a=sel?b:8'h00;
+            assign b=sel?8'hff:a;
+            assign value={a,b,a!==b};
+            // Cross the small-plan threshold for the assignment cache.
+            for (genvar i=0; i<80; i++) begin : follow
+                wire x = a[i%8] ^ b[i%8];
+                assign downstream[i] = x;
+            end
+            always @(posedge a[0]) edges=edges+1'b1;
+        endmodule";
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(source, std::path::Path::new("bound_feedback.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_interpreter()
+    .unwrap();
+    let program = sim.simulator.backend.direct.as_ref().unwrap();
+    let bound = &program.cache.assignments;
+    assert!(program.feedback.iter().any(|group| {
+        group
+            .range
+            .clone()
+            .any(|i| bound.lane(i).is_some() || bound.observed_lane(i).is_some())
+    }));
+    let value = sim.signal("value");
+    let downstream = sim.signal("downstream");
+    let edges = sim.signal("edges");
+    for i in 0u64..16 {
+        sim.run_until(i * 5 + 1).unwrap();
+        let expected = if i % 2 == 1 { 0x1fffeu32 } else { 0 };
+        assert_eq!(sim.get_four_state(value), (expected.into(), 0u8.into()));
+        assert_eq!(sim.get_four_state(downstream), (0u8.into(), 0u8.into()));
+        assert_eq!(
+            sim.get_four_state(edges),
+            (i.div_ceil(2).into(), 0u8.into())
+        );
+    }
+}
+
 impl Program {
     fn initialize(&mut self, backend: &mut InterpBackend) -> Exec {
         let mut eval = Eval {
@@ -2966,7 +3014,14 @@ impl Program {
                 };
                 #[cfg(not(hotspot_jit))]
                 let compiled: Option<Exec> = None;
-                compiled.unwrap_or_else(|| eval.settle(&self.comb, group))?;
+                compiled.unwrap_or_else(|| {
+                    eval.settle(
+                        &self.comb,
+                        group,
+                        #[cfg(target_endian = "little")]
+                        &mut self.cache.assignments,
+                    )
+                })?;
                 if indexed {
                     self.cache
                         .completed_group(group.range.clone(), eval.backend);
@@ -3096,11 +3151,23 @@ impl Eval<'_> {
         SampledValue::Wide(self.read(i))
     }
 
-    fn settle(&mut self, body: &[Stmt], group: &celox_frontend_core::direct::Feedback) -> Exec {
+    fn settle(
+        &mut self,
+        body: &[Stmt],
+        group: &celox_frontend_core::direct::Feedback,
+        #[cfg(target_endian = "little")] assignments: &mut scalar::Assignments,
+    ) -> Exec {
         let mut state = FeedbackState::default();
         state.start(self, &group.signals);
         loop {
             for i in group.range.clone() {
+                // Bound expressions can write the intermediate image, including
+                // observer edges. Publish changes to dependents only once the
+                // whole component converges. Sensitive drivers never bind.
+                #[cfg(target_endian = "little")]
+                if assignments.run(i, self) {
+                    continue;
+                }
                 self.combinational(i, &body[i])?;
             }
             if !state.repeat(self, &group.signals)? {
