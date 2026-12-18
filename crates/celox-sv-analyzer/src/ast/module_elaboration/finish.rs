@@ -3,6 +3,18 @@
 use super::*;
 
 impl ScopeElaboration<'_> {
+    // A package or interface consumer also binds the processes of the
+    // scope. A foreign class specialization takes the caller's declarations
+    // and methods. Its caller already owns the only copy of its processes
+    // needed for execution (see `classes::foreign::hand_over`).
+    fn exported_processes<T: Clone>(&self, processes: &[T]) -> Vec<T> {
+        if self.exports == Exports::All {
+            processes.to_vec()
+        } else {
+            Vec::new()
+        }
+    }
+
     /// The symbols of a package, or of a scope that exports them, for the scopes
     /// that use it.
     pub(super) fn symbols(
@@ -23,13 +35,13 @@ impl ScopeElaboration<'_> {
                 });
             }
         }
-        if self.is_package || self.export_symbols {
+        if self.exports != Exports::None {
             self.packed_dimensions.constant_types.extend(
                 classes::specializations::export_constant_types(syntax_tree, session),
             );
         }
         // A package keeps its symbols for the scopes that use it.
-        (self.is_package || self.export_symbols).then(|| scope::ScopeSymbols {
+        (self.exports != Exports::None).then(|| scope::ScopeSymbols {
             unit: None,
             package_scopes: self.imported.package_scopes.clone(),
             design_subroutines: self.imported.design_subroutines.clone(),
@@ -99,9 +111,9 @@ impl ScopeElaboration<'_> {
             signals: self.signals.clone(),
             ports: Vec::new(),
             state_signals: Vec::new(),
-            initial_processes: self.initial_processes.clone(),
-            comb_processes: self.comb_processes.clone(),
-            ff_processes: self.ff_processes.clone(),
+            initial_processes: self.exported_processes(&self.initial_processes),
+            comb_processes: self.exported_processes(&self.comb_processes),
+            ff_processes: self.exported_processes(&self.ff_processes),
             aliases: self.imported.aliases.clone(),
             interface_members: self.imported.interface_members.clone(),
             // A scope exports no other instance's parameters either.
@@ -195,7 +207,7 @@ impl ScopeElaboration<'_> {
     /// design that uses a variable of the package, also of one that
     /// constructs no covergroup.
     pub(super) fn drop_unreached_covergroup_subroutines(&mut self) {
-        if !(self.is_package || self.export_symbols)
+        if self.exports == Exports::None
             || !self
                 .subroutines
                 .iter()
