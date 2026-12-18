@@ -88,6 +88,63 @@ impl std::hash::Hash for AggregateDeclaration {
     }
 }
 
+/// A declaration, its uses in expressions and the types built from
+/// its dimensions usually have identical members. Share the list across
+/// these shapes, copying it only to rename or specialize its contents.
+/// Scalars and arrays of scalars need no allocation.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub(super) struct Members(Option<Arc<Vec<PackedMember>>>);
+
+impl std::ops::Deref for Members {
+    type Target = [PackedMember];
+
+    fn deref(&self) -> &Self::Target {
+        self.0.as_deref().map_or(&[], Vec::as_slice)
+    }
+}
+
+impl std::ops::DerefMut for Members {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match &mut self.0 {
+            Some(members) => Arc::make_mut(members).as_mut_slice(),
+            None => &mut [],
+        }
+    }
+}
+
+impl From<Vec<PackedMember>> for Members {
+    fn from(members: Vec<PackedMember>) -> Self {
+        Self((!members.is_empty()).then(|| Arc::new(members)))
+    }
+}
+
+impl FromIterator<PackedMember> for Members {
+    fn from_iter<T: IntoIterator<Item = PackedMember>>(iter: T) -> Self {
+        iter.into_iter().collect::<Vec<_>>().into()
+    }
+}
+
+impl IntoIterator for Members {
+    type Item = PackedMember;
+    type IntoIter = std::vec::IntoIter<PackedMember>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0
+            .map(Arc::unwrap_or_clone)
+            .unwrap_or_default()
+            .into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a Members {
+    type Item = &'a PackedMember;
+    type IntoIter = std::slice::Iter<'a, PackedMember>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct PackedMember {
     /// The declaration of the aggregate that has the member.
@@ -100,6 +157,14 @@ pub(super) struct PackedMember {
     /// other members (IEEE 1800-2023 7.3.1).
     in_union: bool,
     r#type: Type,
+}
+
+impl generate::CallSites for Members {
+    fn call_sites(&self, visit: &mut dyn FnMut(usize)) {
+        for member in self {
+            member.call_sites(visit);
+        }
+    }
 }
 
 impl generate::CallSites for PackedMember {

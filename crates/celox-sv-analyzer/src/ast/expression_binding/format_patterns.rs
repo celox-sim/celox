@@ -408,7 +408,7 @@ fn packed_members(
     session: &mut Session,
     id: ExprId,
     dimensions: &PackedDimensions,
-) -> Converted<Option<Vec<packed_structs::PackedMember>>> {
+) -> Converted<Option<packed_structs::Members>> {
     let native = tree.declarations();
     let id = ungroup(id, native);
     match &native.expression(id).kind {

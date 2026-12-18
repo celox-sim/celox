@@ -100,7 +100,7 @@ fn indexed_member_in(
 ) -> Option<(usize, Type)> {
     let constant =
         |expr: &ConstExpr| eval_ast_const_expr(&tree.functions, expr, &dimensions.const_env);
-    let mut members = root.members.as_slice();
+    let mut members = &root.members[..];
     let mut offset = 0usize;
     let mut selected = None;
     for component in path {
@@ -180,7 +180,7 @@ fn indexed_component(component: &str) -> Option<(&str, Vec<i128>)> {
 /// The offset and type of member path `path` in a packed structure of
 /// `root`'s element type.
 fn member_in<'a>(root: &'a VariableDimensions, path: &[String]) -> Option<(usize, &'a Type)> {
-    let mut members = root.members.as_slice();
+    let mut members = &root.members[..];
     let mut offset = 0usize;
     let mut selected = None;
     for name in path {
@@ -837,7 +837,7 @@ pub(in crate::ast) fn element_member<'a>(
     let root = dimensions
         .get(name)
         .ok_or_else(|| unsupported(format!("structure member `{}`", path())))?;
-    let mut level = root.members.as_slice();
+    let mut level = &root.members[..];
     for member in members {
         let Some(member) = level.iter().find(|candidate| &candidate.name == member) else {
             break;

@@ -3,6 +3,21 @@ use std::path::Path;
 use crate::{analyze_source, ir};
 
 #[test]
+fn copying_a_packed_layout_shares_members_until_renamed() {
+    use super::{AggregateDeclaration, PackedMember, Type};
+    let mut first = Type::implicit();
+    let owner = AggregateDeclaration::new("packet".into(), Some("struct"), None);
+    let field = PackedMember::storage_member(owner.into(), "field".into(), 0, Type::implicit());
+    first.members = std::iter::once(field).collect();
+    let mut second = Type::implicit().with_members_of(&first);
+    assert!(std::ptr::eq(&first.members[0], &second.members[0]));
+    second.members[0].name = "renamed".into();
+    assert_eq!(first.members[0].name, "field");
+    assert_eq!(second.members[0].name, "renamed");
+    assert_ne!(first, second);
+}
+
+#[test]
 fn preserves_layout_signedness_and_state_kind() {
     let ir = analyze_source(
         r#"
