@@ -37,6 +37,19 @@ const HOT_COST: Duration = Duration::from_millis(2);
 const DIRECT_REUSE_CALLS: u64 = 32;
 const LARGE_PROCESS_ACTIONS: usize = 64;
 
+// A slot in a multi-megabyte scheduler can run much more code than
+// a slot in a small design. Use the published image, including private
+// callees, as an estimate without revisiting the input program.
+fn direct_upgrade_slots(image_bytes: usize) -> u64 {
+    if cfg!(all(target_arch = "x86_64", not(feature = "arm64-codegen")))
+        && image_bytes >= 4 * 1024 * 1024
+    {
+        16 * 1024
+    } else {
+        128 * 1024
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum EntryKey {
     Comb,
@@ -1007,8 +1020,8 @@ impl HotspotRuntime {
                             tracing::debug!(key = ?completed.key, elapsed = ?completed.elapsed,
                                 bytes = code.native().code_size, replaced_bytes = replaced,
                                 "hotspot entry published");
-                            self.stats.code_bytes =
-                                self.stats.code_bytes - replaced + code.native().code_size;
+                            let image_bytes = code.native().code_size;
+                            self.stats.code_bytes = self.stats.code_bytes - replaced + image_bytes;
                             if entry.code.is_none() {
                                 self.stats.compiled_entries += 1;
                             }
@@ -1031,7 +1044,8 @@ impl HotspotRuntime {
                                     {
                                         if self.standalone_scheduler {
                                             // Short runs should only pay for one compiler pass.
-                                            self.upgrade_after_slots = Some(128 * 1024);
+                                            self.upgrade_after_slots =
+                                                Some(direct_upgrade_slots(image_bytes));
                                             self.scheduler_program = Some(program);
                                         } else {
                                             self.prepare_scheduler_stage(program, None);
@@ -1343,6 +1357,16 @@ mod tests {
     use super::*;
     use crate::{Simulator, backend::SimBackend};
     use num_bigint::BigUint;
+
+    #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
+    #[test]
+    fn large_scheduler_images_promote_after_fewer_native_slots() {
+        let boundary = 4 * 1024 * 1024;
+        assert_eq!(direct_upgrade_slots(0), 128 * 1024);
+        assert_eq!(direct_upgrade_slots(boundary - 1), 128 * 1024);
+        assert_eq!(direct_upgrade_slots(boundary), 16 * 1024);
+        assert_eq!(direct_upgrade_slots(MAX_CODE_BYTES), 16 * 1024);
+    }
 
     #[test]
     fn sparse_driver_warmup_scales_with_the_number_of_candidates() {
