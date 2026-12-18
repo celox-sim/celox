@@ -100,11 +100,12 @@ fn error_code(error: InterpError) -> SimulatorErrorCode {
 }
 
 fn low_mask(bits: usize) -> BigUint {
-    if bits == 0 {
-        BigUint::zero()
-    } else {
-        (BigUint::from(1u8) << bits) - 1u8
+    if bits <= 64 {
+        return BigUint::from(narrow_mask(bits));
     }
+    let mut limit = BigUint::zero();
+    limit.set_bit(bits as u64, true);
+    limit - 1u8
 }
 
 fn narrow_mask(bits: usize) -> u64 {
