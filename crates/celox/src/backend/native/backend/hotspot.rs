@@ -25,11 +25,19 @@ impl PreparedHotspotScheduler {
         inline_budget: Option<usize>,
         share_comb: bool,
     ) -> Result<Self, SimulatorError> {
+        let outline_budget = crate::scheduler::scheduler_inline_budget(
+            inline_budget,
+            share_comb,
+            program
+                .sir
+                .units()
+                .map(|u| u.blocks.values().map(|b| b.instructions.len()).sum()),
+        );
         let crate::scheduler::HotspotScheduler {
             mut unit,
             callees: outlined,
             budgeted,
-        } = crate::scheduler::hotspot_scheduler(&program, inline_budget, Some(cancel)).map_err(
+        } = crate::scheduler::hotspot_scheduler(&program, outline_budget, Some(cancel)).map_err(
             |error| {
                 if cancel.is_cancelled() {
                     crate::backend::compile_cancel::cancelled_error()
@@ -80,7 +88,9 @@ impl PreparedHotspotScheduler {
                 .map(|block| block.instructions.len())
                 .sum::<usize>()
                 >= 4096;
-        let budgeted = budgeted || native.baseline;
+        // An optimizing pass can keep a finite inlining budget. Only
+        // the initial image should request a subsequent compilation.
+        let budgeted = inline_budget.is_some() && (budgeted || native.baseline);
         native.native_tick_loop = false;
         let unit = prepare_merged_sir(
             &[&unit],
