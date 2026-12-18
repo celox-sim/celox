@@ -2143,7 +2143,10 @@ pub(crate) fn parse_small_bits(value: &str) -> Option<(u128, usize, bool)> {
         _ => return None,
     };
     let digits = &based[1..];
-    if digits.is_empty() || !digits.bytes().all(|byte| (byte as char).is_digit(radix)) {
+    // from_str_radix checks the digits up to the first overflow. Avoid
+    // scanning an entire wide literal before taking the BigUint path.
+    // A leading plus is valid for Rust integers but not for these digits.
+    if digits.starts_with('+') {
         return None;
     }
     let value = u128::from_str_radix(digits, radix).ok()?;
@@ -2425,6 +2428,18 @@ fn parse_based_literal(size: &str, based: &str) -> Option<IntegralLiteral> {
 }
 
 fn parse_based_decimal_digits(digits: &str) -> Option<IntegralLiteral> {
+    // Packed constants can have thousands of decimal digits. Let BigUint
+    // accumulate those in word-sized chunks. Checking the digits first
+    // also keeps a leading sign out of the based number grammar.
+    if digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        let value = digits.parse::<BigUint>().ok()?;
+        return Some(IntegralLiteral {
+            width: value.bits().max(1) as usize,
+            signed: false,
+            value,
+            mask: BigUint::default(),
+        });
+    }
     let mut value = BigUint::default();
     let mut mask = BigUint::default();
     for ch in digits.chars() {
@@ -3390,6 +3405,32 @@ mod literal_tests {
         assert!(!lit.signed);
         assert_eq!(lit.value, BigUint::from(0xffu32));
         assert_eq!(lit.mask, BigUint::default());
+    }
+
+    #[test]
+    fn parses_wide_based_decimal_constants_before_resizing() {
+        let value = (BigUint::from(1u8) << 2687usize) + 12345u32;
+        let parsed = parse_integral_literal(&format!("2688'sd{value}")).unwrap();
+        assert_eq!(parsed.width, 2688);
+        assert!(parsed.signed);
+        assert_eq!(parsed.value, value);
+        assert_eq!(parsed.mask, BigUint::default());
+        let narrowed = parse_integral_literal(&format!("16'd{value}")).unwrap();
+        assert_eq!(narrowed.value, BigUint::from(12345u32));
+        assert!(!narrowed.signed);
+        assert!(parse_integral_literal(&format!("2688'd+{value}")).is_none());
+        for literal in ["16'd+1", "4'b-0", "4'o8", "4'h+f", "16'd"] {
+            assert!(parse_integral_literal(literal).is_none(), "{literal}");
+        }
+        assert_eq!(
+            parse_integral_literal(&format!(" 2_688'sD0_{value} ")).unwrap(),
+            parsed,
+        );
+        for ch in ['x', 'z', '?'] {
+            let unknown = parse_integral_literal(&format!("256'd{ch}")).unwrap();
+            assert_eq!(unknown.mask.bits(), 256);
+            assert_eq!(unknown.value.bits(), if ch == 'x' { 256 } else { 0 });
+        }
     }
 
     #[test]
