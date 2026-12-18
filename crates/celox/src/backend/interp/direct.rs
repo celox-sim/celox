@@ -32,20 +32,111 @@ use celox_frontend_core::direct::{Action, Expr, Input, Op, Plan, Process, Sample
 use celox_state_layout::{LayoutInput, LayoutSource, MemoryLayoutMode, StateObjectLayout};
 use observer::Observer;
 
+#[test]
+fn direct_casts_preserve_each_sign_plane_and_truncate_dirty_mux_arms() {
+    let ones = |n: usize| (BigUint::from(1u8) << n) - 1u8;
+    let source = [0, 1, 7, 32, 63, 64, 65, 127, 128, 129, 1025, 4097];
+    for width in source {
+        assert_eq!(low_mask(width), ones(width));
+        for from in source {
+            for signed in [false, true] {
+                let cast = Expr {
+                    width,
+                    signed,
+                    op: Op::Read(0),
+                };
+                let extend = |sign: bool| {
+                    let bits = if sign {
+                        ones(from)
+                    } else {
+                        ones(from.saturating_sub(1))
+                    };
+                    if signed && sign && from != 0 && width > from {
+                        ones(width)
+                    } else {
+                        bits & ones(width)
+                    }
+                };
+                for (data, mask) in [(false, false), (true, false), (false, true), (true, true)] {
+                    let plane = |sign: bool| {
+                        if sign {
+                            ones(from)
+                        } else {
+                            ones(from.saturating_sub(1))
+                        }
+                    };
+                    let value = SIRValue::new_four_state(plane(data), plane(mask));
+                    let expected = SIRValue::new_four_state(extend(data), extend(mask));
+                    assert_eq!(resize_direct(value.clone(), from, &cast), expected);
+                    let known =
+                        crate::interpreter::eval_mux(&SIRValue::new(1u8), &value, &value, 1, width);
+                    assert_eq!(truncate_direct(value, width), known);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn direct_wide_mux_preserves_z_only_on_unambiguous_selection() {
+    let source = "module Top(input logic [128:0] c,a,b,output wire [128:0] y);
+                    assign y=c?a:b;
+                endmodule";
+    let mut sim = crate::Simulator::from_sv_sources(
+        vec![(source, std::path::Path::new("wide_choice.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_interpreter()
+    .unwrap();
+    let top = BigUint::from(1u8) << 128usize;
+    let lo = BigUint::from(1u8);
+    let zero = BigUint::zero();
+    let (a, b, c, y) = (
+        sim.signal("a"),
+        sim.signal("b"),
+        sim.signal("c"),
+        sim.signal("y"),
+    );
+    sim.set_four_state(a, top.clone(), lo.clone());
+    sim.set_four_state(b, zero.clone(), lo.clone());
+    for (data, mask, expected, unknown) in [
+        (&zero, &zero, zero.clone(), lo.clone()),
+        (&top, &zero, top.clone(), lo.clone()),
+        (&top, &lo, top.clone(), lo.clone()),
+        (&zero, &lo, &top | &lo, &top | &lo),
+    ] {
+        sim.set_four_state(c, data.clone(), mask.clone());
+        assert_eq!(sim.get_four_state(y), (expected, unknown));
+    }
+}
+
 // A direct identity cast records the extension on the result. In
 // particular, repeating one unsigned bit sign-extends both planes before
 // the enclosing expression applies its own sizing.
 fn resize_direct(mut value: SIRValue, from: usize, cast: &Expr) -> SIRValue {
+    if cast.width < from {
+        return truncate_direct(value, cast.width);
+    }
     if cast.signed && from > 0 && cast.width > from {
-        let high = low_mask(cast.width) ^ low_mask(from);
-        if value.payload.bit(from as u64 - 1) {
-            value.payload |= &high;
+        let sign = value.payload.bit(from as u64 - 1);
+        let unknown = value.mask.bit(from as u64 - 1);
+        if sign || unknown {
+            let high = low_mask(cast.width - from) << from;
+            if sign {
+                value.payload |= &high;
+            }
+            if unknown {
+                value.mask |= high;
+            }
         }
-        if value.mask.bit(from as u64 - 1) {
-            value.mask |= high;
-        }
-    } else if cast.width < from {
-        let mask = low_mask(cast.width);
+    }
+    value
+}
+
+fn truncate_direct(mut value: SIRValue, width: usize) -> SIRValue {
+    if value.payload.bits().max(value.mask.bits()) > width as u64 {
+        let mask = low_mask(width);
         value.payload &= &mask;
         value.mask &= mask;
     }
@@ -2141,12 +2232,16 @@ impl Eval<'_> {
             }
             Op::Mux(c, a, b) => {
                 let condition = self.expr(c)?;
-                if crate::interpreter::logic_truth(&condition, c.width) {
-                    let value = self.expr(a)?;
-                    eval_mux(&condition, &value, &value, c.width, w)
-                } else if condition.mask.is_zero() {
-                    let value = self.expr(b)?;
-                    eval_mux(&condition, &value, &value, c.width, w)
+                // A known choice evaluates one arm. Its owned planes only
+                // need truncation, including when they contain Z bits.
+                if condition.mask.is_zero() {
+                    let set = condition
+                        .payload
+                        .trailing_zeros()
+                        .is_some_and(|bit| bit < c.width as u64);
+                    truncate_direct(self.expr(if set { a } else { b })?, w)
+                } else if crate::interpreter::logic_truth(&condition, c.width) {
+                    truncate_direct(self.expr(a)?, w)
                 } else {
                     // An ambiguous integral conditional maps even shared Z
                     // bits to X (IEEE 1800-2023, Table 11-20).
@@ -2162,9 +2257,10 @@ impl Eval<'_> {
                 {
                     return Ok(part);
                 }
-                let a = self.expr(a)?;
-                let mask = low_mask(w);
-                SIRValue::new_four_state((a.payload >> *lsb) & &mask, (a.mask >> *lsb) & mask)
+                let mut value = self.expr(a)?;
+                value.payload >>= *lsb;
+                value.mask >>= *lsb;
+                truncate_direct(value, w)
             }
             Op::Slice(a, lsb) => {
                 let window = self.window(lsb, a.width, w)?;
