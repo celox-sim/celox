@@ -252,52 +252,10 @@ fn publish(
                 .with_force_control(signal.force_role())
             })
             .collect();
-        let instances = module
-            .instances()
-            .iter()
-            .map(|instance| {
-                ir::Instance::new(
-                    instance.module_name().to_string(),
-                    instance.name().to_string(),
-                    instance.parameter_names().to_vec(),
-                    instance
-                        .parameter_overrides()
-                        .iter()
-                        .map(|parameter| {
-                            ir::ParameterOverride::new(
-                                parameter.name().to_string(),
-                                parameter.value().cloned(),
-                                parameter.bound_type().cloned(),
-                                parameter.bound_pattern().cloned(),
-                            )
-                        })
-                        .collect(),
-                    instance.condition().cloned(),
-                    instance.port_names().to_vec(),
-                    instance
-                        .port_connections()
-                        .iter()
-                        .map(|connection| {
-                            let mut port = ir::PortConnection::new(
-                                connection.formal().to_string(),
-                                connection.actual().to_string(),
-                                connection.actual_expr().cloned().map(Into::into),
-                                connection.bound_pattern().cloned(),
-                                connection.array_assignment_operand().cloned(),
-                            );
-                            port.union_actual = connection.union_actual;
-                            port
-                        })
-                        .collect(),
-                    instance.array_range(),
-                )
-                .with_defparams(instance.defparams.clone())
-                .with_interface_actuals(instance.interface_actuals().to_vec())
-            })
-            .collect();
+        // Reachability still needs the connections. Once known, the IR can
+        // own the instances and executable bodies of this module.
         let reached = prune.then(|| module.reached_code());
-        // The source module is consumed: its bodies move into the IR instead
-        // of being copied.
+        let instances = module.take_instances();
         let bodies = module.take_bodies();
         let comb_processes = bodies.comb_processes.into_iter().map(Into::into).collect();
         let ff_processes = bodies.ff_processes.into_iter().map(Into::into).collect();
@@ -347,6 +305,41 @@ fn publish(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn publication_reuses_instance_and_connection_storage() {
+        let code = "module Child #(parameter int Width = 1) (input logic [Width-1:0] data);
+                    endmodule
+                    module Top(input logic [7:0] bus);
+                        Child #(.Width(8)) child(.data(bus));
+                    endmodule";
+        let tree =
+            crate::source_tree::parse_source(code, std::path::Path::new("instance.sv")).unwrap();
+        let source = crate::ast::Source::from_syntax(&tree).unwrap();
+        let child = &source
+            .modules()
+            .iter()
+            .find(|m| m.name() == "Top")
+            .unwrap()
+            .instances()[0];
+        let name = child.name().as_ptr();
+        let parameter = child.parameter_overrides()[0].name().as_ptr();
+        let actual = child.port_connections()[0].actual().as_ptr();
+
+        let ir = super::analyze_source(source).unwrap();
+        let child = &ir
+            .modules()
+            .iter()
+            .find(|m| m.name() == "Top")
+            .unwrap()
+            .instances()[0];
+        assert_eq!(child.name(), "child");
+        assert_eq!(child.parameter_overrides()[0].name(), "Width");
+        assert_eq!(child.port_connections()[0].actual(), "bus");
+        assert_eq!(child.name().as_ptr(), name);
+        assert_eq!(child.parameter_overrides()[0].name().as_ptr(), parameter);
+        assert_eq!(child.port_connections()[0].actual().as_ptr(), actual);
+    }
+
     #[test]
     fn modules_carry_only_the_code_they_reach() {
         // `Top` runs `C::used`, which calls `C::helper`; nothing calls

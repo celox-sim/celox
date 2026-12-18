@@ -81,6 +81,13 @@ impl Module {
         &self.instances
     }
 
+    pub(crate) fn take_instances(&mut self) -> Vec<crate::ir::Instance> {
+        std::mem::take(&mut self.instances)
+            .into_iter()
+            .map(Instance::into_ir)
+            .collect()
+    }
+
     pub fn assignments(&self) -> &[Assignment] {
         self.assignments.get(
             self.comb_processes
