@@ -689,6 +689,7 @@ struct Scope {
     literals: SharedMap<Expr>,
     // An iteration inherits its surrounding declarations until it binds one of its own.
     parameters: Arc<Vec<Parameter>>,
+    dimension_source: std::sync::Weak<Vec<Parameter>>,
     parameter_dimensions: Arc<VariablePackedDimensions>,
     qualified_types: SharedAliases,
     constant_types: SharedMap<semantic_types::ConstantType>,
@@ -698,6 +699,29 @@ struct Scope {
 }
 
 impl Scope {
+    // Each iteration starts with its parent's declarations. Only a real
+    // shadowing declaration should detach this list and its packed shapes.
+    fn hide_parameter(&mut self, name: &str) {
+        if self
+            .parameters
+            .iter()
+            .any(|parameter| parameter.name() == name)
+        {
+            Arc::make_mut(&mut self.parameters).retain(|p| p.name() != name);
+        }
+    }
+
+    fn refresh_parameter_dimensions(&mut self) {
+        // Arc::make_mut detaches weak pointers even for a single owner.
+        // A matching identity therefore covers the exact declaration list
+        // used for the snapshot, including types of shadowed parameters.
+        let source = Arc::downgrade(&self.parameters);
+        if !self.dimension_source.ptr_eq(&source) {
+            self.parameter_dimensions = Arc::new(parameter_packed_dimensions(&self.parameters));
+            self.dimension_source = source;
+        }
+    }
+
     fn type_aliases<'m>(&self, aliases: &'m TypeAliases) -> Cow<'m, TypeAliases> {
         if self.qualified_types.is_empty() {
             return self.block_imports().type_aliases(aliases);
@@ -871,14 +895,14 @@ fn elaborate(
     };
     // Numeric values and their type markers are already carried by `env`.
     literals.retain(|name, _| !env.contains_key(name));
-    let scope = Scope {
+    let mut scope = Scope {
         imported: scope::imported(tree),
         env: env.clone().into(),
         literals: literals.into(),
-        parameter_dimensions: Arc::new(parameter_packed_dimensions(&parameters)),
         parameters: Arc::new(parameters),
         ..Scope::default()
     };
+    scope.refresh_parameter_dimensions();
     let mut elaborator = Elaborator {
         tree: tree.clone(),
         session,
@@ -983,11 +1007,7 @@ impl<'a> Elaborator<'a, '_> {
         // A select of a parameter names indices of its declared range,
         // which may be ascending (IEEE 1800-2023 7.4.1, 11.5.1).
         let mut parameters = PackedDimensions::new(
-            scope
-                .parameter_dimensions
-                .iter()
-                .map(|(name, dimensions)| (name.clone(), dimensions.clone()))
-                .collect::<HashMap<_, _>>(),
+            Arc::clone(&scope.parameter_dimensions),
             &scope.env,
             &*self.aliases,
         );
@@ -1306,7 +1326,7 @@ impl<'a> Elaborator<'a, '_> {
                     scope.env.remove(&key);
                 }
                 scope.literals.remove(&name);
-                Arc::make_mut(&mut scope.parameters).retain(|parameter| parameter.name() != name);
+                scope.hide_parameter(&name);
                 scope.names.remove(&name);
                 Arc::make_mut(&mut scope.shadowed).insert(name.clone());
                 pending.push((name, *id, dependencies, single));
@@ -1500,7 +1520,7 @@ impl<'a> Elaborator<'a, '_> {
             }
             order.complete(index);
         }
-        scope.parameter_dimensions = Arc::new(parameter_packed_dimensions(&scope.parameters));
+        scope.refresh_parameter_dimensions();
         for parameter in scope
             .parameters
             .iter()
@@ -1857,8 +1877,7 @@ impl<'a> Elaborator<'a, '_> {
                 }
                 scope.literals.remove(&signal.name);
                 Arc::make_mut(&mut scope.shadowed).insert(signal.name.clone());
-                Arc::make_mut(&mut scope.parameters)
-                    .retain(|parameter| parameter.name() != signal.name);
+                scope.hide_parameter(&signal.name);
                 scope.names.insert(
                     signal.name.clone(),
                     format!("{}.{}", scope.path, scope_component(&signal.name)),
@@ -1981,7 +2000,7 @@ fn bind_import(scope: &mut Scope, name: &str, target: &str, session: &mut Sessio
             scope.literals.remove(name);
         }
     }
-    Arc::make_mut(&mut scope.parameters).retain(|parameter| parameter.name() != name);
+    scope.hide_parameter(name);
     // Keep the imported binding's shape and four-state literal as well as its
     // numeric markers. Later localparam selections must use this block's
     // import, which can shadow a module import with different declared bounds.

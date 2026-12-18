@@ -541,11 +541,8 @@ impl<'a, 'b> Elaborator<'a, 'b> {
         iteration.env.insert(parameter_rank_marker(&name), 1);
         iteration.names.remove(&name);
         Arc::make_mut(&mut iteration.shadowed).insert(name.clone());
-        if iteration.parameters.iter().any(|p| p.name() == name) {
-            Arc::make_mut(&mut iteration.parameters).retain(|p| p.name() != name);
-        }
-        iteration.parameter_dimensions =
-            Arc::new(parameter_packed_dimensions(&iteration.parameters));
+        iteration.hide_parameter(&name);
+        iteration.refresh_parameter_dimensions();
         iteration.literals.remove(&name);
         Arc::new(iteration)
     }

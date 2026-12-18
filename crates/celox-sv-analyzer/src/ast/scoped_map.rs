@@ -26,8 +26,14 @@ impl<V> Default for ScopedMap<V> {
 
 impl<V> From<HashMap<String, V>> for ScopedMap<V> {
     fn from(base: HashMap<String, V>) -> Self {
+        Self::from(Arc::new(base))
+    }
+}
+
+impl<V> From<Arc<HashMap<String, V>>> for ScopedMap<V> {
+    fn from(base: Arc<HashMap<String, V>>) -> Self {
         Self {
-            base: Arc::new(base),
+            base,
             overlay: Arc::default(),
         }
     }
@@ -171,6 +177,25 @@ impl Signedness for ScopedMap<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generated_bindings_share_the_source_table_until_shadowed() {
+        let bindings = Arc::new(HashMap::from_iter([
+            ("N".to_owned(), 5),
+            ("M".to_owned(), 8),
+        ]));
+        let mut scope = ScopedMap::from(Arc::clone(&bindings));
+        assert!(
+            Arc::ptr_eq(&bindings, &scope.base),
+            "reuse generate bindings"
+        );
+        assert_eq!(scope.insert("N".into(), 2), Some(5));
+        assert_eq!(scope.remove("M"), Some(8));
+        assert_eq!(scope.get("N"), Some(&2));
+        assert_eq!(scope.get("M"), None);
+        assert_eq!(bindings["N"], 5);
+        assert_eq!(bindings["M"], 8);
+    }
 
     #[test]
     fn scopes_shadow_remove_and_restore_without_changing_siblings() {
