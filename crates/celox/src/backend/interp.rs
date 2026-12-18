@@ -2314,6 +2314,18 @@ impl InterpBackend {
         }
     }
 
+    #[cfg(all(
+        test,
+        target_os = "linux",
+        target_arch = "x86_64",
+        not(feature = "arm64-codegen")
+    ))]
+    pub(crate) fn scheduler_image_for_test(
+        &self,
+    ) -> std::sync::Weak<super::native::backend::HotspotCode> {
+        self.hotspots.as_ref().unwrap().scheduler_image_for_test()
+    }
+
     /// Generate the first scheduler stage with this inline budget.
     #[cfg(all(test, target_arch = "x86_64", not(feature = "arm64-codegen")))]
     pub(crate) fn set_hotspot_inline_budget_for_test(&mut self, budget: usize) {
