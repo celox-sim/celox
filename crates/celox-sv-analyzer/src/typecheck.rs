@@ -363,8 +363,12 @@ pub(crate) fn eval_const_expr_in_env_budgeted(
         ConstExpr::Binary { left, op, right } => {
             // Numeric declaration bounds need the same short-circuiting as
             // four-state generate conditions (11.3.5, 6.20.7).
+            // A failed lookup has already tried both literal and numeric
+            // evaluation. Retrying the left subtree doubles the work per
+            // level. A four-state X/Z is still a value: the other operand
+            // can determine the result (X && 0, X || 1).
             if matches!(op, BinaryOp::LogicAnd | BinaryOp::LogicOr)
-                && let Some(Some(truth)) = eval_const_truth(left, constants, budget)
+                && let Some(truth) = eval_const_truth(left, constants, budget)?
             {
                 if (*op == BinaryOp::LogicAnd && !truth) || (*op == BinaryOp::LogicOr && truth) {
                     return Some(i128::from(truth));
@@ -2662,6 +2666,47 @@ mod literal_tests {
             None
         );
         assert_eq!(LITERAL_EVALUATIONS.with(|count| count.get()), 0);
+    }
+
+    #[test]
+    fn unresolved_logical_chains_do_not_retry_the_left_operand() {
+        let binary = |left, op, right| ConstExpr::Binary {
+            left: Box::new(left),
+            op,
+            right: Box::new(right),
+        };
+        let literal = |text: &str| ConstExpr::Literal(text.into());
+        let missing = || ConstExpr::Ident("runtime_input".into());
+        let env = ConstEnv::default();
+        for (op, neutral, decisive) in [
+            (BinaryOp::LogicAnd, "1", "0"),
+            (BinaryOp::LogicOr, "0", "1"),
+        ] {
+            let mut chain = binary(missing(), BinaryOp::Eq, literal("9"));
+            for _ in 0..14 {
+                chain = binary(chain, op, literal(neutral));
+            }
+            LITERAL_EVALUATIONS.with(|count| count.set(0));
+            assert_eq!(eval_const_expr(&chain, &env), None);
+            let probes = LITERAL_EVALUATIONS.with(|count| count.get());
+            assert!(probes < 1024, "{op:?} took {probes} literal probes");
+
+            // An unresolved name, a four-state unknown and a skipped
+            // expression are distinct in the constant evaluator.
+            let expected = Some(i128::from(op == BinaryOp::LogicOr));
+            assert_eq!(
+                eval_const_expr(&binary(literal("1'bx"), op, literal(decisive)), &env),
+                expected
+            );
+            assert_eq!(
+                eval_const_expr(&binary(literal("1'bz"), op, literal(neutral)), &env),
+                None
+            );
+            assert_eq!(
+                eval_const_expr(&binary(literal(decisive), op, chain), &env),
+                expected
+            );
+        }
     }
 
     #[test]
