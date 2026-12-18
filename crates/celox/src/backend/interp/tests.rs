@@ -1068,6 +1068,46 @@ fn direct_sv_joins_disjoint_struct_fields_with_separate_outputs() {
 }
 
 #[test]
+fn direct_sv_preserves_undriven_lanes_after_wiring_feedback() {
+    let source = "module Top(input logic d, other, output logic [2:0] lanes);
+           wire [1:0] request, response;
+           assign request[0] = d;
+           assign request[1] = response[0] ^ other;
+           assign response = request;
+           assign lanes[1] = response[1];
+           assign lanes[2] = response[0];
+         endmodule";
+    fn check<B: crate::backend::SimBackend>(mut sim: crate::Simulator<B>) {
+        let d = sim.signal("d");
+        let other = sim.signal("other");
+        let lanes = sim.signal("lanes");
+        for (input, enable, expected) in [(0u8, 0u8, 0u8), (1, 0, 6), (1, 1, 4), (0, 1, 2)] {
+            sim.set(d, input);
+            sim.set(other, enable);
+            let (value, mask) = sim.get_four_state(lanes);
+            assert_eq!(mask, BigUint::from(1u8));
+            assert_eq!(value & BigUint::from(6u8), BigUint::from(expected));
+        }
+    }
+    let make = || {
+        crate::Simulator::from_sv_sources(
+            vec![(source, std::path::Path::new("feedback.sv"))],
+            "Top",
+        )
+        .four_state(true)
+    };
+    let sim = make().build_interpreter().unwrap();
+    assert!(sim.backend.direct.is_some());
+    check(sim);
+    #[cfg(hotspot_jit)]
+    {
+        let sim = make().build_tiered().unwrap();
+        assert!(sim.backend.is_direct());
+        check(sim);
+    }
+}
+
+#[test]
 fn direct_sv_runs_generated_blocking_assignments_to_shared_vectors() {
     let source = "module Top(input logic [3:0] valid, kill, output logic [3:0] accepted, pending);
         for (genvar i = 0; i < 4; ++i) begin : lane

@@ -82,6 +82,31 @@ fn feedback_follows_a_field_through_a_port_and_concat() {
 }
 
 #[test]
+fn feedback_rewrites_leave_downstream_partial_outputs_parallel() {
+    let mut design = plan(
+        &[1, 1, 3, 3, 1, 3],
+        vec![
+            Stmt::Assign(4, field(3, 3, 2)),
+            Stmt::Assign(3, expr(3, Op::Read(2))),
+            store(2, 1, expr(2, Op::Concat(vec![bit(0), bit(1)]))),
+            store(2, 0, bit(4)),
+            store(5, 1, bit(4)),
+            store(5, 2, field(3, 3, 1)),
+        ],
+    );
+    assert!(design.clone().schedule().is_none());
+    design.allow_undriven_parts = true;
+    let design = design.schedule().unwrap();
+    assert!(
+        design
+            .comb
+            .iter()
+            .any(|stmt| matches!(stmt, Stmt::Parallel(parts)
+        if matches!(&parts[..], [Stmt::Store(5,..), Stmt::Store(5,..)])))
+    );
+}
+
+#[test]
 fn feedback_uses_the_final_write_in_a_procedure() {
     let feedback = |offset| {
         plan(
