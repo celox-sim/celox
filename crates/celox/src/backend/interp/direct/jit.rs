@@ -603,6 +603,22 @@ struct Compiler<'a> {
     b: SIRBuilder<RegionedAbsoluteAddr>,
 }
 
+// Static SIR offsets count logical bits. A physical lane can end
+// in padding, so no single access may run into the next element.
+// Callers check that the range is inside the object.
+fn element_parts(
+    start: usize,
+    width: usize,
+    lane: usize,
+) -> impl ExactSizeIterator<Item = (usize, usize)> + DoubleEndedIterator + Clone {
+    let end = start + width;
+    (start / lane..end.div_ceil(lane)).map(move |i| {
+        let base = i * lane;
+        let bit = base.max(start);
+        (bit, (end - bit).min(lane - (bit - base)))
+    })
+}
+
 impl Compiler<'_> {
     fn reg(&mut self, w: usize, logic: bool) -> RegisterId {
         if logic && self.layout.four_state {
@@ -625,13 +641,45 @@ impl Compiler<'_> {
     }
 
     fn load(&mut self, a: AbsoluteAddr) -> Option<RegisterId> {
-        if self.layout.unpacked_arrays.contains_key(&a) || self.layout.widths[&a] > 4096 {
+        let w = self.layout.widths[&a];
+        if w > 4096 || w == 0 {
             return None;
         }
-        let w = self.layout.widths[&a];
         let r = self.reg(w, self.layout.is_4states[&a]);
-        self.b.emit(I::Load(r, stable(a), Static(0), w));
+        let inst = self.load_part(a, 0, w, r)?;
+        self.b.emit(inst);
         Some(r)
+    }
+
+    fn load_part(
+        &mut self,
+        a: AbsoluteAddr,
+        start: usize,
+        w: usize,
+        r: RegisterId,
+    ) -> Option<I<RegionedAbsoluteAddr>> {
+        if let Some(array) = self.layout.unpacked_arrays.get(&a) {
+            let lane = array.element_width;
+            if lane == 0 {
+                return None;
+            }
+            let parts = element_parts(start, w, lane);
+            if parts.len() > 1 {
+                if parts.len() + 1
+                    > MAX_EXPR_INSTRUCTIONS.saturating_sub(self.b.built().instructions)
+                {
+                    return None;
+                }
+                let mut regs = Vec::with_capacity(parts.len());
+                for (at, width) in parts.rev() {
+                    let part = self.reg(width, self.layout.is_4states[&a]);
+                    self.b.emit(I::Load(part, stable(a), Static(at), width));
+                    regs.push(part);
+                }
+                return Some(I::Concat(r, regs));
+            }
+        }
+        Some(I::Load(r, stable(a), Static(start), w))
     }
 
     fn store(&mut self, a: AbsoluteAddr, r: RegisterId) -> Option<()> {
@@ -645,17 +693,7 @@ impl Compiler<'_> {
         w: usize,
         r: RegisterId,
     ) -> Option<()> {
-        if self
-            .layout
-            .unpacked_arrays
-            .get(&a)
-            .is_some_and(|array| match offset {
-                Static(bit) => bit % array.element_width + w > array.element_width,
-                celox_sir::SIROffset::Element { .. } => false,
-                _ => true,
-            })
-            || self.b.register(&r).width() != w
-        {
+        if self.b.register(&r).width() != w {
             return None;
         }
         let r = if !self.layout.is_4states[&a]
@@ -667,6 +705,38 @@ impl Compiler<'_> {
         } else {
             r
         };
+        if let Some(array) = self.layout.unpacked_arrays.get(&a) {
+            match offset {
+                Static(bit) if array.element_width > 0 => {
+                    let parts = element_parts(bit, w, array.element_width);
+                    if parts.len() > 1 {
+                        // A watched write must report exactly one change.
+                        if self.source.watches.contains_key(&a)
+                            || !copy_fits(self.b.built().instructions, parts.len(), false)
+                        {
+                            return None;
+                        }
+                        let logic =
+                            matches!(self.b.register(&r), celox_sir::RegisterType::Logic { .. });
+                        for (at, width) in parts {
+                            let piece = self.reg(width, logic);
+                            self.b.emit(I::Slice(piece, r, at - bit, width));
+                            self.b.emit(I::Store(
+                                stable(a),
+                                Static(at),
+                                width,
+                                piece,
+                                vec![],
+                                vec![],
+                            ));
+                        }
+                        return Some(());
+                    }
+                }
+                celox_sir::SIROffset::Element { .. } => {}
+                _ => return None,
+            }
+        }
         let write = I::Store(stable(a), offset, w, r, vec![], vec![]);
         if let Some(watch) = self.source.watches.get(&a) {
             let ty = self.b.register(&r).clone();
@@ -1244,15 +1314,9 @@ impl Compiler<'_> {
                 if let Op::Read(i) = a.op
                     && let addr = self.source.addresses[i]
                     && self.layout.widths[&addr] == a.width
-                    && self.layout.unpacked_arrays.get(&addr).map_or(
-                        // A narrow lane of a very wide packed bus is a
-                        // direct load. Materializing the entire source would
-                        // exceed the expression width limit.
-                        a.width > 4096,
-                        |array| *lsb % array.element_width + w <= array.element_width,
-                    )
+                    && (a.width > 4096 || self.layout.unpacked_arrays.contains_key(&addr))
                 {
-                    I::Load(r, stable(addr), Static(*lsb), w)
+                    self.load_part(addr, *lsb, w, r)?
                 } else {
                     I::Slice(r, self.expr(a)?, *lsb, w)
                 }
@@ -3310,6 +3374,27 @@ impl InterpBackend {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn logical_windows_partition_only_at_unpacked_element_boundaries() {
+        for lane in [1usize, 2, 3, 7, 8, 33, 65, 127, 295] {
+            for start in [0, 1, lane - 1, lane, lane + 1, 2 * lane - 1] {
+                for w in [1, 2, lane, lane + 1, 2 * lane + 1] {
+                    let ranges = super::element_parts(start, w, lane);
+                    let mut expected = Vec::new();
+                    let end = start + w;
+                    let mut at = start;
+                    while at < end {
+                        let n = (end - at).min(lane - at % lane);
+                        expected.push((at, n));
+                        at += n;
+                    }
+                    assert_eq!(ranges.len(), expected.len());
+                    assert!(ranges.clone().eq(expected.iter().copied()));
+                    assert!(ranges.rev().eq(expected.into_iter().rev()));
+                }
+            }
+        }
+    }
 
     #[test]
     fn scheduled_inputs_move_to_unused_entries_without_reallocating() {
