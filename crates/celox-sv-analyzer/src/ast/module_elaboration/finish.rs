@@ -432,7 +432,15 @@ impl ScopeElaboration<'_> {
     /// It runs before the bodies are validated, which checks the calls of
     /// the continuous assignments as those of any other (13.4.1).
     pub(super) fn hoist_call_actuals(&mut self) {
-        if self.instances.is_empty() {
+        // Most connections are just wires. Leave even large constant
+        // index trees in place and avoid building name and result tables
+        // for modules with no calls in their port operands.
+        if !self
+            .instances
+            .iter()
+            .flat_map(|i| &i.port_connections)
+            .any(|c| c.actual_expr.as_ref().is_some_and(may_hoist))
+        {
             return;
         }
         let mut taken = self
@@ -486,9 +494,10 @@ impl ScopeElaboration<'_> {
         // call, which the frontend distributes as any other expression.
         for instance in &mut self.instances {
             for connection in &mut instance.port_connections {
-                let Some(actual) = connection.actual_expr.take() else {
+                if !connection.actual_expr.as_ref().is_some_and(may_hoist) {
                     continue;
-                };
+                }
+                let actual = connection.actual_expr.take().unwrap();
                 let original = actual.clone();
                 let (signals_before, processes_before) = (signals.len(), processes.len());
                 let prefix = format!(
@@ -622,6 +631,21 @@ impl ScopeElaboration<'_> {
             imported_parameters,
             symbols,
         }
+    }
+}
+
+// Match the operands of map_children. Bounds and counts are not
+// rewritten. Leave the short-circuit and sensitivity rules to hoist_calls.
+fn may_hoist(expr: &Expr) -> bool {
+    match expr {
+        Expr::Ident(_) | Expr::Literal(_) => false,
+        Expr::Select { expr, .. } | Expr::Resize { expr, .. } | Expr::Unary { expr, .. } => {
+            may_hoist(expr)
+        }
+        Expr::Call { .. } => true,
+        _ => virtual_interfaces::children(expr)
+            .into_iter()
+            .any(may_hoist),
     }
 }
 
@@ -785,5 +809,34 @@ pub(super) fn body_names(body: &[Stmt], names: &mut HashSet<String>) {
         }
         names.extend(written.into_iter().cloned());
         names.extend(called.into_iter().map(str::to_owned));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn port_actuals_only_search_for_calls_in_expression_operands() {
+        let bit = |expr| Expr::Select {
+            expr: Box::new(expr),
+            msb: ConstExpr::Literal("3".into()),
+            lsb: ConstExpr::Literal("3".into()),
+            signed: false,
+        };
+        let signal = bit(Expr::Ident("bus".into()));
+        let plain = Expr::Concat(vec![signal, Expr::Literal("2'b10".into())]);
+        assert!(!may_hoist(&plain));
+        let call = Expr::Call {
+            callee: Callee::Subroutine("f".into()),
+            args: vec![],
+            arg_order: vec![],
+        };
+        let combined = Expr::Binary {
+            left: Box::new(plain),
+            op: BinaryOp::Add,
+            right: Box::new(bit(call)),
+        };
+        assert!(may_hoist(&combined));
     }
 }
