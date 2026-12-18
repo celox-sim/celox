@@ -1693,14 +1693,22 @@ impl Plan {
             }
             self.order_feedback(&users, &degree, &mut order);
         }
-        let mut stmts: Vec<_> = std::mem::take(&mut self.comb)
-            .into_iter()
-            .map(Some)
-            .collect();
-        self.comb = order
-            .into_iter()
-            .map(|i| stmts[i].take().unwrap())
-            .collect();
+        // order[dst] is the original index of the driver wanted at dst.
+        // Follow each permutation cycle once. Swapping leaves its first
+        // driver at the next destination, ready for the closing edge.
+        // Fixed points also mark positions already visited.
+        debug_assert_eq!(order.len(), self.comb.len());
+        for start in 0..order.len() {
+            let mut dst = start;
+            while order[dst] != dst {
+                let src = std::mem::replace(&mut order[dst], dst);
+                if src == start {
+                    break;
+                }
+                self.comb.swap(dst, src);
+                dst = src;
+            }
+        }
         self.declare_waited_inputs();
         Ok(())
     }
