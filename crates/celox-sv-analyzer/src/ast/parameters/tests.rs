@@ -326,6 +326,32 @@ fn arithmetic_defaults_use_numeric_bindings_without_rendering_the_prefix() {
 }
 
 #[test]
+fn selected_defaults_materialize_only_their_evaluation_context() {
+    let mut code = String::from("module Top;\n");
+    for i in 0..48 {
+        writeln!(code, "localparam int P{i}={i};").unwrap();
+    }
+    code.push_str("localparam logic [7:0] Last = P47[7:0]; endmodule");
+    let tree = crate::source_tree::parse_scope_fixture(&code, Path::new("selected.sv")).unwrap();
+    let tree = AnalysisContext::unspecialized(&tree);
+    let session = &mut Session::default();
+    PARAMETER_VALUE_MATERIALIZATIONS.set(0);
+    let parameters = parameters_from_scope(
+        &tree,
+        session,
+        &TypeAliases::default(),
+        &ConstEnv::default(),
+        &HashMap::default(),
+    )
+    .unwrap();
+    assert_eq!(PARAMETER_VALUE_MATERIALIZATIONS.get(), 48);
+    assert_eq!(
+        const_env_from_parameters(&tree, session, &parameters)["Last"],
+        47
+    );
+}
+
+#[test]
 fn incremental_collection_binds_each_prefix_entry_once() {
     let session = &mut Session::default();
     let mut code = String::from("module Top;\n");

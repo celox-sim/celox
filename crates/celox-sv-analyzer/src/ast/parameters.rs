@@ -1546,41 +1546,50 @@ pub(super) fn parameters_from_native_with_environment(
             };
             let const_env = &environment.constants;
             let imported = scope::imported(syntax_tree);
-            let mut proof_context =
-                PackedDimensions::new(scope_dimensions.clone(), const_env, type_aliases);
-            if !numeric {
-                // Preliminary collection must not expand unresolved initializer
-                // chains merely to validate a shape. Only resolved prefix values
-                // are available here; imported bindings remain shadowed by locals.
-                proof_context.parameter_values = imported.parameter_values.clone().into();
-                for parameter in parameters.iter() {
-                    proof_context.parameter_values.remove(parameter.name());
-                }
-                proof_context.parameter_values.remove(&name);
-                proof_context.remove(&name);
-                let resolved_numeric = parameters
-                    .iter()
-                    .filter(|parameter| environment.values.contains_key(parameter.name()))
-                    .map(|parameter| parameter.name().to_string())
-                    .collect();
-                proof_context
-                    .parameter_values
-                    .extend(parameter_value_env_filtered(
-                        syntax_tree,
-                        session,
-                        parameters,
-                        const_env,
-                        Some(&resolved_numeric),
-                    ));
-                proof_context.parameter_values.extend(
-                    environment
-                        .literals
+            // Selected initializers bind against a separate value map.
+            // Build the preliminary context only for a width proof or a
+            // plain binding, and share it when both are needed.
+            let mut preliminary = None;
+            let proof_context = |session: &mut Session| {
+                let mut proof_context =
+                    PackedDimensions::new(scope_dimensions.clone(), const_env, type_aliases);
+                if !numeric {
+                    // Preliminary collection must not expand unresolved initializer
+                    // chains merely to validate a shape. Only resolved prefix values
+                    // are available here; imported bindings remain shadowed by locals.
+                    proof_context.parameter_values = imported.parameter_values.clone().into();
+                    for parameter in parameters.iter() {
+                        proof_context.parameter_values.remove(parameter.name());
+                    }
+                    proof_context.parameter_values.remove(&name);
+                    proof_context.remove(&name);
+                    let resolved_numeric = parameters
                         .iter()
-                        .map(|(name, value)| (name.clone(), value.clone())),
-                );
-            }
+                        .filter(|parameter| environment.values.contains_key(parameter.name()))
+                        .map(|parameter| parameter.name().to_string())
+                        .collect();
+                    proof_context
+                        .parameter_values
+                        .extend(parameter_value_env_filtered(
+                            syntax_tree,
+                            session,
+                            parameters,
+                            const_env,
+                            Some(&resolved_numeric),
+                        ));
+                    proof_context.parameter_values.extend(
+                        environment
+                            .literals
+                            .iter()
+                            .map(|(name, value)| (name.clone(), value.clone())),
+                    );
+                }
+                proof_context
+            };
             if let Some(value) =
-                skipped::literal_widths(root, syntax_tree, session, &proof_context)?
+                skipped::literal_widths_in(root, syntax_tree, session, |session| {
+                    preliminary.insert(proof_context(session))
+                })?
             {
                 Some(value)
             } else if native_prefix.floating().is_none()
@@ -1616,7 +1625,8 @@ pub(super) fn parameters_from_native_with_environment(
                     Err(_) => None,
                 }
             } else {
-                match constant_binding::bind(root, syntax_tree, session, &proof_context) {
+                let proof_context = preliminary.get_or_insert_with(|| proof_context(session));
+                match constant_binding::bind(root, syntax_tree, session, proof_context) {
                     Ok(value) => value,
                     // An initializer that names an earlier parameter of the
                     // scope whose value is not known yet, as one that names
