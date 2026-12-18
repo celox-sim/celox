@@ -532,6 +532,10 @@ impl Context<'_> {
     // A dynamic out-of-range NBA still suspends, whereas a static
     // out-of-range store can disappear. Specialize only complete writes.
     pub(in crate::lowering) fn fixed_nba_target(&self, lhs: &LValue) -> Option<()> {
+        (self.fixed_select_width(lhs)? <= 64).then_some(())
+    }
+
+    pub(super) fn fixed_select_width(&self, lhs: &LValue) -> Option<usize> {
         let LValue::Select {
             msb,
             lsb,
@@ -563,7 +567,7 @@ impl Context<'_> {
             return None;
         }
         let size = bits.msb - bits.lsb + 1;
-        (size <= 64 && size == self.target_width(lhs)?).then_some(())
+        (size == self.target_width(lhs)?).then_some(size)
     }
 
     pub(in crate::lowering) fn write(

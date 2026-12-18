@@ -1819,7 +1819,7 @@ fn compiled_part_stores_keep_static_calls_in_evaluation_order() {
             encode[0] = v[7] | v[5] | v[3] | v[1];
         endfunction
         function static logic [3:0] hold(input logic we, input logic [3:0] x);
-            if (we) hold=x; else hold=0;
+            if (we) hold=x;
         endfunction
         assign q[2:0] = mask & encode(d);
         assign q[3] = d[7];
@@ -1878,7 +1878,7 @@ fn compiled_part_stores_keep_static_calls_in_evaluation_order() {
             (0x22, 1, 1, 1),
             (0xf1, 0x13, 0, 1),
             (0x91, 3, 1, 1),
-            (0x80, 0, 0, 1),
+            (0x81, 0, 0, 1),
         ] {
             sim.simulator.set(take, run);
             reference.simulator.set(reference.signal("take"), run);
@@ -1890,6 +1890,16 @@ fn compiled_part_stores_keep_static_calls_in_evaluation_order() {
                 .simulator
                 .set_four_state(reference.signal("d"), bits.into(), xz.into());
             reference.simulator.eval_comb().unwrap();
+            // A skipped call must preserve the previous static result,
+            // including the X/Z mask. The unguarded call wrote 0xa on
+            // the preceding disabled-output step.
+            if bits == 0x80 && xz == 0 && write == 0 && run == 1 {
+                let (value, mask) = sim.get_four_state(q);
+                assert_eq!(
+                    (value >> 4usize, mask >> 4usize),
+                    (if guarded { 2u8 } else { 10u8 }.into(), 0u8.into())
+                );
+            }
             assert_eq!(
                 sim.get_four_state(q),
                 reference.get_four_state(reference.signal("q"))
