@@ -47,6 +47,44 @@ fn query_number(
 }
 
 #[test]
+fn constant_strides_keep_signed_width_and_symbolic_bounds() {
+    let lit = |s: &str| ConstExpr::Literal(s.to_owned());
+    let sub = |a, b| ConstExpr::Binary {
+        left: Box::new(a),
+        op: BinaryOp::Sub,
+        right: Box::new(b),
+    };
+    for (a, b, expected) in [
+        (lit("7"), lit("0"), Some(8)),
+        (lit("2"), sub(lit("10"), lit("1")), Some(8)),
+        (lit("32'sh14"), lit("20"), Some(1)),
+        (lit("32'sh7fffffff"), lit("0"), None),
+        (lit("32'shffffffff"), lit("1"), None),
+        (lit("2'bx1"), lit("0"), None),
+        (lit("32'd4"), lit("0"), None),
+        (lit("4'sd3"), lit("0"), None),
+        (sub(lit("2"), lit("3")), lit("0"), None),
+        (sub(ConstExpr::Ident("P".into()), lit("1")), lit("0"), None),
+    ] {
+        let packed = signal_packed_dimension_widths(&[PackedRange::new(a.clone(), b.clone())]);
+        let unpacked = unpacked_dimension_widths(&[UnpackedRange::new(b.clone(), a.clone())]);
+        assert_eq!((&packed[0].left, &packed[0].right), (&a, &b));
+        assert_eq!((&unpacked[0].left, &unpacked[0].right), (&b, &a));
+        for width in [&packed[0].width, &unpacked[0].width] {
+            if let Some(n) = expected {
+                let ConstExpr::Literal(text) = width else {
+                    panic!("unfolded {width:?}")
+                };
+                assert_eq!(typecheck::parse_small_bits(text), Some((n, 32, true)));
+                assert_ne!(text, "1", "a one-bit factor still promotes a narrow index");
+            } else {
+                assert!(!matches!(width, ConstExpr::Literal(_)), "{a:?} {b:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn repeated_literal_port_defaults_do_not_rediscover_declarations() {
     for count in [8, 32, 128] {
         let ports = (0..count)
