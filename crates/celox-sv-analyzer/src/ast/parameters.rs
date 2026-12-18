@@ -119,37 +119,50 @@ fn clear_binding(env: &mut ConstEnv, name: &str, packed_count: usize) {
     }
 }
 
-/// Clearing a declaration prefix can shadow many packed parameters.
-/// Collect their paths in one traversal of the inherited scope. Member
-/// keys do not carry a dense index, unlike dimensions and array elements.
+/// Member paths do not have dense indices. For a prefix that shadows
+/// multiple structures in a large scope, collect them with one traversal.
+/// Keep each binding intact until its declaration is evaluated.
+fn member_shadows<'a>(
+    env: &ConstEnv,
+    names: impl ExactSizeIterator<Item = &'a str>,
+) -> HashMap<&'a str, Vec<String>> {
+    if env.len() <= 96 || names.len() < 2 {
+        return HashMap::default();
+    }
+    let mut shadows: HashMap<_, _> = names
+        .filter(|name| env.contains_key(&parameter_members_marker(name)))
+        .map(|name| (name, Vec::new()))
+        .collect();
+    if shadows.len() < 2 {
+        return HashMap::default();
+    }
+    for key in env.keys() {
+        if key.starts_with("__parameter::member::")
+            && let Some((_, name)) = scope::split_marker(key)
+            && let Some(paths) = shadows.get_mut(name)
+        {
+            paths.push(key.clone());
+        }
+    }
+    shadows
+}
+
+fn clear_member_shadow(env: &mut ConstEnv, shadows: &mut HashMap<&str, Vec<String>>, name: &str) {
+    if let Some(paths) = shadows.remove(name) {
+        for key in paths {
+            env.remove(&key);
+        }
+        env.remove(&parameter_members_marker(name));
+    }
+}
+
 fn clear_bindings<'a>(
     env: &mut ConstEnv,
     names: impl ExactSizeIterator<Item = (&'a str, usize)> + Clone,
 ) {
-    if env.len() > 96 && names.len() > 1 {
-        let members: HashSet<_> = names
-            .clone()
-            .map(|(name, _)| name)
-            .filter(|name| env.contains_key(&parameter_members_marker(name)))
-            .collect();
-        if members.len() > 1 {
-            let keys: Vec<_> = env
-                .keys()
-                .filter(|key| {
-                    key.starts_with("__parameter::member::")
-                        && scope::split_marker(key).is_some_and(|(_, name)| members.contains(name))
-                })
-                .cloned()
-                .collect();
-            for key in keys {
-                env.remove(&key);
-            }
-            for name in members {
-                env.remove(&parameter_members_marker(name));
-            }
-        }
-    }
+    let mut shadows = member_shadows(env, names.clone().map(|(name, _)| name));
     for (name, depth) in names {
+        clear_member_shadow(env, &mut shadows, name);
         clear_binding(env, name, depth);
     }
 }
@@ -1876,7 +1889,9 @@ pub(super) fn extend_const_env_with_parameters(
 ) {
     let mut parameter_types = parameter_types_from_const_env(env);
     let mut literals = HashMap::default();
+    let mut shadows = member_shadows(env, parameters.iter().map(Parameter::name));
     for parameter in parameters {
+        clear_member_shadow(env, &mut shadows, parameter.name());
         bind_parameter(
             tree,
             session,
@@ -1929,6 +1944,7 @@ pub(super) fn extend_const_env_with_imported_parameters(
     let mut parameter_types = parameter_types_from_const_env(env);
     let mut literals = HashMap::default();
     let own: HashSet<&str> = parameters.iter().map(Parameter::name).collect();
+    let mut shadows = member_shadows(env, parameters.iter().map(Parameter::name));
     for parameter in parameters {
         if let Some(value) = parameter.value() {
             let mut names = Vec::new();
@@ -1942,6 +1958,7 @@ pub(super) fn extend_const_env_with_imported_parameters(
                 }
             }
         }
+        clear_member_shadow(env, &mut shadows, parameter.name());
         bind_parameter(
             tree,
             session,
