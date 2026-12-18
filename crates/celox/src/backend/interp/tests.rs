@@ -1721,6 +1721,102 @@ fn direct_sv_deferred_reports_follow_the_waiting_child() {
     );
 }
 
+#[cfg(all(hotspot_jit, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+#[test]
+fn compiled_part_stores_keep_static_calls_in_evaluation_order() {
+    // Drive separate fields of a port with a mask and a static encoder.
+    // With an additional conditional, the same call is no longer eager.
+    // Do not speculate a write to the static function's slots.
+    let source = "module Top(input bit clk, input logic [7:0] d, input logic [2:0] mask,
+                        input logic en, take, output wire [7:0] q);
+        bit started;
+        initial begin @(posedge clk); started = 1; end
+        function [2:0] encode;
+            input [7:0] v;
+            encode[2] = |v[7:4];
+            encode[1] = v[7] | v[6] | v[3] | v[2];
+            encode[0] = v[7] | v[5] | v[3] | v[1];
+        endfunction
+        function static logic [3:0] hold(input logic we, input logic [3:0] x);
+            if (we) hold=x; else hold=0;
+        endfunction
+        assign q[2:0] = mask & encode(d);
+        assign q[3] = d[7];
+        assign q[7:4] = hold(en,d[3:0]);
+    endmodule";
+    for guarded in [false, true] {
+        let text = if guarded {
+            source
+                .replace(" = hold(en", " = take ? hold(en")
+                .replace("d[3:0]);", "d[3:0]) : 4'b0;")
+        } else {
+            source.into()
+        };
+        let build = || {
+            crate::Simulation::from_sv_sources(
+                vec![(text.as_str(), std::path::Path::new("static_part.sv"))],
+                "Top",
+            )
+            .four_state(true)
+        };
+        let mut sim = build().build_tiered().unwrap();
+        let d = sim.signal("d");
+        let en = sim.signal("en");
+        let mask = sim.signal("mask");
+        let q = sim.signal("q");
+        sim.simulator.set(mask, 7u8);
+        let take = sim.signal("take");
+        sim.simulator.set(take, 1u8);
+        sim.simulator.set(en, 1u8);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        for i in (0..=u8::MAX).cycle() {
+            sim.simulator.set(d, i);
+            sim.simulator.eval_comb().unwrap();
+            let stats = sim.hotspot_stats().unwrap();
+            if stats.compiled_calls != 0 {
+                assert_eq!(stats.failed_entries, 0);
+                assert_eq!(stats.rejected_entries, 0);
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "{stats:?}");
+        }
+        assert_eq!(
+            sim.simulator
+                .backend
+                .interp_for_test()
+                .direct_needs_services(EntryKey::Comb),
+            guarded,
+            "only unconditional static calls can be inlined"
+        );
+        let mut reference = build().build_interpreter().unwrap();
+        reference.simulator.set(reference.signal("mask"), 7u8);
+        for (bits, xz, write, run) in [
+            (2u8, 0u8, 1u8, 1u8),
+            (0x8a, 0, 1, 0),
+            (0x80, 0, 0, 1),
+            (0x22, 1, 1, 1),
+            (0xf1, 0x13, 0, 1),
+            (0x91, 3, 1, 1),
+            (0x80, 0, 0, 1),
+        ] {
+            sim.simulator.set(take, run);
+            reference.simulator.set(reference.signal("take"), run);
+            sim.simulator.set(en, write);
+            sim.simulator.set_four_state(d, bits.into(), xz.into());
+            sim.simulator.eval_comb().unwrap();
+            reference.simulator.set(reference.signal("en"), write);
+            reference
+                .simulator
+                .set_four_state(reference.signal("d"), bits.into(), xz.into());
+            reference.simulator.eval_comb().unwrap();
+            assert_eq!(
+                sim.get_four_state(q),
+                reference.get_four_state(reference.signal("q"))
+            );
+        }
+    }
+}
+
 #[test]
 fn direct_sv_call_statements_copy_out_and_clocked_functions_keep_state() {
     let source = "module Top(input logic clk, input bit [3:0] d, output int q);

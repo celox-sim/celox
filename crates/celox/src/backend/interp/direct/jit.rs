@@ -609,7 +609,7 @@ impl Compiler<'_> {
     // Only automatic, side-effect-free calls can be speculated by muxes.
     // Save the caller after evaluating every actual, including nested calls
     // of the same function. A return jumps to the shared restoration block.
-    fn invoke(&mut self, call: &Invocation) -> Option<RegisterId> {
+    fn invoke(&mut self, call: &Invocation, eager: bool) -> Option<RegisterId> {
         let f = self.functions.get(&call.function)?;
         if !call.outputs.is_empty()
             || !call.references.is_empty()
@@ -618,9 +618,14 @@ impl Compiler<'_> {
         {
             return None;
         }
-        let mut private = call.parameters.iter().all(|i| f.locals.contains(i));
+        // An unconditional call may leave the static arguments and return
+        // slot in place. Only automatic locals are saved and restored.
+        let writable = |i| {
+            f.locals.contains(&i) || eager && (call.parameters.contains(&i) || Some(i) == f.result)
+        };
+        let mut private = call.parameters.iter().copied().all(writable);
         for step in &f.body {
-            step.accesses(&mut |_| {}, &mut |i| private &= f.locals.contains(&i));
+            step.accesses(&mut |_| {}, &mut |i| private &= writable(i));
         }
         if !private {
             return None;
@@ -725,12 +730,19 @@ impl Compiler<'_> {
     }
 
     fn expr(&mut self, e: &Expr) -> Option<RegisterId> {
+        self.value(e, false)
+    }
+
+    // Eager operands execute exactly once in source order. Do not pass
+    // this permission through a mux, a short circuit, or a function body
+    // that may itself be speculative.
+    fn value(&mut self, e: &Expr, eager: bool) -> Option<RegisterId> {
         let w = e.width;
         if w == 0 || w > 4096 || self.b.built().instructions > MAX_EXPR_INSTRUCTIONS {
             return None;
         }
         if let Op::Invoke(call) = &e.op {
-            let result = self.invoke(call)?;
+            let result = self.invoke(call, eager)?;
             return (self.b.register(&result).width() == w).then_some(result);
         }
         if let Op::Read(i) = e.op {
@@ -743,7 +755,7 @@ impl Compiler<'_> {
         if let Op::Unary(UnaryOp::Ident, a) = &e.op
             && w == a.width
         {
-            return self.expr(a);
+            return self.value(a, eager);
         }
         let r = self.reg(w, !matches!(e.op, Op::Unary(UnaryOp::ToTwoState, _)));
         let inst = match &e.op {
@@ -753,9 +765,9 @@ impl Compiler<'_> {
             Op::Unary(UnaryOp::ToTwoState, a) if let Op::Const(v, m) = &a.op => {
                 I::Imm(r, SIRValue::new(v & (low_mask(w) ^ (m & low_mask(w)))))
             }
-            Op::Unary(UnaryOp::Ident, a) if w < a.width => I::Slice(r, self.expr(a)?, 0, w),
+            Op::Unary(UnaryOp::Ident, a) if w < a.width => I::Slice(r, self.value(a, eager)?, 0, w),
             Op::Unary(UnaryOp::Ident, a) => {
-                let lo = self.expr(a)?;
+                let lo = self.value(a, eager)?;
                 let n = w - a.width;
                 if e.signed {
                     let sign = self.reg(1, true);
@@ -877,7 +889,8 @@ impl Compiler<'_> {
                 )
             }
             Op::Binary(op, a, b) if !a.signed || w <= a.width => {
-                I::Binary(r, self.expr(a)?, *op, self.expr(b)?)
+                let both = eager && !matches!(op, BinaryOp::LogicAnd | BinaryOp::LogicOr);
+                I::Binary(r, self.value(a, both)?, *op, self.value(b, both)?)
             }
             Op::Mux(c, a, b) if a.width == w && b.width == w => {
                 let cond = self.expr(c)?;
@@ -1054,9 +1067,31 @@ impl Compiler<'_> {
             }
             Stmt::Store(..) | Stmt::Parallel(_) => {
                 let parts = std::slice::from_ref(s);
+                // No conditional samples or dynamic offsets. Publication
+                // below also proves every constant selection is in range.
+                let stores = if let Stmt::Parallel(stores) = s {
+                    stores.as_slice()
+                } else {
+                    parts
+                };
+                let eager = self.active.is_empty()
+                    && stores.iter().all(|s| {
+                        matches!(
+                            s,
+                            Stmt::Assign(..)
+                                | Stmt::Store(
+                                    _,
+                                    Expr {
+                                        op: Op::Const(..),
+                                        ..
+                                    },
+                                    ..
+                                )
+                        )
+                    });
                 let mut values = Vec::new();
                 updates::operands(parts, &mut |e| {
-                    values.push(self.expr(e)?);
+                    values.push(self.value(e, eager)?);
                     Some(())
                 })?;
                 self.publish(parts, &mut values.into_iter())?;
