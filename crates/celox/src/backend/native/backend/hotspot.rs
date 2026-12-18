@@ -265,6 +265,7 @@ impl HotspotCode {
         options: &SimulatorOptions,
         batch_instructions: usize,
         cancel: &CompileCancel,
+        baseline: bool,
     ) -> Result<Self, SimulatorError> {
         let mut first: Option<Self> = None;
         let mut start = 0;
@@ -282,7 +283,8 @@ impl HotspotCode {
             if instructions < batch_instructions && i + 1 < units.len() {
                 continue;
             }
-            let next = Self::compile(&units[start..=i], layout, options, cancel)?;
+            let next =
+                Self::compile_entry(&units[start..=i], layout, options, cancel, false, baseline)?;
             if let Some(entry) = &mut first {
                 entry.append(next);
             } else {
