@@ -69,6 +69,20 @@ JIT activity. The runner checks the iteration count, program output,
 success marker and exact cycle count. Use `--suites rtlmeter-first` to
 measure startup through a single cycle in a separate process.
 
+For longer runs use `--rtl-cases e902-cmark e906-cmark c906-cmark`
+with `--suites rtlmeter` and `--timeout 1200`. Each case runs one iteration
+of the upstream CoreMark firmware. The runner checks the firmware's
+cycle report, validation message and five checksums. It rejects CRC
+errors even when the testbench exits successfully.
+
+The required RTLMeter counts are the counts observed with Celox and
+xezim. Each testbench delays `$finish` by one period after detecting
+success. On the final rising edge Verilator 5.054 counts one more edge.
+Separate runs observed the same finish time and count of completed
+falling edges on all three simulators. The firmware cycle counts and
+checksums also matched. These short runs measure simulator performance
+and do not qualify as processor scores.
+
 For script tests run `python3 -B -m unittest scripts.tests.test_bench_runtime scripts.tests.test_rtlmeter_bench`.
 
 ## Read the measurements
