@@ -217,8 +217,7 @@ pub(super) fn cast_constant_target(
             signed,
         )));
     }
-    let parameter_types = parameter_types_from_const_env(const_env);
-    let operand_type = infer_const_expr_type(&operand, &parameter_types)?;
+    let operand_type = parameters::infer_const_expr_type_in(&operand, const_env)?;
     let context_width = match target {
         RuntimeCastTarget::Integral { target, .. } | RuntimeCastTarget::Zero(target) => {
             target.width
@@ -237,8 +236,7 @@ pub(super) fn cast_constant_target(
             &operand,
             const_env,
             &|name| {
-                parameter_types
-                    .get(name)
+                dimensions::parameter_type_from_const_env(const_env, name)
                     .map(|r#type| (r#type.width, r#type.signed))
             },
             context_width,

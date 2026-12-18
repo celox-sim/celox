@@ -481,8 +481,7 @@ pub(super) fn substitute_expr_constants_with_parameter_literals(
             if let Some(function @ (SystemFunction::Signed | SystemFunction::Unsigned)) = function
                 && let [Some(arg)] = args.as_slice()
                 && let Some(constant) = expr_to_const(session, arg.clone())
-                && let Some(ty) =
-                    infer_const_expr_type(&constant, &parameter_types_from_const_env(const_env))
+                && let Some(ty) = parameters::infer_const_expr_type_in(&constant, const_env)
             {
                 Expr::Resize {
                     expr: Box::new(arg.clone()),
