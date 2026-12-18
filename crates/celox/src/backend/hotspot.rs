@@ -117,7 +117,10 @@ type Preparation = Box<dyn FnOnce(&crate::backend::MemoryLayout, &CompileCancel)
 
 enum Work {
     Prepare(Preparation),
-    DirectComb(Vec<ExecutionUnit<RegionedAbsoluteAddr>>),
+    DirectComb {
+        units: Vec<ExecutionUnit<RegionedAbsoluteAddr>>,
+        staged: bool,
+    },
     Group(Vec<ExecutionUnit<RegionedAbsoluteAddr>>),
     Block(BlockRequest),
     /// A scheduler, and the inline budget of one still to be prepared.
@@ -129,13 +132,20 @@ struct Request {
     work: Work,
 }
 
+#[derive(PartialEq, Eq)]
+enum Stage {
+    Final,
+    /// The same worker is optimizing the same immutable pass.
+    FirstComb,
+    /// A scheduler with outlined units may be inlined later.
+    BudgetedScheduler,
+}
+
 struct Completed {
     key: EntryKey,
     code: Result<EntryCode, String>,
     elapsed: Duration,
-    /// A scheduler whose inline budget outlined units: a fully inlined one
-    /// can replace it.
-    budgeted: bool,
+    stage: Stage,
 }
 
 type Prepared = Result<PreparedHotspotScheduler, crate::SimulatorError>;
@@ -271,8 +281,8 @@ impl HotspotRuntime {
                     if worker_cancel.is_cancelled() {
                         break;
                     }
-                    let start = Instant::now();
-                    let mut budgeted = false;
+                    let mut start = Instant::now();
+                    let mut stage = Stage::Final;
                     let code = match request.work {
                         Work::Prepare(build) => {
                             build(&layout, &worker_cancel);
@@ -295,7 +305,9 @@ impl HotspotRuntime {
                             };
                             prepared
                                 .and_then(|prepared| {
-                                    budgeted = prepared.budgeted;
+                                    if prepared.budgeted {
+                                        stage = Stage::BudgetedScheduler;
+                                    }
                                     HotspotCode::compile_scheduler(
                                         *prepared,
                                         comb,
@@ -310,15 +322,40 @@ impl HotspotRuntime {
                             .compile(&layout, &options, &worker_cancel, &mut uses)
                             .map(Box::new)
                             .map(EntryCode::Block),
-                        Work::DirectComb(units) => HotspotCode::compile_direct_comb(
-                            &units,
-                            &layout,
-                            &options,
-                            MAX_INSTRUCTIONS / 2,
-                            &worker_cancel,
-                        )
-                        .map(Arc::new)
-                        .map(EntryCode::Group),
+                        Work::DirectComb { units, staged } => {
+                            let compile = |baseline| {
+                                HotspotCode::compile_direct_comb(
+                                    &units,
+                                    &layout,
+                                    &options,
+                                    MAX_INSTRUCTIONS / 2,
+                                    &worker_cancel,
+                                    baseline,
+                                )
+                                .map(Arc::new)
+                                .map(EntryCode::Group)
+                            };
+                            if staged {
+                                // Optimization of a large pass can take seconds.
+                                // Run the same batches with linear allocation
+                                // while this worker optimizes them.
+                                let code = compile(true).map_err(|error| error.to_string());
+                                if worker_cancel.is_cancelled()
+                                    || sender
+                                        .send(Completed {
+                                            key: request.key,
+                                            code,
+                                            elapsed: start.elapsed(),
+                                            stage: Stage::FirstComb,
+                                        })
+                                        .is_err()
+                                {
+                                    break;
+                                }
+                                start = Instant::now();
+                            }
+                            compile(false)
+                        }
                         Work::Group(units) => {
                             HotspotCode::compile(&units, &layout, &options, &worker_cancel)
                                 .map(Arc::new)
@@ -334,7 +371,7 @@ impl HotspotRuntime {
                             key: request.key,
                             code,
                             elapsed: start.elapsed(),
-                            budgeted,
+                            stage,
                         })
                         .is_err()
                     {
@@ -448,7 +485,7 @@ impl HotspotRuntime {
                 key,
                 code,
                 elapsed: Duration::ZERO,
-                budgeted: true,
+                stage: Stage::BudgetedScheduler,
             })
             .unwrap();
     }
@@ -873,7 +910,24 @@ impl HotspotRuntime {
             }
             let group = group.remove();
             if key == EntryKey::Comb && group.len() > 1 {
-                self.queue_group(key, Work::DirectComb(group), false);
+                // A pending scheduler owns its own first stage. Avoid
+                // duplicating that work for its stand-alone entry.
+                let staged = cfg!(all(target_arch = "x86_64", not(feature = "arm64-codegen")))
+                    && !self.standalone_scheduler
+                    && group
+                        .iter()
+                        .flat_map(|unit| unit.blocks.values())
+                        .map(|block| block.instructions.len())
+                        .sum::<usize>()
+                        >= MAX_INSTRUCTIONS;
+                self.queue_group(
+                    key,
+                    Work::DirectComb {
+                        units: group,
+                        staged,
+                    },
+                    false,
+                );
             } else {
                 self.finish(key, None, Some(group));
             }
@@ -912,7 +966,7 @@ impl HotspotRuntime {
         if self.busy && (self.upgrade_after_slots == Some(0) || self.polls.is_multiple_of(64)) {
             match self.completed.try_recv() {
                 Ok(completed) => {
-                    self.busy = false;
+                    self.busy = completed.stage == Stage::FirstComb;
                     self.stats.compile_time += completed.elapsed;
                     let scheduler =
                         Some(completed.key) == self.scheduler_index.map(EntryKey::Process);
@@ -922,7 +976,7 @@ impl HotspotRuntime {
                         self.upgrade_after_slots = None;
                     }
                     let entry = self.entries.entry(completed.key).or_default();
-                    // A later scheduler stage replaces the published one.
+                    // A later stage replaces the published image at this safe point.
                     let replaced = entry
                         .code
                         .as_ref()
@@ -956,7 +1010,7 @@ impl HotspotRuntime {
                                     // the first image. Only run it on a single
                                     // CPU when it can yield.
                                     Some(program)
-                                        if completed.budgeted
+                                        if completed.stage == Stage::BudgetedScheduler
                                             && (CAN_LOWER_PRIORITY || !single_cpu()) =>
                                     {
                                         if self.standalone_scheduler {
@@ -1405,6 +1459,73 @@ module Top (
     }
 
     #[test]
+    #[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
+    fn direct_comb_publishes_a_first_image_and_optimizes_without_replaying_it() {
+        use crate::ir::STABLE_REGION;
+        use celox_sir::{SIRBuilder, SIRInstruction as I, SIROffset::Static, SIRValue};
+
+        let sim = crate::SimulatorBuilder::<Simulator>::new(WIDE, "Top")
+            .build_interpreter()
+            .unwrap();
+        let layout = sim.backend.layout();
+        let object = layout
+            .widths
+            .iter()
+            .find_map(|(&a, &w)| (w == 130).then_some(a))
+            .unwrap();
+        let addr = RegionedAbsoluteAddr::from_absolute_addr(STABLE_REGION, object);
+        let build = |src, dst| {
+            let mut b = SIRBuilder::new();
+            // Fill two batches without adding a large number of state objects.
+            for _ in 0..MAX_INSTRUCTIONS / 2 {
+                let r = b.alloc_bit(8, false);
+                b.emit(I::Imm(r, SIRValue::new(0u8)));
+            }
+            let value = b.alloc_bit(8, false);
+            b.emit(I::Load(value, addr, Static(src), 8));
+            b.emit(I::Store(addr, Static(dst), 8, value, vec![], vec![]));
+            b.flush_eu().unwrap()
+        };
+        let key = EntryKey::Comb;
+        let mut groups = BTreeMap::from([(key, vec![build(8, 16), build(0, 8)])]);
+        let mut runtime = HotspotRuntime::new(layout, &SimulatorOptions::default()).unwrap();
+        // Test each publication independently, even if the worker completes both
+        // stages before the simulator polls once.
+        let (tx, rx) = mpsc::channel();
+        let completed = std::mem::replace(&mut runtime.completed, rx);
+        runtime.submit_direct(key, &mut groups);
+        let mut image = vec![0u64; (layout.total_size + SCRATCH_BYTES).div_ceil(8)];
+        let offset = layout.offsets[&object];
+        let mut prior = None;
+        for (n, (input, previous)) in [(0x31u8, 0u8), (0x72, 0x31)].into_iter().enumerate() {
+            let ready = completed.recv_timeout(Duration::from_secs(60)).unwrap();
+            assert!(ready.code.is_ok(), "{:?}", ready.code.err());
+            tx.send(ready).unwrap();
+            runtime.polls = 63;
+            let mut bytes = image[offset / 8].to_ne_bytes();
+            bytes[offset % 8] = input;
+            image[offset / 8] = u64::from_ne_bytes(bytes);
+            runtime.try_run(key, &mut image).unwrap().unwrap();
+            assert_eq!(
+                runtime.busy,
+                n == 0,
+                "the optimizer should still own the worker after the first image"
+            );
+            assert_eq!(runtime.stats.compiled_entries, 1);
+            assert_eq!(runtime.stats.compiled_calls, n as u64 + 1);
+            let byte = |i: usize| image[i / 8].to_ne_bytes()[i % 8];
+            assert_eq!((byte(offset + 1), byte(offset + 2)), (input, previous));
+            let Some(EntryCode::Group(code)) = runtime.entries[&key].code.as_ref() else {
+                panic!()
+            };
+            assert_eq!(runtime.stats.code_bytes, code.code_size);
+            if let Some(before) = prior.replace(Arc::downgrade(code)) {
+                assert!(before.upgrade().is_none(), "the first image was retained");
+            }
+        }
+    }
+
+    #[test]
     fn direct_comb_batches_share_the_live_image_in_statement_order() {
         use crate::ir::STABLE_REGION;
         use celox_sir::{SIRBuilder, SIRInstruction as I, SIROffset::Static, SIRValue};
@@ -1433,6 +1554,7 @@ module Top (
             &SimulatorOptions::default(),
             1,
             &CompileCancel::new(),
+            false,
         )
         .unwrap();
         let mut image = vec![0u64; code.required_state_size.div_ceil(8)];
@@ -1632,7 +1754,7 @@ endmodule
                     key: EntryKey::Comb,
                     code: Ok(EntryCode::Group(Arc::new(code))),
                     elapsed: Duration::ZERO,
-                    budgeted: false,
+                    stage: Stage::Final,
                 })
                 .unwrap();
             if cancelled {
