@@ -118,6 +118,50 @@ fn partial_procedures_require_disjoint_drivers_and_complete_branches() {
 }
 
 #[test]
+fn generated_blocks_keep_intra_lane_reads_and_reject_overlapping_parts() {
+    let lane = |i, output, source, default| {
+        let mut body = vec![store(2, i, bit(0))];
+        if default {
+            body.push(store(3, output, bit(1)));
+        }
+        body.push(Stmt::If(
+            field(2, 2, source),
+            vec![store(3, output, bit(0))],
+            vec![],
+        ));
+        Stmt::Block(body)
+    };
+    let schedule = |second| {
+        let mut p = plan(&[1, 1, 2, 2], vec![lane(0, 0, 0, true), second]);
+        p.procedural_outputs.extend([2, 3]);
+        p.try_schedule()
+    };
+    assert!(schedule(lane(1, 1, 1, true)).is_ok());
+    assert!(schedule(lane(1, 0, 1, true)).is_err());
+    assert!(schedule(lane(1, 1, 0, true)).is_err());
+    assert!(schedule(lane(1, 1, 1, false)).is_err());
+    let mut effect = lane(1, 1, 1, true);
+    let Stmt::Block(body) = &mut effect else {
+        unreachable!()
+    };
+    body[0] = store(2, 1, expr(1, Op::Error("checked store")));
+    assert!(schedule(effect).is_err());
+
+    // The last block connects two otherwise separate groups. Each has
+    // its own full-width output as well as the shared fields.
+    let mut p = plan(
+        &[1, 1, 2, 2, 1, 1],
+        vec![
+            Stmt::Block(vec![Stmt::Assign(4, bit(0)), store(2, 0, bit(4))]),
+            Stmt::Block(vec![Stmt::Assign(5, bit(1)), store(3, 0, bit(5))]),
+            lane(1, 1, 1, true),
+        ],
+    );
+    p.procedural_outputs.extend([2, 3, 4, 5]);
+    assert_eq!(p.try_schedule().unwrap().comb.len(), 1);
+}
+
+#[test]
 fn a_static_read_only_needs_its_own_lane_initialized() {
     let update = |offset| {
         plan(
