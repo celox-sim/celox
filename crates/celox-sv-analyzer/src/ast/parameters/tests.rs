@@ -239,6 +239,39 @@ fn typed_constant_lookup_matches_full_tables_and_visits_only_referenced_names() 
 }
 
 #[test]
+fn enum_members_only_bind_the_parameter_prefix_they_can_read() {
+    let mut code = String::from(
+        "module Top; localparam int W=5; enum int { A=W } a; localparam int J=A+2; enum int { B=J } b;\n",
+    );
+    fn collect(source: &str) -> (i128, i128, usize) {
+        let syntax =
+            crate::source_tree::parse_scope_fixture(source, Path::new("enum_prefix.sv")).unwrap();
+        let tree = AnalysisContext::unspecialized(&syntax);
+        PARAMETER_BINDINGS.set(0);
+        let enums = enum_member_constants_from_scope(
+            &tree,
+            &mut Session::default(),
+            &ConstEnv::default(),
+            &TypeAliases::default(),
+            &HashMap::default(),
+        )
+        .unwrap();
+        (
+            enums.numbers["A"],
+            enums.numbers["B"],
+            PARAMETER_BINDINGS.get(),
+        )
+    }
+    let expected = collect(&format!("{code}endmodule"));
+    assert_eq!((expected.0, expected.1), (5, 7));
+    for index in 0..32 {
+        writeln!(code, "localparam int Tail{index}=B+{index};").unwrap();
+    }
+    code.push_str("endmodule");
+    assert_eq!(collect(&code), expected);
+}
+
+#[test]
 fn incremental_collection_binds_each_prefix_entry_once() {
     let session = &mut Session::default();
     let mut code = String::from("module Top;\n");
