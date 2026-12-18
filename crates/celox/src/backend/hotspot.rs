@@ -918,10 +918,11 @@ impl HotspotRuntime {
         })
     }
 
-    pub(crate) fn submit_direct(
+    pub(crate) fn submit_direct<T>(
         &mut self,
         key: EntryKey,
-        groups: &mut BTreeMap<EntryKey, Vec<ExecutionUnit<RegionedAbsoluteAddr>>>,
+        groups: &mut BTreeMap<EntryKey, T>,
+        materialize: impl FnOnce(T) -> Vec<ExecutionUnit<RegionedAbsoluteAddr>>,
     ) {
         self.note_direct_interpretation();
         if self.busy || self.requests.is_none() {
@@ -937,7 +938,7 @@ impl HotspotRuntime {
             if covered && entry.wait_for_reuse() {
                 return;
             }
-            let group = group.remove();
+            let group = materialize(group.remove());
             if key == EntryKey::Comb && group.len() > 1 {
                 // A pending scheduler owns its own first stage. Avoid
                 // duplicating that work for its stand-alone entry.
@@ -1487,12 +1488,12 @@ module Top (
             let mut groups = BTreeMap::from([(key, vec![unit.clone(), unit.clone()])]);
             if installed {
                 for _ in 0..DIRECT_REUSE_CALLS {
-                    runtime.submit_direct(key, &mut groups);
+                    runtime.submit_direct(key, &mut groups, std::convert::identity);
                     assert!(!runtime.busy);
                     assert_eq!(groups[&key].len(), 2);
                 }
             }
-            runtime.submit_direct(key, &mut groups);
+            runtime.submit_direct(key, &mut groups, std::convert::identity);
             assert!(runtime.busy);
             assert!(groups.is_empty());
         }
@@ -1533,7 +1534,7 @@ module Top (
         // stages before the simulator polls once.
         let (tx, rx) = mpsc::channel();
         let completed = std::mem::replace(&mut runtime.completed, rx);
-        runtime.submit_direct(key, &mut groups);
+        runtime.submit_direct(key, &mut groups, std::convert::identity);
         let mut image = vec![0u64; (layout.total_size + SCRATCH_BYTES).div_ceil(8)];
         let offset = layout.offsets[&object];
         let mut prior = None;
