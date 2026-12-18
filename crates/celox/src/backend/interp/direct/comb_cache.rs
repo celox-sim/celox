@@ -727,13 +727,7 @@ impl Cache {
                 continue;
             }
             writes.clear();
-            let known = match &body[id] {
-                Stmt::OnChange(_, stmts, _) => {
-                    stmts.iter().all(|s| statement(s, &mut writes).is_some())
-                }
-                stmt => statement(stmt, &mut writes).is_some(),
-            };
-            if !known {
+            if driver_outputs(&body[id], &mut writes).is_none() {
                 continue;
             }
             writes.sort_unstable();
@@ -1386,48 +1380,86 @@ fn notify(delta: u64, listeners: &[Listener], pending: &mut [u64]) {
     }
 }
 
-// Even an RHS can call a function with nonlocal writes. Only
-// classify expressions whose effects we know completely.
+// A driver that must execute on every pass can still publish just the
+// words it writes. This weaker check cannot authorize skipping the driver,
+// reordering its actions or compiling it as a pure expression.
+fn driver_outputs(stmt: &Stmt, writes: &mut Vec<usize>) -> Option<()> {
+    Scan::Outputs.statement(stmt, &mut |i, _| writes.push(i))
+}
+
 pub(super) fn pure(e: &Expr) -> bool {
     pure_with_indices(e, true)
 }
 
-pub(super) fn pure_with_indices(e: &Expr, allow_indices: bool) -> bool {
-    let pure = |e: &Expr| pure_with_indices(e, allow_indices);
-    match &e.op {
-        Op::Read(_) | Op::Const(..) | Op::Time(_) => true,
-        Op::Unary(_, a) | Op::Select(a, _) | Op::ElementOffset(a, ..) | Op::Window(a, ..) => {
-            pure(a)
-        }
-        Op::Index(_, a) => allow_indices && pure(a),
-        Op::Binary(_, a, b) | Op::Slice(a, b) => pure(a) && pure(b),
-        Op::Mux(a, b, c) => pure(a) && pure(b) && pure(c),
-        Op::Concat(parts) | Op::Lookup(parts) => parts.iter().all(pure),
-        _ => false,
-    }
+pub(super) fn pure_with_indices(e: &Expr, indices: bool) -> bool {
+    Scan::Pure { indices }.expression(e)
 }
+
 pub(super) fn statement(s: &Stmt, writes: &mut Vec<usize>) -> Option<()> {
     pure_statement(s, &mut |i, _| writes.push(i), true)
 }
 
 fn pure_statement(s: &Stmt, writes: &mut impl FnMut(usize, &Stmt), indices: bool) -> Option<()> {
-    let pure = |e| pure_with_indices(e, indices);
-    match s {
-        Stmt::Assign(i, e) if pure(e) => writes(*i, s),
-        Stmt::Store(i, pos, _, e) if pure(pos) && pure(e) => writes(*i, s),
-        Stmt::Block(parts) | Stmt::Parallel(parts) => {
-            for part in parts {
-                pure_statement(part, writes, indices)?;
+    Scan::Pure { indices }.statement(s, writes)
+}
+
+#[derive(Clone, Copy)]
+enum Scan {
+    Pure { indices: bool },
+    Outputs,
+}
+
+impl Scan {
+    // Even an RHS can call a function with nonlocal writes. Check every
+    // operand, including exponents, gathered inputs and event arguments.
+    fn expression(self, e: &Expr) -> bool {
+        let check = |e: &Expr| self.expression(e);
+        match &e.op {
+            Op::Read(_) | Op::Const(..) | Op::Time(_) => true,
+            Op::Unary(_, a) | Op::Select(a, _) | Op::ElementOffset(a, ..) | Op::Window(a, ..) => {
+                check(a)
             }
+            Op::Index(_, a) => !matches!(self, Self::Pure { indices: false }) && check(a),
+            Op::Binary(_, a, b) | Op::Slice(a, b) => check(a) && check(b),
+            Op::Mux(a, b, c) => check(a) && check(b) && check(c),
+            Op::Concat(parts) | Op::Lookup(parts) => parts.iter().all(check),
+            Op::Power(a, b) if matches!(self, Self::Outputs) => check(a) && check(b),
+            Op::Gather(_, args) if matches!(self, Self::Outputs) => args.iter().all(check),
+            _ => false,
         }
-        Stmt::If(cond, yes, no) if pure(cond) => {
-            for part in yes.iter().chain(no) {
-                pure_statement(part, writes, indices)?;
-            }
-        }
-        _ => return None,
     }
-    Some(())
+
+    fn statement(self, s: &Stmt, writes: &mut impl FnMut(usize, &Stmt)) -> Option<()> {
+        match s {
+            Stmt::Assign(i, e) if self.expression(e) => writes(*i, s),
+            Stmt::Store(i, pos, _, e) if self.expression(pos) && self.expression(e) => {
+                writes(*i, s)
+            }
+            Stmt::Block(parts) | Stmt::Parallel(parts) => {
+                for part in parts {
+                    self.statement(part, writes)?;
+                }
+            }
+            Stmt::If(cond, yes, no) if self.expression(cond) => {
+                for part in yes.iter().chain(no) {
+                    self.statement(part, writes)?;
+                }
+            }
+            Stmt::OnChange(_, parts, _) if matches!(self, Self::Outputs) => {
+                for part in parts {
+                    self.statement(part, writes)?;
+                }
+            }
+            Stmt::Blocking(inner) if matches!(self, Self::Outputs) => {
+                self.statement(inner, writes)?
+            }
+            // Emit records an event in its own buffer, outside the signal image.
+            Stmt::Emit(_, args)
+                if matches!(self, Self::Outputs) && args.iter().all(|e| self.expression(e)) => {}
+            _ => return None,
+        }
+        Some(())
+    }
 }
 
 #[cfg(test)]
@@ -1547,6 +1579,72 @@ mod tests {
             word.observe(old ^ delta, &mut previous, &listeners, &mut pending);
             assert_eq!(pending, expected, "delta {delta:#018x}");
             assert_eq!(previous, old ^ delta);
+        }
+    }
+
+    #[test]
+    fn output_tracking_does_not_let_drivers_skip_observable_actions() {
+        use celox_frontend_core::direct::{Invocation, StreamPart};
+
+        let expr = |op| Expr {
+            width: 8,
+            signed: false,
+            op,
+        };
+        let gather = |source| {
+            expr(Op::Gather(
+                vec![StreamPart {
+                    source: Some((0, 0)),
+                    width: 8,
+                    two_state: false,
+                }],
+                vec![source],
+            ))
+        };
+        let power = |base| expr(Op::Power(Box::new(base), Box::new(expr(Op::Read(1)))));
+        let invoke = || {
+            expr(Op::Invoke(Box::new(Invocation {
+                function: 0,
+                parameters: vec![],
+                references: vec![],
+                arguments: vec![],
+                outputs: vec![],
+                dependencies: vec![],
+            })))
+        };
+        let driver = Stmt::OnChange(
+            vec![(0, 0, 8)],
+            vec![Stmt::Block(vec![
+                Stmt::Blocking(Box::new(Stmt::Assign(2, expr(Op::Read(0))))),
+                Stmt::If(
+                    expr(Op::Read(2)),
+                    vec![Stmt::Store(
+                        3,
+                        power(expr(Op::Read(2))),
+                        8,
+                        gather(expr(Op::Read(1))),
+                    )],
+                    vec![Stmt::Parallel(vec![Stmt::Assign(4, expr(Op::Read(0)))])],
+                ),
+                Stmt::Emit(0, vec![expr(Op::Read(2))]),
+            ])],
+            None,
+        );
+        let mut writes = Vec::new();
+        assert!(driver_outputs(&driver, &mut writes).is_some());
+        assert_eq!(writes, [2, 3, 4]);
+        if let Stmt::OnChange(_, body, _) = &driver {
+            assert!(statement(&body[0], &mut Vec::new()).is_none());
+        }
+        // A call anywhere in an operand can write beyond the destinations.
+        for unsafe_driver in [
+            Stmt::Assign(4, gather(invoke())),
+            Stmt::Store(3, power(invoke()), 8, expr(Op::Read(1))),
+            Stmt::Blocking(Box::new(Stmt::Assign(2, invoke()))),
+            Stmt::If(invoke(), vec![], vec![]),
+            Stmt::OnChange(vec![], vec![Stmt::Emit(0, vec![invoke()])], None),
+        ] {
+            assert!(driver_outputs(&unsafe_driver, &mut Vec::new()).is_none());
         }
     }
 
