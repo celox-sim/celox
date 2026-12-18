@@ -300,6 +300,32 @@ fn enum_members_only_bind_the_parameter_prefix_they_can_read() {
 }
 
 #[test]
+fn arithmetic_defaults_use_numeric_bindings_without_rendering_the_prefix() {
+    let mut code = String::from("module Top; localparam int P0=-7;\n");
+    for i in 1..96 {
+        writeln!(code, "localparam int P{i} = (P{} + 2) - 1;", i - 1).unwrap();
+    }
+    code.push_str("localparam int Last = P95 > 0 ? P95 : -P95; endmodule");
+    let tree = crate::source_tree::parse_scope_fixture(&code, Path::new("arithmetic.sv")).unwrap();
+    let tree = AnalysisContext::unspecialized(&tree);
+    let session = &mut Session::default();
+    PARAMETER_VALUE_MATERIALIZATIONS.set(0);
+    let parameters = parameters_from_scope(
+        &tree,
+        session,
+        &TypeAliases::default(),
+        &ConstEnv::default(),
+        &HashMap::default(),
+    )
+    .unwrap();
+    assert_eq!(PARAMETER_VALUE_MATERIALIZATIONS.get(), 0);
+    assert_eq!(
+        const_env_from_parameters(&tree, session, &parameters)["Last"],
+        88
+    );
+}
+
+#[test]
 fn incremental_collection_binds_each_prefix_entry_once() {
     let session = &mut Session::default();
     let mut code = String::from("module Top;\n");

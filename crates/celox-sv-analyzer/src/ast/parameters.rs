@@ -1299,6 +1299,52 @@ pub(super) fn body_parameters_are_local(tree: &AnalysisContext<'_>) -> bool {
     }
 }
 
+// In ordinary integral arithmetic the binder keeps names symbolic.
+// Later evaluation reads their values, widths and signs from the numeric
+// prefix. A cast, query, reduction, sized literal or nonnumeric binding
+// can need the full shape or four-state literal instead.
+fn numeric_initializer(
+    root: celox_sv_syntax::ExprId,
+    native: &celox_sv_syntax::Declarations,
+    env: &ParameterEnvironment<'_>,
+) -> bool {
+    use celox_sv_syntax::ExprKind;
+    let mut pending = vec![root];
+    while let Some(id) = pending.pop() {
+        match &native.expression(id).kind {
+            ExprKind::Literal(text) if text.bytes().all(|b| b.is_ascii_digit() || b == b'_') => {}
+            ExprKind::Name(reference) if !reference.spelling.starts_with('$') => {
+                let name = instances::normalize_identifier(&reference.spelling);
+                if !env.values.contains_key(&name)
+                    || !env.constants.contains_key(&name)
+                    || !env.types.contains_key(&name)
+                    || env.literals.contains_key(&name)
+                {
+                    return false;
+                }
+            }
+            ExprKind::Group(inner) => pending.push(*inner),
+            ExprKind::Unary {
+                operator,
+                expression,
+                postfix: false,
+            } if matches!(operator.as_str(), "+" | "-" | "!") => pending.push(*expression),
+            ExprKind::Binary {
+                left,
+                right,
+                operator,
+            } if operator != "inside" => pending.extend([*left, *right]),
+            ExprKind::Conditional {
+                condition,
+                then_expression,
+                else_expression,
+            } => pending.extend([*condition, *then_expression, *else_expression]),
+            _ => return false,
+        }
+    }
+    true
+}
+
 pub(super) fn parameters_from_native_with_environment(
     authored: &[&celox_sv_syntax::Parameter],
     syntax_tree: &AnalysisContext<'_>,
@@ -1489,13 +1535,11 @@ pub(super) fn parameters_from_native_with_environment(
         } else if replaced_pattern {
             parameter_overrides.get(&name).cloned()
         } else if let Some(root) = ownership::default(native) {
-            // A literal cannot name a preceding parameter. Keep the width
-            // and binding checks below without rebuilding the whole prefix.
-            let literal = matches!(
+            let numeric = matches!(
                 syntax_tree.declarations().expression(root).kind,
                 celox_sv_syntax::ExprKind::Literal(_)
-            );
-            let scope_dimensions = if literal {
+            ) || numeric_initializer(root, syntax_tree.declarations(), environment);
+            let scope_dimensions = if numeric {
                 ScopedMap::default()
             } else {
                 environment.packed_dimensions(syntax_tree, parameters)
@@ -1504,7 +1548,7 @@ pub(super) fn parameters_from_native_with_environment(
             let imported = scope::imported(syntax_tree);
             let mut proof_context =
                 PackedDimensions::new(scope_dimensions.clone(), const_env, type_aliases);
-            if !literal {
+            if !numeric {
                 // Preliminary collection must not expand unresolved initializer
                 // chains merely to validate a shape. Only resolved prefix values
                 // are available here; imported bindings remain shadowed by locals.
