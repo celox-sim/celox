@@ -1419,7 +1419,7 @@ impl Plan {
         })?;
         // A statement with observable effects can run on an intermediate
         // value of a chain of continuous assignments. Keep those delta cycles.
-        if let Err(reason) = self.order(!observed) {
+        if let Err(reason) = self.order(!observed, &crate::HashSet::default()) {
             if !observed {
                 return Err(reason);
             }
@@ -1442,7 +1442,19 @@ impl Plan {
         Ok(self)
     }
 
-    fn order(&mut self, resolve_wiring: bool) -> Result<(), String> {
+    fn order(
+        &mut self,
+        resolve_wiring: bool,
+        ordered_parts: &crate::HashSet<usize>,
+    ) -> Result<(), String> {
+        // Prefix rewrites order independent continuous drivers by their
+        // lane dependencies. Keep their original coverage rules on the
+        // second pass without relaxing checks on authored procedures.
+        let parts = |i: usize| match &self.comb[i] {
+            Stmt::Parallel(body) => Some(body),
+            Stmt::Block(body) if ordered_parts.contains(&i) => Some(body),
+            _ => None,
+        };
         let name = |slot: usize| self.variables[slot].path.join(".");
         let n = self.variables.len();
         let mut driver = vec![None; n];
@@ -1486,7 +1498,7 @@ impl Plan {
                 if !matches!(stmt, Stmt::OnChange(..))
                     && !coverage.get(&v).is_some_and(|mask| {
                         mask.trailing_ones() >= self.variables[v].width as u64
-                            || (self.allow_undriven_parts && matches!(stmt, Stmt::Parallel(_))
+                            || (self.allow_undriven_parts && parts(i).is_some()
                                 || self.procedural_outputs.contains(&v))
                                 && stmt.covered_stores(v, mask)
                     })
@@ -1517,7 +1529,7 @@ impl Plan {
             }
             // Each group of shared blocks now has one driver. Rebuild the
             // read sets and the driver indices for the smaller graph.
-            return self.order(resolve_wiring);
+            return self.order(resolve_wiring, ordered_parts);
         }
         if !slices.is_empty() && !self.covered_reads(&slices) {
             return Err(format!(
@@ -1606,7 +1618,7 @@ impl Plan {
                     Action::Execute(s) => s.visit(&mut |_| {}, &mut |v| {
                         if self.allow_undriven_parts
                             && let Some(i) = driver[v]
-                            && let Stmt::Parallel(parts) = &self.comb[i]
+                            && let Some(parts) = parts(i)
                         {
                             let mut used = HashMap::default();
                             self.comb[i].coverage(&self.variables, &mut used, &mut Vec::new());
@@ -1667,8 +1679,11 @@ impl Plan {
             cursor += 1;
         }
         if order.len() != self.comb.len() {
-            if resolve_wiring && self.resolve_wiring(&driver, &degree) {
-                return self.order(false);
+            if resolve_wiring {
+                let mut ordered = crate::HashSet::default();
+                if self.resolve_wiring(&driver, &degree, &mut ordered) {
+                    return self.order(false, &ordered);
+                }
             }
             if self.processes.is_empty() {
                 return Err(format!("combinational dependency cycle in `{}`", self.name));
