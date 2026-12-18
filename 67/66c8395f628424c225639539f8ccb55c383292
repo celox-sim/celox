@@ -1,1 +1,1 @@
-PR #6203 merged during the push, leaving no base for the new x86 PR. Sync it to master and avoid reusing the orphaned ref.
+The pre-sync branch exists without a PR after GitHub rejected the deleted base. Shorten the title to publish on a new stack branch.
