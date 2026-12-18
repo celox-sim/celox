@@ -107,6 +107,29 @@ fn feedback_rewrites_leave_downstream_partial_outputs_parallel() {
 }
 
 #[test]
+fn ordered_prefix_stores_keep_their_continuous_driver_coverage() {
+    for (first, second) in [(0, 2), (2, 0)] {
+        let stores = vec![
+            store(
+                1,
+                first,
+                expr(1, Op::Unary(UnaryOp::BitNot, Box::new(bit(0)))),
+            ),
+            store(1, second, field(1, 3, first)),
+        ];
+        let mut design = plan(&[1, 3], stores.clone());
+        assert!(design.clone().schedule().is_none());
+        design.allow_undriven_parts = true;
+        let scheduled = design.schedule().unwrap();
+        assert!(matches!(scheduled.comb.as_slice(), [Stmt::Block(_)]));
+        assert!(!scheduled.comb[0].retains(&scheduled.variables));
+        let mut procedure = plan(&[1, 3], vec![Stmt::Block(stores)]);
+        procedure.allow_undriven_parts = true;
+        assert!(procedure.schedule().is_none());
+    }
+}
+
+#[test]
 fn feedback_uses_the_final_write_in_a_procedure() {
     let feedback = |offset| {
         plan(
