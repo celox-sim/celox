@@ -537,6 +537,65 @@ fn nested_loop_iterations_retain_each_implicit_parameter() {
 }
 
 #[test]
+fn generated_scopes_share_inherited_bounds_until_a_parameter_changes() {
+    let tree = crate::source_tree::parse_scope_fixture(
+        "module Top();
+            localparam logic [7:0] P=8'd13;
+            for(genvar k=0;k<3;k++) begin : g
+                logic a;
+                if(1) begin : nested logic b; end
+                if(1) begin : local_value
+                    localparam logic [3:0] P=4'd5;
+                    logic c;
+                end
+            end
+        endmodule",
+        Path::new("generate_parameter_shapes.sv"),
+    )
+    .unwrap();
+    let tree = AnalysisContext::unspecialized(&tree);
+    let session = &mut Session::default();
+    let parameters = parameters_from_scope(
+        &tree,
+        session,
+        &TypeAliases::default(),
+        &ConstEnv::default(),
+        &HashMap::default(),
+    )
+    .unwrap();
+    let mut env = ConstEnv::default();
+    extend_const_env_with_parameters(&tree, session, &mut env, &parameters);
+    let active = items(&tree, session, &env, &TypeAliases::default()).unwrap();
+    let item = |path: &str| {
+        active
+            .iter()
+            .find(|item| item.scope == path)
+            .unwrap_or_else(|| panic!("missing item {path}"))
+    };
+    let parent = item("g[0]");
+    assert_eq!(parent.env["P"], 13);
+    assert!(parent.parameter_dimensions.contains_key("P"));
+    for k in 0..3 {
+        let outer = item(&format!("g[{k}]"));
+        let nested = item(&format!("g[{k}].nested"));
+        let own = item(&format!("g[{k}].local_value"));
+        for borrowed in [outer, nested] {
+            assert_eq!(borrowed.env["P"], 13);
+            assert!(
+                Arc::ptr_eq(&parent.parameter_dimensions, &borrowed.parameter_dimensions),
+                "reuse inherited packed dimensions in {}",
+                borrowed.scope
+            );
+        }
+        assert_eq!(own.env["P"], 5);
+        assert_ne!(
+            parent.parameter_dimensions["P"],
+            own.parameter_dimensions["P"]
+        );
+    }
+}
+
+#[test]
 fn genvar_scopes_discard_all_inherited_packed_bounds() {
     let session = &mut Session::default();
     let tree = crate::source_tree::parse_scope_fixture(
