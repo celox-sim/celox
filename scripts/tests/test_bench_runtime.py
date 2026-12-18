@@ -171,7 +171,8 @@ CELOX_HOTSPOT_STATS test=tb failed_entries=0 code_bytes=405 compile_ns=61
 
         with patch.dict(bench.RTL, verify_source=lambda _: None, specification=spec):
             rows = list(bench.cases(args))
-        self.assertEqual(len(rows), 10)
+        self.assertEqual(len(rows), 2 * len(bench.RTL_PROGRAMS))
+        self.assertTrue({"e902-cmark", "e906-cmark", "c906-cmark"} <= set(bench.RTL_PROGRAMS))
         for first, complete in zip(rows[::2], rows[1::2]):
             _, name, program, count = complete
             cpu, test = name.removesuffix("-32").split("-")
@@ -186,9 +187,51 @@ CELOX_HOTSPOT_STATS test=tb failed_entries=0 code_bytes=405 compile_ns=61
             self.assertGreater(program["maxCycles"], program["expectedCycles"])
             self.assertGreater(program["expectedCycles"], 19000)
             self.assertNotIn("Hello", program["payload"])
+            if test == "cmark":
+                self.assertGreater(program["expectedCycles"], 65536)
+                self.assertIn("CoreMark has been run 1 times", program["payload"])
+            else:
+                self.assertEqual(program["maxCycles"], 65536)
         program = next(row[2] for row in rows if row[1] == "e203-dhry")
         self.assertEqual(program["configuration"], "default")
         self.assertEqual(program["successMarker"], "TEST_PASSED")
+
+    def test_coremark_failure_is_not_a_completed_sample(self):
+        args = SimpleNamespace(xezim="xezim", timeout=30, rtl_state="four-state")
+        cycles, payload = bench.RTL_PROGRAMS["e906-cmark"]
+        design = dict(test="cmark", maxCycles=600000, args=["+iterations=1"], includes=[],
+                      defines={}, top="tb", sources=[Path("a.sv")], files=[], payload=payload,
+                      expectedCycles=cycles, iterations=1)
+
+        def run(command, cwd, env, timeout, memory):
+            self.assertIn("+iterations=1", command)
+            (cwd / "_rtlmeter_cycles.txt").write_text(str(cycles))
+            return output, {"wall_ms": 8}
+
+        def sample():
+            return bench.sample(args, "rtlmeter", "e906-cmark", design, "xezim", "vm", False, {})
+
+        with patch.object(bench, "execute", run):
+            valid = (f"Iterations: 1\n{payload}\nseedcrc    : 0xe9f5\n"
+                     "[0]crclist  : 0xe714\n[0]crcmatrix : 0x1fd7\n[0]crcstate : 0x8e3a\n"
+                     "[0]crcfinal : 0xe714\nCorrect operation validated. See readme.txt\nTEST PASSED\n")
+            output = valid
+            self.assertEqual(sample()["cycles"], cycles)
+            for output in ("[0]ERROR! matrix crc 0x1111 - should be 0x2222\n" + valid,
+                           valid.replace("0x1fd7", "0x1111"), valid.replace("crcfinal", "missing"),
+                           valid.replace("crcstate", "crcmatrix"), valid + "[1]crcfinal : 0xe714\n",
+                           valid.replace("Correct operation", "Not Correct operation"),
+                           valid.replace("Correct operation validated.", ""), valid + "Errors detected\n"):
+                with self.subTest(output=output), self.assertRaisesRegex(ValueError, "CoreMark"):
+                    sample()
+            output = valid
+            design["expectedCycles"] = cycles + 1
+            with self.assertRaisesRegex(ValueError, "cycle"):
+                sample()
+            design["expectedCycles"] = cycles
+            output = "Iterations: 1\nCoreMark 1.0\nTEST PASSED\n"
+            with self.assertRaisesRegex(ValueError, "output"):
+                sample()
 
     def test_rtlmeter_first_cycle_is_separate_from_completion(self):
         args = SimpleNamespace(xezim="xezim", timeout=30, rtl_state="four-state",
