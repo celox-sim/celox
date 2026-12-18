@@ -1,1 +1,6 @@
-Refresh #6219 after #6213 merged. Keep both the new FunctionFlow control state from #6208 and the whole-copy instruction budget calculation where their declarations intersect.
+Revision history for #6219:
+
+rev 2 (content) 2026-12-18 17:06 UTC — Refresh #6219 after #6213 merged. Keep both the new FunctionFlow control state from #6208 and the whole-copy instruction budget calculation where their declarations intersect.
+rev 1 (initial) 2026-12-18 17:06 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6219,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"55460905c226b6a1b9a0aa10898e1e7b4cc73b32","timestamp_iso":"2026-12-18T17:06:23Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"55460905c226b6a1b9a0aa10898e1e7b4cc73b32","new_sha":"28790c31d4996a1835c8fadf609e4686676cfa23","timestamp_iso":"2026-12-18T17:06:23Z","reason":"Refresh #6219 after #6213 merged. Keep both the new FunctionFlow control state from #6208 and the whole-copy instruction budget calculation where their declarations intersect.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/55460905c226b6a1b9a0aa10898e1e7b4cc73b32...28790c31d4996a1835c8fadf609e4686676cfa23"}]} -->
