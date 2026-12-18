@@ -109,34 +109,43 @@ fn fixed_dimension_bound(
     expr: &ConstExpr,
     depth: u8,
 ) -> Option<i32> {
+    checked_int(expr, depth, &|n| {
+        // Uninstantiated defaults remain symbolic. A selected generate
+        // block in a specialization already substitutes the literal for
+        // every occurrence, including parameters derived from overrides.
+        let value = dims.const_env.get(n)?;
+        if dims
+            .generate_shadowed
+            .as_ref()
+            .is_some_and(|names| names.contains(n))
+            || !tree.parameter_overrides.contains_key(n)
+                && (tree.generate_scope.is_none()
+                    || i128::from(*dims.bound_ints.as_ref()?.get(n)?) != *value)
+        {
+            return None;
+        }
+        let ty = parameter_type_from_const_env(&dims.const_env, n)?;
+        if !ty.signed || ty.width != 32 {
+            return None;
+        }
+        if dims.const_env.get(&parameter_marker(n)) != Some(value) {
+            return None;
+        }
+        i32::try_from(*value).ok().filter(|i| *i >= 0)
+    })
+}
+
+/// A shape shared by all specializations cannot freeze a parameter default.
+pub(super) fn literal_bound(expr: &ConstExpr) -> Option<i32> {
+    checked_int(expr, 0, &|_| None)
+}
+
+fn checked_int(expr: &ConstExpr, depth: u8, binding: &impl Fn(&str) -> Option<i32>) -> Option<i32> {
     if depth == 8 {
         return None;
     }
     match expr {
-        ConstExpr::Ident(n) => {
-            // Uninstantiated defaults remain symbolic. A selected generate
-            // block in a specialization already substitutes the literal for
-            // every occurrence, including parameters derived from overrides.
-            let value = dims.const_env.get(n)?;
-            if dims
-                .generate_shadowed
-                .as_ref()
-                .is_some_and(|names| names.contains(n))
-                || !tree.parameter_overrides.contains_key(n)
-                    && (tree.generate_scope.is_none()
-                        || i128::from(*dims.bound_ints.as_ref()?.get(n)?) != *value)
-            {
-                return None;
-            }
-            let ty = parameter_type_from_const_env(&dims.const_env, n)?;
-            if !ty.signed || ty.width != 32 {
-                return None;
-            }
-            if dims.const_env.get(&parameter_marker(n)) != Some(value) {
-                return None;
-            }
-            i32::try_from(*value).ok().filter(|i| *i >= 0)
-        }
+        ConstExpr::Ident(n) => binding(n),
         ConstExpr::Binary { left, op, right } => {
             let operation = match op {
                 BinaryOp::Add => i32::checked_add,
@@ -144,8 +153,8 @@ fn fixed_dimension_bound(
                 BinaryOp::Mul => i32::checked_mul,
                 _ => return None,
             };
-            let a = fixed_dimension_bound(tree, dims, left, depth + 1)?;
-            let b = fixed_dimension_bound(tree, dims, right, depth + 1)?;
+            let a = checked_int(left, depth + 1, binding)?;
+            let b = checked_int(right, depth + 1, binding)?;
             operation(a, b).filter(|i| *i >= 0)
         }
         _ => fixed_int_literal(expr),
@@ -988,7 +997,7 @@ fn flatten_select_range(
 /// duplicating a nested run-time index when the declaration itself fixes
 /// the order. A parameter default can still change at specialization.
 fn dimension_order(left: &ConstExpr, right: &ConstExpr) -> Option<bool> {
-    Some(fixed_int_literal(left)? >= fixed_int_literal(right)?)
+    Some(literal_bound(left)? >= literal_bound(right)?)
 }
 
 fn dimension_contains(index: &ConstExpr, left: &ConstExpr, right: &ConstExpr) -> ConstExpr {
