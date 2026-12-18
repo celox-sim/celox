@@ -921,6 +921,91 @@ fn direct_sv_links_sibling_instances_and_their_clock_ports() {
 }
 
 #[test]
+fn direct_sv_orders_the_carry_before_the_other_part_of_a_split_sum() {
+    let source = "module Adder(input logic [7:0] a, input logic [3:0] b, output logic [7:0] sum);
+        wire carry;
+        assign sum[7:4] = a[7:4] + carry;
+        assign {carry, sum[3:0]} = {1'b0, a[3:0]} + {1'b0, b};
+        endmodule
+        module Top(input logic [7:0] a, input logic [3:0] b, output wire [7:0] sum);
+        Adder dut (.a(a), .b(b), .sum(sum));
+        endmodule";
+    fn check<B: crate::backend::SimBackend>(mut sim: crate::Simulator<B>, four: bool) {
+        let [a, b, sum] = ["a", "b", "sum"].map(|name| sim.signal(name));
+        for (left, right) in [(0x45u8, 6u8), (0x8f, 1), (0xff, 1), (0xff, 0)] {
+            sim.modify(|io| {
+                io.set(a, left);
+                io.set(b, right);
+            })
+            .unwrap();
+            assert_eq!(sim.get_as::<u8>(sum), left.wrapping_add(right));
+        }
+        if four {
+            sim.modify(|io| io.set_four_state(b, 0u8.into(), 1u8.into()))
+                .unwrap();
+            assert_eq!(sim.get_four_state(sum).1, BigUint::from(0xffu8));
+        }
+    }
+    for four in [false, true] {
+        let make = || {
+            crate::Simulator::from_sv_sources(
+                vec![(source, std::path::Path::new("split_sum.sv"))],
+                "Top",
+            )
+            .four_state(four)
+        };
+        let sim = make().build_interpreter().unwrap();
+        assert!(sim.backend.direct.is_some());
+        check(sim, four);
+        #[cfg(hotspot_jit)]
+        {
+            let sim = make().build_tiered().unwrap();
+            assert!(sim.backend.is_direct());
+            check(sim, four);
+        }
+    }
+}
+
+#[test]
+fn direct_sv_orders_parts_from_generated_output_connections() {
+    let source = "module Register(input logic clk, en, input logic [7:0] d, output logic [7:0] q);
+        always_ff @(posedge clk) if (en) q <= d;
+        endmodule
+        module Top(input logic clk, input logic [2:0] en, input logic [7:0] d,
+            output logic [2:0][1:0] a, b, output logic [2:0][3:0] c);
+        for (genvar i = 0; i < 3; i++) begin : entries
+            Register u(.clk(clk), .en(en[i]), .d(d), .q({a[i], b[i], c[i]}));
+        end
+        endmodule";
+    fn check<B: crate::backend::SimBackend>(mut sim: crate::Simulator<B>) {
+        let clk = sim.event("clk");
+        let [en, d, a, b, c] = ["en", "d", "a", "b", "c"].map(|n| sim.signal(n));
+        for (mask, data, expected) in [
+            (7u8, 0x97u8, [0x2au16, 0x15, 0x777]),
+            (2, 0x6c, [0x26, 0x19, 0x7c7]),
+        ] {
+            sim.set(en, mask);
+            sim.set(d, data);
+            sim.tick(clk).unwrap();
+            assert_eq!([a, b, c].map(|s| sim.get_as::<u16>(s)), expected);
+        }
+    }
+    let make = || {
+        crate::Simulator::from_sv_sources(vec![(source, std::path::Path::new("entries.sv"))], "Top")
+            .four_state(true)
+    };
+    let sim = make().build_interpreter().unwrap();
+    assert!(sim.backend.direct.is_some());
+    check(sim);
+    #[cfg(hotspot_jit)]
+    {
+        let sim = make().build_tiered().unwrap();
+        assert!(sim.backend.is_direct());
+        check(sim);
+    }
+}
+
+#[test]
 fn direct_sv_merges_sampled_parts_in_order_and_clips_unknown_indices() {
     let source = "module Top(input logic clk, input logic [3:0] idx, output logic [7:0] q,
             output logic [3:0] part);
