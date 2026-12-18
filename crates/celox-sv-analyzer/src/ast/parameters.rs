@@ -119,6 +119,41 @@ fn clear_binding(env: &mut ConstEnv, name: &str, packed_count: usize) {
     }
 }
 
+/// Clearing a declaration prefix can shadow many packed parameters.
+/// Collect their paths in one traversal of the inherited scope. Member
+/// keys do not carry a dense index, unlike dimensions and array elements.
+fn clear_bindings<'a>(
+    env: &mut ConstEnv,
+    names: impl ExactSizeIterator<Item = (&'a str, usize)> + Clone,
+) {
+    if env.len() > 96 && names.len() > 1 {
+        let members: HashSet<_> = names
+            .clone()
+            .map(|(name, _)| name)
+            .filter(|name| env.contains_key(&parameter_members_marker(name)))
+            .collect();
+        if members.len() > 1 {
+            let keys: Vec<_> = env
+                .keys()
+                .filter(|key| {
+                    key.starts_with("__parameter::member::")
+                        && scope::split_marker(key).is_some_and(|(_, name)| members.contains(name))
+                })
+                .cloned()
+                .collect();
+            for key in keys {
+                env.remove(&key);
+            }
+            for name in members {
+                env.remove(&parameter_members_marker(name));
+            }
+        }
+    }
+    for (name, depth) in names {
+        clear_binding(env, name, depth);
+    }
+}
+
 /// The keys of the element constants `env` holds for the unpacked array
 /// parameter `name`.
 pub(super) fn element_keys(name: &str, env: &ConstEnv) -> Vec<String> {
@@ -1056,9 +1091,7 @@ impl<'a> ParameterEnvironment<'a> {
             .chain(parameters.iter().map(Parameter::name))
             .collect();
         let mut bindings = base.clone();
-        for name in &shadowed {
-            clear_binding(&mut bindings, name, 0);
-        }
+        clear_bindings(&mut bindings, shadowed.iter().map(|&name| (name, 0)));
         // Removing the last inherited key can leave an empty trie with
         // its own root. Share that empty prefix so `append` can keep the
         // evaluation and local values in one map as declarations arrive.
@@ -1101,13 +1134,12 @@ impl<'a> ParameterEnvironment<'a> {
         let has_inherited_literal_shadow = parameters.iter().any(|parameter| {
             !values.contains_key(parameter.name()) && base.contains_key(parameter.name())
         });
-        for parameter in parameters {
-            clear_binding(
-                &mut constants,
-                parameter.name(),
-                parameter.packed_ranges.len(),
-            );
-        }
+        clear_bindings(
+            &mut constants,
+            parameters
+                .iter()
+                .map(|parameter| (parameter.name(), parameter.packed_ranges.len())),
+        );
         constants.extend(values.iter().map(|(name, value)| (name.clone(), *value)));
         Self {
             base,
