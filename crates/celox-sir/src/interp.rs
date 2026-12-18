@@ -1010,6 +1010,9 @@ fn width_mask(width: usize) -> BigUint {
 }
 
 fn truncate(mut value: SIRValue, width: usize) -> SIRValue {
+    if value.payload.bits().max(value.mask.bits()) <= width as u64 {
+        return value;
+    }
     let mask = width_mask(width);
     value.payload &= &mask;
     value.mask &= mask;
@@ -1223,11 +1226,9 @@ fn alu_unary_u64(
 
 /// Arithmetic and logical results encode unknown bits as X (`payload |= mask`).
 /// Transport operations such as shifts and slices preserve Z and skip this step.
-fn normalize(value: SIRValue) -> SIRValue {
-    SIRValue {
-        payload: &value.payload | &value.mask,
-        mask: value.mask,
-    }
+fn normalize(mut value: SIRValue) -> SIRValue {
+    value.payload |= &value.mask;
+    value
 }
 
 #[doc(hidden)]
@@ -1310,55 +1311,43 @@ pub fn alu_binary(
                 }
             }
         }
-        BinaryOp::And => {
-            // Per-bit truth tables evaluated at the common width with the
-            // compiled promotion, so padding above a narrower operand follows
-            // its sign instead of reading as known zero.
+        BinaryOp::And | BinaryOp::Or | BinaryOp::Xor => {
+            // Each bit is independent. Defer truncation to the result and
+            // borrow both operands unless the compiled small-word promotion
+            // rule needs to replicate the sign bit on the left.
             let common = lhs_width.max(rhs_width).max(dst_width);
-            let l = if common <= 64 {
-                promote_operand(lhs, lhs_signed, lhs_width, common)
+            let promoted;
+            let l = if common <= 64 && lhs_signed && lhs_width < common {
+                promoted = promote_operand(lhs, true, lhs_width, common);
+                &promoted
             } else {
-                zero_extend(lhs, common)
+                lhs
             };
-            let r = zero_extend(rhs, common);
-            let ones = known_ones(&l, common) & known_ones(&r, common);
-            let zeros = known_zeros(&l, common) | known_zeros(&r, common);
-            let mask = &width_mask(common) ^ (&ones | &zeros);
-            SIRValue {
-                payload: ones,
-                mask,
-            }
-        }
-        BinaryOp::Or => {
-            let common = lhs_width.max(rhs_width).max(dst_width);
-            let l = if common <= 64 {
-                promote_operand(lhs, lhs_signed, lhs_width, common)
+            if l.mask.is_zero() && rhs.mask.is_zero() {
+                SIRValue::new(match op {
+                    BinaryOp::And => &l.payload & &rhs.payload,
+                    BinaryOp::Or => &l.payload | &rhs.payload,
+                    _ => &l.payload ^ &rhs.payload,
+                })
             } else {
-                zero_extend(lhs, common)
-            };
-            let r = zero_extend(rhs, common);
-            let ones = known_ones(&l, common) | known_ones(&r, common);
-            let zeros = known_zeros(&l, common) & known_zeros(&r, common);
-            let mask = &width_mask(common) ^ (&ones | &zeros);
-            SIRValue {
-                payload: ones,
-                mask,
-            }
-        }
-        BinaryOp::Xor => {
-            // SEMANTICS-CHECK: XOR is per-bit independent — an unknown input
-            // bit only makes the corresponding output bit unknown (mask union),
-            // unlike arithmetic ops where any X poisons the whole result.
-            let common = lhs_width.max(rhs_width).max(dst_width);
-            let l = if common <= 64 {
-                promote_operand(lhs, lhs_signed, lhs_width, common)
-            } else {
-                zero_extend(lhs, common)
-            };
-            let r = zero_extend(rhs, common);
-            SIRValue {
-                payload: &l.payload ^ &r.payload,
-                mask: &l.mask | &r.mask,
+                // An unknown bit survives unless the other input has a
+                // controlling value. Normalization sets its payload below.
+                let mut mask = &l.mask | &rhs.mask;
+                let payload = match op {
+                    BinaryOp::And => {
+                        let possible = (&l.payload | &l.mask) & (&rhs.payload | &rhs.mask);
+                        mask &= &possible;
+                        possible
+                    }
+                    BinaryOp::Or => {
+                        let ones = |v: &SIRValue| &v.payload ^ (&v.payload & &v.mask);
+                        let definite = ones(l) | ones(rhs);
+                        mask ^= &mask & &definite;
+                        definite
+                    }
+                    _ => &l.payload ^ &rhs.payload,
+                };
+                SIRValue { payload, mask }
             }
         }
         BinaryOp::Shl => {
