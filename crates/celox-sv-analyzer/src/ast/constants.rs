@@ -277,254 +277,88 @@ pub(super) fn literal_has_unknown_bits(text: &str) -> bool {
 pub(super) fn substitute_expr_constants_with_parameter_literals(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
-    expr: Expr,
+    mut expr: Expr,
     const_env: &ConstEnv,
     parameter_literals: &HashMap<String, Expr>,
 ) -> Expr {
-    match expr {
-        Expr::Ident(name) => parameter_literals
-            .get(&name)
-            .cloned()
-            .or_else(|| {
-                let value = *const_env.get(&name)?;
+    substitute_operands(tree, session, &mut expr, const_env, parameter_literals);
+    expr
+}
+
+// Visit existing boxes and vectors in source order. Replacements are
+// leaves of this pass, even if a parameter itself names another one.
+fn substitute_operands(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    node: &mut Expr,
+    const_env: &ConstEnv,
+    parameter_literals: &HashMap<String, Expr>,
+) {
+    node.for_each_operand_mut(|operand| {
+        substitute_operands(tree, session, operand, const_env, parameter_literals)
+    });
+    let bound = |value: &mut ConstExpr| {
+        let old = std::mem::replace(value, ConstExpr::Literal(String::new()));
+        *value = substitute_const_expr_constants_with_literals(old, const_env, parameter_literals);
+    };
+    match node {
+        Expr::Ident(name) => {
+            if let Some(value) = parameter_literals.get(name).cloned().or_else(|| {
+                let value = *const_env.get(name)?;
                 // Generate indices carry the same width/signing markers as
                 // enum values. Preserve them instead of creating a literal
                 // such as "-2147483648", whose minus is an expression operator.
-                if const_env.contains_key(&enum_marker(&name))
-                    || (!const_env.contains_key(&parameter_marker(&name))
-                        && const_env.contains_key(&parameter_width_marker(&name)))
+                if const_env.contains_key(&enum_marker(name))
+                    || (!const_env.contains_key(&parameter_marker(name))
+                        && const_env.contains_key(&parameter_width_marker(name)))
                 {
                     let width = const_env
-                        .get(&parameter_width_marker(&name))
+                        .get(&parameter_width_marker(name))
                         .and_then(|width| usize::try_from(*width).ok())?;
                     let signed = const_env
-                        .get(&parameter_signed_marker(&name))
+                        .get(&parameter_signed_marker(name))
                         .is_some_and(|signed| *signed != 0);
                     Some(Expr::Literal(format_typed_parameter_literal(
                         value, width, signed,
                     )))
-                } else if !const_env.contains_key(&parameter_marker(&name)) {
+                } else if !const_env.contains_key(&parameter_marker(name)) {
                     Some(Expr::Literal(value.to_string()))
                 } else {
                     None
                 }
-            })
-            .unwrap_or(Expr::Ident(name)),
-        Expr::Literal(value) => Expr::Literal(value),
-        Expr::Select {
-            expr,
-            msb,
-            lsb,
-            signed,
-        } => {
-            let expr = substitute_expr_constants_with_parameter_literals(
-                tree,
-                session,
-                *expr,
-                const_env,
-                parameter_literals,
-            );
-            let unknown_bits =
-                matches!(&expr, Expr::Literal(text) if literal_has_unknown_bits(text));
-            let select = Expr::Select {
-                expr: Box::new(expr),
-                msb: substitute_const_expr_constants_with_literals(
-                    msb,
-                    const_env,
-                    parameter_literals,
-                ),
-                lsb: substitute_const_expr_constants_with_literals(
-                    lsb,
-                    const_env,
-                    parameter_literals,
-                ),
-                signed,
-            };
-            // A constant select of a value with X or Z bits, such as an
-            // element of a packed array parameter, is the literal of the
-            // selected bits: it keeps their X and Z, which a comparison
-            // such as `==?` or `inside` reads in two-state simulation too.
-            if unknown_bits {
-                fold_const_integral_expr_preserving_mask(tree, session, select, const_env)
-            } else {
-                select
+            }) {
+                *node = value;
             }
         }
-        Expr::Concat(parts) => Expr::Concat(
-            parts
-                .into_iter()
-                .map(|part| {
-                    substitute_expr_constants_with_parameter_literals(
-                        tree,
-                        session,
-                        part,
-                        const_env,
-                        parameter_literals,
-                    )
-                })
-                .collect(),
-        ),
-        Expr::RepeatConcat { count, parts } => Expr::RepeatConcat {
-            count: substitute_const_expr_constants_with_literals(
-                count,
-                const_env,
-                parameter_literals,
-            ),
-            parts: parts
-                .into_iter()
-                .map(|part| {
-                    substitute_expr_constants_with_parameter_literals(
-                        tree,
-                        session,
-                        part,
-                        const_env,
-                        parameter_literals,
-                    )
-                })
-                .collect(),
-        },
-        Expr::Resize {
-            expr,
-            width,
-            signed,
-        } => Expr::Resize {
-            expr: Box::new(substitute_expr_constants_with_parameter_literals(
-                tree,
-                session,
-                *expr,
-                const_env,
-                parameter_literals,
-            )),
-            width,
-            signed,
-        },
-        Expr::Unary { op, expr } => Expr::Unary {
-            op,
-            expr: Box::new(substitute_expr_constants_with_parameter_literals(
-                tree,
-                session,
-                *expr,
-                const_env,
-                parameter_literals,
-            )),
-        },
-        Expr::Binary { left, op, right } => Expr::Binary {
-            left: Box::new(substitute_expr_constants_with_parameter_literals(
-                tree,
-                session,
-                *left,
-                const_env,
-                parameter_literals,
-            )),
-            op,
-            right: Box::new(substitute_expr_constants_with_parameter_literals(
-                tree,
-                session,
-                *right,
-                const_env,
-                parameter_literals,
-            )),
-        },
-        Expr::Mux {
-            condition,
-            then_expr,
-            else_expr,
-        } => Expr::Mux {
-            condition: Box::new(substitute_expr_constants_with_parameter_literals(
-                tree,
-                session,
-                *condition,
-                const_env,
-                parameter_literals,
-            )),
-            then_expr: Box::new(substitute_expr_constants_with_parameter_literals(
-                tree,
-                session,
-                *then_expr,
-                const_env,
-                parameter_literals,
-            )),
-            else_expr: Box::new(substitute_expr_constants_with_parameter_literals(
-                tree,
-                session,
-                *else_expr,
-                const_env,
-                parameter_literals,
-            )),
-        },
-        Expr::Inside { expr, items } => Expr::Inside {
-            expr: Box::new(substitute_expr_constants_with_parameter_literals(
-                tree,
-                session,
-                *expr,
-                const_env,
-                parameter_literals,
-            )),
-            items: items
-                .into_iter()
-                .map(|item| {
-                    item.map(&mut |operand| {
-                        substitute_expr_constants_with_parameter_literals(
-                            tree,
-                            session,
-                            operand,
-                            const_env,
-                            parameter_literals,
-                        )
-                    })
-                })
-                .collect(),
-        },
-        Expr::Call {
-            callee,
-            args,
-            arg_order,
-        } => {
-            let args: Vec<_> = args
-                .into_iter()
-                .map(|arg| {
-                    arg.map(|arg| {
-                        substitute_expr_constants_with_parameter_literals(
-                            tree,
-                            session,
-                            arg,
-                            const_env,
-                            parameter_literals,
-                        )
-                    })
-                })
-                .collect();
+        Expr::Select { expr, msb, lsb, .. } => {
+            bound(msb);
+            bound(lsb);
+            // Selecting a constant with unknown bits must preserve the
+            // mask, including for wildcard comparisons in two-state mode.
+            if matches!(&**expr, Expr::Literal(text) if literal_has_unknown_bits(text)) {
+                let select = std::mem::replace(node, Expr::Literal(String::new()));
+                *node = fold_const_integral_expr_preserving_mask(tree, session, select, const_env);
+            }
+        }
+        Expr::RepeatConcat { count, .. } => bound(count),
+        Expr::Call { callee, args, .. } => {
             let function = callee.system();
             if let Some(function @ (SystemFunction::Signed | SystemFunction::Unsigned)) = function
-                && let [Some(arg)] = args.as_slice()
+                && let [Some(arg)] = args.as_mut_slice()
                 && let Some(constant) = expr_to_const(session, arg.clone())
                 && let Some(ty) = parameters::infer_const_expr_type_in(&constant, const_env)
             {
-                Expr::Resize {
-                    expr: Box::new(arg.clone()),
+                *node = Expr::Resize {
+                    expr: Box::new(std::mem::replace(arg, Expr::Literal(String::new()))),
                     width: ty.width,
                     signed: function == SystemFunction::Signed,
-                }
+                };
             } else if function == Some(SystemFunction::Countbits) {
-                // Resolve constant calls before SLT lowering while retaining X/Z masks.
-                fold_const_integral_expr_preserving_mask(
-                    tree,
-                    session,
-                    Expr::Call {
-                        callee,
-                        args,
-                        arg_order,
-                    },
-                    const_env,
-                )
-            } else {
-                Expr::Call {
-                    callee,
-                    args,
-                    arg_order,
-                }
+                let call = std::mem::replace(node, Expr::Literal(String::new()));
+                *node = fold_const_integral_expr_preserving_mask(tree, session, call, const_env);
             }
         }
+        _ => {}
     }
 }
 
