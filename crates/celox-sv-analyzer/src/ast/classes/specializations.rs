@@ -2055,6 +2055,44 @@ fn spelled(ty: &Type, id: Option<semantic_types::TyId>, table: &semantic_types::
     spelled
 }
 
+/// A file may import a class even when only one of its modules uses
+/// it. Retain just the syntax positions that can name a specialization.
+/// The order is the original arena order. Names, arguments and enclosing
+/// scopes are resolved against each elaboration's own bindings.
+#[derive(Debug)]
+pub(super) struct Sites {
+    named_types: Vec<usize>,
+    parameterized: Vec<usize>,
+    units: crate::source_tree::Ranges,
+}
+
+impl Sites {
+    fn get<'a>(tree: &'a AnalysisContext<'_>) -> &'a Self {
+        tree.spans().classes.sites.get_or_init(|| {
+            let native = tree.declarations();
+            Box::new(Self {
+                named_types: native
+                    .types
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, ty)| {
+                        matches!(ty.kind, celox_sv_syntax::DataTypeKind::Named(_)).then_some(i)
+                    })
+                    .collect(),
+                parameterized: native
+                    .expressions
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, expr)| {
+                        matches!(expr.kind, ExprKind::Parameterized { .. }).then_some(i)
+                    })
+                    .collect(),
+                units: crate::source_tree::Ranges::new(native.all_units().map(|unit| unit.tokens)),
+            })
+        })
+    }
+}
+
 /// Make the specializations that the types and class scopes of the current
 /// module name, and the default specialization of each parameterized
 /// interface class, which is checked even when nothing names it. A name
@@ -2113,10 +2151,11 @@ pub(in crate::ast) fn collect(
     };
     // The current scope: a module, interface, program or package, or the
     // compilation unit outside them.
+    let sites = Sites::get(tree);
     let unit = tree.root_unit().ok().map(|unit| unit.tokens);
     let in_scope = |tokens: celox_sv_syntax::TokenRange| match unit {
         Some(unit) => within(unit, tokens),
-        None => super::enclosing_unit(native, tokens).is_none(),
+        None => !sites.units.contains(tokens),
     };
     let classes = native
         .classes
@@ -2175,7 +2214,8 @@ pub(in crate::ast) fn collect(
             references.push((None, super::declared_name(tree, class), &[], class.tokens));
         }
     }
-    for ty in &native.types {
+    for &id in &sites.named_types {
+        let ty = &native.types[id];
         if !in_scope(ty.tokens) {
             continue;
         }
@@ -2197,7 +2237,8 @@ pub(in crate::ast) fn collect(
             }
         }
     }
-    for ty in &native.types {
+    for &id in &sites.named_types {
+        let ty = &native.types[id];
         if !in_scope(ty.tokens) {
             continue;
         }
@@ -2220,7 +2261,8 @@ pub(in crate::ast) fn collect(
             }
         }
     }
-    for expression in &native.expressions {
+    for &id in &sites.parameterized {
+        let expression = &native.expressions[id];
         if !in_scope(expression.tokens) {
             continue;
         }
@@ -2284,6 +2326,11 @@ pub(in crate::ast) fn collect(
             session.class_declarations_repeated.insert(name.clone());
         }
         record_scope(session, name, scope.0, scope.1);
+    }
+    // Generate items can establish class scopes even when no syntax
+    // names a specialization. Only references need local declarations.
+    if references.is_empty() {
+        return None;
     }
     // Whether `tokens` is in a block of a generate construct.
     let generated = |tokens: celox_sv_syntax::TokenRange| {
@@ -2622,6 +2669,47 @@ mod tests {
     use super::super::super::virtual_interfaces::{VirtualInterface, value_type};
     use super::super::super::{AnalysisContext, ConstEnv, Session, TypeAliases};
     use super::spelling;
+
+    #[test]
+    fn specialization_sites_follow_the_syntax_across_compilation_and_module_scopes() {
+        let tree = crate::source_tree::parse_source(
+            "class C #(int N = 1); static function int value(); return N; endfunction endclass
+             C#(2) root;
+             module A; C#(3) a; initial $display(C#(4)::value()); endmodule
+             module B; bit [7:0] v; assign v = 1+2; endmodule",
+            Path::new("specialization-sites.sv"),
+        )
+        .unwrap();
+        let file = AnalysisContext::unspecialized(&tree);
+        let sites = super::Sites::get(&file);
+        let native = file.declarations();
+        let mut inside = false;
+        let mut outside = false;
+        for (i, ty) in native.types.iter().enumerate() {
+            let named = matches!(ty.kind, celox_sv_syntax::DataTypeKind::Named(_));
+            assert_eq!(sites.named_types.contains(&i), named);
+            let enclosed = super::super::enclosing_unit(native, ty.tokens).is_some();
+            assert_eq!(sites.units.contains(ty.tokens), enclosed);
+            inside |= named && enclosed;
+            outside |= named && !enclosed;
+        }
+        assert!(inside && outside);
+        assert!(!sites.parameterized.is_empty());
+        assert!(sites.parameterized.len() < native.expressions.len());
+        for (i, expr) in native.expressions.iter().enumerate() {
+            assert_eq!(
+                sites.parameterized.contains(&i),
+                matches!(expr.kind, celox_sv_syntax::ExprKind::Parameterized { .. })
+            );
+        }
+        let handles = tree.root_scopes().unwrap();
+        assert!(handles.len() >= 2);
+        for handle in handles {
+            let unit = tree.scoped(handle).unwrap();
+            let scoped = AnalysisContext::unspecialized(&unit);
+            assert!(std::ptr::eq(sites, super::Sites::get(&scoped)));
+        }
+    }
 
     /// A virtual interface type argument is spelled by the semantic type it
     /// was bound to: its interface and modport (IEEE 1800-2023 25.9), so two

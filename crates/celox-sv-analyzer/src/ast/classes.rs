@@ -960,6 +960,11 @@ pub(super) fn declaration<'a>(
 pub(crate) struct ClassIndex {
     by_name: HashMap<String, usize>,
     unit: HashMap<String, usize>,
+    #[expect(
+        clippy::disallowed_types,
+        reason = "each syntax arena owns this immutable index and parallel lowering workers can share its specialization sites"
+    )]
+    sites: std::sync::OnceLock<Box<specializations::Sites>>,
 }
 
 impl ClassIndex {
@@ -981,7 +986,11 @@ impl ClassIndex {
                 }
             }
         }
-        Self { by_name, unit }
+        Self {
+            by_name,
+            unit,
+            sites: Default::default(),
+        }
     }
 }
 
