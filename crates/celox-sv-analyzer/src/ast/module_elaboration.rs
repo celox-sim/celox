@@ -13,6 +13,14 @@ mod module_paths;
 mod reachable_imports;
 pub(super) use reachable_imports::{stmt_calls, subroutine_calls};
 
+/// What a consumer of this scope needs in addition to the module itself.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Exports {
+    None,
+    ClassArguments,
+    All,
+}
+
 /// The state [`Module::from_selected_scope_once`] elaborates a scope in: what
 /// the scope is elaborated for, and what the phases found of it so far. The
 /// phases run in the order `from_selected_scope_once` calls them; a field
@@ -24,8 +32,7 @@ struct ScopeElaboration<'a> {
     program: bool,
     /// Whether the scope is a package or a compilation unit.
     is_package: bool,
-    /// Whether the scope keeps its symbols for the scopes that use it.
-    export_symbols: bool,
+    exports: Exports,
     /// The module the parameter overrides are for.
     override_module_name: &'a str,
     parameter_overrides: &'a HashMap<String, ConstExpr>,
@@ -143,7 +150,6 @@ impl Module {
             let revision = session.foreign.revision();
             let symbols = Self::with_specializations(syntax_tree, session, &imported)?;
             let declarations_only = symbols.declarations_only;
-            let export_symbols = export_symbols || session.foreign.has_templates();
             let result = Self::from_selected_scope_once(
                 syntax_tree,
                 session,
@@ -268,6 +274,13 @@ impl Module {
         session.class_specializations_frozen = false;
         let unit = syntax_tree.scope_handle().unit(syntax_tree.declarations());
         let is_package = unit.is_none_or(|unit| unit.kind == celox_sv_syntax::UnitKind::Package);
+        let exports = if is_package || export_symbols {
+            Exports::All
+        } else if session.foreign.has_templates() {
+            Exports::ClassArguments
+        } else {
+            Exports::None
+        };
         let program = unit.is_some_and(|unit| unit.kind == celox_sv_syntax::UnitKind::Program);
         let name = unit.map_or_else(
             || packages::UNIT.to_string(),
@@ -292,7 +305,7 @@ impl Module {
                 name,
                 program,
                 is_package,
-                export_symbols,
+                exports,
                 override_module_name,
                 parameter_overrides,
                 applicable_parameter_overrides,
@@ -518,7 +531,6 @@ impl Module {
 #[derive(Clone)]
 pub(in crate::ast) struct ScopeSnapshot {
     name: String,
-    export_symbols: bool,
     /// The imports of the analysis that named the package's own items by
     /// their qualified names, without the context of the package, where a
     /// local hides them (see `packages::analyze_package`): the package's own
@@ -577,7 +589,7 @@ impl ScopeSnapshot {
             name: self.name.clone(),
             program: false,
             is_package: true,
-            export_symbols: self.export_symbols,
+            exports: Exports::All,
             override_module_name: "",
             parameter_overrides: no_overrides,
             applicable_parameter_overrides: no_overrides,
@@ -622,7 +634,6 @@ impl ScopeElaboration<'_> {
     fn snapshot(&self, syntax_tree: &AnalysisContext<'_>) -> ScopeSnapshot {
         ScopeSnapshot {
             name: self.name.clone(),
-            export_symbols: self.export_symbols,
             qualified: syntax_tree
                 .package
                 .is_none()
