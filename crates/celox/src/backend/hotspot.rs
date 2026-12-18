@@ -495,6 +495,20 @@ impl HotspotRuntime {
         self.scheduler_program.is_some()
     }
 
+    #[cfg(all(
+        test,
+        target_os = "linux",
+        target_arch = "x86_64",
+        not(feature = "arm64-codegen")
+    ))]
+    pub(crate) fn scheduler_image_for_test(&self) -> std::sync::Weak<HotspotCode> {
+        let key = EntryKey::Process(self.scheduler_index.expect("scheduler prepared"));
+        let Some(EntryCode::Group(image)) = &self.entries[&key].code else {
+            panic!("scheduler not published")
+        };
+        Arc::downgrade(image)
+    }
+
     pub(crate) fn has_compiled_scheduler(&self) -> bool {
         self.scheduler_index.is_some_and(|index| {
             self.entries

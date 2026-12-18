@@ -2689,7 +2689,12 @@ impl InterpBackend {
                 let code = code.clone();
                 return Some(services.run(key, &code, program, self));
             }
-            if let EntryKey::Process(id) = key {
+            // Only ordinary process entries have a permanent binding.
+            // The scheduler occupies the next ordinal and can be replaced
+            // by an optimized image between two runs.
+            if let EntryKey::Process(id) = key
+                && id < program.kernels.len()
+            {
                 if units.processes.len() <= id {
                     units.processes.resize_with(id + 1, || None);
                 }

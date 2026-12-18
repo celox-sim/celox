@@ -4026,6 +4026,14 @@ fn direct_scheduler_optimizes_large_first_image_without_resetting_time() {
         );
     }
     assert_eq!(sim.simulator.backend.compiled_scheduler_budget(), 4096);
+    // Both images compute the same values. Comparing outputs alone
+    // cannot tell whether the ordinal cache still calls the first one.
+    let first = sim
+        .simulator
+        .backend
+        .interp_for_test()
+        .scheduler_image_for_test();
+    assert!(first.upgrade().is_some());
     // Both prepared calls with a slot observer and ordinary calls must
     // contribute to the 128 Ki-slot threshold. Neither part alone suffices.
     struct Observe;
@@ -4069,6 +4077,10 @@ fn direct_scheduler_optimizes_large_first_image_without_resetting_time() {
             );
         }
     }
+    assert!(
+        first.upgrade().is_none(),
+        "the first scheduler is still retained after replacement"
+    );
     assert!(sim.scheduler_stats().compiled_slots > before.compiled_slots);
     assert_eq!(sim.hotspot_stats().unwrap().failed_entries, 0);
 }
