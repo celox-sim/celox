@@ -3,6 +3,28 @@ use super::*;
 mod timed_direct;
 mod veryl_direct;
 
+#[test]
+fn packed_plane_reads_ignore_padding_at_word_boundaries() {
+    for width in [
+        0usize, 1, 7, 8, 12, 63, 64, 65, 71, 121, 127, 128, 129, 142, 284, 512, 1025,
+    ] {
+        for offset in 0..8 {
+            let len = (offset + width).div_ceil(8);
+            let mixed = (0..len)
+                .map(|i| (i as u8).wrapping_mul(157) ^ 0xf1)
+                .collect::<Vec<_>>();
+            for bytes in [vec![0; len], vec![0xff; len], mixed] {
+                let expected = (BigUint::from_bytes_le(&bytes) >> offset) & low_mask(width);
+                assert_eq!(
+                    unpack_bits(&bytes, offset, width),
+                    expected,
+                    "{width} bits at {offset}"
+                );
+            }
+        }
+    }
+}
+
 #[cfg(all(hotspot_jit, target_arch = "x86_64", not(feature = "arm64-codegen")))]
 #[test]
 fn compiled_feedback_compares_all_words_and_both_logic_planes() {
