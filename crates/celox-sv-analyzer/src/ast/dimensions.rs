@@ -16,8 +16,8 @@ pub(super) use query_binding::QUERY_CONTEXT_VARIABLES;
 pub(super) use structure_bits::structure_bit_size;
 mod queries;
 pub(super) use query_binding::{
-    query_context_for_operand, query_value, shape as operand_shape, validate_data_operand,
-    validate_query_actual,
+    pattern_operands, query_context_for_operand, query_value, shape as operand_shape,
+    validate_data_operand, validate_query_actual,
 };
 
 /// Imported interface member shapes remain visible during native discovery.

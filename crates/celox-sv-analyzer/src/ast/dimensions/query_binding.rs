@@ -245,7 +245,24 @@ pub(in crate::ast) fn query_context_for_operand(
     session: &mut Session,
     context: &PackedDimensions,
 ) -> Converted<PackedDimensions> {
-    operand_context(root, None, tree, session, context)
+    operand_context(root, None, tree, session, context, None)
+}
+
+/// The leaves of one assignment pattern share a lexical scope and an
+/// immutable input. Discover that scope on demand, then derive the names
+/// and signedness of each leaf separately. Keep the cache local to this
+/// binding so a new declaration or specialization cannot reuse it.
+pub(in crate::ast) fn pattern_operands<'a>(
+    tree: &'a AnalysisContext<'_>,
+    context: &'a PackedDimensions,
+) -> impl FnMut(ExprId, &mut Session) -> Converted<PackedDimensions> + 'a {
+    let mut scope = PatternScope::default();
+    move |root, session| operand_context(root, None, tree, session, context, Some(&mut scope))
+}
+
+#[derive(Default)]
+struct PatternScope {
+    declarations: Option<(usize, PackedDimensions)>,
 }
 
 /// [`query_context_for_operand`], for a context that expression `evaluated`
@@ -256,6 +273,7 @@ fn operand_context(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     context: &PackedDimensions,
+    pattern: Option<&mut PatternScope>,
 ) -> Converted<PackedDimensions> {
     let native = tree.declarations();
     let operands: Vec<_> = [Some(root), evaluated].into_iter().flatten().collect();
@@ -267,6 +285,22 @@ fn operand_context(
             && bound_type_operand(root, tree, context)?)
     {
         return Ok(query_context(tree, context, &operands));
+    }
+    // A dotted alias can add a generated declaration specific to this
+    // operand in `query_published`. It must neither use nor seed the cache.
+    if let Some(pattern) = pattern
+        && !unshared_discovery()
+        && !type_binding::argument_alias(root, native).is_some_and(|(name, _)| name.contains('.'))
+    {
+        if let Some((count, declarations)) = &pattern.declarations
+            && *count == session.class_specializations.len()
+        {
+            return Ok(query_context(tree, declarations, &operands));
+        }
+        let declarations = query_operand_dimensions_id(root, tree, session, context)?;
+        let result = query_context(tree, &declarations, &operands);
+        pattern.declarations = Some((session.class_specializations.len(), declarations));
+        return Ok(result);
     }
     let operand = query_operand_dimensions_id(root, tree, session, context)?;
     Ok(query_context(tree, &operand, &operands))
@@ -340,7 +374,7 @@ pub(in crate::ast) fn query_value(
         query.insert(name, shape);
         query
     } else {
-        operand_context(argument, dimension, tree, session, context)?
+        operand_context(argument, dimension, tree, session, context, None)?
     };
     reject_unbounded(argument, function, tree, &context)?;
     if function != SystemFunction::Bits {
