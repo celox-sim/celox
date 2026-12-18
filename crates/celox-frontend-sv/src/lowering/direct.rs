@@ -1435,11 +1435,9 @@ impl<'module> Context<'module> {
             let SourceExpr::Ident(name) = target.value else {
                 return None;
             };
-            if !matches!(
-                load.addressing,
-                celox_design::MemoryFileAddressing::Sequence { .. }
-            ) || load.element_width > 64
-            {
+            // The reader returns zero-based positions for sequences and
+            // the actual index bit patterns for integral associative keys.
+            if load.element_width > 64 {
                 return None;
             }
             let dest = self.lookup(name)?;
