@@ -15,7 +15,7 @@ mod services;
 mod updates;
 use super::*;
 use crate::ir::{ExecutionUnit, RegisterId, SirProgram};
-use celox_frontend_core::direct::{Function, FunctionStep, Invocation};
+use celox_frontend_core::direct::{Function, FunctionStep, Invocation, LoopTest};
 use celox_sir::{SIRBuilder, SIRInstruction as I, SIROffset::Static, SIRTerminator as Term};
 use services::{Service, Services};
 
@@ -516,6 +516,15 @@ pub(super) fn stable(a: AbsoluteAddr) -> RegionedAbsoluteAddr {
 
 const MAX_EXPR_INSTRUCTIONS: usize = 32768;
 
+/// Break and continue are scoped to the innermost loop. A return
+/// always reaches the block that restores this call's automatic locals.
+struct FunctionFlow {
+    exit: celox_sir::BlockId,
+    eager: bool,
+    loops: Vec<(celox_sir::BlockId, celox_sir::BlockId)>,
+    named: Vec<(u64, celox_sir::BlockId)>,
+}
+
 struct Compiler<'a> {
     functions: &'a HashMap<usize, Function>,
     active: Vec<usize>,
@@ -646,7 +655,16 @@ impl Compiler<'_> {
         }
         self.active.push(call.function);
         let exit = self.b.new_block();
-        self.function_steps(&f.body, exit, exit)?;
+        self.function_steps(
+            &f.body,
+            exit,
+            &mut FunctionFlow {
+                exit,
+                eager,
+                loops: Vec::new(),
+                named: Vec::new(),
+            },
+        )?;
         self.b.switch_to_block(exit);
         let value = self.load(self.source.addresses[f.result?])?;
         for (a, r) in saved {
@@ -660,13 +678,43 @@ impl Compiler<'_> {
         &mut self,
         body: &[FunctionStep],
         next: celox_sir::BlockId,
-        exit: celox_sir::BlockId,
+        flow: &mut FunctionFlow,
     ) -> Option<()> {
         for (i, step) in body.iter().enumerate() {
             match step {
                 FunctionStep::Return => {
-                    self.b.seal_block(Term::Jump(exit, vec![]));
+                    self.b.seal_block(Term::Jump(flow.exit, vec![]));
                     return Some(());
+                }
+                FunctionStep::Continue | FunctionStep::Break => {
+                    let &(end, advance) = flow.loops.last()?;
+                    let target = if matches!(step, FunctionStep::Continue) {
+                        advance
+                    } else {
+                        end
+                    };
+                    self.b.seal_block(Term::Jump(target, vec![]));
+                    return Some(());
+                }
+                FunctionStep::Named(id, body) => {
+                    let end = self.b.new_block();
+                    flow.named.push((*id, end));
+                    self.function_steps(body, end, flow)?;
+                    flow.named.pop();
+                    self.b.switch_to_block(end);
+                }
+                FunctionStep::Disable(id) => {
+                    let &(_, end) = flow.named.iter().rev().find(|(name, _)| name == id)?;
+                    self.b.seal_block(Term::Jump(end, vec![]));
+                    return Some(());
+                }
+                FunctionStep::Loop(test, body, step) => {
+                    // A loop on a speculative path may not terminate even
+                    // if all of its stores are local.
+                    if !flow.eager {
+                        return None;
+                    }
+                    self.function_loop(test, body, step, flow)?;
                 }
                 FunctionStep::Execute(stmt) => self.statement(stmt)?,
                 FunctionStep::Case(selector, arms, default) => {
@@ -693,10 +741,10 @@ impl Compiler<'_> {
                         let miss = self.b.new_block();
                         self.b.seal_block(Term::Jump(miss, vec![]));
                         self.b.switch_to_block(matched);
-                        self.function_steps(branch, end, exit)?;
+                        self.function_steps(branch, end, flow)?;
                         self.b.switch_to_block(miss);
                     }
-                    self.function_steps(default, end, exit)?;
+                    self.function_steps(default, end, flow)?;
                     self.b.switch_to_block(end);
                 }
                 FunctionStep::If(test, yes, no) => {
@@ -716,17 +764,115 @@ impl Compiler<'_> {
                     });
                     for (block, arm) in [(left, yes), (right, no)] {
                         self.b.switch_to_block(block);
-                        self.function_steps(arm, end, exit)?;
+                        self.function_steps(arm, end, flow)?;
                     }
                     if end == next {
                         return Some(());
                     }
                     self.b.switch_to_block(end);
                 }
-                _ => return None,
             }
         }
         self.b.seal_block(Term::Jump(next, vec![]));
+        Some(())
+    }
+
+    fn function_loop(
+        &mut self,
+        test: &LoopTest,
+        body: &[FunctionStep],
+        step: &[FunctionStep],
+        flow: &mut FunctionFlow,
+    ) -> Option<()> {
+        let enter = self.b.new_block();
+        let advance = self.b.new_block();
+        let tail = self.b.new_block();
+        let end = self.b.new_block();
+        let branch = |this: &mut Self, test: &Expr| -> Option<()> {
+            let raw = this.expr(test)?;
+            let cond = this.branch_bits(raw);
+            this.b.seal_block(Term::Branch {
+                cond,
+                true_block: (enter, vec![]),
+                false_block: (end, vec![]),
+            });
+            Some(())
+        };
+        let mut back = Term::Jump(enter, vec![]);
+        match test {
+            LoopTest::Before(test) => {
+                let head = self.b.new_block();
+                self.b.seal_block(Term::Jump(head, vec![]));
+                self.b.switch_to_block(head);
+                branch(self, test)?;
+                back = Term::Jump(head, vec![]);
+            }
+            LoopTest::Repeat(expr) => {
+                // Sample once, including X/Z and signed nonpositive counts.
+                let width = expr.width;
+                let raw = self.expr(expr)?;
+                let zero = self.reg(width, false);
+                self.b.emit(I::Imm(zero, SIRValue::new(0u8)));
+                let positive = self.reg(1, true);
+                let gt = if expr.signed {
+                    BinaryOp::GtS
+                } else {
+                    BinaryOp::GtU
+                };
+                self.b.emit(I::Binary(positive, raw, gt, zero));
+                let cond = self.branch_bits(positive);
+                let bits = self.branch_bits(raw);
+                // Eval::run_loop clamps positive counts to usize::MAX.
+                // Preserve high bits when checking sign, X/Z and overflow.
+                let bits = if width > usize::BITS as usize {
+                    let max = self.reg(width, false);
+                    self.b.emit(I::Imm(max, SIRValue::new(usize::MAX as u64)));
+                    let above = self.reg(1, false);
+                    self.b.emit(I::Binary(above, bits, BinaryOp::GtU, max));
+                    let bounded = self.reg(width, false);
+                    self.b.emit(I::Mux(bounded, above, max, bits));
+                    bounded
+                } else {
+                    bits
+                };
+                let initial = self.reg(width, false);
+                self.b.emit(I::Mux(initial, cond, bits, zero));
+                let count = self.reg(width, false);
+                let head = self.b.new_block_with(vec![count]);
+                self.b.seal_block(Term::Jump(head, vec![initial]));
+                self.b.switch_to_block(head);
+                let more = self.reg(1, false);
+                self.b.emit(I::Binary(more, count, BinaryOp::NeCase, zero));
+                let one = self.reg(width, false);
+                self.b.emit(I::Imm(one, SIRValue::new(1u8)));
+                let rest = self.reg(width, false);
+                self.b.emit(I::Binary(rest, count, BinaryOp::Sub, one));
+                self.b.seal_block(Term::Branch {
+                    cond: more,
+                    true_block: (enter, vec![]),
+                    false_block: (end, vec![]),
+                });
+                back = Term::Jump(head, vec![rest]);
+            }
+            LoopTest::After(_) | LoopTest::Always => {
+                self.b.seal_block(Term::Jump(enter, vec![]));
+            }
+        }
+        self.b.switch_to_block(enter);
+        flow.loops.push((end, advance));
+        self.function_steps(body, advance, flow)?;
+        flow.loops.pop();
+        self.b.switch_to_block(advance);
+        flow.loops.push((end, tail));
+        self.function_steps(step, tail, flow)?;
+        flow.loops.pop();
+        self.b.switch_to_block(tail);
+        if let LoopTest::After(test) = test {
+            branch(self, test)?;
+        } else {
+            self.b.seal_block(back);
+        }
+        self.b.switch_to_block(end);
         Some(())
     }
 
