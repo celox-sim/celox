@@ -231,12 +231,35 @@ pub(super) fn packed_dimensions_from_ports_and_signals(
     PackedDimensions::new(dimensions, const_env, type_aliases)
 }
 
+// Avoid carrying two copies of each subtraction and a direction
+// test into every array stride, select guard and instance. Preserve
+// signed int promotion, including a factor of one: the plain "1"
+// sentinel would discard it in select arithmetic.
+fn literal_stride(left: &ConstExpr, right: &ConstExpr) -> Option<ConstExpr> {
+    let left = selects::literal_bound(left)?;
+    let right = selects::literal_bound(right)?;
+    let width = (left - right).abs().checked_add(1)?;
+    Some(ConstExpr::Literal(if width == 1 {
+        "32'sd1".into()
+    } else {
+        width.to_string()
+    }))
+}
+
 pub(super) fn signal_packed_dimension_widths(ranges: &[PackedRange]) -> Vec<PackedDimension> {
     ranges
         .iter()
         .map(|range| {
             let left = range.left().clone();
             let right = range.right().clone();
+            if let Some(width) = literal_stride(&left, &right) {
+                return PackedDimension {
+                    left,
+                    right,
+                    width,
+                    normalize_single: false,
+                };
+            }
             let width = |high: ConstExpr, low: ConstExpr| ConstExpr::Binary {
                 left: Box::new(ConstExpr::Binary {
                     left: Box::new(high),
@@ -271,6 +294,9 @@ pub(super) fn unpacked_dimension_widths(ranges: &[UnpackedRange]) -> Vec<Unpacke
         .map(|range| {
             let left = range.left().clone();
             let right = range.right().clone();
+            if let Some(width) = literal_stride(&left, &right) {
+                return UnpackedDimension { left, right, width };
+            }
             let width = ConstExpr::Mux {
                 condition: Box::new(ConstExpr::Binary {
                     left: Box::new(left.clone()),
