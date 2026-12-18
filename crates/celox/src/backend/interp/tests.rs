@@ -1941,6 +1941,159 @@ fn direct_runtime_loops_keep_control_flow_and_nba_order() {
     }
 }
 
+#[cfg(all(hotspot_jit, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+#[test]
+fn compiled_functions_preserve_nested_loop_exits_and_sample_repeat_once() {
+    let src="module Top(input bit tick, input logic [7:0] data, input logic signed [4:0] count, output wire [7:0] q);
+        bit ready;
+        initial begin @(posedge tick); ready=1; end
+        function automatic [6:0] fold(input logic [7:0] v, input logic signed [4:0] n);
+            logic [6:0] a;
+            integer i;
+            a = 0;
+            for (i = 0; i < 8; i = i + 1) begin
+                if (i == 4) continue;
+                if (v[i] === 1'bz) break;
+                if (v[i] === 1'bx) return 7'bzx11101;
+                repeat (n) begin
+                    n = 0;
+                    a = a + i + 1;
+                    if (v[i]) break;
+                end
+                a = {a[5:0],v[i]};
+            end
+            begin : final_steps
+                do begin
+                    a = a ^ 7'h24;
+                    if (a[0]) disable final_steps;
+                end while (1'b0);
+                a = a + 1;
+            end
+            return a;
+        endfunction
+        assign q[6:0]=fold(data,count);
+        assign q[7]=data[7];
+    endmodule";
+    let build = || {
+        crate::Simulation::from_sv_sources(vec![(src, std::path::Path::new("loop_exit.sv"))], "Top")
+            .four_state(true)
+    };
+    let mut sim = build().build_tiered().unwrap();
+    let data = sim.signal("data");
+    let count = sim.signal("count");
+    let q = sim.signal("q");
+    sim.simulator.set(count, 3u8);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    for byte in (0..=u8::MAX).cycle() {
+        sim.simulator.set(data, byte);
+        sim.simulator.eval_comb().unwrap();
+        let stats = sim.hotspot_stats().unwrap();
+        if stats.compiled_calls != 0 {
+            assert_eq!((stats.failed_entries, stats.rejected_entries), (0, 0));
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{stats:?}");
+    }
+    assert!(
+        !sim.simulator
+            .backend
+            .interp_for_test()
+            .direct_needs_services(EntryKey::Comb),
+        "function control flow must not require a runtime call"
+    );
+    let mut reference = build().build_interpreter().unwrap();
+    for (n, unknown) in [(0u8, 0u8), (1, 0), (5, 0), (31, 0), (3, 2)] {
+        for (payload, mask) in [
+            (0u8, 0u8),
+            (0x37, 0),
+            (0x80, 0),
+            (0x28, 4),
+            (0x31, 0x20),
+            (0x80, 0x80),
+        ] {
+            sim.simulator
+                .set_four_state(data, payload.into(), mask.into());
+            sim.simulator
+                .set_four_state(count, n.into(), unknown.into());
+            reference.simulator.set_four_state(
+                reference.signal("data"),
+                payload.into(),
+                mask.into(),
+            );
+            reference
+                .simulator
+                .set_four_state(reference.signal("count"), n.into(), unknown.into());
+            sim.simulator.eval_comb().unwrap();
+            reference.simulator.eval_comb().unwrap();
+            assert_eq!(
+                sim.get_four_state(q),
+                reference.get_four_state(reference.signal("q")),
+                "{n}/{unknown} {payload}/{mask}"
+            );
+        }
+    }
+}
+
+#[cfg(all(hotspot_jit, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+#[test]
+fn compiled_function_repeat_checks_high_count_bits_before_clamping() {
+    let src = "module Top(input bit tick, input logic signed [129:0] count, output wire [3:0] q);
+        bit ready;
+        initial begin @(posedge tick); ready=1; end
+        function automatic [2:0] steps(input logic signed [129:0] n);
+            logic [2:0] i;
+            i=0;
+            repeat (n) begin
+                n=0;
+                i=i+1;
+                if (i==4) break;
+            end
+            return i;
+        endfunction
+        assign q[2:0]=steps(count);
+        assign q[3]=tick;
+    endmodule";
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(src, std::path::Path::new("repeat_count.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_tiered()
+    .unwrap();
+    let count = sim.signal("count");
+    let q = sim.signal("q");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    for n in (1..=4u8).cycle() {
+        sim.simulator.set(count, n);
+        sim.simulator.eval_comb().unwrap();
+        assert_eq!(sim.get_four_state(q), (n.into(), 0u8.into()));
+        let stats = sim.hotspot_stats().unwrap();
+        if stats.compiled_calls != 0 {
+            assert!(
+                !sim.simulator
+                    .backend
+                    .interp_for_test()
+                    .direct_needs_services(EntryKey::Comb)
+            );
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{stats:?}");
+    }
+    let bit = |n: usize| BigUint::from(1u8) << n;
+    let zero = BigUint::default();
+    for (value, mask, n) in [
+        (bit(90), zero.clone(), 4u8),
+        (bit(129) + 3u8, zero.clone(), 0),
+        (2u8.into(), bit(94), 0),
+        (zero.clone(), zero.clone(), 0),
+        (3u8.into(), zero, 3),
+    ] {
+        sim.simulator.set_four_state(count, value, mask);
+        sim.simulator.eval_comb().unwrap();
+        assert_eq!(sim.get_four_state(q), (n.into(), 0u8.into()));
+    }
+}
+
 #[test]
 fn direct_real_loop_reports_a_stalled_step() {
     let source = "module Top(input bit clk, output int q);
