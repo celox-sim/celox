@@ -4256,6 +4256,87 @@ fn direct_sparse_drivers_compile_without_running_cold_fanout() {
 
 #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
 #[test]
+fn direct_two_state_driver_pages_only_touch_the_payload() {
+    let mut src = String::from(
+        "module Top(input logic [7:0] d, input logic cold, output logic [7:0] tap, output logic mixed",
+    );
+    for i in 0..144 {
+        src.push_str(&format!(",output logic [7:0] y{i}"));
+    }
+    src.push_str("); assign tap=y77; assign mixed=~d[d[3:0]];");
+    for i in 0..144 {
+        let input = if i < 80 { "d" } else { "tap" };
+        src.push_str(&format!("assign y{i} = ({input} ^ 8'd{i}) + 8'd7;"));
+    }
+    for i in 0..4096 {
+        src.push_str(&format!("wire w{i}=cold;"));
+    }
+    src.push_str("endmodule");
+    let create = || {
+        crate::Simulation::from_sv_sources(
+            vec![(src.as_str(), std::path::Path::new("planes.sv"))],
+            "Top",
+        )
+        .four_state(false)
+    };
+    let mut sim = create().build_tiered().unwrap();
+    let mut reference = create().build_interpreter().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut value = 0u8;
+    loop {
+        value = value.wrapping_add(37);
+        sim.simulator.set(sim.signal("d"), value);
+        sim.simulator.eval_comb().unwrap();
+        let tap = (value ^ 77).wrapping_add(7);
+        assert_eq!(sim.simulator.get_as::<u8>(sim.signal("tap")), tap);
+        assert_eq!(
+            sim.simulator.get_as::<u8>(sim.signal("y143")),
+            (tap ^ 143).wrapping_add(7)
+        );
+        if let Phase::Interpreting(Some(interp)) = &sim.simulator.backend.phase
+            && let (passes, expressions) = interp.scheduled_passes()
+            && passes > 8
+            && expressions >= 145
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?}",
+            sim.hotspot_stats()
+        );
+    }
+    let saved = sim.checkpoint().unwrap();
+    for value in [0u8, 255, 1, 7, 8, 0xaa, 0x55] {
+        if value == 7 {
+            sim.restore(&saved).unwrap();
+        }
+        sim.simulator.set(sim.signal("d"), value);
+        sim.simulator.eval_comb().unwrap();
+        reference.simulator.set(reference.signal("d"), value);
+        reference.simulator.eval_comb().unwrap();
+        for i in 0..144 {
+            let name = format!("y{i}");
+            let input = if i < 80 {
+                value
+            } else {
+                (value ^ 77).wrapping_add(7)
+            };
+            assert_eq!(
+                sim.simulator.get_as::<u8>(sim.signal(&name)),
+                (input ^ i).wrapping_add(7),
+                "{name} d={value}"
+            );
+        }
+        assert_eq!(
+            sim.get_four_state(sim.signal("mixed")),
+            reference.get_four_state(reference.signal("mixed"))
+        );
+    }
+}
+
+#[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+#[test]
 fn direct_sparse_scheduler_preserves_intervening_drivers_and_restores() {
     let mut src = String::from(
         "module Top(input logic [7:0] data,input bit cold,output logic [7:0] quotient, output logic [7:0] probe",
@@ -4652,6 +4733,18 @@ fn direct_dense_warmup_installs_whole_transitions_only_at_an_idle_edge() {
 #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
 #[test]
 fn direct_sparse_warmup_respects_promotion_policy() {
+    check_sparse_warmup(64);
+}
+
+#[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+#[test]
+fn direct_sparse_warmup_depends_on_fanout_even_with_few_processes() {
+    check_sparse_warmup(0);
+    check_sparse_warmup(1);
+}
+
+#[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+fn check_sparse_warmup(processes: usize) {
     use crate::TierPromotion::{Always, Never};
     let mut src = String::from(
         "module Top(input bit clk, input bit cold, input logic d, output logic q);
@@ -4660,7 +4753,7 @@ fn direct_sparse_warmup_respects_promotion_policy() {
     for i in 0..4096 {
         src.push_str(&format!("wire w{i}=~cold;"));
     }
-    for i in 0..64 {
+    for i in 0..processes {
         src.push_str(&format!(
             "bit r{i}; initial begin @(posedge cold); r{i}=1; end "
         ));

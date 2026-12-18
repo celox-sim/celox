@@ -33,6 +33,7 @@ pub(in crate::backend::interp::direct::jit) fn compile(
     ));
     let expression = |expr: &Expr| {
         let mut e = Expression {
+            four_state: true,
             signals,
             ops: Vec::with_capacity(12),
         };
@@ -47,7 +48,7 @@ pub(in crate::backend::interp::direct::jit) fn compile(
     };
     for action in actions[wait + 1..].iter().chain(&actions[..wait]) {
         let step = match action {
-            Action::Assign(i, e) => write(e, destination(signals, *i, observer)?)?,
+            Action::Assign(i, e) => write(e, destination(signals, *i, observer, true)?)?,
             Action::Execute(Stmt::Store(i, pos, width, e)) if *width == e.width => {
                 slice(signals, observer, *i, pos, *width, expression(e)?)?
             }
@@ -228,6 +229,7 @@ pub(in crate::backend::interp::direct::jit) fn assertion(
     let delay = plain(k.delay)?;
     let status = plain(k.status)?;
     let mut emit = Expression {
+        four_state: true,
         signals: &p.signals,
         ops: Vec::with_capacity(12),
     };
