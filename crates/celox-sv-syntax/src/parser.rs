@@ -192,6 +192,7 @@ impl Declarations {
         }
         let mut parser = Parser {
             expression_jobs: Vec::new(),
+            type_jobs: Vec::new(),
             expression_values: Vec::new(),
             sources: &sources,
             tokens: crate::TokenSlice::for_input(&sources, &tokens),
@@ -551,6 +552,7 @@ enum CoverageOperand {
 
 struct Parser<'a> {
     expression_jobs: Vec<expressions::Job>,
+    type_jobs: Vec<types::TypeJob>,
     expression_values: Vec<expressions::Value>,
     sources: &'a SourceMap,
     tokens: crate::TokenSlice<'a>,
