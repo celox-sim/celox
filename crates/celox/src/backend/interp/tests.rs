@@ -2483,6 +2483,82 @@ fn direct_real_loop_reports_a_stalled_step() {
 
 #[cfg(all(hotspot_jit, target_arch = "x86_64", not(feature = "arm64-codegen")))]
 #[test]
+fn compiled_packed_windows_cover_crossings_and_pad_outside_bits() {
+    let source = "module Top(input bit clk,input logic [4095:0] d,input logic [31:0] at,
+                           output wire [7:0] q,output wire [63:0] word);
+        bit ready;
+        initial begin @(posedge clk); ready=1; end
+        assign q=d[at+:8];
+        assign word=d[at+:64];
+    endmodule";
+    let build = || {
+        crate::Simulation::from_sv_sources(
+            vec![(source, std::path::Path::new("packed_window.sv"))],
+            "Top",
+        )
+        .four_state(true)
+    };
+    let mut sim = build().build_tiered().unwrap();
+    let mut reference = build().build_interpreter().unwrap();
+    let at = sim.signal("at");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    for i in (0..=u8::MAX).cycle() {
+        sim.simulator.set(at, i);
+        sim.simulator.eval_comb().unwrap();
+        let stats = sim.hotspot_stats().unwrap();
+        if stats.compiled_calls != 0 {
+            assert_eq!(stats.failed_entries, 0);
+            assert_eq!(stats.rejected_entries, 0);
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{stats:?}");
+    }
+    assert!(
+        !sim.simulator
+            .backend
+            .interp_for_test()
+            .direct_needs_services(EntryKey::Comb)
+    );
+    let value = BigUint::from_bytes_le(&(0..512).map(|i| (i * 13 + 7) as u8).collect::<Vec<_>>());
+    let mask = BigUint::from_bytes_le(&(0..512).map(|i| (i * 5 + 23) as u8).collect::<Vec<_>>());
+    sim.simulator
+        .set_four_state(sim.signal("d"), value.clone(), mask.clone());
+    reference
+        .simulator
+        .set_four_state(reference.signal("d"), value, mask);
+    for (start, xz) in [
+        (0u32, 0u32),
+        (1, 0),
+        (62, 0),
+        (63, 0),
+        (64, 0),
+        (4015, 0),
+        (4032, 0),
+        (4093, 0),
+        (4095, 0),
+        (4096, 0),
+        (u32::MAX, 0),
+        (1, 1),
+        (0, 1 << 31),
+    ] {
+        sim.simulator.set_four_state(at, start.into(), xz.into());
+        reference
+            .simulator
+            .set_four_state(reference.signal("at"), start.into(), xz.into());
+        sim.simulator.eval_comb().unwrap();
+        reference.simulator.eval_comb().unwrap();
+        for name in ["q", "word"] {
+            assert_eq!(
+                sim.get_four_state(sim.signal(name)),
+                reference.get_four_state(reference.signal(name)),
+                "{name} [{start}/{xz}]"
+            );
+        }
+    }
+}
+
+#[cfg(all(hotspot_jit, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+#[test]
 fn compiled_array_ports_copy_logical_lanes_without_padding() {
     for (lane, len) in [(3usize, 3usize), (13, 5), (65, 3)] {
         let last = len - 1;
