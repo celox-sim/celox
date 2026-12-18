@@ -1,0 +1,1 @@
+Keep per-activation storage for all callers sharing an automatic task slot, including across checkpoints (#6209).
