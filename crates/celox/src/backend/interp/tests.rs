@@ -1006,6 +1006,109 @@ fn direct_sv_orders_parts_from_generated_output_connections() {
 }
 
 #[test]
+fn direct_sv_joins_disjoint_struct_fields_with_separate_outputs() {
+    let source = "module Link(input logic [7:0] a, b, input logic valid, can_take,
+            output logic [9:0] bus, output logic [7:0] forwarded, output logic ok);
+        typedef struct packed { logic ready; logic v; logic [7:0] data; } link_t;
+        link_t link;
+        assign bus = link;
+        always_comb begin
+            link.ready = 0;
+            forwarded = '0;
+            if (can_take) begin
+                link.ready = 1;
+                forwarded = b;
+            end
+        end
+        always_comb begin
+            ok = can_take | valid;
+            link.v = 0;
+            link.data = '0;
+            if (valid) begin
+                link.v = 1;
+                link.data = a;
+            end
+        end
+        endmodule";
+    fn check<B: crate::backend::SimBackend>(mut sim: crate::Simulator<B>) {
+        let [a, b, valid, take, bus, forwarded, ok] =
+            ["a", "b", "valid", "can_take", "bus", "forwarded", "ok"].map(|name| sim.signal(name));
+        for (inputs, word, data) in [
+            (0u8, 0u16, 0u8),
+            (1, 0x200, 0x23),
+            (2, 0x131, 0),
+            (3, 0x331, 0x23),
+            (0, 0, 0),
+        ] {
+            sim.modify(|io| {
+                io.set(a, 0x31u8);
+                io.set(b, 0x23u8);
+                io.set(take, inputs & 1);
+                io.set(valid, inputs >> 1);
+            })
+            .unwrap();
+            assert_eq!(sim.get_as::<u16>(bus), word);
+            assert_eq!(sim.get_as::<u8>(forwarded), data);
+            assert_eq!(sim.get_as::<u8>(ok), u8::from(inputs != 0));
+        }
+    }
+    let make = || {
+        crate::Simulator::from_sv_sources(vec![(source, std::path::Path::new("link.sv"))], "Link")
+            .four_state(true)
+    };
+    let sim = make().build_interpreter().unwrap();
+    assert!(sim.backend.direct.is_some());
+    check(sim);
+    #[cfg(hotspot_jit)]
+    {
+        let sim = make().build_tiered().unwrap();
+        assert!(sim.backend.is_direct());
+        check(sim);
+    }
+}
+
+#[test]
+fn direct_sv_runs_generated_blocking_assignments_to_shared_vectors() {
+    let source = "module Top(input logic [3:0] valid, kill, output logic [3:0] accepted, pending);
+        for (genvar i = 0; i < 4; ++i) begin : lane
+            always_comb begin
+                accepted[i] = valid[i];
+                if (kill[i]) accepted[i] = 0;
+                pending[i] = 0;
+                if (accepted[i]) pending[i] = 1;
+            end
+        end
+        endmodule";
+    fn check<B: crate::backend::SimBackend>(mut sim: crate::Simulator<B>) {
+        let [valid, kill, accepted, pending] =
+            ["valid", "kill", "accepted", "pending"].map(|name| sim.signal(name));
+        for (data, mask) in [(15u8, 5u8), (7, 2), (0, 15), (9, 0)] {
+            sim.modify(|io| {
+                io.set(valid, data);
+                io.set(kill, mask);
+            })
+            .unwrap();
+            for output in [accepted, pending] {
+                assert_eq!(sim.get_as::<u8>(output), data & !mask);
+            }
+        }
+    }
+    let make = || {
+        crate::Simulator::from_sv_sources(vec![(source, std::path::Path::new("lanes.sv"))], "Top")
+            .four_state(true)
+    };
+    let sim = make().build_interpreter().unwrap();
+    assert!(sim.backend.direct.is_some());
+    check(sim);
+    #[cfg(hotspot_jit)]
+    {
+        let sim = make().build_tiered().unwrap();
+        assert!(sim.backend.is_direct());
+        check(sim);
+    }
+}
+
+#[test]
 fn direct_sv_merges_sampled_parts_in_order_and_clips_unknown_indices() {
     let source = "module Top(input logic clk, input logic [3:0] idx, output logic [7:0] q,
             output logic [3:0] part);

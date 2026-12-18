@@ -556,16 +556,20 @@ fn pure_sample(e: &Expr) -> bool {
 
 // Combining domains must not move a visible action, a blocking update,
 // or an evaluation with side effects past another process.
-fn sample_count(stmt: &Stmt) -> Option<usize> {
+pub(super) fn pure_sample_count(stmt: &Stmt) -> Option<usize> {
     match stmt {
         Stmt::Assign(_, e) if pure_sample(e) => Some(1),
         Stmt::Store(_, pos, _, e) if pure_sample(pos) && pure_sample(e) => {
             Some(1 + usize::from(!matches!(pos.op, Op::Const(..))))
         }
-        Stmt::Block(body) | Stmt::Parallel(body) => body.iter().map(sample_count).sum(),
-        Stmt::If(c, a, b) if pure_sample(c) => {
-            Some(1 + a.iter().chain(b).map(sample_count).sum::<Option<usize>>()?)
-        }
+        Stmt::Block(body) | Stmt::Parallel(body) => body.iter().map(pure_sample_count).sum(),
+        Stmt::If(c, a, b) if pure_sample(c) => Some(
+            1 + a
+                .iter()
+                .chain(b)
+                .map(pure_sample_count)
+                .sum::<Option<usize>>()?,
+        ),
         _ => None,
     }
 }
@@ -871,7 +875,7 @@ impl Plan {
         for (clock, stmts) in &mut domains {
             let samples = clocks.entry(*clock).or_default();
             for stmt in stmts {
-                if let Some(count) = sample_count(stmt) {
+                if let Some(count) = pure_sample_count(stmt) {
                     *samples += count;
                 } else {
                     mark.referenced[*clock] = true;

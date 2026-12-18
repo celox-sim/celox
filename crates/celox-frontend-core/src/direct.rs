@@ -1446,6 +1446,7 @@ impl Plan {
         let name = |slot: usize| self.variables[slot].path.join(".");
         let n = self.variables.len();
         let mut driver = vec![None; n];
+        let mut shared = Vec::new();
         let mut block_reads = HashMap::default();
         let mut slices = HashMap::default();
         for (i, stmt) in self.comb.iter().enumerate() {
@@ -1470,8 +1471,17 @@ impl Plan {
                 if locals.contains(&v) {
                     return;
                 }
-                if driver[v].replace(i).is_some_and(|previous| previous != i) {
-                    conflict = Some(v);
+                if let Some(previous) = driver[v].replace(i)
+                    && previous != i
+                {
+                    if resolve_wiring
+                        && matches!(stmt, Stmt::Block(_))
+                        && matches!(self.comb[previous], Stmt::Block(_))
+                    {
+                        shared.push((previous, i, v));
+                    } else {
+                        conflict = Some(v);
+                    }
                 }
                 if !matches!(stmt, Stmt::OnChange(..))
                     && !coverage.get(&v).is_some_and(|mask| {
@@ -1497,6 +1507,17 @@ impl Plan {
                     })?;
                 slices.insert(v, bits);
             }
+        }
+        if !shared.is_empty() {
+            if let Err(v) = self.join_partial_blocks(&shared) {
+                return Err(format!(
+                    "conflicting combinational writes to `{}`",
+                    self.variables[v].path.join(".")
+                ));
+            }
+            // Each group of shared blocks now has one driver. Rebuild the
+            // read sets and the driver indices for the smaller graph.
+            return self.order(resolve_wiring);
         }
         if !slices.is_empty() && !self.covered_reads(&slices) {
             return Err(format!(
