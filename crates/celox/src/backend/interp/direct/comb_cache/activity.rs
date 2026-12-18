@@ -173,7 +173,7 @@ impl Activity {
         let mut writes = Vec::new();
         for stmt in p.comb.iter() {
             writes.clear();
-            let readers = if statement(stmt, &mut writes).is_some() {
+            let readers = if comb_statement(stmt, &mut writes).is_some() {
                 activity.bind(writes.iter().map(|&i| p.signals[i]))
             } else {
                 Readers::ALL
