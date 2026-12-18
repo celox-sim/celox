@@ -50,7 +50,7 @@ impl PreparedHotspotScheduler {
         let mut shared: Vec<_> = outlined
             .iter()
             .map(|unit| {
-                share_comb && matches!(&program.sir.updates.observe[..], [comb] if unit == comb)
+                share_comb && matches!(&program.sir.updates.observe[..], [comb] if std::ptr::eq(unit.as_ref(),comb)||unit.as_ref()==comb)
             })
             .collect();
         // A kernel run can call an outlined scan or wait body. The generator
@@ -142,7 +142,7 @@ impl PreparedHotspotScheduler {
                 } else {
                     // Match the entry convention of the actual callee. A
                     // private region already has the state base installed.
-                    bind_scheduler_callees(&mut body, base as u32, &calls)?;
+                    bind_scheduler_callees(body.to_mut(), base as u32, &calls)?;
                     nested = options.clone();
                     nested.x86_options =
                         nested
@@ -156,7 +156,7 @@ impl PreparedHotspotScheduler {
                     &nested
                 };
                 Some(Arc::new(HotspotCode::compile_entry(
-                    &[body],
+                    std::slice::from_ref(body.as_ref()),
                     program.layout(),
                     options,
                     cancel,
