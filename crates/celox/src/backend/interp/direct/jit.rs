@@ -1469,6 +1469,9 @@ impl Compiler<'_> {
         }
         for stmt in body {
             self.statement(stmt)?;
+            if self.b.built().instructions > MAX_EXPR_INSTRUCTIONS / 2 {
+                return None;
+            }
         }
         // Case comparison includes both planes, even when only a mask
         // bit or the distinction between X and Z changed.
@@ -1601,26 +1604,32 @@ impl Job {
         layout: &MemoryLayout,
         group: &celox_frontend_core::direct::Feedback,
     ) -> Option<Unit> {
-        // Bound both the number of live snapshots and the work admitted
-        // as a single driver. Event controls must still rearm per iteration.
-        if group.range.len() > 128
+        // The snapshot lives across every statement in the component.
+        // Bound its words per logic plane, allowing a few wide buses
+        // without admitting an unbounded number of live registers.
+        if group.range.len() > 512
             || group.signals.is_empty()
-            || group.signals.len() > 128
+            || group.signals.len() > 512
             || group.range.clone().any(|i| self.observer.sensitive(i))
-            || group.signals.iter().any(|&i| {
-                let addr = self.source.addresses[i];
-                !(1..=64).contains(&layout.widths[&addr])
-                    || layout.unpacked_arrays.contains_key(&addr)
-            })
         {
             return None;
         }
+        let mut words = 0;
+        for &i in &group.signals {
+            let addr = self.source.addresses[i];
+            let width = layout.widths[&addr];
+            if !(1..=4096).contains(&width) || layout.unpacked_arrays.contains_key(&addr) {
+                return None;
+            }
+            words += width.div_ceil(64);
+        }
+        if words > 512 {
+            return None;
+        }
+        // These drivers run in source order. Use the same statement
+        // compiler as a normal combinational pass, including immediate
+        // writes to loop variables. There is no separate sampling phase.
         let body = &self.comb[group.range.clone()];
-        let mut count = 0;
-        updates::operands(body, &mut |e| {
-            count += 1;
-            (count <= 256 && comb_cache::pure_with_indices(e, false)).then_some(())
-        })?;
         self.compiler(layout).feedback(body, group)
     }
 
@@ -1663,8 +1672,10 @@ impl Job {
         // Preserve driver boundaries for incremental scheduling. Large
         // designs still batch to bound the planning cost. Standalone Comb
         // compilation coalesces these units in compile_direct_comb.
-        let split_drivers =
-            complete && (64..=1024).contains(&self.comb.len()) && schema.processes.len() < 64;
+        let split_drivers = complete
+            && self.feedback.is_empty()
+            && (64..=1024).contains(&self.comb.len())
+            && schema.processes.len() < 64;
         let mut comb = compiler();
         let pure = selected.is_none()
             && self.feedback.is_empty()
@@ -1692,11 +1703,18 @@ impl Job {
         if pure {
             sir.updates.observe.extend(comb.finish_unit());
         } else if selected.is_none() && !cancel.is_cancelled() {
-            complete = false;
-            sir.updates.observe.clear();
             let mut c = linked();
             let group = c.runtime_comb(self);
-            units.link_group(EntryKey::Comb, group, c);
+            // An entire feedback component is one observation. When all
+            // its drivers and the rest of the pass are native, the same
+            // units can run inside the scheduler without a service frame.
+            if c.services.as_ref().is_some_and(Vec::is_empty) {
+                sir.updates.observe = group;
+            } else {
+                complete = false;
+                sir.updates.observe.clear();
+                units.link_group(EntryKey::Comb, group, c);
+            }
         }
         let event = match selected {
             Some(EntryKey::EvalOnly(id) | EntryKey::EvalApply(id)) => Some(id),

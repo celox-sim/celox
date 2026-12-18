@@ -3,6 +3,113 @@ use super::*;
 mod timed_direct;
 mod veryl_direct;
 
+#[cfg(all(hotspot_jit, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+#[test]
+fn compiled_feedback_compares_all_words_and_both_logic_planes() {
+    let source = "module Top(input logic invert, input logic [128:0] d,
+        output wire [128:0] a, b, output wire changed);
+        bit ready;
+        initial begin @(posedge invert); ready = 1; end
+        assign a = invert ? ~b : d;
+        assign b = a;
+        assign changed = a !== b;
+    endmodule";
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(source, std::path::Path::new("wide_feedback.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_tiered()
+    .unwrap();
+    let invert = sim.signal("invert");
+    let input = sim.signal("d");
+    let outputs = [sim.signal("a"), sim.signal("b")];
+    let changed = sim.signal("changed");
+    sim.simulator.set(invert, 0u8);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    for i in (0..=u8::MAX).cycle() {
+        sim.simulator.set(input, i);
+        sim.simulator.eval_comb().unwrap();
+        let stats = sim.hotspot_stats().unwrap();
+        if stats.compiled_calls != 0 {
+            assert_eq!(stats.failed_entries, 0);
+            assert_eq!(stats.rejected_entries, 0);
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{stats:?}");
+    }
+    assert!(
+        !sim.simulator
+            .backend
+            .interp_for_test()
+            .direct_needs_services(EntryKey::Comb),
+        "wide feedback must have no runtime callback"
+    );
+    let high = BigUint::from(1u8) << 128usize;
+    let zero = BigUint::default();
+    for (value, mask) in [
+        (&zero, &zero),
+        (&zero, &high),
+        (&high, &high),
+        (&high, &zero),
+        (&zero, &zero),
+    ] {
+        sim.simulator
+            .set_four_state(input, value.clone(), mask.clone());
+        sim.simulator.eval_comb().unwrap();
+        for signal in outputs {
+            assert_eq!(sim.get_four_state(signal), (value.clone(), mask.clone()));
+        }
+        assert_eq!(sim.get_four_state(changed), (zero.clone(), zero.clone()));
+    }
+    sim.simulator.set(invert, 1u8);
+    assert_eq!(
+        sim.simulator.eval_comb(),
+        Err(SimulatorErrorCode::DetectedTrueLoop)
+    );
+}
+
+#[cfg(all(hotspot_jit, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+#[test]
+fn compiled_scheduler_settles_wide_feedback_before_downstream_observers() {
+    let source = "`timescale 1ns/1ns
+        module Top(output wire [2:0] y);
+            bit select;
+            always #5 select = ~select;
+            wire [128:0] a, b;
+            assign a = select ? b : 129'd0;
+            assign b = select ? {1'b1,128'd0} : a;
+            assign y = {a[128], b[128], a !== b};
+        endmodule";
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(source, std::path::Path::new("scheduled_feedback.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_tiered()
+    .unwrap();
+    let y = sim.signal("y");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    for n in 1.. {
+        sim.run_until(5 * n + 1).unwrap();
+        let expected = 6 * (n % 2);
+        assert_eq!(sim.get_four_state(y), (expected.into(), 0u8.into()));
+        let stats = sim.scheduler_stats();
+        if stats.compiled_slots >= 128 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{stats:?} {:?}",
+            sim.hotspot_stats()
+        );
+    }
+    assert!(sim.simulator.backend.is_direct());
+    let stats = sim.hotspot_stats().unwrap();
+    assert_eq!(stats.failed_entries, 0);
+    assert_eq!(stats.rejected_entries, 0);
+}
+
 #[cfg(hotspot_jit)]
 #[test]
 fn hotspot_block_frames_preserve_values_across_native_and_interpreted_branches() {
