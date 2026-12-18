@@ -1,6 +1,108 @@
 use super::*;
 
 #[test]
+fn scalar_unknown_masks_test_whole_words_after_combining_operands() {
+    let address = |id| AbsoluteAddr {
+        instance_id: InstanceId(0),
+        var_id: VarId(id),
+    };
+    let region = |id| RegionedAbsoluteAddr::from_absolute_addr(STABLE_REGION, address(id));
+    let high = 1u64 << 63;
+    for (op, width) in [
+        (BinaryOp::Add, 64),
+        (BinaryOp::DivU, 64),
+        (BinaryOp::LtU, 1),
+        (BinaryOp::Eq, 1),
+    ] {
+        let mut layout = empty_layout();
+        layout.four_state = true;
+        for (id, offset, bits) in [(0, 0, 64), (1, 16, 64), (2, 32, width)] {
+            layout.offsets.insert(address(id), offset);
+            layout.widths.insert(address(id), bits);
+            layout.is_4states.insert(address(id), true);
+        }
+        layout.total_size = 48;
+        layout.merged_total_size = 48;
+        let mut b = celox_sir::SIRBuilder::new();
+        let lhs = b.alloc_logic(64);
+        let rhs = b.alloc_logic(64);
+        let dst = b.alloc_logic(width);
+        b.emit(SIRInstruction::Load(
+            lhs,
+            region(0),
+            SIROffset::Static(0),
+            64,
+        ));
+        b.emit(SIRInstruction::Load(
+            rhs,
+            region(1),
+            SIROffset::Static(0),
+            64,
+        ));
+        b.emit(SIRInstruction::Binary(dst, lhs, op, rhs));
+        b.emit(SIRInstruction::Store(
+            region(2),
+            SIROffset::Static(0),
+            width,
+            dst,
+            vec![],
+            vec![],
+        ));
+        let entry_block_id = b.seal_block(SIRTerminator::Return);
+        let (blocks, register_map, _) = b.drain();
+        let unit = ExecutionUnit {
+            entry_block_id,
+            blocks,
+            register_map,
+        };
+        unit.verify();
+        let mut f = lower_execution_unit(&unit, &layout, true);
+        if op == BinaryOp::Add {
+            assert!(!f.blocks.iter().flat_map(|b| &b.insts).any(|i| matches!(
+                i,
+                MInst::Cmp {
+                    kind: CmpKind::Ne,
+                    ..
+                }
+            )));
+        }
+        mir_legalize::legalize(&mut f);
+        mir_opt::optimize(&mut f);
+        let allocation = regalloc::run_regalloc(&mut f).unwrap();
+        let emitted = emit::emit(&f, &allocation.assignment, allocation.spill_frame_size).unwrap();
+        let jit = JitCode::new(&emitted.code).unwrap();
+        for (left, lm, right, rm) in [
+            (1u64, 0, 1u64, 0),
+            (1, high, 1, 0),
+            (1, 0, 1 | high, high),
+            (1, high, 1, high),
+            (high, 1, 0, 1),
+            (1, 0, 0, 0),
+        ] {
+            let mut state = [0u8; 48];
+            for (i, word) in [left, lm, right, rm].into_iter().enumerate() {
+                state[i * 8..i * 8 + 8].copy_from_slice(&word.to_le_bytes());
+            }
+            assert_eq!(unsafe { jit.call(&mut state) }, 0);
+            let mask = if width == 1 {
+                u64::from(state[33])
+            } else {
+                u64::from_le_bytes(state[40..48].try_into().unwrap())
+            };
+            let unknown = lm | rm;
+            let expected = if op == BinaryOp::Eq && (left ^ right) & !unknown != 0 {
+                0
+            } else if unknown != 0 || (op == BinaryOp::DivU && right == 0) {
+                mask_for_width(width)
+            } else {
+                0
+            };
+            assert_eq!(mask, expected, "{op:?} {left:x}/{lm:x} {right:x}/{rm:x}");
+        }
+    }
+}
+
+#[test]
 fn scalar_masks_follow_known_values_but_keep_new_unknowns() {
     let address = |id| AbsoluteAddr {
         instance_id: InstanceId(0),

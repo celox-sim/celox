@@ -50,18 +50,11 @@ pub(super) fn equality_result_mask(
         dst: zero,
         value: 0,
     });
-    let has_mismatch = ctx.alloc_vreg(SpillDesc::transient());
-    block.push(MInst::Cmp {
-        dst: has_mismatch,
-        lhs: mismatch,
-        rhs: zero,
-        kind: CmpKind::Ne,
-    });
-    let conservative = conservative_mask(ctx, block, unknown, zero, d_width);
+    let conservative = mask_if_unknown(ctx, block, unknown, d_width);
     let result = ctx.alloc_vreg(SpillDesc::transient());
     block.push(MInst::Select {
         dst: result,
-        cond: has_mismatch,
+        cond: mismatch,
         true_val: zero,
         false_val: conservative,
     });
@@ -696,16 +689,11 @@ pub(super) fn lower_binary_mask(
         }
         BinaryOp::DivU | BinaryOp::DivS | BinaryOp::RemU | BinaryOp::RemS => {
             // IEEE 1800-2023 11.4.3: a zero divisor also produces all X.
-            let zero = ctx.alloc_vreg(SpillDesc::remat(0));
-            block.push(MInst::LoadImm {
-                dst: zero,
-                value: 0,
-            });
             let zero_divisor = ctx.alloc_vreg(SpillDesc::transient());
-            block.push(MInst::Cmp {
+            block.push(MInst::CmpImm {
                 dst: zero_divisor,
                 lhs: rv,
-                rhs: zero,
+                imm: 0,
                 kind: CmpKind::Eq,
             });
             let invalid_rhs = ctx.alloc_vreg(SpillDesc::transient());
@@ -938,30 +926,37 @@ fn conservative_mask(
     rm: VReg,
     d_width: usize,
 ) -> VReg {
+    let unknown = ctx.alloc_vreg(SpillDesc::transient());
+    block.push(MInst::Or {
+        dst: unknown,
+        lhs: lm,
+        rhs: rm,
+    });
+    mask_if_unknown(ctx, block, unknown, d_width)
+}
+
+// Select tests the whole word for nonzero. A one-bit mask can use
+// the comparison result directly, including for unknown high bits.
+fn mask_if_unknown(
+    ctx: &mut ISelContext,
+    block: &mut MBlock,
+    unknown: VReg,
+    d_width: usize,
+) -> VReg {
+    if d_width == 1 {
+        let mask = ctx.alloc_vreg(SpillDesc::transient());
+        block.push(MInst::CmpImm {
+            dst: mask,
+            lhs: unknown,
+            imm: 0,
+            kind: CmpKind::Ne,
+        });
+        return mask;
+    }
     let zero = ctx.alloc_vreg(SpillDesc::remat(0));
     block.push(MInst::LoadImm {
         dst: zero,
         value: 0,
-    });
-    let l_has_x = ctx.alloc_vreg(SpillDesc::transient());
-    block.push(MInst::Cmp {
-        dst: l_has_x,
-        lhs: lm,
-        rhs: zero,
-        kind: CmpKind::Ne,
-    });
-    let r_has_x = ctx.alloc_vreg(SpillDesc::transient());
-    block.push(MInst::Cmp {
-        dst: r_has_x,
-        lhs: rm,
-        rhs: zero,
-        kind: CmpKind::Ne,
-    });
-    let any_x = ctx.alloc_vreg(SpillDesc::transient());
-    block.push(MInst::Or {
-        dst: any_x,
-        lhs: l_has_x,
-        rhs: r_has_x,
     });
     let all_ones = ctx.alloc_vreg(SpillDesc::remat(mask_for_width(d_width)));
     block.push(MInst::LoadImm {
@@ -971,7 +966,7 @@ fn conservative_mask(
     let res = ctx.alloc_vreg(SpillDesc::transient());
     block.push(MInst::Select {
         dst: res,
-        cond: any_x,
+        cond: unknown,
         true_val: all_ones,
         false_val: zero,
     });
