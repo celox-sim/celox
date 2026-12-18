@@ -292,6 +292,10 @@ fn inline_nbas(plan: &Plan) -> Vec<bool> {
 
 struct Kernel {
     process: Process,
+    // Static frame binding can drop the schema's frame descriptor
+    // before the background compiler resolves the stream address.
+    #[cfg(hotspot_jit)]
+    random_slot: Option<AbsoluteAddr>,
     signed_random: Option<SignalRef>,
     random: Option<(SignalRef, u32)>,
     resume: SignalRef,
@@ -1047,6 +1051,8 @@ impl InterpBackend {
                     .as_ref()
                     .and_then(|f| f.signed_random)
                     .map(|i| backend.resolve_signal(&addresses[i])),
+                #[cfg(hotspot_jit)]
+                random_slot: schema.process_frames[index].as_ref().map(|f| f.random),
                 random: schema.process_frames[index]
                     .as_ref()
                     .map(|f| (backend.resolve_signal(&f.random), f.seed)),

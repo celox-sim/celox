@@ -28,6 +28,7 @@ pub(super) struct FlowTargets {
     sampling_call: bool,
     random: Option<(usize, u32)>,
     signed: Option<usize>,
+    pub(super) stream: Option<(AbsoluteAddr, u32)>,
 }
 
 pub(super) struct Services {
