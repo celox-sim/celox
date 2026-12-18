@@ -110,6 +110,122 @@ fn compiled_scheduler_settles_wide_feedback_before_downstream_observers() {
     assert_eq!(stats.rejected_entries, 0);
 }
 
+#[cfg(all(hotspot_jit, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+#[test]
+fn counted_comb_loops_keep_four_state_control_and_progress_in_native_code() {
+    let source = "module Top(input bit clk,input logic [31:0] d,
+        input integer start, output logic [31:0] q);
+        bit ready;
+        initial begin @(posedge clk); ready = 1; end
+        always_comb begin
+            q = d;
+            for (integer i = start; i < 32; i = i + 1) begin
+                q = {q[30:0], q[31] ^ q[22] ^ q[1] ^ q[0]};
+            end
+        end
+    endmodule";
+    let build = || {
+        crate::Simulation::from_sv_sources(
+            vec![(source, std::path::Path::new("counted.sv"))],
+            "Top",
+        )
+        .four_state(true)
+    };
+    let mut sim = build().build_tiered().unwrap();
+    let d = sim.signal("d");
+    let start = sim.signal("start");
+    let q = sim.signal("q");
+    sim.simulator.set(start, 29u32);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    for i in (0..=u8::MAX).cycle() {
+        sim.simulator.set(d, i);
+        sim.simulator.eval_comb().unwrap();
+        let stats = sim.hotspot_stats().unwrap();
+        if stats.compiled_calls != 0 {
+            assert_eq!(stats.failed_entries, 0);
+            assert_eq!(stats.rejected_entries, 0);
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{stats:?}");
+    }
+    assert!(
+        !sim.simulator
+            .backend
+            .interp_for_test()
+            .direct_needs_services(EntryKey::Comb),
+        "the constant step proves progress without a per-iteration service"
+    );
+    let mut reference = build().build_interpreter().unwrap();
+    for (first, xz) in [
+        (32u32, 0u32),
+        (31, 0),
+        (12, 0),
+        (3, 1),
+        (2, 1),
+        (0, 0),
+        (u32::MAX, 0),
+    ] {
+        for (bits, mask) in [(0xa54260ebu32, 0u32), (0x8f, 0x8000000f)] {
+            sim.simulator.set_four_state(start, first.into(), xz.into());
+            sim.simulator.set_four_state(d, bits.into(), mask.into());
+            sim.simulator.eval_comb().unwrap();
+            reference
+                .simulator
+                .set_four_state(reference.signal("start"), first.into(), xz.into());
+            reference
+                .simulator
+                .set_four_state(reference.signal("d"), bits.into(), mask.into());
+            reference.simulator.eval_comb().unwrap();
+            let got = sim.get_four_state(q);
+            assert_eq!(got, reference.get_four_state(reference.signal("q")));
+            if first == 32 || xz != 0 {
+                assert_eq!(got, (bits.into(), mask.into()));
+            }
+        }
+    }
+}
+
+#[cfg(all(hotspot_jit, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+#[test]
+fn compiled_counted_loop_keeps_progress_check_when_body_invalidates_index() {
+    let source =
+        "module Top(input bit clk, input bit stall, input integer start, output logic [31:0] q);
+        bit ready;
+        initial begin @(posedge clk); ready = 1; end
+        always_comb begin
+            q = 0;
+            for (integer i = start; i < 32; i = i + 1) begin
+                q = i;
+                if (stall) i = 'x;
+            end
+        end
+    endmodule";
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(source, std::path::Path::new("counted-stall.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_tiered()
+    .unwrap();
+    let start = sim.signal("start");
+    let q = sim.signal("q");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    for i in (23u32..32).cycle() {
+        sim.simulator.set(start, i);
+        sim.simulator.eval_comb().unwrap();
+        assert_eq!(sim.get(q), 31u8.into());
+        let stats = sim.hotspot_stats().unwrap();
+        if stats.compiled_calls != 0 {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{stats:?}");
+    }
+    // The index was known on entry. Assigning X makes i + 1 unchanged.
+    sim.simulator.set(sim.signal("stall"), 1u8);
+    let error = sim.simulator.eval_comb().unwrap_err().to_string();
+    assert!(error.contains("Non-progressing for loop"), "{error}");
+}
+
 #[cfg(hotspot_jit)]
 #[test]
 fn hotspot_block_frames_preserve_values_across_native_and_interpreted_branches() {

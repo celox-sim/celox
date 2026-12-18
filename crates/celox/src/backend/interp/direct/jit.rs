@@ -991,6 +991,52 @@ impl Compiler<'_> {
         ))
     }
 
+    /// A counted loop reports a stalled index if the step left it
+    /// unchanged. A known nonzero increment modulo the index width
+    /// cannot stall. For a four-state index the comparison must prove
+    /// it known on entry, and the body must preserve that fact.
+    fn advances(&self, i: usize, test: &Expr, body: &[Stmt], step: &[Stmt]) -> bool {
+        let [Stmt::Assign(dst, rhs)] = step else {
+            return false;
+        };
+        let Op::Binary(BinaryOp::Add | BinaryOp::Sub, old, amount) = &rhs.op else {
+            return false;
+        };
+        let address = self.source.addresses[i];
+        let width = self.layout.widths[&address];
+        if *dst != i
+            || rhs.width != width
+            || old.width != width
+            || amount.width != width
+            || !matches!(old.op,Op::Read(v) if v==i)
+            || !matches!(&amount.op,Op::Const(v,m) if m.bits()==0 && (1..=width as u64).contains(&v.bits()))
+        {
+            return false;
+        }
+        if !self.layout.is_4states[&address] {
+            return true;
+        }
+        let Op::Binary(BinaryOp::LtS | BinaryOp::LtU, left, right) = &test.op else {
+            return false;
+        };
+        if !matches!(left.op,Op::Read(v) if v==i)
+            || !matches!(right.op, Op::Const(..))
+            || left.width != width
+            || right.width != width
+            || test.width != 1
+        {
+            return false;
+        }
+        let mut written = false;
+        for stmt in body {
+            stmt.visit(&mut |_| {}, &mut |v| {
+                let dst = self.source.addresses[v];
+                written |= self.layout.offsets[&dst] == self.layout.offsets[&address];
+            });
+        }
+        !written
+    }
+
     fn statement(&mut self, s: &Stmt) -> Option<()> {
         match s {
             Stmt::Assign(i, e) => self.assign(*i, e)?,
@@ -1017,6 +1063,37 @@ impl Compiler<'_> {
             }
             Stmt::Eval(e) => {
                 self.expr(e)?;
+            }
+            Stmt::Loop {
+                test,
+                body,
+                step,
+                progress: Some((i, _)),
+            } => {
+                let celox_frontend_core::direct::LoopTest::Before(test) = test.as_ref() else {
+                    return None;
+                };
+                if !self.advances(*i, test, body, step) {
+                    return None;
+                }
+                let head = self.b.new_block();
+                let enter = self.b.new_block();
+                let exit = self.b.new_block();
+                self.b.seal_block(Term::Jump(head, vec![]));
+                self.b.switch_to_block(head);
+                let value = self.expr(test)?;
+                let cond = self.branch_bits(value);
+                self.b.seal_block(Term::Branch {
+                    cond,
+                    true_block: (enter, vec![]),
+                    false_block: (exit, vec![]),
+                });
+                self.b.switch_to_block(enter);
+                for stmt in body.iter().chain(step) {
+                    self.statement(stmt)?;
+                }
+                self.b.seal_block(Term::Jump(head, vec![]));
+                self.b.switch_to_block(exit);
             }
             Stmt::Active(s) | Stmt::Blocking(s) => self.statement(s)?,
             Stmt::Block(stmts) | Stmt::Call(stmts) => {
