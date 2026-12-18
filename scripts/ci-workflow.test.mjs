@@ -489,6 +489,17 @@ function vtestArguments(step, env) {
   }
 }
 
+test("AArch64 runs the native suite through vtest", () => {
+  const arm = job("arm64-backend");
+  assert.doesNotMatch(arm, /--test systemverilog/);
+  const step = arm.split("      - name: Test native suite cases on AArch64\n")[1].split("\n      - name:")[0];
+  assert.doesNotMatch(step, /continue-on-error|if:/);
+  assert.deepEqual(vtestArguments(step, {}), [
+    "scripts/run-vtest.py", "--cargo-profile", "dev",
+    "--backend", "native", "--backend", "native-parallel", "--backend", "native-image",
+  ]);
+});
+
 test("CI runs the suite cases through the runner, scoped like the Rust tests", () => {
   const rust = job("rust-tests");
   assert.doesNotMatch(rust, /run-vtest\.mjs|CELOX_VTEST_RUNNER/);

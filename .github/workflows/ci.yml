@@ -899,10 +899,10 @@ jobs:
       - name: Test hotspot JIT on AArch64
         run: cargo test --locked -p celox --lib hotspot
 
-      - name: Test partial-word reduction AND on AArch64
+      - name: Test native suite cases on AArch64
         run: >-
-          cargo test --locked -p celox --features cranelift,wasm-runtime,wasm-component
-          --test systemverilog wide_reduction_and_respects_partial_storage_words::native
+          python3 scripts/run-vtest.py --cargo-profile dev
+          --backend native --backend native-parallel --backend native-image
 
       - name: Check x86-64 cross-codegen from AArch64
         run: >-
