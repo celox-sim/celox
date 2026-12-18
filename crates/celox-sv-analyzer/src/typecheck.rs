@@ -2162,6 +2162,38 @@ fn parse_small_literal(value: &str) -> Option<IntegralLiteral> {
     })
 }
 
+/// Pack the low bit of each ASCII digit into the high byte of the
+/// product. The first digit is the most significant bit, on either
+/// host byte order. Other characters need the full four-state parser.
+fn binary_byte(bytes: &[u8]) -> Option<u8> {
+    let word = u64::from_le_bytes(bytes.try_into().ok()?);
+    let bits = word ^ 0x3030_3030_3030_3030;
+    if bits & 0xfefe_fefe_fefe_fefe != 0 {
+        return None;
+    }
+    Some((bits.wrapping_mul(0x8040_2010_0804_0201) >> 56) as u8)
+}
+
+fn parse_binary_word(digits: &[u8]) -> Option<u128> {
+    let (high, low) = digits.split_at(digits.len().saturating_sub(128));
+    if high.iter().any(|&byte| byte != b'0') {
+        return None;
+    }
+    let (head, tail) = low.as_rchunks::<8>();
+    let mut value = 0u128;
+    for &byte in head {
+        let bit = byte ^ b'0';
+        if bit > 1 {
+            return None;
+        }
+        value = (value << 1) | u128::from(bit);
+    }
+    for chunk in tail {
+        value = (value << 8) | u128::from(binary_byte(chunk)?);
+    }
+    Some(value)
+}
+
 pub(crate) fn parse_small_bits(value: &str) -> Option<(u128, usize, bool)> {
     let Some((size, based)) = value.split_once('\'') else {
         if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -2204,7 +2236,11 @@ pub(crate) fn parse_small_bits(value: &str) -> Option<(u128, usize, bool)> {
     if digits.starts_with('+') {
         return None;
     }
-    let value = u128::from_str_radix(digits, radix).ok()?;
+    let value = if radix == 2 && digits.len() >= 8 {
+        parse_binary_word(digits.as_bytes())?
+    } else {
+        u128::from_str_radix(digits, radix).ok()?
+    };
     let natural_width = if bits_per_digit == 0 {
         let bits = 128 - value.leading_zeros() as usize;
         if signed && width.is_none() {
@@ -2523,9 +2559,33 @@ fn parse_based_decimal_digits(digits: &str) -> Option<IntegralLiteral> {
     })
 }
 
+fn known_binary(digits: &[u8]) -> Option<IntegralLiteral> {
+    let mut bytes = Vec::with_capacity(digits.len().div_ceil(8));
+    let mut chunks = digits.rchunks_exact(8);
+    for chunk in &mut chunks {
+        bytes.push(binary_byte(chunk)?);
+    }
+    if !chunks.remainder().is_empty() {
+        bytes.push(parse_binary_word(chunks.remainder())? as u8);
+    }
+    Some(IntegralLiteral {
+        width: digits.len(),
+        signed: false,
+        value: BigUint::from_bytes_le(&bytes),
+        mask: BigUint::default(),
+    })
+}
+
 /// Each digit fills its own bits of the value and mask words, so a wide
 /// literal is parsed in time linear in its length.
 fn parse_power_of_two_based_digits(digits: &str, bits_per_digit: usize) -> Option<IntegralLiteral> {
+    if bits_per_digit == 1
+        && digits.len() > 128
+        && let Some(parsed) = known_binary(digits.as_bytes())
+    {
+        return Some(parsed);
+    }
+
     let width = digits.chars().count().checked_mul(bits_per_digit)?;
     let mut value = vec![0u32; width.div_ceil(32)];
     let mut mask = vec![0u32; value.len()];
@@ -2576,6 +2636,12 @@ fn resize_integral_literal(
     signed: bool,
     extension: (bool, bool),
 ) -> IntegralLiteral {
+    if width == literal.width
+        && literal.value.bits() <= width as u64
+        && literal.mask.bits() <= width as u64
+    {
+        return IntegralLiteral { signed, ..literal };
+    }
     let keep = if width == 0 {
         BigUint::default()
     } else {
@@ -3515,6 +3581,39 @@ mod literal_tests {
             let lit = parse_integral_literal(text).unwrap();
             assert_eq!(lit.width, width, "{text}");
         }
+    }
+
+    #[test]
+    fn binary_digits_preserve_width_sign_and_both_planes_across_byte_boundaries() {
+        for n in 0..=255u8 {
+            let text = format!("{n:08b}");
+            assert_eq!(binary_byte(text.as_bytes()), Some(n));
+            for pos in 0..8 {
+                for byte in [b'2', b'_', b'X', b'z', b'?', b'+', 0xf1] {
+                    let mut bytes = text.as_bytes().to_vec();
+                    bytes[pos] = byte;
+                    assert_eq!(binary_byte(&bytes), None);
+                }
+            }
+        }
+        for count in (8..=40).chain(120..=149).chain([255, 256, 1024, 4097]) {
+            let digits = "101101000101001".repeat(count / 15 + 1);
+            let digits = &digits[..count];
+            let expected = BigUint::parse_bytes(digits.as_bytes(), 2).unwrap();
+            let val = parse_integral_literal(&format!("{count}'sb{digits}")).unwrap();
+            assert_eq!(
+                (val.width, val.signed, val.value, val.mask),
+                (count, true, expected.clone(), BigUint::default())
+            );
+            let clipped = parse_integral_literal(&format!("13'b000{digits}")).unwrap();
+            assert_eq!(clipped.value, &expected & BigUint::from(8191u32));
+            let mixed = parse_integral_literal(&format!("{}'b{digits}xZ?", count + 3)).unwrap();
+            assert_eq!(mixed.mask, BigUint::from(7u8));
+            assert_eq!(mixed.value, (&expected << 3) + BigUint::from(4u8));
+            assert!(parse_integral_literal(&format!("16'b{digits}2")).is_none());
+        }
+        let text = format!("777'b{}10101", "0".repeat(450));
+        assert_eq!(parse_small_bits(&text), Some((21, 777, false)));
     }
 
     #[test]
