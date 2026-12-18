@@ -584,6 +584,14 @@ struct FunctionFlow {
     named: Vec<(u64, celox_sir::BlockId)>,
 }
 
+// The standalone probe starts at zero, while the actual assignment may
+// follow other drivers. Charge exactly what copy_lanes will emit so an
+// accepted probe also fits the remaining space, including an exact fit.
+fn copy_fits(used: usize, lanes: usize, convert: bool) -> bool {
+    let cost = 2 + usize::from(convert);
+    lanes <= MAX_EXPR_INSTRUCTIONS.saturating_sub(used) / cost
+}
+
 struct Compiler<'a> {
     functions: &'a HashMap<usize, Function>,
     active: Vec<usize>,
@@ -1147,6 +1155,29 @@ impl Compiler<'_> {
         .then_some(address)
     }
 
+    // Callers exclude watched writes. Each lane needs a load and a
+    // store, with one additional conversion for logic into a bit lane.
+    fn copy_lanes(
+        &mut self,
+        src: AbsoluteAddr,
+        dst: AbsoluteAddr,
+        width: usize,
+        lane: usize,
+    ) -> Option<()> {
+        let logic = self.layout.four_state && self.layout.is_4states[&src];
+        let convert = logic && !self.layout.is_4states[&dst];
+        if !copy_fits(self.b.built().instructions, width.div_ceil(lane), convert) {
+            return None;
+        }
+        for bit in (0..width).step_by(lane) {
+            let w = lane.min(width - bit);
+            let reg = self.reg(w, logic);
+            self.b.emit(I::Load(reg, stable(src), Static(bit), w));
+            self.store_part(dst, Static(bit), w, reg)?;
+        }
+        Some(())
+    }
+
     fn assign(&mut self, i: usize, e: &Expr) -> Option<()> {
         let dst = self.dest(i)?;
         if let Op::Read(src) = e.op
@@ -1165,17 +1196,9 @@ impl Compiler<'_> {
             && self.layout.widths[&dst] == e.width
             && !self.source.watches.contains_key(&dst)
             && self.layout.offsets[&src] != self.layout.offsets[&dst]
-            && e.width / lane
-                < MAX_EXPR_INSTRUCTIONS.saturating_sub(self.b.built().instructions) / 3
         {
             // Unpacked elements are padded separately in the state image.
-            // Keep both planes of each transfer inside one logical element.
-            for bit in (0..e.width).step_by(lane) {
-                let reg = self.reg(lane, self.layout.is_4states[&src]);
-                self.b.emit(I::Load(reg, stable(src), Static(bit), lane));
-                self.store_part(dst, Static(bit), lane, reg)?;
-            }
-            return Some(());
+            return self.copy_lanes(src, dst, e.width, lane);
         }
         if e.width > 4096
             && let Op::Read(src) = e.op
@@ -1185,15 +1208,8 @@ impl Compiler<'_> {
             && !self.layout.unpacked_arrays.contains_key(&src)
             && !self.layout.unpacked_arrays.contains_key(&dst)
             && !self.source.watches.contains_key(&dst)
-            && self.b.built().instructions + e.width.div_ceil(64) * 2 < MAX_EXPR_INSTRUCTIONS
         {
-            for bit in (0..e.width).step_by(64) {
-                let w = 64.min(e.width - bit);
-                let reg = self.reg(w, self.layout.is_4states[&src]);
-                self.b.emit(I::Load(reg, stable(src), Static(bit), w));
-                self.store_part(dst, Static(bit), w, reg)?;
-            }
-            return Some(());
+            return self.copy_lanes(src, dst, e.width, 64);
         }
         let rhs = self.expr(e)?;
         self.store(dst, rhs)
@@ -3234,6 +3250,19 @@ mod tests {
     }
 
     use super::{account_comb_pass, comb_warmup};
+
+    #[test]
+    fn copy_probe_budget_accounts_for_earlier_drivers_and_conversions() {
+        use super::{MAX_EXPR_INSTRUCTIONS as LIMIT, copy_fits};
+        for (convert, cost) in [(false, 2), (true, 3)] {
+            let lanes = 8192;
+            let prefix = LIMIT - cost * lanes;
+            assert!(copy_fits(0, lanes, convert));
+            assert!(copy_fits(prefix, lanes, convert));
+            assert!(!copy_fits(prefix + 1, lanes, convert));
+            assert!(!copy_fits(0, usize::MAX, convert));
+        }
+    }
 
     #[test]
     fn small_groups_and_few_processes_can_promote_immediately() {
