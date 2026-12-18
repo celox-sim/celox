@@ -1,0 +1,6 @@
+Revision history for #6209:
+
+rev 2 (content) 2026-12-18 16:58 UTC — Keep per-activation storage for all callers sharing an automatic task slot, including across checkpoints (#6209).
+rev 1 (initial) 2026-12-18 16:58 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6209,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"b5e20f7d2e8e5fcc472d3ce2d5954d8646d14203","timestamp_iso":"2026-12-18T16:58:59Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"b5e20f7d2e8e5fcc472d3ce2d5954d8646d14203","new_sha":"2c81f22893b48da576e12742a4c3517598dbc979","timestamp_iso":"2026-12-18T16:58:59Z","reason":"Keep per-activation storage for all callers sharing an automatic task slot, including across checkpoints (#6209).","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/b5e20f7d2e8e5fcc472d3ce2d5954d8646d14203...2c81f22893b48da576e12742a4c3517598dbc979"}]} -->
