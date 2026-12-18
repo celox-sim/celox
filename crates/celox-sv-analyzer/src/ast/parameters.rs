@@ -2480,15 +2480,17 @@ pub(super) fn enum_member_constants_from_items(
         matches!(native.data_type(data_type).kind, DataTypeKind::Enum { .. })
             .then_some((data_type, alias))
     };
-    if !declarations.iter().any(|id| enum_type(*id).is_some()) {
+    // The module or generate scope binds the complete parameter list.
+    // Only the prefix preceding an enum can contribute to its members.
+    let Some(last_enum) = declarations.iter().rposition(|id| enum_type(*id).is_some()) else {
         return Ok(EnumMemberConstants::default());
-    }
+    };
     let mut constants = EnumMemberConstants::default();
     let mut eval_env = base_const_env.clone();
     let mut resolved_type_aliases = type_aliases.clone();
     let mut parameters = Vec::new();
     let no_overrides = HashMap::default();
-    for &id in declarations {
+    for &id in &declarations[..=last_enum] {
         if let BodyItemKind::Parameter(_) = native.body_item(id).kind {
             let authored = ownership::body(id, syntax_tree)?;
             let local = body_parameters_are_local(syntax_tree)
