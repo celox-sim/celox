@@ -275,7 +275,7 @@ pub(super) fn lvalue_from_indices(
     {
         if !packed_indices.is_empty() {
             if let Some((msb, lsb)) =
-                flatten_packed_select(tree, &name, &packed_indices, packed_dimensions)
+                flatten_packed_select(tree, &name, packed_indices, packed_dimensions)
             {
                 let signed = selects_signed_element(&name, packed_indices.len(), packed_dimensions);
                 return Ok(LValue::Select {
@@ -293,13 +293,7 @@ pub(super) fn lvalue_from_indices(
             && !dimensions.unpacked.is_empty()
             && indices.len() == dimensions.unpacked.len()
         {
-            let width = product_expr(
-                &dimensions
-                    .packed
-                    .iter()
-                    .map(|dimension| dimension.width.clone())
-                    .collect::<Vec<_>>(),
-            );
+            let width = packed_width(&dimensions.packed);
             return Ok(LValue::Select {
                 name,
                 msb: add_expr(
@@ -357,7 +351,7 @@ pub(super) fn lvalue_from_indices(
     }
     if indices.len() == 1 {
         let signed = selects_signed_element(&name, 1, packed_dimensions);
-        let bit = indices[0].clone();
+        let bit = indices.into_iter().next().unwrap();
         return Ok(LValue::Select {
             name,
             msb: bit.clone(),
@@ -668,11 +662,11 @@ pub(super) fn indexed_range_values(
     .map(|bounds| (bounds, false))
 }
 
-fn flatten_variable_select(
+fn flatten_variable_select<'a>(
     name: &str,
-    indices: &[ConstExpr],
+    indices: &'a [ConstExpr],
     packed_dimensions: &PackedDimensions,
-) -> Option<(ConstExpr, Vec<ConstExpr>)> {
+) -> Option<(ConstExpr, &'a [ConstExpr])> {
     let dimensions = packed_dimensions.get(name)?;
     let unpacked_count = dimensions.unpacked.len();
     let selected_unpacked_count = indices.len().min(unpacked_count);
@@ -693,17 +687,7 @@ fn flatten_variable_select(
             },
             None => dimension_valid,
         });
-        let mut stride_parts = dimensions.unpacked[index + 1..]
-            .iter()
-            .map(|dimension| dimension.width.clone())
-            .collect::<Vec<_>>();
-        stride_parts.extend(
-            dimensions
-                .packed
-                .iter()
-                .map(|dimension| dimension.width.clone()),
-        );
-        let stride = product_expr(&stride_parts);
+        let stride = remaining_unpacked_selection_width(dimensions, index + 1);
         let index = unpacked_index_offset(&dimensions.unpacked[index], value.clone());
         let term = if is_one(&stride) {
             index
@@ -717,24 +701,13 @@ fn flatten_variable_select(
         offset = add_expr(offset, term);
     }
     if let Some(valid) = valid {
-        let mut total_width_parts = dimensions
-            .unpacked
-            .iter()
-            .map(|dimension| dimension.width.clone())
-            .collect::<Vec<_>>();
-        total_width_parts.extend(
-            dimensions
-                .packed
-                .iter()
-                .map(|dimension| dimension.width.clone()),
-        );
         offset = ConstExpr::Mux {
             condition: Box::new(valid),
             then_expr: Box::new(offset),
-            else_expr: Box::new(product_expr(&total_width_parts)),
+            else_expr: Box::new(remaining_unpacked_selection_width(dimensions, 0)),
         };
     }
-    Some((offset, indices[selected_unpacked_count..].to_vec()))
+    Some((offset, &indices[selected_unpacked_count..]))
 }
 
 fn unpacked_select_range_metadata(
@@ -763,10 +736,6 @@ fn unpacked_select_range_metadata(
     ) {
         return None;
     }
-    let (_, packed_indices) = flatten_variable_select(name, indices, packed_dimensions)?;
-    if !packed_indices.is_empty() {
-        return None;
-    }
     let msb_offset = eval_ast_const_expr(
         functions,
         &unpacked_index_offset(dimension, msb.clone()),
@@ -777,18 +746,7 @@ fn unpacked_select_range_metadata(
         &unpacked_index_offset(dimension, lsb.clone()),
         &packed_dimensions.const_env,
     )?;
-    let stride = product_expr(
-        &dimensions.unpacked[indices.len() + 1..]
-            .iter()
-            .map(|dimension| dimension.width.clone())
-            .chain(
-                dimensions
-                    .packed
-                    .iter()
-                    .map(|dimension| dimension.width.clone()),
-            )
-            .collect::<Vec<_>>(),
-    );
+    let stride = remaining_unpacked_selection_width(dimensions, indices.len() + 1);
     Some((stride, msb_offset > lsb_offset))
 }
 
@@ -796,17 +754,12 @@ fn remaining_unpacked_selection_width(
     dimensions: &VariableDimensions,
     selected_unpacked_count: usize,
 ) -> ConstExpr {
-    let mut parts = dimensions.unpacked[selected_unpacked_count..]
-        .iter()
-        .map(|dimension| dimension.width.clone())
-        .collect::<Vec<_>>();
-    parts.extend(
-        dimensions
-            .packed
+    multiply_widths(
+        dimensions.unpacked[selected_unpacked_count..]
             .iter()
-            .map(|dimension| dimension.width.clone()),
-    );
-    product_expr(&parts)
+            .map(|d| &d.width)
+            .chain(dimensions.packed.iter().map(|d| &d.width)),
+    )
 }
 
 fn flatten_unpacked_select_range(
@@ -840,18 +793,7 @@ fn flatten_unpacked_select_range(
     }
     let msb_offset = unpacked_index_offset(dimension, msb);
     let lsb_offset = unpacked_index_offset(dimension, lsb);
-    let stride = product_expr(
-        &dimensions.unpacked[indices.len() + 1..]
-            .iter()
-            .map(|dimension| dimension.width.clone())
-            .chain(
-                dimensions
-                    .packed
-                    .iter()
-                    .map(|dimension| dimension.width.clone()),
-            )
-            .collect::<Vec<_>>(),
-    );
+    let stride = remaining_unpacked_selection_width(dimensions, indices.len() + 1);
     let scale = |offset: ConstExpr| {
         if is_one(&stride) {
             offset
@@ -957,12 +899,7 @@ fn flatten_select_range(
     msb = packed_index_offset(dimension, msb);
     lsb = packed_index_offset(dimension, lsb);
 
-    let stride = product_expr(
-        &dimensions.packed[packed_indices.len() + 1..]
-            .iter()
-            .map(|dimension| dimension.width.clone())
-            .collect::<Vec<_>>(),
-    );
+    let stride = packed_width(&dimensions.packed[packed_indices.len() + 1..]);
     if !is_one(&stride) {
         msb = add_expr(
             ConstExpr::Binary {
@@ -986,7 +923,7 @@ fn flatten_select_range(
     let prefix_offset = if packed_indices.is_empty() {
         ConstExpr::Literal("0".to_string())
     } else {
-        let (_, offset) = flatten_packed_select(tree, name, &packed_indices, packed_dimensions)?;
+        let (_, offset) = flatten_packed_select(tree, name, packed_indices, packed_dimensions)?;
         offset
     };
     let offset = add_expr(array_offset, prefix_offset);
@@ -1076,12 +1013,7 @@ fn flatten_packed_select(
         ) {
             return None;
         }
-        let stride = product_expr(
-            &dimensions[idx + 1..]
-                .iter()
-                .map(|dimension| dimension.width.clone())
-                .collect::<Vec<_>>(),
-        );
+        let stride = packed_width(&dimensions[idx + 1..]);
         let index = packed_index_offset(dimension, index.clone());
         let term = if is_one(&stride) {
             index
@@ -1112,14 +1044,7 @@ fn flatten_packed_select(
             right: Box::new(right),
         });
     if let Some(in_range) = in_range {
-        let total_width = product_expr(
-            &variable_dimensions
-                .unpacked
-                .iter()
-                .map(|dimension| dimension.width.clone())
-                .chain(dimensions.iter().map(|dimension| dimension.width.clone()))
-                .collect::<Vec<_>>(),
-        );
+        let total_width = remaining_unpacked_selection_width(variable_dimensions, 0);
         offset = ConstExpr::Mux {
             condition: Box::new(in_range),
             then_expr: Box::new(offset),
@@ -1127,12 +1052,7 @@ fn flatten_packed_select(
         };
     }
 
-    let remaining_width = product_expr(
-        &dimensions[indices.len()..]
-            .iter()
-            .map(|dimension| dimension.width.clone())
-            .collect::<Vec<_>>(),
-    );
+    let remaining_width = packed_width(&dimensions[indices.len()..]);
     if is_one(&remaining_width) {
         return Some((offset.clone(), offset));
     }
@@ -1210,9 +1130,18 @@ fn const_expr_is_out_of_range(
     index < left.min(right) || index > left.max(right)
 }
 
+fn packed_width(dimensions: &[PackedDimension]) -> ConstExpr {
+    multiply_widths(dimensions.iter().map(|d| &d.width))
+}
+
 pub(super) fn product_expr(parts: &[ConstExpr]) -> ConstExpr {
+    multiply_widths(parts.iter())
+}
+
+// Preserve the left-associated expression and clone only the factors
+// that will actually be owned by the stride.
+fn multiply_widths<'a>(parts: impl Iterator<Item = &'a ConstExpr>) -> ConstExpr {
     parts
-        .iter()
         .cloned()
         .reduce(|left, right| ConstExpr::Binary {
             left: Box::new(left),
@@ -1566,12 +1495,7 @@ pub(super) fn indexed_parameter_indices(
                 &dimensions.const_env,
             ) || const_index_has_unknown_value(index, dimensions)
         }) {
-            let width = product_expr(
-                &variable.packed[indices.len()..]
-                    .iter()
-                    .map(|range| range.width.clone())
-                    .collect::<Vec<_>>(),
-            );
+            let width = packed_width(&variable.packed[indices.len()..]);
             let width = eval_ast_const_expr(functions, &width, &dimensions.const_env)
                 .and_then(|width| usize::try_from(width).ok())
                 .ok_or_else(|| unsupported("constant parameter element width"))?;
@@ -1671,12 +1595,7 @@ pub(super) fn indexed_parameter_range(
         // Clip to the selected element before its final range, without cloning
         // or altering original syntax to manufacture an element view.
         let element = indexed_parameter_indices(tree, table, name.clone(), indices, dimensions)?;
-        let stride = product_expr(
-            &variable.packed[index_count + 1..]
-                .iter()
-                .map(|dimension| dimension.width.clone())
-                .collect::<Vec<_>>(),
-        );
+        let stride = packed_width(&variable.packed[index_count + 1..]);
         if let ParameterRange::Indexed { base, width, .. } = &range
             && const_index_has_unknown_value(base, dimensions)
         {
@@ -1988,6 +1907,36 @@ mod tests {
             env.insert("N".into(), n);
             assert_eq!(eval_ast_const_expr(&functions, &offset, &env), Some(delta));
             assert_eq!(eval_ast_const_expr(&functions, &test, &env), Some(inside));
+        }
+    }
+
+    #[test]
+    fn mixed_selects_borrow_the_packed_suffix_and_preserve_stride_order() {
+        let literal = |s: &str| ConstExpr::Literal(s.into());
+        let mut ty = Type::new(TypeKind::Logic);
+        ty.unpacked_ranges
+            .push(UnpackedRange::new(literal("1"), literal("0")));
+        ty.unpacked_ranges
+            .push(UnpackedRange::new(literal("0"), literal("2")));
+        ty.packed_ranges
+            .push(PackedRange::new(literal("3"), literal("0")));
+        ty.packed_ranges
+            .push(PackedRange::new(literal("4"), literal("0")));
+        let mut dims = PackedDimensions::default();
+        dims.insert("bus".into(), procedural::dimensions_from_type(&ty));
+        let variable = dims.get("bus").unwrap();
+        let functions = Default::default();
+        let eval =
+            |expr: &ConstExpr| eval_ast_const_expr(&functions, expr, &dims.const_env).unwrap();
+        for (position, want) in [120, 60, 20].into_iter().enumerate() {
+            let width = remaining_unpacked_selection_width(variable, position);
+            assert_eq!(eval(&width), want);
+        }
+        for (a, b, want) in [("1", "0", 0), ("0", "2", 100), ("1", "3", 120)] {
+            let indices = [literal(a), literal(b), ConstExpr::Ident("i".into())];
+            let (offset, packed) = flatten_variable_select("bus", &indices, &dims).unwrap();
+            assert_eq!(eval(&offset), want);
+            assert!(std::ptr::eq(packed, &indices[2..]));
         }
     }
 
