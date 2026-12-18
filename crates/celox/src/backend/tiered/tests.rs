@@ -6852,3 +6852,126 @@ fn check_sparse_nba_loop(warmup: bool, fixed: bool) {
         reference.get_four_state(reference.signal("i"))
     );
 }
+
+#[cfg(all(hotspot_jit, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+#[test]
+fn direct_root_reinitializes_private_cells_across_suspension_and_restore() {
+    let source = "`timescale 1ns/1ns
+    module Top(output logic [8:0] q);
+        bit clk;
+        always #2 clk=~clk;
+        always @(posedge clk) begin
+            automatic logic [8:0] tmp=9'h107;
+            if ($test$plusargs(\"invert\")) tmp=~tmp;
+            #1 q=tmp;
+            tmp=0;
+        end
+    endmodule";
+    let build = |s: &str| {
+        crate::Simulation::from_sv_sources(
+            vec![(s, std::path::Path::new("static_cells.sv"))],
+            "Top",
+        )
+        .four_state(true)
+        .plusargs(["+invert"])
+        .build_tiered()
+        .unwrap()
+    };
+    let mut sim = build(source);
+    let schema = &sim.simulator.program.runtime_schema;
+    let id = schema.host_request_sites[0].process.index();
+    assert!(
+        schema.process_frames[id].is_none(),
+        "a single root owns this local across delays"
+    );
+    let q = sim.signal("q");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut end = 0;
+    while sim.scheduler_stats().compiled_slots < 64 {
+        end += 4;
+        sim.run_until(end).unwrap();
+        assert_eq!(sim.get_four_state(q), (0xf8u8.into(), 0u8.into()));
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?}",
+            sim.hotspot_stats()
+        );
+    }
+    // Save between the host request and the delayed read. Both the live
+    // value and the next iteration's fresh initialization must survive.
+    sim.run_until(end + 2).unwrap();
+    let saved = sim.checkpoint().unwrap();
+    for _ in 0..2 {
+        for offset in [4, 8] {
+            sim.run_until(end + offset).unwrap();
+            assert_eq!(sim.get_four_state(q), (0xf8u8.into(), 0u8.into()));
+        }
+        sim.restore(&saved).unwrap();
+    }
+    assert_eq!(sim.hotspot_stats().unwrap().failed_entries, 0);
+
+    // A local whose initializer reads current state still uses a cell.
+    let dynamic = build(&source.replace("tmp=9'h107", "tmp=q"));
+    let schema = &dynamic.simulator.program.runtime_schema;
+    let id = schema.host_request_sites[0].process.index();
+    assert!(schema.process_frames[id].is_some());
+}
+
+#[cfg(all(hotspot_jit, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+#[test]
+fn overlapping_task_callers_keep_separate_suspended_cells() {
+    let source = "`timescale 1ns/1ns
+        module Top(output logic [7:0] first, second);
+            bit clk;
+            always #2 clk = ~clk;
+            task automatic hold(input int v);
+                logic [7:0] tmp = 8'h40;
+                tmp = tmp + v;
+                #1;
+                if (v == 1) first = tmp;
+                else second = tmp;
+            endtask
+            always @(posedge clk) hold(1);
+            always @(posedge clk) hold(2);
+        endmodule";
+    // Both roots see the same addresses for the automatic task. The
+    // second variant has one caller whose argument needs a frame anyway.
+    for actual in ["2", "clk ? 2 : 3"] {
+        let text = source.replace("hold(2)", &format!("hold({actual})"));
+        let mut sim = crate::Simulation::from_sv_sources(
+            vec![(text.as_str(), std::path::Path::new("overlap.sv"))],
+            "Top",
+        )
+        .four_state(true)
+        .build_tiered()
+        .unwrap();
+        let (first, second) = (sim.signal("first"), sim.signal("second"));
+        sim.run_until(2).unwrap();
+        let saved = sim.checkpoint().unwrap();
+        for _ in 0..2 {
+            for time in [4, 8] {
+                sim.run_until(time).unwrap();
+                assert_eq!(
+                    sim.get_four_state(first),
+                    (0x41u8.into(), 0u8.into()),
+                    "{actual}"
+                );
+                assert_eq!(
+                    sim.get_four_state(second),
+                    (0x42u8.into(), 0u8.into()),
+                    "{actual}"
+                );
+            }
+            sim.restore(&saved).unwrap();
+        }
+        let frames = &sim.simulator.program.runtime_schema.process_frames;
+        assert_eq!(
+            frames
+                .iter()
+                .flatten()
+                .filter(|frame| !frame.locals.is_empty())
+                .count(),
+            2
+        );
+    }
+}

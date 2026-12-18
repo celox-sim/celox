@@ -319,35 +319,65 @@ pub(crate) struct Units {
 // host request by itself does not require saving a separate activation.
 // Keep every frame that can be shared by a child or used by a wait probe.
 pub(super) fn bind_static_frames(schema: &mut RuntimeSchema<AbsoluteAddr>, kernels: &[Kernel]) {
+    // Inlined automatic task calls in different roots can use the same
+    // slots. Account for every caller, including those that must keep a
+    // frame for another reason, before removing any of them.
+    let mut owners = crate::HashMap::default();
+    let mut shared = vec![false; schema.process_frames.len()];
+    for (index, frame) in schema.process_frames.iter().enumerate() {
+        let Some(frame) = frame else { continue };
+        for &slot in frame.locals.iter().chain(&frame.private) {
+            if let Some(other) = owners.insert(slot, index)
+                && other != index
+            {
+                shared[other] = true;
+                shared[index] = true;
+            }
+        }
+    }
     for (index, k) in kernels.iter().enumerate() {
         let p = &k.process;
         let Some(frame) = &schema.process_frames[index] else {
             continue;
         };
-        if p.kind == celox_design::ProcessKind::Regular
+        let Some(source) = p.frame.as_ref() else {
+            continue;
+        };
+        // An unshared root has at most one live activation. Its image
+        // can hold a local across delays if each declaration immediately
+        // overwrites the whole slot, before any read or suspension.
+        let private = !source.observe_writes && source.named.is_empty() && source.gates.is_empty();
+        let initialized = |pc: usize, id: usize| {
+            let Some((slot, _)) = source.locals.get(id) else {
+                return false;
+            };
+            matches!(p.actions.get(pc+1),Some(Action::Assign(target,Expr{op:Op::Const(..),..})) if target==slot)
+        };
+        if !shared[index]
+            && p.kind == celox_design::ProcessKind::Regular
             && p.program.is_none()
             && !p.waits.is_empty()
             && !p.assertion
-            && frame.locals.is_empty()
             && frame.event_probes.is_empty()
-            && p.frame.as_ref().is_some_and(|f| {
-                !f.requests.is_empty()
-                    && f.requests
-                        .iter()
-                        .all(crate::simulator::native_io::supported)
-            })
-            && !p.actions.iter().any(|a| {
-                matches!(
-                    a,
-                    Action::Fork { .. }
-                        | Action::WaitFork
-                        | Action::DisableFork
-                        | Action::Testbench(_)
-                        | Action::Local(_)
-                        | Action::NewEvent(_)
-                )
+            && (private || frame.locals.is_empty() && !source.requests.is_empty())
+            && source
+                .requests
+                .iter()
+                .all(crate::simulator::native_io::supported)
+            && p.actions.iter().enumerate().all(|(pc, a)| match a {
+                Action::Local(i) => private && initialized(pc, *i),
+                Action::Fork { .. }
+                | Action::WaitFork
+                | Action::DisableFork
+                | Action::Testbench(_)
+                | Action::NewEvent(_) => false,
+                _ => true,
             })
         {
+            // Without a frame the schedule reads its initial event control
+            // from the process slots. An initial body that waits later must
+            // still enter in source order, after inputs have been applied.
+            schema.processes[index].requires_timed_simulation = frame.starts_with_event_wait;
             schema.process_frames[index] = None;
         }
     }
@@ -1406,6 +1436,8 @@ impl Compiler<'_> {
                         ProcessStatus::Fork
                     })
                 }
+                // allocate_local also does nothing for a root without a frame.
+                Action::Local(_) if schema.process_frames[id].is_none() => None,
                 Action::Host(_)
                 | Action::Testbench(_)
                 | Action::Local(_)
