@@ -72,6 +72,7 @@ use celox_design::{
 };
 use celox_sir::{BinaryOp, SIRBuilder, SIRSwitchCase, SIRValue, StateAccess, UnaryOp};
 use num_bigint::BigUint;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
@@ -93,11 +94,11 @@ type Builder = SIRBuilder<RegionedAbsoluteAddr>;
 /// `inline_budget`, so are units of at least [`OUTLINE_MIN_INSTRUCTIONS`]
 /// once the inlined ones exceed it: a smaller function that compiles sooner.
 #[cfg(hotspot_jit)]
-pub(crate) fn hotspot_scheduler(
-    program: &LaidOutProgram,
+pub(crate) fn hotspot_scheduler<'a>(
+    program: &'a LaidOutProgram,
     inline_budget: Option<usize>,
     cancel: Option<&crate::backend::compile_cancel::CompileCancel>,
-) -> Result<HotspotScheduler, String> {
+) -> Result<HotspotScheduler<'a>, String> {
     let schema = program
         .runtime
         .runtime_schema
@@ -132,33 +133,86 @@ pub(crate) fn hotspot_scheduler(
         }
     }
     let mut unit = plan.generate_with_outlines(program, &schema.slots, Some(&mut outlines), base);
-    if !outlines.wait_flags.is_empty() {
-        plan.instrument_wait_flags(program, &mut unit, &mut outlines);
-    }
     if outlines.cancelled {
         return Err("scheduler generation was cancelled".into());
     }
+    let mut callees: Vec<_> = outlines
+        .callees
+        .into_iter()
+        .map(|body| body.resolve(&program.sir.updates.observe))
+        .collect();
+    if !outlines.wait_flags.is_empty() {
+        plan.instrument_wait_flags(program, &mut unit, &outlines.wait_flags, &mut callees);
+    }
     Ok(HotspotScheduler {
         unit,
-        callees: outlines.callees,
+        callees,
         budgeted: outlines.budgeted,
     })
 }
 
 /// A generated hotspot scheduler and its separately compiled bodies.
 #[cfg(hotspot_jit)]
-pub(crate) struct HotspotScheduler {
+pub(crate) struct HotspotScheduler<'a> {
     pub unit: Unit,
-    pub callees: Vec<Unit>,
+    pub callees: Vec<Cow<'a, Unit>>,
     /// The inline budget outlined a unit: generating without it inlines more.
     pub budgeted: bool,
+}
+
+// Outlining is independent of program lifetime. Keep a stable index
+// for the original settle bodies, which often dwarf the scheduler itself.
+// Generated or instrumented callees are private to this stage.
+enum Callee {
+    Settle(usize),
+    Private(Unit),
+}
+
+impl Callee {
+    fn get<'a>(&'a self, settles: &'a [Unit]) -> &'a Unit {
+        match self {
+            Self::Settle(i) => &settles[*i],
+            Self::Private(unit) => unit,
+        }
+    }
+
+    fn resolve(self, settles: &[Unit]) -> Cow<'_, Unit> {
+        match self {
+            Self::Settle(i) => Cow::Borrowed(&settles[i]),
+            Self::Private(unit) => Cow::Owned(unit),
+        }
+    }
+}
+
+// Pointer identity proves that the entire program body can be borrowed.
+// Structural equality still folds duplicate private and shared callees.
+fn index_callee(
+    callees: &mut Vec<Callee>,
+    roles: &mut Vec<String>,
+    settles: &[Unit],
+    unit: &Unit,
+    role: &str,
+) -> u32 {
+    if let Some(i) = callees.iter().position(|body| {
+        let previous = body.get(settles);
+        std::ptr::eq(previous, unit) || previous == unit
+    }) {
+        return i as u32;
+    }
+    let body = match settles.iter().position(|src| std::ptr::eq(src, unit)) {
+        Some(i) => Callee::Settle(i),
+        None => Callee::Private(unit.clone()),
+    };
+    callees.push(body);
+    roles.push(role.to_owned());
+    (callees.len() - 1) as u32
 }
 
 /// The bodies a generated scheduler calls instead of inlining them.
 struct Outlines {
     /// Direct JIT only. Guard the full wait, never a partial host replay.
     wait_flags: HashMap<(usize, usize), AbsoluteAddr>,
-    callees: Vec<Unit>,
+    callees: Vec<Callee>,
     /// The role of each callee: what the generator was running when it
     /// outlined it (`Generator::role`).
     roles: Vec<String>,
@@ -604,7 +658,11 @@ fn generate_unit(
         cancelled: false,
     };
     let generated = plan.generate_profiled(program, slots, Some(&mut outlines), CALLEE_PLACEHOLDER);
-    *callees = outlines.callees;
+    *callees = outlines
+        .callees
+        .into_iter()
+        .map(|body| body.resolve(&program.sir.updates.observe).into_owned())
+        .collect();
     *roles = outlines.roles;
     generated
 }

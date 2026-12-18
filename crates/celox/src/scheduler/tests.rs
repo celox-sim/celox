@@ -1,6 +1,33 @@
 use super::*;
 
 #[test]
+fn outlined_settles_borrow_only_unmodified_program_bodies() {
+    let unit = |index| Unit {
+        entry_block_id: celox_sir::BlockId(index),
+        blocks: HashMap::default(),
+        register_map: HashMap::default(),
+    };
+    let settles = [unit(0), unit(1)];
+    let mut changed = settles[0].clone();
+    changed.entry_block_id = celox_sir::BlockId(2);
+    let mut bodies = vec![];
+    let mut roles = vec![];
+    for source in [&settles[1], &settles[0], &changed, &settles[1].clone()] {
+        index_callee(&mut bodies, &mut roles, &settles, source, "settle");
+    }
+    assert_eq!(roles, ["settle"; 3]);
+    let mut results = bodies.into_iter().map(|body| body.resolve(&settles));
+    let mut first = results.next().unwrap();
+    assert!(std::ptr::eq(first.as_ref(), &settles[1]));
+    assert!(std::ptr::eq(results.next().unwrap().as_ref(), &settles[0]));
+    assert_eq!(results.next().unwrap().as_ref(), &changed);
+    // Private instrumentation of a borrowed writer leaves the replay
+    // used by the interpreter and other stages unchanged.
+    first.to_mut().entry_block_id = celox_sir::BlockId(4);
+    assert_eq!(settles[1].entry_block_id, celox_sir::BlockId(1));
+}
+
+#[test]
 fn compiler_clock_hints_preserve_the_image_encoding() {
     #[derive(serde::Serialize)]
     struct LegacyClock {
