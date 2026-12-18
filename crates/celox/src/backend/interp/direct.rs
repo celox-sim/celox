@@ -3113,8 +3113,71 @@ const FEEDBACK_LIMIT: u16 = 10_000;
 
 // A component converges when a complete pass leaves every signal
 // unchanged. Intermediate writes can cancel out within one pass.
+#[test]
+fn feedback_words_ignore_padding_but_keep_the_top_mask_bit() {
+    // Deliberately unaligned start and a 17-byte distance to the mask.
+    let signal = SignalRef {
+        offset: 3,
+        width: 129,
+        is_4state: true,
+        array_layout: None,
+    };
+    let tail = SignalRef {
+        offset: 37,
+        width: 3,
+        is_4state: false,
+        array_layout: None,
+    };
+    let signals = [tail, signal];
+    let samples = |m: &[u64], four| feedback_words(m, four, &signals, &[1, 0]).collect::<Vec<_>>();
+    let mut memory = [u64::MAX; 6];
+    assert_eq!(
+        samples(&memory, true),
+        [(u64::MAX, u64::MAX), (u64::MAX, u64::MAX), (1, 1), (7, 0),]
+    );
+    let saved = samples(&memory, true);
+    for x in [19, 36] {
+        memory_bytes(&mut memory)[x] = 1;
+    }
+    assert_eq!(samples(&memory, true), saved);
+    let known = samples(&memory, false);
+    memory_bytes(&mut memory)[36] = 0;
+    assert_eq!(samples(&memory, false), known);
+    assert_eq!(samples(&memory, true)[2], (1, 0));
+    memory_bytes(&mut memory)[19] = 0;
+    assert_eq!(samples(&memory, false)[2], (0, 0));
+    assert_eq!(samples(&memory, true)[3], (7, 0));
+}
+
+// A feedback component compares a fixed sequence of fields on every
+// pass. Keep packed values as consecutive words of the two logic planes.
+// Read only declared bits, even if a plane ends partway through a byte.
+fn feedback_words<'a>(
+    image: &'a [u64],
+    four: bool,
+    signals: &'a [SignalRef],
+    indices: &'a [usize],
+) -> impl Iterator<Item = (u64, u64)> + 'a {
+    indices.iter().flat_map(move |&i| {
+        let signal = signals[i];
+        let plane = get_byte_size(signal.width);
+        (0..signal.width).step_by(64).map(move |start| {
+            let width = 64.min(signal.width - start);
+            let at = signal.offset + start / 8;
+            let data = read_lane_plane(image, at, 0, width);
+            let mask = if four && signal.is_4state {
+                read_lane_plane(image, at + plane, 0, width)
+            } else {
+                0
+            };
+            (data, mask)
+        })
+    })
+}
+
 #[derive(Default)]
 struct FeedbackState {
+    words: Vec<(u64, u64)>,
     saved: Vec<SampledValue>,
     remaining: u16,
 }
@@ -3122,8 +3185,25 @@ struct FeedbackState {
 impl FeedbackState {
     fn snapshot(&mut self, eval: &mut Eval<'_>, signals: &[usize]) {
         self.saved.clear();
-        self.saved
-            .extend(signals.iter().map(|&i| eval.feedback_value(i)));
+        self.words.clear();
+        if eval.references.is_empty()
+            && eval.working.is_none()
+            && signals
+                .iter()
+                .all(|&i| eval.signals[i].array_layout.is_none())
+        {
+            self.words.extend(feedback_words(
+                eval.backend.memory.as_slice(),
+                eval.backend.four_state,
+                eval.signals,
+                signals,
+            ));
+        } else {
+            // Indirect references, staged values and strided objects
+            // must be sampled through their logical signal views.
+            self.saved
+                .extend(signals.iter().map(|&i| eval.feedback_value(i)));
+        }
     }
 
     fn start(&mut self, eval: &mut Eval<'_>, signals: &[usize]) {
@@ -3132,11 +3212,21 @@ impl FeedbackState {
     }
 
     fn repeat(&mut self, eval: &mut Eval<'_>, signals: &[usize]) -> Exec<bool> {
-        if signals
-            .iter()
-            .zip(&self.saved)
-            .all(|(&i, v)| eval.feedback_value(i) == *v)
-        {
+        let unchanged = if self.words.is_empty() {
+            signals
+                .iter()
+                .zip(&self.saved)
+                .all(|(&i, v)| eval.feedback_value(i) == *v)
+        } else {
+            feedback_words(
+                eval.backend.memory.as_slice(),
+                eval.backend.four_state,
+                eval.signals,
+                signals,
+            )
+            .eq(self.words.iter().copied())
+        };
+        if unchanged {
             return Ok(false);
         }
         self.remaining -= 1;
