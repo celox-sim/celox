@@ -445,6 +445,34 @@ fn analyze(func: &MFunction) -> Vec<KnownBits> {
     facts
 }
 
+#[test]
+fn bit_fold_inserts_helpers_before_their_users_and_reuses_block_storage() {
+    for n in 0..=9 {
+        let inst = |i: usize| MInst::LoadImm {
+            dst: VReg(i as u32),
+            value: i as u64,
+        };
+        for mask in 0..(1usize << n) {
+            let mut body = Vec::with_capacity(2 * n);
+            let mut expected = Vec::new();
+            let mut additions = Vec::new();
+            for i in 0..n {
+                if mask & (1 << i) != 0 {
+                    additions.push((i, inst(n + i)));
+                    expected.push(inst(n + i));
+                }
+                body.push(inst(i));
+                expected.push(inst(i));
+            }
+            let storage = body.as_ptr();
+            insert_helpers(&mut body, &mut additions);
+            assert_eq!(body, expected);
+            assert!(additions.is_empty());
+            assert_eq!(body.as_ptr(), storage);
+        }
+    }
+}
+
 /// Resolve fixed portions of dynamic bit addresses before allocation. For
 /// example, `(index * 288 + 163) & 7` is always 3, so it needs neither an
 /// address-dependent mask nor a variable shift in the generated code. Move
@@ -464,15 +492,16 @@ pub(super) fn fold(func: &mut MFunction) {
             _ => None,
         })
         .collect::<HashMap<_, _>>();
+    let mut additions = Vec::new();
     for block in &mut func.blocks {
-        let original = std::mem::take(&mut block.insts);
-        for mut inst in original {
+        for (index, inst) in block.insts.iter_mut().enumerate() {
+            let mut before = |extra| additions.push((index, extra));
             if let Some(dst) = inst.def()
                 && let Some(value) = facts[dst.0 as usize].value()
             {
-                inst = MInst::LoadImm { dst, value };
-            } else if let Some(src) = comparison_selection(&inst, |value| facts[value.0 as usize]) {
-                inst = MInst::Mov {
+                *inst = MInst::LoadImm { dst, value };
+            } else if let Some(src) = comparison_selection(inst, |value| facts[value.0 as usize]) {
+                *inst = MInst::Mov {
                     dst: inst.def().unwrap(),
                     src,
                 };
@@ -481,36 +510,36 @@ pub(super) fn fold(func: &mut MFunction) {
                 lhs,
                 imm,
                 kind,
-            } = inst
+            } = *inst
                 && ((kind == CmpKind::Ne && imm == 0) || (kind == CmpKind::Eq && imm == 1))
                 && facts[lhs.0 as usize].zero & !1 == !1
             {
-                inst = MInst::Mov { dst, src: lhs };
+                *inst = MInst::Mov { dst, src: lhs };
             } else if let MInst::Select {
                 dst,
                 cond,
                 true_val,
                 false_val,
-            } = inst
+            } = *inst
             {
                 let condition = facts[cond.0 as usize];
                 let true_bits = facts[true_val.0 as usize];
                 let false_bits = facts[false_val.0 as usize];
                 let is_boolean = |bits: KnownBits| bits.zero & !1 == !1;
                 if let Some(condition) = condition.truth() {
-                    inst = MInst::Mov {
+                    *inst = MInst::Mov {
                         dst,
                         src: if condition { true_val } else { false_val },
                     };
                 } else if true_bits.value() == Some(0) && false_bits.value() == Some(1) {
-                    inst = MInst::CmpImm {
+                    *inst = MInst::CmpImm {
                         dst,
                         lhs: cond,
                         imm: 0,
                         kind: CmpKind::Eq,
                     };
                 } else if true_bits.value() == Some(1) && false_bits.value() == Some(0) {
-                    inst = if is_boolean(condition) {
+                    *inst = if is_boolean(condition) {
                         MInst::Mov { dst, src: cond }
                     } else {
                         MInst::CmpImm {
@@ -524,7 +553,7 @@ pub(super) fn fold(func: &mut MFunction) {
                     && is_boolean(condition)
                     && is_boolean(true_bits)
                 {
-                    inst = MInst::And32 {
+                    *inst = MInst::And32 {
                         dst,
                         lhs: cond,
                         rhs: true_val,
@@ -533,7 +562,7 @@ pub(super) fn fold(func: &mut MFunction) {
                     && is_boolean(condition)
                     && is_boolean(false_bits)
                 {
-                    inst = MInst::Or32 {
+                    *inst = MInst::Or32 {
                         dst,
                         lhs: cond,
                         rhs: false_val,
@@ -542,19 +571,19 @@ pub(super) fn fold(func: &mut MFunction) {
                     let inverted = func.vregs.alloc();
                     func.spill_descs.push(SpillDesc::transient());
                     if func.target_features.bmi1() && is_boolean(condition) {
-                        block.push(MInst::BitNot {
+                        before(MInst::BitNot {
                             dst: inverted,
                             src: cond,
                         });
                     } else {
-                        block.push(MInst::CmpImm {
+                        before(MInst::CmpImm {
                             dst: inverted,
                             lhs: cond,
                             imm: 0,
                             kind: CmpKind::Eq,
                         });
                     }
-                    inst = MInst::And32 {
+                    *inst = MInst::And32 {
                         dst,
                         lhs: inverted,
                         rhs: false_val,
@@ -564,13 +593,13 @@ pub(super) fn fold(func: &mut MFunction) {
                 dst,
                 src,
                 imm: shift @ 1..=63,
-            } = inst
+            } = *inst
             {
                 match definitions.get(&src) {
                     Some(MInst::ShlImm { src, imm, .. })
                         if *imm < 64 && !facts[src.0 as usize].zero <= (u64::MAX >> imm) =>
                     {
-                        inst = if *imm >= shift {
+                        *inst = if *imm >= shift {
                             MInst::ShlImm {
                                 dst,
                                 src: *src,
@@ -593,12 +622,12 @@ pub(super) fn fold(func: &mut MFunction) {
                     {
                         let shifted = func.vregs.alloc();
                         func.spill_descs.push(SpillDesc::transient());
-                        block.push(MInst::ShrImm {
+                        before(MInst::ShrImm {
                             dst: shifted,
                             src: *src,
                             imm: shift,
                         });
-                        inst = MInst::AddImm {
+                        *inst = MInst::AddImm {
                             dst,
                             src: shifted,
                             imm: ((*imm as u64) >> shift) as i32,
@@ -611,7 +640,7 @@ pub(super) fn fold(func: &mut MFunction) {
                                 .checked_mul(*imm as u64)
                                 .is_some() =>
                     {
-                        inst = MInst::MulImm {
+                        *inst = MInst::MulImm {
                             dst,
                             src: *src,
                             imm: ((*imm as u64) >> shift) as i32,
@@ -627,11 +656,11 @@ pub(super) fn fold(func: &mut MFunction) {
                             {
                                 let scale = func.vregs.alloc();
                                 func.spill_descs.push(SpillDesc::remat(factor >> shift));
-                                block.push(MInst::LoadImm {
+                                before(MInst::LoadImm {
                                     dst: scale,
                                     value: factor >> shift,
                                 });
-                                inst = MInst::Mul {
+                                *inst = MInst::Mul {
                                     dst,
                                     lhs: source,
                                     rhs: scale,
@@ -643,8 +672,27 @@ pub(super) fn fold(func: &mut MFunction) {
                     _ => {}
                 }
             }
-            block.push(inst);
         }
+        insert_helpers(&mut block.insts, &mut additions);
+    }
+}
+
+// Most rewrites are one-for-one. Grow only for helpers, then open
+// their gaps back to front so each old instruction moves at most once.
+fn insert_helpers(insts: &mut Vec<MInst>, additions: &mut Vec<(usize, MInst)>) {
+    if additions.is_empty() {
+        return;
+    }
+    let mut end = insts.len();
+    insts.reserve_exact(additions.len());
+    insts.resize_with(end + additions.len(), || MInst::Return);
+    while let Some((at, extra)) = additions.pop() {
+        let gap = additions.len() + 1;
+        for i in (at..end).rev() {
+            insts.swap(i, i + gap);
+        }
+        insts[at + gap - 1] = extra;
+        end = at;
     }
 }
 
