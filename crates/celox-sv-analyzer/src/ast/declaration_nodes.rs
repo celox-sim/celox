@@ -515,6 +515,46 @@ impl Instance {
         }
     }
 
+    pub(super) fn into_ir(self) -> crate::ir::Instance {
+        use crate::ir;
+
+        ir::Instance::new(
+            self.module_name,
+            self.name,
+            self.parameter_names,
+            self.parameter_overrides
+                .into_iter()
+                .map(|parameter| {
+                    ir::ParameterOverride::new(
+                        parameter.name,
+                        parameter.value,
+                        parameter.bound_type,
+                        parameter.bound_pattern,
+                    )
+                })
+                .collect(),
+            self.condition,
+            self.port_names,
+            self.port_connections
+                .into_iter()
+                .map(|connection| {
+                    let mut port = ir::PortConnection::new(
+                        connection.formal,
+                        connection.actual,
+                        connection.actual_expr.map(Into::into),
+                        connection.bound_pattern,
+                        connection.array_operand,
+                    );
+                    port.union_actual = connection.union_actual;
+                    port
+                })
+                .collect(),
+            self.array_range,
+        )
+        .with_defparams(self.defparams)
+        .with_interface_actuals(self.interface_actuals)
+    }
+
     pub(super) fn with_interface_actuals(mut self, actuals: Vec<(String, String)>) -> Self {
         self.interface_actuals = actuals;
         self
@@ -617,10 +657,6 @@ impl PortConnection {
     /// port supplies its element types after parameter specialization.
     pub fn bound_pattern(&self) -> Option<&BoundPattern> {
         self.bound_pattern.as_ref()
-    }
-
-    pub(crate) fn array_assignment_operand(&self) -> Option<&crate::ir::ArrayAssignmentOperand> {
-        self.array_operand.as_ref()
     }
 
     pub(super) fn map_expressions(&mut self, mut map: impl FnMut(Expr) -> Expr) {
