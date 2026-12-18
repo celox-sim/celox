@@ -7,6 +7,8 @@ pub(crate) use real::{
 };
 pub(crate) use real::{is_real_predicate, round_to_i128 as round_real_to_i128};
 
+use std::borrow::Cow;
+
 use fxhash::FxHashMap as HashMap;
 
 use num_bigint::BigUint;
@@ -1845,9 +1847,13 @@ fn eval_literal_four_state_equality(
 }
 
 fn unbased_fill_literal(value: &str) -> Option<char> {
-    let normalized = value.trim().to_ascii_lowercase();
-    let mut chars = normalized.chars();
-    (chars.next()? == '\'' && chars.clone().count() == 1).then_some(chars.next()?)
+    single_fill_character(value.trim())
+}
+
+fn single_fill_character(value: &str) -> Option<char> {
+    let mut chars = value.strip_prefix('\'')?.chars();
+    let fill = chars.next()?;
+    chars.next().is_none().then(|| fill.to_ascii_lowercase())
 }
 
 fn unbased_fill_from_const_expr(expr: &ConstExpr) -> Option<char> {
@@ -2046,24 +2052,32 @@ fn literal_as_i128(value: &str) -> Option<i128> {
     }
 }
 
+fn literal_without_separators(value: &str) -> Cow<'_, str> {
+    if value.contains('_') {
+        Cow::Owned(value.replace('_', ""))
+    } else {
+        Cow::Borrowed(value)
+    }
+}
+
 /// Static type of a syntax-validated literal, without expanding a sized value.
 /// Type queries need only the size/sign prefix, including for huge operands.
 pub fn integral_literal_type_metadata(value: &str) -> Option<(usize, bool)> {
     if let Some((_, width, signed)) = parse_small_bits(value) {
         return Some((width, signed));
     }
-    if value.trim().starts_with('"') {
-        return parse_string_literal(value.trim()).map(|literal| (literal.width, false));
+    let value = value.trim();
+    if value.starts_with('"') {
+        return parse_string_literal(value).map(|literal| (literal.width, false));
     }
-    let normalized = value.trim().replace('_', "");
+    let normalized = literal_without_separators(value);
     if let Some((size, based)) = normalized.split_once('\'')
         && !size.is_empty()
     {
         let width = size.parse::<usize>().ok()?.max(1);
-        let based = based.to_ascii_lowercase();
-        let signed = based.starts_with('s');
-        let based = based.strip_prefix('s').unwrap_or(&based);
-        if based.len() > 1 && matches!(based.as_bytes()[0], b'b' | b'o' | b'd' | b'h') {
+        let signed = based.starts_with(['s', 'S']);
+        let based = &based.as_bytes()[usize::from(signed)..];
+        if based.len() > 1 && matches!(based[0].to_ascii_lowercase(), b'b' | b'o' | b'd' | b'h') {
             return Some((width, signed));
         }
         return None;
@@ -2152,10 +2166,11 @@ pub(crate) fn parse_small_bits(value: &str) -> Option<(u128, usize, bool)> {
 }
 
 fn parse_any_integral_literal(value: &str) -> Option<IntegralLiteral> {
-    if value.trim().starts_with('"') {
-        return parse_string_literal(value.trim());
+    let value = value.trim();
+    if value.starts_with('"') {
+        return parse_string_literal(value);
     }
-    let normalized = value.trim().replace('_', "");
+    let normalized = literal_without_separators(value);
     if let Some(literal) = parse_unbased_unsized_literal(&normalized) {
         return Some(literal);
     }
@@ -2332,23 +2347,7 @@ fn parse_string_literal(text: &str) -> Option<IntegralLiteral> {
 }
 
 fn parse_unbased_unsized_literal(value: &str) -> Option<IntegralLiteral> {
-    let mut chars = value.chars();
-    (chars.next()? == '\'' && chars.clone().count() == 1).then_some(())?;
-    let ch = chars.next()?.to_ascii_lowercase();
-    let all_ones = (BigUint::from(1u8) << 32usize) - BigUint::from(1u8);
-    let (value, mask) = match ch {
-        '0' => (BigUint::default(), BigUint::default()),
-        '1' => (all_ones, BigUint::default()),
-        'x' => (all_ones.clone(), all_ones),
-        'z' | '?' => (BigUint::default(), all_ones),
-        _ => return None,
-    };
-    Some(IntegralLiteral {
-        width: 32,
-        signed: false,
-        value,
-        mask,
-    })
+    integral_fill_literal(single_fill_character(value)?, 32)
 }
 
 /// The width of an unsized signed number whose magnitude has `bits` bits:
@@ -2544,6 +2543,50 @@ fn extension_for_leading_digit(ch: char) -> (bool, bool) {
 #[cfg(test)]
 mod literal_tests {
     use super::*;
+
+    #[test]
+    fn fill_and_type_queries_preserve_spelling_and_width() {
+        for (text, fill) in [
+            (" '0 ", '0'),
+            ("'1", '1'),
+            ("'Z", 'z'),
+            ("'X", 'x'),
+            ("'?", '?'),
+        ] {
+            assert_eq!(unbased_fill_literal(text), Some(fill));
+            assert_eq!(
+                parse_integral_literal(text),
+                integral_fill_literal(fill, 32)
+            );
+        }
+        for text in ["", "'", "'XX", "'h1", "0", "1'z", "1'X", "1_0"] {
+            assert_eq!(unbased_fill_literal(text), None);
+        }
+        let long = format!("4096'SH{}", "F".repeat(1024));
+        assert!(matches!(
+            literal_without_separators(&long),
+            Cow::Borrowed(_)
+        ));
+        for text in [
+            long.as_str(),
+            "  2_5_6'sHf_Fxz ",
+            "500'DX",
+            "7'B1_z",
+            "9'So?",
+            " 'X ",
+            r#""a_b""#,
+        ] {
+            let literal = parse_integral_literal(text).unwrap();
+            assert_eq!(
+                integral_literal_type_metadata(text),
+                Some((literal.width, literal.signed)),
+                "{text}"
+            );
+        }
+        for invalid in ["4'", "24'S", "24'SD", "24'6z", "7'ø"] {
+            assert_eq!(integral_literal_type_metadata(invalid), None, "{invalid}");
+        }
+    }
 
     #[test]
     fn constant_formats_stop_at_the_result_budget() {
