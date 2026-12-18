@@ -37,6 +37,44 @@ fn environment(count: usize) -> ConstEnv {
 }
 
 #[test]
+fn casts_read_only_the_types_their_operands_use() {
+    let source = crate::source_tree::SourceTree::empty();
+    let tree = AnalysisContext::unspecialized(&source);
+    let mut session = Session::default();
+    let env = environment(256);
+    dimensions::PARAMETER_TYPE_SCAN_ENTRIES.set(0);
+    for (operand, expected) in [
+        (ConstExpr::Ident("P".into()), "12'sd4094"),
+        (
+            ConstExpr::Binary {
+                left: Box::new(ConstExpr::Ident("P".into())),
+                op: BinaryOp::Add,
+                right: Box::new(ConstExpr::Literal("8'sd1".into())),
+            },
+            "12'sd4095",
+        ),
+        (ConstExpr::Literal("4'sbxz01".into()), "12'sbxxxxxxxxxz01"),
+    ] {
+        let cast = casts::cast_constant_target(
+            &tree,
+            &mut session,
+            operand,
+            casts::RuntimeCastTarget::Integral {
+                target: ExprType {
+                    width: 12,
+                    signed: false,
+                },
+                numeric_size: true,
+                two_state: false,
+            },
+            &env,
+        );
+        assert_eq!(cast, Some(ConstExpr::Literal(expected.into())));
+    }
+    assert_eq!(dimensions::PARAMETER_TYPE_SCAN_ENTRIES.get(), 0);
+}
+
+#[test]
 fn native_scalar_parameter_calls_preserve_chained_values_through_ast_and_ir() {
     // Existing recursive parameter substitution requires more than the default
     // Rust test stack for large function-call chains on the baseline too.
