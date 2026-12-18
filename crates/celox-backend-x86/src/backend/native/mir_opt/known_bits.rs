@@ -9,6 +9,14 @@ struct KnownBits {
 }
 
 impl KnownBits {
+    fn refine(&mut self, computed: Self) -> bool {
+        let before = *self;
+        self.zero |= computed.zero;
+        self.one |= computed.one;
+        debug_assert_eq!(self.zero & self.one, 0);
+        *self != before
+    }
+
     fn constant(value: u64) -> Self {
         Self {
             zero: !value,
@@ -331,8 +339,55 @@ pub(super) fn known_zeros(func: &MFunction) -> Vec<u64> {
     analyze(func).into_iter().map(|bits| bits.zero).collect()
 }
 
+// Evaluate the initial worklist in block order. Only a definition that
+// improves after a consumer has already read it can require another visit.
+// This includes backedges and blocks stored out of dominance order.
+fn propagate_in_order(func: &MFunction, facts: &mut [KnownBits]) -> Vec<VReg> {
+    let mut read = vec![false; facts.len()];
+    let mut late = Vec::new();
+    for block in &func.blocks {
+        for phi in &block.phis {
+            let bits = phi
+                .sources
+                .iter()
+                .map(|&(_, src)| {
+                    read[src.0 as usize] = true;
+                    facts[src.0 as usize]
+                })
+                .reduce(KnownBits::join)
+                .unwrap_or_default();
+            let index = phi.dst.0 as usize;
+            if facts[index].refine(bits) && read[index] {
+                late.push(phi.dst);
+            }
+        }
+        for inst in &block.insts {
+            let Some(dst) = inst.def() else { continue };
+            for src in inst.uses() {
+                read[src.0 as usize] = true;
+            }
+            let index = dst.0 as usize;
+            let computed = instruction_bits(inst, facts);
+            if facts[index].refine(computed) && read[index] {
+                late.push(dst);
+            }
+        }
+    }
+    late
+}
+
 fn analyze(func: &MFunction) -> Vec<KnownBits> {
     let value_count = func.vregs.count() as usize;
+    let mut facts = vec![KnownBits::default(); value_count];
+    for (index, zero) in counted_loop::index_zeros(func) {
+        facts[index.0 as usize].zero = zero;
+    }
+    let late = propagate_in_order(func, &mut facts);
+    if late.is_empty() {
+        return facts;
+    }
+    // Allocate the sparse dependency graph only for a nontrivial fixed
+    // point. Facts computed in the first pass are already available.
     let mut definitions = vec![None::<ValueDefinition>; value_count];
     let mut users = vec![Vec::<VReg>::new(); value_count];
     let mut queue = VecDeque::new();
@@ -340,8 +395,6 @@ fn analyze(func: &MFunction) -> Vec<KnownBits> {
     for (block, body) in func.blocks.iter().enumerate() {
         for (phi, row) in body.phis.iter().enumerate() {
             definitions[row.dst.0 as usize] = Some(ValueDefinition::Phi { block, phi });
-            queue.push_back(row.dst);
-            queued[row.dst.0 as usize] = true;
             for &(_, source) in &row.sources {
                 users[source.0 as usize].push(row.dst);
             }
@@ -349,16 +402,21 @@ fn analyze(func: &MFunction) -> Vec<KnownBits> {
         for (instruction, inst) in body.insts.iter().enumerate() {
             let Some(dst) = inst.def() else { continue };
             definitions[dst.0 as usize] = Some(ValueDefinition::Instruction { block, instruction });
-            queue.push_back(dst);
-            queued[dst.0 as usize] = true;
             for source in inst.uses() {
                 users[source.0 as usize].push(dst);
             }
         }
     }
-    let mut facts = vec![KnownBits::default(); value_count];
-    for (index, zero) in counted_loop::index_zeros(func) {
-        facts[index.0 as usize].zero = zero;
+    let enqueue_users = |index: usize, queue: &mut VecDeque<VReg>, queued: &mut [bool]| {
+        for &user in &users[index] {
+            if !queued[user.0 as usize] {
+                queued[user.0 as usize] = true;
+                queue.push_back(user);
+            }
+        }
+    };
+    for dst in late {
+        enqueue_users(dst.0 as usize, &mut queue, &mut queued);
     }
     while let Some(value) = queue.pop_front() {
         let index = value.0 as usize;
@@ -375,20 +433,8 @@ fn analyze(func: &MFunction) -> Vec<KnownBits> {
             }
             None => continue,
         };
-        let improved = KnownBits {
-            zero: facts[index].zero | computed.zero,
-            one: facts[index].one | computed.one,
-        };
-        debug_assert_eq!(improved.zero & improved.one, 0);
-        if facts[index] == improved {
-            continue;
-        }
-        facts[index] = improved;
-        for &user in &users[index] {
-            if !queued[user.0 as usize] {
-                queued[user.0 as usize] = true;
-                queue.push_back(user);
-            }
+        if facts[index].refine(computed) {
+            enqueue_users(index, &mut queue, &mut queued);
         }
     }
     facts
