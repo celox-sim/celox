@@ -1108,6 +1108,38 @@ fn direct_sv_preserves_undriven_lanes_after_wiring_feedback() {
 }
 
 #[test]
+fn direct_sv_orders_sparse_prefix_wires_without_driving_the_gaps() {
+    let source = "module Top(input logic [2:0] d, output wire [3:0] bus);
+           assign bus[0] = |d[1:0];
+           assign bus[2] = bus[0] ^ d[2];
+           assign bus[3] = bus[2] & d[0];
+         endmodule";
+    fn check<B: crate::backend::SimBackend>(mut sim: crate::Simulator<B>) {
+        let d = sim.signal("d");
+        let bus = sim.signal("bus");
+        for (input, expected) in [0u8, 13, 5, 13, 4, 1, 1, 1].into_iter().enumerate() {
+            sim.set(d, input as u8);
+            assert_eq!(sim.get_four_state(bus), (expected.into(), 2u8.into()));
+        }
+        sim.set_four_state(d, 5u8.into(), 4u8.into());
+        assert_eq!(sim.get_four_state(bus), (13u8.into(), 14u8.into()));
+    }
+    let make = || {
+        crate::Simulator::from_sv_sources(vec![(source, std::path::Path::new("prefix.sv"))], "Top")
+            .four_state(true)
+    };
+    let sim = make().build_interpreter().unwrap();
+    assert!(sim.backend.direct.is_some());
+    check(sim);
+    #[cfg(hotspot_jit)]
+    {
+        let sim = make().build_tiered().unwrap();
+        assert!(sim.backend.is_direct());
+        check(sim);
+    }
+}
+
+#[test]
 fn direct_sv_runs_generated_blocking_assignments_to_shared_vectors() {
     let source = "module Top(input logic [3:0] valid, kill, output logic [3:0] accepted, pending);
         for (genvar i = 0; i < 4; ++i) begin : lane
