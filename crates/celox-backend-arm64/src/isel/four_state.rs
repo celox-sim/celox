@@ -931,19 +931,17 @@ fn conservative_mask(
 /// Normalize wide 4-state value: operations produce X (v=1,m=1), never Z.
 /// For each chunk, computes `v_chunk |= m_chunk`.
 pub(super) fn normalize_wide_value(ctx: &mut ISelContext, block: &mut MBlock, dst: RegisterId) {
-    let mask_chunks: Vec<VReg> = if let Some(mc) = ctx.wide_masks.get(&dst).cloned() {
-        mc.iter().map(|c| c.0).collect()
-    } else {
-        return;
-    };
-
     if ctx.sir_width(&dst) <= 64 {
+        // A comparison of wide operands can have just a scalar mask.
+        let Some(mask) = ctx.mask_map.map[dst.0] else {
+            return;
+        };
         let value = ctx.reg_map.get(dst);
         let normalized = ctx.alloc_vreg(SpillDesc::transient());
         block.push(MInst::Or {
             dst: normalized,
             lhs: value,
-            rhs: mask_chunks[0],
+            rhs: mask,
         });
         ctx.reg_map.set(dst, normalized);
         ctx.wide_regs.remove(&dst);
@@ -951,10 +949,13 @@ pub(super) fn normalize_wide_value(ctx: &mut ISelContext, block: &mut MBlock, ds
         return;
     }
 
+    let Some(mask_chunks) = ctx.wide_masks.get(&dst).cloned() else {
+        return;
+    };
     if let Some(val_chunks) = ctx.wide_regs.get(&dst).cloned() {
         let mut new_chunks = Vec::with_capacity(val_chunks.len());
         for (i, &(vc, width)) in val_chunks.iter().enumerate() {
-            if let Some(&mc) = mask_chunks.get(i) {
+            if let Some(&(mc, _)) = mask_chunks.get(i) {
                 let normed = ctx.alloc_vreg(SpillDesc::transient());
                 block.push(MInst::Or {
                     dst: normed,
