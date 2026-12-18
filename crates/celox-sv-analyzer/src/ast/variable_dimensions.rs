@@ -11,7 +11,8 @@ pub(super) struct VariableDimensions {
     /// The type of a DPI open array formal describes only its element.
     /// The actual supplies its shape (IEEE 1800-2023 35.5.6.1).
     pub(super) dpi_open: Option<dpi::OpenArray>,
-    shape: VariableShape,
+    // Copies share the immutable declaration until the first shape edit.
+    shape: Arc<VariableShape>,
     /// The semantic type the declaration was bound to where it is declared
     /// (see [`Self::bind_type`]).
     binding: Option<semantic_types::RetainedType>,
@@ -45,7 +46,7 @@ impl VariableDimensions {
     pub(super) fn new(shape: VariableShape) -> Self {
         Self {
             dpi_open: None,
-            shape,
+            shape: Arc::new(shape),
             binding: None,
             element: None,
             enumeration: kept::KeptEnumeration::default(),
@@ -59,7 +60,7 @@ impl VariableDimensions {
     pub(super) fn bound_to(shape: VariableShape, ty: &Type) -> Self {
         let mut bound = Self {
             dpi_open: None,
-            shape,
+            shape: Arc::new(shape),
             binding: ty.binding.retained(),
             element: ty.element.retained(),
             enumeration: kept::KeptEnumeration::default(),
@@ -239,7 +240,7 @@ impl VariableDimensions {
     }
 
     pub(super) fn clone_shape(&self) -> VariableShape {
-        self.shape.clone()
+        (*self.shape).clone()
     }
 
     /// This shape with the bits of its type but no enumeration: the place
@@ -380,8 +381,7 @@ impl VariableDimensions {
         // holds it, an enumerated type from its base type or an unpacked
         // structure from its bits: its element type and the enumerated and
         // structure types it keeps do.
-        if !self.shape.is_closed()
-            || self.enumeration.declaration().is_some()
+        if self.enumeration.declaration().is_some()
             || self.structure.declaration().is_some()
             || self.kept_container.declaration().is_some()
             || self
@@ -391,12 +391,24 @@ impl VariableDimensions {
         {
             return semantic_types::of_shape(table, functions, self, env);
         }
-        let key = self.shape.closed_hash();
-        if let Some(id) = table.closed_shape(key, &self.shape) {
+        let aggregate = !self.shape.members.is_empty() && self.element.is_none();
+        if aggregate && let Some(id) = table.last_closed_aggregate(&self.shape) {
             return Some(id);
         }
-        let id = semantic_types::of_shape(table, functions, self, env)?;
-        table.insert_closed_shape(key, self.shape.clone(), id);
+        if !self.shape.is_closed() {
+            return semantic_types::of_shape(table, functions, self, env);
+        }
+        let key = self.shape.closed_hash();
+        let id = if let Some(id) = table.closed_shape(key, &self.shape) {
+            id
+        } else {
+            let id = semantic_types::of_shape(table, functions, self, env)?;
+            table.insert_closed_shape(key, self.shape.clone(), id);
+            id
+        };
+        if aggregate {
+            table.remember_closed_aggregate(self.shape.clone(), id);
+        }
         Some(id)
     }
 
@@ -417,19 +429,18 @@ impl VariableDimensions {
 
     /// Renaming references preserves the declaration and its evaluated type.
     pub(super) fn renamed(mut self, renamer: &scope::Renamer<'_>) -> Self {
-        for dimension in &mut self.shape.packed {
+        let shape = Arc::make_mut(&mut self.shape);
+        for dimension in &mut shape.packed {
             dimension.left = renamer.const_expr(dimension.left.clone());
             dimension.right = renamer.const_expr(dimension.right.clone());
             dimension.width = renamer.const_expr(dimension.width.clone());
         }
-        for dimension in &mut self.shape.unpacked {
+        for dimension in &mut shape.unpacked {
             dimension.left = renamer.const_expr(dimension.left.clone());
             dimension.right = renamer.const_expr(dimension.right.clone());
             dimension.width = renamer.const_expr(dimension.width.clone());
         }
-        self.shape.members = self
-            .shape
-            .members
+        shape.members = std::mem::take(&mut shape.members)
             .into_iter()
             .map(|member| member.with_type(|ty| renamer.r#type(ty)))
             .collect();
@@ -473,7 +484,7 @@ impl DerefMut for VariableDimensions {
         self.enumeration.forget();
         self.structure.forget();
         self.kept_container.forget();
-        &mut self.shape
+        Arc::make_mut(&mut self.shape)
     }
 }
 
@@ -502,6 +513,11 @@ pub(super) struct VariableShape {
     pub(super) chandle: bool,
 }
 
+#[cfg(test)]
+thread_local! {
+    static CLOSED_HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl VariableShape {
     /// Whether every bound of the shape, and of the types of its members, is
     /// a literal, so that no constant of a context changes its type.
@@ -526,6 +542,8 @@ impl VariableShape {
 
     /// The hash of the parts of a closed shape that its type depends on.
     pub(super) fn closed_hash(&self) -> u64 {
+        #[cfg(test)]
+        CLOSED_HASHES.set(CLOSED_HASHES.get() + 1);
         use std::hash::{Hash, Hasher};
         let mut state = fxhash::FxHasher::default();
         for dimension in &self.packed {
