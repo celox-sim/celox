@@ -56,12 +56,7 @@ pub(super) fn retained_storage(
     /// disjoint `[start, end)` ranges. A persistent map: the paths of a
     /// settle share what they stored before they split, so passing it on to
     /// a block copies nothing.
-    type Covered = imbl::GenericHashMap<
-        (u32, AbsoluteAddr),
-        Vec<(usize, usize)>,
-        fxhash::FxBuildHasher,
-        imbl::shared_ptr::DefaultSharedPtr,
-    >;
+    type Covered = imbl::OrdMap<(u32, AbsoluteAddr), Vec<(usize, usize)>>;
     let mut retained = HashSet::default();
     fn add(covered: &mut Covered, key: (u32, AbsoluteAddr), start: usize, end: usize) {
         let mut ranges = covered.get(&key).cloned().unwrap_or_default();
@@ -79,46 +74,39 @@ pub(super) fn retained_storage(
     /// What both `known` and `other` cover; `known` itself when that is
     /// all of it, so that an unchanged block need not run again.
     fn meet(known: &Covered, other: &Covered) -> Covered {
-        if known.ptr_eq(other) {
-            return known.clone();
-        }
-        let (small, large) = if known.len() <= other.len() {
-            (known, other)
-        } else {
-            (other, known)
-        };
-        let mut met = Covered::default();
-        let mut same = known.len() <= other.len();
-        for (key, left) in small {
-            let Some(right) = large.get(key) else {
-                same = false;
-                continue;
-            };
-            if left == right {
-                met.insert(*key, left.clone());
-                continue;
-            }
-            let both: Vec<(usize, usize)> = left
-                .iter()
-                .flat_map(|&(ls, le)| {
-                    right.iter().filter_map(move |&(rs, re)| {
-                        let (start, end) = (ls.max(rs), le.min(re));
-                        (start < end).then_some((start, end))
-                    })
-                })
-                .collect();
-            if known.get(key) != Some(&both) {
-                same = false;
-            }
-            if !both.is_empty() {
-                met.insert(*key, both);
+        use imbl::ordmap::DiffItem;
+        // Forks frequently inherit thousands of stores and change just one
+        // home. Diff skips shared subtrees. Start with the known facts so
+        // additions on the incoming path require no work at all.
+        let mut met = known.clone();
+        for change in known.diff(other) {
+            match change {
+                DiffItem::Add(..) => {}
+                DiffItem::Remove(key, _) => {
+                    met.remove(key);
+                }
+                DiffItem::Update {
+                    old: (key, left),
+                    new: (_, right),
+                } => {
+                    let both: Vec<_> = left
+                        .iter()
+                        .flat_map(|&(ls, le)| {
+                            right.iter().filter_map(move |&(rs, re)| {
+                                let range = (ls.max(rs), le.min(re));
+                                (range.0 < range.1).then_some(range)
+                            })
+                        })
+                        .collect();
+                    if both.is_empty() {
+                        met.remove(key);
+                    } else if &both != left {
+                        met.insert(*key, both);
+                    }
+                }
             }
         }
-        if same && met.len() == known.len() {
-            known.clone()
-        } else {
-            met
-        }
+        met
     }
     // Record every storage whose entry value can reach a read before a
     // covering write. Keep scanning so independent homes are analyzed once.
