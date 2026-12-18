@@ -989,29 +989,34 @@ fn flatten_packed_select(
         return None;
     }
 
-    if variable_dimensions.unpacked.is_empty()
-        && let ([dimension], [index]) = (dimensions.as_slice(), indices)
-        && packed_dimensions
-            .const_env
-            .contains_key(&parameter_marker(name))
-        && eval_ast_const_expr(functions, index, &packed_dimensions.const_env).is_none()
-    {
-        // No adjacent element can be reached; the final select handles
-        // invalid offsets, including an index below a negative bound.
-        let offset = packed_index_offset(dimension, index.clone());
-        return Some((offset.clone(), offset));
-    }
-    let mut offset = ConstExpr::Literal("0".to_string());
+    let env = &packed_dimensions.const_env;
+    let mut in_range = None;
+    let mut offset = ConstExpr::Literal("0".into());
     for (idx, index) in indices.iter().enumerate() {
         let dimension = &dimensions[idx];
-        if const_expr_is_out_of_range(
-            &tree.functions,
-            index,
-            &dimension.left,
-            &dimension.right,
-            &packed_dimensions.const_env,
-        ) {
-            return None;
+        if let Some(value) = eval_ast_const_expr(functions, index, env) {
+            if index_outside(functions, value, &dimension.left, &dimension.right, env) {
+                return None;
+            }
+        } else {
+            if variable_dimensions.unpacked.is_empty()
+                && dimensions.len() == 1
+                && env.contains_key(&parameter_marker(name))
+            {
+                // No adjacent element can be reached. The final select
+                // handles invalid offsets, including negative bounds.
+                let offset = packed_index_offset(dimension, index.clone());
+                return Some((offset.clone(), offset));
+            }
+            let test = dimension_contains(index, &dimension.left, &dimension.right);
+            in_range = Some(match in_range {
+                None => test,
+                Some(previous) => ConstExpr::Binary {
+                    left: Box::new(previous),
+                    op: BinaryOp::LogicAnd,
+                    right: Box::new(test),
+                },
+            });
         }
         let stride = packed_width(&dimensions[idx + 1..]);
         let index = packed_index_offset(dimension, index.clone());
@@ -1031,18 +1036,6 @@ fn flatten_packed_select(
     // in another element. Move the whole selection above the variable
     // instead, past every unpacked element the selection may be added to,
     // where a read gives X and a write is ignored (IEEE 1800-2023 11.5.1).
-    let in_range = indices
-        .iter()
-        .zip(dimensions)
-        .filter(|(index, _)| {
-            eval_ast_const_expr(functions, index, &packed_dimensions.const_env).is_none()
-        })
-        .map(|(index, dimension)| dimension_contains(index, &dimension.left, &dimension.right))
-        .reduce(|left, right| ConstExpr::Binary {
-            left: Box::new(left),
-            op: BinaryOp::LogicAnd,
-            right: Box::new(right),
-        });
     if let Some(in_range) = in_range {
         let total_width = remaining_unpacked_selection_width(variable_dimensions, 0);
         offset = ConstExpr::Mux {
@@ -1120,8 +1113,18 @@ fn const_expr_is_out_of_range(
     right: &ConstExpr,
     const_env: &ConstEnv,
 ) -> bool {
-    let (Some(index), Some(left), Some(right)) = (
-        eval_ast_const_expr(functions, index, const_env),
+    eval_ast_const_expr(functions, index, const_env)
+        .is_some_and(|index| index_outside(functions, index, left, right, const_env))
+}
+
+fn index_outside(
+    functions: &const_functions::ConstantFunctions,
+    index: i128,
+    left: &ConstExpr,
+    right: &ConstExpr,
+    const_env: &ConstEnv,
+) -> bool {
+    let (Some(left), Some(right)) = (
         eval_ast_const_expr(functions, left, const_env),
         eval_ast_const_expr(functions, right, const_env),
     ) else {
@@ -1937,6 +1940,36 @@ mod tests {
             let (offset, packed) = flatten_variable_select("bus", &indices, &dims).unwrap();
             assert_eq!(eval(&offset), want);
             assert!(std::ptr::eq(packed, &indices[2..]));
+        }
+    }
+
+    #[test]
+    fn packed_guards_distinguish_runtime_coordinates_from_out_of_range_constants() {
+        let source = crate::source_tree::SourceTree::empty();
+        let tree = AnalysisContext::unspecialized(&source);
+        let mut dims = PackedDimensions::default();
+        let mut ty = Type::new(TypeKind::Logic);
+        let number = |n: i128| ConstExpr::Literal(n.to_string());
+        ty.packed_ranges
+            .push(PackedRange::new(number(0), number(1)));
+        ty.packed_ranges
+            .push(PackedRange::new(number(5), number(3)));
+        dims.insert("m".into(), procedural::dimensions_from_type(&ty));
+        let coord = |s: &str| ConstExpr::Ident(s.into());
+        let select = |i, j| flatten_packed_select(&tree, "m", &[i, j], &dims);
+        assert!(select(coord("i"), number(2)).is_none());
+        assert!(select(number(2), coord("j")).is_none());
+        let (_, mixed) = select(coord("i"), number(4)).unwrap();
+        let (_, both) = select(coord("i"), coord("j")).unwrap();
+        let env = |i, j| ConstEnv::from_iter([("i".into(), i), ("j".into(), j)]);
+        let eval = |expr: &ConstExpr, i, j| {
+            eval_ast_const_expr(&tree.functions, expr, &env(i, j)).unwrap()
+        };
+        assert_eq!(eval(&mixed, 0, 0), 4);
+        assert_eq!(eval(&mixed, 1, 0), 1);
+        assert_eq!(eval(&mixed, 2, 0), 6);
+        for (i, j, expected) in [(0, 3, 3), (1, 5, 2), (0, 2, 6), (1, 6, 6), (2, 5, 6)] {
+            assert_eq!(eval(&both, i, j), expected);
         }
     }
 
