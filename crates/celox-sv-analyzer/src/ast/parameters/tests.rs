@@ -3,6 +3,37 @@ use std::{fmt::Write, path::Path};
 use super::*;
 
 #[test]
+fn clearing_a_prefix_matches_individual_binding_removal() {
+    let mut base: ConstEnv = (0..128).map(|i| (format!("keep_{i}"), i)).collect();
+    for name in ["cfg", "pkg::cfg", "other::cfg", "x"] {
+        base.insert(name.to_owned(), 12);
+        base.insert(parameter_members_marker(name), 1);
+        base.insert(parameter_member_type_marker(name, "a.b"), 256 << 1);
+        for chunk in 0..2 {
+            base.insert(parameter_member_chunk_marker(name, "a.b", chunk), 0xAA);
+            base.insert(
+                dimensions::parameter_member_mask_marker(name, "a.b", chunk),
+                0x55,
+            );
+        }
+        base.insert(parameter_dimension_marker(name, 1, "left"), 255);
+        base.insert(variable_bits_marker(name), 256);
+    }
+    // An unmarked path has no published binding.
+    base.insert(parameter_member_value_marker("missing", "z"), 1);
+    let names = [("cfg", 2), ("missing", 0), ("pkg::cfg", 2), ("x", 0)];
+    for count in 0..=names.len() {
+        let mut expected = base.clone();
+        for &(name, depth) in &names[..count] {
+            clear_binding(&mut expected, name, depth);
+        }
+        let mut actual = base.clone();
+        clear_bindings(&mut actual, names[..count].iter().copied());
+        assert_eq!(actual, expected);
+    }
+}
+
+#[test]
 fn clearing_a_binding_finds_marker_only_shadows_and_preserves_shared_suffixes() {
     for name in ["A", "pkg::A"] {
         let other = format!("other_{name}");
