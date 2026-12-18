@@ -1523,25 +1523,27 @@ fn fold_parameter_selection(
         return Ok(ConstExpr::Literal(text.clone()));
     }
 
-    let types = parameter_types_from_const_env(&dimensions.const_env);
-    let integral_types = types
-        .iter()
-        .map(|(name, ty)| (name.clone(), (ty.width, ty.signed)))
-        .collect();
+    // An array or struct initializer may select just one element of a
+    // large package. Use the same type markers for folding and sizing
+    // without constructing two maps of every visible declaration.
+    let env: &ConstEnv = &dimensions.const_env;
+    let integral_type =
+        |name: &str| parameter_type_from_const_env(env, name).map(|ty| (ty.width, ty.signed));
     let not_constant = || unsupported("parameter initializer that is not constant");
-    let constant = constant_folding::constant_with_folded_selections(
+    let constant = constant_folding::constant_with_folded_selections_with_lookup(
         tree,
         session,
         &expression,
-        &dimensions.const_env,
-        &integral_types,
+        env,
+        &integral_type,
     )
     .ok_or_else(not_constant)?;
-    let expression_type = infer_const_expr_type(&constant, &types).ok_or_else(not_constant)?;
-    let literal = typecheck::eval_generate_case_operand(
+    let expression_type =
+        parameters::infer_const_expr_type_in(&constant, env).ok_or_else(not_constant)?;
+    let literal = typecheck::eval_case_operand_in_env(
         &constant,
-        &dimensions.const_env,
-        &integral_types,
+        env,
+        &integral_type,
         assignment_width.unwrap_or(0).max(expression_type.width),
         expression_type.signed,
     )
@@ -1960,5 +1962,67 @@ fn zero_extend_logical_shifts(
             else_expr: go(else_expr),
         },
         expr => expr,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parameter_selection_reads_only_the_operand_types() {
+        let source = crate::source_tree::SourceTree::empty();
+        let tree = AnalysisContext::unspecialized(&source);
+        let mut session = Session::default();
+        let mut dims = PackedDimensions::default();
+        for i in 0..256 {
+            dimensions::insert_parameter_type_markers(
+                &mut dims.const_env,
+                &format!("P{i}"),
+                ExprType {
+                    width: 8,
+                    signed: true,
+                },
+            );
+        }
+        dims.const_env.insert("P42".into(), -2);
+        dims.const_env.insert("P43".into(), 1);
+        let selection = |value: Expr| Expr::Select {
+            expr: Box::new(value),
+            msb: ConstExpr::Literal("4".into()),
+            lsb: ConstExpr::Literal("1".into()),
+            signed: false,
+        };
+        dimensions::PARAMETER_TYPE_SCAN_ENTRIES.set(0);
+        for (expr, want) in [
+            (selection(Expr::Ident("P42".into())), "12'b000000001111"),
+            (
+                selection(Expr::Literal("8'b000xz010".into())),
+                "12'b00000000xz01",
+            ),
+            (
+                Expr::Binary {
+                    left: Box::new(Expr::Ident("P42".into())),
+                    op: BinaryOp::Add,
+                    right: Box::new(Expr::Ident("P43".into())),
+                },
+                "12'sb111111111111",
+            ),
+        ] {
+            let actual =
+                fold_parameter_selection(&tree, &mut session, expr, &dims, Some(12)).unwrap();
+            assert_eq!(actual, ConstExpr::Literal(want.into()));
+        }
+        assert!(
+            fold_parameter_selection(
+                &tree,
+                &mut session,
+                Expr::Ident("unknown".into()),
+                &dims,
+                Some(8)
+            )
+            .is_err()
+        );
+        assert_eq!(dimensions::PARAMETER_TYPE_SCAN_ENTRIES.get(), 0);
     }
 }
