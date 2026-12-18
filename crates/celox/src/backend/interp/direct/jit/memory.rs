@@ -49,7 +49,7 @@ impl Compiler<'_> {
         if let Some((at, _, _)) = self.guard_element(pos, raw, total, width, miss) {
             self.store(slots.offset, at)?;
             self.put(slots.width, width as u64)?;
-            return self.expr(rhs);
+            return self.value(rhs, self.flow.stream.is_some());
         }
         // Bias signed positions so the first bit that can overlap is
         // zero. Negative starts before that wrap past the unsigned limit.
@@ -79,7 +79,7 @@ impl Compiler<'_> {
         let index = self.reg(64, false);
         self.b.emit(I::Slice(index, start, 0, 64));
         let mut count = self.imm64(width);
-        let mut value = self.expr(rhs)?;
+        let mut value = self.value(rhs, self.flow.stream.is_some())?;
         let at = if pad == 0 {
             index
         } else {

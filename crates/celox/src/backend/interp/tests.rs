@@ -1941,6 +1941,95 @@ fn direct_sv_call_statements_copy_out_and_clocked_functions_keep_state() {
     assert_eq!(sim.get_as::<u32>(q), 46);
 }
 
+#[cfg(all(hotspot_jit, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+#[test]
+fn compiled_process_draws_advance_once_and_restore_the_same_stream() {
+    let source = r#"`timescale 1ns/1ns
+module Top(input bit en, input logic [6:0] pos, output logic [15:0] lane=0, output logic [31:0] q=0, r=0,s=0, output logic [7:0] narrow=0);
+    bit clk;
+    function automatic logic [31:0] draw();
+        return $urandom;
+    endfunction
+    always #2 clk=~clk;
+    always @(posedge clk) begin
+        if(en) q=$urandom;
+        if ($test$plusargs("unused")) q=0;
+        lane[pos+:5]<=draw();
+        r<=$urandom;
+        #1 s=draw();
+        narrow<=$urandom;
+    end
+endmodule"#;
+    let build = || {
+        crate::Simulation::from_sv_sources(vec![(source, std::path::Path::new("stream.sv"))], "Top")
+            .four_state(true)
+    };
+    let mut sim = build().build_tiered().unwrap();
+    let mut direct = build().build_interpreter().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut t = 0;
+    while sim.scheduler_stats().compiled_slots < 64 {
+        t += 64;
+        sim.run_until(t).unwrap();
+        let stats = sim.hotspot_stats().unwrap();
+        if stats.compiled_calls != 0 {
+            for i in 0..sim.simulator.program.runtime_schema.processes.len() {
+                assert!(
+                    !sim.simulator
+                        .backend
+                        .interp_for_test()
+                        .direct_needs_services(EntryKey::Process(i)),
+                    "stream still needs a service in process {i}"
+                );
+            }
+        }
+        assert!(std::time::Instant::now() < deadline, "{stats:?}");
+    }
+    direct.run_until(t).unwrap();
+    // The delayed assignment is still pending when the checkpoint is taken.
+    sim.run_until(t + 2).unwrap();
+    direct.run_until(t + 2).unwrap();
+    let saved = sim.checkpoint().unwrap();
+    let direct_saved = direct.checkpoint().unwrap();
+    for round in 0..2 {
+        if round != 0 {
+            sim.restore(&saved).unwrap();
+            direct.restore(&direct_saved).unwrap();
+        }
+        for (i, en) in [1u8, 0, 0, 1, 1, 1, 0, 1].into_iter().enumerate() {
+            let next = t + 4 * (i + 1) as u64;
+            sim.simulator.set(sim.signal("en"), en);
+            direct.simulator.set(direct.signal("en"), en);
+            let (pos, mask) = [
+                (0u8, 0u8),
+                (5, 0),
+                (12, 0),
+                (127, 0),
+                (2, 4),
+                (2, 2),
+                (9, 0),
+                (0, 0),
+            ][i];
+            sim.simulator
+                .set_four_state(sim.signal("pos"), pos.into(), mask.into());
+            direct
+                .simulator
+                .set_four_state(direct.signal("pos"), pos.into(), mask.into());
+            sim.run_until(next).unwrap();
+            direct.run_until(next).unwrap();
+            for name in ["q", "r", "s", "narrow", "lane"] {
+                assert_eq!(
+                    sim.get_four_state(sim.signal(name)),
+                    direct.get_four_state(direct.signal(name)),
+                    "{round} {next} {name}"
+                );
+            }
+        }
+    }
+    let stats = sim.hotspot_stats().unwrap();
+    assert_eq!((stats.failed_entries, stats.rejected_entries), (0, 0));
+}
+
 #[test]
 fn direct_random_streams_follow_the_calling_process_and_restore() {
     let source = "module Top(input bit clk, trigger, unrelated,
