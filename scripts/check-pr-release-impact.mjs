@@ -1,3 +1,5 @@
+import timers from "node:timers/promises";
+
 import { parseConventionalPrTitle } from "./check-pr-title.mjs";
 
 const NO_RELEASE_TYPES = new Set([
@@ -218,9 +220,22 @@ export function releaseImpactErrors(title, commits, options) {
   });
 }
 
+// Both clients only read metadata, including the GraphQL POST for queue entries.
+async function fetchMetadata(url, options) {
+  for (const delay of [1000, 2000]) {
+    const response = await fetch(url, options);
+    if (![500, 502, 503, 504].includes(response.status)) {
+      return response;
+    }
+    await response.body?.cancel();
+    await timers.setTimeout(delay);
+  }
+  return fetch(url, options);
+}
+
 export async function githubJson(path) {
   const apiUrl = process.env.GITHUB_API_URL ?? "https://api.github.com";
-  const response = await fetch(`${apiUrl}${path}`, {
+  const response = await fetchMetadata(`${apiUrl}${path}`, {
     headers: {
       Accept: "application/vnd.github+json",
       Authorization: `Bearer ${process.env.GH_TOKEN}`,
@@ -236,7 +251,7 @@ export async function githubJson(path) {
 async function githubGraphql(query, variables) {
   const graphqlUrl =
     process.env.GITHUB_GRAPHQL_URL ?? "https://api.github.com/graphql";
-  const response = await fetch(graphqlUrl, {
+  const response = await fetchMetadata(graphqlUrl, {
     method: "POST",
     headers: {
       Accept: "application/vnd.github+json",

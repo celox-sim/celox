@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import timers from "node:timers/promises";
 
 import {
   collectMergeQueuePullRequests,
   commitReleaseImpact,
+  githubJson,
   loadMergeGroupPullRequests,
   loadReleasePolicy,
   mergeGroupHeadPullRequestNumber,
@@ -105,6 +107,63 @@ test("collects only queue entries through the merge group head", () => {
 
 const mergeGroupHeadRef =
   "refs/heads/gh-readonly-queue/master/pr-915-d61c441f12799b8e1056db31ef183e4f5552ba6f";
+
+test("GitHub metadata retries a temporary repository outage", async (t) => {
+  t.mock.method(timers, "setTimeout", async () => {});
+  const outage = new Response("unavailable", { status: 503 });
+  const request = t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ default_branch: "master" }),
+  );
+  request.mock.mockImplementationOnce(async () => outage);
+  assert.deepEqual(await githubJson("/repos/celox-sim/celox"), {
+    default_branch: "master",
+  });
+  assert.equal(request.mock.callCount(), 2);
+  assert.equal(outage.bodyUsed, true);
+});
+
+test("GitHub metadata fails closed after three server errors", async (t) => {
+  const delays = [];
+  t.mock.method(timers, "setTimeout", async (ms) => delays.push(ms));
+  const request = t.mock.method(globalThis, "fetch", async () =>
+    new Response(null, { status: 504 }),
+  );
+  request.mock.mockImplementationOnce(
+    async () => new Response(null, { status: 500 }),
+  );
+  await assert.rejects(githubJson("/test"), /GitHub API \/test returned 504/);
+  assert.equal(request.mock.callCount(), 3);
+  assert.deepEqual(delays, [1000, 2000]);
+});
+
+test("GitHub metadata reports a permanent failure immediately", async (t) => {
+  const request = t.mock.method(globalThis, "fetch", async () =>
+    new Response(null, { status: 401 }),
+  );
+  await assert.rejects(githubJson("/test"), /GitHub API \/test returned 401/);
+  assert.equal(request.mock.callCount(), 1);
+});
+
+test("GitHub metadata retries the same queue query and reports GraphQL errors", async (t) => {
+  t.mock.method(timers, "setTimeout", async () => {});
+  const bodies = [];
+  t.mock.method(globalThis, "fetch", async (_url, options) => {
+    bodies.push(options.body);
+    return bodies.length === 1
+      ? new Response(null, { status: 502 })
+      : Response.json({ errors: [{ message: "missing queue" }] });
+  });
+  await assert.rejects(
+    loadMergeGroupPullRequests(
+      "celox-sim/celox",
+      mergeGroupHeadRef,
+      "refs/heads/master",
+    ),
+    /GitHub GraphQL returned errors: missing queue/,
+  );
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[0], bodies[1]);
+});
 
 function queuePage(nodes, endCursor = null) {
   return {
