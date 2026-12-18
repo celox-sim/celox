@@ -492,6 +492,7 @@ pub(in crate::ast) fn bind_native(
         unsupported(format!("assignment pattern without target shape: `{text}`"))
     })?;
     let mut jobs = vec![Job::Pattern(root, Shape::Borrowed(shape))];
+    let mut operand = dimensions::pattern_operands(tree, dims);
     let mut values = Vec::new();
     while let Some(job) = jobs.pop() {
         match job {
@@ -712,7 +713,7 @@ pub(in crate::ast) fn bind_native(
                     } else {
                         expression_binding::bind_value(id, native, tree, session, dims, None)?
                     };
-                    let type_dims = dimensions::query_context_for_operand(id, tree, session, dims)?;
+                    let type_dims = operand(id, session)?;
                     let signed =
                         dimensions::expression_signedness(&value, &type_dims, &type_dims.const_env)
                             .ok_or_else(|| unsupported("assignment pattern operand signedness"))?;
