@@ -319,8 +319,7 @@ impl<B: SimBackend> UnitExecutor for Simulator<B> {
     }
 
     fn compiled_nba_queues(&self) -> bool {
-        cfg!(all(target_arch = "x86_64", not(feature = "arm64-codegen")))
-            && self.has_native_scheduler_services()
+        cfg!(hotspot_jit) && self.has_native_scheduler_services()
     }
 
     fn put_compiled_nbas(
