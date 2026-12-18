@@ -78,6 +78,19 @@ pub(super) fn bind_generate_parameter_with_types(
     }
 }
 
+// Typed literals can only replace a bound name or $isunbounded.
+// The latter also depends on parameters without a numeric value.
+fn needs_literals(expr: &ConstExpr, env: &ConstEnv) -> bool {
+    expr.any_node(&|node| match node {
+        ConstExpr::Ident(name) => env.contains_key(name.as_str()),
+        ConstExpr::Function {
+            callee: Callee::System(SystemFunction::Isunbounded),
+            ..
+        } => true,
+        _ => false,
+    })
+}
+
 pub(super) fn eval_ast_const_expr(
     functions: &const_functions::ConstantFunctions,
     expr: &ConstExpr,
@@ -86,15 +99,19 @@ pub(super) fn eval_ast_const_expr(
     if matches!(expr, ConstExpr::Literal(_)) {
         return typecheck::eval_const_expr_in_env(expr, const_env);
     }
-    // Look up only the identifiers in this expression, rather than scanning
-    // every visible signal/parameter marker for each declaration bound.
-    let expr = parameters::substitute_typed_parameter_literals_with_lookup(
-        expr.clone(),
-        const_env,
-        &|name| parameter_type_from_const_env(const_env, name),
-    );
+    let bound;
+    let expr = if needs_literals(expr, const_env) {
+        bound = parameters::substitute_typed_parameter_literals_with_lookup(
+            expr.clone(),
+            const_env,
+            &|name| parameter_type_from_const_env(const_env, name),
+        );
+        &bound
+    } else {
+        expr
+    };
     typecheck::eval_const_expr_in_env(
-        &expr,
+        expr,
         &const_functions::Environment {
             constants: const_env,
             functions,
