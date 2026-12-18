@@ -814,6 +814,87 @@ fn direct_sv_replicates_both_planes_and_keeps_unsigned_padding() {
     }
 }
 
+#[cfg(all(hotspot_jit, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+#[test]
+fn compiled_container_elements_preserve_masks_and_ignore_unknown_keys() {
+    let source = "`timescale 1ns/1ns
+        module Top(input logic [7:0] key, input logic [12:0] data,
+                   output logic [12:0] found, saved);
+            logic [12:0] words[logic [7:0]];
+            always #2 begin
+                words[key] = data;
+                found = words[key];
+                saved = words[8'd3];
+            end
+        endmodule";
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(source, std::path::Path::new("elements.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_tiered()
+    .unwrap();
+    let key = sim.signal("key");
+    let data = sim.signal("data");
+    let found = sim.signal("found");
+    let saved = sim.signal("saved");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut time = 1;
+    sim.simulator.set(key, 3u8);
+    sim.simulator.set(data, 15u8);
+    // A heap-backed activation can have a dynamic frame. Check the
+    // process entry itself, independently of scheduler promotion.
+    while sim.hotspot_stats().unwrap().compiled_calls < 128 {
+        time += 2;
+        sim.run_until(time).unwrap();
+        assert_eq!(sim.get(saved), 15u8.into());
+        let stats = sim.hotspot_stats().unwrap();
+        if stats.compiled_calls > 0 {
+            assert!(
+                !sim.simulator
+                    .backend
+                    .interp_for_test()
+                    .direct_needs_services(EntryKey::Process(0)),
+                "the process must access its heap directly"
+            );
+        }
+        assert!(std::time::Instant::now() < deadline, "{stats:?}");
+    }
+    let before = sim.hotspot_stats().unwrap().compiled_calls;
+    let mut previous = (15u16, 0u16);
+    for (i, invalid, bits, mask) in [
+        (3u8, 0u8, 0x1805u16, 0x1003u16),
+        (3, 4, 0, 0), // Z in the key
+        (3, 1, 0, 0), // X in the key
+        (0xff, 0, 0x0155, 0x01fe),
+        (3, 0, 0x1abc, 0),
+    ] {
+        sim.simulator.set_four_state(key, i.into(), invalid.into());
+        sim.simulator.set_four_state(data, bits.into(), mask.into());
+        time += 2;
+        sim.run_until(time).unwrap();
+        let current = if invalid == 0 {
+            (bits, mask)
+        } else {
+            (0x1fff, 0x1fff)
+        };
+        if invalid == 0 && i == 3 {
+            previous = current;
+        }
+        assert_eq!(
+            sim.get_four_state(found),
+            (current.0.into(), current.1.into())
+        );
+        assert_eq!(
+            sim.get_four_state(saved),
+            (previous.0.into(), previous.1.into())
+        );
+    }
+    let stats = sim.hotspot_stats().unwrap();
+    assert!(stats.compiled_calls >= before + 5, "{stats:?}");
+    assert_eq!((stats.failed_entries, stats.rejected_entries), (0, 0));
+}
+
 #[test]
 fn direct_sv_sorts_drivers_and_preserves_wide_four_state_planes() {
     let source = "module Top(input logic [129:0] a, output logic [129:0] y);

@@ -9,6 +9,7 @@ mod warmup;
 pub(super) use driver::bind;
 #[cfg(target_arch = "x86_64")]
 pub(super) use warmup::Transitions;
+mod containers;
 mod memory;
 mod services;
 mod updates;
@@ -729,6 +730,11 @@ impl Compiler<'_> {
         if w == 0 || w > 4096 || self.b.built().instructions > MAX_EXPR_INSTRUCTIONS {
             return None;
         }
+        if let Op::Container(celox_frontend_core::direct::ContainerMethod::Element, layout, args) =
+            &e.op
+        {
+            return self.element(*layout, args, w);
+        }
         if let Op::Invoke(call) = &e.op {
             let result = self.invoke(call)?;
             return (self.b.register(&result).width() == w).then_some(result);
@@ -1094,6 +1100,10 @@ impl Compiler<'_> {
         slots: &ProcessSlots<AbsoluteAddr>,
         schema: &RuntimeSchema<AbsoluteAddr>,
     ) -> Option<Unit> {
+        // A linked service holds a mutable heap borrow in its Eval frame.
+        // Only a self-contained process can use the state-header pointer.
+        // Probes for individual service expressions also leave this off.
+        self.flow.heap_access = self.services.is_none();
         let k = &kernels[id];
         let actions = &k.process.actions;
         let blocks: Vec<_> = (0..=actions.len()).map(|_| self.b.new_block()).collect();
@@ -1194,7 +1204,20 @@ impl Compiler<'_> {
                         .then_some(ProcessStatus::Finish)
                 }
                 Action::Eval(e) => {
-                    self.expr(e)?;
+                    if let Op::Container(
+                        celox_frontend_core::direct::ContainerMethod::Update {
+                            opcode: celox_heap::containers::SET,
+                            back: false,
+                            pop: false,
+                        },
+                        layout,
+                        args,
+                    ) = &e.op
+                    {
+                        self.set_element(*layout, args)?;
+                    } else {
+                        self.expr(e)?;
+                    }
                     None
                 }
                 Action::Sample(i, e) | Action::Probe(i, e) => {

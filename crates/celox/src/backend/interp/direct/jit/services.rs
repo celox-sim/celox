@@ -20,6 +20,7 @@ pub(super) struct Scratch {
 
 #[derive(Default)]
 pub(super) struct FlowTargets {
+    pub(super) heap_access: bool,
     jumps: Vec<(celox_sir::BlockId, celox_sir::BlockId)>,
     named: Vec<(u64, celox_sir::BlockId)>,
     sampling_call: bool,
