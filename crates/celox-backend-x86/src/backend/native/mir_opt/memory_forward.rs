@@ -10,11 +10,18 @@ enum LocalMemoryEvent {
     Store(usize),
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 struct PartialStoreEvent {
+    instruction: usize,
     slot: MemorySlot,
     source: VReg,
     insert: Option<StateInsertDesc>,
+}
+
+// Only dead-store discovery needs the per-byte history. Keep it for
+// actual writes in the current region, never for every instruction.
+struct StoreHistory {
+    event: PartialStoreEvent,
     prior_events: [Option<LocalMemoryEvent>; 8],
     prior_writes: [Option<usize>; 8],
 }
@@ -24,7 +31,7 @@ struct PartialRoundTripPlan {
     insertion_instruction: usize,
     load_slot: MemorySlot,
     destination: VReg,
-    stores: Vec<usize>,
+    stores: Vec<PartialStoreEvent>,
 }
 
 fn slot_bytes(slot: MemorySlot) -> impl Iterator<Item = LocalMemoryByte> {
@@ -125,10 +132,13 @@ fn discover_partial_round_trips(
     defined_values: &HashSet<VReg>,
     possible_ones: &[u64],
     constants: &HashMap<VReg, u64>,
-) -> (Vec<PartialRoundTripPlan>, Vec<Option<PartialStoreEvent>>) {
+) -> Vec<PartialRoundTripPlan> {
     let mut last_events = HashMap::<LocalMemoryByte, LocalMemoryEvent>::default();
     let mut last_writes = HashMap::<LocalMemoryByte, usize>::default();
-    let mut stores = vec![None; block.insts.len()];
+    // Store indices here refer to history, in program order. Convert
+    // back to instruction positions at barriers and in the resulting plans.
+    let mut history = Vec::<StoreHistory>::new();
+
     let mut plans = Vec::new();
     let mut region_start = 0usize;
     let mut definitions = HashMap::<VReg, &MInst>::default();
@@ -147,8 +157,8 @@ fn discover_partial_round_trips(
                 for (byte, key) in slot_bytes(slot).enumerate() {
                     prior_events[byte] = last_events.get(&key).copied();
                     prior_writes[byte] = last_writes.get(&key).copied();
-                    last_events.insert(key, LocalMemoryEvent::Store(instruction));
-                    last_writes.insert(key, instruction);
+                    last_events.insert(key, LocalMemoryEvent::Store(history.len()));
+                    last_writes.insert(key, history.len());
                 }
                 let insert = spill_descs
                     .get(src.0 as usize)
@@ -164,10 +174,13 @@ fn discover_partial_round_trips(
                         )
                         .filter(|insert| defined_values.contains(&insert.value))
                     });
-                stores[instruction] = Some(PartialStoreEvent {
-                    slot,
-                    source: src,
-                    insert,
+                history.push(StoreHistory {
+                    event: PartialStoreEvent {
+                        instruction,
+                        slot,
+                        source: src,
+                        insert,
+                    },
                     prior_events,
                     prior_writes,
                 });
@@ -190,9 +203,7 @@ fn discover_partial_round_trips(
 
                 let valid = !candidates.is_empty()
                     && candidates.iter().all(|&store| {
-                        let Some(event) = stores[store].as_ref() else {
-                            return false;
-                        };
+                        let event = &history[store].event;
                         event.slot.size.bytes() < size.bytes()
                             && contained_slot(event.slot, load_slot)
                             && slot_bytes(event.slot).all(|byte| {
@@ -205,25 +216,21 @@ fn discover_partial_round_trips(
                         let mut write = last_writes.get(&byte).copied();
                         while let Some(candidate) = write.filter(|write| candidates.contains(write))
                         {
-                            let event = stores[candidate]
-                                .as_ref()
-                                .expect("candidate store has an event");
+                            let event = &history[candidate].event;
                             let byte_index = usize::try_from(byte.1 - i64::from(event.slot.offset))
                                 .expect("candidate contains queried byte");
-                            write = event.prior_writes[byte_index];
+                            write = history[candidate].prior_writes[byte_index];
                         }
                         if let Some(write) = write {
-                            barrier = barrier.max(write.saturating_add(1));
+                            barrier =
+                                barrier.max(history[write].event.instruction.saturating_add(1));
                         }
                     }
 
-                    let first_store = candidates[0];
+                    let first_store = history[candidates[0]].event.instruction;
                     let mut insertion = first_store;
                     for &store in &candidates {
-                        let event = stores[store]
-                            .as_ref()
-                            .expect("candidate store has an event");
-                        for prior in event.prior_events.into_iter().flatten() {
+                        for prior in history[store].prior_events.into_iter().flatten() {
                             if let LocalMemoryEvent::Load(load) = prior
                                 && load >= barrier
                             {
@@ -238,7 +245,7 @@ fn discover_partial_round_trips(
                             insertion_instruction: insertion,
                             load_slot,
                             destination: dst,
-                            stores: candidates,
+                            stores: candidates.into_iter().map(|i| history[i].event).collect(),
                         });
                     }
                 }
@@ -250,6 +257,7 @@ fn discover_partial_round_trips(
             _ if direct_memory_barrier(inst) => {
                 last_events.clear();
                 last_writes.clear();
+                history.clear();
                 region_start = instruction.saturating_add(1);
             }
             _ => {}
@@ -259,7 +267,7 @@ fn discover_partial_round_trips(
         }
     }
 
-    (plans, stores)
+    plans
 }
 
 fn retain_dead_partial_store_plans(
@@ -278,14 +286,8 @@ fn retain_dead_partial_store_plans(
     for (instruction, inst) in block.insts.iter().enumerate().rev() {
         if let Some(plan) = plans_by_load.remove(&instruction) {
             let candidate = &plans[plan];
-            let all_overwritten = candidate.stores.iter().all(|&store| {
-                let MInst::Store {
-                    base, offset, size, ..
-                } = block.insts[store]
-                else {
-                    return false;
-                };
-                slot_bytes(MemorySlot { base, offset, size }).all(|byte| {
+            let all_overwritten = candidate.stores.iter().all(|store| {
+                slot_bytes(store.slot).all(|byte| {
                     matches!(
                         next_events.get(&byte),
                         Some(LocalMemoryEvent::Store(next)) if !removed_stores.contains(next)
@@ -294,7 +296,7 @@ fn retain_dead_partial_store_plans(
             });
             if all_overwritten {
                 accepted[plan] = true;
-                removed_stores.extend(candidate.stores.iter().copied());
+                removed_stores.extend(candidate.stores.iter().map(|store| store.instruction));
             }
         }
 
@@ -477,11 +479,9 @@ pub(super) fn forward_live_partial_stores(func: &mut MFunction) {
     promote_partial_store_round_trips_impl(func, true);
 }
 
-fn discover_live_partial_stores(
-    block: &MBlock,
-) -> (Vec<PartialRoundTripPlan>, Vec<Option<PartialStoreEvent>>) {
+fn discover_live_partial_stores(block: &MBlock) -> Vec<PartialRoundTripPlan> {
     let mut plans = Vec::new();
-    let mut stores = vec![None; block.insts.len()];
+
     for (instruction, inst) in block.insts.iter().enumerate() {
         let MInst::Load {
             dst,
@@ -537,13 +537,11 @@ fn discover_live_partial_stores(
                 break;
             }
             covered |= mask;
-            selected.push(previous);
-            stores[previous] = Some(PartialStoreEvent {
+            selected.push(PartialStoreEvent {
+                instruction: previous,
                 slot,
                 source: src,
                 insert: None,
-                prior_events: [None; 8],
-                prior_writes: [None; 8],
             });
             if selected.len() == 2 {
                 break;
@@ -555,54 +553,51 @@ fn discover_live_partial_stores(
         selected.reverse();
         plans.push(PartialRoundTripPlan {
             load_instruction: instruction,
-            insertion_instruction: selected[0],
+            insertion_instruction: selected[0].instruction,
             load_slot,
             destination: dst,
             stores: selected,
         });
     }
-    (plans, stores)
+    plans
 }
 
 fn promote_partial_store_round_trips_impl(func: &mut MFunction, retain_stores: bool) {
-    let constants = func
-        .blocks
-        .iter()
-        .flat_map(|block| &block.insts)
-        .filter_map(|inst| match inst {
-            MInst::LoadImm { dst, value } => Some((*dst, *value)),
-            _ => None,
-        })
-        .collect::<HashMap<_, _>>();
-    let possible_ones = global_possible_one_bits(func, &constants);
-    let defined_values = func
-        .blocks
-        .iter()
-        .flat_map(|block| {
-            block
-                .phis
-                .iter()
-                .map(|phi| phi.dst)
-                .chain(block.insts.iter().filter_map(MInst::def))
-        })
-        .collect::<HashSet<_>>();
+    // The live-store walk uses just the instructions of one block.
+    let facts = (!retain_stores).then(|| {
+        let constants = func
+            .blocks
+            .iter()
+            .flat_map(|block| &block.insts)
+            .filter_map(|inst| match inst {
+                MInst::LoadImm { dst, value } => Some((*dst, *value)),
+                _ => None,
+            })
+            .collect::<HashMap<_, _>>();
+        let possible_ones = global_possible_one_bits(func, &constants);
+        let defined_values = func
+            .blocks
+            .iter()
+            .flat_map(|block| {
+                block
+                    .phis
+                    .iter()
+                    .map(|phi| phi.dst)
+                    .chain(block.insts.iter().filter_map(MInst::def))
+            })
+            .collect::<HashSet<_>>();
+        (defined_values, possible_ones, constants)
+    });
     let (vregs, spill_descs, blocks) = (&mut func.vregs, &mut func.spill_descs, &mut func.blocks);
     for block in blocks {
-        let (plans, store_events) = if retain_stores {
-            discover_live_partial_stores(block)
-        } else {
-            discover_partial_round_trips(
-                block,
-                spill_descs,
-                &defined_values,
-                &possible_ones,
-                &constants,
-            )
-        };
-        let plans = if retain_stores {
-            plans
-        } else {
+        let plans = if let Some((defined, ones, constants)) = &facts {
+            let plans = discover_partial_round_trips(block, spill_descs, defined, ones, constants);
+            if plans.is_empty() {
+                continue;
+            }
             retain_dead_partial_store_plans(block, plans)
+        } else {
+            discover_live_partial_stores(block)
         };
         if plans.is_empty() {
             continue;
@@ -622,16 +617,6 @@ fn promote_partial_store_round_trips_impl(func: &mut MFunction, retain_stores: b
                     offset: plan.load_slot.offset,
                     size: plan.load_slot.size,
                 });
-            let stores = plan
-                .stores
-                .iter()
-                .map(|&store| {
-                    store_events[store]
-                        .as_ref()
-                        .expect("planned store retains its event")
-                        .clone()
-                })
-                .collect::<Vec<_>>();
             let mut replacement = Vec::new();
             emit_partial_store_overlay(
                 &mut replacement,
@@ -640,11 +625,11 @@ fn promote_partial_store_round_trips_impl(func: &mut MFunction, retain_stores: b
                 old,
                 plan.destination,
                 plan.load_slot,
-                &stores,
+                &plan.stores,
             );
             replacements.insert(plan.load_instruction, replacement);
             if !retain_stores {
-                removals.extend(plan.stores);
+                removals.extend(plan.stores.iter().map(|store| store.instruction));
             }
             spill_descs[plan.destination.0 as usize] = SpillDesc::transient();
         }
