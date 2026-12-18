@@ -9,6 +9,118 @@ impl Compiler<'_> {
         r
     }
 
+    pub(super) fn extend_index(
+        &mut self,
+        index: &Expr,
+        raw: RegisterId,
+        bits: usize,
+    ) -> RegisterId {
+        if bits == index.width {
+            raw
+        } else {
+            let ext = self.reg(bits, true);
+            let high = if index.signed {
+                let sign = self.reg(1, true);
+                self.b.emit(I::Slice(sign, raw, index.width - 1, 1));
+                vec![sign; bits - index.width]
+            } else {
+                let zero = self.reg(bits - index.width, false);
+                self.b.emit(I::Imm(zero, SIRValue::new(0u8)));
+                vec![zero]
+            };
+            self.b
+                .emit(I::Concat(ext, high.into_iter().chain([raw]).collect()));
+            ext
+        }
+    }
+
+    /// Capture the same intersection as Eval::window at issue time.
+    /// Test the original index width before narrowing to scheduler slots.
+    pub(super) fn sample_nba_part(
+        &mut self,
+        pos: &Expr,
+        total: usize,
+        width: usize,
+        rhs: &Expr,
+        slots: celox_design::NbaPosition<AbsoluteAddr>,
+        miss: celox_sir::BlockId,
+    ) -> Option<RegisterId> {
+        let raw = self.expr(pos)?;
+        if let Some((at, _, _)) = self.guard_element(pos, raw, total, width, miss) {
+            self.store(slots.offset, at)?;
+            self.put(slots.width, width as u64)?;
+            return self.expr(rhs);
+        }
+        // Bias signed positions so the first bit that can overlap is
+        // zero. Negative starts before that wrap past the unsigned limit.
+        let pad = if pos.signed { width.checked_sub(1)? } else { 0 };
+        let limit = total.checked_add(pad)?;
+        let bits = pos.width.max(64);
+        let mut start = self.extend_index(pos, raw, bits);
+        if pad != 0 {
+            let bias = self.reg(bits, false);
+            self.b.emit(I::Imm(bias, SIRValue::new(pad as u64)));
+            let shifted = self.reg(bits, true);
+            self.b.emit(I::Binary(shifted, start, BinaryOp::Add, bias));
+            start = shifted;
+        }
+        let bound = self.reg(bits, false);
+        self.b.emit(I::Imm(bound, SIRValue::new(limit as u64)));
+        let fits = self.reg(1, true);
+        self.b.emit(I::Binary(fits, start, BinaryOp::LtU, bound));
+        let cond = self.branch_bits(fits);
+        let hit = self.b.new_block();
+        self.b.seal_block(Term::Branch {
+            cond,
+            true_block: (hit, vec![]),
+            false_block: (miss, vec![]),
+        });
+        self.b.switch_to_block(hit);
+        let index = self.reg(64, false);
+        self.b.emit(I::Slice(index, start, 0, 64));
+        let mut count = self.imm64(width);
+        let mut value = self.expr(rhs)?;
+        let at = if pad == 0 {
+            index
+        } else {
+            // A start below zero drops low bits from both RHS planes.
+            let zero = self.imm64(0);
+            let bias = self.imm64(pad);
+            let below = self.reg(1, false);
+            let left = self.reg(64, false);
+            let right = self.reg(64, false);
+            let skip = self.reg(64, false);
+            let at = self.reg(64, false);
+            self.b.emit(I::Binary(below, index, BinaryOp::LtU, bias));
+            self.b.emit(I::Binary(left, bias, BinaryOp::Sub, index));
+            self.b.emit(I::Binary(right, index, BinaryOp::Sub, bias));
+            self.b.emit(I::Mux(skip, below, left, zero));
+            self.b.emit(I::Mux(at, below, zero, right));
+            let remaining = self.reg(64, false);
+            self.b
+                .emit(I::Binary(remaining, count, BinaryOp::Sub, skip));
+            count = remaining;
+            let shifted = self.reg(rhs.width, true);
+            self.b.emit(I::Binary(shifted, value, BinaryOp::Shr, skip));
+            value = shifted;
+            at
+        };
+        self.store(slots.offset, at)?;
+        if width == 1 {
+            self.put(slots.width, 1)?;
+        } else {
+            let size = self.imm64(total);
+            let room = self.reg(64, false);
+            let shorter = self.reg(1, false);
+            let clipped = self.reg(64, false);
+            self.b.emit(I::Binary(room, size, BinaryOp::Sub, at));
+            self.b.emit(I::Binary(shorter, room, BinaryOp::LtU, count));
+            self.b.emit(I::Mux(clipped, shorter, room, count));
+            self.store(slots.width, clipped)?;
+        }
+        Some(value)
+    }
+
     fn extend_offset(&mut self, raw: RegisterId, width: usize) -> Option<RegisterId> {
         if width == 64 {
             return Some(raw);

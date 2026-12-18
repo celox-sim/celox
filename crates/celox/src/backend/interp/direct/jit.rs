@@ -796,23 +796,7 @@ impl Compiler<'_> {
                     .width
                     .max(usize::BITS as usize - n.leading_zeros() as usize + 1);
                 let raw = self.expr(index)?;
-                let pos = if bits == index.width {
-                    raw
-                } else {
-                    let ext = self.reg(bits, true);
-                    let high = if index.signed {
-                        let sign = self.reg(1, true);
-                        self.b.emit(I::Slice(sign, raw, index.width - 1, 1));
-                        vec![sign; bits - index.width]
-                    } else {
-                        let zero = self.reg(bits - index.width, false);
-                        self.b.emit(I::Imm(zero, SIRValue::new(0u8)));
-                        vec![zero]
-                    };
-                    self.b
-                        .emit(I::Concat(ext, high.into_iter().chain([raw]).collect()));
-                    ext
-                };
+                let pos = self.extend_index(index, raw, bits);
                 let shift = self.reg(bits, true);
                 let offset = self.reg(bits, false);
                 self.b.emit(I::Imm(offset, SIRValue::new(w as u64)));
@@ -1353,15 +1337,12 @@ impl Compiler<'_> {
                         });
                         self.b.switch_to_block(sample);
                     }
-                    if let Sample::Dynamic(offset) = pos {
-                        let slots = nba.position?;
+                    let value = if let Sample::Dynamic(offset) = pos {
                         let total = self.layout.widths[&self.source.addresses[*dest]];
-                        let raw = self.expr(offset)?;
-                        let (at, _, _) = self.guard_element(offset, raw, total, *width, next)?;
-                        self.store(slots.offset, at)?;
-                        self.put(slots.width, *width as u64)?;
-                    }
-                    let value = self.expr(rhs)?;
+                        self.sample_nba_part(offset, total, *width, rhs, nba.position?, next)?
+                    } else {
+                        self.expr(rhs)?
+                    };
                     self.store(nba.value, value)?;
                     if let Some(flag) = nba.pending {
                         self.put(flag, 1)?;

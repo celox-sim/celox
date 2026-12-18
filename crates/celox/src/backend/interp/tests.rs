@@ -1691,6 +1691,109 @@ fn direct_random_streams_follow_the_calling_process_and_restore() {
     );
 }
 
+#[cfg(all(hotspot_jit, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+#[test]
+fn compiled_dynamic_nbas_capture_only_overlapping_lanes() {
+    let source = "`timescale 1ns/1ns
+        module Top(input logic signed [129:0] pos, input logic [129:0] lane,
+                   input logic [8:0] d, output logic [15:0] q, u, flag);
+            always #2 begin
+                q <= 0;
+                u <= 0;
+                flag <= 0;
+                q[pos +: 9] <= d;
+                u[lane +: 9] <= d;
+                flag[lane] <= 1'b1;
+            end
+        endmodule";
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(source, std::path::Path::new("scheduled_parts.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_tiered()
+    .unwrap();
+    let pos = sim.signal("pos");
+    let lane = sim.signal("lane");
+    let d = sim.signal("d");
+    let q = sim.signal("q");
+    let u = sim.signal("u");
+    let flag = sim.signal("flag");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut time = 1;
+    sim.simulator.set(d, 1u8);
+    sim.simulator.set(pos, 1u8);
+    sim.simulator.set(lane, 2u8);
+    while sim.scheduler_stats().compiled_slots < 128 {
+        time += 2;
+        sim.run_until(time).unwrap();
+        assert_eq!(sim.get(q), 2u8.into());
+        let stats = sim.hotspot_stats().unwrap();
+        if stats.compiled_calls > 0 {
+            assert!(
+                !sim.simulator
+                    .backend
+                    .interp_for_test()
+                    .direct_needs_services(EntryKey::Process(0)),
+                "dynamic NBA issue must stay in native code"
+            );
+        }
+        assert!(std::time::Instant::now() < deadline, "{stats:?}");
+    }
+    // Exercise both X and Z in a partial RHS, and positions which only
+    // appear to fit if a high word is truncated before the range test.
+    let high = BigUint::from(1u8) << 128usize;
+    let modulus = &high << 2usize;
+    let zero = BigUint::default();
+    sim.simulator
+        .set_four_state(d, 0x155u16.into(), 0x0c3u16.into());
+    for (bits, mask, shift) in [
+        (0u8.into(), zero.clone(), Some(0)),
+        (13u8.into(), zero.clone(), Some(13)),
+        (&modulus - 4u8, zero.clone(), Some(-4)),
+        (&modulus - 9u8, zero.clone(), None),
+        (16u8.into(), zero.clone(), None),
+        (&high + 2u8, zero.clone(), None),
+        (2u8.into(), high.clone(), None),
+        (&high + 2u8, high.clone(), None),
+        (5u8.into(), zero.clone(), Some(5)),
+    ] {
+        for input in [pos, lane] {
+            sim.simulator
+                .set_four_state(input, bits.clone(), mask.clone());
+        }
+        time += 2;
+        sim.run_until(time).unwrap();
+        let expected = |offset: Option<i32>| {
+            let move_bits = |value: u16| {
+                BigUint::from(match offset {
+                    Some(n) if n >= 0 => value << n,
+                    Some(n) => value >> -n,
+                    None => 0,
+                })
+            };
+            (move_bits(0x155), move_bits(0xc3))
+        };
+        let unsigned = shift.filter(|n| *n >= 0);
+        assert_eq!(
+            sim.get_four_state(q),
+            expected(shift),
+            "pos={bits} mask={mask}"
+        );
+        assert_eq!(
+            sim.get_four_state(u),
+            expected(unsigned),
+            "lane={bits} mask={mask}"
+        );
+        assert_eq!(
+            sim.get_four_state(flag),
+            (unsigned.map_or(0u16, |n| 1 << n).into(), zero.clone())
+        );
+    }
+    let stats = sim.hotspot_stats().unwrap();
+    assert_eq!((stats.failed_entries, stats.rejected_entries), (0, 0));
+}
+
 #[test]
 fn direct_runtime_loops_keep_control_flow_and_nba_order() {
     let source = "module Top(input bit clk, input int n, output int total, sampled);
