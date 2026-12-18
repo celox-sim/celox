@@ -1095,7 +1095,11 @@ impl InterpBackend {
             &plan.comb,
             &plan.feedback,
             &signals,
-            &observer,
+            comb_cache::Drivers {
+                observer: &observer,
+                functions: &plan.functions,
+                sites: &schema.runtime_event_sites,
+            },
             &backend,
             &domains,
             #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
