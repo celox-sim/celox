@@ -86,6 +86,44 @@ pub(super) enum ValueDefinition {
     Instruction { block: usize, instruction: usize },
 }
 
+// Visit the initial worklist in layout order. A definition only
+// invalidates an earlier result if that result actually read the old
+// fact. Width-only operations do not need to inspect their operands.
+fn propagate_in_order(
+    func: &MFunction,
+    constants: &HashMap<VReg, u64>,
+    facts: &mut [u64],
+) -> Vec<VReg> {
+    let mut read = vec![false; facts.len()];
+    let mut late = Vec::new();
+    for block in &func.blocks {
+        for phi in &block.phis {
+            let computed = phi.sources.iter().fold(0, |bits, &(_, source)| {
+                read[source.0 as usize] = true;
+                bits | possible_bits(source, facts, constants)
+            });
+            let index = phi.dst.0 as usize;
+            facts[index] = computed;
+            if computed != u64::MAX && read[index] {
+                late.push(phi.dst);
+            }
+        }
+        for inst in &block.insts {
+            let Some(dst) = inst.def() else { continue };
+            let computed = compute_possible_one_bits(inst, |v| {
+                read[v.0 as usize] = true;
+                possible_bits(v, facts, constants)
+            });
+            let index = dst.0 as usize;
+            facts[index] = computed;
+            if computed != u64::MAX && read[index] {
+                late.push(dst);
+            }
+        }
+    }
+    late
+}
+
 /// Solve possible-one facts on the SSA def-use graph.
 ///
 /// Facts only move from unknown (`u64::MAX`) toward a smaller set of possible
@@ -97,6 +135,11 @@ pub(super) fn global_possible_one_bits(
     constants: &HashMap<VReg, u64>,
 ) -> Vec<u64> {
     let value_count = func.vregs.count() as usize;
+    let mut possible_ones = vec![u64::MAX; value_count];
+    let late = propagate_in_order(func, constants, &mut possible_ones);
+    if late.is_empty() {
+        return possible_ones;
+    }
     let mut definitions = vec![None::<ValueDefinition>; value_count];
     let mut users = vec![Vec::<VReg>::new(); value_count];
     let mut queue = VecDeque::new();
@@ -109,8 +152,6 @@ pub(super) fn global_possible_one_bits(
                 block: block_index,
                 phi: phi_index,
             });
-            queue.push_back(phi.dst);
-            queued[destination] = true;
             for &(_, source) in &phi.sources {
                 users[source.0 as usize].push(phi.dst);
             }
@@ -124,15 +165,24 @@ pub(super) fn global_possible_one_bits(
                 block: block_index,
                 instruction: instruction_index,
             });
-            queue.push_back(dst);
-            queued[destination] = true;
             for source in instruction.uses() {
                 users[source.0 as usize].push(dst);
             }
         }
     }
 
-    let mut possible_ones = vec![u64::MAX; value_count];
+    let enqueue = |index: usize, queue: &mut VecDeque<VReg>, queued: &mut [bool]| {
+        for &user in &users[index] {
+            let user_index = user.0 as usize;
+            if !queued[user_index] {
+                queued[user_index] = true;
+                queue.push_back(user);
+            }
+        }
+    };
+    for dst in late {
+        enqueue(dst.0 as usize, &mut queue, &mut queued);
+    }
     while let Some(value) = queue.pop_front() {
         let value_index = value.0 as usize;
         queued[value_index] = false;
@@ -145,11 +195,11 @@ pub(super) fn global_possible_one_bits(
                 .iter()
                 .map(|(_, source)| possible_bits(*source, &possible_ones, constants))
                 .fold(0, |possible, source| possible | source),
-            ValueDefinition::Instruction { block, instruction } => compute_possible_one_bits(
-                &func.blocks[block].insts[instruction],
-                &possible_ones,
-                constants,
-            ),
+            ValueDefinition::Instruction { block, instruction } => {
+                compute_possible_one_bits(&func.blocks[block].insts[instruction], |v| {
+                    possible_bits(v, &possible_ones, constants)
+                })
+            }
         };
         let old = possible_ones[value_index];
         let improved = old & computed;
@@ -157,13 +207,7 @@ pub(super) fn global_possible_one_bits(
             continue;
         }
         possible_ones[value_index] = improved;
-        for &user in &users[value_index] {
-            let user_index = user.0 as usize;
-            if !queued[user_index] {
-                queued[user_index] = true;
-                queue.push_back(user);
-            }
-        }
+        enqueue(value_index, &mut queue, &mut queued);
     }
     possible_ones
 }
@@ -358,12 +402,7 @@ pub(super) fn machine_width_mask(size: OpSize) -> u64 {
     }
 }
 
-fn compute_possible_one_bits(
-    inst: &MInst,
-    possible_ones: &[u64],
-    constants: &HashMap<VReg, u64>,
-) -> u64 {
-    let bits = |value| possible_bits(value, possible_ones, constants);
+fn compute_possible_one_bits(inst: &MInst, mut bits: impl FnMut(VReg) -> u64) -> u64 {
     let low32 = u64::from(u32::MAX);
     match inst {
         MInst::LoadImm { value, .. } => *value,
@@ -415,5 +454,75 @@ fn compute_possible_one_bits(
             ..
         } => bits(*true_val) | bits(*false_val),
         _ => u64::MAX,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn make_func(insts: Vec<MInst>, n: usize) -> MFunction {
+        let mut registers = VRegAllocator::new();
+        for _ in 0..n {
+            registers.alloc();
+        }
+        let mut f = MFunction::new(registers, (0..n).map(|_| SpillDesc::transient()).collect());
+        let mut block = MBlock::new(BlockId(0));
+        block.insts = insts;
+        f.push_block(block);
+        f
+    }
+    #[test]
+    fn possible_ones_build_users_only_for_improving_backedges() {
+        let mut f = make_func(
+            vec![
+                MInst::Load {
+                    dst: VReg(0),
+                    base: BaseReg::SimState,
+                    offset: 0,
+                    size: OpSize::S16,
+                },
+                MInst::AndImm {
+                    dst: VReg(1),
+                    src: VReg(0),
+                    imm: 0x1ff,
+                },
+                MInst::Jump { target: BlockId(1) },
+            ],
+            6,
+        );
+        let constants = HashMap::default();
+        let mut facts = vec![u64::MAX; 6];
+        assert!(propagate_in_order(&f, &constants, &mut facts).is_empty());
+        assert_eq!(&facts[..2], &[0xffff, 0x1ff]);
+        let mut loop_block = MBlock::new(BlockId(1));
+        loop_block.phis.push(PhiNode {
+            dst: VReg(2),
+            sources: vec![(BlockId(0), VReg(1)), (BlockId(1), VReg(5))],
+        });
+        loop_block.insts = vec![
+            MInst::Mov {
+                dst: VReg(3),
+                src: VReg(2),
+            },
+            MInst::ShrImm {
+                dst: VReg(4),
+                src: VReg(3),
+                imm: 2,
+            },
+            MInst::AndImm {
+                dst: VReg(5),
+                src: VReg(4),
+                imm: 0xfff,
+            },
+            MInst::Jump { target: BlockId(1) },
+        ];
+        f.push_block(loop_block);
+        facts.fill(u64::MAX);
+        assert_eq!(propagate_in_order(&f, &constants, &mut facts), [VReg(5)]);
+        assert_eq!(facts[2], u64::MAX);
+        let solved = global_possible_one_bits(&f, &constants);
+        assert_eq!(solved, [0xffff, 0x1ff, 0x1ff, 0x1ff, 0x7f, 0x7f]);
+        f.blocks.reverse();
+        assert_eq!(global_possible_one_bits(&f, &constants), solved);
     }
 }
