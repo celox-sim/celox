@@ -106,6 +106,7 @@ pub(super) fn value_mode(
     }
     let native = tree.declarations();
     let mut jobs = vec![Job::Enter(root)];
+    let mut operand = dimensions::pattern_operands(tree, dims);
     let mut values = Vec::new();
     while let Some(job) = jobs.pop() {
         match job {
@@ -128,8 +129,7 @@ pub(super) fn value_mode(
                         let (expr, signed, value_type) = if constant {
                             // Capture the self-determined type before folding the
                             // value into bits, just as for runtime port values.
-                            let types =
-                                dimensions::query_context_for_operand(id, tree, session, dims)?;
+                            let types = operand(id, session)?;
                             let value_type = super::ports::ValueType::Known(
                                 super::ports::native_value_type(id, tree, session, &types)?,
                             );

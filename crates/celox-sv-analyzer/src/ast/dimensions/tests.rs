@@ -771,6 +771,39 @@ fn discovery_binds_class_signatures_independently_of_queries() {
 }
 
 #[test]
+fn assignment_pattern_members_share_their_scope_discovery() {
+    let discoveries = |members: usize| {
+        let fields = (0..members)
+            .map(|i| format!("logic [7:0] f{i};"))
+            .collect::<String>();
+        let assignments = (0..members)
+            .map(|i| format!("f{i}: (C.x == -2) ? C.x : C.y"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let source = format!(
+            "package config_pkg;
+                typedef struct packed {{logic signed [3:0] x, y;}} pair_t;
+                typedef struct packed {{{fields}}} cfg_t;
+                localparam pair_t C = '{{x: -2, y: 3}};
+                localparam cfg_t P = '{{{assignments}}};
+            endpackage
+            module Top;
+                import config_pkg::*;
+                logic [P.f0:0] result;
+            endmodule"
+        );
+        SYNTAX_TYPE_DISCOVERIES.with(|count| count.set(0));
+        let (widths, _) = signal_widths_and_settles(&source, "pattern-scope.sv");
+        assert_eq!(widths, [Some(255)]);
+        SYNTAX_TYPE_DISCOVERIES.with(|count| count.get())
+    };
+    // A packed result wider than 128 bits also takes the wide constant
+    // evaluation path. Compare like-sized representations.
+    assert_eq!(discoveries(2), discoveries(12));
+    assert_eq!(discoveries(18), discoveries(24));
+}
+
+#[test]
 fn discovery_settles_a_scope_once_for_its_queries() {
     // The `$bits` queries of one function share its owners: their scope's
     // declarations are discovered once, however many queries there are.
@@ -1373,6 +1406,17 @@ fn shared_discovery_analyzes_like_unshared_discovery() {
     // Settled scopes and specializations shared between queries and class
     // references give the analysis that discovering each again gives.
     let sources = [
+        "module Top(input logic signed [3:0] a, input logic [3:0] b,
+                    output logic [31:0] result);
+            typedef struct packed {logic [7:0] v, w, x, y;} four_t;
+            if (1) begin : g
+                wire signed [3:0] v = a;
+                wire [3:0] w = b;
+            end
+            four_t r;
+            always_comb r = '{a + a, g.v, b + b, g.w};
+            assign result = r;
+        endmodule",
         "package p;
             typedef enum { RED, GREEN } color_t;
             class C #(int N = 4);
