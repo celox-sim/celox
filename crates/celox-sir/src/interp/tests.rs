@@ -1207,3 +1207,69 @@ fn two_state_from_planes_drops_the_mask_plane() {
     execute_unit(&unit, &mut machine, &[], false).unwrap();
     assert_eq!(machine.stored(9, 0, 128).payload, BigUint::from(1u8));
 }
+
+#[test]
+fn wide_bitwise_results_match_per_bit_tables() {
+    // Codes 0,1,2,3 are 0,1,Z,X. Only a small signed left operand
+    // sign extends. The ALU returns normalized X for unknown results.
+    let inputs = |offset: usize, step: usize, known: bool| {
+        let mut value = SIRValue::new(BigUint::zero());
+        for i in 0..311 {
+            let code = ((i / step + offset) % 4) as u8;
+            value.payload.set_bit(i as u64, code & 1 != 0);
+            value.mask.set_bit(i as u64, !known && code & 2 != 0);
+        }
+        value
+    };
+    for (lw, rw, dw) in [
+        (0, 1, 7),
+        (4, 8, 9),
+        (16, 12, 8),
+        (63, 64, 64),
+        (63, 65, 65),
+        (71, 142, 284),
+        (284, 71, 99),
+    ] {
+        let common = lw.max(rw).max(dw);
+        for offset in 0..4 {
+            for (lk, rk) in [(true, true), (true, false), (false, true), (false, false)] {
+                let lhs = truncate(inputs(offset, 1, lk), lw);
+                let rhs = truncate(inputs(offset, 4, rk), rw);
+                for signed in [true, false] {
+                    for op in [BinaryOp::And, BinaryOp::Or, BinaryOp::Xor] {
+                        let mut expected = SIRValue::new(BigUint::zero());
+                        let read = |x: &SIRValue, k: usize| {
+                            (!x.mask.bit(k as u64)).then(|| x.payload.bit(k as u64))
+                        };
+                        for i in 0..dw {
+                            let j = if common <= 64 && signed && lw > 0 {
+                                i.min(lw - 1)
+                            } else {
+                                i
+                            };
+                            let a = read(&lhs, j);
+                            let b = read(&rhs, i);
+                            let bit = match op {
+                                BinaryOp::And if a == Some(false) || b == Some(false) => {
+                                    Some(false)
+                                }
+                                BinaryOp::Or if a == Some(true) || b == Some(true) => Some(true),
+                                BinaryOp::And | BinaryOp::Or => a.and(b),
+                                BinaryOp::Xor => a.zip(b).map(|(x, y)| x ^ y),
+                                _ => unreachable!(),
+                            };
+                            expected.payload.set_bit(i as u64, bit.unwrap_or(true));
+                            expected.mask.set_bit(i as u64, bit.is_none());
+                        }
+                        for four_state in [true, false] {
+                            let actual =
+                                alu_binary(&op, &lhs, &rhs, lw, rw, dw, signed, four_state)
+                                    .unwrap();
+                            assert_eq!(actual, expected, "{op:?} {lw}/{rw}->{dw} signed={signed}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
