@@ -10,7 +10,7 @@ impl Eval<'_> {
     // Convert the key to big-endian bytes. Sign extension fills the
     // unused bits of the high byte, then flipping its sign bit makes
     // lexical and signed numerical order agree.
-    fn integral_key(
+    pub(super) fn integral_key(
         &mut self,
         value: &SIRValue,
         width: usize,
