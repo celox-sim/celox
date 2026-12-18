@@ -383,7 +383,7 @@ impl ScopeElaboration<'_> {
                     &self.packed_dimensions,
                     &self.parameter_values,
                     &mut body_state,
-                    self.is_package || self.export_symbols,
+                    self.exports != Exports::None,
                 )?);
             pass_covergroup_references(
                 syntax_tree,
