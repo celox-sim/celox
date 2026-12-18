@@ -78,8 +78,11 @@ pub(super) struct GvnLoadVersion {
 
 /// An expression over value numbers, not source VRegs.  Two different VRegs
 /// that GVN has already proven equal therefore form the same later expression.
-#[derive(Debug, Hash, PartialEq, Eq, Clone)]
-enum GvnKey {
+/// The memory version table lives throughout the dominator walk. Borrow
+/// its rows so arithmetic keys and the undo log never pay for an inline
+/// load version. Reference equality and hashing use the definitions.
+#[derive(Debug, Hash, PartialEq, Eq, Clone, Copy)]
+enum GvnKey<'versions> {
     Constant(u64),
     ConstantTable(ConstantTableId),
     Binary(GvnOpcode, ValueNumber, ValueNumber),
@@ -100,7 +103,7 @@ enum GvnKey {
         ValueNumber,
         ValueNumber,
     ),
-    Load(BaseReg, i32, OpSize, GvnLoadVersion),
+    Load(BaseReg, i32, OpSize, &'versions GvnLoadVersion),
 }
 
 fn gvn_is_commutative(op: GvnOpcode) -> bool {
@@ -152,11 +155,11 @@ fn gvn_value(value_numbers: &[ValueNumber], vreg: VReg) -> ValueNumber {
     value_numbers[vreg.0 as usize]
 }
 
-fn gvn_key(
+fn gvn_key<'versions>(
     inst: &MInst,
     value_numbers: &[ValueNumber],
-    load_version: Option<&GvnLoadVersion>,
-) -> Option<GvnKey> {
+    load_version: Option<&'versions GvnLoadVersion>,
+) -> Option<GvnKey<'versions>> {
     let value = |vreg| gvn_value(value_numbers, vreg);
     let binary = |op, lhs, rhs| gvn_binary(op, value(lhs), value(rhs));
     match inst {
@@ -287,12 +290,12 @@ fn gvn_key(
         )),
         MInst::Load {
             base, offset, size, ..
-        } => Some(GvnKey::Load(*base, *offset, *size, load_version?.clone())),
+        } => Some(GvnKey::Load(*base, *offset, *size, load_version?)),
         _ => None,
     }
 }
 
-fn gvn_binary(op: GvnOpcode, mut lhs: ValueNumber, mut rhs: ValueNumber) -> GvnKey {
+fn gvn_binary(op: GvnOpcode, mut lhs: ValueNumber, mut rhs: ValueNumber) -> GvnKey<'static> {
     if gvn_is_commutative(op) && rhs < lhs {
         std::mem::swap(&mut lhs, &mut rhs);
     }
@@ -617,8 +620,8 @@ pub(super) fn global_gvn(func: &mut MFunction) {
     let mut leader_blocks = vec![None; vreg_count];
     debug_assert_eq!(value_numbers.len(), vreg_count);
 
-    let mut value_table: HashMap<GvnKey, ValueNumber> = HashMap::default();
-    let mut table_changes: Vec<(GvnKey, Option<ValueNumber>)> = Vec::new();
+    let mut value_table = HashMap::default();
+    let mut table_changes = Vec::new();
     let mut leader_changes: Vec<(ValueNumber, VReg, Option<usize>)> = Vec::new();
     let mut replacements: Vec<(usize, usize, MInst)> = Vec::new(); // (block_idx, inst_idx, new_inst)
 
@@ -626,7 +629,7 @@ pub(super) fn global_gvn(func: &mut MFunction) {
     // subtrees see exactly the expression scope at their common dominator.
     // Load validity is carried by the structural MemorySSA version in its key,
     // rather than by a path-local store invalidation side table.
-    fn process_gvn_block(
+    fn process_gvn_block<'versions>(
         node: usize,
         block: &MBlock,
         value_numbers: &mut [ValueNumber],
@@ -634,9 +637,9 @@ pub(super) fn global_gvn(func: &mut MFunction) {
         leader_blocks: &mut [Option<usize>],
         live_out: &mut gvn_liveness::LiveOut<'_>,
         last_uses: &HashMap<VReg, usize>,
-        load_versions: &HashMap<(usize, usize), GvnLoadVersion>,
-        value_table: &mut HashMap<GvnKey, ValueNumber>,
-        table_changes: &mut Vec<(GvnKey, Option<ValueNumber>)>,
+        load_versions: &'versions HashMap<(usize, usize), GvnLoadVersion>,
+        value_table: &mut HashMap<GvnKey<'versions>, ValueNumber>,
+        table_changes: &mut Vec<GvnKey<'versions>>,
         leader_changes: &mut Vec<(ValueNumber, VReg, Option<usize>)>,
         replacements: &mut Vec<(usize, usize, MInst)>,
     ) {
@@ -651,39 +654,47 @@ pub(super) fn global_gvn(func: &mut MFunction) {
                 let dst = inst
                     .def()
                     .expect("every value-numbered MIR instruction must define a VReg");
-                if let Some(&number) = value_table.get(&key) {
-                    let leader = value_leaders[number as usize];
-                    value_numbers[dst.0 as usize] = number;
-                    let leader_block = leader_blocks[number as usize];
-                    let reuse_does_not_extend_live_range = live_out.contains(leader, node)
-                        || last_uses
-                            .get(&leader)
-                            .is_some_and(|last_use| *last_use >= inst_idx);
-                    let allocator_can_choose = leader_block == Some(node)
-                        && allocator_can_recover_extended_gvn_leader(inst);
-                    if dst != leader && (reuse_does_not_extend_live_range || allocator_can_choose) {
-                        replacements.push((node, inst_idx, MInst::Mov { dst, src: leader }));
-                    } else if dst != leader {
-                        // The expression is available, but reusing its original
-                        // leader would keep that VReg alive solely for this CSE.
-                        // Keep the recomputation and make it the nearest leader
-                        // for the current dominator subtree instead.
-                        leader_changes.push((number, leader, leader_block));
+                use std::collections::hash_map::Entry;
+                match value_table.entry(key) {
+                    Entry::Occupied(entry) => {
+                        let number = *entry.get();
+                        let leader = value_leaders[number as usize];
+                        value_numbers[dst.0 as usize] = number;
+                        let leader_block = leader_blocks[number as usize];
+                        let reuse_does_not_extend_live_range = live_out.contains(leader, node)
+                            || last_uses
+                                .get(&leader)
+                                .is_some_and(|last_use| *last_use >= inst_idx);
+                        let allocator_can_choose = leader_block == Some(node)
+                            && allocator_can_recover_extended_gvn_leader(inst);
+                        if dst != leader
+                            && (reuse_does_not_extend_live_range || allocator_can_choose)
+                        {
+                            replacements.push((node, inst_idx, MInst::Mov { dst, src: leader }));
+                        } else if dst != leader {
+                            // The expression is available, but reusing its original
+                            // leader would keep that VReg alive solely for this CSE.
+                            // Keep the recomputation and make it the nearest leader
+                            // for the current dominator subtree instead.
+                            leader_changes.push((number, leader, leader_block));
+                            value_leaders[number as usize] = dst;
+                            leader_blocks[number as usize] = Some(node);
+                        }
+                    }
+                    Entry::Vacant(entry) => {
+                        let number = value_numbers[dst.0 as usize];
+                        leader_changes.push((
+                            number,
+                            value_leaders[number as usize],
+                            leader_blocks[number as usize],
+                        ));
                         value_leaders[number as usize] = dst;
                         leader_blocks[number as usize] = Some(node);
+                        // Occupied expressions only change the leader, so
+                        // every logged key disappears on leaving the subtree.
+                        entry.insert(number);
+                        table_changes.push(key);
                     }
-                } else {
-                    let number = value_numbers[dst.0 as usize];
-                    leader_changes.push((
-                        number,
-                        value_leaders[number as usize],
-                        leader_blocks[number as usize],
-                    ));
-                    value_leaders[number as usize] = dst;
-                    leader_blocks[number as usize] = Some(node);
-                    let previous = value_table.insert(key.clone(), number);
-                    debug_assert!(previous.is_none());
-                    table_changes.push((key, previous));
                 }
             }
         }
@@ -711,12 +722,9 @@ pub(super) fn global_gvn(func: &mut MFunction) {
                     leader_blocks[number as usize] = leader_block;
                 }
                 while table_changes.len() > table_checkpoint {
-                    let (key, previous) = table_changes.pop().unwrap();
-                    if let Some(previous) = previous {
-                        value_table.insert(key, previous);
-                    } else {
-                        value_table.remove(&key);
-                    }
+                    let key = table_changes.pop().unwrap();
+                    let removed = value_table.remove(&key);
+                    debug_assert!(removed.is_some());
                 }
                 continue;
             }
@@ -755,5 +763,52 @@ pub(super) fn global_gvn(func: &mut MFunction) {
     // Apply replacements
     for (bi, inst_idx, new_inst) in replacements {
         func.blocks[bi].insts[inst_idx] = new_inst;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_keys_borrow_versions_and_match_by_the_reaching_definitions() {
+        let inst = MInst::Load {
+            dst: VReg(0),
+            base: BaseReg::SimState,
+            offset: 16,
+            size: OpSize::S64,
+        };
+        let mut current = HashMap::default();
+        let version = |current: &HashMap<_, _>| {
+            gvn_load_version(BaseReg::SimState, 16, OpSize::S64, current).unwrap()
+        };
+        let first = version(&current);
+        let key = gvn_key(&inst, &[], Some(&first)).unwrap();
+        let GvnKey::Load(_, _, _, stored) = key else {
+            panic!("load key")
+        };
+        assert!(std::ptr::eq(stored, &first));
+        let mut table = HashMap::default();
+        table.insert(key, 17);
+        let write = |current: &mut HashMap<_, _>, byte| {
+            let variable = GvnMemoryVariable::Byte(BaseReg::SimState, byte);
+            current.insert(
+                variable,
+                GvnMemoryVersion::Write {
+                    ordinal: 1,
+                    variable,
+                },
+            );
+        };
+        write(&mut current, 24);
+        let past_end = version(&current);
+        assert!(!std::ptr::eq(&first, &past_end));
+        assert_eq!(
+            table.get(&gvn_key(&inst, &[], Some(&past_end)).unwrap()),
+            Some(&17)
+        );
+        write(&mut current, 23);
+        let overlap = version(&current);
+        assert!(!table.contains_key(&gvn_key(&inst, &[], Some(&overlap)).unwrap()));
     }
 }
