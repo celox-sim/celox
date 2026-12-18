@@ -1006,6 +1006,60 @@ fn direct_sv_orders_parts_from_generated_output_connections() {
 }
 
 #[test]
+fn direct_sv_routes_interleaved_struct_fields_from_child_outputs() {
+    let source = "module Split #(parameter int W = 4)(input logic [W-1:0] d, output logic [W-1:0] q);
+          assign q = d;
+        endmodule
+        module Top(input logic [7:0] a, b, output logic [7:0] x, y);
+          typedef struct packed {
+            logic [1:0] hist;
+            logic valid;
+            logic [3:0] addr;
+            logic enable;
+          } pkt_t;
+          pkt_t lhs, rhs;
+          Split #(8) first(.d(a), .q({lhs.hist,lhs.valid,rhs.hist,rhs.valid,lhs.enable,rhs.enable}));
+          Split #(8) second(.d(b), .q({lhs.addr,rhs.addr}));
+          assign x = lhs;
+          assign y = rhs;
+        endmodule";
+    fn check<B: crate::backend::SimBackend>(mut sim: crate::Simulator<B>) {
+        let [a, b, x, y] = ["a", "b", "x", "y"].map(|name| sim.signal(name));
+        for (first, second, expected) in [
+            (0x95u8, 0xf1u8, [0x9eu8, 0xa3u8]),
+            (0x6a, 0x3e, [0x67, 0x5c]),
+        ] {
+            sim.modify(|io| {
+                io.set(a, first);
+                io.set(b, second);
+            })
+            .unwrap();
+            assert_eq!([x, y].map(|s| sim.get_as::<u8>(s)), expected);
+        }
+        sim.modify(|io| {
+            io.set_four_state(a, 3u8.into(), 0xf0u8.into());
+            io.set_four_state(b, 0u8.into(), 0xf0u8.into());
+        })
+        .unwrap();
+        assert_eq!(sim.get_four_state(x).1, BigUint::from(0xfeu8));
+        assert_eq!(sim.get_four_state(y).1, BigUint::from(0x80u8));
+    }
+    let make = || {
+        crate::Simulator::from_sv_sources(vec![(source, std::path::Path::new("packet.sv"))], "Top")
+            .four_state(true)
+    };
+    let sim = make().build_interpreter().unwrap();
+    assert!(sim.backend.direct.is_some());
+    check(sim);
+    #[cfg(hotspot_jit)]
+    {
+        let sim = make().build_tiered().unwrap();
+        assert!(sim.backend.is_direct());
+        check(sim);
+    }
+}
+
+#[test]
 fn direct_sv_joins_disjoint_struct_fields_with_separate_outputs() {
     let source = "module Link(input logic [7:0] a, b, input logic valid, can_take,
             output logic [9:0] bus, output logic [7:0] forwarded, output logic ok);

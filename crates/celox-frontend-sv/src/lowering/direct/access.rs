@@ -183,10 +183,11 @@ fn simplify_array_address(expr: &mut Expr) {
 // A concatenation can drive both the carry and the low bits of a sum.
 // Expose its independent destinations so the planner can group each part
 // with the other stores to the same signal. Keep a single evaluation when
-// any output is read, a destination repeats or an expression has effects.
+// any output is read, writes overlap or an expression has effects.
 pub(super) fn independent_parts(parts: &[Stmt]) -> bool {
     let mut outputs = HashSet::default();
     let mut partial = false;
+    let mut repeated = false;
     for part in parts {
         let (dest, rhs) = match part {
             Stmt::Assign(dest, rhs) => (*dest, rhs),
@@ -197,11 +198,12 @@ pub(super) fn independent_parts(parts: &[Stmt]) -> bool {
             }
             _ => return false,
         };
-        if !outputs.insert(dest) || !stateful::pure(rhs) {
+        repeated |= !outputs.insert(dest);
+        if !stateful::pure(rhs) {
             return false;
         }
     }
-    if !partial || outputs.len() < 2 {
+    if !partial || parts.len() < 2 || (repeated && !disjoint_parts(parts)) {
         return false;
     }
     let mut feedback = false;
@@ -209,6 +211,34 @@ pub(super) fn independent_parts(parts: &[Stmt]) -> bool {
         part.visit(&mut |i| feedback |= outputs.contains(&i), &mut |_| {});
     }
     !feedback
+}
+
+// A port concatenation may interleave fields of several packed structures.
+// Check the static ranges only when a destination occurs more than once.
+fn disjoint_parts(parts: &[Stmt]) -> bool {
+    let mut ranges = Vec::with_capacity(parts.len());
+    for part in parts {
+        match part {
+            Stmt::Assign(dest, _) => ranges.push((*dest, 0, usize::MAX)),
+            Stmt::Store(dest, pos, width, _) => {
+                let Op::Const(offset, _) = &pos.op else {
+                    return false;
+                };
+                let Ok(start) = usize::try_from(offset) else {
+                    return false;
+                };
+                let Some(end) = start.checked_add(*width) else {
+                    return false;
+                };
+                ranges.push((*dest, start, end));
+            }
+            _ => return false,
+        }
+    }
+    ranges.sort_unstable();
+    ranges
+        .array_windows()
+        .all(|[(a, _, end), (b, start, _)]| a != b || end <= start)
 }
 
 fn select(value: Expr, lsb: usize, width: usize) -> Expr {
@@ -877,6 +907,31 @@ pub(in crate::lowering) fn capture_bound(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_concat_targets_require_disjoint_independent_ranges() {
+        let store = |dst, offset| Stmt::Store(dst, number(offset, 32), 3, number(5, 3));
+        let read = |i| Expr {
+            op: Op::Read(i),
+            ..number(0, 3)
+        };
+        let safe = |last| independent_parts(&[store(1, 4), store(2, 4), store(1, 10), last]);
+        assert!(safe(store(1, 7)));
+        assert!(!safe(store(1, 6)));
+        assert!(!safe(store(1, 8)));
+        assert!(!safe(Stmt::Assign(1, number(0, 16))));
+        assert!(!safe(Stmt::Store(
+            1,
+            Expr {
+                op: Op::Const(7u8.into(), 1u8.into()),
+                ..number(0, 8)
+            },
+            3,
+            number(1, 3)
+        )));
+        assert!(!safe(Stmt::Store(1, read(3), 3, number(0, 3))));
+        assert!(!safe(Stmt::Store(1, number(0, 8), 3, read(2))));
+    }
 
     #[test]
     fn select_position_folds_only_known_nonzero_divisors() {
