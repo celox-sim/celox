@@ -3,6 +3,34 @@ use std::{fmt::Write, path::Path};
 use super::*;
 
 #[test]
+fn indexed_members_clear_only_the_next_parameter_in_declaration_order() {
+    let mut env: ConstEnv = (0..128).map(|i| (format!("item_{i}"), i)).collect();
+    let names = ["cfg", "pkg::cfg", "absent", "pkg::cfg"];
+    for name in ["cfg", "pkg::cfg", "other::cfg"] {
+        env.insert(parameter_members_marker(name), 1);
+        env.insert(parameter_member_type_marker(name, "x.y"), 514);
+        env.insert(parameter_member_chunk_marker(name, "x.y", 2), 1);
+        env.insert(dimensions::parameter_member_mask_marker(name, "x.y", 2), 1);
+    }
+    env.insert(parameter_member_chunk_marker("absent", "x", 0), 3);
+    let mut expected = env.clone();
+    let mut pending = member_shadows(&env, names.into_iter());
+    assert_eq!(pending.len(), 2);
+    for name in names {
+        clear_member_shadow(&mut env, &mut pending, name);
+        clear_binding(&mut env, name, 0);
+        clear_binding(&mut expected, name, 0);
+        assert_eq!(env, expected);
+        // Rebinding the same name must clear the new paths as well.
+        for table in [&mut env, &mut expected] {
+            table.insert(parameter_members_marker(name), 1);
+            table.insert(parameter_member_type_marker(name, "next"), 20);
+        }
+    }
+    assert!(pending.is_empty());
+}
+
+#[test]
 fn clearing_a_prefix_matches_individual_binding_removal() {
     let mut base: ConstEnv = (0..128).map(|i| (format!("keep_{i}"), i)).collect();
     for name in ["cfg", "pkg::cfg", "other::cfg", "x"] {
