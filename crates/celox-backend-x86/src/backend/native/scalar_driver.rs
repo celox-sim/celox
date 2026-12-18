@@ -227,6 +227,7 @@ fn emit_packed(
             a.shr(edx, 8)?;
             a.or(eax, edx)?;
         }
+        _ if out.width == 1 && gate_chain(ops) => emit_gate_chain(a, ops)?,
         [Constant(data, unknown)] => {
             let packed = (data & mask) | ((unknown & mask) << bits);
             if packed == 0 {
@@ -244,6 +245,72 @@ fn emit_packed(
         }
     }
     Ok(())
+}
+
+// r11 holds the scheduler's pending word, including across inline assignments.
+const GATE_REGS: [AsmRegister32; 7] = [eax, ecx, edx, esi, r8d, r9d, r10d];
+
+// valid() has already checked stack balance and the extent of each load.
+// A plain read must retain Z. Every tree admitted here applies at least
+// one AND or OR, which converts an undetermined result to X.
+fn gate_chain(ops: &[Operation]) -> bool {
+    use Operation::*;
+    let mut depth = 0;
+    let mut gate = false;
+    for (i, op) in ops.iter().enumerate() {
+        match op {
+            Read(_, 1, 0..=7) if matches!(ops.get(i + 1), Some(Truncate(1))) => {}
+            Truncate(1) => {}
+            Invert | Not if i >= 2 && matches!(ops[i - 2], Read(..)) => {}
+            Save if depth + 1 < GATE_REGS.len() => depth += 1,
+            And | Or if depth != 0 => {
+                depth -= 1;
+                gate = true;
+            }
+            _ => return false,
+        }
+    }
+    gate && depth == 0
+}
+
+fn emit_gate_chain(a: &mut CodeAssembler, ops: &[Operation]) -> Result<(), IcedError> {
+    use Operation::*;
+    let mut depth = 0;
+    for (i, op) in ops.iter().enumerate() {
+        let reg = GATE_REGS[depth];
+        match *op {
+            Read(offset, _, shift) => {
+                a.movzx(reg, word_ptr(rdi + offset))?;
+                if shift != 0 {
+                    a.shr(reg, u32::from(shift))?;
+                }
+                a.and(reg, 0x101u32)?;
+                if matches!(ops.get(i + 2), Some(Invert | Not)) {
+                    a.xor(reg, 1u32)?;
+                }
+                // Encode definite and possible one in bits 31 and 30.
+                // For inputs 0, 1, 0x100, 0x101 the high bytes of the
+                // product are 00, ff, 60, 5f. AND/OR propagate both
+                // bounds with a single instruction per gate.
+                a.imul_3(reg, reg, 0xff60_0000u32 as i32)?;
+            }
+            Save => depth += 1,
+            And | Or => {
+                depth -= 1;
+                if matches!(op, And) {
+                    a.and(GATE_REGS[depth], reg)?;
+                } else {
+                    a.or(GATE_REGS[depth], reg)?;
+                }
+            }
+            Truncate(_) | Invert | Not => {}
+            _ => unreachable!("validated gate expression"),
+        }
+    }
+    // After masking, 00 -> 0, 01 -> 0x101 (X), 11 -> 1.
+    a.shr(eax, 30)?;
+    a.imul_3(eax, eax, 0x181i32)?;
+    a.and(eax, 0x101u32)
 }
 
 fn emit_truncated(a: &mut CodeAssembler, ops: &[Operation], width: u8) -> Result<(), IcedError> {
@@ -624,6 +691,85 @@ mod tests {
             mask: num_bigint::BigUint::from_bytes_le(&data[bytes..2 * bytes]),
         }
     }
+    #[test]
+    fn gate_chains_pack_known_unknown_and_floating_inputs() {
+        let out = Output {
+            offset: 48,
+            width: 1,
+            four_state: true,
+            changes: None,
+            rises: None,
+            falls: None,
+        };
+        for shift in [0, 3, 7] {
+            let gate = [
+                Read(0, 1, shift),
+                Truncate(1),
+                Save,
+                Read(8, 1, shift),
+                Truncate(1),
+                Not,
+                Save,
+                Read(16, 1, shift),
+                Truncate(1),
+                Or,
+                And,
+                Save,
+                Read(24, 1, shift),
+                Truncate(1),
+                Invert,
+                Truncate(1),
+                Or,
+            ];
+            assert!(gate_chain(&gate));
+            let code = compile_to(&gate, out, 64).unwrap();
+            for bits in 0..256u64 {
+                let lane = |i: usize| ((bits >> (2 * i)) & 1, (bits >> (2 * i + 1)) & 1);
+                let mut words = [0xaaaa_aaaa_aaaa_aaaau64; 8];
+                for (i, w) in words[..4].iter_mut().enumerate() {
+                    let (payload, mask) = lane(i);
+                    // No assumptions about padding or adjacent state.
+                    *w = !(0x101u64 << shift) | ((payload | (mask << 8)) << shift);
+                }
+                let read = |i, negate| {
+                    let (payload, mask) = lane(i);
+                    value(
+                        if negate {
+                            (payload ^ 1) | mask
+                        } else {
+                            payload
+                        },
+                        mask,
+                    )
+                };
+                let op = |binary, left, right| {
+                    alu_binary(&binary, &left, &right, 1, 1, 1, false, true).unwrap()
+                };
+                let pair = op(B::Or, read(1, true), read(2, false));
+                let group = op(B::And, read(0, false), pair);
+                let expected = op(B::Or, group, read(3, true));
+                assert_eq!(run(&code, words, 1), expected, "{bits} shift {shift}");
+            }
+        }
+        assert!(!gate_chain(&[Read(0, 1, 0), Truncate(1)]));
+        assert!(!gate_chain(&[
+            Read(0, 2, 0),
+            Truncate(1),
+            Save,
+            Read(4, 1, 0),
+            Truncate(1),
+            And
+        ]));
+        let mut deep = Vec::new();
+        for _ in 0..GATE_REGS.len() {
+            deep.extend([Read(0, 1, 0), Truncate(1), Save]);
+        }
+        deep.extend([Read(8, 1, 0), Truncate(1)]);
+        deep.extend([And; GATE_REGS.len()]);
+        assert!(!gate_chain(&deep));
+        assert!(compile_to(&deep, out, 64).is_some());
+    }
+
     #[test]
     fn packed_copies_keep_padding_and_neighboring_lanes_out_of_both_planes() {
         for width in 1..=32u8 {
