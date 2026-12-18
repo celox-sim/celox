@@ -868,6 +868,15 @@
 * fix(release): search far enough to include breaking changes in both release trains by @tignear in https://github.com/celox-sim/celox/pull/6095
 * chore(deps): update dependency @playwright/test to v1.66.0 by @renovate[bot] in https://github.com/celox-sim/celox/pull/6101
 * chore(master): release aplite 0.2.0 by @celox-bot[bot] in https://github.com/celox-sim/celox/pull/5569
+* perf(sv): reuse fixed generated array comparisons and muxes by @tignear in https://github.com/celox-sim/celox/pull/6100
+* perf(sv): reuse self-contained numeric parameters across elaboration passes by @tignear in https://github.com/celox-sim/celox/pull/6103
+* perf(sv): reuse closed module parameters during generate elaboration by @tignear in https://github.com/celox-sim/celox/pull/6108
+* chore(deps): update tokio-tracing monorepo by @renovate[bot] in https://github.com/celox-sim/celox/pull/6106
+* fix(interp): load integral associative memories in direct plans by @tignear in https://github.com/celox-sim/celox/pull/6110
+* fix(jit): run ordered scheduling and sparse drivers on AArch64 by @tignear in https://github.com/celox-sim/celox/pull/6112
+* fix(arm64): preserve unsigned comparisons with immediate zero by @tignear in https://github.com/celox-sim/celox/pull/6118
+* chore(deps): update rust crate imbl to v7.1.0 by @renovate[bot] in https://github.com/celox-sim/celox/pull/6117
+* fix(arm64): sign extend guarded comparison operands by @tignear in https://github.com/celox-sim/celox/pull/6119
 
 
 **Full Changelog**: https://github.com/celox-sim/celox/compare/v0.15.0...v0.16.0
