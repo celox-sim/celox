@@ -945,6 +945,34 @@ fn optimized_array_address_arithmetic_executes_with_wrapping_and_narrow_inputs()
 }
 
 #[test]
+fn straight_line_facts_need_no_dependency_graph() {
+    let mut vregs = VRegAllocator::new();
+    for _ in 0..128 {
+        vregs.alloc();
+    }
+    let mut func = MFunction::new(vregs, vec![SpillDesc::transient(); 128]);
+    let mut block = MBlock::new(BlockId(0));
+    // Register numbers need not follow the order of definitions.
+    block.push(MInst::LoadImm {
+        dst: VReg(127),
+        value: 1,
+    });
+    for index in (0..127).rev() {
+        block.push(MInst::AddImm {
+            dst: VReg(index),
+            src: VReg(index + 1),
+            imm: 1,
+        });
+    }
+    block.push(MInst::Return);
+    func.push_block(block);
+    let mut facts = vec![KnownBits::default(); 128];
+    assert!(propagate_in_order(&func, &mut facts).is_empty());
+    assert_eq!(facts[0].value(), Some(128));
+    assert_eq!(analyze(&func), facts);
+}
+
+#[test]
 fn folds_fixed_offset_bits_across_blocks_but_keeps_distinct_phi_inputs() {
     let mut vregs = VRegAllocator::new();
     for _ in 0..8 {
@@ -1005,6 +1033,9 @@ fn folds_fixed_offset_bits_across_blocks_but_keeps_distinct_phi_inputs() {
     for block in [entry, exit, left, right] {
         func.push_block(block);
     }
+    let mut initial = vec![KnownBits::default(); func.vregs.count() as usize];
+    assert_eq!(propagate_in_order(&func, &mut initial), [VReg(4), VReg(5)]);
+    assert_eq!(initial[7].value(), None);
     let facts = analyze(&func);
     assert_eq!(facts[4].value(), Some(3));
     assert_eq!(facts[6].value(), None);

@@ -68,6 +68,13 @@ pub(super) fn step(
 /// A zero-based, unit-step phi cannot reach its limit on a backedge guarded by
 /// `next != limit`. Seed that inductive invariant before the bit-fact solve.
 pub(super) fn index_zeros(func: &MFunction) -> Vec<(VReg, u64)> {
+    if !func
+        .blocks
+        .iter()
+        .any(|block| block.phis.iter().any(|phi| phi.sources.len() == 2))
+    {
+        return Vec::new();
+    }
     let mut definitions = vec![None; func.vregs.count() as usize];
     let positions = func
         .blocks
