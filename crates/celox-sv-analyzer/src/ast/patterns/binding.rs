@@ -374,7 +374,7 @@ fn select<'a>(
         unpacked: Vec::new(),
         signed: false,
         is_2state: shape.is_2state,
-        members: Vec::new(),
+        members: Default::default(),
         signed_element_depth: None,
     })));
     let items = indexed_items(

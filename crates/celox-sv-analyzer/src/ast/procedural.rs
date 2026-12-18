@@ -763,7 +763,7 @@ pub(super) fn int_type() -> Type {
             ConstExpr::Literal("0".to_string()),
         )],
         unpacked_ranges: Vec::new(),
-        members: Vec::new(),
+        members: Default::default(),
         signed_element_depth: None,
         keyword: type_names::Keyword::new("int"),
     })

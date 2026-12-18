@@ -492,7 +492,7 @@ fn extend_variable_dimensions_from_markers(
                 .into_iter()
                 .map(|range| UnpackedRange::new(range.left, range.right))
                 .collect(),
-            members: Vec::new(),
+            members: Default::default(),
             signed_element_depth: None,
             keyword: type_names::Keyword::default(),
         });

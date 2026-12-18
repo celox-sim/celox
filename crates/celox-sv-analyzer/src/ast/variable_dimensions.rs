@@ -504,7 +504,7 @@ pub(super) struct VariableShape {
     pub(super) unpacked: Vec<UnpackedDimension>,
     pub(super) signed: bool,
     pub(super) is_2state: bool,
-    pub(super) members: Vec<packed_structs::PackedMember>,
+    pub(super) members: packed_structs::Members,
     /// See [`Type::signed_element_depth`].
     pub(super) signed_element_depth: Option<usize>,
     /// The declared type of the variable (see [`type_names::Declared`]).
