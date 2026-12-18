@@ -557,19 +557,27 @@ fn pure_sample(e: &Expr) -> bool {
 // Combining domains must not move a visible action, a blocking update,
 // or an evaluation with side effects past another process.
 pub(super) fn pure_sample_count(stmt: &Stmt) -> Option<usize> {
+    pure_store_count(stmt, false)
+}
+
+// In combinational blocks, Blocking marks private locals, including
+// the iterators of unrolled loops. Inspect their expressions for effects.
+pub(super) fn pure_comb_block(stmt: &Stmt) -> bool {
+    pure_store_count(stmt, true).is_some()
+}
+
+fn pure_store_count(stmt: &Stmt, allow_locals: bool) -> Option<usize> {
+    let count = |stmt: &Stmt| pure_store_count(stmt, allow_locals);
     match stmt {
         Stmt::Assign(_, e) if pure_sample(e) => Some(1),
         Stmt::Store(_, pos, _, e) if pure_sample(pos) && pure_sample(e) => {
             Some(1 + usize::from(!matches!(pos.op, Op::Const(..))))
         }
-        Stmt::Block(body) | Stmt::Parallel(body) => body.iter().map(pure_sample_count).sum(),
-        Stmt::If(c, a, b) if pure_sample(c) => Some(
-            1 + a
-                .iter()
-                .chain(b)
-                .map(pure_sample_count)
-                .sum::<Option<usize>>()?,
-        ),
+        Stmt::Blocking(local) if allow_locals => count(local),
+        Stmt::Block(body) | Stmt::Parallel(body) => body.iter().map(count).sum(),
+        Stmt::If(c, a, b) if pure_sample(c) => {
+            Some(1 + a.iter().chain(b).map(count).sum::<Option<usize>>()?)
+        }
         _ => None,
     }
 }
