@@ -311,9 +311,38 @@ pub(crate) struct Units {
     scalar_edges: usize,
     paired: HashMap<usize, Arc<Vec<AbsoluteAddr>>>,
     services: std::collections::BTreeMap<EntryKey, Arc<Services>>,
-    groups: std::collections::BTreeMap<EntryKey, Vec<Unit>>,
+    groups: std::collections::BTreeMap<EntryKey, DirectGroup>,
+    shared_inputs: Option<Arc<LaidOutProgram>>,
     schedule: Option<Box<Schedule>>,
     pending_scheduler: Option<Arc<LaidOutProgram>>,
+}
+
+// A dense direct plan and its independent entry points use the same
+// inputs. Keep one copy until the compiler has finished with the plan.
+#[derive(Clone)]
+enum DirectGroup {
+    Owned(Vec<Unit>),
+    Observe,
+    Event(AbsoluteAddr, UpdateEntry),
+}
+
+impl DirectGroup {
+    fn materialize(self, program: Option<&SirProgram>) -> Vec<Unit> {
+        match self {
+            Self::Owned(units) => units,
+            Self::Observe => program
+                .expect("scheduled observation")
+                .updates
+                .observe
+                .clone(),
+            Self::Event(signal, phase) => program
+                .expect("scheduled event")
+                .updates
+                .at(&signal, phase)
+                .expect("event input")
+                .clone(),
+        }
+    }
 }
 
 // Static root procedures can keep their private slots in the image. A
@@ -2010,9 +2039,20 @@ impl Job {
             Some(EntryKey::EvalOnly(id) | EntryKey::EvalApply(id)) => Some(id),
             _ => None,
         };
+        // Aliases that project onto the same address have independent
+        // entry points even though the schedule has one canonical body.
+        let mut seen = crate::HashSet::default();
+        let share = complete
+            && runtime
+                .design
+                .events
+                .ordered_events
+                .iter()
+                .all(|&addr| seen.insert(addr));
         for id in range(event, self.domains.len()) {
             let domain = &self.domains[id];
             if cancel.is_cancelled() {
+                units.detach_groups(&mut sir);
                 return units;
             }
             let event = runtime.design.events.ordered_events[id];
@@ -2027,30 +2067,51 @@ impl Job {
             };
             let needs_transition = transition.is_none();
             if let Some(body) = transition {
+                if !matches!(selected, Some(EntryKey::EvalApply(_)))
+                    && let Some(slots) = self.source.shadows.get(id)
+                    && let Some(sample) = compiler().edge(id, domain, UpdateEntry::Sample)
+                    && let Some(publish) = compiler().edge(id, domain, UpdateEntry::Publish)
+                    && ((!sample.is_empty() && !publish.is_empty() && !slots.is_empty())
+                        || domain.is_empty())
+                {
+                    let paired = !sample.is_empty() && !publish.is_empty() && !slots.is_empty();
+                    if paired {
+                        units.paired.insert(id, Arc::new(slots.clone()));
+                    }
+                    for (key, entry, group, standalone) in [
+                        (EntryKey::EvalApply(id), UpdateEntry::Transition, body, true),
+                        (EntryKey::EvalOnly(id), UpdateEntry::Sample, sample, paired),
+                        (EntryKey::Apply(id), UpdateEntry::Publish, publish, paired),
+                    ] {
+                        if complete {
+                            if standalone && !group.is_empty() {
+                                units.groups.insert(
+                                    key,
+                                    if share {
+                                        DirectGroup::Event(event, entry)
+                                    } else {
+                                        DirectGroup::Owned(group.clone())
+                                    },
+                                );
+                            }
+                            sir.updates
+                                .events
+                                .entry(event)
+                                .or_default()
+                                .set(entry, group);
+                        } else if standalone && !group.is_empty() {
+                            units.groups.insert(key, DirectGroup::Owned(group));
+                        }
+                    }
+                    continue;
+                }
                 if !body.is_empty() {
-                    units.groups.insert(EntryKey::EvalApply(id), body.clone());
+                    units
+                        .groups
+                        .insert(EntryKey::EvalApply(id), DirectGroup::Owned(body));
                 }
                 if matches!(selected, Some(EntryKey::EvalApply(_))) {
                     continue;
-                }
-                if let Some(slots) = self.source.shadows.get(id)
-                    && let Some(sample) = compiler().edge(id, domain, UpdateEntry::Sample)
-                    && let Some(publish) = compiler().edge(id, domain, UpdateEntry::Publish)
-                {
-                    if !sample.is_empty() && !publish.is_empty() && !slots.is_empty() {
-                        units.paired.insert(id, Arc::new(slots.clone()));
-                        units.groups.insert(EntryKey::EvalOnly(id), sample.clone());
-                        units.groups.insert(EntryKey::Apply(id), publish.clone());
-                    }
-                    if complete {
-                        let entries = sir.updates.events.entry(event).or_default();
-                        entries.set(UpdateEntry::Transition, body);
-                        entries.set(UpdateEntry::Sample, sample);
-                        entries.set(UpdateEntry::Publish, publish);
-                    }
-                    if units.paired.contains_key(&id) || domain.is_empty() {
-                        continue;
-                    }
                 }
             }
             complete = false;
@@ -2076,13 +2137,15 @@ impl Job {
         };
         for id in range(process, self.kernels.len()) {
             if cancel.is_cancelled() {
+                units.detach_groups(&mut sir);
                 return units;
             }
             if let Some(unit) = compiler().process(id, &self.kernels, &schema.processes[id], schema)
             {
-                units
-                    .groups
-                    .insert(EntryKey::Process(id), vec![unit.clone()]);
+                units.groups.insert(
+                    EntryKey::Process(id),
+                    DirectGroup::Owned(vec![unit.clone()]),
+                );
                 sir.processes.push(unit);
             } else {
                 // Preserve ordinals. Only this kernel needs the private
@@ -2109,9 +2172,7 @@ impl Job {
             units.link(EntryKey::Process(self.kernels.len() + index), c);
         }
         if !self.comb.is_empty() && !sir.updates.observe.is_empty() {
-            units
-                .groups
-                .insert(EntryKey::Comb, sir.updates.observe.clone());
+            units.groups.insert(EntryKey::Comb, DirectGroup::Observe);
         }
         if complete && !cancel.is_cancelled() {
             let mut laid_out = LaidOutProgram::from_layout(sir, runtime.clone(), layout.clone());
@@ -2126,8 +2187,14 @@ impl Job {
                     &runtime.design,
                     &runtime.runtime_schema,
                 )));
-                units.pending_scheduler = Some(Arc::new(laid_out));
+                let shared = Arc::new(laid_out);
+                units.shared_inputs = Some(shared.clone());
+                units.pending_scheduler = Some(shared);
+            } else {
+                units.detach_groups(&mut laid_out.sir);
             }
+        } else {
+            units.detach_groups(&mut sir);
         }
         units
     }
@@ -2212,6 +2279,30 @@ impl Eval<'_> {
 }
 
 impl Units {
+    fn submit(&mut self, key: EntryKey, runtime: &mut HotspotRuntime) {
+        runtime.submit_direct(key, &mut self.groups, |group| {
+            group.materialize(self.shared_inputs.as_ref().map(|program| &program.sir))
+        });
+    }
+
+    // If there is no scheduler, or compilation has released its last
+    // reference, ordinary entries can own their inputs outright.
+    fn detach_groups(&mut self, sir: &mut SirProgram) {
+        for group in self.groups.values_mut() {
+            let owned = match group {
+                DirectGroup::Owned(_) => continue,
+                DirectGroup::Observe => std::mem::take(&mut sir.updates.observe),
+                DirectGroup::Event(signal, entry) => sir
+                    .updates
+                    .events
+                    .get_mut(signal)
+                    .and_then(|entries| entries.take(*entry))
+                    .expect("scheduled event"),
+            };
+            *group = DirectGroup::Owned(owned);
+        }
+    }
+
     fn request(&mut self, key: EntryKey, runtime: &mut HotspotRuntime) {
         let Some(sparse) = &mut self.sparse else {
             return;
@@ -2255,6 +2346,27 @@ impl Units {
         {
             runtime.start_scheduler(&scheduler);
         }
+        // Reclaim the scheduler metadata when this is the last owner,
+        // moving any still unrequested groups out without a copy.
+        if self
+            .shared_inputs
+            .as_ref()
+            .is_some_and(|p| Arc::strong_count(p) == 1)
+        {
+            self.release_inputs();
+        }
+    }
+
+    #[inline(never)]
+    fn release_inputs(&mut self) {
+        let Some(mut shared) = self.shared_inputs.take() else {
+            return;
+        };
+        if let Some(program) = Arc::get_mut(&mut shared) {
+            self.detach_groups(&mut program.sir);
+        } else {
+            self.shared_inputs = Some(shared);
+        }
     }
 
     fn install_ready(&mut self) {
@@ -2276,6 +2388,7 @@ impl Units {
         self.services.extend(plan.services);
         if plan.pending_scheduler.is_some() {
             self.schedule = plan.schedule;
+            self.shared_inputs = plan.shared_inputs;
             self.pending_scheduler = plan.pending_scheduler;
         }
     }
@@ -2292,7 +2405,7 @@ impl Units {
         if group.is_empty() {
             return;
         }
-        self.groups.insert(key, group);
+        self.groups.insert(key, DirectGroup::Owned(group));
         self.services.insert(
             key,
             Arc::new(Services::new(c.services.unwrap(), c.source.service_slot)),
@@ -2956,7 +3069,7 @@ impl InterpBackend {
             let [sample, publish] = match runtime.prepare_edge(id, size) {
                 Ok(pair) => pair,
                 Err(missing) => {
-                    runtime.submit_direct(missing, &mut units.groups);
+                    units.submit(missing, runtime);
                     return None;
                 }
             };
@@ -3013,13 +3126,81 @@ impl InterpBackend {
             return Some(result);
         }
         units.request(key, runtime);
-        runtime.submit_direct(key, &mut units.groups);
+        units.submit(key, runtime);
         None
     }
 }
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn scheduled_inputs_move_to_unused_entries_without_reallocating() {
+        use super::{AbsoluteAddr, DirectGroup, EntryKey, SirProgram, Units, UpdateEntry};
+        use celox_sir::{SIRBuilder, SIRInstruction, SIRValue};
+        let mut builder = SIRBuilder::new();
+        let dst = builder.alloc_bit(8, false);
+        builder.emit(SIRInstruction::Imm(dst, SIRValue::new(42u8)));
+        let unit = builder.flush_eu().unwrap();
+        let signal = AbsoluteAddr {
+            instance_id: celox_design::InstanceId(0),
+            var_id: celox_design::StateObjectId(1),
+        };
+        let mut inputs = SirProgram {
+            updates: Default::default(),
+            processes: Vec::new(),
+            functions: Vec::new(),
+            parallel: None,
+        };
+        inputs.updates.observe = vec![unit.clone()];
+        let observe = inputs.updates.observe.as_ptr();
+        let mut units = Units::default();
+        units.groups.insert(EntryKey::Comb, DirectGroup::Observe);
+        let sample = vec![unit.clone(), unit.clone()];
+        let sample_ptr = sample.as_ptr();
+        let event = inputs.updates.events.entry(signal).or_default();
+        event.set(UpdateEntry::Sample, sample);
+        event.set(UpdateEntry::Publish, vec![unit.clone()]);
+        let publish = event.entry(UpdateEntry::Publish).unwrap().as_ptr();
+        units.groups.insert(
+            EntryKey::EvalOnly(0),
+            DirectGroup::Event(signal, UpdateEntry::Sample),
+        );
+        units.groups.insert(
+            EntryKey::Apply(0),
+            DirectGroup::Event(signal, UpdateEntry::Publish),
+        );
+        units
+            .groups
+            .insert(EntryKey::Process(0), DirectGroup::Owned(vec![unit]));
+        // A demanded standalone group remains independent of a worker
+        // that could still be reading the same input.
+        let copy = units
+            .groups
+            .remove(&EntryKey::Apply(0))
+            .unwrap()
+            .materialize(Some(&inputs));
+        assert_eq!(copy.len(), 1);
+        assert_ne!(copy.as_ptr(), publish);
+        units.detach_groups(&mut inputs);
+        assert!(inputs.updates.observe.is_empty());
+        assert!(inputs.updates.at(&signal, UpdateEntry::Sample).is_none());
+        assert_eq!(
+            inputs
+                .updates
+                .at(&signal, UpdateEntry::Publish)
+                .unwrap()
+                .as_ptr(),
+            publish
+        );
+        let mut take = |key| units.groups.remove(&key).unwrap().materialize(None);
+        let moved_observe = take(EntryKey::Comb);
+        assert_eq!(moved_observe.as_ptr(), observe);
+        let moved_sample = take(EntryKey::EvalOnly(0));
+        assert_eq!(moved_sample.as_ptr(), sample_ptr);
+        assert_eq!(take(EntryKey::Process(0)).len(), 1);
+    }
+
     use super::{account_comb_pass, comb_warmup};
 
     #[test]
