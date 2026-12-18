@@ -641,7 +641,7 @@ fn allocate_optimizing(
         normalized_cfg,
         next_use,
         planning_recipes,
-        &allocation_constraints,
+        allocation_constraints,
         trace,
         timing,
         verify,

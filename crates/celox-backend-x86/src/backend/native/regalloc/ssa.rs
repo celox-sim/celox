@@ -22,7 +22,7 @@ pub(super) fn allocate(
     cfg: &NormalizedCfg,
     next_use: NextUseAnalysis,
     planning_recipes: PlanningRecipes,
-    constraints: &super::constraints::ConstraintModel,
+    constraints: super::constraints::ConstraintModel,
     trace: Option<&mut super::RegallocTrace>,
     timing: bool,
     verify: bool,
@@ -46,7 +46,7 @@ pub(super) fn allocate(
         &next_use,
         &planning_recipes,
         register_count,
-        constraints,
+        &constraints,
     )
     .map_err(|error| {
         super::RegallocError::new(
@@ -60,7 +60,7 @@ pub(super) fn allocate(
     })?;
     // Scheduling has consumed these analyses. Do not retain their potentially
     // huge CFG/value tables while constructing stack-home liveness and unions.
-    drop((next_use, planning_recipes));
+    drop((next_use, planning_recipes, constraints));
     if let Some(trace) = trace {
         trace.mir_after_scheduling = func.to_string();
     }
@@ -236,6 +236,7 @@ pub(super) fn allocate(
     }
     checkpoint()?;
 
+    drop(requested_points);
     let phase = timing.then(crate::timing::now);
     let reconstruction = super::reconstruct::reconstruct_with_spill_budget(
         func,
@@ -256,6 +257,9 @@ pub(super) fn allocate(
             error.message,
         )
     })?;
+    // The reconstructed MIR owns the inserted loads and stores. Release
+    // the plan before building another instruction table for coloring.
+    drop((plan, reload_recipes));
     if let Some(start) = phase {
         tracing::debug!(
             "[regalloc-timing] ssa reconstruct vregs={} insts={} frame={} shared_reload_blocks={} elapsed={:?}",
@@ -314,14 +318,11 @@ pub(super) fn allocate(
                 error.message,
             )
         })?;
-    }
-
-    let inserted_state_writes = reconstruction
-        .state_stores
-        .iter()
-        .map(|store| (store.block, store.write_ordinal))
-        .collect::<Vec<_>>();
-    if verify {
+        let inserted_state_writes = reconstruction
+            .state_stores
+            .iter()
+            .map(|store| (store.block, store.write_ordinal))
+            .collect::<Vec<_>>();
         super::reload::verify_expected_materialized_reloads_after_state_spills(
             func,
             cfg,
@@ -333,6 +334,9 @@ pub(super) fn allocate(
             super::reload_recipe_error("spill-planner reload-recipe verification", error)
         })?;
     }
+
+    let spill_frame_size = reconstruction.frame_size;
+    drop(reconstruction);
 
     // Prove the spill result itself fits the machine before Perm boundaries
     // introduce fresh representatives.  This keeps pressure correctness
@@ -422,7 +426,7 @@ pub(super) fn allocate(
 
     Ok(Allocation {
         assignment: coloring.assignment,
-        spill_frame_size: reconstruction.frame_size,
+        spill_frame_size,
     })
 }
 
