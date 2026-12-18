@@ -1158,26 +1158,69 @@ fn simplify_cfg(func: &mut MFunction) {
 /// Only moves instructions that have no side effects and whose operands
 /// don't depend on intervening instructions.
 fn sink_loads(func: &mut MFunction) {
+    const WINDOW: usize = 4;
+    let materialization = |inst: &MInst| match inst {
+        MInst::LoadImm { dst, .. } | MInst::LoadConstantTableAddr { dst, .. } => Some(*dst),
+        _ => None,
+    };
+    let mut users = Vec::new();
+    let mut previous = Vec::new();
+    // Block-relative lookups only see positions recorded in this block.
+    let mut base = 1;
     for block in &mut func.blocks {
-        // Walk definitions backwards and find each target in the current
-        // instruction sequence. Pre-computing all target indices is incorrect:
-        // moving one definition changes the target index of another definition
-        // and can place it after its use.
-        for from in (0..block.insts.len()).rev() {
-            let dst = match block.insts[from] {
-                MInst::LoadImm { dst, .. } | MInst::LoadConstantTableAddr { dst, .. } => dst,
-                _ => continue,
-            };
-            let Some(use_pos) = block.insts[from + 1..]
-                .iter()
-                .position(|inst| inst.uses().contains(&dst))
-                .map(|relative| from + 1 + relative)
-            else {
-                continue;
-            };
-            if use_pos > from + 4 {
-                let inst = block.insts.remove(from);
-                block.insts.insert(use_pos - 1, inst);
+        let len = block.insts.len();
+        let Some(first) = block.insts[..len.saturating_sub(WINDOW + 1)]
+            .iter()
+            .position(|i| materialization(i).is_some())
+        else {
+            continue;
+        };
+        let insts = &mut block.insts[first..];
+        let n = insts.len();
+        users.resize(func.vregs.count() as usize, 0);
+        previous.resize(n + 1, 0);
+        let mut near = [n; WINDOW];
+        let mut front = n;
+        let mut changed = false;
+        // Only operand-free instructions move. Their first user stays
+        // fixed, so splice into the already ordered suffix in O(1).
+        for i in (0..n).rev() {
+            if let Some(dst) = materialization(&insts[i]) {
+                let pos = users[dst.0 as usize];
+                if pos >= base && !near.contains(&(pos - base)) {
+                    let target = pos - base;
+                    previous[i] = previous[target];
+                    previous[target] = i;
+                    changed = true;
+                    // Insertion strictly beyond the window cannot affect
+                    // the next four instructions seen by an earlier load.
+                    continue;
+                }
+            } else {
+                for source in insts[i].uses() {
+                    users[source.0 as usize] = base + i;
+                }
+            }
+            previous[front] = i;
+            front = i;
+            near.rotate_right(1);
+            near[0] = i;
+        }
+        base += n;
+        if !changed {
+            continue;
+        }
+        // Turn predecessor links into a source-to-destination permutation
+        // and apply it in place, without repeatedly shifting instructions.
+        let mut node = previous[n];
+        for dst in (0..n).rev() {
+            node = std::mem::replace(&mut previous[node], dst);
+        }
+        for i in 0..n {
+            while previous[i] != i {
+                let dst = previous[i];
+                insts.swap(i, dst);
+                previous.swap(i, dst);
             }
         }
     }
