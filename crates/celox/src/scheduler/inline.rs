@@ -385,21 +385,20 @@ impl Generator<'_> {
     /// The index of the callee equal to `unit`, added when there is none.
     pub(super) fn outlined_index(&mut self, unit: &Unit) -> u32 {
         let outlines = self.outlined.as_deref_mut().expect("callees");
-        match outlines
-            .callees
-            .iter()
-            .position(|previous| previous == unit)
-        {
-            Some(index) => index as u32,
-            None => self.add_callee(unit.clone()),
-        }
+        index_callee(
+            &mut outlines.callees,
+            &mut outlines.roles,
+            &self.program.sir.updates.observe,
+            unit,
+            &self.role,
+        )
     }
 
     /// Add `unit` to the callees, without looking for an equal one, and
     /// return its index. The generator must have callees ([`Self::outlined`]).
     pub(super) fn add_callee(&mut self, unit: Unit) -> u32 {
         let outlines = self.outlined.as_deref_mut().expect("callees");
-        outlines.callees.push(unit);
+        outlines.callees.push(Callee::Private(unit));
         outlines.roles.push(self.role.clone());
         (outlines.callees.len() - 1) as u32
     }
@@ -415,7 +414,8 @@ impl Generator<'_> {
 
     /// The callee `index` ([`Self::add_callee`]).
     pub(super) fn callee(&self, index: u32) -> &Unit {
-        &self.outlined.as_deref().expect("callees").callees[index as usize]
+        self.outlined.as_deref().expect("callees").callees[index as usize]
+            .get(&self.program.sir.updates.observe)
     }
 
     /// A copy of `unit` that sets the finish slot after every `$finish`

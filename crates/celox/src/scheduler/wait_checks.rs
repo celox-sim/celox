@@ -942,13 +942,14 @@ impl Plan {
         &self,
         program: &LaidOutProgram,
         unit: &mut Unit,
-        outlines: &mut Outlines,
+        wait_flags: &HashMap<(usize, usize), AbsoluteAddr>,
+        callees: &mut [Cow<'_, Unit>],
     ) {
         let shared = program.shared_storage();
         let home = |a| shared.get(&a).copied().unwrap_or(a);
         let mut watches: HashMap<_, BTreeSet<_>> = HashMap::default();
         let mut all = BTreeSet::new();
-        for (&(i, _), &flag) in &outlines.wait_flags {
+        for (&(i, _), &flag) in wait_flags {
             let wait = self.kernels[i].as_ref().unwrap().wait.as_ref().unwrap();
             all.insert(flag);
             for signal in wait
@@ -962,7 +963,7 @@ impl Plan {
         }
         let functions = &program.runtime.runtime_schema.extern_functions;
         for (index, body) in std::iter::once(unit)
-            .chain(&mut outlines.callees)
+            .chain(callees.iter_mut().map(Cow::to_mut))
             .enumerate()
         {
             let mut next = body.register_map.keys().map(|r| r.0 + 1).max().unwrap_or(0);
