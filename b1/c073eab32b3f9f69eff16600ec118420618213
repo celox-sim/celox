@@ -1,0 +1,1 @@
+Sync the local stack after #6112 and #6118 merged into master. The guarded comparison patch is unchanged.
