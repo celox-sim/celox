@@ -24,6 +24,26 @@ impl Compiler<'_> {
         result
     }
 
+    // The direct evaluator interns at execution time. The same literal
+    // may receive different handles after a checkpoint is restored or
+    // when the image is loaded into another simulation.
+    pub(super) fn string_literal(&mut self, bytes: &[u8]) -> Option<RegisterId> {
+        // NEW and FREEZE pad to the heap ABI's arity. Each APPEND_BYTES
+        // takes two constants, an opcode and a call. Slice the final handle.
+        let remaining = MAX_EXPR_INSTRUCTIONS.checked_sub(self.b.built().instructions + 10)?;
+        if !self.flow.heap_access
+            || !self.active.is_empty()
+            || bytes.len().div_ceil(8) > remaining / 4
+        {
+            return None;
+        }
+        let handle = celox_frontend_core::memory_file::lowering::frozen_bytes(&mut self.b, bytes);
+        let result = self.b.alloc_bit(celox_design::HANDLE_WIDTH, false);
+        self.b
+            .emit(I::Slice(result, handle, 0, celox_design::HANDLE_WIDTH));
+        Some(result)
+    }
+
     // The heap ABI passes an unsigned word per plane. Keep X separate
     // from Z even for a narrow element and zero the unused high bits.
     fn heap_words(&mut self, arg: &Expr) -> Option<[RegisterId; 2]> {
