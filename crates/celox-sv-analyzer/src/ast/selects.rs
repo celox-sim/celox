@@ -675,42 +675,7 @@ fn flatten_variable_select(
         // read the element type's default value and ignore writes (7.4.5).
         // Route both through the guard below instead of rejecting constants.
         let dimension = &dimensions.unpacked[index];
-        let descending = ConstExpr::Binary {
-            left: Box::new(dimension.left.clone()),
-            op: BinaryOp::Ge,
-            right: Box::new(dimension.right.clone()),
-        };
-        let descending_valid = ConstExpr::Binary {
-            left: Box::new(ConstExpr::Binary {
-                left: Box::new(value.clone()),
-                op: BinaryOp::Ge,
-                right: Box::new(dimension.right.clone()),
-            }),
-            op: BinaryOp::LogicAnd,
-            right: Box::new(ConstExpr::Binary {
-                left: Box::new(value.clone()),
-                op: BinaryOp::Le,
-                right: Box::new(dimension.left.clone()),
-            }),
-        };
-        let ascending_valid = ConstExpr::Binary {
-            left: Box::new(ConstExpr::Binary {
-                left: Box::new(value.clone()),
-                op: BinaryOp::Ge,
-                right: Box::new(dimension.left.clone()),
-            }),
-            op: BinaryOp::LogicAnd,
-            right: Box::new(ConstExpr::Binary {
-                left: Box::new(value.clone()),
-                op: BinaryOp::Le,
-                right: Box::new(dimension.right.clone()),
-            }),
-        };
-        let dimension_valid = ConstExpr::Mux {
-            condition: Box::new(descending),
-            then_expr: Box::new(descending_valid),
-            else_expr: Box::new(ascending_valid),
-        };
+        let dimension_valid = dimension_contains(value, &dimension.left, &dimension.right);
         valid = Some(match valid {
             Some(previous) => ConstExpr::Binary {
                 left: Box::new(previous),
@@ -1019,12 +984,18 @@ fn flatten_select_range(
     Some((add_expr(offset.clone(), msb), add_expr(offset, lsb)))
 }
 
-/// Whether `index` lies between the bounds of `dimension`.
-fn packed_index_in_range(index: &ConstExpr, dimension: &PackedDimension) -> ConstExpr {
-    let binary = |left: ConstExpr, op, right: ConstExpr| ConstExpr::Binary {
-        left: Box::new(left),
+/// The two directions use the same operands at the same width. Avoid
+/// duplicating a nested run-time index when the declaration itself fixes
+/// the order. A parameter default can still change at specialization.
+fn dimension_order(left: &ConstExpr, right: &ConstExpr) -> Option<bool> {
+    Some(fixed_int_literal(left)? >= fixed_int_literal(right)?)
+}
+
+fn dimension_contains(index: &ConstExpr, left: &ConstExpr, right: &ConstExpr) -> ConstExpr {
+    let binary = |l, op, r| ConstExpr::Binary {
+        left: Box::new(l),
         op,
-        right: Box::new(right),
+        right: Box::new(r),
     };
     let between = |low: &ConstExpr, high: &ConstExpr| {
         binary(
@@ -1033,14 +1004,14 @@ fn packed_index_in_range(index: &ConstExpr, dimension: &PackedDimension) -> Cons
             binary(index.clone(), BinaryOp::Le, high.clone()),
         )
     };
-    ConstExpr::Mux {
-        condition: Box::new(binary(
-            dimension.left.clone(),
-            BinaryOp::Ge,
-            dimension.right.clone(),
-        )),
-        then_expr: Box::new(between(&dimension.right, &dimension.left)),
-        else_expr: Box::new(between(&dimension.left, &dimension.right)),
+    match dimension_order(left, right) {
+        Some(true) => between(right, left),
+        Some(false) => between(left, right),
+        None => ConstExpr::Mux {
+            condition: Box::new(binary(left.clone(), BinaryOp::Ge, right.clone())),
+            then_expr: Box::new(between(right, left)),
+            else_expr: Box::new(between(left, right)),
+        },
     }
 }
 
@@ -1125,7 +1096,7 @@ fn flatten_packed_select(
         .filter(|(index, _)| {
             eval_ast_const_expr(functions, index, &packed_dimensions.const_env).is_none()
         })
-        .map(|(index, dimension)| packed_index_in_range(index, dimension))
+        .map(|(index, dimension)| dimension_contains(index, &dimension.left, &dimension.right))
         .reduce(|left, right| ConstExpr::Binary {
             left: Box::new(left),
             op: BinaryOp::LogicAnd,
@@ -1169,42 +1140,35 @@ fn flatten_packed_select(
 }
 
 pub(super) fn packed_index_offset(dimension: &PackedDimension, index: ConstExpr) -> ConstExpr {
-    ConstExpr::Mux {
-        condition: Box::new(ConstExpr::Binary {
-            left: Box::new(dimension.left.clone()),
-            op: BinaryOp::Ge,
-            right: Box::new(dimension.right.clone()),
-        }),
-        then_expr: Box::new(ConstExpr::Binary {
-            left: Box::new(index.clone()),
-            op: BinaryOp::Sub,
-            right: Box::new(dimension.right.clone()),
-        }),
-        else_expr: Box::new(ConstExpr::Binary {
-            left: Box::new(dimension.right.clone()),
-            op: BinaryOp::Sub,
-            right: Box::new(index),
-        }),
-    }
+    // Packed bits are numbered from the right bound.
+    index_offset(&dimension.left, &dimension.right, index, true)
 }
 
 fn unpacked_index_offset(dimension: &UnpackedDimension, index: ConstExpr) -> ConstExpr {
+    // Unpacked elements are stored from the left bound.
+    index_offset(&dimension.left, &dimension.right, index, false)
+}
+
+fn index_offset(left: &ConstExpr, right: &ConstExpr, index: ConstExpr, packed: bool) -> ConstExpr {
+    let origin = if packed { right } else { left };
+    let offset = |i, descending| {
+        if packed == descending {
+            const_sub(i, origin.clone())
+        } else {
+            const_sub(origin.clone(), i)
+        }
+    };
+    if let Some(descending) = dimension_order(left, right) {
+        return offset(index, descending);
+    }
     ConstExpr::Mux {
         condition: Box::new(ConstExpr::Binary {
-            left: Box::new(dimension.left.clone()),
+            left: Box::new(left.clone()),
             op: BinaryOp::Ge,
-            right: Box::new(dimension.right.clone()),
+            right: Box::new(right.clone()),
         }),
-        then_expr: Box::new(ConstExpr::Binary {
-            left: Box::new(dimension.left.clone()),
-            op: BinaryOp::Sub,
-            right: Box::new(index.clone()),
-        }),
-        else_expr: Box::new(ConstExpr::Binary {
-            left: Box::new(index),
-            op: BinaryOp::Sub,
-            right: Box::new(dimension.left.clone()),
-        }),
+        then_expr: Box::new(offset(index.clone(), true)),
+        else_expr: Box::new(offset(index, false)),
     }
 }
 
@@ -1968,6 +1932,55 @@ fn zero_extend_logical_shifts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dynamic_indices_only_build_the_reachable_direction_of_literal_ranges() {
+        let ident = || ConstExpr::Ident("i".into());
+        let lit = |n: i32| ConstExpr::Literal(n.to_string());
+        let functions = const_functions::ConstantFunctions::default();
+        let mut env = ConstEnv::default();
+        for (a, b) in [(7, 2), (1, 6), (3, 3)] {
+            let packed = PackedDimension {
+                left: lit(a),
+                right: lit(b),
+                width: lit(i32::abs(a - b) + 1),
+                normalize_single: true,
+            };
+            let unpacked = UnpackedDimension {
+                left: lit(a),
+                right: lit(b),
+                width: packed.width.clone(),
+            };
+            let bit = packed_index_offset(&packed, ident());
+            let elem = unpacked_index_offset(&unpacked, ident());
+            let test = dimension_contains(&ident(), &packed.left, &packed.right);
+            for expr in [&bit, &elem, &test] {
+                assert!(matches!(expr, ConstExpr::Binary { .. }), "{expr:?}");
+            }
+            for i in 0..=9 {
+                env.insert("i".into(), i128::from(i));
+                let eval = |e| eval_ast_const_expr(&functions, e, &env).unwrap();
+                assert_eq!(eval(&bit), i128::from(if a >= b { i - b } else { b - i }));
+                assert_eq!(eval(&elem), i128::from(if a >= b { a - i } else { i - a }));
+                assert_eq!(eval(&test), i128::from((a.min(b)..=a.max(b)).contains(&i)));
+            }
+        }
+        // Unsettled declarations must still specialize in either direction.
+        let symbolic = PackedDimension {
+            left: ConstExpr::Ident("N".into()),
+            right: lit(2),
+            width: lit(4),
+            normalize_single: true,
+        };
+        let offset = packed_index_offset(&symbolic, ident());
+        let test = dimension_contains(&ident(), &symbolic.left, &symbolic.right);
+        env.insert("i".into(), 3);
+        for (n, delta, inside) in [(5, 1, 1), (0, -1, 0)] {
+            env.insert("N".into(), n);
+            assert_eq!(eval_ast_const_expr(&functions, &offset, &env), Some(delta));
+            assert_eq!(eval_ast_const_expr(&functions, &test, &env), Some(inside));
+        }
+    }
 
     #[test]
     fn parameter_selection_reads_only_the_operand_types() {
