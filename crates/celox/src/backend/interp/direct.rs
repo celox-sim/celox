@@ -2967,7 +2967,8 @@ impl Program {
                     self.cache
                         .completed_group(group.range.clone(), eval.backend);
                 } else {
-                    self.cache.refresh(&eval.backend.memory);
+                    self.cache
+                        .refresh_group(group.range.clone(), &eval.backend.memory);
                 }
                 #[cfg(hotspot_jit)]
                 {

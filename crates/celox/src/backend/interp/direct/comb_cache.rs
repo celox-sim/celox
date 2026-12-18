@@ -1137,6 +1137,34 @@ impl Cache {
         Ok(false)
     }
 
+    fn observe_outputs(&mut self, outputs: std::ops::Range<usize>, memory: &MemoryImage) {
+        let image = memory.as_slice();
+        for &id in &self.outputs[outputs] {
+            let word = &self.words[id];
+            word.observe(
+                image[word.index],
+                &mut self.previous[id],
+                &self.listeners,
+                &mut self.pending,
+            );
+        }
+    }
+
+    // Sensitivity and pulses can require a fresh evaluation every
+    // pass even when all destinations are known. Compare only those
+    // words after convergence, without retiring any group members.
+    pub(super) fn refresh_group(&mut self, range: std::ops::Range<usize>, memory: &MemoryImage) {
+        for index in range {
+            let Some(Some(entry)) = self.entries.get(index) else {
+                self.refresh(memory);
+                return;
+            };
+            self.observe_outputs(entry.outputs.clone(), memory);
+        }
+        self.mark_ports(0, usize::MAX);
+        self.waits.record(Readers::ALL);
+    }
+
     pub(super) fn indexed_group(&self, index: usize) -> bool {
         self.indexed_feedback.get(index).copied().unwrap_or(false)
     }
@@ -1238,19 +1266,11 @@ impl Cache {
         if entry.self_read && !entry.always {
             self.pending[index / 64] &= !bit;
         }
-        let image = backend.memory.as_mut_slice();
-        for &id in &self.outputs[entry.outputs.clone()] {
-            let word = &self.words[id];
-            word.observe(
-                image[word.index],
-                &mut self.previous[id],
-                &self.listeners,
-                &mut self.pending,
-            );
-        }
+        let clear = !entry.always && !entry.self_read;
+        self.observe_outputs(entry.outputs.clone(), &backend.memory);
         // Other drivers of this destination must run. The producer itself
         // only needs another pass if it may have changed one of its inputs.
-        if !entry.always && !entry.self_read {
+        if clear {
             self.pending[index / 64] &= !bit;
         }
     }
@@ -1528,6 +1548,61 @@ mod tests {
             assert_eq!(pending, expected, "delta {delta:#018x}");
             assert_eq!(previous, old ^ delta);
         }
+    }
+
+    #[test]
+    fn repeating_feedback_only_checks_possible_outputs() {
+        // This group must keep running. A producer can pulse and
+        // return to the same final value. The pending bit of another
+        // group must survive, and its snapshot must stay untouched.
+        let mut cache = Cache {
+            words: (0..3)
+                .map(|index| Word {
+                    index,
+                    listeners: index..index + 1,
+                })
+                .collect(),
+            listeners: (0..3)
+                .map(|i| Listener {
+                    mask: u64::MAX,
+                    block: 0,
+                    statements: 1 << (i + 4),
+                })
+                .collect(),
+            entries: vec![
+                Some(Entry {
+                    outputs: 0..2,
+                    always: true,
+                    self_read: false,
+                }),
+                Some(Entry {
+                    outputs: 2..3,
+                    always: false,
+                    self_read: true,
+                }),
+                None,
+            ],
+            outputs: vec![0, 1, 1],
+            previous: vec![0, 0, 0],
+            pending: vec![7],
+            runs: std::iter::once(0..3).collect(),
+            ..Cache::default()
+        };
+        let mut memory = MemoryImage::zeroed(3);
+        // A changed payload, a changed X/Z mask, and a canary for
+        // an unrelated word. Two drivers share the mask word.
+        memory.as_mut_slice().copy_from_slice(&[1, 4, 8]);
+        cache.refresh_group(0..2, &memory);
+        assert_eq!(cache.previous, [1, 4, 0]);
+        assert_eq!(cache.pending, [7 | 16 | 32]);
+        cache.pending[0] = 7;
+        cache.refresh_group(0..2, &memory);
+        assert_eq!(cache.pending, [7]);
+        // A driver with unknown writes can also touch the canary.
+        memory.as_mut_slice()[1] = 0;
+        cache.refresh_group(1..3, &memory);
+        assert_eq!(cache.previous, [1, 0, 8]);
+        assert_eq!(cache.pending, [7 | 32 | 64]);
     }
 
     #[test]
