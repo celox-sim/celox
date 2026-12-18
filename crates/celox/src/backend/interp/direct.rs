@@ -1273,14 +1273,43 @@ impl SampledValue {
         }
     }
 
-    fn low_bits(&self) -> (u64, u64) {
+    // The selected field fits in one packed object or one strided
+    // element. Keep the original mask-plane distance and update only
+    // the overlapping bytes, even for a non-byte-aligned wide field.
+    fn write_field(&self, mem: &mut [u8], bit: usize, width: usize, plane: Option<usize>) {
+        let mut word = |at: usize, w: usize, data: u64, mask: u64| {
+            let mut write = |base: usize, bits: u64| {
+                let start = base + at / 8;
+                let end = base + (at + w).div_ceil(8);
+                pack_u64(&mut mem[start..end], at % 8, w, bits);
+            };
+            if let Some(distance) = plane {
+                write(0, data);
+                write(distance, mask);
+            } else {
+                write(0, data & !mask);
+            }
+        };
         match self {
             #[cfg(target_endian = "little")]
-            Self::Word(bits, mask) => (*bits, *mask),
-            Self::Wide(value) => (
-                value.payload.iter_u64_digits().next().unwrap_or(0),
-                value.mask.iter_u64_digits().next().unwrap_or(0),
-            ),
+            Self::Word(data, mask) => {
+                word(bit, width.min(64), *data, *mask);
+                for start in (64..width).step_by(64) {
+                    word(bit + start, 64.min(width - start), 0, 0);
+                }
+            }
+            Self::Wide(value) => {
+                let mut data = value.payload.iter_u64_digits();
+                let mut mask = value.mask.iter_u64_digits();
+                for start in (0..width).step_by(64) {
+                    word(
+                        bit + start,
+                        64.min(width - start),
+                        data.next().unwrap_or(0),
+                        mask.next().unwrap_or(0),
+                    );
+                }
+            }
         }
     }
 }
@@ -1329,12 +1358,20 @@ struct Eval<'a> {
 // Locate one narrow field without gathering a whole bus or memory.
 // A strided element keeps the mask-plane distance of its parent array.
 #[inline(always)]
-fn locate_lane(
+fn locate_lane(signal: SignalRef, bit: usize, width: usize) -> Option<(SignalRef, usize, usize)> {
+    if width > 64 {
+        return None;
+    }
+    locate_field(signal, bit, width)
+}
+
+#[inline]
+fn locate_field(
     mut signal: SignalRef,
     bit: usize,
     width: usize,
 ) -> Option<(SignalRef, usize, usize)> {
-    if !(1..=64).contains(&width) {
+    if width == 0 {
         return None;
     }
     if bit.checked_add(width)? > signal.width {
@@ -1703,11 +1740,11 @@ impl Eval<'_> {
         ))
     }
 
-    fn lane(&self, i: usize, bit: usize, width: usize) -> Option<(SignalRef, usize, usize)> {
+    fn field(&self, i: usize, bit: usize, width: usize) -> Option<(SignalRef, usize, usize)> {
         if !self.references.is_empty() || self.working.is_some() {
             return None;
         }
-        locate_lane(self.signals[i], bit, width)
+        locate_field(self.signals[i], bit, width)
     }
 
     #[inline(always)]
@@ -1788,25 +1825,21 @@ impl Eval<'_> {
             }
         }
         if write.width != self.signals[write.dest].width
-            && let Some((signal, bit, plane)) = self.lane(write.dest, write.offset, write.width)
+            && let Some((signal, bit, plane)) = self.field(write.dest, write.offset, write.width)
             && !observed
         {
             celox_runtime::backend::SimBackend::mark_vcd_signal(
                 self.backend,
                 self.signals[write.dest],
             );
-            let (data, mask) = write.value.low_bits();
             let masked = self.backend.four_state && signal.is_4state;
             let mem = memory_bytes(self.backend.memory.as_mut_slice());
-            let mut store = |base: usize, bits| {
-                let start = base + bit / 8;
-                let end = base + (bit + write.width).div_ceil(8);
-                pack_u64(&mut mem[start..end], bit % 8, write.width, bits);
-            };
-            store(signal.offset, if masked { data } else { data & !mask });
-            if masked {
-                store(signal.offset + plane, mask);
-            }
+            write.value.write_field(
+                &mut mem[signal.offset..],
+                bit,
+                write.width,
+                masked.then_some(plane),
+            );
             return;
         }
         if let Some((part, start)) = self.subword(write.dest, write.offset, write.width)
@@ -3869,5 +3902,54 @@ impl Program {
         }
         eval.backend.set(k.status, status.code());
         Ok(())
+    }
+}
+
+#[test]
+fn wide_fields_replace_both_planes_without_touching_neighboring_bits() {
+    let array = SignalRef {
+        offset: 3,
+        width: 3 * 284,
+        is_4state: true,
+        array_layout: Some(SignalArrayLayout {
+            element_width: 284,
+            element_count: 3,
+            element_stride: 40,
+            plane_size: 128,
+        }),
+    };
+    assert!(locate_field(array, 284 - 69, 71).is_none());
+    let data = low_mask(118) ^ (low_mask(52) << 33usize);
+    let unknown = (low_mask(67) << 51usize) ^ low_mask(15);
+    let value = SampledValue::Wide(SIRValue::new_four_state(data.clone(), unknown.clone()));
+    for masked in [false, true] {
+        for width in [65, 71, 127, 128, 129, 142, 190] {
+            for bit in [0, 1, 7, 8, 31, 63, 64, 71, 284 - width] {
+                let (signal, offset, plane) = locate_field(array, 284 + bit, width).unwrap();
+                assert_eq!((signal.offset, offset, plane), (43, bit, 128));
+                let mut memory = [0xa5; 264];
+                value.write_field(
+                    &mut memory[signal.offset..],
+                    offset,
+                    width,
+                    masked.then_some(plane),
+                );
+                let mut expected = [0xa5; 264];
+                for i in 0..width {
+                    let pos = bit + i;
+                    let mask = 1u8 << (pos % 8);
+                    let byte = 43 + pos / 8;
+                    let mut set = |index: usize, b: bool| {
+                        expected[index] = (expected[index] & !mask) | if b { mask } else { 0 };
+                    };
+                    let x = unknown.bit(i as u64);
+                    set(byte, data.bit(i as u64) && (masked || !x));
+                    if masked {
+                        set(byte + 128, x);
+                    }
+                }
+                assert_eq!(memory, expected, "{bit} {width} {masked}");
+            }
+        }
     }
 }
