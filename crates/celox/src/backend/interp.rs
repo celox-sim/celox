@@ -115,6 +115,33 @@ fn narrow_mask(bits: usize) -> u64 {
     }
 }
 
+/// Decode a little-endian slice covering the selected bits in one plane.
+/// A partial last byte needs masking only if its padding is actually set.
+fn unpack_bits(bytes: &[u8], shift: usize, bits: usize) -> BigUint {
+    debug_assert!(shift < 8 && bytes.len() == (shift + bits).div_ceil(8));
+    if bits == 0 {
+        return BigUint::zero();
+    }
+    if bytes.len() <= 16 {
+        let mut data = [0u8; 16];
+        data[..bytes.len()].copy_from_slice(bytes);
+        let mask = u128::MAX >> (128 - bits);
+        return BigUint::from((u128::from_le_bytes(data) >> shift) & mask);
+    }
+    // The unknown plane of a wide but fully known signal is all zero.
+    if bytes.iter().all(|&v| v == 0) {
+        return BigUint::zero();
+    }
+    let mut raw = BigUint::from_bytes_le(bytes);
+    if shift != 0 {
+        raw >>= shift;
+    }
+    if raw.bits() > bits as u64 {
+        raw &= low_mask(bits);
+    }
+    raw
+}
+
 fn unpack_u64(bytes: &[u8], shift: usize, bits: usize) -> u64 {
     let mut raw = 0u128;
     for (index, byte) in bytes.iter().enumerate() {
@@ -797,9 +824,11 @@ impl Machine<'_> {
         }
         let shift = bit_offset % 8;
         let byte_len = (shift + bits).div_ceil(8);
-        let raw = BigUint::from_bytes_le(self.byte_slice(byte_offset + bit_offset / 8, byte_len));
-        let shifted = if shift > 0 { raw >> shift } else { raw };
-        shifted & low_mask(bits)
+        unpack_bits(
+            self.byte_slice(byte_offset + bit_offset / 8, byte_len),
+            shift,
+            bits,
+        )
     }
 
     fn read_bits_u64(&self, byte_offset: usize, bit_offset: usize, bits: usize) -> u64 {
@@ -2002,6 +2031,16 @@ pub struct InterpBackend {
 }
 
 impl InterpBackend {
+    fn packed_plane(&self, offset: usize, width: usize) -> BigUint {
+        let words = self.memory.as_slice();
+        // SAFETY: the image consists of initialized u64 words without
+        // padding. The byte view shares their borrow and length in bytes.
+        let image = unsafe {
+            std::slice::from_raw_parts(words.as_ptr().cast::<u8>(), std::mem::size_of_val(words))
+        };
+        unpack_bits(&image[offset..][..get_byte_size(width)], 0, width)
+    }
+
     pub fn new(
         laid_out: &LaidOutProgram,
         options: &SimulatorOptions,
@@ -3060,17 +3099,7 @@ impl SimBackend for InterpBackend {
             let base = self.memory.as_ptr() as *const u8;
             return unsafe { gather_strided(base, signal.offset, arr) };
         }
-        let byte_size = get_byte_size(signal.width);
-        let ptr: *const u8 = unsafe { (self.memory.as_ptr() as *const u8).add(signal.offset) };
-        let byte_slice = unsafe { std::slice::from_raw_parts(ptr, byte_size) };
-        let mut val = BigUint::from_bytes_le(byte_slice);
-
-        let extra_bits = byte_size * 8 - signal.width;
-        if extra_bits > 0 {
-            let mask = (BigUint::from(1u32) << signal.width) - 1u32;
-            val &= mask;
-        }
-        val
+        self.packed_plane(signal.offset, signal.width)
     }
 
     fn get_as<T: Default + Copy>(&self, signal: SignalRef) -> T {
@@ -3144,27 +3173,13 @@ impl SimBackend for InterpBackend {
             };
             return (value, mask);
         }
-        let byte_size = get_byte_size(signal.width);
-        let v_ptr: *const u8 = unsafe { (self.memory.as_ptr() as *const u8).add(signal.offset) };
-        let v_slice = unsafe { std::slice::from_raw_parts(v_ptr, byte_size) };
-        let mut v_val = BigUint::from_bytes_le(v_slice);
-
-        let mut m_val = if self.four_state && signal.is_4state {
-            let m_ptr: *const u8 = unsafe { v_ptr.add(byte_size) };
-            let m_slice = unsafe { std::slice::from_raw_parts(m_ptr, byte_size) };
-            BigUint::from_bytes_le(m_slice)
+        let data = self.packed_plane(signal.offset, signal.width);
+        let mask = if self.four_state && signal.is_4state {
+            self.packed_plane(signal.offset + get_byte_size(signal.width), signal.width)
         } else {
-            BigUint::from(0u32)
+            BigUint::zero()
         };
-
-        let extra_bits = byte_size * 8 - signal.width;
-        if extra_bits > 0 {
-            let bitmask = (BigUint::from(1u32) << signal.width) - 1u32;
-            v_val &= &bitmask;
-            m_val &= &bitmask;
-        }
-
-        (v_val, m_val)
+        (data, mask)
     }
 
     fn memory_as_ptr(&self) -> (*const u8, usize) {
