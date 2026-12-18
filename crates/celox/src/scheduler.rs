@@ -179,6 +179,58 @@ const OUTLINE_INSTRUCTIONS: usize = 32_768;
 pub(crate) const INLINE_BUDGET_INSTRUCTIONS: usize = 262_144;
 const OUTLINE_MIN_INSTRUCTIONS: usize = 256;
 
+/// Allocate the whole time loop while keeping large datapaths as private
+/// native callees. Their register-allocation tables can then be freed
+/// between bodies. The optimized stage still compiles every callee.
+#[cfg(hotspot_jit)]
+pub(crate) const DIRECT_INLINE_BUDGET: usize = 4096;
+
+#[cfg(hotspot_jit)]
+pub(crate) fn scheduler_inline_budget(
+    requested: Option<usize>,
+    shared_comb: bool,
+    units: impl Iterator<Item = usize>,
+) -> Option<usize> {
+    if requested.is_some()
+        || shared_comb
+        || !cfg!(all(target_arch = "x86_64", not(feature = "arm64-codegen")))
+    {
+        return requested;
+    }
+    // Count the bodies whose placement the budget can actually change.
+    // Beyond two full-size units, avoid rebuilding them as one function.
+    let mut remaining = 2 * OUTLINE_INSTRUCTIONS;
+    for size in units {
+        if (OUTLINE_MIN_INSTRUCTIONS..=OUTLINE_INSTRUCTIONS).contains(&size) {
+            remaining = remaining.saturating_sub(size);
+            if remaining == 0 {
+                return Some(DIRECT_INLINE_BUDGET);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(all(
+    test,
+    hotspot_jit,
+    target_arch = "x86_64",
+    not(feature = "arm64-codegen")
+))]
+#[test]
+fn large_direct_upgrades_bound_inlining_without_another_baseline() {
+    let budget = |shared, requested, units: &[usize]| {
+        scheduler_inline_budget(requested, shared, units.iter().copied())
+    };
+    let large = [8192; 8];
+    assert_eq!(budget(false, None, &large), Some(4096));
+    assert_eq!(budget(false, None, &large[..7]), None);
+    assert_eq!(budget(false, Some(0), &large), Some(0));
+    assert_eq!(budget(true, None, &large), None);
+    // A body above the single-unit cutoff is always a separate callee.
+    assert_eq!(budget(false, None, &[65536, 8192]), None);
+}
+
 /// The narrowest event mask: one 64-bit word, which every design with at
 /// most 64 events uses. A design with more uses as many words as its events
 /// need.
