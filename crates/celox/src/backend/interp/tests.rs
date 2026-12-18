@@ -1747,6 +1747,70 @@ fn direct_real_loop_reports_a_stalled_step() {
     assert!(error.contains("Non-progressing for loop"), "{error}");
 }
 
+#[cfg(all(hotspot_jit, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+#[test]
+fn compiled_array_ports_copy_logical_lanes_without_padding() {
+    for (lane, len) in [(3usize, 3usize), (13, 5), (65, 3)] {
+        let last = len - 1;
+        let width = lane * len;
+        let hi = width - 1;
+        let top = lane - 1;
+        let src = format!(
+            "module Child(input wire [{top}:0] a [0:{last}], output wire [{hi}:0] q);
+            for (genvar i=0;i<{len};i++) begin:outs
+                assign q[i*{lane} +: {lane}] = a[i];
+            end
+        endmodule
+        module Top(input bit clk, input logic [{hi}:0] d, output wire [{hi}:0] q);
+            bit ready;
+            initial begin @(posedge clk); ready=1; end
+            wire [{top}:0] w[0:{last}];
+            for(genvar i=0;i<{len};i++) begin:ins
+                assign w[i] = d[i*{lane} +: {lane}];
+            end
+            Child c(.a(w),.q(q));
+        endmodule"
+        );
+        let mut sim = crate::Simulation::from_sv_sources(
+            vec![(src.as_str(), std::path::Path::new("array_port.sv"))],
+            "Top",
+        )
+        .four_state(true)
+        .build_tiered()
+        .unwrap();
+        let d = sim.signal("d");
+        let q = sim.signal("q");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        for i in (0..=u8::MAX).cycle() {
+            sim.simulator.set(d, i);
+            sim.simulator.eval_comb().unwrap();
+            let stats = sim.hotspot_stats().unwrap();
+            if stats.compiled_calls != 0 {
+                assert_eq!(stats.failed_entries, 0);
+                assert_eq!(stats.rejected_entries, 0);
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "{stats:?}");
+        }
+        assert!(
+            !sim.simulator
+                .backend
+                .interp_for_test()
+                .direct_needs_services(EntryKey::Comb),
+            "array port copy needs a service for {len} elements of {lane} bits"
+        );
+        for i in 0..width {
+            // Move X and Z through both ends of every element.
+            let bit = |b| BigUint::from(1u8) << (b % width);
+            let value = bit(i) | bit(i + 2);
+            let mask = bit(i) | bit(i + 1);
+            sim.simulator.set_four_state(d, value.clone(), mask.clone());
+            sim.simulator.eval_comb().unwrap();
+            assert_eq!(sim.get_four_state(q), (value, mask), "{len}x{lane} bit {i}");
+        }
+    }
+}
+
 #[test]
 fn direct_continuous_call_uses_the_formals_declared_array_bounds() {
     let source = "module Top(input bit [7:0] x, output bit [7:0] y);

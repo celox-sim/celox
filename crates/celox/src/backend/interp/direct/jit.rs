@@ -941,6 +941,34 @@ impl Compiler<'_> {
 
     fn assign(&mut self, i: usize, e: &Expr) -> Option<()> {
         let dst = self.dest(i)?;
+        if let Op::Read(src) = e.op
+            && let src = self.source.addresses[src]
+            && let Some(array) = self.layout.unpacked_arrays.get(&src)
+            && let lane = array.element_width
+            && lane != 0
+            && lane <= 4096
+            && e.width.is_multiple_of(lane)
+            && self
+                .layout
+                .unpacked_arrays
+                .get(&dst)
+                .is_some_and(|other| other.element_width == lane)
+            && self.layout.widths[&src] == e.width
+            && self.layout.widths[&dst] == e.width
+            && !self.source.watches.contains_key(&dst)
+            && self.layout.offsets[&src] != self.layout.offsets[&dst]
+            && e.width / lane
+                < MAX_EXPR_INSTRUCTIONS.saturating_sub(self.b.built().instructions) / 3
+        {
+            // Unpacked elements are padded separately in the state image.
+            // Keep both planes of each transfer inside one logical element.
+            for bit in (0..e.width).step_by(lane) {
+                let reg = self.reg(lane, self.layout.is_4states[&src]);
+                self.b.emit(I::Load(reg, stable(src), Static(bit), lane));
+                self.store_part(dst, Static(bit), lane, reg)?;
+            }
+            return Some(());
+        }
         if e.width > 4096
             && let Op::Read(src) = e.op
             && let src = self.source.addresses[src]
