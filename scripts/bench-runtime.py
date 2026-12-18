@@ -13,6 +13,7 @@ cycle and the complete, checked workload in separate processes.
 For longer CPU runs use --rtl-cases e902-memcpy e906-memcpy c906-memcpy
 e203-dhry. These run one firmware iteration through the upstream testbench.
 Pair e902-memcpy with e902-memcpy-32 to measure the additional 31 copies.
+Use --rtl-cases e902-cmark e906-cmark c906-cmark for longer CoreMark firmware runs.
 """
 import argparse
 import hashlib
@@ -42,6 +43,9 @@ RTL_PROGRAMS = {
     "e906-memcpy": (32169, "Memory copy for 1024 bytes cost 1023 CPU cycles!"),
     "c906-memcpy": (19221, "Memory copy for 1024 bytes cost 3512 CPU cycles!"),
     "e203-dhry": (31827, "Run time = 708 clocks for 1 Dhrystones"),
+    "e902-cmark": (511995, "CoreMark has been run 1 times, one times cost 461974 cycles !"),
+    "e906-cmark": (356423, "CoreMark has been run 1 times, one times cost 309849 cycles !"),
+    "c906-cmark": (357913, "CoreMark has been run 1 times, one times cost 295294 cycles !"),
 }
 MODES = ("tiered", "interpreter")
 VERSIONS = ("baseline", "candidate")
@@ -268,6 +272,8 @@ def sample(args, suite, case, data, version, mode, memory, env):
                     banner = f"Iterations: {data['iterations']}"
                     if text.splitlines().count(banner) != 1:
                         raise ValueError(f"expected firmware output {banner}")
+                if data.get("test") == "cmark":
+                    check_coremark(text)
                 expected = data["expectedCycles"]
                 if isinstance(expected, dict):
                     expected = expected[args.rtl_state]
@@ -277,6 +283,19 @@ def sample(args, suite, case, data, version, mode, memory, env):
             if version != "xezim":
                 row.update(report(text))
         return row
+
+
+def check_coremark(text):
+    # All three pinned images use the same seeds and a single 2K iteration.
+    lines = text.splitlines()
+    checksums = [tuple(part.strip() for part in line.split(":", 1)) for line in lines
+                 if re.match(r"^\s*(seedcrc|\[\d+\]crc)", line)]
+    expected = [("seedcrc", "0xe9f5"), ("[0]crclist", "0xe714"), ("[0]crcmatrix", "0x1fd7"),
+                ("[0]crcstate", "0x8e3a"), ("[0]crcfinal", "0xe714")]
+    if (checksums != expected
+            or sum(line.startswith("Correct operation validated.") for line in lines) != 1
+            or re.search(r"ERROR!|Errors detected", text, re.I)):
+        raise ValueError("CoreMark firmware failed validation")
 
 
 def rtl_specification(name, source):
@@ -291,7 +310,7 @@ def rtl_specification(name, source):
     spec = {key: original[key] for key in ("design", "configuration", "successMarker")
             if key in original}
     spec.update(test=test, iterations=iterations, args=[f"+iterations={iterations}"], expectedCycles=cycles,
-                maxCycles=65536, payload=output)
+                maxCycles=600000 if test == "cmark" else 65536, payload=output)
     return RTL["specification"](name, source, {"cases": {name: spec}})
 
 
