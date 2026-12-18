@@ -5,6 +5,15 @@ use super::*;
 /// ([`Plan::kernel_run_unit`]).
 const OUTLINED_RUN_INSTRUCTIONS: usize = 4096;
 
+/// One process can return to the scheduler several times during its
+/// activation. Use the same write boundary for each continuation and
+/// for the final suspension.
+struct KernelExit {
+    status: RegisterId,
+    exits: Vec<(Option<u64>, Option<u64>)>,
+    full_scan: bool,
+}
+
 impl Plan {
     /// The head of a pass of the process phase: dispatch to the lowest ready
     /// kernel. Returns the block the pass ends at with no kernel ready, and the
@@ -158,7 +167,7 @@ impl Plan {
                 });
                 continue;
             }
-            let status = self.run_kernel(
+            let exit = self.run_kernel(
                 g,
                 cx,
                 guards,
@@ -178,7 +187,7 @@ impl Plan {
                 index,
                 kernel,
                 process,
-                status,
+                exit,
                 time,
                 pick,
                 finish_exit,
@@ -231,7 +240,7 @@ impl Plan {
             g.b.seal_block(SIRTerminator::Jump(run, Vec::new()));
             let mut full_wait_check = None;
             let mut wait_continuations = vec![pick];
-            let status = self.run_kernel(
+            let exit = self.run_kernel(
                 g,
                 cx,
                 &mut guards,
@@ -251,7 +260,7 @@ impl Plan {
                 index,
                 kernel,
                 process,
-                status,
+                exit,
                 time,
                 pick,
                 finish_exit,
@@ -335,7 +344,7 @@ impl Plan {
         internal_exit: celox_sir::BlockId,
         full_wait_check: &mut Option<celox_sir::BlockId>,
         wait_continuations: &mut Vec<celox_sir::BlockId>,
-    ) -> RegisterId {
+    ) -> KernelExit {
         let &Slot {
             program,
             slots,
@@ -423,7 +432,21 @@ impl Plan {
         }
         let status = g.load(process.status, celox_design::PROCESS_STATUS_WIDTH);
         let code = |status: ProcessStatus| u64::from(status.code());
-        if self.service_processes.contains(&index) {
+        let unit = &program.sir.processes[index];
+        let exits = returned_words(unit, process.status, process.delay);
+        let service = self.service_processes.contains(&index);
+        // A checkpoint only charges the work budget. An NBA capture writes
+        // private queue slots. Publication checks the target's observers.
+        // Preserve the phase guard in the shared scan for assertions, and
+        // keep the full scan when a host request or call can write outside
+        // the unit's explicit stores.
+        let full_scan = instructions(unit).any(makes_extern_calls)
+            || service
+                && (cx.assertions
+                    || exits.iter().any(|(status, _)| {
+                        status.is_none_or(|s| s == code(ProcessStatus::HostRequest))
+                    }));
+        if service {
             let host = g.equals(status, code(ProcessStatus::HostRequest));
             let yielded = yielding_status(&program.sir.processes[index], process.status)
                 .then(|| g.equals(status, code(ProcessStatus::Yield)));
@@ -529,18 +552,26 @@ impl Plan {
             // The reference observes the writes on either side of a host
             // request before continuing the same process. A direct call
             // keeps that boundary without leaving the native scheduler.
-            let checked = g.b.new_block();
-            wait_continuations.push(checked);
-            let continuation = g.constant(wait_continuations.len() as u64, g.cont_bits);
-            g.store(slots.cont, g.cont_bits, continuation);
-            let check = *full_wait_check.get_or_insert_with(|| g.b.new_block());
-            g.b.seal_block(SIRTerminator::Jump(check, Vec::new()));
-            g.b.switch_to_block(checked);
+            if full_scan {
+                let checked = g.b.new_block();
+                wait_continuations.push(checked);
+                let continuation = g.constant(wait_continuations.len() as u64, g.cont_bits);
+                g.store(slots.cont, g.cont_bits, continuation);
+                let check = *full_wait_check.get_or_insert_with(|| g.b.new_block());
+                g.b.seal_block(SIRTerminator::Jump(check, Vec::new()));
+                g.b.switch_to_block(checked);
+            } else {
+                g.check_waits_after_unit(cx.checks, unit, &cx.schema.time_slots);
+            }
             let resumed = g.constant(0, 64);
             g.b.seal_block(SIRTerminator::Jump(enter, vec![resumed]));
             g.b.switch_to_block(returned);
         }
-        status
+        KernelExit {
+            status,
+            exits,
+            full_scan,
+        }
     }
 
     /// What kernel `index` suspended with `status` for: it ends, queues for an
@@ -553,7 +584,7 @@ impl Plan {
         index: usize,
         kernel: &Kernel,
         process: &celox_design::ProcessSlots<AbsoluteAddr>,
-        status: RegisterId,
+        exit: KernelExit,
         time: RegisterId,
         pick: celox_sir::BlockId,
         finish_exit: celox_sir::BlockId,
@@ -570,7 +601,11 @@ impl Plan {
             assertions,
             ..
         } = cx;
-        let exits = returned_words(&program.sir.processes[index], process.status, process.delay);
+        let KernelExit {
+            status,
+            exits,
+            full_scan,
+        } = exit;
         let is_status = |g: &mut Generator<'_>, wanted: ProcessStatus| {
             let code = u64::from(wanted.code());
             if exits.iter().all(|(s, _)| s.is_some_and(|s| s != code)) {
@@ -796,9 +831,7 @@ impl Plan {
             false_block: (pick, Vec::new()),
         });
         g.b.switch_to_block(check);
-        if self.service_processes.contains(&index)
-            || instructions(&program.sir.processes[index]).any(makes_extern_calls)
-        {
+        if full_scan {
             // Every opaque writer needs the same scan and returns to
             // `pick`. Share its body: copying every wait after every
             // service process makes large assertion-heavy RTL quadratic.

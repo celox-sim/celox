@@ -156,7 +156,7 @@ impl Generator<'_> {
     /// The preceding check established every active wait's baseline. Between
     /// it and this boundary only this unit ran, apart from the time slots
     /// updated at slot entry. Host writes are observed before native entry.
-    /// Opaque calls and host-service processes keep a full scan. Buffered
+    /// Opaque calls and host requests keep a full scan. Buffered
     /// event notifications do not change simulation state at this boundary;
     /// cyclic SCHEDULER_RUN calls only charge the work budget.
     pub(super) fn check_waits_after_unit(
