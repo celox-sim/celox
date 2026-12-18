@@ -1499,3 +1499,39 @@ fn query_contexts_derive_only_the_variables_their_operands_name() {
     };
     assert_eq!(derived(2), derived(200));
 }
+
+#[test]
+fn parameter_pattern_arithmetic_uses_the_bound_header_prefix() {
+    let code = "module Top #(
+        parameter X=5, localparam Y=-3,
+        localparam int ROW[2:0]='{X+Y, -Y, 0},
+        localparam int COL[2:0]='{(X>Y ? X : Y), X, 1},
+        localparam int Z=ROW[2]+COL[1]
+    )(output logic [Z-1:0] value); assign value=Z; endmodule";
+    let analyze = |code: &str, full| {
+        UNSHARED_DISCOVERY.with(|flag| flag.set(full));
+        SYNTAX_TYPE_DISCOVERIES.with(|calls| calls.set(0));
+        let ir = crate::analyze_source(code, Path::new("parameter-patterns.sv"));
+        UNSHARED_DISCOVERY.with(|flag| flag.set(false));
+        (
+            ir.unwrap(),
+            SYNTAX_TYPE_DISCOVERIES.with(|calls| calls.get()),
+        )
+    };
+    let (actual, visits) = analyze(code, false);
+    let (expected, full) = analyze(code, true);
+    assert_eq!(actual, expected);
+    assert!(full > 0);
+    assert_eq!(visits, 0);
+    // A declaration in the body can see a different set of names.
+    // Explicit ranges in the header also need their declared type.
+    for source in [
+        "module Top #(parameter X=4)(); localparam int ROW[1:0]='{X+1,1}; endmodule",
+        "module Top #(parameter logic signed [2:0] X=-1, localparam int ROW[1:0]='{X+1,1})(); endmodule",
+    ] {
+        let (actual, visits) = analyze(source, false);
+        let (expected, _) = analyze(source, true);
+        assert_eq!(actual, expected);
+        assert!(visits > 0, "{source}");
+    }
+}
