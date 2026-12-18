@@ -1,1 +1,6 @@
-Require native loop checkpoints and feedback bounds on both hosts. The AArch64 sweep showed the previous test still expected host intervention for compiled loops.
+Revision history for #6112:
+
+rev 2 (content) 2026-12-18 00:41 UTC — Require native loop checkpoints and feedback bounds on both hosts. The AArch64 sweep showed the previous test still expected host intervention for compiled loops.
+rev 1 (initial) 2026-12-18 00:41 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6112,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"e3d4900f6249d64695fce245f0772d5ae8bf3e02","timestamp_iso":"2026-12-18T00:41:21Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"e3d4900f6249d64695fce245f0772d5ae8bf3e02","new_sha":"e65f1c77f0f4a4069111b7f589a63e4fa5b8bad4","timestamp_iso":"2026-12-18T00:41:21Z","reason":"Require native loop checkpoints and feedback bounds on both hosts. The AArch64 sweep showed the previous test still expected host intervention for compiled loops.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/e3d4900f6249d64695fce245f0772d5ae8bf3e02...e65f1c77f0f4a4069111b7f589a63e4fa5b8bad4"}]} -->
