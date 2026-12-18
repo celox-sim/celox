@@ -416,7 +416,7 @@ fn casting_type(
     target: ExprId,
     native: &Declarations,
     dims: &PackedDimensions,
-    constants: &mut Option<Session>,
+    constants: &mut Option<Box<Session>>,
 ) -> Option<Cast> {
     let target = ungroup(target, native);
     if let ExprKind::Name(name) = &native.expression(target).kind {
@@ -441,7 +441,7 @@ fn casting_type(
         {
             type_binding::builtin_type_in(&mut session.types, name, data.signed)?
         } else {
-            let constants = constants.get_or_insert_with(|| constant_session(session));
+            let constants = constants.get_or_insert_with(|| Box::new(constant_session(session)));
             type_binding::binding::bind_in(id, native, tree, constants, dims).ok()??
         }
     } else if let Some(ty) = expression_binding::callable_name(tree, target, native)
@@ -458,8 +458,8 @@ fn casting_type(
     } else {
         // The cast size is a constant, unlike the value being cast. Resolve
         // it in an isolated session, as for constant selection bounds.
-        let constants = constants.get_or_insert_with(|| constant_session(session));
-        let value = constant_binding::bind_in(target, native, tree, constants, dims).ok()??;
+        let value =
+            constant_binding::bind_query(target, native, tree, session, dims, constants).ok()??;
         let size = eval_ast_const_expr(&tree.functions, &value, &dims.const_env)?;
         return (size > 0).then_some(Cast::Size(u128::try_from(size).ok()?));
     };
@@ -589,8 +589,8 @@ pub(super) fn replication(
 ) -> Option<TyId> {
     // The count is a constant, resolved in an isolated session as cast
     // sizes are.
-    let mut constants = constant_session(session);
-    let value = constant_binding::bind_in(count, native, tree, &mut constants, dims).ok()??;
+    let value =
+        constant_binding::bind_query(count, native, tree, session, dims, &mut None).ok()??;
     let count = u128::try_from(eval_ast_const_expr(
         &tree.functions,
         &value,
