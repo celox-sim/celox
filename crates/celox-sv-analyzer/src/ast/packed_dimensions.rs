@@ -142,38 +142,45 @@ impl PackedDimensions {
         const_env: impl ToShared<i128, ConstEnv>,
         type_aliases: impl ToShared<Type, TypeAliases>,
     ) -> Self {
+        // Most expression queries use only the declarations supplied by
+        // their caller. Share immutable empty tables until a context writes
+        // to one of them. Give signedness its own base so a local insert
+        // still populates the base directly without creating an overlay.
+        static EMPTY: std::sync::LazyLock<PackedDimensions> =
+            std::sync::LazyLock::new(PackedDimensions::default);
+        let empty = &*EMPTY;
         Self {
             variables: variables.into(),
             const_env: const_env.to_shared(),
             generate_shadowed: None,
-            generate_blocks: SharedMap::default(),
+            generate_blocks: empty.generate_blocks.clone(),
             type_aliases: type_aliases.to_shared(),
             type_declarations: None,
-            function_return_types: SharedMap::default(),
-            functions: Arc::default(),
-            parameter_values: SharedMap::default(),
+            function_return_types: empty.function_return_types.clone(),
+            functions: empty.functions.clone(),
+            parameter_values: empty.parameter_values.clone(),
             bound_ints: None,
-            array_parameter_values: SharedMap::default(),
+            array_parameter_values: empty.array_parameter_values.clone(),
             expression_signedness: ScopedMap::default(),
             constant_indexed_base: false,
             sampling_global_clock: false,
             constant_function_bodies: false,
             scope_types_complete: false,
             type_query: false,
-            subroutine_param_shapes: Arc::default(),
-            subroutine_directions: Arc::default(),
-            subroutine_param_names: Arc::default(),
+            subroutine_param_shapes: empty.subroutine_param_shapes.clone(),
+            subroutine_directions: empty.subroutine_directions.clone(),
+            subroutine_param_names: empty.subroutine_param_names.clone(),
             class_scope: None,
             constructor: false,
             method_name: None,
             scope_name: None,
             locator_locals: None,
-            locator_iterators: Arc::default(),
-            effect_values: Arc::default(),
-            last_indices: Arc::default(),
-            constant_types: Default::default(),
+            locator_iterators: empty.locator_iterators.clone(),
+            effect_values: empty.effect_values.clone(),
+            last_indices: empty.last_indices.clone(),
+            constant_types: empty.constant_types.clone(),
             class_base: None,
-            class_static_members: Arc::default(),
+            class_static_members: empty.class_static_members.clone(),
             declared_values: false,
         }
     }
@@ -196,5 +203,38 @@ impl DerefMut for PackedDimensions {
 impl Signedness for PackedDimensions {
     fn signedness(&self, name: &str) -> Option<bool> {
         self.get(name).map(|dimensions| dimensions.signed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_lookup_tables_detach_on_the_first_binding() {
+        let new = || {
+            PackedDimensions::new(
+                HashMap::default(),
+                &ConstEnv::default(),
+                &TypeAliases::default(),
+            )
+        };
+        let mut local = new();
+        let sibling = new();
+        assert!(Arc::ptr_eq(&local.functions, &sibling.functions));
+        assert_eq!(
+            local.parameter_values.identity(),
+            sibling.parameter_values.identity()
+        );
+        local
+            .parameter_values
+            .insert("N".into(), Expr::Literal("5".into()));
+        Arc::make_mut(&mut local.class_static_members).insert("count".into());
+        local.expression_signedness.insert("i".into(), true);
+        assert!(sibling.parameter_values.is_empty());
+        assert!(sibling.class_static_members.is_empty());
+        assert!(sibling.expression_signedness.get("i").is_none());
+        assert_eq!(new(), sibling);
+        assert_ne!(local, sibling);
     }
 }
