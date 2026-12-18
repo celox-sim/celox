@@ -180,6 +180,37 @@ fn simplify_array_address(expr: &mut Expr) {
     }
 }
 
+// A concatenation can drive both the carry and the low bits of a sum.
+// Expose its independent destinations so the planner can group each part
+// with the other stores to the same signal. Keep a single evaluation when
+// any output is read, a destination repeats or an expression has effects.
+pub(super) fn independent_parts(parts: &[Stmt]) -> bool {
+    let mut outputs = HashSet::default();
+    let mut partial = false;
+    for part in parts {
+        let (dest, rhs) = match part {
+            Stmt::Assign(dest, rhs) => (*dest, rhs),
+            Stmt::Store(dest, pos, _, rhs) if matches!(&pos.op, Op::Const(_, mask) if mask.bits() == 0) =>
+            {
+                partial = true;
+                (*dest, rhs)
+            }
+            _ => return false,
+        };
+        if !outputs.insert(dest) || !stateful::pure(rhs) {
+            return false;
+        }
+    }
+    if !partial || outputs.len() < 2 {
+        return false;
+    }
+    let mut feedback = false;
+    for part in parts {
+        part.visit(&mut |i| feedback |= outputs.contains(&i), &mut |_| {});
+    }
+    !feedback
+}
+
 fn select(value: Expr, lsb: usize, width: usize) -> Expr {
     Expr {
         width,

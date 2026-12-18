@@ -30,6 +30,15 @@ pub(super) struct Diagnostics {
     pub warnings: Vec<crate::warning::PendingWarning>,
 }
 
+/// Each continuous driver, including a child output actual, must expose
+/// independent stores before the planner groups the parts of each bus.
+pub(super) fn push_continuous(comb: &mut Vec<Stmt>, stmt: Stmt) {
+    match stmt {
+        Stmt::Parallel(parts) if access::independent_parts(&parts) => comb.extend(parts),
+        stmt => comb.push(stmt),
+    }
+}
+
 #[cfg(test)]
 pub(super) fn lower(
     module: &sv::ir::Module,
@@ -835,7 +844,14 @@ pub(super) fn lower_with(
             }
             stmt = stateful::observer(&mut plan, inputs, stmt)?;
         }
-        plan.comb.push(stmt);
+        if driver == Driver::Continuous
+            && !process.has_drive_strength()
+            && matches!(process.body(), [SourceStmt::AssignConcat { .. }])
+        {
+            push_continuous(&mut plan.comb, stmt);
+        } else {
+            plan.comb.push(stmt);
+        }
     }
     nets::resolve(&mut context, &mut plan, &strengths)?;
     context.clocked = true;
