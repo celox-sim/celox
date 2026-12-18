@@ -996,6 +996,12 @@ impl Compiler<'_> {
         if w == 0 || w > 4096 || self.b.built().instructions > MAX_EXPR_INSTRUCTIONS {
             return None;
         }
+        if eager
+            && w == celox_design::HANDLE_WIDTH
+            && let Op::String(bytes) = &e.op
+        {
+            return self.string_literal(bytes);
+        }
         if let Op::Container(celox_frontend_core::direct::ContainerMethod::Element, layout, args) =
             &e.op
         {
@@ -1263,7 +1269,10 @@ impl Compiler<'_> {
         {
             return self.copy_lanes(src, dst, e.width, 64);
         }
-        let rhs = self.value(e, self.flow.stream.is_some())?;
+        let rhs = self.value(
+            e,
+            self.flow.stream.is_some() || matches!(e.op, Op::String(_)),
+        )?;
         self.store(dst, rhs)
     }
 

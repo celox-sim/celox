@@ -1011,6 +1011,70 @@ fn compiled_container_elements_preserve_masks_and_ignore_unknown_keys() {
     assert_eq!((stats.failed_entries, stats.rejected_entries), (0, 0));
 }
 
+#[cfg(all(hotspot_jit, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+#[test]
+fn compiled_process_interns_string_literals_in_byte_order() {
+    let source = r#"`timescale 1ns/1ns
+        module Top(input bit [1:0] sel, output string text);
+            always #2 begin
+                if (sel == 0) text = "";
+                else if (sel == 1) text = "abcdefgh";
+                else if (sel == 2) text = "0123456789ABCDEFxyz";
+                else text = "x\000yz";
+            end
+        endmodule"#;
+    for four in [false, true] {
+        let mut sim = crate::Simulation::from_sv_sources(
+            vec![(source, std::path::Path::new("literal.sv"))],
+            "Top",
+        )
+        .four_state(four)
+        .build_tiered()
+        .unwrap();
+        let sel = sim.signal("sel");
+        let text = sim.signal("text");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let mut time = 1;
+        sim.simulator.set(sel, 1u8);
+        while sim.scheduler_stats().compiled_slots < 64 {
+            time += 2;
+            sim.run_until(time).unwrap();
+            let stats = sim.hotspot_stats().unwrap();
+            if stats.compiled_calls > 0 {
+                assert!(
+                    !sim.simulator
+                        .backend
+                        .interp_for_test()
+                        .direct_needs_services(EntryKey::Process(0)),
+                    "literal stores must use the process heap"
+                );
+            }
+            assert!(std::time::Instant::now() < deadline, "{stats:?}");
+        }
+        let saved = sim.checkpoint().unwrap();
+        for _ in 0..2 {
+            let mut now = time;
+            for (i, expected) in [
+                (1u8, &b"abcdefgh"[..]),
+                (0, b""),
+                (2, b"0123456789ABCDEFxyz"),
+                (3, b"xyz"),
+                (2, b"0123456789ABCDEFxyz"),
+            ] {
+                sim.simulator.set(sel, i);
+                now += 2;
+                sim.run_until(now).unwrap();
+                sim.modify(|io| assert_eq!(io.get_string(text), expected))
+                    .unwrap();
+            }
+            sim.restore(&saved).unwrap();
+            sim.modify(|io| assert_eq!(io.get_string(text), b"abcdefgh"))
+                .unwrap();
+        }
+        assert_eq!(sim.hotspot_stats().unwrap().failed_entries, 0);
+    }
+}
+
 #[test]
 fn direct_sv_sorts_drivers_and_preserves_wide_four_state_planes() {
     let source = "module Top(input logic [129:0] a, output logic [129:0] y);
