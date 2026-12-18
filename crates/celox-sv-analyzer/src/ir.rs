@@ -2973,31 +2973,36 @@ fn reads_only(callee: &Callee) -> bool {
 impl ConstExpr {
     /// Whether the expression calls a user subroutine.
     pub fn calls_subroutine(&self) -> bool {
+        self.any_node(&|e| {
+            matches!(
+                e,
+                Self::Function {
+                    callee: Callee::Subroutine(_),
+                    ..
+                }
+            )
+        })
+    }
+
+    /// Test nodes in source order. Short-circuit without collecting
+    /// operands into a temporary vector for each operator.
+    pub(crate) fn any_node(&self, test: &impl Fn(&Self) -> bool) -> bool {
+        if test(self) {
+            return true;
+        }
+        let visit = |node: &Self| node.any_node(test);
         match self {
-            ConstExpr::Literal(_) | ConstExpr::Ident(_) => false,
-            ConstExpr::Select { expr, bit } => expr.calls_subroutine() || bit.calls_subroutine(),
-            ConstExpr::SelectRange { expr, msb, lsb, .. } => {
-                expr.calls_subroutine() || msb.calls_subroutine() || lsb.calls_subroutine()
-            }
-            ConstExpr::Resize { expr, .. } | ConstExpr::Unary { expr, .. } => {
-                expr.calls_subroutine()
-            }
-            ConstExpr::Function { callee, args, .. } => {
-                matches!(callee, Callee::Subroutine(_))
-                    || args.iter().any(ConstExpr::calls_subroutine)
-            }
-            ConstExpr::Binary { left, right, .. } => {
-                left.calls_subroutine() || right.calls_subroutine()
-            }
-            ConstExpr::Mux {
+            Self::Literal(_) | Self::Ident(_) => false,
+            Self::Select { expr, bit } => visit(expr) || visit(bit),
+            Self::SelectRange { expr, msb, lsb, .. } => visit(expr) || visit(msb) || visit(lsb),
+            Self::Resize { expr, .. } | Self::Unary { expr, .. } => visit(expr),
+            Self::Function { args, .. } => args.iter().any(visit),
+            Self::Binary { left, right, .. } => visit(left) || visit(right),
+            Self::Mux {
                 condition,
                 then_expr,
                 else_expr,
-            } => {
-                condition.calls_subroutine()
-                    || then_expr.calls_subroutine()
-                    || else_expr.calls_subroutine()
-            }
+            } => visit(condition) || visit(then_expr) || visit(else_expr),
         }
     }
 
@@ -3075,22 +3080,6 @@ impl ConstExpr {
         self
     }
 
-    fn operands(&self) -> Vec<&ConstExpr> {
-        match self {
-            ConstExpr::Literal(_) | ConstExpr::Ident(_) => Vec::new(),
-            ConstExpr::Select { expr, bit } => vec![expr, bit],
-            ConstExpr::SelectRange { expr, msb, lsb, .. } => vec![expr, msb, lsb],
-            ConstExpr::Resize { expr, .. } | ConstExpr::Unary { expr, .. } => vec![expr],
-            ConstExpr::Function { args, .. } => args.iter().collect(),
-            ConstExpr::Binary { left, right, .. } => vec![left, right],
-            ConstExpr::Mux {
-                condition,
-                then_expr,
-                else_expr,
-            } => vec![condition, then_expr, else_expr],
-        }
-    }
-
     /// Whether `self` reads identifier `name`.
     pub fn reads(&self, name: &str) -> bool {
         self.reads_any(&|ident| ident == name)
@@ -3098,17 +3087,12 @@ impl ConstExpr {
 
     /// Whether `self` reads an identifier that `read` holds for.
     pub fn reads_any(&self, read: &impl Fn(&str) -> bool) -> bool {
-        matches!(self, ConstExpr::Ident(ident) if read(ident))
-            || self
-                .operands()
-                .into_iter()
-                .any(|operand| operand.reads_any(read))
+        self.any_node(&|e| matches!(e,Self::Ident(ident) if read(ident)))
     }
 
     /// Whether evaluating `self` again has no effects.
     fn rereadable(&self) -> bool {
-        !matches!(self, ConstExpr::Function { callee, .. } if !reads_only(callee))
-            && self.operands().into_iter().all(ConstExpr::rereadable)
+        !self.any_node(&|e| matches!(e,Self::Function{callee,..} if !reads_only(callee)))
     }
 
     /// `self` with each identifier `name` replaced by `value`.

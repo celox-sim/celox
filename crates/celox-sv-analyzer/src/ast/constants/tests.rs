@@ -269,3 +269,43 @@ fn unknown_bits_of_literals_are_those_their_parse_gives() {
     assert!(literal_has_unknown_bits(&wide_unknown));
     assert!(!literal_has_unknown_bits(&wide_hex));
 }
+
+#[test]
+fn constant_evaluation_keeps_unbound_trees_and_resolves_unbounded_markers() {
+    let mut env = ConstEnv::default();
+    env.insert(unbounded_parameter_marker("limit"), 1);
+    let plain = ConstExpr::SelectRange {
+        expr: Box::new(ConstExpr::Ident("bus".into())),
+        msb: Box::new(ConstExpr::Literal("4".into())),
+        lsb: Box::new(ConstExpr::Literal("0".into())),
+        signed: false,
+    };
+    assert!(!needs_literals(&plain, &env));
+    assert!(plain.reads("bus"));
+    assert!(!plain.calls_subroutine());
+    let marker = ConstExpr::Function {
+        callee: Callee::System(SystemFunction::Isunbounded),
+        args: vec![ConstExpr::Ident("limit".into())],
+        site: None,
+    };
+    let tagged = ConstExpr::Mux {
+        condition: Box::new(marker),
+        then_expr: Box::new(ConstExpr::Literal("5".into())),
+        else_expr: Box::new(ConstExpr::Literal("0".into())),
+    };
+    assert!(needs_literals(&tagged, &env));
+    assert_eq!(
+        eval_ast_const_expr(&Default::default(), &tagged, &env),
+        Some(5)
+    );
+    env.insert("bus".into(), 3);
+    assert!(needs_literals(&plain, &env));
+    let call = ConstExpr::Function {
+        callee: Callee::Subroutine("work".into()),
+        args: vec![plain],
+        site: Some(0),
+    };
+    assert!(call.calls_subroutine());
+    assert!(call.reads("bus"));
+    assert!(!call.reads("work"));
+}
