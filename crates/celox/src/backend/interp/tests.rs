@@ -2871,3 +2871,39 @@ fn direct_ram_transfer_respects_aliases_and_clipped_ranges() {
         (0x6767_ff67u32.into(), 0xff00u32.into())
     );
 }
+
+#[test]
+fn direct_wide_part_publication_keeps_earlier_nonblocking_lanes() {
+    let source = r#"module Top(input logic clk,input logic [8:0] pos,input logic [141:0] d,
+        output logic [283:0] q);
+        always_ff @(posedge clk) begin
+            q <= '1;
+            q[0+:71] <= d[70:0];
+            q[pos+:142] <= d;
+        end
+    endmodule"#;
+    let mut sim =
+        crate::Simulator::from_sv_sources(vec![(source, std::path::Path::new("field.sv"))], "Top")
+            .four_state(true)
+            .build_interpreter()
+            .unwrap();
+    let clk = sim.event("clk");
+    let [pos, d, q] = ["pos", "d", "q"].map(|name| sim.signal(name));
+    let data = (low_mask(83) << 51usize) | low_mask(16);
+    let mask = low_mask(90) << 37usize;
+    sim.set_four_state(d, data.clone(), mask.clone());
+    for bit in [63usize, 71, 142, 213, 283, 305] {
+        sim.set(pos, bit as u16);
+        sim.tick(clk).unwrap();
+        let merge = |plane: &BigUint, initial: BigUint| {
+            let first = (initial & (low_mask(284) ^ low_mask(71))) | (plane & low_mask(71));
+            let field = (low_mask(142) << bit) & low_mask(284);
+            (first & (low_mask(284) ^ &field)) | ((plane << bit) & field)
+        };
+        assert_eq!(
+            sim.get_four_state(q),
+            (merge(&data, low_mask(284)), merge(&mask, BigUint::zero())),
+            "{bit}"
+        );
+    }
+}
