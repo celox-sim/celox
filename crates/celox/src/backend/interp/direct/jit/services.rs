@@ -16,6 +16,8 @@ pub(super) struct Scratch {
     counts: HashMap<usize, usize>,
     cursors: HashMap<usize, loops::ForCursor>,
     progress: HashMap<usize, SIRValue>,
+    // Feedback components never nest. Reuse one snapshot for the activation.
+    feedback: FeedbackState,
 }
 
 #[derive(Default)]
@@ -535,6 +537,58 @@ impl Compiler<'_> {
         self.b.switch_to_block(exit);
     }
 
+    fn runtime_driver(&mut self, i: usize, s: &Stmt) {
+        if self.observer.sensitive(i) {
+            let cond = self.service(move |e, _| Ok(u64::from(e.observer.changed(e.backend, i))));
+            let update = self.b.new_block();
+            let next = self.b.new_block();
+            self.b.seal_block(Term::Branch {
+                cond,
+                true_block: (update, vec![]),
+                false_block: (next, vec![]),
+            });
+            self.b.switch_to_block(update);
+            self.runtime_statement(s, false);
+            if s.disarms_during_execution() {
+                self.service(move |e, _| {
+                    e.observer.changed(e.backend, i);
+                    Ok(0)
+                });
+            }
+            self.b.seal_block(Term::Jump(next, vec![]));
+            self.b.switch_to_block(next);
+        } else {
+            self.runtime_statement(s, false);
+        }
+    }
+
+    // The loop and each driver belong to the compiled pass. The two
+    // services share one snapshot, including bus widths that cannot be
+    // held in native registers. Sensitive drivers still rearm in order.
+    fn runtime_feedback(&mut self, group: &celox_frontend_core::direct::Feedback, body: &[Stmt]) {
+        let signals: Arc<[usize]> = group.signals.clone().into();
+        let saved = signals.clone();
+        self.local(move |e, _, scratch| {
+            scratch.feedback.start(e, &saved);
+            Ok(0)
+        });
+        let head = self.b.new_block();
+        let done = self.b.new_block();
+        self.jump(head);
+        self.b.switch_to_block(head);
+        for i in group.range.clone() {
+            self.runtime_driver(i, &body[i]);
+        }
+        let changed =
+            self.local(move |e, _, scratch| scratch.feedback.repeat(e, &signals).map(u64::from));
+        self.b.seal_block(Term::Branch {
+            cond: changed,
+            true_block: (head, vec![]),
+            false_block: (done, vec![]),
+        });
+        self.b.switch_to_block(done);
+    }
+
     pub(super) fn runtime_comb(&mut self, job: &Job) -> Vec<Unit> {
         let body = &job.comb;
         let mut units = Vec::new();
@@ -556,39 +610,80 @@ impl Compiler<'_> {
                     self.b.inline_execution_unit(&unit);
                     continue;
                 }
-                let group = group.clone();
-                let body = body.clone();
-                self.service(move |e, _| {
-                    e.settle(&body, &group)?;
-                    Ok(0)
-                });
+                self.runtime_feedback(group, body);
                 continue;
             }
-            if self.observer.sensitive(i) {
-                let cond =
-                    self.service(move |e, _| Ok(u64::from(e.observer.changed(e.backend, i))));
-                let update = self.b.new_block();
-                let next = self.b.new_block();
-                self.b.seal_block(Term::Branch {
-                    cond,
-                    true_block: (update, vec![]),
-                    false_block: (next, vec![]),
-                });
-                self.b.switch_to_block(update);
-                self.runtime_statement(s, false);
-                if s.disarms_during_execution() {
-                    self.service(move |e, _| {
-                        e.observer.changed(e.backend, i);
-                        Ok(0)
-                    });
-                }
-                self.b.seal_block(Term::Jump(next, vec![]));
-                self.b.switch_to_block(next);
-            } else {
-                self.runtime_statement(s, false);
-            }
+            self.runtime_driver(i, s);
         }
         units.extend(self.finish_unit());
         units
     }
+}
+
+#[cfg(all(test, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+#[test]
+fn compiled_feedback_runs_checked_drivers_in_the_convergence_loop() {
+    // One bus is wider than a native register. The small feedback driver
+    // and the convergence loop must still be part of the compiled pass.
+    let source = "module Top(input bit invert, input logic d, input bit [12:0] index,
+        output wire [4096:0] wide, output wire q);
+        bit started;
+        initial begin @(posedge invert); started = 1; end
+        assign wide = {q,4096'b0};
+        assign q = invert ? ~wide[index] : d;
+    endmodule";
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(source, std::path::Path::new("linked_feedback.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_tiered()
+    .unwrap();
+    let d = sim.signal("d");
+    let q = sim.signal("q");
+    let invert = sim.signal("invert");
+    let wide = sim.signal("wide");
+    sim.simulator.set(invert, 0u8);
+    // A dynamic select keeps both drivers in the feedback component.
+    let index = sim.signal("index");
+    sim.simulator.set(index, 4096u16);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    for i in [0u8, 1].into_iter().cycle() {
+        sim.simulator.set(d, i);
+        sim.simulator.eval_comb().unwrap();
+        let stats = sim.hotspot_stats().unwrap();
+        if stats.compiled_calls != 0 {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{stats:?}");
+    }
+    let interp = sim.simulator.backend.interp_for_test();
+    let groups = &interp.direct.as_ref().unwrap().feedback;
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].range.len(), 2);
+    let Some(Compilation::Ready(units)) = interp.direct_units.as_deref() else {
+        panic!("missing direct units")
+    };
+    // A snapshot and a convergence check surround the individual drivers.
+    assert!(
+        units.services[&EntryKey::Comb].operations.len() >= 2,
+        "whole component used one interpreter callback"
+    );
+    for (bits, mask) in [(0u8, 0u8), (0, 1), (1, 1), (1, 0)] {
+        sim.simulator.set_four_state(d, bits.into(), mask.into());
+        sim.simulator.eval_comb().unwrap();
+        assert_eq!(sim.get_four_state(q), (bits.into(), mask.into()));
+        assert_eq!(
+            sim.get_four_state(wide),
+            (
+                BigUint::from(bits) << 4096usize,
+                BigUint::from(mask) << 4096usize
+            )
+        );
+    }
+    sim.simulator.set(invert, 1u8);
+    assert_eq!(
+        sim.simulator.eval_comb(),
+        Err(SimulatorErrorCode::DetectedTrueLoopCode(1))
+    );
 }
