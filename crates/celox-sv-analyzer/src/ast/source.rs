@@ -730,6 +730,35 @@ mod publication_tests {
     use super::*;
 
     #[test]
+    fn exporting_class_arguments_keeps_processes_only_on_the_module() {
+        let tree = crate::source_tree::parse_source(
+            "package p;
+                 class C #(int N = 1);
+                     static function int value(); return N; endfunction
+                 endclass
+             endpackage
+             module M(input logic clk, a, output logic b, q);
+                 import p::*;
+                 int v;
+                 initial v = C#(3)::value();
+                 always_comb b = a;
+                 always_ff @(posedge clk) q <= b;
+             endmodule",
+            Path::new("class-arguments.sv"),
+        )
+        .unwrap();
+        let source = Source::from_syntax(&tree).unwrap();
+        let module = source.modules().iter().find(|m| m.name() == "M").unwrap();
+        let exported = module.symbols.as_ref().unwrap();
+        assert!(!module.initial_processes().is_empty());
+        assert!(!module.comb_processes().is_empty());
+        assert!(!module.ff_processes().is_empty());
+        assert!(exported.initial_processes.is_empty());
+        assert!(exported.comb_processes.is_empty());
+        assert!(exported.ff_processes.is_empty());
+    }
+
+    #[test]
     fn the_ir_is_published_with_the_types_of_the_analysis() {
         // A type bound during the analysis (IEEE 1800-2023 6.18) is bound in
         // the types the publication works in, so publishing reads its
