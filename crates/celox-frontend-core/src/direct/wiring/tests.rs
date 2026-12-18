@@ -56,6 +56,29 @@ fn store(i: usize, offset: usize, value: Expr) -> Stmt {
 }
 
 #[test]
+fn topological_order_reuses_the_driver_buffer_across_permutation_cycles() {
+    // Reordering this chain visits cycles of lengths one, two and three.
+    let drivers = [4, 7, 3, 5, 1, 6, 2, 8].map(|i| Stmt::Assign(i, bit(i - 1)));
+    let design = plan(&[1; 9], Vec::from(drivers));
+    let buffer = design.comb.as_ptr();
+    let ordered = design.try_schedule().unwrap();
+    assert_eq!(ordered.comb.len(), 8);
+    for (index, stmt) in ordered.comb.iter().enumerate() {
+        let Stmt::Assign(
+            dst,
+            Expr {
+                op: Op::Read(src), ..
+            },
+        ) = stmt
+        else {
+            panic!()
+        };
+        assert_eq!((*dst, *src), (index + 1, index));
+    }
+    assert_eq!(ordered.comb.as_ptr(), buffer);
+}
+
+#[test]
 fn feedback_follows_a_field_through_a_port_and_concat() {
     let design = plan(
         &[1, 1, 3, 3, 1],
