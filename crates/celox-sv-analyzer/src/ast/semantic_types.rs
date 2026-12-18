@@ -8,6 +8,7 @@
 //! simple typedef is not a type of its own (6.22.1 b), so it interns to the
 //! type it renames.
 
+use super::variable_dimensions::VariableShape;
 use fxhash::FxHashMap as HashMap;
 use std::sync::{Arc, Weak};
 
@@ -265,7 +266,10 @@ pub(super) struct TyTable {
     /// The type of each variable shape whose bounds are all literals, by
     /// the hash of the shape: such a shape has the same type in every
     /// context (see `VariableShape::is_closed`).
-    closed_shapes: HashMap<u64, Vec<(crate::ast::variable_dimensions::VariableShape, TyId)>>,
+    closed_shapes: HashMap<u64, Vec<(Arc<VariableShape>, TyId)>>,
+    /// Repeated field accesses usually query the same closed aggregate.
+    /// Keep one immutable shape so edits detach before another lookup.
+    last_closed_aggregate: Option<(Arc<VariableShape>, TyId)>,
     /// Whether a `chandle` type has been interned (6.14).
     chandle: bool,
     pub(in crate::ast) has_unpacked_union: bool,
@@ -671,12 +675,17 @@ impl TyTable {
         }
     }
 
+    pub(super) fn last_closed_aggregate(&self, shape: &Arc<VariableShape>) -> Option<TyId> {
+        let (known, id) = self.last_closed_aggregate.as_ref()?;
+        Arc::ptr_eq(known, shape).then_some(*id)
+    }
+
+    pub(super) fn remember_closed_aggregate(&mut self, shape: Arc<VariableShape>, id: TyId) {
+        self.last_closed_aggregate = Some((shape, id));
+    }
+
     /// The type of the closed shape `shape` of hash `key`, once it is known.
-    pub(super) fn closed_shape(
-        &self,
-        key: u64,
-        shape: &crate::ast::variable_dimensions::VariableShape,
-    ) -> Option<TyId> {
+    pub(super) fn closed_shape(&self, key: u64, shape: &VariableShape) -> Option<TyId> {
         self.closed_shapes
             .get(&key)?
             .iter()
@@ -685,12 +694,7 @@ impl TyTable {
     }
 
     /// Remember the type `id` of the closed shape `shape` of hash `key`.
-    pub(super) fn insert_closed_shape(
-        &mut self,
-        key: u64,
-        shape: crate::ast::variable_dimensions::VariableShape,
-        id: TyId,
-    ) {
+    pub(super) fn insert_closed_shape(&mut self, key: u64, shape: Arc<VariableShape>, id: TyId) {
         self.closed_shapes.entry(key).or_default().push((shape, id));
     }
 

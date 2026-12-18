@@ -235,6 +235,56 @@ fn generated_formals_keep_their_declaration_scope_bounds() {
 /// another declaration of that shape takes the type the first resolved, in
 /// any environment, and a shape that differs does not.
 #[test]
+fn repeated_struct_member_queries_reuse_only_the_same_closed_type() {
+    let owner = packed_structs::AggregateDeclaration::new("packet".into(), Some("struct"), None);
+    let mut shape = procedural::dimensions_from_type(&Type::new(TypeKind::Bit)).clone_shape();
+    shape
+        .members
+        .push(packed_structs::PackedMember::storage_member(
+            Arc::new(owner),
+            "flag".into(),
+            0,
+            Type::new(TypeKind::Bit),
+        ));
+    let shape = VariableDimensions::new(shape);
+    let copy = shape.clone();
+    let functions = const_functions::ConstantFunctions::default();
+    let get = |shape: &VariableDimensions, table: &mut TyTable| {
+        shape
+            .type_id(table, &functions, &ConstEnv::default())
+            .unwrap()
+    };
+    let mut table = TyTable::default();
+    let before = CLOSED_HASHES.get();
+    let id = get(&shape, &mut table);
+    assert_eq!(get(&copy, &mut table), id);
+    assert_eq!(get(&shape, &mut table.clone()), id);
+    assert_eq!(CLOSED_HASHES.get() - before, 1);
+    assert!(shape.bound(&table).is_none());
+
+    // An unrelated table can have a different type at the same index.
+    let mut other = TyTable::default();
+    symbolic_shape()
+        .type_id(&mut other, &functions, &env(11))
+        .unwrap();
+    let other_id = get(&shape, &mut other);
+    assert!(matches!(other.data(other_id), TyData::Packed(data) if data.bits() == 1));
+    assert_eq!(CLOSED_HASHES.get() - before, 2);
+    let mut signed = copy.clone();
+    signed.signed = true;
+    assert_ne!(get(&signed, &mut table), id);
+    let mut array = copy;
+    array.unpacked_mut().push(UnpackedDimension {
+        left: ConstExpr::Literal("1".into()),
+        right: ConstExpr::Literal("0".into()),
+        width: ConstExpr::Literal("2".into()),
+    });
+    let array_id = get(&array, &mut table);
+    assert!(matches!(table.data(array_id), TyData::Array { .. }));
+    assert_eq!(get(&shape, &mut table), id);
+}
+
+#[test]
 fn closed_shapes_share_their_type_across_declarations() {
     let closed = || {
         let mut ty = Type::new(TypeKind::Bit);

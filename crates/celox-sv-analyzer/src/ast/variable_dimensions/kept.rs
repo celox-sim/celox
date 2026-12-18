@@ -166,7 +166,7 @@ impl VariableDimensions {
                 })
                 .collect();
             declared.keep_enumeration(enumeration.clone());
-            self.shape.declared = type_names::Declared::new(&declared);
+            Arc::make_mut(&mut self.shape).declared = type_names::Declared::new(&declared);
         }
         self.enumeration = KeptEnumeration(enumeration);
     }
@@ -216,7 +216,7 @@ impl VariableDimensions {
     /// elements or the enumerated and structure types they are.
     pub(in crate::ast) fn unpacked_mut(&mut self) -> &mut Vec<UnpackedDimension> {
         self.binding = None;
-        &mut self.shape.unpacked
+        &mut Arc::make_mut(&mut self.shape).unpacked
     }
 
     /// A shape made of `shape`, a changed copy of this one, such as that of
