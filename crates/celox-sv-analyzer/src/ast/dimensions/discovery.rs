@@ -1814,12 +1814,16 @@ fn overlay(context: &mut PackedDimensions, input: &PackedDimensions) {
             .iter()
             .map(|(name, shape)| (name.clone(), shape.clone())),
     );
-    context.const_env.extend(
-        input
-            .const_env
-            .iter()
-            .map(|(name, value)| (name.clone(), *value)),
-    );
+    // Discovery starts from the scope's constants. Most queries supply
+    // that same table or a subset of it. Only insert changed bindings so
+    // rebuilding an overlay does not copy an entire package's trie.
+    if !context.const_env.ptr_eq(&input.const_env) {
+        for (name, value) in input.const_env.iter() {
+            if context.const_env.get(name) != Some(value) {
+                context.const_env.insert(name.clone(), *value);
+            }
+        }
+    }
     context.type_aliases.extend(input.type_aliases.clone());
     context
         .function_return_types
@@ -2175,6 +2179,37 @@ fn publish_enum_constants(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn query_overlay_preserves_shared_constants_until_a_binding_changes() {
+        let mut base = PackedDimensions::default();
+        for i in 0..256 {
+            base.const_env.insert(format!("P{i}"), i);
+        }
+        let mut context = base.clone();
+        let input = base.clone();
+        overlay(&mut context, &input);
+        assert_eq!(context.const_env.identity(), base.const_env.identity());
+
+        // A scope can have additional declarations, and a query can
+        // repeat exactly the same values in a separately built table.
+        context.const_env.insert("outer".into(), 42);
+        let inherited = context.const_env.clone();
+        let mut independent = PackedDimensions::default();
+        for i in (0..256).rev() {
+            independent.const_env.insert(format!("P{i}"), i);
+        }
+        overlay(&mut context, &independent);
+        assert_eq!(context.const_env.identity(), inherited.identity());
+        independent.const_env.insert("P42".into(), -1);
+        independent.const_env.insert("Q".into(), 0);
+        overlay(&mut context, &independent);
+        assert_eq!(context.const_env.get("outer"), Some(&42));
+        assert_eq!(context.const_env.get("P42"), Some(&-1));
+        assert_eq!(context.const_env.get("Q"), Some(&0));
+        assert_eq!(inherited.get("P42"), Some(&42));
+        assert!(!inherited.contains_key("Q"));
+    }
+
     fn parse(code: &str) -> SyntaxTree {
         crate::source_tree::parse_scope_fixture(code, Path::new("native-query-scope.sv")).unwrap()
     }
