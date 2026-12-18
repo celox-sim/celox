@@ -27,6 +27,30 @@ pub(super) fn identity(op: BinaryOp, width: usize, force_zero: bool) -> SIRValue
     })
 }
 
+/// The file reader takes a 64-bit address pattern. Check bounds against
+/// the destination index type before narrowing, as the compiled memory
+/// operand does. With a full-width unsigned key, a signed expression up
+/// to one word wide contributes its sign-extended bit pattern.
+fn memory_index(arg: &Expr, payload: BigUint, key: Option<(u32, bool)>) -> Option<i64> {
+    let mut n = num_bigint::BigInt::from(payload);
+    if arg.signed && n.bit((arg.width - 1) as u64) {
+        n -= num_bigint::BigInt::from(1u8) << arg.width;
+    }
+    let Some((bits, signed)) = key else {
+        return n.to_i64();
+    };
+    if bits == 64 && !signed && arg.signed && arg.width <= 64 {
+        return n.to_i64();
+    }
+    let n = n.to_i128()?;
+    if !(1..=64).contains(&bits) {
+        return None;
+    }
+    let limit = 1i128 << (bits - u32::from(signed));
+    let low = if signed { -limit } else { 0 };
+    (low..limit).contains(&n).then_some(n as i64)
+}
+
 // A range load can have a run per word. Convert each plane once and
 // patch in file order, including repeated addresses and partial loads.
 fn merge_memory_runs(value: &mut SIRValue, runs: &[celox_design::InitialStateWriteRun]) {
@@ -76,6 +100,18 @@ impl Eval<'_> {
         let filename = dynamic
             .then(|| self.memory_filename(&args[1]))
             .transpose()?;
+        let addressing =
+            celox_frontend_core::memory_file::decode_descriptor(&load.descriptor, b"", None)
+                .ok_or(SimulatorErrorCode::InternalError)?
+                .addressing;
+        let key = match addressing {
+            celox_design::MemoryFileAddressing::Associative {
+                address_bits,
+                signed,
+                ..
+            } => Some((address_bits, signed)),
+            _ => None,
+        };
         let mut range = celox_heap::memory_files::MemoryFileRange {
             start: 0,
             finish: 0,
@@ -89,11 +125,7 @@ impl Eval<'_> {
         {
             let value = self.expr(arg)?;
             range.unknown |= !value.mask.is_zero();
-            let mut n = num_bigint::BigInt::from(value.payload);
-            if arg.signed && n.bit((arg.width - 1) as u64) {
-                n -= num_bigint::BigInt::from(1u8) << arg.width;
-            }
-            if let Some(index) = n.to_i64() {
+            if let Some(index) = memory_index(arg, value.payload, key) {
                 *slot = index;
             } else {
                 range.unrepresentable = true;
@@ -101,7 +133,9 @@ impl Eval<'_> {
         }
         let mut handle = word(&self.expr(&args[0])?.payload)?;
         let heap = &mut self.backend.heap;
-        range.sequence_len = heap.call(encode(heap::LEN, load.layout), handle, 0, 0);
+        if key.is_none() {
+            range.sequence_len = heap.call(encode(heap::LEN, load.layout), handle, 0, 0);
+        }
         let reader = heap
             .memory_file_reader_mut()
             .ok_or(SimulatorErrorCode::InternalError)?;
@@ -120,6 +154,20 @@ impl Eval<'_> {
             } else {
                 (value & !mask, 0)
             };
+            // Match the keys used by ordinary container reads and writes.
+            // A wildcard key has a canonical byte representation. A signed
+            // index narrower than a machine word needs sign extension.
+            let index = match key {
+                Some(_) if load.layout & heap::WIDE_KEY != 0 => {
+                    self.integral_key(&SIRValue::new(index), 64, false, true)
+                }
+                Some((bits @ 1..=63, true)) => {
+                    let shift = 64 - bits;
+                    (((index << shift) as i64) >> shift) as u64
+                }
+                _ => index,
+            };
+            let heap = &mut self.backend.heap;
             handle = heap.call(encode(heap::SET, load.layout), handle, index, value);
             handle = heap.call(encode(heap::SET_MASK, load.layout), handle, index, mask);
         }
