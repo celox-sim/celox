@@ -132,9 +132,10 @@ impl Plan {
             .copied()
             .filter(|&index| self.kernels[index].is_some())
             .collect();
-        let nbas = cfg!(all(target_arch = "x86_64", not(feature = "arm64-codegen")))
-            .then_some(self.service_function)
-            .flatten()
+        // Both native backends implement the arena loads, stores and
+        // service calls. Cross-codegen must not import host queues.
+        let ordered_service = cfg!(hotspot_jit).then_some(self.service_function).flatten();
+        let nbas = ordered_service
             .filter(|_| !schema.nba_sites.is_empty())
             .map(|service| nba::Sites::new(program, &native_nbas, service, &self.events));
         let mut g = Generator {
@@ -200,11 +201,8 @@ impl Plan {
             .iter()
             .chain(self.incremental.iter().flat_map(|cone| &cone.units))
             .any(|unit| g.unit_finishes(unit));
-        let mut guards = if cfg!(all(target_arch = "x86_64", not(feature = "arm64-codegen")))
-            && (self.cyclic || !self.service_processes.is_empty())
-        {
-            self.service_function
-                .map(|service| ordered::Guards::new(&mut g, service))
+        let mut guards = if self.cyclic || !self.service_processes.is_empty() {
+            ordered_service.map(|service| ordered::Guards::new(&mut g, service))
         } else {
             None
         };
@@ -259,8 +257,7 @@ impl Plan {
         // The caller supplies the dirty flag. Timed runs must start dirty:
         // checkpoint restores and partial-slot exits need a fresh settle.
         // A host clock batch may instead enter with already settled inputs.
-        let host_inputs = cfg!(all(target_arch = "x86_64", not(feature = "arm64-codegen")))
-            && self.service_function.is_some();
+        let host_inputs = ordered_service.is_some();
         let header = g.b.new_block();
         let cx = Slot {
             program,

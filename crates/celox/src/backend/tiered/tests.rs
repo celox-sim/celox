@@ -4119,6 +4119,12 @@ fn direct_scheduler_rechecks_long_waits_on_publication_and_reentry() {
             sim.hotspot_stats()
         );
     }
+    // The clock, delayed NBA and long wait must all run in the same
+    // scheduler. A compiled waiter alone cannot advance time.
+    assert_eq!(
+        sim.scheduler_stats().kernels,
+        vec![crate::KernelSchedule::Compiled; 3]
+    );
     let saved = sim.checkpoint().unwrap();
     let saved_reference = reference.checkpoint().unwrap();
     let before = sim.get(sim.signal("wakes"));
