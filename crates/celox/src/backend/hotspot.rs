@@ -691,7 +691,9 @@ impl HotspotRuntime {
         // The initial direct scheduler has no shared compiled Comb.
         // Outline repeated datapaths early so they use one optimizing
         // callee even while the time loop uses the linear allocator.
-        self.inline_budget = self.inline_budget.min(4096);
+        self.inline_budget = self
+            .inline_budget
+            .min(crate::scheduler::DIRECT_INLINE_BUDGET);
         let runtime = program.runtime();
         self.scheduler_warmup = direct_scheduler_warmup(
             runtime.runtime_schema.processes.len() as u64,
