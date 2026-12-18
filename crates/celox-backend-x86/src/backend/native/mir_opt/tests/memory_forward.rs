@@ -128,6 +128,80 @@ fn available_stores_covering_selection_matches_brute_force_scan() {
 }
 
 #[test]
+fn partial_store_positions_survive_sparse_and_repeated_writes() {
+    for live in [false, true] {
+        let mut func = partial_store_round_trip(false, true);
+        let block = &mut func.blocks[0];
+        // Make the instruction positions different from the ordinals
+        // of both writes. The older write sets a lower bound on where
+        // the wide load may move.
+        let older = block.insts[4].clone();
+        block.insts.insert(4, older);
+        block.insts.splice(
+            0..0,
+            (0..512).map(|_| MInst::LoadImm {
+                dst: func.vregs.alloc(),
+                value: 12,
+            }),
+        );
+        func.spill_descs
+            .resize(func.vregs.count() as usize, SpillDesc::transient());
+        if live {
+            forward_live_partial_stores(&mut func);
+        } else {
+            promote_partial_store_round_trips(&mut func);
+        }
+        let insts = &func.blocks[0].insts;
+        let first = insts
+            .iter()
+            .position(|i| {
+                matches!(
+                    i,
+                    MInst::Store {
+                        offset: 100,
+                        size: OpSize::S8,
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        let wide = insts
+            .iter()
+            .position(|i| {
+                matches!(
+                    i,
+                    MInst::Load {
+                        offset: 100,
+                        size: OpSize::S64,
+                        ..
+                    }
+                )
+            })
+            .unwrap();
+        assert!(wide > first);
+        assert_eq!(
+            insts
+                .iter()
+                .filter(|i| matches!(
+                    i,
+                    MInst::Store {
+                        offset: 100,
+                        size: OpSize::S8,
+                        ..
+                    }
+                ))
+                .count(),
+            if live { 2 } else { 1 }
+        );
+        assert!(
+            !insts
+                .iter()
+                .any(|i| matches!(i, MInst::Load { dst: VReg(4), .. }))
+        );
+    }
+}
+
+#[test]
 fn promotes_dead_partial_store_through_its_only_wide_observer() {
     let mut func = partial_store_round_trip(false, true);
     promote_partial_store_round_trips(&mut func);
