@@ -1641,7 +1641,7 @@ pub(in crate::ast) fn shape(
                 } else if !shape.packed.is_empty() {
                     shape.packed.remove(0);
                     if shape.packed.is_empty() {
-                        shape.members.clear();
+                        shape.members = Default::default();
                     }
                 } else {
                     return Err(unsupported("query selection of scalar"));
@@ -1687,7 +1687,7 @@ pub(in crate::ast) fn shape(
                 // has its authored range width, with lower dimensions intact.
                 shape.packed[0] = scalar(width, false, true).packed.remove(0);
                 shape.signed = false;
-                shape.members.clear();
+                shape.members = Default::default();
             }
             Job::Member(name) => {
                 let shape = values

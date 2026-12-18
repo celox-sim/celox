@@ -238,14 +238,13 @@ fn generated_formals_keep_their_declaration_scope_bounds() {
 fn repeated_struct_member_queries_reuse_only_the_same_closed_type() {
     let owner = packed_structs::AggregateDeclaration::new("packet".into(), Some("struct"), None);
     let mut shape = procedural::dimensions_from_type(&Type::new(TypeKind::Bit)).clone_shape();
-    shape
-        .members
-        .push(packed_structs::PackedMember::storage_member(
-            Arc::new(owner),
-            "flag".into(),
-            0,
-            Type::new(TypeKind::Bit),
-        ));
+    shape.members = std::iter::once(packed_structs::PackedMember::storage_member(
+        Arc::new(owner),
+        "flag".into(),
+        0,
+        Type::new(TypeKind::Bit),
+    ))
+    .collect();
     let shape = VariableDimensions::new(shape);
     let copy = shape.clone();
     let functions = const_functions::ConstantFunctions::default();

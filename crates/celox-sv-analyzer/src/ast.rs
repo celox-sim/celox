@@ -412,7 +412,7 @@ pub struct Parameter {
     value: Option<ConstExpr>,
     declared_width: Option<usize>,
     packed_ranges: Vec<PackedRange>,
-    members: Vec<packed_structs::PackedMember>,
+    members: packed_structs::Members,
     declared_signed: Option<bool>,
     declared_is_2state: bool,
     has_declared_type: bool,
@@ -579,7 +579,7 @@ pub struct TypeShape {
     is_signed: bool,
     packed_ranges: Vec<PackedRange>,
     unpacked_ranges: Vec<UnpackedRange>,
-    members: Vec<packed_structs::PackedMember>,
+    members: packed_structs::Members,
     /// How many leading packed dimensions select an element of a signed
     /// named type, which is signed although the whole array is not (IEEE
     /// 1800-2023 7.4.1).

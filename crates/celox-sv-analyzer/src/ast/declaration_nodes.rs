@@ -19,7 +19,7 @@ impl Parameter {
             floating: None,
             semantic_type: None,
             packed_ranges: Vec::new(),
-            members: Vec::new(),
+            members: Default::default(),
             declared_signed,
             declared_is_2state,
             has_declared_type,
