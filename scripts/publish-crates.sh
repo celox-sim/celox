@@ -116,6 +116,46 @@ wait_for_crate() {
   return 1
 }
 
+check_archive() (
+  local crate="$1" package_dir="$2" stage proof
+  local -a proofs=() archive_features=()
+  case "$crate" in
+    celox-sir-opt) proofs=(sir.rs smt.rs) ;;
+    celox-backend-x86) proofs=(x86.rs mir.rs smt.rs) ;;
+    celox-backend-arm64) proofs=(arm64.rs mir.rs smt.rs) ;;
+  esac
+  if (( ${#proofs[@]} )); then
+    # cargo package has already built the standalone library. Its cfg(test)
+    # modules use #[path] to share the workspace's optimizer proofs. Restore
+    # only those siblings from the qualified checkout for the all-target check.
+    stage="$(mktemp -d)"
+    trap 'rm -rf -- "$stage"' EXIT
+    mkdir -p "$stage/crates" "$stage/conformance/optimizer"
+    cp -R "$package_dir" "$stage/crates/"
+    package_dir="$stage/crates/$crate-$version"
+    for proof in "${proofs[@]}"; do
+      cp "conformance/optimizer/$proof" "$stage/conformance/optimizer/"
+    done
+  fi
+
+  # The normal release checks already run the workspace tests. Check every
+  # target from the normalized archive here without linking a second copy of
+  # every test and benchmark binary; linking all of Celox exceeds the disk on a
+  # GitHub-hosted runner. A shared target directory also reuses dependencies
+  # between archives instead of keeping one full build tree per crate.
+  if [[ "$crate" == celox ]]; then
+    # Cross-backend test targets call these APIs without individual cfg guards.
+    # Match the ordinary Celox integration harness, including its SV targets.
+    archive_features=(--features "cranelift,wasm-runtime")
+  fi
+  cargo check \
+    --locked \
+    --all-targets \
+    "${archive_features[@]}" \
+    --manifest-path "$package_dir/Cargo.toml" \
+    --target-dir "$PWD/target/package-checks"
+)
+
 for crate in "${crates[@]}"; do
   if [[ "$mode" == "package" ]]; then
     # `cargo package` resolves normalized dependencies from crates.io, so a full
@@ -144,23 +184,7 @@ for crate in "${crates[@]}"; do
     echo "cargo did not create the expected package directory: $package_dir" >&2
     exit 1
   fi
-  # The normal release checks already run the workspace tests. Check every
-  # target from the normalized archive here without linking a second copy of
-  # every test and benchmark binary; linking all of Celox exceeds the disk on a
-  # GitHub-hosted runner. A shared target directory also reuses dependencies
-  # between archives instead of keeping one full build tree per crate.
-  archive_features=()
-  if [[ "$crate" == celox ]]; then
-    # Cross-backend test targets call these APIs without individual cfg guards.
-    # Match the ordinary Celox integration harness, including its SV targets.
-    archive_features=(--features cranelift,wasm-runtime)
-  fi
-  cargo check \
-    --locked \
-    --all-targets \
-    "${archive_features[@]}" \
-    --manifest-path "$package_dir/Cargo.toml" \
-    --target-dir "$PWD/target/package-checks"
+  check_archive "$crate" "$package_dir"
 
   published=false
   for attempt in {1..6}; do

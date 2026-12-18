@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -14,6 +14,12 @@ async function run(t, mode, env = {}) {
   t.after(() => rm(root, { recursive: true, force: true }));
   await writeFile(join(root, "VERSION"), "0.8.0\n");
   await writeFile(join(root, "publish.sh"), await readFile(source));
+  if (env.PROOFS) {
+    await mkdir(join(root, "conformance/optimizer"), { recursive: true });
+    for (const name of env.PROOFS.split(" ")) {
+      await writeFile(join(root, "conformance/optimizer", name), `from source: ${name}`);
+    }
+  }
   const mocks = {
     curl: `#!/usr/bin/env bash
 url="\${@: -1}"
@@ -36,6 +42,16 @@ if [[ "$1" == package ]]; then
   crate="\${@: -1}"
   mkdir -p "target/package/$crate-0.8.0"
   touch "target/package/$crate-0.8.0/Cargo.toml"
+elif [[ "$1" == check && -n "$PROOFS" ]]; then
+  while [[ $# -gt 0 && "$1" != --manifest-path ]]; do shift; done
+  [[ $# -ge 2 ]] || exit 30
+  package=$(dirname "$2")
+  printf '%s' "$2" > manifest.txt
+  cmp "target/package/$ONLY_UNPUBLISHED-0.8.0/Cargo.toml" "$2" || exit 31
+  for name in $PROOFS; do
+    cmp "conformance/optimizer/$name" "$package/../../conformance/optimizer/$name" || exit 32
+  done
+  exit "\${CHECK_EXIT:-0}"
 elif [[ "$1" == publish ]]; then
   echo 'the remote server responded with an error (status 403 Forbidden): Trusted Publishing tokens do not support creating new crates. Publish the crate manually, first'
   exit 1
@@ -148,4 +164,40 @@ test("Celox archive checks enable cross-backend and SV integration features", as
   assert.match(calls, /package --locked -p celox\n/);
   assert.match(calls, /check --locked --all-targets --features cranelift,wasm-runtime --manifest-path .*celox-0.8.0\/Cargo.toml/);
   assert.equal(calls.split("\n").filter(line => line.startsWith("package ")).length, 1);
+});
+
+for (const [crate, proofs] of [
+  ["celox-sir-opt", "sir.rs smt.rs"],
+  ["celox-backend-x86", "x86.rs mir.rs smt.rs"],
+  ["celox-backend-arm64", "arm64.rs mir.rs smt.rs"],
+]) {
+  test(`${crate} checks the normalized archive with its workspace-only test modules`, async (t) => {
+    const result = await run(t, "publish", {
+      VERSION_STATUS: "404", ONLY_UNPUBLISHED: crate, PROOFS: proofs,
+    });
+    assert.equal(result.code, 1, result.stderr); // Only the mock registry rejects publication.
+    const calls = await readFile(join(result.root, "cargo.log"), "utf8");
+    assert.match(calls, /check --locked --all-targets --manifest-path /);
+    assert.ok(calls.includes(`publish --locked -p ${crate}\n`));
+    const checked = await readFile(join(result.root, "manifest.txt"), "utf8");
+    await assert.rejects(readFile(checked), { code: "ENOENT" });
+    await readFile(join(result.root, "target/package", `${crate}-0.8.0`, "Cargo.toml"));
+  });
+}
+
+test("missing optimizer proofs prevent publishing the crate", async (t) => {
+  const result = await run(t, "publish", { VERSION_STATUS: "404", ONLY_UNPUBLISHED: "celox-sir-opt" });
+  assert.notEqual(result.code, 0);
+  const calls = await readFile(join(result.root, "cargo.log"), "utf8");
+  assert.doesNotMatch(calls, /^publish /m);
+});
+
+test("a failed all-target check cleans its staging tree and blocks the upload", async (t) => {
+  const result = await run(t, "publish", {
+    VERSION_STATUS: "404", ONLY_UNPUBLISHED: "celox-sir-opt", PROOFS: "sir.rs smt.rs", CHECK_EXIT: "27",
+  });
+  assert.equal(result.code, 27, result.stderr);
+  const checked = await readFile(join(result.root, "manifest.txt"), "utf8");
+  await assert.rejects(readFile(checked), { code: "ENOENT" });
+  assert.doesNotMatch(await readFile(join(result.root, "cargo.log"), "utf8"), /^publish /m);
 });
