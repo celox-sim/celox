@@ -1264,11 +1264,16 @@ impl Plan {
             return Some(());
         }
         let mut slots = HashMap::default();
-        let mut result = Vec::with_capacity(self.comb.len());
-        for stmt in self.comb.drain(..) {
+        // The prefix holds the drivers retained so far. Empty Parallel
+        // placeholders fill the gap between it and the unread suffix, so
+        // a new group can use the first gap without moving the suffix.
+        let result = &mut self.comb;
+        let mut kept = 0;
+        for index in 0..result.len() {
+            let stmt = &result[index];
             // An inlined function can drive one element of an array. Its
             // automatic temporaries have to execute before that store.
-            let part = if let Stmt::Call(body) = &stmt
+            let part = if let Stmt::Call(body) = stmt
                 && let Some((store @ Stmt::Store(dest, ..), locals)) = body.split_last()
                 && locals.iter().all(|s| matches!(s, Stmt::Blocking(_)))
             {
@@ -1280,20 +1285,25 @@ impl Plan {
                     wiring::static_parts(store, &self.variables)
                 }
             } else {
-                wiring::static_parts(&stmt, &self.variables)
+                wiring::static_parts(stmt, &self.variables)
             };
             let Some((dest, bits)) = part else {
-                if let Stmt::Store(_, pos, _, _) = &stmt
+                if let Stmt::Store(_, pos, _, _) = stmt
                     && matches!(pos.op, Op::Const(..))
                 {
                     return None;
                 }
-                result.push(stmt);
+                if kept != index {
+                    result.swap(kept, index);
+                }
+                kept += 1;
                 continue;
             };
+            let stmt = std::mem::replace(&mut result[index], Stmt::Parallel(Vec::new()));
             let (slot, used) = slots.entry(dest).or_insert_with(|| {
-                result.push(Stmt::Parallel(Vec::new()));
-                (result.len() - 1, BigUint::default())
+                let slot = kept;
+                kept += 1;
+                (slot, BigUint::default())
             });
             if &*used & &bits != BigUint::default() {
                 return None;
@@ -1315,11 +1325,11 @@ impl Plan {
                 parts.push(stmt);
             }
         }
+        result.truncate(kept);
         // A procedure can also drive other outputs after reading a
         // neighbouring lane. Place disjoint continuous parts before it
         // so coverage and the normal dependency check see those writes.
         if slots.is_empty() {
-            self.comb = result;
             return Some(());
         }
         let mut consumed = crate::HashSet::default();
@@ -1371,7 +1381,6 @@ impl Plan {
             let mut indices = 0..result.len();
             result.retain(|_| !consumed.contains(&indices.next().unwrap()));
         }
-        self.comb = result;
         Some(())
     }
 

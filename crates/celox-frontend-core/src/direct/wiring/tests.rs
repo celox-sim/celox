@@ -79,6 +79,45 @@ fn topological_order_reuses_the_driver_buffer_across_permutation_cycles() {
 }
 
 #[test]
+fn interleaved_partial_drivers_compact_at_the_first_store_in_place() {
+    let mut design = plan(
+        &[1, 1, 3, 2, 1, 1],
+        vec![
+            store(2, 2, bit(0)),
+            store(2, 0, bit(1)),
+            Stmt::Assign(4, bit(0)),
+            store(3, 0, bit(1)),
+            store(2, 1, bit(0)),
+            Stmt::Assign(5, bit(1)),
+            Stmt::Call(vec![store(3, 1, bit(0))]),
+        ],
+    );
+    let buffer = design.comb.as_ptr();
+    design.collect_parts(false).unwrap();
+    let [
+        Stmt::Parallel(first),
+        Stmt::Assign(4, _),
+        Stmt::Block(second),
+        Stmt::Assign(5, _),
+    ] = design.comb.as_slice()
+    else {
+        panic!("unexpected driver order")
+    };
+    assert_eq!(first.len(), 3);
+    for (stmt, expected) in first.iter().zip([2, 0, 1]) {
+        let Stmt::Store(2, pos, 1, _) = stmt else {
+            panic!()
+        };
+        assert_eq!(pos.store_range(1), Some((expected, 1)));
+    }
+    assert!(matches!(
+        second.as_slice(),
+        [Stmt::Store(3, ..), Stmt::Call(_)]
+    ));
+    assert_eq!(design.comb.as_ptr(), buffer);
+}
+
+#[test]
 fn feedback_follows_a_field_through_a_port_and_concat() {
     let design = plan(
         &[1, 1, 3, 3, 1],
