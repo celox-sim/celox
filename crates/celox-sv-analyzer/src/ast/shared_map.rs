@@ -99,6 +99,27 @@ pub(super) type SharedEnv = SharedMap<i128, ConstEnv>;
 /// The shared table of a scope's types.
 pub(super) type SharedAliases = SharedMap<Type, TypeAliases>;
 
+// A scope hides the enclosing bindings for every possible marker of a
+// declaration. Most markers are absent. A mutable lookup would detach the
+// snapshot, and the persistent map would also copy the path to the key.
+impl SharedEnv {
+    pub fn remove(&mut self, name: &str) -> Option<i128> {
+        if !self.contains_key(name) {
+            return None;
+        }
+        Arc::make_mut(&mut self.0).remove(name)
+    }
+}
+
+impl<V: Clone> SharedMap<V> {
+    pub fn remove(&mut self, name: &str) -> Option<V> {
+        if !self.contains_key(name) {
+            return None;
+        }
+        Arc::make_mut(&mut self.0).remove(name)
+    }
+}
+
 impl<V, M> Clone for SharedMap<V, M> {
     fn clone(&self) -> Self {
         Self(Arc::clone(&self.0), std::marker::PhantomData)
@@ -219,6 +240,26 @@ mod tests {
         let before = Arc::as_ptr(&child.0);
         child.retain(|name, _| name != "Q");
         assert_eq!(Arc::as_ptr(&child.0), before);
+    }
+
+    #[test]
+    fn absent_shadow_markers_keep_both_scope_tables_shared() {
+        let values: SharedEnv = ConstEnv::from_iter([("N".into(), 8)]).into();
+        let literals: SharedMap<String> = HashMap::from_iter([("T".into(), "bit".into())]).into();
+        let mut inner = values.clone();
+        let mut names = literals.clone();
+        assert_eq!(inner.remove("other"), None);
+        assert_eq!(names.remove("other"), None);
+        assert!(
+            inner.is_shared(),
+            "a missing marker must not detach its table"
+        );
+        assert!(names.is_shared());
+        assert_eq!(inner.remove("N"), Some(8));
+        assert_eq!(names.remove("T").as_deref(), Some("bit"));
+        assert!(inner.is_empty() && names.is_empty());
+        assert_eq!(values["N"], 8);
+        assert_eq!(literals["T"], "bit");
     }
 
     #[test]
