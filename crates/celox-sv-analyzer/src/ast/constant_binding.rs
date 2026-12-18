@@ -42,7 +42,14 @@ pub(super) fn value_expression(
     let mut context = dimensions.clone();
     context.const_env = SharedEnv::default();
     context.type_aliases = SharedMap::default();
-    bind_in_context(root, native, tree, session, &context, dimensions)
+    bind_in_context(
+        root,
+        native,
+        tree,
+        BindingSession::Active(session),
+        &context,
+        dimensions,
+    )
 }
 pub(super) fn bind(
     root: ExprId,
@@ -72,7 +79,14 @@ pub(super) fn bind_in(
     session: &mut Session,
     dimensions: &PackedDimensions,
 ) -> Converted<Option<ConstExpr>> {
-    bind_in_context(root, native, tree, session, dimensions, dimensions)
+    bind_in_context(
+        root,
+        native,
+        tree,
+        BindingSession::Active(session),
+        dimensions,
+        dimensions,
+    )
 }
 /// `value` with each name of a constant that only its literal holds, one
 /// too wide for the numeric environment such as a wide enumeration member,
@@ -143,11 +157,48 @@ fn with_wide_literals(value: ConstExpr, dimensions: &PackedDimensions) -> ConstE
     }
 }
 
+// A bound such as P-1 only needs the supplied dimensions. Allocate a
+// private session on the first semantic operation (for example a type
+// query or a call) and share it across the bounds of the same query.
+enum BindingSession<'a> {
+    Active(&'a mut Session),
+    Query(&'a Session, &'a mut Option<Box<Session>>),
+}
+
+impl BindingSession<'_> {
+    fn get(&mut self) -> &mut Session {
+        match self {
+            Self::Active(session) => session,
+            Self::Query(parent, local) => {
+                local.get_or_insert_with(|| Box::new(expression_types::constant_session(parent)))
+            }
+        }
+    }
+}
+
+pub(super) fn bind_query(
+    root: ExprId,
+    native: &Declarations,
+    tree: &AnalysisContext<'_>,
+    parent: &Session,
+    dimensions: &PackedDimensions,
+    local: &mut Option<Box<Session>>,
+) -> Converted<Option<ConstExpr>> {
+    bind_in_context(
+        root,
+        native,
+        tree,
+        BindingSession::Query(parent, local),
+        dimensions,
+        dimensions,
+    )
+}
+
 fn bind_in_context(
     root: ExprId,
     native: &Declarations,
     tree: &AnalysisContext<'_>,
-    session: &mut Session,
+    mut session: BindingSession<'_>,
     dimensions: &PackedDimensions,
     query_dimensions: &PackedDimensions,
 ) -> Converted<Option<ConstExpr>> {
@@ -174,8 +225,13 @@ fn bind_in_context(
                     ExprKind::ArrayMethodWith { .. }
                         | ExprKind::Member { .. }
                         | ExprKind::Call { .. }
-                ) && let Some(value) =
-                    array_reductions::constant(id, native, tree, session, query_dimensions)? =>
+                ) && let Some(value) = array_reductions::constant(
+                    id,
+                    native,
+                    tree,
+                    session.get(),
+                    query_dimensions,
+                )? =>
             {
                 values.push(value);
             }
@@ -191,7 +247,11 @@ fn bind_in_context(
             // A comparison of type references is a constant (6.23).
             Job::Enter(id) if expression_binding::type_references::compares(id, native) => {
                 let Expr::Literal(value) = expression_binding::type_references::comparison(
-                    tree, session, id, native, dimensions,
+                    tree,
+                    session.get(),
+                    id,
+                    native,
+                    dimensions,
                 )?
                 else {
                     unreachable!("a type comparison folds to a literal")
@@ -201,7 +261,7 @@ fn bind_in_context(
             Job::Enter(id) if dimensions.effect_values.contains_key(&id) => {
                 let Some(value) = selects::indexed_expression_value(
                     tree,
-                    session,
+                    session.get(),
                     dimensions.effect_values[&id].clone(),
                     query_dimensions,
                 ) else {
@@ -310,7 +370,7 @@ fn bind_in_context(
                                 for index in left.min(right)..=left.max(right) {
                                     let Some(text) =
                                         parameters::array_element_value(&name, index, env)
-                                            .and_then(|value| expr_to_const(session, value))
+                                            .and_then(|value| expr_to_const(session.get(), value))
                                     else {
                                         return Ok(None);
                                     };
@@ -355,7 +415,7 @@ fn bind_in_context(
                                     type_names::query_string(
                                         argument,
                                         tree,
-                                        session,
+                                        session.get(),
                                         query_dimensions,
                                     )?
                                     .into_bytes(),
@@ -403,7 +463,7 @@ fn bind_in_context(
                         *expression,
                         native,
                         tree,
-                        session,
+                        session.get(),
                         query_dimensions,
                     ) {
                         Ok(target) => target,
@@ -421,13 +481,16 @@ fn bind_in_context(
                         id,
                         native,
                         tree,
-                        session,
+                        session.get(),
                         query_dimensions,
                         None,
                     )?;
-                    let Some(value) =
-                        selects::indexed_expression_value(tree, session, expr, query_dimensions)
-                    else {
+                    let Some(value) = selects::indexed_expression_value(
+                        tree,
+                        session.get(),
+                        expr,
+                        query_dimensions,
+                    ) else {
                         return Ok(None);
                     };
                     values.push(value);
@@ -520,20 +583,25 @@ fn bind_in_context(
                                 shape.packed.len() > 1 || !shape.unpacked.is_empty()
                             })
                         {
-                            let value =
-                                indexed_expression(id, native, tree, session, query_dimensions)?;
+                            let value = indexed_expression(
+                                id,
+                                native,
+                                tree,
+                                session.get(),
+                                query_dimensions,
+                            )?;
                             let value = if query_dimensions
                                 .array_parameter_values
                                 .contains_key(&name_key)
                             {
                                 selects::indexed_expression_value(
                                     tree,
-                                    session,
+                                    session.get(),
                                     value,
                                     query_dimensions,
                                 )
                             } else {
-                                expr_to_index_const(tree, session, value, query_dimensions)
+                                expr_to_index_const(tree, session.get(), value, query_dimensions)
                             };
                             values.push(
                                 value.ok_or_else(|| unsupported("parameter selection shape"))?,
@@ -547,15 +615,20 @@ fn bind_in_context(
                         ));
                         jobs.extend(indices.into_iter().rev().map(Job::Enter));
                     } else {
-                        let value =
-                            match indexed_expression(id, native, tree, session, query_dimensions) {
-                                Ok(value) => value,
-                                Err(AnalyzerError::Unsupported(_)) => return Ok(None),
-                                Err(error) => return Err(error),
-                            };
+                        let value = match indexed_expression(
+                            id,
+                            native,
+                            tree,
+                            session.get(),
+                            query_dimensions,
+                        ) {
+                            Ok(value) => value,
+                            Err(AnalyzerError::Unsupported(_)) => return Ok(None),
+                            Err(error) => return Err(error),
+                        };
                         let Some(value) = selects::indexed_expression_value(
                             tree,
-                            session,
+                            session.get(),
                             value,
                             query_dimensions,
                         ) else {
@@ -600,7 +673,7 @@ fn bind_in_context(
                                 &path,
                                 native,
                                 tree,
-                                session,
+                                session.get(),
                                 query_dimensions,
                             ),
                         };
@@ -617,11 +690,19 @@ fn bind_in_context(
                     };
                     context.subroutine_param_names =
                         Arc::new(const_functions::argument_names(&tree.functions));
-                    let outer_query =
-                        std::mem::replace(&mut session.constant_query, is_query.then_some(id));
-                    let bound =
-                        expression_binding::bind_value(id, native, tree, session, &context, None);
-                    session.constant_query = outer_query;
+                    let outer_query = std::mem::replace(
+                        &mut session.get().constant_query,
+                        is_query.then_some(id),
+                    );
+                    let bound = expression_binding::bind_value(
+                        id,
+                        native,
+                        tree,
+                        session.get(),
+                        &context,
+                        None,
+                    );
+                    session.get().constant_query = outer_query;
                     let value = match bound {
                         Ok(value) => value,
                         Err(AnalyzerError::Unsupported(_)) => return Ok(None),
@@ -666,9 +747,12 @@ fn bind_in_context(
                             ..
                         }
                     ) {
-                        let Some(value) =
-                            selects::indexed_expression_value(tree, session, value, dimensions)
-                        else {
+                        let Some(value) = selects::indexed_expression_value(
+                            tree,
+                            session.get(),
+                            value,
+                            dimensions,
+                        ) else {
                             return Ok(None);
                         };
                         values.push(value);
@@ -684,12 +768,17 @@ fn bind_in_context(
                     let Some(value) = (if countbits {
                         constants::countbits_constant_call(
                             tree,
-                            session,
+                            session.get(),
                             value,
                             &dimensions.const_env,
                         )
                     } else {
-                        constants::user_call_value(tree, session, value, &dimensions.const_env)
+                        constants::user_call_value(
+                            tree,
+                            session.get(),
+                            value,
+                            &dimensions.const_env,
+                        )
                     }) else {
                         return Ok(None);
                     };
@@ -705,7 +794,7 @@ fn bind_in_context(
                 let value = with_wide_literals(value, dimensions);
                 let Some(value) = casts::cast_constant_target(
                     tree,
-                    session,
+                    session.get(),
                     value,
                     target,
                     &query_dimensions.const_env,
@@ -852,7 +941,11 @@ fn bind_in_context(
             Job::System(function, count) => {
                 let start = values.len().checked_sub(count).ok_or_else(disagreement)?;
                 let args = values.split_off(start);
-                values.push(ConstExpr::call(Callee::System(function), args, session));
+                values.push(ConstExpr::call(
+                    Callee::System(function),
+                    args,
+                    session.get(),
+                ));
             }
             Job::Select(name, count) => {
                 let start = values.len().checked_sub(count).ok_or_else(disagreement)?;
@@ -864,7 +957,7 @@ fn bind_in_context(
                 if let Some([index]) = constant_indices.as_deref()
                     && let Some(literal) =
                         parameters::array_element_value(&name, *index, &dimensions.const_env)
-                            .and_then(|value| expr_to_const(session, value))
+                            .and_then(|value| expr_to_const(session.get(), value))
                 {
                     values.push(literal);
                 } else if let Some([index, selects @ ..]) = constant_indices.as_deref()
@@ -1160,6 +1253,46 @@ mod tests {
                 bind(id, &tree, session, &dims).unwrap(),
                 "{text}"
             );
+        }
+    }
+
+    #[test]
+    fn constant_bounds_materialize_a_private_session_only_for_semantic_queries() {
+        let parent = Session::default();
+        let mut dims = PackedDimensions::default();
+        dims.const_env.insert("WIDTH".into(), 9);
+        for (text, expected, private) in [
+            ("3", 3, false),
+            ("(WIDTH - 1) * 4", 32, false),
+            ("$bits(logic)", 1, true),
+        ] {
+            let tree = crate::source_tree::parse_source(
+                &format!("module M #(parameter P={text});endmodule"),
+                Path::new("constant-query.sv"),
+            )
+            .unwrap();
+            let tree = AnalysisContext::unspecialized(&tree);
+            let native = tree.declarations();
+            let celox_sv_syntax::ParameterKind::Value {
+                default: Some(id), ..
+            } = native.units[0].parameters.as_ref().unwrap()[0].kind
+            else {
+                panic!()
+            };
+            let mut local = None;
+            let value = bind_query(id, native, &tree, &parent, &dims, &mut local)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                eval_ast_const_expr(&tree.functions, &value, &dims.const_env),
+                Some(expected),
+                "{text}"
+            );
+            assert_eq!(local.is_some(), private, "{text}");
+            if let Some(local) = local {
+                assert!(local.class_specializations_frozen);
+                assert!(!parent.class_specializations_frozen);
+            }
         }
     }
 
