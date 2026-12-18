@@ -416,23 +416,58 @@ impl ScopeSymbols {
         });
     }
 
+    /// Import a group of names in order. Index only the targets' marker
+    /// keys so a large wildcard import visits the package constants once.
+    pub(super) fn alias_many<'a>(
+        &mut self,
+        mut bindings: impl ExactSizeIterator<Item = (&'a str, &'a str)> + Clone,
+    ) {
+        if bindings.len() <= 1 {
+            if let Some((name, target)) = bindings.next() {
+                self.alias(name, target);
+            }
+            return;
+        }
+        let mut markers: HashMap<&str, Vec<String>> = bindings
+            .clone()
+            .map(|(_, target)| (target, Vec::new()))
+            .collect();
+        for key in self.const_env.keys() {
+            if let Some((_, target)) = split_marker(key)
+                && let Some(keys) = markers.get_mut(target)
+            {
+                keys.push(key.clone());
+            }
+        }
+        for (name, target) in bindings {
+            let mut updates = Vec::new();
+            if let Some(&value) = self.const_env.get(target) {
+                updates.push((name.to_owned(), value));
+            }
+            for key in &markers[target] {
+                let prefix = &key[..key.len() - target.len()];
+                updates.push((format!("{prefix}{name}"), self.const_env[key]));
+            }
+            // A later binding can import an earlier one. Read its current
+            // values and index any additional keys produced by this import.
+            for (key, value) in updates {
+                if let Some((_, marked)) = split_marker(&key)
+                    && let Some(keys) = markers.get_mut(marked)
+                    && !self.const_env.contains_key(&key)
+                {
+                    keys.push(key.clone());
+                }
+                self.const_env.insert(key, value);
+            }
+            self.alias_declarations(name, target);
+        }
+    }
+
     /// Make the symbol `target` visible as `name` too, as an import makes a
     /// package item visible by its simple name (IEEE 1800-2023 26.3).
     /// Subroutines and DPI imports keep one entry: calls of `name` are bound
     /// to `target` after the scope is analyzed.
     pub fn alias(&mut self, name: &str, target: &str) {
-        self.aliases.insert(name.to_string(), target.to_string());
-        if let Some(parameter) = self
-            .parameters
-            .iter()
-            .find(|parameter| parameter.name == target)
-            .cloned()
-        {
-            self.parameters.push(Parameter {
-                name: name.to_string(),
-                ..parameter
-            });
-        }
         let markers: Vec<_> = self
             .const_env
             .iter()
@@ -445,6 +480,22 @@ impl ScopeSymbols {
             })
             .collect();
         self.const_env.extend(markers);
+        self.alias_declarations(name, target);
+    }
+
+    fn alias_declarations(&mut self, name: &str, target: &str) {
+        self.aliases.insert(name.to_string(), target.to_string());
+        if let Some(parameter) = self
+            .parameters
+            .iter()
+            .find(|parameter| parameter.name == target)
+            .cloned()
+        {
+            self.parameters.push(Parameter {
+                name: name.to_string(),
+                ..parameter
+            });
+        }
         alias_entry(&mut self.parameter_values, name, target);
         alias_entry(&mut self.type_aliases, name, target);
         if self.type_declarations.contains(target) {
@@ -1287,6 +1338,46 @@ impl Renamer<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imported_constants_copy_all_markers_in_binding_order() {
+        let mut scope = ScopeSymbols::default();
+        for (key, value) in [
+            ("p::A", 3),
+            ("__parameter::width::p::A", 8),
+            ("__parameter::member::value::field::p::A", 4),
+            ("__parameter::dimension::0::right::p::A", 1),
+            ("__parameter::element::type::p::A", 9),
+            ("__enum::p::A", 3),
+            ("__parameter::width::xp::A", 12),
+            ("B", 7),
+            ("__parameter::width::B", 16),
+        ] {
+            scope.const_env.insert(key.into(), value);
+        }
+        let mut single = scope.clone();
+        let bindings = [
+            ("q::A", "p::A"),
+            ("B", "q::A"),
+            ("A", "B"),
+            ("Z", "p::A"),
+            ("T", "no_value"),
+        ];
+        for (name, target) in bindings {
+            single.alias(name, target);
+        }
+        scope.alias_many(bindings.into_iter());
+        assert_eq!(scope, single);
+        assert_eq!(scope.const_env.get("__parameter::width::A"), Some(&8));
+        assert_eq!(
+            scope.const_env.get("__parameter::member::value::field::A"),
+            Some(&4)
+        );
+        assert_eq!(
+            scope.const_env.get("__parameter::dimension::0::right::Z"),
+            Some(&1)
+        );
+    }
 
     #[test]
     fn extend_unnamed_appends_each_new_name_once() {

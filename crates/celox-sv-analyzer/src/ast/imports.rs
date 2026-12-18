@@ -1650,9 +1650,11 @@ fn resolve_scope_imports(
     for package in used.iter().filter_map(|package| packages.get(package)) {
         symbols.extend(&package.symbols);
     }
-    for (reference, target) in &exported_references {
-        symbols.alias(reference, target);
-    }
+    symbols.alias_many(
+        exported_references
+            .iter()
+            .map(|(name, target)| (name.as_str(), target.as_str())),
+    );
     let local = scope_names(tree)?;
     // The declaration `package_name::name` denotes, for an import.
     let provided = |package_name: &String, name: &String| -> Result<String, AnalyzerError> {
@@ -2255,8 +2257,10 @@ fn resolve_scope_imports(
             }));
         }
     }
-    for binding in &bindings {
-        symbols.alias(&binding.name, &binding.target);
-    }
+    symbols.alias_many(
+        bindings
+            .iter()
+            .map(|b| (b.name.as_str(), b.target.as_str())),
+    );
     Ok(ResolvedImports { symbols, exports })
 }
