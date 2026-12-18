@@ -721,6 +721,10 @@ impl Compiler<'_> {
             self.store(self.dest(i)?, arg)?;
         }
         self.active.push(call.function);
+        let stream = self.flow.stream;
+        if !eager {
+            self.flow.stream = None;
+        }
         let exit = self.b.new_block();
         self.function_steps(
             &f.body,
@@ -733,6 +737,7 @@ impl Compiler<'_> {
             },
         )?;
         self.b.switch_to_block(exit);
+        self.flow.stream = stream;
         let value = self.load(self.source.addresses[f.result?])?;
         for (a, r) in saved {
             self.store(a, r)?;
@@ -943,6 +948,42 @@ impl Compiler<'_> {
         Some(())
     }
 
+    // Match Eval::draw. The low word is the previous draw. The marker
+    // above it distinguishes a zero draw from a stream never touched.
+    fn draw(&mut self) -> Option<RegisterId> {
+        use celox_frontend_core::direct::{URANDOM_INCREMENT, URANDOM_MULTIPLIER};
+        let (state, initial) = self.flow.stream?;
+        let saved = self.load(state)?;
+        let width = self.layout.widths[&state];
+        if width <= 32 || self.layout.is_4states[&state] {
+            return None;
+        }
+        let mut imm = |n: u32, width: usize| {
+            let r = self.b.alloc_bit(width, false);
+            self.b.emit(I::Imm(r, SIRValue::new(n)));
+            r
+        };
+        let zero = imm(0, width);
+        let begin = imm(initial, 32);
+        let mult = imm(URANDOM_MULTIPLIER, 32);
+        let inc = imm(URANDOM_INCREMENT, 32);
+        let touched = imm(1, width - 32);
+        let first = self.b.alloc_bit(1, false);
+        let low = self.b.alloc_bit(32, false);
+        let seed = self.b.alloc_bit(32, false);
+        let product = self.b.alloc_bit(32, false);
+        let draw = self.b.alloc_bit(32, false);
+        let updated = self.b.alloc_bit(width, false);
+        self.b.emit(I::Binary(first, saved, BinaryOp::Eq, zero));
+        self.b.emit(I::Slice(low, saved, 0, 32));
+        self.b.emit(I::Mux(seed, first, begin, low));
+        self.b.emit(I::Binary(product, seed, BinaryOp::Mul, mult));
+        self.b.emit(I::Binary(draw, product, BinaryOp::Add, inc));
+        self.b.emit(I::Concat(updated, vec![touched, draw]));
+        self.store(state, updated)?;
+        Some(draw)
+    }
+
     fn expr(&mut self, e: &Expr) -> Option<RegisterId> {
         self.value(e, false)
     }
@@ -959,6 +1000,17 @@ impl Compiler<'_> {
             &e.op
         {
             return self.element(*layout, args, w);
+        }
+        if eager
+            && w == 32
+            && let Op::Object(method, args) = &e.op
+            && matches!(
+                **method,
+                celox_frontend_core::direct::ObjectMethod::Random { range: false }
+            )
+            && args.is_empty()
+        {
+            return self.draw();
         }
         if let Op::Invoke(call) = &e.op {
             let result = self.invoke(call, eager)?;
@@ -1211,7 +1263,7 @@ impl Compiler<'_> {
         {
             return self.copy_lanes(src, dst, e.width, 64);
         }
-        let rhs = self.expr(e)?;
+        let rhs = self.value(e, self.flow.stream.is_some())?;
         self.store(dst, rhs)
     }
 
@@ -1466,6 +1518,11 @@ impl Compiler<'_> {
         // Probes for individual service expressions also leave this off.
         self.flow.heap_access = self.services.is_none();
         let k = &kernels[id];
+        // Pure process compilation can update an unshared root directly.
+        // Service probes and speculative calls must not enable draws.
+        if self.services.is_none() && schema.process_frames[id].is_none() {
+            self.flow.stream = k.random_slot.zip(k.random.map(|(_, seed)| seed));
+        }
         let actions = &k.process.actions;
         let blocks: Vec<_> = (0..=actions.len()).map(|_| self.b.new_block()).collect();
         let mut entries = Vec::new();
@@ -1727,7 +1784,7 @@ impl Compiler<'_> {
                         let total = self.layout.widths[&self.source.addresses[*dest]];
                         self.sample_nba_part(offset, total, *width, rhs, nba.position?, next)?
                     } else {
-                        self.expr(rhs)?
+                        self.value(rhs, self.flow.stream.is_some())?
                     };
                     self.store(nba.value, value)?;
                     if let Some(flag) = nba.pending {
