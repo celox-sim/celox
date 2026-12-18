@@ -300,12 +300,9 @@ impl Compiler<'_> {
                 }
             }
             Stmt::Active(s) | Stmt::Blocking(s) => self.runtime_statement(s, false),
-            Stmt::Assign(i, e)
-                if !sampling && self.dest(*i).is_some_and(|a| self.can_emit(e, Some(a))) =>
-            {
-                self.assign(*i, e).expect("probed native assignment");
-            }
-            Stmt::Store(..) | Stmt::Parallel(_) | Stmt::Loop { .. }
+            // Probe the whole assignment. Copying unpacked elements and
+            // wide buses does not require loading the RHS into one register.
+            Stmt::Assign(..) | Stmt::Store(..) | Stmt::Parallel(_) | Stmt::Loop { .. }
                 if !sampling && !self.flow.sampling_call && {
                     let mut probe = self.probe();
                     probe.statement(s).is_some()
