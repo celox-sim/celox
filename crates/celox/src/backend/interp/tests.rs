@@ -2360,6 +2360,73 @@ fn compiled_array_ports_copy_logical_lanes_without_padding() {
     }
 }
 
+#[cfg(all(hotspot_jit, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+#[test]
+fn compiled_feedback_pass_probes_an_entire_array_copy() {
+    let src = "module Child(input wire [12:0] a [0:4], output wire [64:0] q);
+            for (genvar i=0;i<5;i++) begin:outs
+                assign q[i*13 +: 13] = a[i];
+            end
+        endmodule
+        module Top(input bit invert, input logic [64:0] d, output wire [64:0] q, a, b);
+            bit ready;
+            initial begin @(posedge invert); ready=1; end
+            wire [12:0] w[0:4];
+            for(genvar i=0;i<5;i++) begin:ins
+                assign w[i] = d[i*13 +: 13];
+            end
+            Child c(.a(w),.q(q));
+            assign a = invert ? ~b : q;
+            assign b = a;
+        endmodule";
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(src, std::path::Path::new("feedback_array.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_tiered()
+    .unwrap();
+    let invert = sim.signal("invert");
+    sim.simulator.set(invert, 0u8);
+    let d = sim.signal("d");
+    let outputs = [sim.signal("q"), sim.signal("a"), sim.signal("b")];
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    for i in (0..=u8::MAX).cycle() {
+        sim.simulator.set(d, i);
+        sim.simulator.eval_comb().unwrap();
+        let stats = sim.hotspot_stats().unwrap();
+        if stats.compiled_calls != 0 {
+            assert_eq!((stats.failed_entries, stats.rejected_entries), (0, 0));
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{stats:?}");
+    }
+    let interp = sim.simulator.backend.interp_for_test();
+    assert!(
+        !interp.direct_needs_services(EntryKey::Comb),
+        "a copy must stay native beside feedback"
+    );
+    for i in 0..65usize {
+        let bit = |n: usize| BigUint::from(1u8) << (n % 65);
+        let value = bit(i) | bit(i + 2);
+        let mask = bit(i) | bit(i + 1);
+        sim.simulator.set_four_state(d, value.clone(), mask.clone());
+        sim.simulator.eval_comb().unwrap();
+        for output in outputs {
+            assert_eq!(
+                sim.get_four_state(output),
+                (value.clone(), mask.clone()),
+                "bit {i}"
+            );
+        }
+    }
+    sim.simulator.set(invert, 1u8);
+    assert_eq!(
+        sim.simulator.eval_comb(),
+        Err(SimulatorErrorCode::DetectedTrueLoop)
+    );
+}
+
 #[test]
 fn direct_continuous_call_uses_the_formals_declared_array_bounds() {
     let source = "module Top(input bit [7:0] x, output bit [7:0] y);
