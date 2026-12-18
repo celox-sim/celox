@@ -3046,6 +3046,43 @@ impl Program {
 
 const FEEDBACK_LIMIT: u16 = 10_000;
 
+// A component converges when a complete pass leaves every signal
+// unchanged. Intermediate writes can cancel out within one pass.
+#[derive(Default)]
+struct FeedbackState {
+    saved: Vec<SampledValue>,
+    remaining: u16,
+}
+
+impl FeedbackState {
+    fn snapshot(&mut self, eval: &mut Eval<'_>, signals: &[usize]) {
+        self.saved.clear();
+        self.saved
+            .extend(signals.iter().map(|&i| eval.feedback_value(i)));
+    }
+
+    fn start(&mut self, eval: &mut Eval<'_>, signals: &[usize]) {
+        self.remaining = FEEDBACK_LIMIT;
+        self.snapshot(eval, signals);
+    }
+
+    fn repeat(&mut self, eval: &mut Eval<'_>, signals: &[usize]) -> Exec<bool> {
+        if signals
+            .iter()
+            .zip(&self.saved)
+            .all(|(&i, v)| eval.feedback_value(i) == *v)
+        {
+            return Ok(false);
+        }
+        self.remaining -= 1;
+        if self.remaining == 0 {
+            return Err(SimulatorErrorCode::DetectedTrueLoopCode(1));
+        }
+        self.snapshot(eval, signals);
+        Ok(true)
+    }
+}
+
 impl Eval<'_> {
     fn feedback_value(&mut self, i: usize) -> SampledValue {
         #[cfg(target_endian = "little")]
@@ -3056,23 +3093,16 @@ impl Eval<'_> {
     }
 
     fn settle(&mut self, body: &[Stmt], group: &celox_frontend_core::direct::Feedback) -> Exec {
-        let mut saved = Vec::with_capacity(group.signals.len());
-        for _ in 0..FEEDBACK_LIMIT {
-            saved.clear();
-            saved.extend(group.signals.iter().map(|&i| self.feedback_value(i)));
+        let mut state = FeedbackState::default();
+        state.start(self, &group.signals);
+        loop {
             for i in group.range.clone() {
                 self.combinational(i, &body[i])?;
             }
-            if group
-                .signals
-                .iter()
-                .zip(&saved)
-                .all(|(&i, v)| self.feedback_value(i) == *v)
-            {
+            if !state.repeat(self, &group.signals)? {
                 return Ok(());
             }
         }
-        Err(SimulatorErrorCode::DetectedTrueLoopCode(1))
     }
 
     fn combinational(&mut self, index: usize, s: &Stmt) -> Exec<bool> {
