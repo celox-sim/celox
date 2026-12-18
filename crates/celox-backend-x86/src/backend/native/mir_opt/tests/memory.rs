@@ -789,6 +789,72 @@ fn forwards_partial_load_from_recent_store() {
 }
 
 #[test]
+fn sink_loads_matches_backward_insertion_with_shared_and_near_users() {
+    // A literal can move away from a gap and bring another use back
+    // within the four-instruction window. At a shared use the earlier
+    // definition must be inserted after the one moved first.
+    fn model(insts: &mut Vec<MInst>) {
+        for i in (0..insts.len()).rev() {
+            let (MInst::LoadImm { dst, .. } | MInst::LoadConstantTableAddr { dst, .. }) = insts[i]
+            else {
+                continue;
+            };
+            if let Some(j) = (i + 1..insts.len()).find(|&j| insts[j].uses().contains(&dst))
+                && j - i > 4
+            {
+                let inst = insts.remove(i);
+                insts.insert(j - 1, inst);
+            }
+        }
+    }
+    let mut seed = 931_u32;
+    let mut draw = || {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        seed >> 8
+    };
+    let mut function = make_func(vec![MInst::Return], 128);
+    let mut expected_blocks = vec![vec![MInst::Return]];
+    let mut changed = 0;
+    for n in (1..128u32).cycle().take(768) {
+        let mut expected = Vec::new();
+        for i in 0..n {
+            let dst = VReg(i);
+            let inst = if i == 0 || draw() % 3 == 0 {
+                MInst::LoadImm {
+                    dst,
+                    value: u64::from(i),
+                }
+            } else if draw() % 7 == 0 {
+                MInst::LoadConstantTableAddr {
+                    dst,
+                    table: ConstantTableId(0),
+                }
+            } else {
+                MInst::Add {
+                    dst,
+                    lhs: VReg(draw() % i),
+                    rhs: VReg(draw() % i),
+                }
+            };
+            expected.push(inst);
+        }
+        expected.push(MInst::Return);
+        let mut block = MBlock::new(BlockId(function.blocks.len() as u32));
+        block.insts = expected.clone();
+        function.push_block(block);
+        model(&mut expected);
+        changed += usize::from(function.blocks.last().unwrap().insts != expected);
+        expected_blocks.push(expected);
+    }
+
+    sink_loads(&mut function);
+    for (block, want) in function.blocks.iter().zip(expected_blocks) {
+        assert_eq!(block.insts, want);
+    }
+    assert!(changed > 500);
+}
+
+#[test]
 fn sink_loads_keeps_each_definition_before_its_use() {
     let mut func = make_func(
         vec![
