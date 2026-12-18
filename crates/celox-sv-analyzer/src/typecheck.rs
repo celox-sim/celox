@@ -865,61 +865,116 @@ fn context_binary_values(
     ))
 }
 
-// Generated index bounds repeat the same comparisons, conditional offsets
-// and strides. Keep known bits in a machine integer as long as every pair
-// already has its common context. Mixed types, wide values and unknowns
-// still require the full four-state sizing rules below.
-fn small_binary(left: &ConstExpr, op: BinaryOp, right: &ConstExpr) -> Option<(u128, usize, bool)> {
-    fn operand(e: &ConstExpr) -> Option<(u128, usize, bool)> {
+// Generated index bounds combine sized parameters with unsized literals.
+// The enclosing expression can widen the arithmetic and make every operand
+// unsigned (IEEE 1800-2023 11.8.1, 11.8.2). For add, subtract and multiply,
+// reducing modulo 2^width only at the end gives the same low bits. Carry
+// both extensions of the leaves until the context is known. A comparison
+// or logical test determines its own context before returning one bit.
+#[derive(Clone, Copy)]
+struct SmallIntegral {
+    zero_extended: u128,
+    sign_extended: u128,
+    width: usize,
+    signed: bool,
+}
+
+impl SmallIntegral {
+    fn bits(self, width: usize, signed: bool) -> u128 {
+        let value = if signed {
+            self.sign_extended
+        } else {
+            self.zero_extended
+        };
+        value & (u128::MAX >> (128 - width))
+    }
+
+    fn truth(self) -> bool {
+        self.bits(self.width, self.signed) != 0
+    }
+
+    fn boolean(value: bool) -> Self {
+        Self {
+            zero_extended: value.into(),
+            sign_extended: value.into(),
+            width: 1,
+            signed: false,
+        }
+    }
+
+    fn operand(e: &ConstExpr) -> Option<Self> {
         #[cfg(test)]
         LITERAL_EVALUATIONS.with(|count| count.set(count.get() + 1));
         match e {
-            ConstExpr::Literal(text) => parse_small_bits(text).filter(|v| v.1 <= 128),
-            ConstExpr::Binary { left, op, right } => small_binary(left, *op, right),
+            ConstExpr::Literal(text) => {
+                let (value, width, signed) = parse_small_bits(text).filter(|v| v.1 <= 128)?;
+                Some(Self {
+                    zero_extended: value,
+                    sign_extended: bits_as_i128(value, width, signed)? as u128,
+                    width,
+                    signed,
+                })
+            }
+            ConstExpr::Binary { left, op, right } => Self::binary(left, *op, right),
             ConstExpr::Mux {
                 condition,
                 then_expr,
                 else_expr,
             } => {
-                let (condition, _, _) = operand(condition)?;
-                let (a, width, signed) = operand(then_expr)?;
-                let (b, rhs_width, rhs_signed) = operand(else_expr)?;
-                (width == rhs_width && signed == rhs_signed).then_some((
-                    if condition != 0 { a } else { b },
-                    width,
-                    signed,
-                ))
+                let condition = Self::operand(condition)?.truth();
+                let a = Self::operand(then_expr)?;
+                let b = Self::operand(else_expr)?;
+                Some(Self {
+                    width: a.width.max(b.width),
+                    signed: a.signed && b.signed,
+                    ..if condition { a } else { b }
+                })
             }
             _ => None,
         }
     }
-    let (a, width, signed) = operand(left)?;
-    if op == BinaryOp::LogicAnd && a == 0 {
-        return Some((0, 1, false));
-    }
-    let (b, rhs_width, rhs_signed) = operand(right)?;
-    if width != rhs_width || signed != rhs_signed {
-        return None;
-    }
-    let value = match op {
-        BinaryOp::Add => a.wrapping_add(b),
-        BinaryOp::Sub => a.wrapping_sub(b),
-        BinaryOp::Mul => a.wrapping_mul(b),
-        BinaryOp::LogicAnd => return Some((u128::from(b != 0), 1, false)),
-        BinaryOp::Ge | BinaryOp::Le => {
-            // Bias two's-complement values into unsigned sort order.
-            let sign = if signed { 1u128 << (width - 1) } else { 0 };
-            let cmp = (a ^ sign).cmp(&(b ^ sign));
-            let truth = if op == BinaryOp::Ge {
-                cmp.is_ge()
-            } else {
-                cmp.is_le()
-            };
-            return Some((u128::from(truth), 1, false));
+
+    fn binary(left: &ConstExpr, op: BinaryOp, right: &ConstExpr) -> Option<Self> {
+        let a = Self::operand(left)?;
+        if op == BinaryOp::LogicAnd && !a.truth() {
+            return Some(Self::boolean(false));
         }
-        _ => return None,
-    };
-    Some((value & (u128::MAX >> (128 - width)), width, signed))
+        let b = Self::operand(right)?;
+        let width = a.width.max(b.width);
+        let signed = a.signed && b.signed;
+        let arithmetic = match op {
+            BinaryOp::Add => u128::wrapping_add,
+            BinaryOp::Sub => u128::wrapping_sub,
+            BinaryOp::Mul => u128::wrapping_mul,
+            BinaryOp::LogicAnd => return Some(Self::boolean(b.truth())),
+            BinaryOp::Ge | BinaryOp::Le => {
+                // Bias two's-complement values into unsigned sort order.
+                let sign = if signed { 1u128 << (width - 1) } else { 0 };
+                let cmp = (a.bits(width, signed) ^ sign).cmp(&(b.bits(width, signed) ^ sign));
+                return Some(Self::boolean(if op == BinaryOp::Ge {
+                    cmp.is_ge()
+                } else {
+                    cmp.is_le()
+                }));
+            }
+            _ => return None,
+        };
+        Some(Self {
+            zero_extended: arithmetic(a.zero_extended, b.zero_extended),
+            sign_extended: arithmetic(a.sign_extended, b.sign_extended),
+            width,
+            signed,
+        })
+    }
+}
+
+fn small_binary(left: &ConstExpr, op: BinaryOp, right: &ConstExpr) -> Option<(u128, usize, bool)> {
+    let result = SmallIntegral::binary(left, op, right)?;
+    Some((
+        result.bits(result.width, result.signed),
+        result.width,
+        result.signed,
+    ))
 }
 
 fn eval_literal_binary(
@@ -2925,9 +2980,73 @@ mod literal_tests {
             }
         }
         let left = ConstExpr::Literal("8'd1".into());
-        for text in ["8'sd2", "9'd2", "8'hx", "'1", "129'd2"] {
+        for text in ["8'hx", "'1", "129'd2"] {
             let right = ConstExpr::Literal(text.into());
             assert!(small_binary(&left, BinaryOp::Add, &right).is_none());
+        }
+    }
+
+    #[test]
+    fn mixed_width_offsets_use_the_enclosing_sign_before_arithmetic() {
+        let lit = |s: &str| ConstExpr::Literal(s.into());
+        let binary = |a, op, b| ConstExpr::Binary {
+            left: Box::new(a),
+            op,
+            right: Box::new(b),
+        };
+        let compare = |a: &ConstExpr, op, b: &ConstExpr| {
+            let (left, right, sign) = context_binary_operands(a, b).unwrap();
+            let result = eval_four_state_binary_literal(&left, op, &right, sign).unwrap();
+            let expected = (
+                u128::try_from(&result.value).unwrap(),
+                result.width,
+                result.signed,
+            );
+            assert_eq!(small_binary(a, op, b), Some(expected), "{a:?} {op:?} {b:?}");
+        };
+        for text in ["8'sd2", "9'd2"] {
+            compare(&lit("8'd1"), BinaryOp::Add, &lit(text));
+        }
+        // The same subtraction is 255 in eight bits and 65535 in sixteen.
+        let borrow = binary(lit("8'd0"), BinaryOp::Sub, lit("8'd1"));
+        assert_eq!(
+            small_binary(&borrow, BinaryOp::Add, &lit("16'd0")),
+            Some((65535, 16, false))
+        );
+        // A signed subexpression can become unsigned two levels higher up.
+        // In that case the 4-bit -1 contributes 15 to the product.
+        let product = binary(lit("4'shf"), BinaryOp::Mul, lit("8'sd2"));
+        assert_eq!(
+            small_binary(&product, BinaryOp::Add, &lit("8'd0")),
+            Some((30, 8, false))
+        );
+        assert_eq!(
+            small_binary(&product, BinaryOp::Add, &lit("16'sd0")),
+            Some((65534, 16, true))
+        );
+        for width in [1, 7, 32, 65, 127, 128] {
+            for sign in ["", "s"] {
+                let high = lit(&format!("{width}'{sign}h{:x}", 1u128 << (width - 1)));
+                let bound = binary(high.clone(), BinaryOp::Sub, lit("1"));
+                let condition = binary(bound.clone(), BinaryOp::Ge, lit("0"));
+                let offset = ConstExpr::Mux {
+                    condition: Box::new(condition),
+                    then_expr: Box::new(binary(high, BinaryOp::Add, product.clone())),
+                    else_expr: Box::new(borrow.clone()),
+                };
+                for rhs in ["1'b1", "11'd16", "32'sh80000000", "128'sd1", "128'd0"] {
+                    for op in [
+                        BinaryOp::Add,
+                        BinaryOp::Sub,
+                        BinaryOp::Mul,
+                        BinaryOp::Ge,
+                        BinaryOp::Le,
+                    ] {
+                        compare(&offset, op, &lit(rhs));
+                        compare(&lit(rhs), op, &bound);
+                    }
+                }
+            }
         }
     }
 
