@@ -77,3 +77,17 @@ test("nightlies select the event SHA only from their designated branch", () => {
     assert.equal(rejected.output, "");
   }
 });
+
+test("all NAPI targets build through the pnpm workspace release script", () => {
+  const build = workflow.split("\n  build:\n")[1].split("\n  test:\n")[0];
+  assert.match(build, /target: x86_64-pc-windows-msvc/);
+  for (const [name, extra] of [
+    ["native", ""],
+    ["napi-cross", " --use-napi-cross"],
+    ["zigbuild", " -x"],
+  ]) {
+    const step = build.split(`      - name: Build (${name})\n`)[1].split("\n      - ")[0];
+    assert.doesNotMatch(step, /working-directory:/);
+    assert.equal(step.match(/run: (.+)/)[1], "pnpm run build:napi:release --target ${{ matrix.target }}" + extra);
+  }
+});
