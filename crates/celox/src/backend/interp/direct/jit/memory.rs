@@ -207,7 +207,7 @@ impl Compiler<'_> {
 
     // Clamp *before* loading, including when this expression occurs inside
     // an unselected mux arm. Never read padding as part of the next word.
-    fn array_word(
+    fn memory_word(
         &mut self,
         src: AbsoluteAddr,
         offset: RegisterId,
@@ -222,7 +222,16 @@ impl Compiler<'_> {
         let zero = self.imm64(0);
         let safe = self.reg(64, false);
         self.b.emit(I::Mux(safe, valid, offset, zero));
-        let at = self.element_offset(safe, stride, 0);
+        let at = if self.layout.unpacked_arrays.contains_key(&src) {
+            self.element_offset(safe, stride, 0)
+        } else {
+            // Packed storage has no element padding. Read only the aligned
+            // word containing the checked bit, even in an untaken mux arm.
+            let mask = self.imm64(!63usize);
+            let aligned = self.reg(64, false);
+            self.b.emit(I::Binary(aligned, safe, BinaryOp::And, mask));
+            SIROffset::Dynamic(aligned)
+        };
         let word = self.reg(stride, self.layout.is_4states[&src]);
         self.b.emit(I::Load(word, stable(src), at, stride));
         let pad = self.reg(stride, true);
@@ -244,14 +253,30 @@ impl Compiler<'_> {
         })
     }
 
-    pub(super) fn array_slice(
+    // A small window on a wide packed vector needs at most two adjacent
+    // words. Both loads must fit the allocation. Leaving a high index bit
+    // clear prevents the second word from wrapping back to the first.
+    pub(super) fn packed_window(&self, i: usize, total: usize, index: &Expr, width: usize) -> bool {
+        width <= 64
+            && total >= 256
+            && total.is_multiple_of(64)
+            && self.layout.widths[&self.source.addresses[i]] == total
+            && !index.signed
+            && (1..=63).contains(&index.width)
+    }
+
+    pub(super) fn memory_slice(
         &mut self,
         i: usize,
         index: &Expr,
         width: usize,
     ) -> Option<RegisterId> {
         let src = self.source.addresses[i];
-        let stride = self.layout.unpacked_arrays[&src].element_width;
+        let stride = self
+            .layout
+            .unpacked_arrays
+            .get(&src)
+            .map_or(64, |array| array.element_width);
         let total = self.layout.widths[&src];
         if !(1..=63).contains(&index.width) || width > stride || stride > 2048 {
             return None;
@@ -264,14 +289,14 @@ impl Compiler<'_> {
         }
         let raw = self.expr(index)?;
         let offset = self.extend_offset(raw, index.width)?;
-        let lo = self.array_word(src, offset, total, stride);
+        let lo = self.memory_word(src, offset, total, stride);
         if aligned {
             return Some(lo);
         }
         let step = self.imm64(stride);
         let next = self.reg(64, true);
         self.b.emit(I::Binary(next, offset, BinaryOp::Add, step));
-        let hi = self.array_word(src, next, total, stride);
+        let hi = self.memory_word(src, next, total, stride);
         let pair = self.reg(2 * stride, true);
         self.b.emit(I::Concat(pair, vec![hi, lo]));
         let shift = self.reg(64, true);

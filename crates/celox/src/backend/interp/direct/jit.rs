@@ -1067,12 +1067,13 @@ impl Compiler<'_> {
             }
             Op::Slice(a, index)
                 if let Op::Read(i) = a.op
-                    && self
+                    && (self
                         .layout
                         .unpacked_arrays
-                        .contains_key(&self.source.addresses[i]) =>
+                        .contains_key(&self.source.addresses[i])
+                        || self.packed_window(i, a.width, index, w)) =>
             {
-                return self.array_slice(i, index, w);
+                return self.memory_slice(i, index, w);
             }
             Op::Slice(a, index) => {
                 // Pad both ends so a partial selection retains all in-range
