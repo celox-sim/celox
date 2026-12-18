@@ -2,9 +2,8 @@
 use crate::{RuntimeEvent, SchedulerMode, Simulation};
 
 /// A kernel whose run is large: it stages many nonblocking assignments,
-/// makes a host request (`$display`, after which every wait is scanned),
 /// writes what another process waits on and finishes the simulation.
-fn source() -> String {
+fn source(after_capture: &str) -> String {
     let mut source = String::from(
         "`timescale 1ns/1ns\nmodule Top;\n  bit clk = 0;\n  always #1 clk = ~clk;\n  int count = 0, seen = 0;\n  logic [31:0] acc = 0;\n",
     );
@@ -15,7 +14,8 @@ fn source() -> String {
     for index in 0..80 {
         source += &format!("    r{index} <= r{} + count + {index};\n", (index + 1) % 80);
     }
-    source += "    if (count % 5 == 0) $display(\"%0t %h %h\", $time, acc, r7);\n    if (count == 40) $finish;\n  end\n";
+    source += after_capture;
+    source += "\n    if (count == 40) $finish;\n  end\n";
     source += "  initial forever begin @(acc); seen++; end\n";
     source += "  final $display(\"FINAL %0d %0d %h %h\", count, seen, acc, r79);\nendmodule\n";
     source
@@ -60,7 +60,7 @@ fn outlined_runs(source: &str) -> (Vec<super::Unit>, Vec<String>) {
 
 #[test]
 fn a_large_kernel_run_is_a_callee_and_runs_as_inlined() {
-    let source = source();
+    let source = source(r#"    if (count % 5 == 0) $display("%0t %h %h", $time, acc, r7);"#);
     let (_, roles) = outlined_runs(&source);
     let runs = roles
         .iter()
@@ -106,21 +106,55 @@ fn a_large_kernel_run_is_a_callee_and_runs_as_inlined() {
     }
 }
 
+fn watched_source(after_capture: &str) -> String {
+    let mut source = source(after_capture).replace("endmodule", "");
+    // Keep a full scan large enough to be outlined.
+    for i in 0..36 {
+        source += &format!("int w{i} = 0; initial forever begin @(r{i}); w{i}++; end\n");
+    }
+    source
+}
+
+/// The run always calls its separately compiled kernel body. Count
+/// only the other nested calls, which in this design scan the waits.
+fn run_calls_wait_scan(source: &str) -> bool {
+    let (callees, roles) = outlined_runs(source);
+    let mut runs = callees
+        .iter()
+        .zip(&roles)
+        .filter(|(_, role)| role.starts_with("kernel run "));
+    let (run, _) = runs.next().expect("one outlined run");
+    assert!(runs.next().is_none(), "{roles:?}");
+    let mut writer = false;
+    let mut scan = false;
+    for inst in super::instructions(run) {
+        if let super::SIRInstruction::ExternCall { func, .. } = inst
+            && let Some(callee) = celox_sir::extern_abi::native_kernel_index(*func)
+                .and_then(|i| i.checked_sub(super::CALLEE_PLACEHOLDER))
+        {
+            if roles[callee as usize].starts_with("kernel ") {
+                writer = true;
+            } else {
+                scan = true;
+            }
+        }
+    }
+    assert!(writer, "expected the kernel body among {roles:?}");
+    scan
+}
+
 #[test]
 fn hotspot_scheduler_links_nested_wait_scans() {
     // The large kernel calls the shared scan after a host request. Each
     // observer sees its register's NBA when the scheduler publishes it.
-    let mut source = source().replace("endmodule", "");
-    for i in 0..12 {
-        source += &format!("int w{i} = 0; initial forever begin @(r{i}); w{i}++; end\n");
-    }
+    // A display may be buffered. A plusarg query always suspends for
+    // a synchronous host result.
+    let mut source = watched_source(r#"if ($test$plusargs("extra_step")) count++;"#);
     source += "endmodule\n";
-    let (callees, roles) = outlined_runs(&source);
-    assert!(callees.iter().zip(&roles).any(|(unit, role)|
-        role.starts_with("kernel run ") && super::instructions(unit).any(|instruction| {
-            matches!(instruction, super::SIRInstruction::ExternCall {func, ..}
-                if celox_sir::extern_abi::native_kernel_index(*func).is_some_and(|index| index>=super::CALLEE_PLACEHOLDER))
-        })), "{roles:?}");
+    assert!(
+        run_calls_wait_scan(&source),
+        "a host call must recheck the wait list"
+    );
     let make = |mode| {
         Simulation::from_sv_sources(
             vec![(source.as_str(), std::path::Path::new("nested-scan.sv"))],
@@ -158,4 +192,37 @@ fn hotspot_scheduler_links_nested_wait_scans() {
     }
     assert!(staged.is_finished());
     assert!(staged.scheduler_stats().compiled_slots > 0);
+}
+
+#[test]
+fn queued_writes_only_scan_the_waits_affected_by_blocking_stores() {
+    // A large kernel with NBA captures, an ordinary blocking store and
+    // no host requests. Only pulse can wake a waiter before publication.
+    let mut source = watched_source("pulse = ~pulse;")
+        .replace("bit clk = 0;", "bit clk = 0; bit pulse = 0; int woke = 0;");
+    source += "initial forever begin @(posedge pulse); woke++; end\n";
+    source += "endmodule\n";
+    assert!(
+        !run_calls_wait_scan(&source),
+        "an NBA capture rechecked the full wait list"
+    );
+    let run = |mode| {
+        let mut sim = Simulation::from_sv_sources(
+            vec![(source.as_str(), std::path::Path::new("nba-wait.sv"))],
+            "Top",
+        )
+        .scheduler_mode(mode)
+        .build_native()
+        .unwrap();
+        sim.run_until(1000).unwrap();
+        assert!(sim.is_finished());
+        if mode == SchedulerMode::Compiled {
+            assert!(sim.scheduler_stats().compiled_slots > 0);
+        }
+        ["woke", "w3", "w11", "seen"].map(|name| sim.get(sim.signal(name)))
+    };
+    let reference = run(SchedulerMode::Reference);
+    assert_eq!(reference[0], 20u8.into());
+    assert!(reference[1] > 0u8.into());
+    assert_eq!(run(SchedulerMode::Compiled), reference);
 }
