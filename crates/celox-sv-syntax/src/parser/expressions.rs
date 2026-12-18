@@ -3,7 +3,8 @@ use super::*;
 // Continuations own syntax handles, never native parser stack frames. The value
 // stack has one result per completed job, including list and dimension jobs.
 pub(super) enum Job {
-    Type(super::types::TypeJob),
+    StartType,
+    ResumeType,
     Dimensions(Vec<Dimension>),
     DimensionsNext(Vec<Dimension>),
     TypeExpression {
@@ -581,10 +582,11 @@ impl Parser<'_> {
 
     pub(super) fn expression_machine(&mut self, initial: Job) -> Result<Value> {
         const MAX_JOBS: usize = 1_000_000;
-        // Taking both buffers leaves nested parses independent. On an
+        // Taking the buffers leaves nested parses independent. On an
         // error this invocation drops its unfinished jobs and values.
         let mut jobs = std::mem::take(&mut self.expression_jobs);
         jobs.push(initial);
+        let mut type_jobs = std::mem::take(&mut self.type_jobs);
         let mut values = std::mem::take(&mut self.expression_values);
         let mut attribute_value = false;
         while let Some(job) = jobs.pop() {
@@ -605,7 +607,14 @@ impl Parser<'_> {
                 job => job,
             };
             match job {
-                Job::Type(job) => self.type_job(job, &mut jobs, &mut values)?,
+                Job::StartType | Job::ResumeType => {
+                    let step = if matches!(job, Job::StartType) {
+                        super::types::TypeJob::Start
+                    } else {
+                        type_jobs.pop().expect("type continuation")
+                    };
+                    self.type_job(step, &mut type_jobs, &mut jobs, &mut values)?;
+                }
                 Job::TypeExpression { start, minimum } => {
                     let Value::DataType(data_type) = values.pop().unwrap() else {
                         unreachable!()
@@ -750,7 +759,7 @@ impl Parser<'_> {
                             || (word == "type" && self.nth(1) == "(") =>
                         {
                             jobs.push(Job::TypeExpression { start, minimum });
-                            jobs.push(Job::Type(super::types::TypeJob::Start));
+                            jobs.push(Job::StartType);
                         }
                         _ => {
                             let Some(token) = self.token() else {
@@ -1911,12 +1920,16 @@ impl Parser<'_> {
                 }
             }
         }
+        debug_assert!(type_jobs.is_empty());
         debug_assert_eq!(values.len(), 1);
         let result = values.pop().unwrap();
         // Keep common capacities without pinning an unusually deep
         // expression's storage until the end of the file.
         if jobs.capacity() <= 4096 {
             self.expression_jobs = jobs;
+        }
+        if type_jobs.capacity() <= 4096 {
+            self.type_jobs = type_jobs;
         }
         if values.capacity() <= 4096 {
             self.expression_values = values;
