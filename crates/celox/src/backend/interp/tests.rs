@@ -1194,6 +1194,47 @@ fn direct_sv_orders_sparse_prefix_wires_without_driving_the_gaps() {
 }
 
 #[test]
+fn direct_sv_reduces_disjoint_lanes_with_private_iterators() {
+    let source = "module Top #(parameter int W=4, N=2)(input logic [W-1:0][N-1:0] addr_match,
+            output logic [W-1:0] any_match);
+          for (genvar k=0;k<W;k++) begin: way
+            always_comb begin
+              any_match[k] = '0;
+              for (int l=0;l<N;l++) begin
+                any_match[k] |= addr_match[k][l];
+              end
+            end
+          end
+        endmodule";
+    fn check<B: crate::backend::SimBackend>(mut sim: crate::Simulator<B>) {
+        let input = sim.signal("addr_match");
+        let output = sim.signal("any_match");
+        for (word, bits) in [(0x84u8, 0xau8), (0x3b, 7), (0, 0)] {
+            sim.set(input, word);
+            assert_eq!(sim.get_as::<u8>(output), bits);
+        }
+        sim.modify(|io| io.set_four_state(input, 0x80u8.into(), 0x64u8.into()))
+            .unwrap();
+        let (value, mask) = sim.get_four_state(output);
+        assert_eq!(mask, BigUint::from(6u8));
+        assert_eq!(value & BigUint::from(9u8), BigUint::from(8u8));
+    }
+    let make = || {
+        crate::Simulator::from_sv_sources(vec![(source, std::path::Path::new("match.sv"))], "Top")
+            .four_state(true)
+    };
+    let sim = make().build_interpreter().unwrap();
+    assert!(sim.backend.direct.is_some());
+    check(sim);
+    #[cfg(hotspot_jit)]
+    {
+        let sim = make().build_tiered().unwrap();
+        assert!(sim.backend.is_direct());
+        check(sim);
+    }
+}
+
+#[test]
 fn direct_sv_runs_generated_blocking_assignments_to_shared_vectors() {
     let source = "module Top(input logic [3:0] valid, kill, output logic [3:0] accepted, pending);
         for (genvar i = 0; i < 4; ++i) begin : lane

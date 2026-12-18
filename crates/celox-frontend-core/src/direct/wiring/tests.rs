@@ -210,6 +210,37 @@ fn generated_blocks_keep_intra_lane_reads_and_reject_overlapping_parts() {
 }
 
 #[test]
+fn generated_blocks_only_move_pure_private_stores_with_their_lane() {
+    let schedule = |local, extra| {
+        let mut first = vec![store(2, 0, bit(0))];
+        // With another output this remains a separate procedure.
+        // A single store is collected as a continuous part instead.
+        if extra {
+            first.push(Stmt::Assign(4, bit(1)));
+        }
+        let mut design = plan(
+            &[1, 1, 2, 1, 1],
+            vec![
+                Stmt::Block(first),
+                Stmt::Block(vec![local, store(2, 1, bit(3))]),
+            ],
+        );
+        design.procedural_outputs.push(2);
+        design.try_schedule()
+    };
+    let assign = Stmt::Assign(3, bit(0));
+    let local = Stmt::Blocking(Box::new(assign.clone()));
+    // A blocking sample still cannot move across clock domains.
+    assert_eq!(instance::pure_sample_count(&local), None);
+    for extra in [false, true] {
+        assert!(schedule(Stmt::Active(Box::new(assign.clone())), extra).is_err());
+        let checked = Stmt::Assign(3, expr(1, Op::Error("checked local")));
+        assert!(schedule(Stmt::Blocking(Box::new(checked)), extra).is_err());
+        assert!(schedule(local.clone(), extra).is_ok());
+    }
+}
+
+#[test]
 fn a_static_read_only_needs_its_own_lane_initialized() {
     let update = |offset| {
         plan(
