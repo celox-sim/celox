@@ -103,8 +103,9 @@ fn propagate_in_order(
                 bits | possible_bits(source, facts, constants)
             });
             let index = phi.dst.0 as usize;
-            facts[index] = computed;
-            if computed != u64::MAX && read[index] {
+            let previous = facts[index];
+            facts[index] &= computed;
+            if facts[index] != previous && read[index] {
                 late.push(phi.dst);
             }
         }
@@ -115,8 +116,9 @@ fn propagate_in_order(
                 possible_bits(v, facts, constants)
             });
             let index = dst.0 as usize;
-            facts[index] = computed;
-            if computed != u64::MAX && read[index] {
+            let previous = facts[index];
+            facts[index] &= computed;
+            if facts[index] != previous && read[index] {
                 late.push(dst);
             }
         }
@@ -136,6 +138,12 @@ pub(super) fn global_possible_one_bits(
 ) -> Vec<u64> {
     let value_count = func.vregs.count() as usize;
     let mut possible_ones = vec![u64::MAX; value_count];
+    // A single backward edge in layout order can feed a long forward
+    // chain. Give it one more linear pass before indexing all SSA users.
+    // A longer chain or cycle still uses the worklist below.
+    if propagate_in_order(func, constants, &mut possible_ones).is_empty() {
+        return possible_ones;
+    }
     let late = propagate_in_order(func, constants, &mut possible_ones);
     if late.is_empty() {
         return possible_ones;
@@ -471,6 +479,59 @@ mod tests {
         f.push_block(block);
         f
     }
+    #[test]
+    fn a_second_pass_settles_a_late_width_but_preserves_long_backedges() {
+        // A dominating block can follow its consumers in layout order.
+        let constants = HashMap::default();
+        for count in [2, 3] {
+            let mut f = make_func(
+                vec![MInst::Jump {
+                    target: BlockId(count),
+                }],
+                count as usize,
+            );
+            for index in 1..=count {
+                let mut block = MBlock::new(BlockId(index));
+                block.insts.push(if index == count {
+                    MInst::Load {
+                        dst: VReg(0),
+                        base: BaseReg::SimState,
+                        offset: 0,
+                        size: OpSize::S16,
+                    }
+                } else {
+                    MInst::Mov {
+                        dst: VReg(count - index),
+                        src: VReg(count - index - 1),
+                    }
+                });
+                block.insts.push(if index == 1 {
+                    MInst::Return
+                } else {
+                    MInst::Jump {
+                        target: BlockId(index - 1),
+                    }
+                });
+                f.push_block(block);
+            }
+            let mut facts = vec![u64::MAX; count as usize];
+            assert_eq!(propagate_in_order(&f, &constants, &mut facts), [VReg(0)]);
+            let remaining = propagate_in_order(&f, &constants, &mut facts);
+            if count == 2 {
+                assert!(remaining.is_empty());
+                assert_eq!(facts[1], 0xffff);
+            } else {
+                assert_eq!(remaining, [VReg(1)]);
+                assert_eq!(facts[2], u64::MAX);
+            }
+            assert_eq!(
+                global_possible_one_bits(&f, &constants),
+                vec![0xffff; count as usize]
+            );
+            assert_eq!(known_bits::known_zeros(&f), vec![!0xffff; count as usize]);
+        }
+    }
+
     #[test]
     fn possible_ones_build_users_only_for_improving_backedges() {
         let mut f = make_func(

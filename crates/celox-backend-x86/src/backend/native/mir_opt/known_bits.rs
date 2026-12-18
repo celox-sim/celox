@@ -382,6 +382,11 @@ fn analyze(func: &MFunction) -> Vec<KnownBits> {
     for (index, zero) in counted_loop::index_zeros(func) {
         facts[index.0 as usize].zero = zero;
     }
+    // As in possible-one propagation, settle short backward dependencies
+    // in layout order before building the full def-use graph.
+    if propagate_in_order(func, &mut facts).is_empty() {
+        return facts;
+    }
     let late = propagate_in_order(func, &mut facts);
     if late.is_empty() {
         return facts;
