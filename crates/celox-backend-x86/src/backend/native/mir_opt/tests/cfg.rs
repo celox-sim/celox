@@ -287,3 +287,66 @@ fn simplify_cfg_folds_an_equal_target_branch_without_redirects() {
         [MInst::Jump { target: BlockId(1) }]
     ));
 }
+
+#[test]
+fn sparse_copy_chains_rewrite_phi_inputs_but_retain_truncations() {
+    for size in [OpSize::S32, OpSize::S64] {
+        let mut func = make_func(
+            vec![
+                MInst::Load {
+                    dst: VReg(3),
+                    base: BaseReg::SimState,
+                    offset: 0,
+                    size,
+                },
+                MInst::Mov {
+                    dst: VReg(61),
+                    src: VReg(3),
+                },
+                MInst::Mov32 {
+                    dst: VReg(94),
+                    src: VReg(61),
+                },
+                MInst::Mov {
+                    dst: VReg(126),
+                    src: VReg(94),
+                },
+                MInst::Jump { target: BlockId(1) },
+            ],
+            128,
+        );
+        func.push_block(MBlock {
+            id: BlockId(1),
+            phis: vec![PhiNode {
+                dst: VReg(1),
+                sources: vec![(BlockId(0), VReg(126))],
+            }],
+            insts: vec![
+                MInst::Store {
+                    base: BaseReg::SimState,
+                    offset: 8,
+                    size: OpSize::S64,
+                    src: VReg(1),
+                },
+                MInst::Return,
+            ],
+        });
+        copy_propagate(&mut func);
+        let retained = size == OpSize::S64;
+        assert_eq!(
+            func.blocks[1].phis[0].sources[0].1,
+            if retained { VReg(94) } else { VReg(3) }
+        );
+        assert_eq!(func.blocks[0].insts.len(), 2 + usize::from(retained));
+        if retained {
+            assert!(matches!(
+                func.blocks[0].insts[1],
+                MInst::Mov32 {
+                    dst: VReg(94),
+                    src: VReg(3)
+                }
+            ));
+        }
+        func.verify();
+    }
+}
