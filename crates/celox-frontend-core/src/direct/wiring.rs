@@ -123,6 +123,17 @@ impl Plan {
                 && let Stmt::Parallel(parts) = stmt
                 && parts.iter().all(|s| matches!(s, Stmt::Store(..)))
             {
+                // A downstream driver can still be waiting on a cycle.
+                // Ordering its stores only helps if it reads its own output.
+                // Keep independent stores parallel so any undriven lanes
+                // remain legal when we rebuild the dependency graph.
+                let mut feedback = false;
+                for part in parts.iter() {
+                    part.visit(&mut |v| feedback |= driver[v] == Some(i), &mut |_| {});
+                }
+                if !feedback {
+                    continue;
+                }
                 // Generated prefix chains can propagate from either end.
                 // The stores cover disjoint constant ranges. Only serialize
                 // them if each read sees a fully defined range.
