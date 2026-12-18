@@ -565,7 +565,7 @@ impl Cache {
             let entry = cache.entries.len();
             cache.entries.push(None);
             writes.clear();
-            if statement(stmt, &mut writes).is_none() || writes.is_empty() {
+            if comb_statement(stmt, &mut writes).is_none() || writes.is_empty() {
                 continue;
             }
             reads.clear();
@@ -769,7 +769,7 @@ impl Cache {
                         return false;
                     }
                     writes.clear();
-                    statement(&body[index], &mut writes).is_some()
+                    comb_statement(&body[index], &mut writes).is_some()
                         && writes.iter().all(|&slot| !observer.observed(slot))
                 })
             })
@@ -1403,9 +1403,17 @@ fn pure_statement(s: &Stmt, writes: &mut impl FnMut(usize, &Stmt), indices: bool
     Scan::Pure { indices }.statement(s, writes)
 }
 
+// A combinational pass has no pending NBA list. A blocking wrapper
+// just executes its body immediately, including in a nested conditional.
+// Clock sampling still distinguishes active and deferred writes.
+fn comb_statement(stmt: &Stmt, writes: &mut Vec<usize>) -> Option<()> {
+    Scan::Comb.statement(stmt, &mut |i, _| writes.push(i))
+}
+
 #[derive(Clone, Copy)]
 enum Scan {
     Pure { indices: bool },
+    Comb,
     Outputs,
 }
 
@@ -1450,7 +1458,7 @@ impl Scan {
                     self.statement(part, writes)?;
                 }
             }
-            Stmt::Blocking(inner) if matches!(self, Self::Outputs) => {
+            Stmt::Blocking(inner) if matches!(self, Self::Comb | Self::Outputs) => {
                 self.statement(inner, writes)?
             }
             // Emit records an event in its own buffer, outside the signal image.
@@ -1645,6 +1653,44 @@ mod tests {
             Stmt::OnChange(vec![], vec![Stmt::Emit(0, vec![invoke()])], None),
         ] {
             assert!(driver_outputs(&unsafe_driver, &mut Vec::new()).is_none());
+        }
+    }
+
+    #[test]
+    fn comb_dependencies_include_nested_blocking_assignments() {
+        let read = |i| Expr {
+            width: 8,
+            signed: false,
+            op: Op::Read(i),
+        };
+        let stmt = Stmt::Block(vec![
+            Stmt::Assign(3, read(0)),
+            Stmt::If(
+                read(1),
+                vec![Stmt::Blocking(Box::new(Stmt::Assign(4, read(3))))],
+                vec![Stmt::Store(5, read(2), 8, read(0))],
+            ),
+        ]);
+        let mut outputs = Vec::new();
+        comb_statement(&stmt, &mut outputs).unwrap();
+        assert_eq!(outputs, [3, 4, 5]);
+        let mut reads = Vec::new();
+        inputs(&stmt, &mut |input, _| {
+            if let Input::Signal(i) = input {
+                reads.push(i)
+            }
+        });
+        assert_eq!(reads, [0, 1, 3, 2, 0]);
+        let mut active = Vec::new();
+        let mut deferred = Vec::new();
+        clock_statement(&stmt, &mut active, &mut |i, _| deferred.push(i), true).unwrap();
+        assert_eq!(active, [4]);
+        assert_eq!(deferred, [3, 5]);
+        for inner in [
+            Stmt::Emit(0, vec![read(3)]),
+            Stmt::OnChange(vec![(0, 0, 8)], vec![Stmt::Assign(1, read(0))], None),
+        ] {
+            assert!(comb_statement(&Stmt::Blocking(Box::new(inner)), &mut Vec::new()).is_none());
         }
     }
 
