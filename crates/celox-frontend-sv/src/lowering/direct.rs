@@ -640,7 +640,9 @@ pub(super) fn lower_with(
     // The first local, result or parameter normally gives the invocation
     // its instance-relative key. Void functions with no frame still need
     // a unique key when called from another subroutine.
+    let mut has_static_result = false;
     for sub in module.subroutines() {
+        has_static_result |= sub.return_var.is_some() && !sub.persistent_locals.is_empty();
         if !sub.is_task
             && sub.params.is_empty()
             && sub.return_var.is_none()
@@ -769,14 +771,29 @@ pub(super) fn lower_with(
             continue;
         }
         // Keep blocking assignments within a procedure in source order.
+        // A single fixed part, like a whole variable, evaluates one
+        // RHS. A reversed array slice or a concatenation can duplicate
+        // it. Keep such stores out of the retained-result rule.
         context.calls.continuous = driver == Driver::Continuous
-            && matches!(
-                process.body(),
-                [SourceStmt::Assign {
-                    lhs: sv::ir::LValue::Ident(_),
-                    ..
-                }]
-            );
+            && match process.body() {
+                [
+                    SourceStmt::Assign {
+                        lhs: sv::ir::LValue::Ident(_),
+                        ..
+                    },
+                ] => true,
+                [
+                    SourceStmt::Assign {
+                        lhs:
+                            lhs @ sv::ir::LValue::Select {
+                                array_slice_reversed: false,
+                                ..
+                            },
+                        ..
+                    },
+                ] if has_static_result => context.fixed_select_width(lhs).is_some(),
+                _ => false,
+            };
         context.calls.observable = false;
         context.comb_random = process.kind() == CombProcessKind::AlwaysComb;
         let mut stmt = match process.body() {
@@ -3164,6 +3181,22 @@ mod tests {
         rhs.reads(&mut |slot| inputs.push(slot));
         inputs.sort_unstable();
         assert_eq!(inputs, [0, 1]);
+    }
+
+    #[test]
+    fn fixed_select_owns_one_retained_function_result() {
+        let source = "module Top(input logic en,input logic [3:0] d,output logic [7:0] q);
+            function static logic [3:0] held(input logic e, input logic [3:0] x);
+                if(e) held=x;
+            endfunction
+            assign q[7:4]=held(en,d);
+            assign q[3:0]=d;
+        endmodule";
+        let design = plan(source).unwrap();
+        let result = design.functions.values().next().unwrap().result.unwrap();
+        assert!(design.call_writes.contains(&result));
+        let shared = source.replace("q[3:0]=d", "q[3:0]=held(~en,d)");
+        assert!(plan(&shared).is_none());
     }
 
     #[test]
