@@ -137,7 +137,10 @@ impl ScopeElaboration<'_> {
         // Constant functions see the module constants known so far, by
         // their values and declaration types; they are collected again once
         // the parameters are known.
-        let preliminary =
+        let has_functions = const_functions::has_local_functions(syntax_tree);
+        #[cfg(test)]
+        let has_functions = has_functions || FORCE_FUNCTION_INPUTS.get();
+        let preliminary = if has_functions {
             syntax_tree.with_functions(with_imported(const_functions::module_constant_functions(
                 syntax_tree,
                 session,
@@ -145,7 +148,10 @@ impl ScopeElaboration<'_> {
                 &self.type_aliases,
                 &self.constant_types(),
                 &self.imported.parameter_values,
-            )));
+            )))
+        } else {
+            syntax_tree.with_functions(with_imported(Default::default()))
+        };
         let syntax_tree = &preliminary;
         let local_parameters = !self.is_package
             && self.type_aliases.is_empty()
@@ -266,40 +272,43 @@ impl ScopeElaboration<'_> {
         self.type_aliases =
             type_aliases_from_scope_with_env(syntax_tree, session, &self.const_env)?.into();
         self.declare_class_scopes(syntax_tree, session);
-        // Contract dependency analysis must see module parameter references
-        // before the normal procedural lowering substitutes default literals.
-        let symbolic_parameters = self
-            .parameters
-            .iter()
-            .map(|parameter| parameter.name().to_string())
-            .collect();
-        self.declaration_subroutines =
-            with_imported(const_functions::symbolic_module_constant_functions(
+        // The presence of local functions depends only on the syntax.
+        // Without one, reuse the imported functions and their declarations.
+        let parameter_values;
+        let parameterized = if has_functions {
+            // Contract dependency analysis must see module parameter references
+            // before the normal procedural lowering substitutes default literals.
+            let symbolic_parameters = self
+                .parameters
+                .iter()
+                .map(|parameter| parameter.name().to_string())
+                .collect();
+            self.declaration_subroutines =
+                with_imported(const_functions::symbolic_module_constant_functions(
+                    syntax_tree,
+                    session,
+                    &self.const_env,
+                    &self.type_aliases,
+                    &self.constant_types(),
+                    &self.imported.parameter_values,
+                    &symbolic_parameters,
+                    // The declarations describe the functions that the
+                    // types of a module's header may call, which a package
+                    // or compilation unit has none of.
+                    if self.is_package {
+                        procedural::ClassMethods::None
+                    } else {
+                        procedural::ClassMethods::StaticFunctions
+                    },
+                ))
+                .declarations();
+            parameter_values = parameter_value_env_with_imported(
                 syntax_tree,
                 session,
+                &self.parameters,
                 &self.const_env,
-                &self.type_aliases,
-                &self.constant_types(),
-                &self.imported.parameter_values,
-                &symbolic_parameters,
-                // The declarations describe the functions that the
-                // types of a module's header may call, which a package
-                // or compilation unit has none of.
-                if self.is_package {
-                    procedural::ClassMethods::None
-                } else {
-                    procedural::ClassMethods::StaticFunctions
-                },
-            ))
-            .declarations();
-        let parameter_values = parameter_value_env_with_imported(
-            syntax_tree,
-            session,
-            &self.parameters,
-            &self.const_env,
-            self.imported,
-        );
-        let parameterized =
+                self.imported,
+            );
             syntax_tree.with_functions(with_imported(const_functions::module_constant_functions(
                 syntax_tree,
                 session,
@@ -307,7 +316,12 @@ impl ScopeElaboration<'_> {
                 &self.type_aliases,
                 &self.constant_types(),
                 &parameter_values,
-            )));
+            )))
+        } else {
+            self.declaration_subroutines = preliminary.functions.declarations();
+            parameter_values = HashMap::default();
+            preliminary
+        };
         let syntax_tree = &parameterized;
         // No calls occur in a fixed list. Installing the parameterized
         // functions therefore leaves all its values unchanged.
@@ -324,7 +338,7 @@ impl ScopeElaboration<'_> {
 
         self.publish_array_elements(syntax_tree, session, fixed)?;
         self.declare_class_scopes(syntax_tree, session);
-        if self.array_parameters.is_empty() {
+        if !has_functions || self.array_parameters.is_empty() {
             return Ok(parameterized);
         }
         // A constant function may read an unpacked array parameter of the
@@ -784,6 +798,7 @@ fn literal_text(value: &ConstExpr, real: bool) -> String {
 
 #[cfg(test)]
 thread_local! {
+    static FORCE_FUNCTION_INPUTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static DISABLE_REUSE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static REUSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -792,6 +807,63 @@ thread_local! {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn functionless_scopes_skip_constant_function_inputs() {
+        fn analyze(text: &str) -> (crate::Ir, usize) {
+            parameters::PARAMETER_VALUE_MATERIALIZATIONS.set(0);
+            let source = crate::analyze_source_with_module_parameter_overrides(
+                text,
+                Path::new("function_inputs.sv"),
+                "Top",
+                &HashMap::default(),
+            )
+            .unwrap();
+            (source, parameters::PARAMETER_VALUE_MATERIALIZATIONS.get())
+        }
+
+        for (source, local) in [
+            (
+                "module Top #(parameter N=5, parameter W=N+1)(output wire [W-1:0] out);
+                localparam logic [3:0] A[0:1]='{4'hf,4'h1};
+                assign out=A[0]+N;
+             endmodule",
+                false,
+            ),
+            (
+                "package P;
+                 function automatic int plus(int n); return n+1; endfunction
+             endpackage
+             module Top #(parameter int N=7)(output wire [N-1:0] out);
+                import P::*;
+                localparam int V=plus(N);
+                assign out=V;
+             endmodule",
+                false,
+            ),
+            (
+                "module Top #(parameter int N=7)(output wire [N-1:0] out);
+                if (N>1) begin:g
+                    function automatic int plus(int n); return n+N; endfunction
+                    localparam int V=plus(2);
+                    assign out=V;
+                end
+             endmodule",
+                true,
+            ),
+        ] {
+            let (current, count) = analyze(source);
+            FORCE_FUNCTION_INPUTS.set(true);
+            let (eager, baseline) = analyze(source);
+            FORCE_FUNCTION_INPUTS.set(false);
+            assert_eq!(current, eager);
+            if local {
+                assert_eq!(count, baseline);
+            } else {
+                assert!(count < baseline, "{count} vs {baseline} for {source}");
+            }
+        }
+    }
 
     fn compare(text: &str, overrides: &[(&str, i128)]) -> usize {
         let path = Path::new("fixed_parameters.sv");

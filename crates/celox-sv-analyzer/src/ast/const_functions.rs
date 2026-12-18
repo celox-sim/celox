@@ -645,6 +645,12 @@ impl ConstantFunctions {
     }
 }
 
+/// Whether the scope has a function body to collect, including functions
+/// nested under generate controls. Imported functions are already bound.
+pub(super) fn has_local_functions(tree: &AnalysisContext<'_>) -> bool {
+    scope_flags(tree).0
+}
+
 fn scope_flags(tree: &AnalysisContext<'_>) -> (bool, bool) {
     use celox_sv_syntax::{BodyItemKind, SubroutineKind};
     let native = tree.declarations();
