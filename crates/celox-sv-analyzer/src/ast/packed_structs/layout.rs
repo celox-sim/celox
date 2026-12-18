@@ -176,7 +176,7 @@ fn finish_type(
         ConstExpr::Literal(width.checked_sub(1)?.to_string()),
         ConstExpr::Literal("0".into()),
     ));
-    r#type.members = members;
+    r#type.members = members.into();
     Some(r#type)
 }
 

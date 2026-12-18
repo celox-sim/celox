@@ -106,7 +106,7 @@ pub(super) fn resolve(
         let resolved = resolve(functions, member.r#type().clone(), env)?;
         members.push(member.with_type(|_| resolved));
     }
-    ty.shape_keeping_binding().members = members;
+    ty.shape_keeping_binding().members = members.into();
     Some(ty)
 }
 

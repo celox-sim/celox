@@ -619,7 +619,7 @@ fn pattern_items(
                     string: false,
                     packed: Vec::new(),
                     unpacked: Vec::new(),
-                    members: Vec::new(),
+                    members: Default::default(),
                     signed: false,
                     is_2state: shape.is_2state,
                     signed_element_depth: None,

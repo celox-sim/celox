@@ -9,7 +9,7 @@ impl Type {
             is_signed: false,
             packed_ranges: Vec::new(),
             unpacked_ranges: Vec::new(),
-            members: Vec::new(),
+            members: Default::default(),
             signed_element_depth: None,
             keyword: type_names::Keyword::default(),
         })
@@ -21,7 +21,7 @@ impl Type {
             is_signed: false,
             packed_ranges: Vec::new(),
             unpacked_ranges: Vec::new(),
-            members: Vec::new(),
+            members: Default::default(),
             signed_element_depth: None,
             keyword: type_names::Keyword::default(),
         })
