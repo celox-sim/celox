@@ -2,15 +2,18 @@
 //! the events host clocks drive.
 use super::*;
 
-impl<'a> PlanBuilder<'a> {
+impl<'a, 'units> PlanBuilder<'a, 'units> {
     /// The events of the design with the units of their domains, and the
     /// width of a mask of them.
-    pub(super) fn events(&mut self) -> Result<(), String> {
+    pub(super) fn events<'p>(
+        &mut self,
+        sir: &'p crate::ir::SirProgram,
+        retain: fn(&'p [Unit]) -> Cow<'units, [Unit]>,
+    ) -> Result<(), String> {
         let program = self.program;
         let slots = self.slots;
         let model = self.model;
         let topology = self.topology;
-        let sir = self.sir;
         let native_observers = self.native_observers;
         let shared = self.shared;
         let storage = home(shared);
@@ -49,7 +52,7 @@ impl<'a> PlanBuilder<'a> {
                 _ => return Err("an event is not a clock or reset edge".into()),
             };
             let domain = domains.get(&signal).into_iter().flatten();
-            let units = |entry| -> Result<Option<Vec<Unit>>, String> {
+            let units = |entry| -> Result<Option<Cow<'units, [Unit]>>, String> {
                 if native_observers {
                     // Match NativeBackend::compile_ff_group exactly: aliases
                     // bind the first kernel of their canonical domain. The
@@ -58,7 +61,7 @@ impl<'a> PlanBuilder<'a> {
                     return Ok(domain
                         .clone()
                         .find_map(|(_, update)| update.entry(entry))
-                        .cloned());
+                        .map(|v| retain(v)));
                 }
                 let aliased = domain.clone().any(|(key, update)| {
                     **key != signal && update.entry(entry).is_some_and(|units| !units.is_empty())
@@ -66,7 +69,7 @@ impl<'a> PlanBuilder<'a> {
                 if aliased {
                     return Err("an event domain has no separate units".into());
                 }
-                Ok(sir.updates.at(&signal, entry).cloned())
+                Ok(sir.updates.at(&signal, entry).map(|v| retain(v)))
             };
             let eval_only = units(celox_sir::UpdateEntry::Sample)?;
             let apply = units(celox_sir::UpdateEntry::Publish)?;
@@ -74,12 +77,15 @@ impl<'a> PlanBuilder<'a> {
             // only paces initial processes, has an empty domain.
             let eval_apply = match units(celox_sir::UpdateEntry::Transition)? {
                 Some(units) => units,
-                None if eval_only.is_none() && apply.is_none() => Vec::new(),
+                None if eval_only.is_none() && apply.is_none() => Cow::default(),
                 None => return Err("an event domain has no separate units".into()),
             };
             // Nothing to evaluate is also nothing to apply.
             let (eval_only, apply) = if eval_apply.is_empty() {
-                (eval_only.or(Some(Vec::new())), apply.or(Some(Vec::new())))
+                (
+                    Some(eval_only.unwrap_or_default()),
+                    Some(apply.unwrap_or_default()),
+                )
             } else {
                 (eval_only, apply)
             };
@@ -322,8 +328,8 @@ impl<'a> PlanBuilder<'a> {
             .collect();
         let waited_source = |event: &Event| {
             event.eval_apply.is_empty()
-                && event.eval_only.as_ref().is_none_or(Vec::is_empty)
-                && event.apply.as_ref().is_none_or(Vec::is_empty)
+                && event.eval_only.as_deref().is_none_or(<[_]>::is_empty)
+                && event.apply.as_deref().is_none_or(<[_]>::is_empty)
                 && waited.contains(&event.signal)
                 && source_of_events(&event.signal)
         };

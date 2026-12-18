@@ -27,6 +27,62 @@ fn outlined_settles_borrow_only_unmodified_program_bodies() {
     assert_eq!(settles[1].entry_block_id, celox_sir::BlockId(1));
 }
 
+#[cfg(hotspot_jit)]
+#[test]
+fn scheduler_event_units_borrow_the_same_domain_for_hotspot_planning() {
+    let source = "module Top(input bit clk, input logic [7:0] d, output logic [7:0] q);
+                    always_ff @(posedge clk) q<=d;
+                endmodule";
+    let options = crate::SimulatorOptions {
+        emit_triggers: true,
+        scheduler: crate::SchedulerMode::Compiled,
+        ..Default::default()
+    };
+    let (program, _) = crate::compile_sv_to_sir(
+        &[(source, std::path::Path::new("domains.sv"))],
+        "Top",
+        &[],
+        &[],
+        false,
+        &Default::default(),
+        None,
+        None,
+        None,
+        None,
+        &[],
+        &options.optimize_options,
+    )
+    .unwrap();
+    let program = program.into_laid_out(false);
+    let slots = &program
+        .runtime
+        .runtime_schema
+        .scheduler
+        .as_ref()
+        .unwrap()
+        .slots;
+    let owned = Plan::new(&program, slots, true).unwrap();
+    let borrowed = Plan::for_hotspot(&program, slots, true).unwrap();
+    assert_eq!(owned.event_bindings(), borrowed.event_bindings());
+    let mut found = false;
+    for (a, b) in owned.events.iter().zip(&borrowed.events) {
+        assert_eq!(a.eval_apply, b.eval_apply);
+        assert_eq!(a.eval_only, b.eval_only);
+        assert_eq!(a.apply, b.apply);
+        if !b.eval_apply.is_empty() {
+            let original = program
+                .sir
+                .updates
+                .at(&b.signal, celox_sir::UpdateEntry::Transition)
+                .unwrap();
+            assert!(std::ptr::eq(b.eval_apply.as_ref(), original.as_slice()));
+            assert!(!std::ptr::eq(a.eval_apply.as_ref(), original.as_slice()));
+            found = true;
+        }
+    }
+    assert!(found);
+}
+
 #[test]
 fn compiler_clock_hints_preserve_the_image_encoding() {
     #[derive(serde::Serialize)]

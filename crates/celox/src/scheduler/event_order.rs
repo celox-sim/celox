@@ -86,7 +86,7 @@ pub(super) fn read_banks(
     let mut sites: HashMap<_, Vec<_>> = HashMap::default();
     for (unit, body) in events
         .iter()
-        .flat_map(|event| event.eval_only.iter().flatten())
+        .flat_map(|event| event.eval_only.iter().flat_map(|units| units.iter()))
         .enumerate()
     {
         for block in body.blocks.values() {

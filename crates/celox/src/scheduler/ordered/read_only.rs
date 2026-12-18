@@ -1,7 +1,7 @@
 //! Complete an initial wave that cannot publish updates or start another wave.
 use super::*;
 
-impl Event {
+impl Event<'_> {
     fn read_only_monitor(&self) -> bool {
         !self.active_commit
             && self.apply.as_ref().is_some_and(|units| {
@@ -25,7 +25,7 @@ impl Event {
     }
 }
 
-impl Plan {
+impl Plan<'_> {
     pub(super) fn finish_read_only_wave(
         &self,
         g: &mut Generator<'_>,
