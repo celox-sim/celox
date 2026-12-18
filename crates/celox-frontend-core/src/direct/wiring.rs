@@ -6,6 +6,73 @@
 use super::*;
 
 impl Plan {
+    /// Generated procedures can each drive part of several signals and read
+    /// back their own assignments. Keep the blocking order inside each block.
+    /// A pair of procedures sharing several outputs belongs to just one group.
+    pub(super) fn join_partial_blocks(
+        &mut self,
+        shared: &[(usize, usize, usize)],
+    ) -> Result<(), usize> {
+        let mut adjacent = HashMap::<usize, Vec<usize>>::default();
+        for &(a, b, _) in shared {
+            adjacent.entry(a).or_default().push(b);
+            adjacent.entry(b).or_default().push(a);
+        }
+        let mut groups = Vec::new();
+        for &(start, _, signal) in shared {
+            if !adjacent.contains_key(&start) {
+                continue;
+            }
+            let mut pending = vec![start];
+            let mut group = Vec::new();
+            let mut used = HashMap::<usize, BigUint>::default();
+            let mut external = Vec::new();
+            while let Some(i) = pending.pop() {
+                let Some(neighbors) = adjacent.remove(&i) else {
+                    continue;
+                };
+                pending.extend(neighbors);
+                group.push(i);
+                let stmt = &self.comb[i];
+                // The driver check already proved every store is covered on
+                // all paths. Only pure blocks may move past another driver.
+                instance::pure_sample_count(stmt).ok_or(signal)?;
+                let mut writes = HashMap::default();
+                stmt.coverage(&self.variables, &mut writes, &mut external);
+                for (v, bits) in writes {
+                    let mask = used.entry(v).or_default();
+                    if (&*mask & &bits).bits() != 0 {
+                        return Err(v);
+                    }
+                    *mask |= bits;
+                }
+            }
+            // A read before its definition may depend on another lane.
+            if external.iter().any(|i| used.contains_key(i)) {
+                return Err(signal);
+            }
+            group.sort_unstable();
+            groups.push(group);
+        }
+        // Touch the plan only after validating every group.
+        let mut removed = crate::HashSet::default();
+        for group in groups {
+            let mut body = Vec::new();
+            for &i in &group {
+                let Stmt::Block(parts) = &mut self.comb[i] else {
+                    unreachable!()
+                };
+                body.append(parts);
+            }
+            self.comb[group[0]] = Stmt::Block(body);
+            removed.extend(group.into_iter().skip(1));
+        }
+        let mut index = 0..self.comb.len();
+        self.comb
+            .retain(|_| !removed.contains(&index.next().unwrap()));
+        Ok(())
+    }
+
     pub(super) fn resolve_wiring(&mut self, driver: &[Option<usize>], degree: &[usize]) -> bool {
         let mut rewrites = Vec::new();
         for (i, stmt) in self.comb.iter().enumerate() {
