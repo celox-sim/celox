@@ -78,9 +78,7 @@ endmodule"#
                         sim.run_until(10).unwrap();
                         assert_eq!(sim.get(sim.signal("count")), 8u8.into());
                         assert_eq!(sim.get(sim.signal("extra_19")), 1u8.into());
-                        if mode == crate::SchedulerMode::Compiled
-                            && cfg!(all(target_arch = "x86_64", not(feature = "arm64-codegen")))
-                        {
+                        if mode == crate::SchedulerMode::Compiled && cfg!(hotspot_jit) {
                             assert_eq!(sim.scheduler_stats().native_service_calls, 0);
                         }
                     } else {
@@ -88,7 +86,7 @@ endmodule"#
                         assert!(error.to_string().contains("does not settle"), "{error}");
                         assert_eq!(sim.time(), 1);
                         assert!(error.to_string().contains("native-feedback.sv"), "{error}");
-                        if cfg!(all(target_arch = "x86_64", not(feature = "arm64-codegen"))) {
+                        if cfg!(hotspot_jit) {
                             assert_eq!(sim.scheduler_stats().native_service_calls, 1);
                         }
                     }
