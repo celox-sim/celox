@@ -100,6 +100,53 @@ fn dotted_path(id: ExprId, native: &celox_sv_syntax::Declarations) -> Option<Vec
 /// declaration scopes cannot change their shape or signedness. Keep calls,
 /// casts and names on the discovery path, including names in unevaluated arms.
 fn literal_operand(root: ExprId, native: &celox_sv_syntax::Declarations) -> bool {
+    arithmetic_operand(root, native, |_| false)
+}
+
+// During binding of an assignment pattern in a parameter port list,
+// simple references to earlier integral parameters get their value,
+// width and signedness from the prefix. No procedural or generate scope
+// can intervene there. Do not infer ownership from a matching name in
+// the ambient constant table alone.
+fn header_operand(root: ExprId, tree: &AnalysisContext<'_>, context: &PackedDimensions) -> bool {
+    let native = tree.declarations();
+    let Some(parameters) = tree
+        .scope_handle()
+        .unit(native)
+        .and_then(|unit| unit.parameters.as_ref())
+    else {
+        return false;
+    };
+    let target = native.expression(root).tokens;
+    let Some(owner) = parameters
+        .iter()
+        .position(|p| p.tokens.start <= target.start && target.end <= p.tokens.end)
+    else {
+        return false;
+    };
+    arithmetic_operand(root, native, |reference| {
+        let name = instances::normalize_identifier(&reference.spelling);
+        if !context.const_env.contains_key(&name)
+            || parameter_type_from_const_env(&context.const_env, &name).is_none()
+            || context.get(&name).is_some()
+            || scope::imported(tree).constant_types.contains_key(&name)
+        {
+            return false;
+        }
+        parameters[..owner].iter().rev().any(|p|{
+            matches!(&p.kind,celox_sv_syntax::ParameterKind::Value{data_type,dimensions,..}
+                if dimensions.is_empty() && matches!(native.data_type(*data_type).kind,DataTypeKind::Implicit)
+                && native.data_type(*data_type).packed_dimensions.is_empty()
+                && instances::normalize_identifier(&p.name.spelling)==name)
+        })
+    })
+}
+
+fn arithmetic_operand(
+    root: ExprId,
+    native: &celox_sv_syntax::Declarations,
+    known: impl Fn(&celox_sv_syntax::Name) -> bool,
+) -> bool {
     let root = expression_binding::ungroup(root, native);
     if matches!(native.expression(root).kind, ExprKind::Literal(_)) {
         return true;
@@ -108,6 +155,7 @@ fn literal_operand(root: ExprId, native: &celox_sv_syntax::Declarations) -> bool
     while let Some(id) = pending.pop() {
         match &native.expression(id).kind {
             ExprKind::Literal(_) => {}
+            ExprKind::Name(name) if known(name) => {}
             ExprKind::Group(inner)
             | ExprKind::Unary {
                 expression: inner, ..
@@ -281,6 +329,7 @@ fn operand_context(
     // all declarations for each item repeatedly snapshots the growing prefix.
     if context.scope_types_complete
         || literal_operand(root, native)
+        || (pattern.is_some() && !unshared_discovery() && header_operand(root, tree, context))
         || (evaluated.is_none_or(|evaluated| literal_operand(evaluated, native))
             && bound_type_operand(root, tree, context)?)
     {
