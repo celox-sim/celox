@@ -2,6 +2,7 @@
 //! program order. Bound writes narrow each pass to the words whose values
 //! could have changed. Unknown writers reconcile the full snapshot.
 use super::*;
+use celox_frontend_core::direct::{Function, FunctionStep, Invocation, LoopTest};
 
 mod activity;
 mod clock;
@@ -532,13 +533,15 @@ impl Cache {
         body: &[Stmt],
         feedback: &[celox_frontend_core::direct::Feedback],
         signals: &[SignalRef],
-        observer: &Observer,
+        drivers: Drivers<'_>,
         backend: &InterpBackend,
         domains: &[Domain],
         #[cfg(all(hotspot_jit, target_arch = "x86_64"))] source: Option<&jit::Source>,
     ) -> Self {
         let four_state = backend.four_state;
         let partitioned = backend.layout.settle.is_some();
+        let observer = drivers.observer;
+        let mut hidden = Vec::new();
         let mut cache = Self::default();
         // Tiny plans cost less to execute directly than to index.
         if body.len() < 64 && !partitioned {
@@ -565,10 +568,28 @@ impl Cache {
             let entry = cache.entries.len();
             cache.entries.push(None);
             writes.clear();
-            if comb_statement(stmt, &mut writes).is_none() || writes.is_empty() {
+            hidden.clear();
+            let mut scan = Scan::Driver {
+                functions: drivers.functions,
+                stops: &|i| {
+                    // Eval::emit aborts the pass before completed() only for
+                    // immediate fatals. A deferred event can recur every pass.
+                    let site = &drivers.sites[i];
+                    site.kind.is_fatal() && site.deferred.is_none()
+                },
+                slots: &mut hidden,
+            };
+            if scan.statement(stmt, &mut |i, _| writes.push(i)).is_none()
+                || writes.is_empty()
+                || hidden.iter().any(|&i| observer.observed(i))
+            {
                 continue;
             }
             reads.clear();
+            // Treat implicit storage as both an input and an output. Static
+            // state may affect the next invocation even if no actual changed.
+            reads.extend(hidden.iter().map(|&i| (i, None)));
+            writes.extend_from_slice(&hidden);
             let mut timed = false;
             let mut subscribe = |source, selection| match source {
                 Input::Time => timed = true,
@@ -1410,56 +1431,187 @@ fn comb_statement(stmt: &Stmt, writes: &mut Vec<usize>) -> Option<()> {
     Scan::Comb.statement(stmt, &mut |i, _| writes.push(i))
 }
 
-#[derive(Clone, Copy)]
-enum Scan {
-    Pure { indices: bool },
+pub(super) struct Drivers<'a> {
+    pub(super) observer: &'a Observer,
+    pub(super) functions: &'a HashMap<usize, Function>,
+    pub(super) sites: &'a [celox_design::RuntimeEventSite],
+}
+
+// A driver may leave its static arguments, result and locals in the
+// simulation image. Even automatic locals can start with a value from a
+// checkpoint and are restored by Eval::invoke_frame. Account for all of
+// them in the snapshot. Inspect the executable body, since the invocation's
+// dependencies alone cannot prove that there are no nonlocal writes.
+fn local_call(
+    functions: &HashMap<usize, Function>,
+    call: &Invocation,
+    slots: &mut Vec<usize>,
+) -> bool {
+    let Some(f) = functions.get(&call.function) else {
+        return false;
+    };
+    if !call.references.is_empty() || !call.outputs.is_empty() {
+        return false;
+    }
+    let start = slots.len();
+    slots.extend_from_slice(&f.locals);
+    slots.extend_from_slice(&call.parameters);
+    slots.extend(f.result);
+    let local = |i| slots[start..].contains(&i);
+    f.body.iter().all(|step| {
+        if !local_step(step) {
+            return false;
+        }
+        let mut reads = true;
+        let mut writes = true;
+        step.accesses(
+            &mut |x| reads &= matches!(x,Input::Signal(i) if local(i)),
+            &mut |i| writes &= local(i),
+        );
+        reads && writes
+    })
+}
+
+// Use the stricter scan inside the callee. In particular a nested call,
+// heap mutation or diagnostic cannot disappear between unchanged inputs.
+fn local_step(step: &FunctionStep) -> bool {
+    use FunctionStep::*;
+    let body = |steps: &[FunctionStep]| steps.iter().all(local_step);
+    match step {
+        Execute(stmt) => Scan::Comb.statement(stmt, &mut |_, _| {}).is_some(),
+        Named(_, parts) => body(parts),
+        If(cond, yes, no) => pure(cond) && body(yes) && body(no),
+        Case(cond, arms, other) => {
+            pure(cond)
+                && arms
+                    .iter()
+                    .all(|(labels, parts)| labels.iter().all(pure) && body(parts))
+                && body(other)
+        }
+        Loop(test, parts, step) => {
+            let valid = match test {
+                LoopTest::Always => true,
+                LoopTest::Before(e) | LoopTest::After(e) | LoopTest::Repeat(e) => pure(e),
+            };
+            valid && body(parts) && body(step)
+        }
+        Return | Break | Continue | Disable(_) => true,
+    }
+}
+
+enum Scan<'a> {
+    Driver {
+        functions: &'a HashMap<usize, Function>,
+        stops: &'a dyn Fn(usize) -> bool,
+        slots: &'a mut Vec<usize>,
+    },
+    Pure {
+        indices: bool,
+    },
     Comb,
     Outputs,
 }
 
-impl Scan {
+impl Scan<'_> {
     // Even an RHS can call a function with nonlocal writes. Check every
     // operand, including exponents, gathered inputs and event arguments.
-    fn expression(self, e: &Expr) -> bool {
-        let check = |e: &Expr| self.expression(e);
+    fn expression(&mut self, e: &Expr) -> bool {
         match &e.op {
             Op::Read(_) | Op::Const(..) | Op::Time(_) => true,
             Op::Unary(_, a) | Op::Select(a, _) | Op::ElementOffset(a, ..) | Op::Window(a, ..) => {
-                check(a)
+                self.expression(a)
             }
-            Op::Index(_, a) => !matches!(self, Self::Pure { indices: false }) && check(a),
-            Op::Binary(_, a, b) | Op::Slice(a, b) => check(a) && check(b),
-            Op::Mux(a, b, c) => check(a) && check(b) && check(c),
-            Op::Concat(parts) | Op::Lookup(parts) => parts.iter().all(check),
-            Op::Power(a, b) if matches!(self, Self::Outputs) => check(a) && check(b),
-            Op::Gather(_, args) if matches!(self, Self::Outputs) => args.iter().all(check),
+            Op::Index(_, a) => !matches!(self, Self::Pure { indices: false }) && self.expression(a),
+            Op::Binary(_, a, b) | Op::Slice(a, b) => self.expression(a) && self.expression(b),
+            Op::Mux(a, b, c) => self.expression(a) && self.expression(b) && self.expression(c),
+            Op::Concat(parts) | Op::Lookup(parts) => parts.iter().all(|e| self.expression(e)),
+            Op::Invoke(call) => {
+                let Self::Driver {
+                    functions, slots, ..
+                } = self
+                else {
+                    return false;
+                };
+                local_call(functions, call, slots) && call.inputs().all(|e| self.expression(e))
+            }
+            Op::Power(a, b) if matches!(self, Self::Outputs) => {
+                self.expression(a) && self.expression(b)
+            }
+            Op::Gather(_, args) if matches!(self, Self::Outputs) => {
+                args.iter().all(|e| self.expression(e))
+            }
             _ => false,
         }
     }
 
-    fn statement(self, s: &Stmt, writes: &mut impl FnMut(usize, &Stmt)) -> Option<()> {
-        match s {
-            Stmt::Assign(i, e) if self.expression(e) => writes(*i, s),
-            Stmt::Store(i, pos, _, e) if self.expression(pos) && self.expression(e) => {
-                writes(*i, s)
+    fn statement(&mut self, s: &Stmt, writes: &mut impl FnMut(usize, &Stmt)) -> Option<()> {
+        self.visit(s, writes, false)
+    }
+
+    fn visit(
+        &mut self,
+        s: &Stmt,
+        writes: &mut impl FnMut(usize, &Stmt),
+        repeated: bool,
+    ) -> Option<()> {
+        let mut store = |i, s: &Stmt| {
+            writes(i, s);
+            // A single store site in a loop can pulse a watched output.
+            if repeated {
+                writes(i, s);
             }
+        };
+        match s {
+            Stmt::Assign(i, e) if self.expression(e) => store(*i, s),
+            Stmt::Store(i, pos, _, e) if self.expression(pos) && self.expression(e) => store(*i, s),
             Stmt::Block(parts) | Stmt::Parallel(parts) => {
                 for part in parts {
-                    self.statement(part, writes)?;
+                    self.visit(part, writes, repeated)?;
                 }
             }
             Stmt::If(cond, yes, no) if self.expression(cond) => {
                 for part in yes.iter().chain(no) {
-                    self.statement(part, writes)?;
+                    self.visit(part, writes, repeated)?;
+                }
+            }
+            Stmt::Loop {
+                test,
+                body,
+                step,
+                progress,
+            } => {
+                match self {
+                    Self::Driver { stops, slots, .. } => {
+                        if let Some((id, site)) = *progress {
+                            if !stops(site) {
+                                return None;
+                            }
+                            slots.push(id);
+                        }
+                    }
+                    Self::Outputs => {}
+                    _ => return None,
+                }
+                if let LoopTest::Before(e) | LoopTest::After(e) | LoopTest::Repeat(e) =
+                    test.as_ref()
+                    && !self.expression(e)
+                {
+                    return None;
+                }
+                let in_loop = matches!(self, Self::Driver { .. });
+                for part in body.iter().chain(step) {
+                    self.visit(part, writes, in_loop)?;
                 }
             }
             Stmt::OnChange(_, parts, _) if matches!(self, Self::Outputs) => {
                 for part in parts {
-                    self.statement(part, writes)?;
+                    self.visit(part, writes, repeated)?;
                 }
             }
-            Stmt::Blocking(inner) if matches!(self, Self::Comb | Self::Outputs) => {
-                self.statement(inner, writes)?
+            Stmt::Blocking(inner)
+                if matches!(self, Self::Comb | Self::Outputs | Self::Driver { .. }) =>
+            {
+                self.visit(inner, writes, repeated)?
             }
             // Emit records an event in its own buffer, outside the signal image.
             Stmt::Emit(_, args)
@@ -1691,6 +1843,170 @@ mod tests {
             Stmt::OnChange(vec![(0, 0, 8)], vec![Stmt::Assign(1, read(0))], None),
         ] {
             assert!(comb_statement(&Stmt::Blocking(Box::new(inner)), &mut Vec::new()).is_none());
+        }
+    }
+
+    #[test]
+    fn driver_scan_distinguishes_stopping_loops_and_hidden_call_storage() {
+        let read = |i| Expr {
+            width: 8,
+            signed: false,
+            op: Op::Read(i),
+        };
+        let loop_stmt = |progress| Stmt::Loop {
+            test: Box::new(LoopTest::Before(read(2))),
+            body: vec![Stmt::Blocking(Box::new(Stmt::Assign(3, read(0))))],
+            step: vec![Stmt::Assign(2, read(1))],
+            progress,
+        };
+        let scan = |stmt: &Stmt, functions: &HashMap<usize, Function>| {
+            let mut writes = Vec::new();
+            let mut slots = Vec::new();
+            Scan::Driver {
+                functions,
+                stops: &|site| site == 0,
+                slots: &mut slots,
+            }
+            .statement(stmt, &mut |i, _| writes.push(i))?;
+            Some((writes, slots))
+        };
+        let mut functions = HashMap::default();
+        let stmt = loop_stmt(Some((2, 0)));
+        let (writes, slots) = scan(&stmt, &functions).unwrap();
+        assert_eq!(writes, [3, 3, 2, 2]);
+        assert_eq!(slots, [2]);
+        let mut reads = Vec::new();
+        inputs(&stmt, &mut |input, _| {
+            if let Input::Signal(i) = input {
+                reads.push(i)
+            }
+        });
+        assert_eq!(reads, [2, 0, 1]);
+        assert!(statement(&stmt, &mut Vec::new()).is_none());
+        assert!(comb_statement(&stmt, &mut Vec::new()).is_none());
+        assert!(scan(&loop_stmt(None), &functions).is_some());
+        // A deferred or nonfatal event can be emitted again on the next visit.
+        assert!(scan(&loop_stmt(Some((2, 1))), &functions).is_none());
+        let mut outputs = Vec::new();
+        driver_outputs(&stmt, &mut outputs).unwrap();
+        assert_eq!(outputs, [3, 2]);
+
+        let call = Invocation {
+            function: 7,
+            parameters: vec![10],
+            arguments: vec![read(0)],
+            references: vec![],
+            outputs: vec![],
+            dependencies: vec![],
+        };
+        let invoke = |call: Invocation| Expr {
+            width: 8,
+            signed: false,
+            op: Op::Invoke(Box::new(call)),
+        };
+        let stmt = Stmt::Assign(2, invoke(call.clone()));
+        assert!(scan(&stmt, &functions).is_none());
+        let assign = |i, e| FunctionStep::Execute(Stmt::Assign(i, e));
+        let mut function = Function {
+            locals: vec![11],
+            result: Some(12),
+            body: vec![
+                assign(11, read(10)),
+                FunctionStep::If(read(11), vec![assign(12, read(11))], vec![]),
+            ],
+        };
+        functions.insert(7, function.clone());
+        // If the branch is not taken the function returns its previous result.
+        let (writes, slots) = scan(&stmt, &functions).unwrap();
+        assert_eq!(writes, [2]);
+        assert_eq!(slots, [11, 10, 12]);
+        assert!(driver_outputs(&stmt, &mut Vec::new()).is_none());
+        assert!(comb_statement(&stmt, &mut Vec::new()).is_none());
+        for step in [
+            assign(11, read(1)),
+            assign(1, read(10)),
+            assign(11, invoke(call.clone())),
+            FunctionStep::Execute(Stmt::Emit(0, vec![])),
+        ] {
+            function.body.push(step);
+            functions.insert(7, function.clone());
+            assert!(scan(&stmt, &functions).is_none());
+            function.body.pop();
+        }
+        functions.insert(7, function);
+        let mut copy_out = call;
+        copy_out.outputs.push((1, read(12)));
+        assert!(scan(&Stmt::Assign(2, invoke(copy_out)), &functions).is_none());
+    }
+
+    #[test]
+    fn driver_scan_keeps_function_results_across_calls_and_restore() {
+        let mut source = String::from(
+            "module Top(input bit en,input logic [7:0] d,output wire [7:0] q,r);
+                function logic [7:0] hold(input bit set,input logic [7:0] value);
+                    if(set) hold=value;
+                endfunction
+                function automatic logic [7:0] echo(input logic [7:0] value);
+                    repeat(2) echo=value;
+                endfunction
+                assign q=hold(en,d);
+                assign r=echo(d);",
+        );
+        for i in 0..96 {
+            source.push_str(&format!("wire [7:0] w{i}=~d;"));
+        }
+        source.push_str("endmodule");
+        let mut sim = crate::Simulation::from_sv_sources(
+            vec![(source.as_str(), std::path::Path::new("functions.sv"))],
+            "Top",
+        )
+        .four_state(true)
+        .build_interpreter()
+        .unwrap();
+        let (en, d, q, r) = (
+            sim.signal("en"),
+            sim.signal("d"),
+            sim.signal("q"),
+            sim.signal("r"),
+        );
+        {
+            let program = sim.simulator.backend.direct.as_ref().unwrap();
+            let mut found = 0;
+            for (i, s) in program.comb.iter().enumerate() {
+                if let Stmt::Assign(
+                    _,
+                    Expr {
+                        op: Op::Invoke(_), ..
+                    },
+                ) = s
+                {
+                    let entry = program.cache.entries[i].as_ref().unwrap();
+                    assert!(entry.self_read && !entry.always);
+                    found += 1;
+                }
+            }
+            assert_eq!(
+                found,
+                2,
+                "{:?}",
+                program.comb.iter().take(3).collect::<Vec<_>>()
+            );
+        }
+        sim.simulator.set(en, 1u8);
+        sim.simulator.set(d, 65u8);
+        sim.run_until(1).unwrap();
+        assert_eq!(sim.get(q), 65u8.into());
+        let saved = sim.checkpoint().unwrap();
+        for value in [0u8, 0xff] {
+            sim.simulator.set(en, 0u8);
+            sim.simulator.set(d, value);
+            sim.run_until(2).unwrap();
+            assert_eq!(sim.get(q), 65u8.into());
+            assert_eq!(sim.get(r), value.into());
+            sim.simulator.set(en, 1u8);
+            sim.run_until(3).unwrap();
+            assert_eq!(sim.get(q), value.into());
+            sim.restore(&saved).unwrap();
         }
     }
 
