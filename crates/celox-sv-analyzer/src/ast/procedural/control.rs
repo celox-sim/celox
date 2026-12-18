@@ -74,6 +74,17 @@ struct PatternState {
     scrutinee: Option<(Expr, pattern_match::MatchLayout)>,
 }
 
+// Every statement pushes a continuation, including simple statements.
+// Keep large assertion and pattern payloads off the common stack.
+struct AssertionState {
+    concurrent: Option<Option<Expr>>,
+    condition: Expr,
+    stages: Option<assertions::SequenceMonitor>,
+    expect: Option<ExpectAttempt>,
+    assertion: celox_design::AssertionSite,
+    prelude: Vec<Stmt>,
+}
+
 enum Job {
     Enter(StatementId),
     EndScope,
@@ -125,9 +136,9 @@ enum Job {
         labels: Option<Vec<CaseLabel<Expr>>>,
         start: usize,
     },
-    PatternNext(PatternState),
+    PatternNext(Box<PatternState>),
     PatternBranch {
-        state: PatternState,
+        state: Box<PatternState>,
         setup: Vec<Stmt>,
         condition: Option<Expr>,
         bindings: Vec<Stmt>,
@@ -136,7 +147,7 @@ enum Job {
         start: usize,
     },
     PatternDefault {
-        state: PatternState,
+        state: Box<PatternState>,
         start: usize,
     },
     RandcaseNext(RandcaseState),
@@ -171,26 +182,16 @@ enum Job {
         sensitivity: usize,
     },
     AssertionThen {
-        concurrent: Option<Option<Expr>>,
-        condition: Expr,
-        stages: Option<assertions::SequenceMonitor>,
-        expect: Option<ExpectAttempt>,
+        state: Box<AssertionState>,
         keyword: String,
-        assertion: celox_design::AssertionSite,
         span: Option<crate::procedural::SourceSpan>,
         failure: Option<StatementId>,
-        prelude: Vec<Stmt>,
         start: usize,
     },
     AssertionFinish {
-        concurrent: Option<Option<Expr>>,
-        condition: Expr,
-        stages: Option<assertions::SequenceMonitor>,
-        expect: Option<ExpectAttempt>,
+        state: Box<AssertionState>,
         then_body: Vec<Stmt>,
-        assertion: celox_design::AssertionSite,
         default_failure: Option<(String, Option<crate::procedural::SourceSpan>)>,
-        prelude: Vec<Stmt>,
         start: usize,
     },
 }
@@ -531,7 +532,7 @@ impl BodyBuilder<'_, '_, '_> {
                             })
                         });
                         if patterned {
-                            jobs.push(Job::PatternNext(PatternState {
+                            jobs.push(Job::PatternNext(Box::new(PatternState {
                                 id,
                                 index: 0,
                                 kind: CaseKind::Exact,
@@ -539,7 +540,7 @@ impl BodyBuilder<'_, '_, '_> {
                                 default: None,
                                 default_done: false,
                                 scrutinee: None,
-                            }));
+                            })));
                         } else {
                             jobs.push(Job::IfNext(IfState {
                                 id,
@@ -704,7 +705,7 @@ impl BodyBuilder<'_, '_, '_> {
                             "casex" => CaseKind::X,
                             _ => CaseKind::Exact,
                         };
-                        jobs.push(Job::PatternNext(PatternState {
+                        jobs.push(Job::PatternNext(Box::new(PatternState {
                             id,
                             index: 0,
                             kind,
@@ -712,7 +713,7 @@ impl BodyBuilder<'_, '_, '_> {
                             default: None,
                             default_done: false,
                             scrutinee: Some((saved, layout)),
-                        }));
+                        })));
                     }
                     StatementKind::Case {
                         keyword,
@@ -1174,35 +1175,37 @@ impl BodyBuilder<'_, '_, '_> {
                             jobs.push(self.enter_scope_name(&label));
                         }
                         jobs.push(Job::AssertionThen {
-                            concurrent,
-                            condition,
-                            stages,
-                            expect,
+                            state: Box::new(AssertionState {
+                                concurrent,
+                                condition,
+                                stages,
+                                expect,
+                                assertion: celox_design::AssertionSite {
+                                    label: statement
+                                        .label
+                                        .as_ref()
+                                        .map(|label| label.value().to_owned()),
+                                    directive: match keyword.as_str() {
+                                        "assume" => celox_design::AssertionDirective::Assume,
+                                        "cover" => celox_design::AssertionDirective::Cover,
+                                        _ => celox_design::AssertionDirective::Assert,
+                                    },
+                                    deferral: match deferred {
+                                        None => celox_design::AssertionDeferral::None,
+                                        Some(celox_sv_syntax::AssertionDeferral::Zero) => {
+                                            celox_design::AssertionDeferral::Observed
+                                        }
+                                        Some(celox_sv_syntax::AssertionDeferral::Final) => {
+                                            celox_design::AssertionDeferral::Final
+                                        }
+                                    },
+                                    outcome: celox_design::AssertionOutcome::Fail,
+                                },
+                                prelude,
+                            }),
                             keyword: keyword.clone(),
-                            assertion: celox_design::AssertionSite {
-                                label: statement
-                                    .label
-                                    .as_ref()
-                                    .map(|label| label.value().to_owned()),
-                                directive: match keyword.as_str() {
-                                    "assume" => celox_design::AssertionDirective::Assume,
-                                    "cover" => celox_design::AssertionDirective::Cover,
-                                    _ => celox_design::AssertionDirective::Assert,
-                                },
-                                deferral: match deferred {
-                                    None => celox_design::AssertionDeferral::None,
-                                    Some(celox_sv_syntax::AssertionDeferral::Zero) => {
-                                        celox_design::AssertionDeferral::Observed
-                                    }
-                                    Some(celox_sv_syntax::AssertionDeferral::Final) => {
-                                        celox_design::AssertionDeferral::Final
-                                    }
-                                },
-                                outcome: celox_design::AssertionOutcome::Fail,
-                            },
                             span: super::source_span(statement.tokens, &self.tree),
                             failure: *failure,
-                            prelude,
                             start: output.len(),
                         });
                         if let Some(success) = success {
@@ -1346,31 +1349,21 @@ impl BodyBuilder<'_, '_, '_> {
                     output.insert(start, wait);
                 }
                 Job::AssertionThen {
-                    concurrent,
-                    condition,
-                    stages,
-                    expect,
+                    state,
                     keyword,
-                    assertion,
                     span,
                     failure,
-                    prelude,
                     start,
                 } => {
                     let then_body = output.split_off(start);
                     jobs.push(Job::AssertionFinish {
-                        concurrent,
-                        condition,
-                        stages,
-                        expect,
+                        state,
                         then_body,
-                        assertion,
                         default_failure: if failure.is_none() && keyword != "cover" {
                             Some((keyword, span))
                         } else {
                             None
                         },
-                        prelude,
                         start: output.len(),
                     });
                     if let Some(failure) = failure {
@@ -1378,16 +1371,19 @@ impl BodyBuilder<'_, '_, '_> {
                     }
                 }
                 Job::AssertionFinish {
-                    concurrent,
-                    condition,
-                    mut stages,
-                    expect,
+                    state,
                     mut then_body,
-                    assertion,
                     default_failure,
-                    prelude,
                     start,
                 } => {
+                    let AssertionState {
+                        concurrent,
+                        condition,
+                        mut stages,
+                        expect,
+                        assertion,
+                        prelude,
+                    } = *state;
                     let mut else_body = output.split_off(start);
                     if let Some((keyword, span)) = default_failure {
                         else_body = assertion_failure(&keyword, span);
@@ -3311,6 +3307,15 @@ impl BodyBuilder<'_, '_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn procedural_jobs_fit_in_one_statement() {
+        let bytes = size_of::<Job>();
+        assert!(
+            bytes <= size_of::<Stmt>(),
+            "continuation job occupies {bytes} bytes"
+        );
+    }
+
     #[test]
     fn native_scope_jobs_restore_bindings_after_a_typed_leaf_error() {
         let session = &mut Session::default();
