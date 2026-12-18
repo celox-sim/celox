@@ -1140,6 +1140,9 @@ impl Stmt {
             Self::Assign(i, _) => *i != dest,
             Self::Store(..) | Self::Eval(_) | Self::Emit(..) => true,
             Self::If(_, yes, no) => yes.iter().chain(no).all(covers),
+            // A covered procedure may also absorb a continuous part.
+            // Only effect-free private updates may travel with it.
+            Self::Blocking(local) => instance::pure_sample_count(local).is_some() && covers(local),
             Self::Block(body) | Self::Parallel(body) => body.iter().all(covers),
             _ => false,
         }

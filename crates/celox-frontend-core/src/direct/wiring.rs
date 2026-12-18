@@ -36,7 +36,9 @@ impl Plan {
                 let stmt = &self.comb[i];
                 // The driver check already proved every store is covered on
                 // all paths. Only pure blocks may move past another driver.
-                instance::pure_sample_count(stmt).ok_or(signal)?;
+                if !instance::pure_comb_block(stmt) {
+                    return Err(signal);
+                }
                 let mut writes = HashMap::default();
                 stmt.coverage(&self.variables, &mut writes, &mut external);
                 for (v, bits) in writes {
