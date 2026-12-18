@@ -304,7 +304,7 @@ impl Compiler<'_> {
             {
                 self.assign(*i, e).expect("probed native assignment");
             }
-            Stmt::Store(..) | Stmt::Parallel(_)
+            Stmt::Store(..) | Stmt::Parallel(_) | Stmt::Loop { .. }
                 if !sampling && !self.flow.sampling_call && {
                     let mut probe = self.probe();
                     probe.statement(s).is_some()
@@ -312,7 +312,7 @@ impl Compiler<'_> {
                             <= super::MAX_EXPR_INSTRUCTIONS
                 } =>
             {
-                self.statement(s).expect("probed native store")
+                self.statement(s).expect("probed native statement")
             }
             Stmt::Store(..) | Stmt::Assign(..) => {
                 let stmt = s.clone();
