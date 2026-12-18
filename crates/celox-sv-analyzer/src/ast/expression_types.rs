@@ -542,8 +542,8 @@ pub(super) fn select(
         if let Some(value) = decimal_literal(id, native) {
             return Some(value);
         }
-        let constants = constants.get_or_insert_with(|| constant_session(session));
-        let value = constant_binding::bind_in(id, native, tree, constants, dims).ok()??;
+        let value = constant_binding::bind_query(id, native, tree, session, dims, &mut constants)
+            .ok()??;
         eval_ast_const_expr(&tree.functions, &value, &dims.const_env)
     };
     let count = match *selection {
