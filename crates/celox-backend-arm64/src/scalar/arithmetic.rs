@@ -34,13 +34,16 @@ pub(super) fn add_sub_immediate_encoding(
     destination: u8,
     base: u8,
     offset: i64,
-    set_flags: bool,
+    compare: bool,
 ) -> Option<u32> {
     let (subtract, immediate, shifted) = add_sub_immediate(offset)?;
+    // CMP x, #0 must use SUBS. Negating a zero immediate also produces
+    // zero, but ADDS x, #0 clears carry and breaks unsigned comparisons.
+    let subtract = subtract || (compare && offset == 0);
     // ADD/SUB (immediate): sf=1, op selects SUB, S selects flag-setting,
     // and sh selects an optional <<12 immediate.  Using the same encoder for
     // arithmetic and CMP keeps the immediate selection identical.
-    let opcode = if set_flags { 0xb100_0000 } else { 0x9100_0000 };
+    let opcode = if compare { 0xb100_0000 } else { 0x9100_0000 };
     let instruction = opcode
         | (u32::from(subtract) << 30)
         | (u32::from(shifted) << 22)

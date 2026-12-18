@@ -250,6 +250,53 @@ fn compile(mut function: MFunction, state_size: usize) -> (JitCode, Vec<u8>) {
 }
 
 #[test]
+fn immediate_comparisons_keep_unsigned_carry_at_zero() {
+    for imm in [-4096i32, -1, 0, 1, 4096] {
+        let mut block = MBlock::new(BlockId(0));
+        block.push(MInst::Load {
+            dst: VReg(0),
+            base: BaseReg::SimState,
+            offset: 0,
+            size: OpSize::S64,
+        });
+        for (i, kind) in [CmpKind::LtU, CmpKind::LeU, CmpKind::GtU, CmpKind::GeU]
+            .into_iter()
+            .enumerate()
+        {
+            let dst = VReg(i as u32 + 1);
+            block.push(MInst::CmpImm {
+                dst,
+                lhs: VReg(0),
+                imm,
+                kind,
+            });
+            block.push(MInst::Store {
+                base: BaseReg::SimState,
+                offset: 8 + i as i32,
+                src: dst,
+                size: OpSize::S8,
+            });
+        }
+        block.push(MInst::Return);
+        let (jit, mut state) = compile(MFunction::new(vec![block], vec![]), 16);
+        let rhs = imm as i64 as u64;
+        for lhs in [
+            0,
+            1,
+            rhs.wrapping_sub(1),
+            rhs,
+            rhs.wrapping_add(1),
+            u64::MAX,
+        ] {
+            state[..8].copy_from_slice(&lhs.to_le_bytes());
+            assert_eq!(unsafe { (jit.fn_ptr)(state.as_mut_ptr()) }, 0);
+            let expected = [lhs < rhs, lhs <= rhs, lhs > rhs, lhs >= rhs].map(u8::from);
+            assert_eq!(&state[8..12], &expected, "{lhs} compared with {imm}");
+        }
+    }
+}
+
+#[test]
 fn nearby_spill_uses_preserve_snapshots_under_register_pressure() {
     let mut block = MBlock::new(BlockId(0));
     for index in 0..32 {
