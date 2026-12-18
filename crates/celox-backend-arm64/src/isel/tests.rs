@@ -152,3 +152,111 @@ fn direct_pipeline_emits_four_state_aarch64_code() {
         assert_eq!(state, [1, 1]);
     }
 }
+
+#[test]
+fn guarded_signed_comparisons_preserve_operand_widths() {
+    for width in [2, 8, 32, 63, 64] {
+        for op in [BinaryOp::LtS, BinaryOp::LeS, BinaryOp::GtS, BinaryOp::GeS] {
+            for comparison_first in [true, false] {
+                check_guarded_comparison(width, op, comparison_first);
+            }
+        }
+    }
+}
+
+fn check_guarded_comparison(width: usize, op: BinaryOp, comparison_first: bool) {
+    let absolute = AbsoluteAddr {
+        instance_id: InstanceId(0),
+        var_id: StateObjectId(0),
+    };
+    let address = RegionedAbsoluteAddr::from_absolute_addr(STABLE_REGION, absolute);
+    // Two 64-bit input slots followed by a guard byte and a result byte.
+    let layout = layout_for(absolute, 144, false);
+    let [lhs, rhs, guard, cmp, cond, yes, no, result] = std::array::from_fn(RegisterId);
+    let (first, second) = if comparison_first {
+        (cmp, guard)
+    } else {
+        (guard, cmp)
+    };
+    let block = BasicBlock {
+        id: SirBlockId(0),
+        params: vec![],
+        instructions: vec![
+            SIRInstruction::Load(lhs, address, SIROffset::Static(0), width),
+            SIRInstruction::Load(rhs, address, SIROffset::Static(64), width),
+            SIRInstruction::Load(guard, address, SIROffset::Static(128), 1),
+            SIRInstruction::Binary(cmp, lhs, op, rhs),
+            SIRInstruction::Binary(cond, first, BinaryOp::LogicAnd, second),
+            SIRInstruction::Imm(yes, SIRValue::new(0xa5u8)),
+            SIRInstruction::Imm(no, SIRValue::new(0x5au8)),
+            SIRInstruction::Mux(result, cond, yes, no),
+            SIRInstruction::Store(address, SIROffset::Static(136), 8, result, vec![], vec![]),
+        ],
+        terminator: SIRTerminator::Return,
+    };
+    let unit = ExecutionUnit {
+        entry_block_id: block.id,
+        blocks: [(block.id, block)].into_iter().collect(),
+        register_map: [width, width, 1, 1, 1, 8, 8, 8]
+            .into_iter()
+            .enumerate()
+            .map(|(i, width)| {
+                (
+                    RegisterId(i),
+                    RegisterType::Bit {
+                        width,
+                        signed: false,
+                    },
+                )
+            })
+            .collect(),
+    };
+    unit.verify();
+    let function = lower_execution_unit(&unit, &layout, false);
+    assert!(
+        function
+            .blocks
+            .iter()
+            .flat_map(|b| &b.insts)
+            .any(|inst| matches!(inst, MInst::GuardedCmpSelect { .. }))
+    );
+
+    #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+    {
+        let image = crate::scalar::emit_prepared_eu(
+            &unit,
+            &layout,
+            false,
+            "guarded_cmp",
+            false,
+            None,
+            || false,
+        )
+        .unwrap();
+        let jit = crate::jit_mem::JitCode::new(&image.code).unwrap();
+        let mut state = vec![0; layout.merged_total_size];
+        let sign = 1u64 << (width - 1);
+        for (a, b) in [(0, sign), (sign, 0), (sign, sign), (sign - 1, sign)] {
+            let lhs = (a << (64 - width)) as i64;
+            let rhs = (b << (64 - width)) as i64;
+            let expected = match op {
+                BinaryOp::LtS => lhs < rhs,
+                BinaryOp::LeS => lhs <= rhs,
+                BinaryOp::GtS => lhs > rhs,
+                BinaryOp::GeS => lhs >= rhs,
+                _ => unreachable!(),
+            };
+            state[..8].copy_from_slice(&a.to_le_bytes());
+            state[8..16].copy_from_slice(&b.to_le_bytes());
+            for enabled in [1, 0] {
+                state[16] = enabled;
+                assert_eq!(unsafe { jit.call(&mut state) }, 0);
+                let value = if enabled == 1 && expected { 0xa5 } else { 0x5a };
+                assert_eq!(
+                    state[17], value,
+                    "{width} bits: {a} {op:?} {b}, guard {enabled}"
+                );
+            }
+        }
+    }
+}
