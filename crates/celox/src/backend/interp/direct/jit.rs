@@ -984,6 +984,67 @@ impl Compiler<'_> {
         Some(draw)
     }
 
+    // A streaming concatenation evaluates each argument once, in source
+    // order. The layout lists its fields from most to least significant,
+    // including any padding and conversions to two-state storage.
+    fn gather(
+        &mut self,
+        parts: &[celox_frontend_core::direct::StreamPart],
+        args: &[Expr],
+        eager: bool,
+    ) -> Option<Vec<RegisterId>> {
+        let inputs = args
+            .iter()
+            .map(|arg| self.value(arg, eager))
+            .collect::<Option<Vec<_>>>()?;
+        let mut fields = Vec::with_capacity(parts.len());
+        for part in parts {
+            let width = part.width;
+            if width == 0 {
+                continue;
+            }
+            if self.b.built().instructions + 3 > MAX_EXPR_INSTRUCTIONS {
+                return None;
+            }
+            let field = if let Some((index, shift)) = part.source {
+                let input = *inputs.get(index)?;
+                let total = self.b.register(&input).width();
+                if shift.checked_add(width)? > total {
+                    return None;
+                }
+                let lane = if width == total {
+                    input
+                } else {
+                    let lane = self.reg(width, true);
+                    self.b.emit(I::Slice(lane, input, shift, width));
+                    lane
+                };
+                if part.two_state {
+                    self.branch_bits(lane)
+                } else {
+                    lane
+                }
+            } else {
+                let pad = self.reg(width, !part.two_state);
+                let missing = if part.two_state {
+                    BigUint::zero()
+                } else if self.layout.four_state {
+                    low_mask(width)
+                } else {
+                    // A temporary X can still affect an enclosing expression.
+                    return None;
+                };
+                self.b.emit(I::Imm(
+                    pad,
+                    SIRValue::new_four_state(missing.clone(), missing),
+                ));
+                pad
+            };
+            fields.push(field);
+        }
+        Some(fields)
+    }
+
     fn expr(&mut self, e: &Expr) -> Option<RegisterId> {
         self.value(e, false)
     }
@@ -1196,6 +1257,7 @@ impl Compiler<'_> {
                     I::Slice(r, self.expr(a)?, *lsb, w)
                 }
             }
+            Op::Gather(parts, args) => I::Concat(r, self.gather(parts, args, eager)?),
             Op::Concat(args) if args.iter().map(|a| a.width).sum::<usize>() == w => {
                 I::Concat(r, args.iter().map(|a| self.expr(a)).collect::<Option<_>>()?)
             }
