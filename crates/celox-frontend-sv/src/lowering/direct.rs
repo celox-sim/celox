@@ -2498,11 +2498,9 @@ impl<'module> Context<'module> {
         } else {
             self.sized(right, width, signed)?
         };
-        let op = Op::Binary(
-            binary_op_from_sv(*op, signed)?,
-            Box::new(left),
-            Box::new(right),
-        );
+        let op = binary_op_from_sv(*op, signed)?;
+        let op = folded_arithmetic(op, &left, &right, width)
+            .unwrap_or_else(|| Op::Binary(op, Box::new(left), Box::new(right)));
         Some(Expr { width, signed, op })
     }
 
@@ -2764,6 +2762,50 @@ fn predicate(op: Op, width: usize) -> Expr {
     )
 }
 
+// Parameter-derived bounds often reach the binder as e.g. WIDTH / 8.
+// Fold only sized, known words. Zero divisors need a runtime decision
+// about two-state versus four-state results.
+fn folded_arithmetic(op: BinaryOp, a: &Expr, b: &Expr, width: usize) -> Option<Op> {
+    fn word(e: &Expr) -> Option<u64> {
+        use num_traits::{ToPrimitive, Zero};
+        if !(1..=64).contains(&e.width) {
+            return None;
+        }
+        let operand = match &e.op {
+            Op::Unary(UnaryOp::Ident, operand) => operand.as_ref(),
+            _ => e,
+        };
+        let Op::Const(value, mask) = &operand.op else {
+            return None;
+        };
+        if !(1..=64).contains(&operand.width)
+            || !mask.is_zero()
+            || value.bits() > operand.width as u64
+        {
+            return None;
+        }
+        let mut bits = value.to_u64()?;
+        if e.signed && operand.width < e.width && value.bit((operand.width - 1) as u64) {
+            bits |= u64::MAX << operand.width;
+        }
+        Some(bits & (u64::MAX >> (64 - e.width)))
+    }
+    if a.width != width {
+        return None;
+    }
+    let (x, y) = (word(a)?, word(b)?);
+    if y == 0
+        && matches!(
+            op,
+            BinaryOp::DivU | BinaryOp::DivS | BinaryOp::RemU | BinaryOp::RemS
+        )
+    {
+        return None;
+    }
+    let value = celox_sir::interp::alu_binary_u64(&op, x, y, a.width, b.width, width, a.signed);
+    Some(Op::Const(value.into(), BigUint::default()))
+}
+
 pub(super) fn resize(value: Expr, width: usize, signed: bool) -> Expr {
     // A widening Ident uses its own signedness to extend its operand.
     // Reinterpreting the result must preserve that original extension.
@@ -2800,6 +2842,47 @@ mod tests {
         assert_eq!(plan(source).unwrap().ff.len(), 2);
         assert!(plan(&source.replace("q[7:4]", "q[6:3]")).is_none());
         assert!(plan(&source.replace("q[7:4]", "q")).is_none());
+    }
+
+    #[test]
+    fn arithmetic_literals_fold_only_after_sizing_and_preserve_unknowns() {
+        for (expression, width, expected) in [
+            ("128 / 8", 32, Some(16u64)),
+            ("(128 >> 3) - 1", 32, Some(15)),
+            ("8'shf0 / 8'sd4", 8, Some(252)),
+            ("8'shf0 >>> 2", 8, Some(252)),
+            ("8'hfe + 8'h4", 8, Some(2)),
+            ("8'hfe + 8'h4", 9, Some(258)),
+            ("8'shfe + 8'sh4", 9, Some(2)),
+            ("8'shfe + 8'h4", 9, Some(258)),
+            ("64'hffff_ffff_ffff_ffff << 64", 64, Some(0)),
+            ("8'd42 / 8'd0", 8, None),
+            ("8'd42 % 8'd0", 8, None),
+            ("8'b10z0_0000 >> 1", 8, None),
+            ("8'd42 + 8'bx", 8, None),
+        ] {
+            let source = format!(
+                "module Top(output wire [{}:0] q); assign q = {expression}; endmodule",
+                width - 1
+            );
+            let plan = plan(&source).unwrap();
+            let [Stmt::Assign(_, e)] = plan.comb.as_slice() else {
+                panic!("{source}: {:?}", plan.comb)
+            };
+            assert_eq!(e.width, width);
+            match (&e.op, expected) {
+                (Op::Const(v, m), Some(n)) => {
+                    assert_eq!((v, m), (&BigUint::from(n), &BigUint::default()), "{source}")
+                }
+                (Op::Binary(..), None) => {}
+                (Op::Mux(_, _, otherwise), None)
+                    if matches!(
+                        otherwise.op,
+                        Op::Binary(BinaryOp::DivU | BinaryOp::RemU, ..)
+                    ) => {}
+                _ => panic!("{source}: {:?}", e.op),
+            }
+        }
     }
 
     #[test]
