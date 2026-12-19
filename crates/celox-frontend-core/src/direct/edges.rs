@@ -732,6 +732,85 @@ mod tests {
         }
     }
 
+    fn delayed_sampled_wait() -> Plan {
+        use super::super::Action;
+        let mut p = sampled_wait();
+        let process = &mut p.processes[0];
+        process.repeats = false;
+        let samples = process.actions.drain(..2).collect::<Vec<_>>();
+        process.actions = vec![
+            Action::Delay(0),
+            Action::IfFalse(read(2), 4),
+            Action::Assign(6, read(4)),
+            Action::Jump(5),
+            Action::Assign(6, read(0)),
+        ];
+        process.actions.extend(samples);
+        process.actions.extend([Action::Wait(0), Action::Jump(1)]);
+        p
+    }
+
+    #[test]
+    fn trailing_samples_preserve_startup_branches_and_wait_continuations() {
+        use super::super::Action;
+        use celox_design::CounterKind::Changes;
+        for keep in [false, true] {
+            let mut p = delayed_sampled_wait();
+            if keep {
+                p.processes[0].actions[4] = Action::Assign(6, read(5));
+            }
+            let removed = p.forward_private_wires();
+            let process = &p.processes[0];
+            assert_eq!(removed, if keep { vec![3] } else { vec![3, 5] });
+            assert_eq!(
+                process.waits[0],
+                [(if keep { 5 } else { 4 }, Changes), (2, Changes)]
+            );
+            let [
+                Action::Delay(0),
+                Action::IfFalse(_, 4),
+                Action::Assign(..),
+                Action::Jump(5),
+                Action::Assign(..),
+                samples @ ..,
+                Action::Wait(0),
+                Action::Jump(1),
+            ] = &process.actions[..]
+            else {
+                panic!("unexpected delayed loop {:?}", process.actions);
+            };
+            if keep {
+                assert!(matches!(samples, [Action::Sample(5, _)]));
+            } else {
+                assert!(samples.is_empty());
+            }
+            assert!(!process.repeats);
+            assert_eq!(
+                process.continuations().collect::<Vec<_>>(),
+                [0, 1, 6 + usize::from(keep)]
+            );
+        }
+    }
+
+    #[test]
+    fn trailing_samples_cannot_be_skipped_or_aliased_by_the_body() {
+        use super::super::Action;
+        for (at, action) in [
+            (0, Action::Delay(1)),
+            (1, Action::IfFalse(read(2), 6)),
+            (3, Action::Jump(7)),
+            (4, Action::Wait(0)),
+            (8, Action::Jump(2)),
+        ] {
+            let mut p = delayed_sampled_wait();
+            p.processes[0].actions[at] = action;
+            assert!(p.forward_private_wires().is_empty(), "at {at}");
+        }
+        let mut p = delayed_sampled_wait();
+        p.processes[0].actions[2] = Action::Assign(2, read(1));
+        assert_eq!(p.forward_private_wires(), [5]);
+    }
+
     #[test]
     fn private_wait_samples_keep_term_order_and_branch_targets() {
         use super::super::Action;
