@@ -285,3 +285,122 @@ fn single_predecessor_inlining_handles_deep_linear_cfg() {
     assert_eq!(eu.blocks[&BlockId(0)].terminator, SIRTerminator::Return);
     eu.verify_result().unwrap();
 }
+
+#[cfg(feature = "host-runtime")]
+#[test]
+fn direct_projection_moves_the_declared_shapes_and_keeps_ambiguous_paths() {
+    let mut lookup = FrontendLookup::default();
+    let owner = InstanceId(1);
+    let path = InstancePath(vec![("lane".to_owned(), 7)]);
+    lookup
+        .instance_ids
+        .insert(InstancePath(vec![]), InstanceId(0));
+    lookup.instance_ids.insert(path, owner);
+    lookup.indexed_instances.insert(owner);
+    for i in [0, 1] {
+        lookup.instance_module.insert(InstanceId(i), ModuleId(i));
+        lookup
+            .module_names
+            .insert(ModuleId(i), format!("Module{i}"));
+    }
+    let info = |id, name: &str| VariableInfo {
+        id: SourceVarId(id),
+        path: vec![name.to_owned()],
+        var_kind: VariableKind::Variable,
+        signed: true,
+        packed_ranges: vec![(0, 7)],
+        packed_dims: vec![8],
+        unpacked_ranges: vec![(3, 2)],
+        metadata: celox_design::VariableMetadata {
+            width: 8,
+            is_4state: true,
+            kind: celox_design::DomainKind::Other,
+            type_kind: celox_design::PortTypeKind::Logic,
+            array_dims: vec![2],
+            value_kind: Default::default(),
+        },
+    };
+    let addr = |i| AbsoluteAddr {
+        instance_id: owner,
+        var_id: celox_design::StateObjectId(i),
+    };
+    let signal = info(17, "data");
+    let dims = signal.packed_dims.as_ptr();
+    let metadata = signal.metadata.array_dims.as_ptr();
+    let ordered = vec![
+        (addr(0), info(0, "temp")),
+        (addr(2), signal),
+        (addr(3), info(5, "temp")),
+    ];
+    let design =
+        RuntimeDesign::from_direct(Default::default(), lookup, ordered.into_iter()).unwrap();
+    let child = &design.instances[&owner];
+    assert_eq!(child.display_path, ["lane[7]"]);
+    assert_eq!(child.state_addresses(), [addr(0), addr(2), addr(3)]);
+    assert!(child.resolves_path_to(&["data".into()], addr(2)));
+    assert_eq!(child.path_index.get(&vec!["temp".into()]), Some(&None));
+    assert_eq!(child.source_variables[&SourceVarId(17)], addr(2));
+    let data = design.variable(&addr(2)).unwrap();
+    assert_eq!(data.packed_dims.as_ptr(), dims);
+    assert_eq!(design.state_objects[&addr(2)].array_dims.as_ptr(), metadata);
+    assert_eq!(data.unpacked_ranges, [(3, 2)]);
+    assert!(
+        design.instances[&InstanceId(0)]
+            .state_addresses()
+            .is_empty()
+    );
+}
+
+#[cfg(feature = "host-runtime")]
+#[test]
+fn runtime_validation_reports_omissions_and_duplicate_addresses() {
+    let (program, _) = crate::compile_sv_to_sir(
+        &[(
+            "module Top(input logic d, output logic q); assign q=d; endmodule",
+            std::path::Path::new("indexed.sv"),
+        )],
+        "Top",
+        &[],
+        &[],
+        true,
+        &Default::default(),
+        None,
+        None,
+        None,
+        None,
+        &[],
+        &Default::default(),
+    )
+    .unwrap();
+    let mut design = program.runtime.design;
+    let first = design.allocate_testbench_logic_slot(5);
+    let second = design.allocate_testbench_logic_slot(3);
+    assert_eq!(first.instance_id, second.instance_id);
+    design.validate().unwrap();
+    let edit = |d: &mut RuntimeDesign, replacement: Option<AbsoluteAddr>| {
+        let source = d.variables[&second].source_id;
+        let owner = d.instances.get_mut(&second.instance_id).unwrap();
+        let i = owner.state_addresses.binary_search(&second).unwrap();
+        if let Some(address) = replacement {
+            owner.state_addresses[i] = address;
+        } else {
+            owner.state_addresses.remove(i);
+            assert_eq!(owner.source_variables.remove(&source), Some(second));
+        }
+    };
+    let mut duplicate = design.clone();
+    edit(&mut duplicate, Some(first));
+    assert!(
+        duplicate
+            .validate()
+            .unwrap_err()
+            .contains("not strictly sorted")
+    );
+    edit(&mut design, None);
+    assert_eq!(
+        design.validate(),
+        Err(format!(
+            "runtime variable {second} is not indexed by instance"
+        ))
+    );
+}
