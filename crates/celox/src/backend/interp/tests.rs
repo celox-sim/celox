@@ -1167,6 +1167,60 @@ fn compiled_latches_track_independent_overlapping_slices_in_both_planes() {
     }
 }
 
+#[cfg(all(hotspot_jit, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+#[test]
+fn compiled_wide_literal_writes_preserve_the_short_final_limb() {
+    let src = "module Top(input logic take, output logic [4100:0] y,output bit [4100:0] z);
+        always_comb begin
+            if(take) begin
+                y=4101'hz2713f06xzxz10009000;
+                z=4101'hx1713f06xz1z1ff09100;
+            end else begin
+                y='1;
+                z='0;
+            end
+        end
+    endmodule";
+    let make = || {
+        crate::Simulation::from_sv_sources(vec![(src, std::path::Path::new("wide.sv"))], "Top")
+            .four_state(true)
+    };
+    let mut sim = make().build_tiered().unwrap();
+    let mut reference = make().build_interpreter().unwrap();
+    let input = sim.signal("take");
+    let before = reference.signal("take");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    for n in 0u32.. {
+        sim.simulator.set(input, (n & 1) as u8);
+        sim.simulator.eval_comb().unwrap();
+        let stats = sim.hotspot_stats().unwrap();
+        if stats.compiled_calls > 0 {
+            assert_eq!(stats.failed_entries + stats.rejected_entries, 0);
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{stats:?}");
+    }
+    assert!(
+        !sim.simulator
+            .backend
+            .interp_for_test()
+            .direct_needs_services(EntryKey::Comb)
+    );
+    for n in [1u8, 0, 1] {
+        sim.simulator.set(input, n);
+        reference.simulator.set(before, n);
+        sim.simulator.eval_comb().unwrap();
+        reference.simulator.eval_comb().unwrap();
+        for name in ["y", "z"] {
+            assert_eq!(
+                sim.get_four_state(sim.signal(name)),
+                reference.get_four_state(reference.signal(name)),
+                "{name} take={n}"
+            );
+        }
+    }
+}
+
 #[test]
 fn direct_sv_sorts_drivers_and_preserves_wide_four_state_planes() {
     let source = "module Top(input logic [129:0] a, output logic [129:0] y);
