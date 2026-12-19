@@ -320,6 +320,35 @@ fn parameter_type<'a>(syntax: &'a Declarations, parameter: &Parameter) -> &'a Da
 }
 
 #[test]
+fn delimited_operands_keep_names_literals_and_continuations() {
+    let source = r#"module M #(parameter N=1_024, A=N, B=9 'd 17, C="0", D=N[0]+1,
+        E=N?A:B, F='x)(input bit [N:0] x, output bit y); assign y=x[0]; endmodule"#;
+    let indexed = Declarations::parse_indexed(source, Path::new("ports.sv"), |_| true)
+        .unwrap()
+        .unwrap();
+    for syntax in [parse(source), indexed] {
+        let p = syntax.units[0].parameters.as_ref().unwrap();
+        for (i, expected) in [(0, "1_024"), (2, "9'd17"), (3, "\"0\""), (6, "'x")] {
+            assert!(
+                matches!(&default(&syntax,&p[i]).kind,ExprKind::Literal(t) if t==expected),
+                "{i}"
+            );
+        }
+        assert!(matches!(&default(&syntax,&p[1]).kind,ExprKind::Name(n) if n.spelling=="N"));
+        assert!(
+            matches!(&default(&syntax,&p[4]).kind,ExprKind::Binary{operator,..} if operator=="+")
+        );
+    }
+    for bad in ["1bad", "always", "8'h"] {
+        let text = format!("module M #(parameter P={bad}); endmodule");
+        assert!(
+            Declarations::parse(&text, Path::new("bad.sv")).is_err(),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
 fn expression_precedence_and_associativity_are_structural() {
     let syntax = parse("module M #(parameter A=-2**3**2, B=1+2*3<<4, C=a?b:c?d:e); endmodule");
     let parameters = syntax.units[0].parameters.as_ref().unwrap();

@@ -303,7 +303,34 @@ impl Parser<'_> {
             ExprKind::Member { separator, .. } if separator == ".")
     }
 
+    // The terminator belongs to the enclosing construct. A following
+    // select, operator, attribute, or continuation of a based literal
+    // still needs the expression machine.
+    fn delimited_atom(&self) -> Option<ExprKind> {
+        if !matches!(self.nth(1), "," | ")" | "]" | "}" | ";" | ":") {
+            return None;
+        }
+        let token = self.token()?;
+        match token.kind {
+            TokenKind::Number if super::numbers::unsigned(token.text) => {
+                Some(ExprKind::Literal(token.text.to_owned()))
+            }
+            TokenKind::Identifier if !self.reserved_identifier(token) => {
+                Some(ExprKind::Name(Name {
+                    spelling: token.text.to_owned(),
+                    origin: token.origin,
+                }))
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn expression(&mut self, minimum: u8) -> Result<ExprId> {
+        if let Some(kind) = self.delimited_atom() {
+            let start = self.at;
+            self.at += 1;
+            return self.node(start, kind);
+        }
         Ok(self
             .expression_machine(Job::Expression(minimum))?
             .expression())
