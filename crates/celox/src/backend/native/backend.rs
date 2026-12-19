@@ -3,6 +3,8 @@
 //! Mirrors the structure of JitBackend but compiles through
 //! ISel → scalar MIR → regalloc → host emission instead of Cranelift.
 
+use crate::backend::memory_image::{write_bits_to_memory, write_initial_run_to_plane};
+
 use std::sync::Arc;
 #[expect(
     clippy::disallowed_types,
@@ -701,77 +703,6 @@ pub struct NativeBackend {
     lane_pool: Option<celox_runtime::parallel::LanePool>,
     /// Per-kernel choice between partitioned and sequential code.
     lane_selectors: Box<super::super::lanes::LaneSelectors>,
-}
-
-fn write_bits_to_memory_from(
-    memory: &mut [u8],
-    destination_bit_offset: usize,
-    bit_width: usize,
-    source: &[u8],
-    source_bit_offset: usize,
-) {
-    for bit in 0..bit_width {
-        let source_bit = source_bit_offset + bit;
-        let value = (source[source_bit / 8] >> (source_bit % 8)) & 1;
-        let destination_bit = destination_bit_offset + bit;
-        let destination = &mut memory[destination_bit / 8];
-        let mask = 1u8 << (destination_bit % 8);
-        if value == 0 {
-            *destination &= !mask;
-        } else {
-            *destination |= mask;
-        }
-    }
-}
-
-fn write_bits_to_memory(
-    memory: &mut [u8],
-    destination_bit_offset: usize,
-    bit_width: usize,
-    source: &[u8],
-) {
-    write_bits_to_memory_from(memory, destination_bit_offset, bit_width, source, 0);
-}
-
-fn write_initial_run_to_plane(
-    memory: &mut [u8],
-    signal: SignalRef,
-    mask_plane: bool,
-    run: &InitialStateWriteRun,
-    source: &[u8],
-) {
-    let Some(array) = signal.array_layout else {
-        let plane_size = signal.width.div_ceil(8);
-        let destination_bit_offset =
-            (signal.offset + usize::from(mask_plane) * plane_size) * 8 + run.bit_offset;
-        write_bits_to_memory(memory, destination_bit_offset, run.bit_width, source);
-        return;
-    };
-
-    let plane_offset = signal.offset + usize::from(mask_plane) * array.plane_size;
-    let mut consumed = 0usize;
-    while consumed < run.bit_width {
-        let logical_offset = run.bit_offset + consumed;
-        let element = logical_offset / array.element_width;
-        let intra_element = logical_offset % array.element_width;
-        let part_width = (run.bit_width - consumed).min(array.element_width - intra_element);
-        let destination_bit_offset =
-            (plane_offset + element * array.element_stride) * 8 + intra_element;
-
-        if consumed.is_multiple_of(8)
-            && destination_bit_offset.is_multiple_of(8)
-            && part_width.is_multiple_of(8)
-        {
-            let source_byte = consumed / 8;
-            let destination_byte = destination_bit_offset / 8;
-            let byte_width = part_width / 8;
-            memory[destination_byte..destination_byte + byte_width]
-                .copy_from_slice(&source[source_byte..source_byte + byte_width]);
-        } else {
-            write_bits_to_memory_from(memory, destination_bit_offset, part_width, source, consumed);
-        }
-        consumed += part_width;
-    }
 }
 
 impl NativeBackend {

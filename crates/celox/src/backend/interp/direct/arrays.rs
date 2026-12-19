@@ -81,6 +81,31 @@ fn merge_memory_runs(value: &mut SIRValue, runs: &[celox_design::InitialStateWri
     value.mask = BigUint::from_bytes_le(&mask);
 }
 
+fn apply_memory_runs(
+    image: &mut [u8],
+    signal: SignalRef,
+    four: bool,
+    runs: &[celox_design::InitialStateWriteRun],
+) {
+    use crate::backend::memory_image::write_initial_run_to_plane as write;
+    for run in runs {
+        if four {
+            write(image, signal, false, run, &run.value_bytes);
+            write(image, signal, true, run, &run.mask_bytes);
+        } else if run.mask_bytes.iter().all(|&byte| byte == 0) {
+            write(image, signal, false, run, &run.value_bytes);
+        } else {
+            let known: Vec<_> = run
+                .value_bytes
+                .iter()
+                .zip(&run.mask_bytes)
+                .map(|(&v, &m)| v & !m)
+                .collect();
+            write(image, signal, false, run, &known);
+        }
+    }
+}
+
 impl Eval<'_> {
     fn memory_filename(&mut self, arg: &Expr) -> Exec<Vec<u8>> {
         let handle = self
@@ -186,11 +211,43 @@ impl Eval<'_> {
         Ok(SIRValue::new(handle))
     }
 
+    // A blocking file load reads its destination only to preserve
+    // untouched words. With pure indices and a private slot, applying
+    // the runs in file order has exactly those semantics, even for a
+    // short file or several writes to the same address.
+    pub(super) fn assign_memory(&mut self, dest: usize, expr: &Expr) -> Exec {
+        let Op::ReadMemory(load, args) = &expr.op else {
+            return Err(SimulatorErrorCode::InternalError);
+        };
+        let in_place = self.references.is_empty()
+            && self.working.is_none()
+            && !self.observer.observed(dest)
+            && self.signals[dest].width == expr.width
+            && args.first().is_some_and(|arg| {
+                matches!(arg.op,Op::Read(i) if i==dest) && arg.width == expr.width
+            })
+            && args[1..].iter().all(comb_cache::pure);
+        if let Some(value) = self.load_memory(load, args, in_place.then_some(dest))? {
+            self.store(dest, value);
+        }
+        Ok(())
+    }
+
     pub(super) fn read_memory(
         &mut self,
         load: &celox_frontend_core::direct::FixedLoad,
         args: &[Expr],
     ) -> Exec<SIRValue> {
+        self.load_memory(load, args, None)?
+            .ok_or(SimulatorErrorCode::InternalError)
+    }
+
+    fn load_memory(
+        &mut self,
+        load: &celox_frontend_core::direct::FixedLoad,
+        args: &[Expr],
+        dest: Option<usize>,
+    ) -> Exec<Option<SIRValue>> {
         let mut descriptor = load.descriptor.clone();
         let dynamic = load.text.is_none() && descriptor.file.is_empty();
         if dynamic {
@@ -207,7 +264,11 @@ impl Eval<'_> {
             celox_design::MemoryFileAddressing::Offset { .. } => None,
             _ => return Err(SimulatorErrorCode::InternalError),
         };
-        let mut result = self.expr(&args[0])?;
+        let mut result = if dest.is_some() {
+            None
+        } else {
+            Some(self.expr(&args[0])?)
+        };
         for (address, arg) in bounds
             .into_iter()
             .flatten()
@@ -262,7 +323,24 @@ impl Eval<'_> {
             }
         }
         if !data.runs.is_empty() {
-            merge_memory_runs(&mut result, &data.runs);
+            if let Some(i) = dest {
+                let signal = self.signals[i];
+                if data.runs.iter().any(|r| {
+                    r.bit_offset
+                        .checked_add(r.bit_width)
+                        .is_none_or(|end| end > signal.width)
+                }) {
+                    return Err(SimulatorErrorCode::InternalError);
+                }
+                if let Some(program) = &mut self.backend.direct {
+                    program.cache.signal(signal);
+                }
+                celox_runtime::backend::SimBackend::mark_vcd_signal(self.backend, signal);
+                let four = self.backend.four_state && signal.is_4state;
+                apply_memory_runs(self.backend.memory.as_mut_bytes(), signal, four, &data.runs);
+            } else if let Some(value) = &mut result {
+                merge_memory_runs(value, &data.runs);
+            }
         }
         Ok(result)
     }
@@ -506,6 +584,49 @@ impl Eval<'_> {
             }
         })
     }
+}
+
+#[test]
+fn loaded_runs_update_only_selected_bits_in_both_strided_planes() {
+    use celox_design::InitialStateWriteRun;
+    let test = |four| {
+        let signal = SignalRef {
+            offset: 3,
+            width: 39,
+            is_4state: four,
+            array_layout: Some(crate::ir::SignalArrayLayout {
+                element_width: 13,
+                element_stride: 2,
+                element_count: 3,
+                plane_size: 10,
+            }),
+        };
+        let mut data = [0x5au8; 26];
+        let runs = [
+            (13, 0x1234u16, 0x0800u16),
+            (0, 0x1fff, 0x0710),
+            (13, 0x1f89, 0x0181),
+        ]
+        .map(|(bit_offset, v, m)| InitialStateWriteRun {
+            bit_offset,
+            bit_width: 13,
+            value_bytes: v.to_le_bytes().to_vec(),
+            mask_bytes: m.to_le_bytes().to_vec(),
+        });
+        apply_memory_runs(&mut data, signal, four, &runs);
+        let mut expected = [0x5au8; 26];
+        for (word, v, m) in [(0usize, 0x1fffu16, 0x0710u16), (1, 0x1f89, 0x0181)] {
+            let index = 3 + word * 2;
+            let payload = if four { v } else { v & !m };
+            expected[index..index + 2].copy_from_slice(&(0x4000 | payload).to_le_bytes());
+            if four {
+                expected[index + 10..index + 12].copy_from_slice(&(0x4000 | m).to_le_bytes());
+            }
+        }
+        assert_eq!(data, expected);
+    };
+    test(true);
+    test(false);
 }
 
 #[test]

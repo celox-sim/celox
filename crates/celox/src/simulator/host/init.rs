@@ -2,77 +2,22 @@
 
 use super::*;
 
-pub(super) fn write_bits_to_memory(
-    mem: &mut [u8],
-    dst_bit_offset: usize,
-    bit_width: usize,
-    src: &[u8],
-) {
-    write_bits_to_memory_from(mem, dst_bit_offset, bit_width, src, 0);
-}
+use crate::backend::memory_image::{write_bits_to_memory, write_initial_run_to_plane};
 
-pub(super) fn write_bits_to_memory_from(
-    mem: &mut [u8],
-    dst_bit_offset: usize,
-    bit_width: usize,
-    src: &[u8],
-    src_bit_offset: usize,
-) {
-    if (src_bit_offset | dst_bit_offset | bit_width).is_multiple_of(8) {
-        let bytes = bit_width / 8;
-        let start = src_bit_offset / 8;
-        let dest = dst_bit_offset / 8;
-        mem[dest..dest + bytes].copy_from_slice(&src[start..start + bytes]);
-        return;
+// Most declaration defaults replace both planes of a whole scalar.
+// A complete write needs neither the previous value nor a BigUint merge.
+fn initial_word(
+    width: usize,
+    value: &BigUint,
+    mask: &BigUint,
+    written: &BigUint,
+) -> Option<(u64, u64)> {
+    if !(1..=64).contains(&width) || written.bits() != width as u64 {
+        return None;
     }
-    for bit in 0..bit_width {
-        let src_bit_index = src_bit_offset + bit;
-        let src_bit = (src[src_bit_index / 8] >> (src_bit_index % 8)) & 1;
-        let dst_idx = (dst_bit_offset + bit) / 8;
-        let dst_mask = 1u8 << ((dst_bit_offset + bit) % 8);
-        if src_bit == 0 {
-            mem[dst_idx] &= !dst_mask;
-        } else {
-            mem[dst_idx] |= dst_mask;
-        }
-    }
-}
-
-pub(super) fn write_initial_run_to_plane(
-    mem: &mut [u8],
-    signal: SignalRef,
-    mask_plane: bool,
-    run: &InitialMemoryWriteRun,
-    src: &[u8],
-) {
-    // A run of byte-packed elements has no intervening padding. A
-    // subarray can still retain the mask stride of the entire array.
-    let Some(array) = signal
-        .array_layout
-        .filter(|a| a.element_width != a.element_stride * 8)
-    else {
-        let plane_size = signal
-            .array_layout
-            .map_or_else(|| signal.width.div_ceil(8), |a| a.plane_size);
-        let plane_bit_offset =
-            (signal.offset + usize::from(mask_plane) * plane_size) * 8 + run.bit_offset;
-        write_bits_to_memory(mem, plane_bit_offset, run.bit_width, src);
-        return;
-    };
-
-    let plane_offset = signal.offset + usize::from(mask_plane) * array.plane_size;
-    let mut consumed = 0usize;
-    while consumed < run.bit_width {
-        let logical_offset = run.bit_offset + consumed;
-        let element = logical_offset / array.element_width;
-        let intra_element = logical_offset % array.element_width;
-        let part_width = (run.bit_width - consumed).min(array.element_width - intra_element);
-        let destination_bit_offset =
-            (plane_offset + element * array.element_stride) * 8 + intra_element;
-
-        write_bits_to_memory_from(mem, destination_bit_offset, part_width, src, consumed);
-        consumed += part_width;
-    }
+    let all = u64::MAX >> (64 - width);
+    let low = |n: &BigUint| n.iter_u64_digits().next().unwrap_or(0);
+    (low(written) == all).then(|| (low(value) & all, low(mask) & all))
 }
 
 impl<B: SimBackend> Simulator<B> {
@@ -105,6 +50,16 @@ impl<B: SimBackend> Simulator<B> {
                     mask,
                     written_mask,
                 } => {
+                    if let Some((value, mask)) =
+                        initial_word(signal.width, value, mask, written_mask)
+                    {
+                        if self.backend.layout().four_state && signal.is_4state {
+                            self.backend.set_four_state_word(signal, value, mask);
+                        } else {
+                            self.backend.set_wide(signal, (value & !mask).into());
+                        }
+                        continue;
+                    }
                     let width_mask = if signal.width == 0 {
                         BigUint::default()
                     } else {
@@ -304,6 +259,27 @@ impl<B: SimBackend> Simulator<B> {
             }
         }
         self.backend.mark_settle_range(signal.offset, 1);
+    }
+}
+
+#[test]
+fn initial_words_require_an_exact_write_mask_and_clip_both_planes() {
+    let high = BigUint::from(1u8) << 96usize;
+    let v = &high + 0x1234_ffff_789a_bcdeu64;
+    let m = &high + 0x7777_5555_f0f0_ffffu64;
+    for width in [1usize, 7, 8, 12, 31, 32, 63, 64] {
+        let all = (BigUint::from(1u8) << width) - 1u8;
+        let expected = (
+            u64::try_from(&v & &all).unwrap(),
+            u64::try_from(&m & &all).unwrap(),
+        );
+        assert_eq!(initial_word(width, &v, &m, &all), Some(expected));
+        assert_eq!(initial_word(width, &v, &m, &(&all - 1u8)), None);
+        assert_eq!(initial_word(width, &v, &m, &(&all + &high)), None);
+    }
+    for width in [0usize, 65, 128] {
+        let all = (BigUint::from(1u8) << width) - 1u8;
+        assert_eq!(initial_word(width, &v, &m, &all), None);
     }
 }
 
