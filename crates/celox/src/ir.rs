@@ -325,6 +325,81 @@ impl RuntimeDesign {
             );
         }
 
+        Self::assemble(semantic, frontend, instances, variables)
+    }
+
+    // A direct plan already gives every instance a distinct module and
+    // lists variables in physical address order. Build both sides of the
+    // projection at once. Imports have already been mapped to their owner.
+    #[cfg(feature = "host-runtime")]
+    pub(crate) fn from_direct(
+        mut semantic: celox_design::ElaboratedDesign<AbsoluteAddr>,
+        mut frontend: FrontendLookup,
+        ordered: impl Iterator<Item = (AbsoluteAddr, VariableInfo)>,
+    ) -> Result<Self, DesignProjectionError> {
+        let mut instances = HashMap::default();
+        instances.reserve(frontend.instance_ids.len());
+        for (path, &id) in &frontend.instance_ids {
+            let module_id = frontend.instance_module[&id];
+            let module_name = frontend
+                .module_names
+                .remove(&module_id)
+                .unwrap_or_else(|| module_id.to_string());
+            instances.insert(
+                id,
+                RuntimeInstance {
+                    id,
+                    module_id,
+                    module_name,
+                    path: path.clone(),
+                    display_path: frontend.instance_path_segments(path),
+                    state_addresses: Vec::new(),
+                    source_variables: HashMap::default(),
+                    path_index: HashMap::default(),
+                },
+            );
+        }
+        let mut variables = HashMap::default();
+        let count = ordered.size_hint().1.unwrap_or(0);
+        variables.reserve(count);
+        semantic.state_objects.reserve(count);
+        for (address, info) in ordered {
+            let instance = instances.get_mut(&address.instance_id).ok_or_else(|| {
+                DesignProjectionError::InvalidRuntimeDesign {
+                    reason: format!("state address {address} has no instance"),
+                }
+            })?;
+            instance.state_addresses.push(address);
+            instance.source_variables.insert(info.id, address);
+            instance
+                .path_index
+                .entry(info.path.clone())
+                .and_modify(|v| *v = None)
+                .or_insert(Some(address));
+            semantic.state_objects.insert(address, info.metadata);
+            variables.insert(
+                address,
+                RuntimeVariable {
+                    address,
+                    source_id: info.id,
+                    path: info.path,
+                    var_kind: info.var_kind,
+                    signed: info.signed,
+                    packed_ranges: info.packed_ranges,
+                    packed_dims: info.packed_dims,
+                    unpacked_ranges: info.unpacked_ranges,
+                },
+            );
+        }
+        Self::assemble(semantic, frontend, instances, variables)
+    }
+
+    fn assemble(
+        semantic: celox_design::ElaboratedDesign<AbsoluteAddr>,
+        frontend: FrontendLookup,
+        instances: HashMap<InstanceId, RuntimeInstance>,
+        variables: HashMap<AbsoluteAddr, RuntimeVariable>,
+    ) -> Result<Self, DesignProjectionError> {
         let design = Self {
             semantic,
             instances,
@@ -482,6 +557,7 @@ impl RuntimeDesign {
             }
         }
 
+        let mut indexed = 0;
         for (instance_id, instance) in &self.instances {
             if instance.id != *instance_id {
                 return Err(format!("instance map key disagrees for {instance_id}"));
@@ -504,6 +580,7 @@ impl RuntimeDesign {
                 ));
             }
 
+            indexed += instance.state_addresses.len();
             for address in &instance.state_addresses {
                 if address.instance_id != *instance_id {
                     return Err(format!(
@@ -538,6 +615,13 @@ impl RuntimeDesign {
             }
         }
 
+        // Each instance lists distinct addresses belonging to that
+        // instance, and every listed address exists in the variable map.
+        // Equal counts prove complete coverage. Only search for a specific
+        // missing address when reporting an incomplete design.
+        if indexed == self.variables.len() {
+            return Ok(());
+        }
         for address in self.variables.keys() {
             let instance = self
                 .instances
