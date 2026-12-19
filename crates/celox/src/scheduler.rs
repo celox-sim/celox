@@ -139,7 +139,7 @@ pub(crate) fn hotspot_scheduler<'a>(
     let mut callees: Vec<_> = outlines
         .callees
         .into_iter()
-        .map(|body| body.resolve(&program.sir.updates.observe))
+        .map(|body| body.resolve(&program.sir.updates))
         .collect();
     if !outlines.wait_flags.is_empty() {
         plan.instrument_wait_flags(program, &mut unit, &outlines.wait_flags, &mut callees);
@@ -160,25 +160,56 @@ pub(crate) struct HotspotScheduler<'a> {
     pub budgeted: bool,
 }
 
-// Outlining is independent of program lifetime. Keep a stable index
-// for the original settle bodies, which often dwarf the scheduler itself.
-// Generated or instrumented callees are private to this stage.
-enum Callee {
+type UpdateBodies = celox_sir::StateUpdates<AbsoluteAddr, RegionedAbsoluteAddr>;
+
+// Keep a location instead of a borrow across generation. A private or
+// instrumented body need not live as long as the immutable program.
+enum UpdateBody {
     Settle(usize),
+    Event(AbsoluteAddr, celox_sir::UpdateEntry, usize),
+}
+
+impl UpdateBody {
+    fn locate(updates: &UpdateBodies, unit: &Unit) -> Option<Self> {
+        let same = |src: &Unit| std::ptr::eq(src, unit);
+        if let Some(i) = updates.observe.iter().position(same) {
+            return Some(Self::Settle(i));
+        }
+        use celox_sir::UpdateEntry::{Publish, Sample, Transition};
+        for phase in [Transition, Sample, Publish] {
+            for (&event, group) in updates.groups(phase) {
+                if let Some(i) = group.iter().position(same) {
+                    return Some(Self::Event(event, phase, i));
+                }
+            }
+        }
+        None
+    }
+
+    fn get<'a>(&self, updates: &'a UpdateBodies) -> &'a Unit {
+        match *self {
+            Self::Settle(i) => &updates.observe[i],
+            Self::Event(event, phase, i) => &updates.at(&event, phase).expect("outlined event")[i],
+        }
+    }
+}
+
+enum Callee {
+    Shared(UpdateBody),
     Private(Unit),
 }
 
 impl Callee {
-    fn get<'a>(&'a self, settles: &'a [Unit]) -> &'a Unit {
+    fn get<'a>(&'a self, updates: &'a UpdateBodies) -> &'a Unit {
         match self {
-            Self::Settle(i) => &settles[*i],
+            Self::Shared(body) => body.get(updates),
             Self::Private(unit) => unit,
         }
     }
 
-    fn resolve(self, settles: &[Unit]) -> Cow<'_, Unit> {
+    fn resolve(self, updates: &UpdateBodies) -> Cow<'_, Unit> {
         match self {
-            Self::Settle(i) => Cow::Borrowed(&settles[i]),
+            Self::Shared(body) => Cow::Borrowed(body.get(updates)),
             Self::Private(unit) => Cow::Owned(unit),
         }
     }
@@ -189,18 +220,18 @@ impl Callee {
 fn index_callee(
     callees: &mut Vec<Callee>,
     roles: &mut Vec<String>,
-    settles: &[Unit],
+    updates: &UpdateBodies,
     unit: &Unit,
     role: &str,
 ) -> u32 {
     if let Some(i) = callees.iter().position(|body| {
-        let previous = body.get(settles);
+        let previous = body.get(updates);
         std::ptr::eq(previous, unit) || previous == unit
     }) {
         return i as u32;
     }
-    let body = match settles.iter().position(|src| std::ptr::eq(src, unit)) {
-        Some(i) => Callee::Settle(i),
+    let body = match UpdateBody::locate(updates, unit) {
+        Some(body) => Callee::Shared(body),
         None => Callee::Private(unit.clone()),
     };
     callees.push(body);
@@ -663,7 +694,7 @@ fn generate_unit(
     *callees = outlines
         .callees
         .into_iter()
-        .map(|body| body.resolve(&program.sir.updates.observe).into_owned())
+        .map(|body| body.resolve(&program.sir.updates).into_owned())
         .collect();
     *roles = outlines.roles;
     generated
