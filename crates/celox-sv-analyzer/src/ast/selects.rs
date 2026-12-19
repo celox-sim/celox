@@ -1319,33 +1319,51 @@ fn substitute_indexed_parameter_values(
 ) -> Expr {
     // Unpacked parameter values use the declared array layout, while selections
     // have already been translated to bit offsets in that layout.
-    let expression = substitute_expr_idents(expression, &dimensions.array_parameter_values);
+    let mut expression = substitute_expr_idents(expression, &dimensions.array_parameter_values);
     // Known values come from the current environment, which may include a
     // generate index shadowing a parameter. Supply expressions only for values
     // absent from that numeric environment, including X/Z parameters.
+    fn needs_literal(expr: &mut Expr, dims: &PackedDimensions) -> bool {
+        let visible = |name: &str| {
+            !dims.const_env.contains_key(name) && dims.parameter_values.contains_key(name)
+        };
+        match expr {
+            Expr::Ident(name) => return visible(name),
+            Expr::Literal(_) => return false,
+            Expr::Select { msb, lsb, .. } if msb.reads_any(&visible) || lsb.reads_any(&visible) => {
+                return true;
+            }
+            Expr::RepeatConcat { count, .. } if count.reads_any(&visible) => return true,
+            _ => {}
+        }
+        let mut needed = false;
+        expr.for_each_operand_mut(|operand| needed = needed || needs_literal(operand, dims));
+        needed
+    }
+
+    // Numeric operands and generate indices need no literal table.
+    // Check the normalized operand first, including bounds and repeat counts,
+    // before copying wide literals out of the surrounding scope.
+    if dimensions.parameter_values.is_empty() || !needs_literal(&mut expression, dimensions) {
+        return substitute_expr_constants_with_parameter_literals(
+            tree,
+            session,
+            expression,
+            &dimensions.const_env,
+            &HashMap::default(),
+        );
+    }
     let values: HashMap<String, Expr> = dimensions
         .parameter_values
         .iter()
         .filter(|(name, _)| !dimensions.const_env.contains_key(*name))
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect();
-    // With no parameter expressions there can be no chain. The
-    // numeric environment still supplies generate indices and enums.
-    if values.is_empty() {
-        return substitute_expr_constants_with_parameter_literals(
-            tree,
-            session,
-            expression,
-            &dimensions.const_env,
-            &values,
-        );
-    }
     // A value may name another parameter wider than 128 bits, such as a
     // default `Seed = SeedDefault` of a package (6.20.2): substitute until
     // no name is left. A chain of distinct parameters takes at most one step
     // for each of them; one that takes more repeats a parameter, which no
     // valid design does (6.20.2), and stops there.
-    let mut expression = expression;
     for _ in 0..=values.len() {
         let next = substitute_expr_constants_with_parameter_literals(
             tree,
@@ -1971,6 +1989,47 @@ mod tests {
         for (i, j, expected) in [(0, 3, 3), (1, 5, 2), (0, 2, 6), (1, 6, 6), (2, 5, 6)] {
             assert_eq!(eval(&both, i, j), expected);
         }
+    }
+
+    #[test]
+    fn indexed_substitution_follows_only_visible_literal_chains() {
+        let source = crate::source_tree::SourceTree::empty();
+        let tree = AnalysisContext::unspecialized(&source);
+        let session = &mut Session::default();
+        let mut dims = PackedDimensions::default();
+        for i in 0..256 {
+            dims.parameter_values
+                .insert(format!("P{i}"), Expr::Literal("1'bx".into()));
+        }
+        dims.const_env.insert("P8".into(), 2);
+        dims.array_parameter_values
+            .insert("A".into(), Expr::Ident("Wide".into()));
+        dims.parameter_values
+            .insert("Wide".into(), Expr::Ident("pkg::Mask".into()));
+        dims.parameter_values
+            .insert("pkg::Mask".into(), Expr::Literal("4'bxz10".into()));
+        dims.parameter_values
+            .insert("TopBit".into(), Expr::Literal("3".into()));
+        let selected = Expr::Select {
+            expr: Box::new(Expr::Ident("A".into())),
+            msb: ConstExpr::Ident("TopBit".into()),
+            lsb: ConstExpr::Ident("P8".into()),
+            signed: false,
+        };
+        assert_eq!(
+            substitute_indexed_parameter_values(&tree, session, selected, &dims),
+            Expr::Literal("2'bxz".into())
+        );
+        let mut parts = Vec::with_capacity(32);
+        parts.push(Expr::Ident("P8".into()));
+        let storage = parts.as_ptr();
+        let Expr::Concat(parts) =
+            substitute_indexed_parameter_values(&tree, session, Expr::Concat(parts), &dims)
+        else {
+            panic!()
+        };
+        assert_eq!(parts, [Expr::Literal("2".into())]);
+        assert_eq!(parts.as_ptr(), storage);
     }
 
     #[test]
