@@ -1,5 +1,12 @@
 use super::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EventContext {
+    Control,
+    OrderedActual,
+    NamedActual,
+}
+
 #[derive(Clone)]
 struct Header {
     start: usize,
@@ -640,7 +647,7 @@ impl Parser<'_> {
                     self.at += 3;
                     EventControl::Wildcard
                 } else if self.eat("(") {
-                    EventControl::Items(self.event_items()?)
+                    EventControl::Items(self.event_items(EventContext::Control)?)
                 } else {
                     EventControl::Named(self.timing_operand()?)
                 };
@@ -776,10 +783,25 @@ impl Parser<'_> {
         }
     }
 
+    /// In an ordered actual, an outer comma separates arguments.
+    /// A named actual has its own parentheses (A.10, note 36).
+    pub(super) fn event_actual(&mut self, named: bool) -> Result<ExprId> {
+        let outer = std::mem::replace(&mut self.expression_context, ExpressionContext::None);
+        let items = self.event_items(if named {
+            EventContext::NamedActual
+        } else {
+            EventContext::OrderedActual
+        });
+        self.expression_context = outer;
+        // The temporary call node only needs a handle. The caller rejects
+        // the completed instance before it can reach execution.
+        Ok(items?[0].expression)
+    }
+
     /// Groups use explicit frames and one output vector. Single ordinary
     /// expression groups resume Pratt parsing; event unions never concatenate
     /// nested output vectors or rescan their remaining tokens.
-    fn event_items(&mut self) -> Result<Vec<EventItem>> {
+    fn event_items(&mut self, context: EventContext) -> Result<Vec<EventItem>> {
         let mut frames = vec![(self.at - 1, 0usize, false)];
         let mut items: Vec<EventItem> = Vec::new();
         let mut parse = true;
@@ -817,6 +839,12 @@ impl Parser<'_> {
                     tokens: self.range(start),
                 });
                 parse = false;
+            }
+            if frames.len() == 1
+                && ((context != EventContext::Control && self.peek() == ")")
+                    || (context == EventContext::OrderedActual && self.peek() == ","))
+            {
+                return Ok(items);
             }
             if self.eat("or") || self.eat(",") {
                 parse = true;
@@ -1527,6 +1555,18 @@ impl Parser<'_> {
                                 items: Vec::new(),
                                 directives: Vec::new(),
                             });
+                        }
+                        _ if self.procedural_checker_start() => {
+                            if jobs
+                                .iter()
+                                .any(|job| matches!(job, Job::BlockItem { parallel: true, .. }))
+                            {
+                                return Err(self.error(
+                                    "checker instantiation inside fork-join (IEEE 1800-2023 17.3)",
+                                ));
+                            }
+                            let checker = self.procedural_checker()?;
+                            values.push(self.statement_node(header, checker)?);
                         }
                         _ if self.declaration_start() => {
                             let declaration = self.local_declaration()?;
