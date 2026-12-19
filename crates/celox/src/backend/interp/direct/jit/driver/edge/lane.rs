@@ -94,6 +94,7 @@ impl Pair<'_> {
             let n = (e.width - start).min(56);
             let data = shadow.checked_add(start / 8)?;
             let mut value = Expression {
+                four_state: true,
                 signals: self.signals,
                 ops: Vec::new(),
             };
@@ -161,6 +162,7 @@ impl Pair<'_> {
             let total = (low + n).next_multiple_of(8).min(lane.width - within + low);
             let high = total - low - n;
             let mut write = Expression {
+                four_state: true,
                 signals: self.signals,
                 ops: Vec::with_capacity(10),
             };
