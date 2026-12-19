@@ -406,6 +406,9 @@ impl Plan {
             if let Some(sum) = sum::Sum::new(formula, &inputs, selected, budget)? {
                 return Ok(Self::Sum(sum));
             }
+            if let Some(diagram) = Diagram::linear(formula, &mut inputs, selected, budget)? {
+                return Ok(Self::Bits { diagram, inputs });
+            }
         }
         let root = blast.term(formula, budget, 0)?.bits[0];
         // Blast also records substituted words for SAT replay. Their bits
