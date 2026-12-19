@@ -204,6 +204,14 @@ branch may fix each word independently. The two rank ranges are disjoint
 because the selector is visible. If the selector is hidden, the general
 solver handles any overlap between the branches.
 
+For binary matrices up to 8×8, each row and column can have its own
+required sum. The sums must be wide enough to avoid overflow. Aplite
+checks that the row and column totals agree, then counts possible next
+rows using the remaining column quotas. Permuting columns preserves the
+number of completions, so the count table can share entries. Decoding a
+rank keeps the original column labels. The projection may contain whole
+rows or whole columns. Other projections use the general path.
+
 For large Boolean clause sets with unit clauses, Aplite can probe both
 values of an input before partitioning. If one choice causes a conflict,
 the other is mandatory. If both choices imply the same value for a second
