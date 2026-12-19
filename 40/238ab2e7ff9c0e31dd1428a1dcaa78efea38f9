@@ -1,0 +1,1 @@
+Keep temporary masks through nested slice indices in direct evaluation and scalar code. Test two-state logic and bit indices before and after compilation.
