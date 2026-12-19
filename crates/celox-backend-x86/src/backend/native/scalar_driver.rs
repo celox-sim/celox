@@ -1,4 +1,4 @@
-//! Small, straight-line four-state expressions for demand-compiled drivers.
+//! Small, straight-line scalar expressions for demand-compiled drivers.
 //!
 //! Emit directly into the state ABI. A value is a pair of right-justified
 //! data and X/Z mask words. Save keeps a left operand across evaluation of
@@ -7,6 +7,7 @@
 //! These entries have no calls, branches out of the expression, or relocations.
 pub mod block;
 mod encode;
+mod known;
 mod output;
 pub mod schedule;
 use super::jit_mem::JitCode;
@@ -172,7 +173,13 @@ fn emit_assignment(
     output: Output,
 ) -> Result<(), IcedError> {
     let bytes = output.width.div_ceil(8);
-    if output.four_state
+    if !output.four_state && known::emit(a, ops, output.width)? {
+        if output.changes.is_none() && output.rises.is_none() && output.falls.is_none() {
+            return output::store_bytes(a, output.offset as i32, bytes);
+        }
+        a.xor(edx, edx)?;
+        output.store(a)
+    } else if output.four_state
         && matches!(bytes, 1 | 2 | 4)
         && output.rises.is_none()
         && output.falls.is_none()
