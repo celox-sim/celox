@@ -333,6 +333,63 @@ impl Activity {
 mod group_tests {
     use super::*;
     #[test]
+    fn dense_known_writes_keep_waiters_precise_across_a_full_word_scan() {
+        let mut cache = Cache {
+            waits: Activity {
+                blocks: vec![(0, 2), (0, 4)],
+                readers: vec![0..1, 1..2],
+                pending: vec![0],
+                ..Default::default()
+            },
+            processes: vec![
+                Some(Writes {
+                    readers: Readers(1),
+                    slots: vec![0],
+                }),
+                Some(Writes {
+                    readers: Readers(2),
+                    slots: vec![0],
+                }),
+                None,
+            ],
+            words: vec![Word {
+                index: 0,
+                listeners: 0..1,
+            }],
+            listeners: vec![Listener {
+                mask: 1,
+                block: 0,
+                statements: 8,
+            }],
+            runs: std::iter::once(0..1).collect(),
+            previous: vec![0],
+            pending: vec![0],
+            ..Default::default()
+        };
+        let mut memory = MemoryImage::zeroed(1);
+        cache.process(0);
+        assert!(cache.rescan);
+        cache.process(1);
+        memory.as_mut_slice()[0] = 1;
+        cache.begin(&memory);
+        assert_eq!(cache.waits.pending, [6]);
+        assert_eq!(cache.pending, [8]);
+        assert_eq!(cache.previous, [1]);
+
+        // An unknown writer in the same batch or a raw memory view
+        // makes every waiter a candidate, even with a short dirty list.
+        cache.waits.pending.fill(0);
+        cache.process(0);
+        cache.process(2);
+        cache.begin(&memory);
+        assert_eq!(cache.waits.pending, [u64::MAX]);
+        cache.waits.pending.fill(0);
+        memory.expose_mut_ptr();
+        cache.begin(&memory);
+        assert_eq!(cache.waits.pending, [u64::MAX]);
+    }
+
+    #[test]
     fn feedback_readers_cover_each_driver_and_conservative_wakeups() {
         let mut activity = Activity {
             drivers: vec![Readers(0), Readers(1), Readers(0), Readers(2), Readers::ALL],
