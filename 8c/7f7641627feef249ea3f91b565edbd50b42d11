@@ -8,3 +8,5 @@ rev 1 (initial) 2026-12-19 19:59 UTC
 Restrict loop-local genvar shadowing to the matching generate body, preserving the outer default disable condition in sibling assertions
 
 Compare clocking events after substituting actuals so the original formal's spelling cannot erase a change of clock
+
+Compare clock calls by their bound argument labels and values, independent of source location
