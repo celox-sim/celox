@@ -18,6 +18,8 @@ mod ready;
 mod round;
 mod stats;
 mod terminal;
+mod transfer;
+pub use transfer::{ProcessEntry, ProcessStop};
 mod time;
 mod wait;
 

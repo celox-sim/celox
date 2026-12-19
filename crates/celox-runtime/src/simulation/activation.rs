@@ -101,7 +101,7 @@ impl Activation {
         }
     }
 
-    fn root(kernel: usize) -> Self {
+    pub(super) fn root(kernel: usize) -> Self {
         Self {
             control: ProcessControl::default(),
             kernel,

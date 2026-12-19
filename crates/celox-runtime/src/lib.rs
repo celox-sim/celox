@@ -40,9 +40,9 @@ pub use reflection::{
 pub use schedule::{ResolvedSchedule, host_watch};
 pub use simulation::{
     Activation, CompiledSlots, EventInfo, FrameImage, HostBoundary, ImageLayout, KernelSchedule,
-    PersistedSimulationSnapshot, ProcessControl, SavedCalls, ScheduleKey, ScheduleParts,
-    SchedulerMode, SchedulerStats, SimulationExecutor, SimulationSnapshot, SimulationState,
-    StepObserver, SuspendedProcess, UnitExecutor,
+    PersistedSimulationSnapshot, ProcessControl, ProcessEntry, ProcessStop, SavedCalls,
+    ScheduleKey, ScheduleParts, SchedulerMode, SchedulerStats, SimulationExecutor,
+    SimulationSnapshot, SimulationState, StepObserver, SuspendedProcess, UnitExecutor,
 };
 pub use state_file::{
     ActivationRecord, BaselineRecord, BoxRecord, CallStackRecord, FrameValueKind, FrameValueRecord,
