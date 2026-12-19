@@ -8,6 +8,7 @@ mod local;
 mod parity;
 mod reduce;
 mod separate;
+mod words;
 
 // Specialize small components to one pair of 128-bit masks. Larger
 // components share the same compiler with additional words per mask.
@@ -130,6 +131,7 @@ enum Kind {
     Models(Vec<Box<[u64]>>),
     Local(Box<local::Tree>),
     Separate(Box<separate::Tables>),
+    Words(Box<words::Words>),
     Parity(Box<parity::Parity>),
     Terminal,
     // Free projected bits and true literals fixed by propagation or a branch.
@@ -286,6 +288,12 @@ impl<const N: usize> Compiler<'_, N> {
 
     fn branch(&mut self, rows: &[Clause<N>], active: Mask<N>, depth: usize) -> Res<usize> {
         let visible = active.intersect(self.projected);
+        if depth > 0
+            && visible == active
+            && let Some(id) = self.words(rows, active)?
+        {
+            return Ok(id);
+        }
         let (part, bit) = split(
             rows,
             if visible == Mask::EMPTY {
@@ -524,6 +532,7 @@ impl Dpll {
                     }
                 }
                 Kind::Local(ref plan) => plan.unrank(&r, &mut bits),
+                Kind::Words(ref table) => table.unrank(&r, &mut bits),
                 Kind::Separate(ref plan) => plan.unrank(&r, &mut bits),
                 Kind::Parity(ref plan) => plan.unrank(&r, &mut bits),
                 Kind::Terminal => debug_assert_eq!(id, UNIT),
