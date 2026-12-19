@@ -291,6 +291,43 @@ fn counter_bytes(triggers: &[CountedTrigger]) -> Option<std::ops::Range<usize>> 
     (end - start <= triggers.len().checked_mul(12)?).then_some(start..end)
 }
 
+// The runtime looks up the last counted signal at an offset, whereas a
+// wait binds to the first exact signal, including width, planes and shape.
+// Reuse the runtime table during binding and index only displaced entries.
+struct WaitCounters<'a> {
+    counted: &'a [CountedDomainRefs],
+    by_offset: FxHashMap<usize, usize>,
+    shadowed: FxHashMap<SignalRef, usize>,
+}
+
+impl<'a> WaitCounters<'a> {
+    fn new(counted: &'a [CountedDomainRefs]) -> Self {
+        let mut by_offset = FxHashMap::default();
+        by_offset.reserve(counted.len());
+        let mut shadowed = FxHashMap::default();
+        for (index, c) in counted.iter().enumerate() {
+            if let Some(previous) = by_offset.insert(c.refs.signal.offset, index) {
+                shadowed
+                    .entry(counted[previous].refs.signal)
+                    .or_insert(previous);
+            }
+        }
+        Self {
+            counted,
+            by_offset,
+            shadowed,
+        }
+    }
+    fn get(&self, signal: SignalRef) -> Option<&'a CountedRefs> {
+        let &index = self
+            .shadowed
+            .get(&signal)
+            .or_else(|| self.by_offset.get(&signal.offset))?;
+        let refs = &self.counted[index].refs;
+        (refs.signal == signal).then_some(refs)
+    }
+}
+
 impl<B: SimBackend> ResolvedSchedule<B> {
     pub fn resolve(backend: &B, model: &ScheduleModel<AbsoluteAddr>) -> Self {
         let num_events = backend.num_events();
@@ -368,12 +405,7 @@ impl<B: SimBackend> ResolvedSchedule<B> {
                     .collect(),
             })
             .collect();
-        let counter_of = |signal: SignalRef, kind| {
-            counted
-                .iter()
-                .find(|counted| counted.refs.signal == signal)
-                .and_then(|counted| counted.refs.counter(kind))
-        };
+        let wait_counters = WaitCounters::new(&counted);
         let gate_refs = |gate: &celox_design::WaitGate<AbsoluteAddr>| GateRefs {
             signal: resolve(&gate.signal),
             at_write: gate.at_write,
@@ -468,7 +500,9 @@ impl<B: SimBackend> ResolvedSchedule<B> {
                                     counter: if term.named {
                                         None
                                     } else {
-                                        counter_of(signal, term.kind)
+                                        wait_counters
+                                            .get(signal)
+                                            .and_then(|refs| refs.counter(term.kind))
                                     },
                                     driven: term.driven
                                         || process.frame.as_ref().is_some_and(|frame| {
@@ -632,11 +666,7 @@ impl<B: SimBackend> ResolvedSchedule<B> {
             }
         }
 
-        let counted_by_offset = counted
-            .iter()
-            .enumerate()
-            .map(|(index, counted)| (counted.refs.signal.offset, index))
-            .collect();
+        let counted_by_offset = wait_counters.by_offset;
         let counted_triggers: Vec<_> = counted
             .iter()
             .enumerate()
@@ -953,6 +983,59 @@ pub fn host_watch<B: SimBackend>(backend: &B, model: &ScheduleModel<AbsoluteAddr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wait_counter_index_keeps_the_first_exact_signal_and_last_offset() {
+        let bit = |offset| SignalRef {
+            offset,
+            width: 1,
+            is_4state: false,
+            array_layout: None,
+        };
+        let packed = SignalRef { width: 4, ..bit(0) };
+        let logic = SignalRef {
+            is_4state: true,
+            ..bit(0)
+        };
+        let signals = [bit(8), bit(0), packed, bit(0), logic, packed, bit(16)];
+        for n in 0..=signals.len() {
+            let counted: Vec<_> = signals[..n]
+                .iter()
+                .enumerate()
+                .map(|(i, &signal)| CountedDomainRefs {
+                    refs: CountedRefs {
+                        signal,
+                        changes: (i != 1).then_some(bit(100 + i)),
+                        rises: Some(bit(200 + i)),
+                        falls: None,
+                    },
+                    domains: Vec::new(),
+                })
+                .collect();
+            let index = WaitCounters::new(&counted);
+            assert_eq!(index.shadowed.is_empty(), n < 3);
+            for signal in signals.into_iter().chain([
+                bit(77),
+                SignalRef { width: 7, ..bit(0) },
+                SignalRef {
+                    is_4state: true,
+                    ..bit(8)
+                },
+            ]) {
+                let first = counted
+                    .iter()
+                    .find(|c| c.refs.signal == signal)
+                    .map(|c| &c.refs);
+                assert_eq!(index.get(signal), first, "signal {signal:?} in {n} records");
+                assert_eq!(
+                    index.by_offset.get(&signal.offset).copied(),
+                    counted
+                        .iter()
+                        .rposition(|c| c.refs.signal.offset == signal.offset)
+                );
+            }
+        }
+    }
 
     #[test]
     fn counter_range_covers_unaligned_and_aliased_words_but_skips_sparse_scans() {
