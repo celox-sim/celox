@@ -11,6 +11,7 @@ mod distinct;
 mod dpll;
 mod functional;
 mod modular;
+mod probe;
 mod replay;
 mod sum;
 use diagram::Diagram;
@@ -85,15 +86,36 @@ impl UniformSampler {
         let mut blast = Blast::new();
         let variables = validate_scalar(&mut blast, formula, projection, &mut budget, true)?;
         let mut derived = Vec::new();
-        let plan = Plan::compile(
-            &mut blast,
-            formula,
-            projection,
-            variables,
-            true,
-            &mut derived,
-            &mut budget,
-        )?;
+        let plan =
+            if let Some(reduced) = probe::reduce(formula, &variables, projection, &mut budget)? {
+                let mut plan = Plan::compile(
+                    &mut blast,
+                    &reduced.formula,
+                    &reduced.projection,
+                    reduced.variables,
+                    true,
+                    &mut derived,
+                    &mut budget,
+                )?;
+                derived.extend(reduced.restore);
+                // Always validate the reconstructed assignment against the original DAG.
+                match &mut plan {
+                    Plan::Dpll(tree) => tree.replay = replay::Replay::new(formula, &mut budget)?,
+                    Plan::Buckets(tree) => tree.replay = replay::Replay::new(formula, &mut budget)?,
+                    _ => {}
+                }
+                plan
+            } else {
+                Plan::compile(
+                    &mut blast,
+                    formula,
+                    projection,
+                    variables,
+                    true,
+                    &mut derived,
+                    &mut budget,
+                )?
+            };
         budget.check_time()?;
         Ok(Self {
             formula: formula.clone(),
