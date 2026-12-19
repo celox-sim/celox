@@ -71,6 +71,31 @@ endmodule
         sim.run_until(0).unwrap();
         assert_eq!(sim.get(sim.signal("count")), 2u32.into());
     }
+    fn disable_from_a_task_fork_resumes_after_the_enclosing_block(sim) {
+        @setup { let source = r#"
+module Top(output int continued, output int late);
+  timeunit 1ps / 1ps;
+  bit trigger;
+  task worker;
+    begin : work
+      fork
+        begin #5; late++; end
+        begin @(trigger); disable work; late++; end
+      join
+      late++;
+    end
+    continued++;
+  endtask
+  initial repeat (2) worker();
+  initial begin #2 trigger = 1; #2 trigger = 0; end
+endmodule
+"#; }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("task_fork_disable.sv"))], "Top");
+        sim.run_until(10).unwrap();
+        assert_eq!(sim.get(sim.signal("continued")), 2u32.into());
+        assert_eq!(sim.get(sim.signal("late")), 0u32.into());
+    }
+
     // A sibling `disable` that runs before the fork branch it names has
     // started finds a block that is not executing, so it has no effect and
     // the branch then runs (IEEE 1800-2023 9.6.2). The order in which the
