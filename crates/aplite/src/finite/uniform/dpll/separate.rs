@@ -10,8 +10,8 @@ struct Bag {
     separator: u128,
     // For each pivot value, which separator bits must be true or false?
     require: [(u128, u128); 2],
-    // Each ternary clause is checked when its first variable is removed.
-    ternary: Vec<(u128, u128)>,
+    // Each longer clause is checked when its first variable is removed.
+    longer: Vec<(u128, u128)>,
     children: Vec<usize>,
     counts: Counts,
     maximum: u128,
@@ -97,7 +97,7 @@ impl Bag {
         ones & !assignment == 0
             && zeros & assignment == 0
             && self
-                .ternary
+                .longer
                 .iter()
                 .all(|&(vars, neg)| assignment & vars != neg)
     }
@@ -196,7 +196,7 @@ impl Tables {
             if width as usize > MAX_WIDTH {
                 return Ok(None);
             }
-            let cost = 1 + 2 * (bag.children.len() + bag.ternary.len()) as u64;
+            let cost = 1 + 2 * (bag.children.len() + bag.longer.len()) as u64;
             let Some(rest) = left.checked_sub(cost << width) else {
                 return Ok(None);
             };
@@ -214,7 +214,7 @@ impl Tables {
             let bits = 128 - bound.leading_zeros();
             let bytes = bits.div_ceil(8).max(1).next_power_of_two() as usize;
             words += (size * bytes).div_ceil(8);
-            let cost = 1 + 2 * (bag.children.len() + bag.ternary.len()) as u64;
+            let cost = 1 + 2 * (bag.children.len() + bag.longer.len()) as u64;
             if words > b.limits.max_clauses || size as u64 > (b.limits.max_work - b.work) / cost {
                 return Ok(None);
             }
@@ -284,13 +284,13 @@ impl<const N: usize> Compiler<'_, N> {
     pub(super) fn separate(&mut self, rows: &[Clause<N>], active: Mask<N>) -> Res<Option<usize>> {
         let n = active.len() as usize;
         // The count of any subset of these 127 bits fits in u128.
-        if n > 127 || rows.iter().any(|c| c.vars().len() > 3) {
+        if n > 127 || rows.iter().any(|c| c.vars().len() as usize > MAX_WIDTH + 1) {
             return Ok(None);
         }
-        let ternary = rows.iter().any(|c| c.vars().len() == 3);
-        // Dense 3-SAT usually benefits more from propagation than
+        let longer = rows.iter().any(|c| c.vars().len() >= 3);
+        // Dense CNF usually benefits more from propagation than
         // from allocating a table for every boundary assignment.
-        if ternary && rows.len() > 2 * n {
+        if longer && rows.len() > 2 * n {
             return Ok(None);
         }
         let names = active.indices().collect::<Vec<_>>();
@@ -303,14 +303,14 @@ impl<const N: usize> Compiler<'_, N> {
                 .fold(0u128, |bits, i| bits | (1 << positions[i]))
         };
         let mut graph = vec![0u128; n];
-        self.b.tick(3 * rows.len() as u64)?;
         for c in rows {
+            self.b.tick(c.vars().len().max(3) as u64)?;
             let vars = pack(c.vars());
             for i in Mask([vars]).indices() {
                 graph[i] |= vars & !(1 << i);
             }
         }
-        let (order, separators) = order::plan(&graph, ternary, self.b)?;
+        let (order, separators) = order::plan(&graph, longer, self.b)?;
         let mut bags = Vec::new();
         let mut rank = vec![0; n];
         for (index, &i) in order.iter().enumerate() {
@@ -319,7 +319,7 @@ impl<const N: usize> Compiler<'_, N> {
                 bit: 1 << i,
                 separator: separators[index],
                 require: [(0, 0); 2],
-                ternary: Vec::new(),
+                longer: Vec::new(),
                 children: Vec::new(),
                 counts: Counts::Released,
                 maximum: 0,
@@ -332,8 +332,8 @@ impl<const N: usize> Compiler<'_, N> {
             let neg = pack(c.neg);
             let first = Mask([vars]).indices().map(|i| rank[i]).min().unwrap();
             let bag = &mut bags[first];
-            if vars.count_ones() == 3 {
-                bag.ternary.push((vars, neg));
+            if vars.count_ones() >= 3 {
+                bag.longer.push((vars, neg));
             } else {
                 let (ones, zeros) = &mut bag.require[(neg & bag.bit != 0) as usize];
                 *ones |= vars & !neg & !bag.bit;
@@ -358,5 +358,42 @@ impl<const N: usize> Compiler<'_, N> {
         self.words += words;
         self.push(count.into(), Kind::Separate(Box::new(tables)))
             .map(Some)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolution_creates_a_long_clause_with_one_rank_per_visible_tuple() {
+        let names = ["a", "b", "c", "d", "e", "hidden"];
+        let [a, b, c, d, e, h] = names.map(|s| crate::var(s.into(), Sort::Bool));
+        let or = |x, y| crate::node(Sort::Bool, "or", vec![x, y]);
+        // Resolving h forbids only (0,1,0,1,0). When both sides are
+        // already satisfied either witness works for the same tuple.
+        let formula = crate::and(
+            or(or(a, crate::not(b)), h.clone()),
+            or(or(c, crate::not(d)), or(e, crate::not(h))),
+        );
+        let selected = names[..5].iter().copied().collect();
+        let mut budget = Budget {
+            limits: Limits::default(),
+            start: Instant::now(),
+            work: 0,
+            time_check_in: 0,
+        };
+        let tree = Dpll::compile::<1>(&formula, &names, &selected, &mut budget)
+            .unwrap()
+            .unwrap();
+        assert!(matches!(tree.nodes[tree.root].kind, Kind::Separate(_)));
+        assert_eq!(tree.count(), &31u8.into());
+        let mut seen = HashSet::new();
+        for rank in 0..31u8 {
+            let model = tree.unrank(&rank.into());
+            let [a, b, c, d, e, h] = names.map(|s| model[s] == Scalar::Bool(true));
+            assert!((a || !b || h) && (c || !d || e || !h));
+            assert!(seen.insert([a, b, c, d, e]));
+        }
     }
 }
