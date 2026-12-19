@@ -1475,7 +1475,8 @@ pub struct PropertySpec {
     pub sequence: Option<SequenceId>,
     /// `condition until release` and its strong and overlapping forms
     /// (IEEE 1800-2023 16.12.12), the property or the consequent of an
-    /// implication with the Boolean `antecedent`.
+    /// implication. A multi-cycle antecedent is stored in `sequence` with
+    /// `condition` as its consequent and the implication timing in `UntilSpec`.
     pub until: Option<UntilSpec>,
 }
 
