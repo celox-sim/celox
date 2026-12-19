@@ -1451,6 +1451,13 @@ impl Parser<'_> {
                             });
                             jobs.push(Job::Expression(0));
                         }
+                    } else if self.syntax_only
+                        && arguments.last().is_some_and(|arg| arg.name.is_some())
+                    {
+                        // The executable path diagnoses this during argument binding.
+                        // A positional slot, even an empty one, cannot follow a named
+                        // argument (IEEE 1800-2023 11.12, 13.5.4).
+                        return Err(self.error("a positional actual after a named one"));
                     } else if matches!(self.peek(), "," | ")") {
                         arguments.push(Argument {
                             name: None,

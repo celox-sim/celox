@@ -4988,6 +4988,22 @@ fn let_declarations_are_recorded_and_calls_stay_calls() {
     )));
 }
 
+#[test]
+fn syntax_only_checks_package_let_argument_order() {
+    let check = |args: &str| {
+        let source = format!(
+            "package P; let f(x, y = 1) = x && y; endpackage \
+             module M; import P::*; initial if (f({args})) ; endmodule"
+        );
+        Declarations::parse_syntax(&source, Path::new("let.sv"))
+    };
+    check(".y(0), .x(1)").unwrap();
+    check("1, .y()").unwrap();
+    for args in [".x(1), 0", ".x(1),", ".x(1), , .y(0)"] {
+        assert!(check(args).is_err(), "accepted f({args})");
+    }
+}
+
 mod declaration_names;
 
 #[test]

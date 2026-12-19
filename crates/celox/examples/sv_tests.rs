@@ -254,7 +254,10 @@ fn run(options: &Options) -> Result<(), String> {
     // ParsedSource also builds semantic module metadata. Parsing-only cases
     // must stop at the syntax tree, before that analysis or root selection.
     if options.mode == Mode::Parsing {
-        celox_sv_analyzer::syntax::parse_units(&sources).map_err(|error| error.to_string())?;
+        for (code, path) in sources {
+            celox_sv_analyzer::syntax::check_syntax(code, path)
+                .map_err(|error| error.to_string())?;
+        }
         return Ok(());
     }
     let parsed = celox_sv_analyzer::ParsedSource::parse_units(&sources, false)
@@ -1462,6 +1465,38 @@ endmodule
                 .unwrap()
                 .mode,
             Mode::Preprocessing
+        );
+    }
+
+    #[test]
+    fn parsing_checks_all_units_before_let_and_checker_expansion() {
+        let dir = tempfile::tempdir().unwrap();
+        let package = fixture(dir.path(), "p.sv", "package P; let f(x) = !x; endpackage");
+        let top = fixture(
+            dir.path(),
+            "top.sv",
+            "module Top; import P::*; initial if (f(.x(1))) ; endmodule",
+        );
+        let mut options = fixture_options(vec![package, top], Mode::Parsing);
+        run(&options).unwrap();
+        for invalid in [
+            "package Q; let +; endpackage",
+            "checker C(input ,); endchecker",
+        ] {
+            let bad = fixture(dir.path(), "bad.sv", invalid);
+            options.files.push(bad);
+            assert!(run(&options).is_err(), "{invalid}");
+            options.files.pop();
+        }
+
+        let path = fixture(dir.path(), "checker.sv", "checker C(input x); endchecker");
+        let mut options = fixture_options(vec![path], Mode::Parsing);
+        run(&options).unwrap();
+        options.mode = Mode::Elaboration;
+        let error = run(&options).unwrap_err();
+        assert!(
+            error.contains("direction requires a formal type"),
+            "{error}"
         );
     }
 

@@ -19,6 +19,9 @@ module, interface, package and generate analysis. Shared `ParsedSource` arenas
 support repeated parameter specialization without reparsing or copying the whole
 source. Public semantic consumers use `ParsedSource`, `analyze_source` or
 `analyze_packages`; `syntax::parse_source` returns native `Declarations`.
+For grammar checks, `syntax::check_syntax` calls `Declarations::parse_syntax`
+and discards its temporary arenas before checker and assertion expansion,
+bind application and package name resolution.
 
 Grammar representation does not imply semantic support. Opaque body forms retain
 explicit token ranges, and semantic consumers enforce their supported-language
