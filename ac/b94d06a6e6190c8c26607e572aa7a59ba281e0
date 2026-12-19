@@ -1,0 +1,1 @@
+Check only lexical names for disable shadowing. Preserve default actual resolution in the declaring scope per IEEE 1800-2023 16.8 and 16.12, including when a formal shares a module signal name.
