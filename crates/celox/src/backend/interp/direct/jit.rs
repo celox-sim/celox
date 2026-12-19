@@ -63,6 +63,7 @@ pub(super) struct Source {
     pub(super) masks: Vec<Vec<AbsoluteAddr>>,
     pub(super) counters: HashMap<usize, AbsoluteAddr>,
     pub(super) gates: HashMap<usize, observer::Sensitivity<AbsoluteAddr>>,
+    pub(super) slices: HashMap<AbsoluteAddr, Vec<observer::SliceCounter<AbsoluteAddr>>>,
     pub(super) watches:
         HashMap<AbsoluteAddr, celox_frontend_core::watch::WatchCode<RegionedAbsoluteAddr>>,
 }
@@ -580,6 +581,7 @@ impl Source {
             wait_flags,
             counters: Default::default(),
             gates: Default::default(),
+            slices: Default::default(),
             watches: Default::default(),
             addresses: addresses.to_vec(),
             shadows,
@@ -725,7 +727,11 @@ impl Compiler<'_> {
         } else {
             r
         };
+        let ranges = self.source.slices.get(&a);
         if let Some(array) = self.layout.unpacked_arrays.get(&a) {
+            if ranges.is_some() {
+                return None;
+            }
             match offset {
                 Static(bit) if array.element_width > 0 => {
                     let parts = element_parts(bit, w, array.element_width);
@@ -757,12 +763,51 @@ impl Compiler<'_> {
                 _ => return None,
             }
         }
+        let mut old = Vec::new();
+        if let Some(ranges) = ranges {
+            for range in ranges {
+                if !(1..=4096).contains(&range.width)
+                    || range.lsb.checked_add(range.width)? > self.layout.widths[&a]
+                {
+                    return None;
+                }
+                let value = self.reg(range.width, self.layout.is_4states[&a]);
+                self.b
+                    .emit(I::Load(value, stable(a), Static(range.lsb), range.width));
+                old.push(value);
+            }
+        }
         let write = I::Store(stable(a), offset, w, r, vec![], vec![]);
         if let Some(watch) = self.source.watches.get(&a) {
             let ty = self.b.register(&r).clone();
             celox_frontend_core::watch::emit_watched(&mut self.b, watch, write, Some(&ty));
         } else {
             self.b.emit(write);
+        }
+        // Count a pulse even if a later store restores the original bits
+        // before the next settle. Case inequality distinguishes X and Z.
+        if let Some(ranges) = ranges {
+            for (range, before) in ranges.iter().zip(old) {
+                let after = self.reg(range.width, self.layout.is_4states[&a]);
+                self.b
+                    .emit(I::Load(after, stable(a), Static(range.lsb), range.width));
+                let changed = self.reg(1, false);
+                self.b
+                    .emit(I::Binary(changed, before, BinaryOp::NeCase, after));
+                let counter = self.load(range.counter)?;
+                let width = celox_design::EVENT_COUNTER_WIDTH;
+                let next = self.reg(width, false);
+                self.b
+                    .emit(I::Binary(next, counter, BinaryOp::Add, changed));
+                self.b.emit(I::Store(
+                    stable(range.counter),
+                    Static(0),
+                    width,
+                    next,
+                    vec![],
+                    vec![],
+                ));
+            }
         }
         Some(())
     }
@@ -1545,7 +1590,7 @@ impl Compiler<'_> {
 
     fn dest(&self, i: usize) -> Option<AbsoluteAddr> {
         let address = self.source.addresses[i];
-        (!self.observer.needs_service(i)
+        (!self.observer.gated(i)
             && (!self.observer.observed(i)
                 || self.layout.widths[&address] <= 4096
                     && !self.layout.unpacked_arrays.contains_key(&address)))
@@ -1635,7 +1680,29 @@ impl Compiler<'_> {
                 })
             })
             .collect::<Option<Vec<_>>>()?;
-        self.statement(stmt)?;
+        if let Stmt::OnChange(_, body, _) = stmt {
+            // A retained procedure rearms after its final write. The
+            // entry snapshot is also its final snapshot if none of its
+            // writes can change a watched input.
+            if stmt.disarms_during_execution() {
+                let mut overlaps = false;
+                stmt.visit(&mut |_| {}, &mut |i| {
+                    let at = self.layout.offsets[&self.source.addresses[i]];
+                    overlaps |= gate
+                        .inputs
+                        .iter()
+                        .any(|(addr, _, _)| self.layout.offsets[addr] == at);
+                });
+                if overlaps {
+                    return None;
+                }
+            }
+            for child in body {
+                self.statement(child)?;
+            }
+        } else {
+            self.statement(stmt)?;
+        }
         Some(gate_on_input_change(
             &self.finish_unit()?,
             &inputs,
@@ -2334,6 +2401,7 @@ impl Job {
                 && !self.source.gates.contains_key(&index)
                 && !reads.contains(&address(*i))
                 && self.source.watches.contains_key(&address(*i))
+                && !self.source.slices.contains_key(&address(*i))
             {
                 candidates.insert(address(*i));
             }
