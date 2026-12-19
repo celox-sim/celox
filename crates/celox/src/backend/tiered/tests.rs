@@ -5494,7 +5494,15 @@ fn direct_wait_host_suspension_keeps_unrelated_waiters_clean() {
 }
 
 #[cfg(target_arch = "x86_64")]
-fn sparse_clock_pair(mut source: String) -> crate::Simulation<TieredBackend> {
+fn sparse_clock_pair(source: String) -> crate::Simulation<TieredBackend> {
+    sparse_clock_pair_in_mode(source, true)
+}
+
+#[cfg(target_arch = "x86_64")]
+fn sparse_clock_pair_in_mode(
+    mut source: String,
+    four_state: bool,
+) -> crate::Simulation<TieredBackend> {
     // Keep the sparse scheduler active even for a small clocked body.
     for i in 0..4096 {
         source.push_str(&format!("wire w{i} = ~cold;"));
@@ -5509,7 +5517,7 @@ fn sparse_clock_pair(mut source: String) -> crate::Simulation<TieredBackend> {
         vec![(source.as_str(), std::path::Path::new("clock_pair.sv"))],
         "Top",
     )
-    .four_state(true)
+    .four_state(four_state)
     .build_tiered()
     .unwrap();
     let clk = sim.simulator.event("clk");
@@ -5528,6 +5536,57 @@ fn sparse_clock_pair(mut source: String) -> crate::Simulation<TieredBackend> {
             "{:?}",
             sim.hotspot_stats()
         );
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn direct_sparse_two_state_clock_keeps_single_plane_samples() {
+    use num_bigint::BigUint;
+    let mut sim = sparse_clock_pair_in_mode(
+        "module Top(input bit clk, input bit cold, input logic [128:0] d,
+                    output bit [144:0] q, output logic [12:0] tag);
+           always_ff @(posedge clk) begin
+             q[139:11] <= d;
+             tag <= d[12:0];
+           end "
+            .into(),
+        false,
+    );
+    let clk = sim.simulator.event("clk");
+    let (d, q, tag) = (sim.signal("d"), sim.signal("q"), sim.signal("tag"));
+    let data = (BigUint::from(1u8) << 128usize)
+        | (BigUint::from(7u8) << 62usize)
+        | BigUint::from(0x1234u16);
+    let outside = (BigUint::from(1u8) << 144usize) | BigUint::from(7u8);
+    sim.simulator.set_four_state(d, data.clone(), 0u8.into());
+    let saved = sim.checkpoint().unwrap();
+    for value in [0x17u8, 0x5b] {
+        // Rebuild the dependency snapshot after a restore and let the
+        // two destinations settle before relying on the idle mask.
+        for _ in 0..4 {
+            sim.simulator.backend.eval_comb().unwrap();
+            sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+            sim.simulator.backend.apply_ff_at(clk).unwrap();
+        }
+        let Phase::Interpreting(Some(interp)) = &sim.simulator.backend.phase else {
+            panic!("expected sparse scheduler")
+        };
+        assert!(interp.skipped_clock_words() > 0);
+        // Reuse a clean sample. A host write between sample and
+        // publication must restore only the scheduled destination bits.
+        sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+        sim.simulator.set_four_state(q, outside.clone(), 0u8.into());
+        sim.simulator.set(tag, 0u8);
+        sim.simulator.set(d, value);
+        sim.simulator.backend.apply_ff_at(clk).unwrap();
+        assert_eq!(sim.get(q), (&data << 11usize) | &outside);
+        assert_eq!(sim.get(tag), 0x1234u16.into());
+        sim.simulator.backend.eval_only_ff_at(clk).unwrap();
+        sim.simulator.backend.apply_ff_at(clk).unwrap();
+        assert_eq!(sim.get(q), (BigUint::from(value) << 11usize) | &outside);
+        assert_eq!(sim.get(tag), value.into());
+        sim.restore(&saved).unwrap();
     }
 }
 

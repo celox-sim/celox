@@ -77,7 +77,8 @@ impl Pair<'_> {
         direction: Direction,
     ) -> Option<Transfer> {
         let memory = self.signals[i];
-        if !memory.is_4state
+        if !self.layout.four_state
+            || !memory.is_4state
             || pos.signed
             || width == 0
             || !aligned(pos, width, 0)
@@ -186,7 +187,7 @@ impl Pair<'_> {
             // The index and value are sampled at the edge. Read the other
             // bits at publication to retain intervening and earlier writes.
             let mut word = Expression {
-                four_state: true,
+                four_state: self.layout.four_state,
                 signals: self.signals,
                 ops: Vec::new(),
             };
@@ -199,7 +200,7 @@ impl Pair<'_> {
             ops.push(Emit::InsertBit(signal.width as u8));
             self.steps[1].push(Step::Write(
                 ops,
-                destination(self.signals, i, self.observer, true)?,
+                destination(self.signals, i, self.observer, self.layout.four_state)?,
             ));
             return Some(());
         }

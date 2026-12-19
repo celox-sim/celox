@@ -348,8 +348,9 @@ fn slice(
     pos: &Expr,
     width: usize,
     rhs: Vec<Emit>,
+    four_state: bool,
 ) -> Option<Step> {
-    let out = destination(signals, i, observer, true)?;
+    let out = destination(signals, i, observer, four_state)?;
     let Op::Const(value, mask) = &pos.op else {
         return None;
     };
@@ -360,7 +361,7 @@ fn slice(
     let end = lo.checked_add(width)?;
     let hi = usize::from(out.width).checked_sub(end)?;
     let mut e = Expression {
-        four_state: true,
+        four_state,
         signals,
         ops: Vec::with_capacity(16),
     };
