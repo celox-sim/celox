@@ -3589,15 +3589,15 @@ impl Program {
     }
 
     pub(super) fn active_writes(&self, index: usize) -> Option<Vec<SignalRef>> {
-        // The scheduler also needs to cover the effects of the host
-        // request before the process resumes.
+        // The scheduler also needs to cover the effects of host requests
+        // and local allocation before the process resumes.
         if self
             .kernels
             .get(index)?
             .process
             .actions
             .iter()
-            .any(|a| matches!(a, Action::Host(_)))
+            .any(|a| matches!(a, Action::Host(_) | Action::Local(_)))
         {
             return None;
         }
@@ -3608,36 +3608,11 @@ impl Program {
     // returns control to the scheduler with the program reinstalled in
     // the backend. Its subsequent writes go through the host barriers.
     fn kernel_writes(&self, index: usize) -> Option<Vec<SignalRef>> {
-        use comb_cache::{pure, statement};
-        fn sampled<T>(operand: &Sample<T>) -> bool {
-            match operand {
-                Sample::Fixed(_) => true,
-                Sample::Dynamic(e) => pure(e),
-            }
-        }
         let process = &self.kernels.get(index)?.process;
         if process.program.is_some() {
             return None;
         }
-        let mut writes = Vec::new();
-        for action in &process.actions {
-            match action {
-                Action::Assign(i, e) | Action::Sample(i, e) if pure(e) => writes.push(*i),
-                Action::Execute(s) => statement(s, &mut writes)?,
-                Action::Nonblocking(_, pos, _, e, delay, None, _)
-                    if sampled(pos) && sampled(delay) && pure(e) => {}
-                Action::IfFalse(e, _) if pure(e) => {}
-                Action::Emit(_, args) if args.iter().all(pure) => {}
-                Action::Host(_)
-                | Action::Wait(_)
-                | Action::Jump(_)
-                | Action::Delay(_)
-                | Action::DeferActive
-                | Action::AssertionRegion { .. }
-                | Action::Finish => {}
-                _ => return None,
-            }
-        }
+        let mut writes = comb_cache::kernel_outputs(&process.actions, &self.functions)?;
         writes.sort_unstable();
         writes.dedup();
         let writes = writes.into_iter().map(|i| self.signals[i]).collect();
