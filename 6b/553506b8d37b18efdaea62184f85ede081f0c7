@@ -1,1 +1,6 @@
-Reapply after the checker argument parser review
+Revision history for #6495:
+
+rev 2 (rebase) 2026-12-19 19:59 UTC — Reapply after the checker argument parser review
+rev 1 (initial) 2026-12-19 19:59 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6495,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"4edde06ff508116703099139a8e6e06885ca8948","timestamp_iso":"2026-12-19T19:59:15Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"4edde06ff508116703099139a8e6e06885ca8948","new_sha":"6b553506b8d37b18efdaea62184f85ede081f0c7","timestamp_iso":"2026-12-19T19:59:15Z","reason":"Reapply after the checker argument parser review","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/4edde06ff508116703099139a8e6e06885ca8948...6b553506b8d37b18efdaea62184f85ede081f0c7"}]} -->
