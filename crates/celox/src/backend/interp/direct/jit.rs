@@ -27,8 +27,10 @@ type Schedule = celox_design::schedule::ScheduleModel<AbsoluteAddr>;
 // replacing the sparse interpreter. Individual kernels can compile earlier.
 const FULL_COMB_PASSES: usize = 2048;
 
-pub(super) fn comb_warmup(drivers: usize, kernels: usize) -> usize {
-    if drivers >= 4096 && kernels >= 64 {
+pub(super) fn comb_warmup(drivers: usize) -> usize {
+    // Batching depends on the number of drivers. Even one clocked
+    // process can trigger settles over thousands of mostly idle drivers.
+    if drivers >= 4096 {
         drivers.saturating_mul(FULL_COMB_PASSES)
     } else {
         0
@@ -537,7 +539,7 @@ impl Source {
                     Some(())
                 });
                 #[cfg(target_arch = "x86_64")]
-                if options.four_state && comb_warmup(drivers, schema.processes.len()) != 0 {
+                if options.four_state && comb_warmup(drivers) != 0 {
                     let mut words = Vec::new();
                     // Even a single group can skip both native calls while
                     // its sampled inputs and destinations stay unchanged.
@@ -2482,13 +2484,17 @@ impl Eval<'_> {
             self.backend.memory.as_mut_slice(),
             #[cfg(target_arch = "x86_64")]
             || {
-                if !self.backend.four_state
-                    || self.backend.layout.trace.is_some()
-                    || self.backend.layout.settle.is_some()
-                {
+                if self.backend.layout.trace.is_some() || self.backend.layout.settle.is_some() {
                     return None;
                 }
-                driver::compile(self.signals, self.observer, index, stmt, extent)
+                driver::compile(
+                    self.signals,
+                    self.observer,
+                    index,
+                    stmt,
+                    extent,
+                    self.backend.four_state,
+                )
             },
             || {
                 if self.observer.sensitive(index) {
@@ -2717,7 +2723,7 @@ impl InterpBackend {
             .flatten();
         self.hotspots = Some(
             HotspotRuntime::with_setup(&self.layout, &options, move |layout, cancel, _options| {
-                let units = if comb_warmup(job.comb.len(), job.kernels.len()) == 0 {
+                let units = if comb_warmup(job.comb.len()) == 0 {
                     // On a dense plan the full scheduler occupies the worker.
                     // Publish the short clock pairs first, while the direct
                     // simulator is still running the initial blocks.
@@ -3479,15 +3485,14 @@ mod tests {
     }
 
     #[test]
-    fn small_groups_and_few_processes_can_promote_immediately() {
-        assert_eq!(comb_warmup(4095, 64), 0);
-        assert_eq!(comb_warmup(4096, 63), 0);
-        assert_eq!(comb_warmup(4096, 64), 4096 * 2048);
+    fn only_large_driver_groups_wait_for_sustained_work() {
+        assert_eq!(comb_warmup(4095), 0);
+        assert_eq!(comb_warmup(4096), 4096 * 2048);
     }
 
     #[test]
     fn isolated_bursts_do_not_replace_sparse_comb_but_sustained_work_can() {
-        let initial = comb_warmup(4097, 64);
+        let initial = comb_warmup(4097);
         let mut remaining = initial;
         for _ in 0..3000 {
             account_comb_pass(&mut remaining, 4097, 4097);

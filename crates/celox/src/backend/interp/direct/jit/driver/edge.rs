@@ -100,6 +100,7 @@ fn guard_input(e: &Expr) -> Option<(usize, bool)> {
 impl Pair<'_> {
     fn expression(&self, e: &Expr) -> Option<Vec<Emit>> {
         let mut ops = Expression {
+            four_state: true,
             signals: self.signals,
             ops: Vec::with_capacity(12),
         };
@@ -286,7 +287,7 @@ impl Pair<'_> {
         let Some((target, _)) = self.complete(yes) else {
             return Some(false);
         };
-        let Some(out) = destination(self.signals, target, self.observer) else {
+        let Some(out) = destination(self.signals, target, self.observer, true) else {
             return Some(false);
         };
         // Check the entire chain before advancing the shared slot cursor.
@@ -439,7 +440,7 @@ impl Pair<'_> {
                 }
                 _ => return None,
             };
-            let out = destination(self.signals, i, self.observer)?;
+            let out = destination(self.signals, i, self.observer, true)?;
             if usize::from(out.width) != rhs.width {
                 return None;
             }
