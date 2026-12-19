@@ -2298,6 +2298,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn direct_dependencies_cover_only_stored_planes() {
+        let source = "module Top(input logic [62:0] a, input bit [60:0] b,
+                          output logic [62:0] q);
+            assign q = a ^ {2'b00, b};
+        endmodule";
+        for four_state in [false, true] {
+            let sim = crate::Simulation::from_sv_sources(
+                vec![(source, std::path::Path::new("planes.sv"))],
+                "Top",
+            )
+            .four_state(four_state)
+            .build_interpreter()
+            .unwrap();
+            let backend = &sim.simulator.backend;
+            let plan = backend.direct.as_ref().unwrap();
+            // Both declarations occupy eight bytes per plane. In a
+            // two-state image the next eight bytes belong to another net.
+            for (width, planes) in [(63, if four_state { 2 } else { 1 }), (61, 1)] {
+                let signal = *plan.signals.iter().find(|s| s.width == width).unwrap();
+                assert_eq!(extent(signal), (signal.offset, 8 * planes));
+            }
+            // The public layout retains the declared logic type.
+            assert!(
+                backend
+                    .layout
+                    .widths
+                    .iter()
+                    .any(|(a, w)| *w == 63 && backend.layout.is_4states[a])
+            );
+        }
+    }
+
+    #[test]
     fn clock_writes_separate_call_side_effects_from_nba_publication() {
         let expr = |op| Expr {
             op,
