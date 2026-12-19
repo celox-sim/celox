@@ -112,12 +112,12 @@ impl BoundPattern {
                                 })?,
                         );
                     }
-                    *value_type = ValueType::Known(value_type.resolve(dims));
+                    **value_type = ValueType::Known(value_type.resolve(dims));
                 }
             }
             Ok(())
         }
-        match &mut self.items {
+        match Arc::make_mut(&mut self.items) {
             Items::List(items) | Items::Repeat(_, items) => {
                 for item in items {
                     value(item, dims)?;
@@ -147,7 +147,7 @@ impl BoundPattern {
                 }
             }
         }
-        match &self.items {
+        match self.items.as_ref() {
             Items::Value(expr) | Items::ArrayValue { value: expr, .. } => visit(expr),
             Items::List(items) | Items::Repeat(_, items) => {
                 for item in items {
@@ -174,7 +174,7 @@ impl BoundPattern {
                 }
             }
         }
-        match &mut self.items {
+        match Arc::make_mut(&mut self.items) {
             Items::Value(expr) | Items::ArrayValue { value: expr, .. } => {
                 *expr = map(expr.clone());
             }

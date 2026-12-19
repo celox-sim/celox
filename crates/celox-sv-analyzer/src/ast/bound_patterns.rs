@@ -9,7 +9,10 @@ pub(in crate::ast) use ports::{ValueType, from_port, native_value_type};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct BoundPattern {
-    items: Items,
+    // Most ports and parameters have no pattern. Keep their optional
+    // binding to a single pointer and share the caller's expressions
+    // across instances until a specialization needs to rewrite them.
+    items: Arc<Items>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -44,7 +47,8 @@ pub(super) enum Value {
     Expression {
         expr: Expr,
         signed: Option<bool>,
-        value_type: ports::ValueType,
+        // A deferred return type can itself hold an entire call.
+        value_type: Box<ports::ValueType>,
     },
     Pattern(BoundPattern),
 }
@@ -80,7 +84,7 @@ pub(super) fn from_param(
     match binding::value(root, tree, session, dims)? {
         Value::Pattern(pattern) => Ok(pattern),
         Value::Expression { expr, .. } => Ok(BoundPattern {
-            items: Items::Value(expr),
+            items: Arc::new(Items::Value(expr)),
         }),
     }
 }
@@ -104,11 +108,11 @@ pub(super) fn from_array_parameter(
     );
     let value = frozen(tree, session, value, dims)?;
     Ok(BoundPattern {
-        items: Items::ArrayValue {
+        items: Arc::new(Items::ArrayValue {
             value,
             ty,
             semantic,
-        },
+        }),
     })
 }
 
@@ -216,7 +220,7 @@ fn frozen(
 impl Value {
     pub(super) fn list(values: Vec<Self>) -> Self {
         Self::Pattern(BoundPattern {
-            items: Items::List(values),
+            items: Arc::new(Items::List(values)),
         })
     }
     fn lower(
@@ -255,7 +259,7 @@ impl BoundPattern {
     /// in every run. A type key is written by its native expression, by its
     /// position in the parsed source, which is the same in every run.
     pub(super) fn canonical(&self, table: &mut semantic_types::TyTable) -> String {
-        let items = match &self.items {
+        let items = match self.items.as_ref() {
             Items::Value(value) => return canonical_text::expr(value),
             Items::ArrayValue {
                 value,
@@ -319,7 +323,7 @@ impl BoundPattern {
             value,
             ty,
             semantic,
-        } = &self.items
+        } = self.items.as_ref()
         {
             let target =
                 array_compatibility::unpacked_array_type(functions, &session.types, shape, dims)
@@ -344,7 +348,7 @@ impl BoundPattern {
             }
             return Ok(value.clone());
         }
-        if let Items::Value(value) = &self.items {
+        if let Items::Value(value) = self.items.as_ref() {
             return Ok(value.clone());
         }
         let eval = |expr| {
@@ -459,7 +463,7 @@ impl BoundPattern {
             ];
             keys = (0..width).rev().map(|i| Key::Index(i as i128)).collect();
         }
-        let selected = match &self.items {
+        let selected = match self.items.as_ref() {
             Items::Value(value) | Items::ArrayValue { value, .. } => return Ok(value.clone()),
             Items::Repeat(count, values) => {
                 if count.checked_mul(values.len()) != Some(shapes.len()) {
