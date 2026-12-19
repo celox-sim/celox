@@ -3,8 +3,8 @@
   "main_cases": 1646,
   "generated_cases": 618,
   "reference_report": "https://chipsalliance.github.io/sv-tests-results/",
-  "reference_build": "https://github.com/chipsalliance/sv-tests/actions/runs/47959387133",
-  "reference_date": "2026-12-08",
-  "imported_cases": 3447,
+  "reference_build": "https://github.com/chipsalliance/sv-tests/actions/runs/50197749934",
+  "reference_date": "2026-12-18",
+  "imported_cases": 3449,
   "cores_cases": 20
 }
