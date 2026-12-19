@@ -2008,6 +2008,13 @@ fn solve_plain_with_seed(
     let compile = (|| -> Res<()> {
         let variables = validate_scalar(&mut blast, formula, context, &mut budget, seed.is_some())?;
         if let Some(seed) = seed.filter(|_| hybrid) {
+            // A structural contradiction needs no word search. Pass a
+            // conflicting unit through the normal SAT verdict path.
+            if uniform::inconsistent_quotas(formula, &variables, &mut budget)?
+                || uniform::infeasible_matching(formula, &variables, &mut budget)?
+            {
+                return blast.clause(vec![FALSE], &mut budget);
+            }
             let start = budget.work;
             let probe = word::search(formula, context, variables, seed, &mut budget);
             outcome.stats.probe_work = budget.work - start;
