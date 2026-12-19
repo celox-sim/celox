@@ -2,6 +2,7 @@
 //! decisions add counts. An entirely hidden component needs one witness.
 use super::*;
 
+mod blocked;
 mod enumerate;
 pub(super) use enumerate::prefer_search;
 mod local;
@@ -128,6 +129,7 @@ pub(super) fn factors(
 }
 
 enum Kind {
+    Blocked(Box<blocked::Blocked>),
     Models(Vec<Box<[u64]>>),
     Local(Box<local::Tree>),
     Separate(Box<separate::Tables>),
@@ -432,7 +434,14 @@ impl Dpll {
             1025..=2048 => Self::compile::<16>,
             _ => Self::sparse,
         };
-        let result = compile(formula, &inputs, selected, &mut trial);
+        let result = if selected.len() >= 64 && selected.len() < inputs.len() {
+            Self::blocked(formula, &inputs, selected, &mut trial).and_then(|tree| match tree {
+                Some(_) => Ok(tree),
+                None => compile(formula, &inputs, selected, &mut trial),
+            })
+        } else {
+            compile(formula, &inputs, selected, &mut trial)
+        };
         b.tick(trial.work)?;
         b.check_time()?;
         // All failures here are local resource limits. A partial DAG never
@@ -531,6 +540,7 @@ impl Dpll {
                         *bit = model[i / 64] & (1 << (i % 64)) != 0;
                     }
                 }
+                Kind::Blocked(ref plan) => plan.unrank(&r, &mut bits),
                 Kind::Local(ref plan) => plan.unrank(&r, &mut bits),
                 Kind::Words(ref table) => table.unrank(&r, &mut bits),
                 Kind::Separate(ref plan) => plan.unrank(&r, &mut bits),
