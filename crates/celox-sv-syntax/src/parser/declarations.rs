@@ -1436,11 +1436,13 @@ impl Parser<'_> {
         while self.eat(",") {
             sources.push(self.name()?);
         }
-        // The lexer reads the start of +=> or -=> as += or -=.
-        if matches!(self.peek(), "[" | "." | "+" | "-" | "+=" | "-=") {
-            return Err(
-                self.unsupported("module path with a selected or polarized source terminal")
-            );
+        if matches!(self.peek(), "[" | ".") {
+            return Err(self.unsupported("module path with a selected source terminal"));
+        }
+        // Polarity describes the data path, without changing event
+        // propagation or the delay table (30.4.7).
+        if matches!(self.peek(), "+" | "-") {
+            self.at += 1;
         }
         let parallel = self.eat("=>");
         if !parallel {

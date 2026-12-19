@@ -495,11 +495,31 @@ mod tests {
                 "{paths}: {err}"
             );
         }
-        let err = analyze("(a,b *> y,z)=2; (b=>z)=3;").unwrap_err();
+        analyze("(a,b *> y,z)=2; (b=>z)=3;").unwrap();
+        let err = analyze("(a,b *> y,z)=2; (b=>z)=1;").unwrap_err();
         assert!(
             matches!(err.source_error(), AnalyzerError::Unsupported(reason) if reason.contains("unequal delays")),
             "{err}"
         );
+    }
+
+    #[test]
+    fn undriven_module_path_outputs_still_validate_terminals_and_delays() {
+        let check = |items, paths| {
+            let source = format!(
+                "module M(input wire a, output wire y); {items} specify {paths} endspecify endmodule"
+            );
+            crate::analyze_source(&source, Path::new("undriven.sv"))
+        };
+        check(
+            "",
+            "(a=>y)=1; (a- => y)=(1,2); (a+=>y)=(1.1,2,3,4,5.5,6.6);",
+        )
+        .unwrap();
+        assert!(check("", "(a=>missing)=2;").is_err());
+        assert!(check("", "(a=>y)=a;").is_err());
+        assert!(check("C c(.out(y));", "(a=>y)=2;").is_err());
+        assert!(check("initial force y=0;", "(a=>y)=2;").is_err());
     }
 
     #[test]
