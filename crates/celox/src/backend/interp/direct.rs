@@ -1008,6 +1008,13 @@ impl InterpBackend {
                 options,
             );
             source.gates.clone_from(&observation.sensitivity);
+            for (&index, ranges) in &observation.slices {
+                source
+                    .slices
+                    .entry(addresses[index])
+                    .or_default()
+                    .extend_from_slice(ranges);
+            }
             for (_, watch) in &observation.counters {
                 if watch.counters().next().is_some() {
                     source.watches.insert(
