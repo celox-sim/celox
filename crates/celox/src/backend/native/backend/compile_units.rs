@@ -7,6 +7,8 @@ pub(in crate::backend::native) struct CompiledNativeFunction {
     pub(super) symbols: Vec<jit_mem::JitSymbol>,
     pub(super) trace: Option<emit::NativeFunctionTrace>,
     pub(in crate::backend::native) required_state_size: usize,
+    #[cfg(hotspot_jit)]
+    pub(super) arena_end: usize,
     pub(in crate::backend::native) required_native_features: u8,
 }
 
@@ -331,7 +333,11 @@ pub(in crate::backend::native) fn compile_unit_refs_inspected(
             code: empty_result.code,
             symbols,
             trace,
-            required_state_size: empty_result.required_state_size as usize,
+            required_state_size: layout
+                .merged_total_size
+                .max(empty_result.required_state_size as usize),
+            #[cfg(hotspot_jit)]
+            arena_end: empty_result.required_state_size as usize,
             #[cfg(any(
                 feature = "x86_64-codegen",
                 all(target_arch = "x86_64", not(feature = "arm64-codegen"))
@@ -389,7 +395,10 @@ pub(in crate::backend::native) fn compile_unit_refs_inspected(
         feature = "x86_64-codegen",
         all(target_arch = "x86_64", not(feature = "arm64-codegen"))
     ))]
-    let emit_result = emit::allocate_owned_prepared_eu(
+    let emit::ImageEmission {
+        native: emit_result,
+        required_state_size,
+    } = emit::allocate_owned_prepared_eu(
         sir_eu,
         layout,
         four_state,
@@ -404,7 +413,7 @@ pub(in crate::backend::native) fn compile_unit_refs_inspected(
         } else {
             allocated
         };
-        allocated.emit(x86_options.arena_base, trace.as_mut(), || cancelled(cancel))
+        allocated.emit_for_image(x86_options.arena_base, trace.as_mut(), || cancelled(cancel))
     })
     .map_err(|source| {
         if matches!(source, emit::ChainedEmitError::Cancelled) {
@@ -450,12 +459,18 @@ pub(in crate::backend::native) fn compile_unit_refs_inspected(
         );
     }
     let symbols = perf_symbols_for_emit_result(label, &emit_result);
+    #[cfg(any(
+        feature = "arm64-codegen",
+        all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
+    ))]
     let required_state_size = emit_result.required_state_size as usize;
     Ok(CompiledNativeFunction {
         code: emit_result.code,
         symbols,
         trace,
         required_state_size,
+        #[cfg(hotspot_jit)]
+        arena_end: emit_result.required_state_size as usize,
         #[cfg(any(
             feature = "x86_64-codegen",
             all(target_arch = "x86_64", not(feature = "arm64-codegen"))

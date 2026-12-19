@@ -412,7 +412,64 @@ where
     where
         S: LayoutSource<A>,
     {
-        let input = source.layout_input(mode);
+        Self::build_regions(source.layout_input(mode), mode, four_state, |_| None)
+    }
+
+    /// Reserve scratch after the header only when appending it to the
+    /// image would put it outside the backend's addressable range. Small
+    /// layouts keep the usual deferred allocation and unchanged offsets.
+    pub fn build_with_bounded_scratch<S: LayoutSource<A>>(
+        source: &S,
+        four_state: bool,
+        mode: MemoryLayoutMode,
+        bytes: usize,
+        limit: usize,
+        record_waveforms: bool,
+    ) -> Self {
+        let assemble = |reserve: bool| {
+            let mut layout = Self::build_regions(
+                source.layout_input(mode),
+                mode,
+                four_state,
+                |stable_bytes| {
+                    // Avoid building twice when the stable objects already
+                    // exceed the reach of a native memory operand.
+                    if bytes == 0 || (!reserve && stable_bytes.saturating_add(bytes) <= limit) {
+                        return None;
+                    }
+                    let start = align_up(STATE_HEADER_SIZE, 16);
+                    let end = start.checked_add(bytes).expect("scratch size overflow");
+                    assert!(
+                        end <= limit,
+                        "backend scratch does not fit its address range"
+                    );
+                    Some(start..end)
+                },
+            );
+            if record_waveforms {
+                layout.enable_trace();
+            }
+            layout
+        };
+        let layout = assemble(false);
+        if bytes == 0
+            || layout.embedded_scratch().is_some()
+            || layout.merged_total_size.saturating_add(bytes) <= limit
+        {
+            return layout;
+        }
+        // Alignment, working state, event metadata and waveform activity
+        // can cross the boundary even when all stable objects fit.
+        drop(layout);
+        assemble(true)
+    }
+
+    fn build_regions(
+        input: LayoutInput<A>,
+        mode: MemoryLayoutMode,
+        four_state: bool,
+        reservation: impl FnOnce(usize) -> Option<std::ops::Range<usize>>,
+    ) -> Self {
         let LayoutInput {
             state_objects,
             working_addresses,
@@ -483,10 +540,11 @@ where
                 .unwrap_or(0)
                 * 8;
 
+        let prefix = reservation(stable_bytes);
         let current_offset = place_region(
             stable_objects,
             &lane_writers.stable,
-            STATE_HEADER_SIZE,
+            prefix.as_ref().map_or(STATE_HEADER_SIZE, |r| r.end),
             |object| object.3 * plane_count,
             |&(address, width, is_4state, _, _), offset| {
                 offsets.insert(address, offset);
@@ -675,8 +733,8 @@ where
             merged_total_size,
             triggered_bits_offset,
             triggered_bits_total_size,
-            scratch_base_offset,
-            scratch_size: 0,
+            scratch_base_offset: prefix.as_ref().map_or(scratch_base_offset, |r| r.start),
+            scratch_size: prefix.map_or(0, |r| r.len()),
             runtime_event_capacity: RUNTIME_EVENT_CAPACITY,
             runtime_event_slot_size,
             runtime_event_buffer_size,
@@ -685,10 +743,22 @@ where
         }
     }
 
-    /// Append backend-private scratch storage without changing any semantic
-    /// state offset. Backend planning happens after the backend-neutral state
-    /// layout has been finalized, so scratch is always the final region.
+    /// A bounded reservation before stable objects, if requested at layout
+    /// time. The ordinary tail scratch follows all state and trace data.
+    pub fn embedded_scratch(&self) -> Option<std::ops::Range<usize>> {
+        (self.scratch_size != 0 && self.scratch_base_offset < self.total_size)
+            .then(|| self.scratch_base_offset..self.scratch_base_offset + self.scratch_size)
+    }
+
+    /// Set the backend's scratch budget without moving semantic addresses.
     pub fn with_backend_scratch(mut self, scratch_size: usize) -> Self {
+        if let Some(prefix) = self.embedded_scratch() {
+            assert!(
+                scratch_size <= prefix.len(),
+                "backend scratch exceeds reservation"
+            );
+            return self;
+        }
         self.scratch_size = scratch_size;
         self.merged_total_size = align_up(self.scratch_base_offset + scratch_size, 8);
         self
@@ -700,8 +770,9 @@ where
         if self.trace.is_some() {
             return;
         }
-        assert_eq!(
-            self.scratch_size, 0,
+        let embedded = self.embedded_scratch().is_some();
+        assert!(
+            embedded || self.scratch_size == 0,
             "trace must be enabled before backend planning"
         );
         let homes = self
@@ -712,9 +783,11 @@ where
                 (offset, offset + self.plane_size(address) * planes)
             })
             .collect();
-        let trace = TraceLayout::new(self.scratch_base_offset, self.total_size, homes);
-        self.scratch_base_offset = align_up(trace.end_offset(), 8);
-        self.merged_total_size = self.scratch_base_offset;
+        let trace = TraceLayout::new(self.merged_total_size, self.total_size, homes);
+        self.merged_total_size = align_up(trace.end_offset(), 8);
+        if !embedded {
+            self.scratch_base_offset = self.merged_total_size;
+        }
         self.trace = Some(trace);
     }
 
@@ -1106,6 +1179,35 @@ mod tests {
         assert_eq!(layout.offsets[&1] + (1 << 30), layout.total_size);
         let compact = MemoryLayout::build(&Source, false, MemoryLayoutMode::Packed);
         assert!(compact.offsets[&1] < compact.offsets[&3]);
+        let mut near = MemoryLayout::build_with_bounded_scratch(
+            &Source,
+            true,
+            MemoryLayoutMode::Packed,
+            1 << 20,
+            i32::MAX as usize,
+            false,
+        );
+        let range = near.embedded_scratch().unwrap();
+        assert_eq!(range.start % 16, 0);
+        assert!(range.start >= STATE_HEADER_SIZE);
+        assert_eq!(range.len(), 1 << 20);
+        assert!(near.offsets.iter().all(|(_, offset)| *offset >= range.end));
+        assert_eq!(near.total_size, layout.total_size + range.len());
+        let size = near.merged_total_size;
+        near.enable_trace();
+        assert!(near.merged_total_size > size);
+        assert_eq!(near.embedded_scratch(), Some(range));
+        let small = MemoryLayout::build_with_bounded_scratch(
+            &Source,
+            false,
+            MemoryLayoutMode::Packed,
+            1 << 20,
+            i32::MAX as usize,
+            false,
+        );
+        assert!(small.embedded_scratch().is_none());
+        assert_eq!(small.scratch_size, 0);
+        assert_eq!(small.total_size, compact.total_size);
     }
 
     #[test]
@@ -1172,6 +1274,30 @@ mod tests {
         }
 
         let base = MemoryLayout::build(&EmptyLayoutSource, false, MemoryLayoutMode::Packed);
+        // The trigger bits alone can push the tail out of range.
+        // A traced image also includes the activity flags and summary.
+        let exact = base.merged_total_size + 64;
+        let build = |limit, trace| {
+            MemoryLayout::build_with_bounded_scratch(
+                &EmptyLayoutSource,
+                false,
+                MemoryLayoutMode::Packed,
+                64,
+                limit,
+                trace,
+            )
+        };
+        assert!(build(exact, false).embedded_scratch().is_none());
+        for image in [build(exact - 1, false), build(exact, true)] {
+            let range = image.embedded_scratch().unwrap();
+            assert_eq!(range.len(), 64);
+            assert!(range.end <= image.triggered_bits_offset);
+            assert!(image.triggered_bits_offset < image.merged_total_size);
+            if let Some(trace) = image.trace {
+                assert!(trace.flags_offset > image.triggered_bits_offset);
+                assert!(trace.end_offset() <= image.merged_total_size);
+            }
+        }
         let expanded = base.clone().with_backend_scratch(13);
 
         assert_eq!(base.scratch_size, 0);
