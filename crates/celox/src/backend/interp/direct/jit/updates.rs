@@ -347,6 +347,30 @@ impl Compiler<'_> {
                 }
                 Stmt::If(_, yes, no) => {
                     let cond = self.branch_bits(regs.next()?);
+                    // Both arms have already been sampled. When they
+                    // publish to the same register, select the captured
+                    // operand and issue the write (and its watches) once.
+                    // Procedural X/Z chooses the false arm.
+                    if let ([Stmt::Assign(i, _)], [Stmt::Assign(j, _)]) =
+                        (yes.as_slice(), no.as_slice())
+                        && i == j
+                    {
+                        let dst = self.dest(*i)?;
+                        let condition = self.b.normalize_branch_condition(cond);
+                        let a = regs.next()?;
+                        let b = regs.next()?;
+                        let width = self.layout.widths[&dst];
+                        if [a, b].iter().any(|r| self.b.register(r).width() != width) {
+                            return None;
+                        }
+                        let logic = [a, b].iter().any(|r| {
+                            matches!(self.b.register(r), celox_sir::RegisterType::Logic { .. })
+                        });
+                        let value = self.reg(width, logic);
+                        self.b.emit(I::Mux(value, condition, a, b));
+                        self.store(dst, value)?;
+                        continue;
+                    }
                     let left = self.b.new_block();
                     let right = self.b.new_block();
                     let end = self.b.new_block();
