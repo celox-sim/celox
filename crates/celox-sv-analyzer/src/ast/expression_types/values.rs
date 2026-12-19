@@ -271,10 +271,6 @@ fn is_one_bit_binary(operator: &str) -> bool {
     )
 }
 
-fn numeric(data: &TyData) -> bool {
-    matches!(data, TyData::Packed(_) | TyData::Real | TyData::Shortreal)
-}
-
 fn four_state(data: &TyData) -> bool {
     matches!(data, TyData::Packed(packed) if packed.four_state)
 }
@@ -301,7 +297,7 @@ pub(super) fn four_state_of(table: &semantic_types::TyTable, ty: TyId) -> bool {
 
 fn unary(table: &mut semantic_types::TyTable, operator: &str, operand: TyId) -> Option<TyId> {
     let data = table.data(operand).clone();
-    if !numeric(&data) {
+    if !data.is_numeric() {
         return None;
     }
     match (operator, data) {
@@ -328,7 +324,7 @@ fn binary(
 ) -> Option<TyId> {
     let left = table.data(left).clone();
     let right = table.data(right).clone();
-    if !numeric(&left) || !numeric(&right) {
+    if !left.is_numeric() || !right.is_numeric() {
         return None;
     }
     let four_state = four_state(&left) || four_state(&right);

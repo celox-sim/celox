@@ -110,9 +110,9 @@ bind 指令を含むモジュールのインスタンスが設計に複数あっ
 
 | 構文 | 未対応 |
 | --- | --- |
-| **手続き的 `force` / `release`（10.6.2）— 配置と対象** | 関数・`final`・`always_comb`・`always_latch`・`always_ff` 内。連結。非定数境界の選択。unpacked 配列スライス。`real`・`string`・ハンドル・unpacked 構造体対象。トップモジュール入力ポート。ホスト `Simulator::force` でも強制される対象。他インスタンスが interface ポート越しに書く interface メンバ。複数エッジ駆動プロセスが書く unpacked 配列。代入内遅延 NBA が書く変数。同じ `always_comb`/`always_latch`/`always @*` が読み書きする対象やプロセス版 `always_comb` が全体代入する対象。変数を読む式を持つ force と重なる部分の force |
+| **手続き的 `force` / `release`（10.6.2）— 配置と対象** | 関数・`final`・`always_comb`・`always_latch`・`always_ff` 内。連結。非定数境界の選択。unpacked 配列スライス。`string`・ハンドル・unpacked 構造体対象。トップモジュール入力ポート。ホスト `Simulator::force` でも強制される対象。他インスタンスが interface ポート越しに書く interface メンバ。複数エッジ駆動プロセスが書く unpacked 配列。代入内遅延 NBA が書く変数。同じ `always_comb`/`always_latch`/`always @*` が読み書きする対象やプロセス版 `always_comb` が全体代入する対象。変数を読む式を持つ force と重なる部分の force |
 | **手続き的 `force` / `release` — 右辺式** | 副作用のある式、サブルーチン呼び出し、定数引数 `$urandom`/`$urandom_range` 以外のシステム関数。手続きブロックローカルや automatic task 変数を参照する式 |
-| **手続き的 `assign` / `deassign`（10.6.1）** | サブルーチン・`final`・`always_comb`・`always_latch`・`always_ff` 内。連結・`real`・`string`・ハンドル・unpacked・手続きブロックローカル対象。`always @*` も代入する対象。副作用・サブルーチン/システム関数呼び出し・手続きブロックローカル読み取りを含む右辺 |
+| **手続き的 `assign` / `deassign`（10.6.1）** | サブルーチン・`final`・`always_comb`・`always_latch`・`always_ff` 内。連結・`string`・ハンドル・unpacked・手続きブロックローカル対象。`always @*` も代入する対象。副作用・サブルーチン/システム関数呼び出し・手続きブロックローカル読み取りを含む右辺 |
 
 インスタンスの入力ポートへの `force` は接続先ネットではなくそのポートを強制し、`force` を行わない別モジュールからの階層書き込みは上書きされません。また `force` された unpacked 配列への実行時添字書き込みは、その要素の強制中ビットを保持します。
 

@@ -129,7 +129,36 @@ const LEVEL_SENSITIVE_LINES: [&str; 10] = [
     "5: 0 0", "5: 1 1",
 ];
 
+/// A fractional change must wake both drivers. Replacing the real driver
+/// disconnects the old expression, and deassign retains the last value.
+const REAL_ASSIGN: &str = r#"`timescale 1ns/1ns
+module top;
+  real src = 1.25, r;
+  shortreal s;
+  int n = -3;
+  initial begin
+    assign r = src;
+    assign s = src;
+    #1 src = 1.375;
+    #1 r = 8.0; s = 9.0;
+    $display("%.3f %.3f", r, s);
+    assign r = n;
+    deassign s;
+    #1 src = 5.25; n = -7;
+    #1 $display("%.3f %.3f", r, s);
+    deassign r;
+    r = -0.5; s = 0.25;
+    #1 $display("%.3f %.3f", r, s);
+  end
+endmodule"#;
+
 sv_backends! {
+    fn real_procedural_assignment(sim) {
+        @setup {}
+        @build simulation(REAL_ASSIGN, false);
+        sim.run_until(100).unwrap();
+        assert_eq!(display_lines(&mut sim), ["1.375 1.375", "-7.000 1.375", "-0.500 0.250"]);
+    }
     fn assigned_variable_follows_its_expression(sim) {
         @setup {}
         @build simulation(FOLLOWS, false);
@@ -262,13 +291,9 @@ fn rejected_procedural_continuous_assignments_name_their_reason() {
             "logic a, b; initial assign {a, b} = 2'b01;",
             "to a concatenation",
         ),
-        (
-            "real r; initial assign r = 1.0;",
-            "packed integral variable",
-        ),
         // A `deassign` without an `assign` names a valid target too.
         ("wire w; initial deassign w;", "net `w`"),
-        ("real r; initial deassign r;", "packed integral variable"),
+        ("string s; initial deassign s;", "numeric variable"),
     ] {
         let source = format!("module top; {body} endmodule");
         let error = match simulation(&source, false).build() {
@@ -326,7 +351,7 @@ fn virtual_interface_handles_are_not_procedural_assign_targets() {
         .collect::<Vec<_>>()
         .join(" ");
     assert!(
-        error.contains("packed integral variable"),
+        error.contains("numeric variable"),
         "virtual interface target: {error}"
     );
 }

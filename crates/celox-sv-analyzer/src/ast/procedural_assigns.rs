@@ -418,7 +418,7 @@ fn called_actual_target<'a>(
 }
 
 /// Reject target `name` of an `assign` or `deassign` that is not a whole
-/// packed integral variable of the module (IEEE 1800-2023 10.6.1).
+/// numeric variable of the module (IEEE 1800-2023 10.6.1).
 fn check_target(
     name: String,
     dimensions: &PackedDimensions,
@@ -445,15 +445,14 @@ fn check_target(
     } else {
         false
     };
-    // The type of the variable tells whether it is integral (6.11.1).
-    let integral = dimensions.get(&name).is_some_and(|shape| {
+    let numeric = dimensions.get(&name).is_some_and(|shape| {
         shape
             .type_id(types, functions, &dimensions.const_env)
-            .is_some_and(|id| types.is_integral(id))
+            .is_some_and(|id| types.data(id).is_numeric())
     });
-    if !variable || !integral {
+    if !variable || !numeric {
         return Err(unsupported(format!(
-            "procedural continuous assignment to `{name}`, which is not a packed integral variable of the module"
+            "procedural continuous assignment to `{name}`, which is not a numeric variable of the module"
         )));
     }
     Ok(())
