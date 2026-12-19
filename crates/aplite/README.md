@@ -212,6 +212,16 @@ two words have different XOR parities contradicts those equations.
 Hidden columns pivot first, so the remaining free projected bits
 identify distinct tuples.
 
+For a fixed total and pairwise upper bounds, each field must occur
+in the same positive number of pairs. For example, 32 unsigned
+16-bit queue credits in a ring with each adjacent sum at most 65,535
+can total at most 1,048,560. At that total every pair is full, so
+choosing the first credit fixes the other 31 and gives exactly 65,536
+solutions. Aplite checks each connected group for consistency and
+counts its allowed starting values. This method requires zero-extended
+sums wide enough to rule out wraparound. If the total leaves slack,
+Aplite falls back to its other solvers.
+
 For binary matrices up to 8×8, each row and column can have its own
 required sum. The sums must be wide enough to avoid overflow. Aplite
 checks that the row and column totals agree, then counts possible next
