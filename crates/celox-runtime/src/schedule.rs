@@ -98,9 +98,9 @@ pub struct ResolvedSchedule<B: SimBackend> {
     pub(crate) counter_bytes: Option<std::ops::Range<usize>>,
     /// Occurrence probes by the offset of their signal.
     pub(crate) probes_by_offset: FxHashMap<usize, Vec<ProbeRefs>>,
-    /// Whether any process has a nonblocking site with a pending flag.
     pub(crate) has_named_waits: bool,
-    pub(crate) has_pending_nba_sites: bool,
+    /// Process order is also the publication order for staged NBAs.
+    pub(crate) flagged_processes: Vec<usize>,
     /// Per event ID, the event IDs of clocks computed combinationally from
     /// the event's signal. Empty when the design has none.
     pub(crate) combinational_derived: Vec<Box<[usize]>>,
@@ -717,6 +717,11 @@ impl<B: SimBackend> ResolvedSchedule<B> {
             event_info,
             signal_to_id,
             signal_index_by_id,
+            flagged_processes: if model.has_pending_nba_sites {
+                flagged_processes(processes.iter().map(|p| p.nba_sites.as_slice()))
+            } else {
+                Vec::new()
+            },
             program_processes: processes
                 .iter()
                 .enumerate()
@@ -745,7 +750,6 @@ impl<B: SimBackend> ResolvedSchedule<B> {
                 .iter()
                 .flat_map(|process| process.waits.iter().flatten())
                 .any(|term| term.named),
-            has_pending_nba_sites: model.has_pending_nba_sites,
             combinational_derived,
             timed: model.timed,
             active_commits,
@@ -980,9 +984,62 @@ pub fn host_watch<B: SimBackend>(backend: &B, model: &ScheduleModel<AbsoluteAddr
     .with_gated(gated)
 }
 
+// Keep one index per owner, including fused flip-flops whose flags can
+// be set without running a process. The flags themselves are live state.
+fn flagged_processes<'a>(sites: impl Iterator<Item = &'a [NbaSiteRefs]>) -> Vec<usize> {
+    sites
+        .enumerate()
+        .filter_map(|(id, group)| group.iter().any(|s| s.pending.is_some()).then_some(id))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_nbas_keep_fused_writers_and_skip_queue_only_processes() {
+        let slot = SignalRef {
+            offset: 0,
+            width: 1,
+            is_4state: false,
+            array_layout: None,
+        };
+        let queued = NbaSiteRefs {
+            delay: 0,
+            delay_slot: None,
+            string_index: None,
+            target: slot,
+            lsb: 0,
+            width: 1,
+            value: slot,
+            position: None,
+            pending: None,
+            unit: false,
+            re_nba: false,
+        };
+        let staged = NbaSiteRefs {
+            pending: Some(slot),
+            ..queued
+        };
+        let fused = NbaSiteRefs {
+            unit: true,
+            ..staged
+        };
+        let reactive = NbaSiteRefs {
+            re_nba: true,
+            ..staged
+        };
+        let sites: &[&[NbaSiteRefs]] = &[
+            &[],
+            &[queued, fused],
+            &[queued],
+            &[staged, staged],
+            &[],
+            &[reactive],
+        ];
+        assert_eq!(flagged_processes(sites.iter().copied()), [1, 3, 5]);
+    }
 
     #[test]
     fn wait_counter_index_keeps_the_first_exact_signal_and_last_offset() {
