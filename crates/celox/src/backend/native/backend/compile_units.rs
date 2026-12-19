@@ -36,8 +36,30 @@ pub(in crate::backend::native) enum NativeMergeKind {
     Partial,
 }
 
+pub(super) enum SirSources<'a> {
+    Group(&'a [&'a ExecutionUnit<RegionedAbsoluteAddr>]),
+    // The scheduler has just been generated and has no other consumers.
+    // Move it through optimization and ISel without retaining a second
+    // set of blocks, registers or provenance for a single source.
+    #[cfg(hotspot_jit)]
+    Scheduler(ExecutionUnit<RegionedAbsoluteAddr>),
+}
+
+impl SirSources<'_> {
+    pub(super) fn merge(self) -> (ExecutionUnit<RegionedAbsoluteAddr>, Vec<BlockId>) {
+        match self {
+            Self::Group(units) => {
+                let (unit, provenance) = celox_sir::merge_sir_eu_refs_with_provenance(units);
+                (unit, provenance.unit_entries[1..].to_vec())
+            }
+            #[cfg(hotspot_jit)]
+            Self::Scheduler(unit) => (unit, Vec::new()),
+        }
+    }
+}
+
 pub(super) fn prepare_merged_sir(
-    units: &[&crate::ir::ExecutionUnit<crate::ir::RegionedAbsoluteAddr>],
+    sources: SirSources<'_>,
     layout: &MemoryLayout,
     four_state: bool,
     label: &str,
@@ -60,6 +82,16 @@ pub(super) fn prepare_merged_sir(
         }
     };
     if verify_enabled {
+        #[cfg(hotspot_jit)]
+        let single;
+        let units = match &sources {
+            SirSources::Group(units) => *units,
+            #[cfg(hotspot_jit)]
+            SirSources::Scheduler(unit) => {
+                single = [unit];
+                &single
+            }
+        };
         for (unit_index, unit) in units.iter().enumerate() {
             if let Err(error) = unit.verify_result() {
                 return Err(codegen_err(CodegenError::SirVerification {
@@ -72,9 +104,8 @@ pub(super) fn prepare_merged_sir(
         }
     }
 
-    let (mut sir_eu, merge_provenance) = celox_sir::merge_sir_eu_refs_with_provenance(units);
-    // The compiled scheduler's calls are bound in the merged copy: a copy
-    // of the scheduler bound beforehand would be a second one.
+    let (mut sir_eu, boundaries) = sources.merge();
+    // Bind calls on the unit that will proceed to optimization.
     if let Some(calls) = scheduler_calls {
         super::compile_program::bind_scheduler_callees(
             &mut sir_eu,
@@ -82,7 +113,6 @@ pub(super) fn prepare_merged_sir(
             calls,
         )?;
     }
-    let boundaries = merge_provenance.unit_entries[1..].to_vec();
     let verify = |eu: &crate::ir::ExecutionUnit<crate::ir::RegionedAbsoluteAddr>,
                   phase: &'static str| {
         if verify_enabled {
@@ -330,7 +360,7 @@ pub(in crate::backend::native) fn compile_unit_refs_inspected(
         diagnostics
     });
     let sir_eu = prepare_merged_sir(
-        units,
+        SirSources::Group(units),
         layout,
         four_state,
         label,

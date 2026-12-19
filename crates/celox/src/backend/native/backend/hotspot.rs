@@ -93,7 +93,7 @@ impl PreparedHotspotScheduler {
         let budgeted = inline_budget.is_some() && (budgeted || native.baseline);
         native.native_tick_loop = false;
         let unit = prepare_merged_sir(
-            &[&unit],
+            SirSources::Scheduler(unit),
             program.layout(),
             options.four_state,
             "hotspot",
