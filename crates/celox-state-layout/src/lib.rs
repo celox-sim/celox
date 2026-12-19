@@ -326,21 +326,26 @@ fn place_region<A: Copy + Eq + Hash>(
     mut extent: impl FnMut(&PhysicalLayoutObject<A>) -> usize,
     mut place: impl FnMut(&PhysicalLayoutObject<A>, usize),
 ) -> usize {
-    let mut common = Vec::new();
+    // The ordered input already holds the common run on a single lane.
+    // For partitioned layouts retain that order while diverting writers.
+    let mut common = objects;
     let mut lanes: Vec<Vec<PhysicalLayoutObject<A>>> = Vec::new();
     let mut isolated = Vec::new();
-    for object in objects {
-        match writers.get(&object.0).copied().unwrap_or(0) {
-            0 => common.push(object),
-            mask if mask.is_power_of_two() => {
-                let lane = mask.trailing_zeros() as usize;
-                if lanes.len() <= lane {
-                    lanes.resize_with(lane + 1, Vec::new);
+    if !writers.is_empty() {
+        common.retain(|&object| {
+            match writers.get(&object.0).copied().unwrap_or(0) {
+                0 => return true,
+                mask if mask.is_power_of_two() => {
+                    let lane = mask.trailing_zeros() as usize;
+                    if lanes.len() <= lane {
+                        lanes.resize_with(lane + 1, Vec::new);
+                    }
+                    lanes[lane].push(object);
                 }
-                lanes[lane].push(object);
+                _ => isolated.push(object),
             }
-            _ => isolated.push(object),
-        }
+            false
+        });
     }
     let mut current = start;
     let mut place_run = |current: &mut usize, run: Vec<PhysicalLayoutObject<A>>| {
@@ -447,6 +452,9 @@ where
         let mut offsets = HashMap::default();
         let mut widths = HashMap::default();
         let mut is_4states = HashMap::default();
+        offsets.reserve(stable_objects.len());
+        widths.reserve(stable_objects.len());
+        is_4states.reserve(stable_objects.len());
         let runtime_event_site_layouts = build_runtime_event_site_layouts(&runtime_event_sites);
         let runtime_event_slot_size = RUNTIME_EVENT_SLOT_PAYLOAD_OFFSET
             + runtime_event_site_layouts
@@ -487,6 +495,7 @@ where
         sort_layout_objects(&mut working_objects, &access_rank);
 
         let mut working_offsets = HashMap::default();
+        working_offsets.reserve(working_objects.len());
         // Working offsets are relative to a base aligned below; a segment
         // boundary relative to that base keeps lane segments line-aligned.
         let working_size = place_region(
@@ -517,6 +526,7 @@ where
         sort_layout_objects(&mut sparse_objects, &access_rank);
 
         let mut sparse_offsets = HashMap::default();
+        sparse_offsets.reserve(sparse_objects.len());
         let sparse_size = place_region(
             sparse_objects,
             &lane_writers.sparse,
@@ -1010,6 +1020,37 @@ mod tests {
         assert!(segments[2].1 + LANE_SEGMENT_GUARD <= layout.working_base_offset);
         assert_eq!(layout.working_base_offset % LANE_SEGMENT_ALIGN, 0);
         assert_eq!(layout.working_offsets[&5] % LANE_SEGMENT_ALIGN, 0);
+    }
+
+    #[test]
+    fn layout_keeps_common_order_and_padding_when_writers_are_absent_or_zero() {
+        let input = [
+            (0u32, 8, false, 1, 1),
+            (1, 64, true, 8, 8),
+            (2, 16, true, 2, 2),
+            (3, 32, false, 4, 4),
+        ];
+        let place = |writers: &HashMap<_, _>| {
+            let mut assigned = Vec::new();
+            let end = place_region(
+                input.to_vec(),
+                writers,
+                0,
+                |o| o.3,
+                |o, at| assigned.push((o.0, at)),
+            );
+            (end, assigned)
+        };
+        let common = place(&HashMap::default());
+        assert_eq!(common, (16, vec![(0, 0), (1, 8), (2, 2), (3, 4)]));
+        assert_eq!(place(&HashMap::from_iter([(0, 0), (3, 0), (4, 3)])), common);
+        let (end, mixed) = place(&HashMap::from_iter([(1, 2), (3, 1)]));
+        assert_eq!(&mixed[..2], &[(0, 0), (2, 2)]);
+        assert_eq!(mixed[2].0, 3);
+        assert_eq!(mixed[3].0, 1);
+        assert!(mixed[2].1 >= 4 + LANE_SEGMENT_GUARD);
+        assert!(mixed[3].1 >= mixed[2].1 + 4 + LANE_SEGMENT_GUARD);
+        assert!(end >= mixed[3].1 + 8 + LANE_SEGMENT_GUARD);
     }
 
     #[test]
