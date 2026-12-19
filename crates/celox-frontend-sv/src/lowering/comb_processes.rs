@@ -187,9 +187,9 @@ pub(super) fn lower_comb_processes(
                     || names.iter().any(|name| {
                         resolved_nets.net(name).is_some()
                             && (drivers.continuous(name).len() != 1
-                                || pm
-                                    .id(name)
-                                    .is_some_and(|id| port_drivers.shared.contains(&(owner, id))))
+                                || pm.id(name).is_some_and(|id| {
+                                    port_drivers.shared.contains_key(&(owner, id))
+                                }))
                     })
                 {
                     return Err(driver_error(process));

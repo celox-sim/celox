@@ -2,24 +2,29 @@
 //! 1800-2023 23.3.3). Follow the drivers into child specializations,
 //! without merging the actuals of distinct instances of the same child.
 use super::*;
+use sv::ast::NetResolution;
 
 type Net = (ModuleId, SourceVarId);
-type Connections = HashMap<SourceVarId, Vec<Net>>;
+type Connections = HashMap<SourceVarId, Drivers>;
+
+struct Drivers {
+    resolution: NetResolution,
+    overlapping: bool,
+    children: Vec<Net>,
+    siblings: Vec<SourceVarId>,
+}
 
 pub(super) fn participants(
     module_ids: &HashMap<LoweredSvModuleKey, ModuleId>,
     modules: &HashMap<ModuleId, LoweredSvModule>,
     four_state: bool,
     roots: Vec<Net>,
-) -> Result<HashSet<Net>, sv::AnalyzerError> {
-    let mut participants = HashSet::default();
+) -> Result<HashMap<Net, NetResolution>, sv::AnalyzerError> {
+    let mut participants = HashMap::default();
     let mut connections = HashMap::default();
     for (owner, signal) in roots {
-        let mut pending = vec![(owner, signal)];
-        while let Some((scope, id)) = pending.pop() {
-            if !participants.insert((scope, id)) {
-                continue;
-            }
+        let mut pending = vec![(owner, signal, None)];
+        while let Some((scope, id, external)) = pending.pop() {
             let scope_connections = connections
                 .entry(scope)
                 .or_insert_with(|| collect(scope, module_ids, modules, four_state));
@@ -29,13 +34,42 @@ pub(super) fn participants(
                 let name = &modules[&owner].variables[&signal].path[0];
                 return Err(net_resolution::multiple_drivers(name));
             };
-            pending.extend(drivers.iter().copied());
+            // An external wired net dominates a wire/tri port (Table
+            // 23-1). Its single driver per bit can be passed unchanged.
+            // A pre-resolved wire would already have lost the distinction
+            // between competing values and an actual X driver.
+            if external.is_some_and(|kind| kind != drivers.resolution)
+                && (drivers.resolution != NetResolution::Wire
+                    || drivers.overlapping
+                    || !drivers.children.is_empty())
+            {
+                let name = &modules[&owner].variables[&signal].path[0];
+                return Err(net_resolution::multiple_drivers(name));
+            }
+            if participants
+                .insert((scope, id), drivers.resolution)
+                .is_some()
+            {
+                continue;
+            }
+            pending.extend(
+                drivers
+                    .children
+                    .iter()
+                    .map(|&(child, port)| (child, port, Some(drivers.resolution))),
+            );
+            pending.extend(
+                drivers
+                    .siblings
+                    .iter()
+                    .map(|&sibling| (scope, sibling, None)),
+            );
         }
     }
     Ok(participants)
 }
 
-/// Only direct connections of wire/tri nets can share their bit ranges
+/// Only direct connections of resolved nets can share their bit ranges
 /// and resolved value. A conversion or a variable starts a new driver.
 fn collect(
     owner: ModuleId,
@@ -48,29 +82,26 @@ fn collect(
         .source
         .signals()
         .iter()
-        .filter(|s| {
-            s.is_net()
-                && s.hierarchical().is_none()
-                && !s.is_unresolved_net()
-                && s.net_resolution() == sv::ast::NetResolution::Wire
-        })
-        .map(|s| s.name())
+        .filter(|s| s.is_net() && s.hierarchical().is_none() && !s.is_unresolved_net())
+        .map(|s| (s.name(), s.net_resolution()))
         .chain(
             module
                 .source
                 .ports()
                 .iter()
-                .filter(|p| {
-                    p.is_net()
-                        && !p.is_unresolved_net()
-                        && p.net_resolution() == sv::ast::NetResolution::Wire
-                })
-                .map(|p| p.name()),
+                .filter(|p| p.is_net() && !p.is_unresolved_net())
+                .map(|p| (p.name(), p.net_resolution())),
         );
     let local = ModuleDrivers::new(&module.source, &module.constants, &module.parameter_types);
     let resolved = net_resolution::ResolvedNets::of(&module.source, &local, four_state, |_| true);
     let mut connections = Connections::default();
-    for name in wires {
+    for (name, resolution) in wires {
+        if !matches!(
+            resolution,
+            NetResolution::Wire | NetResolution::And | NetResolution::Or
+        ) {
+            continue;
+        }
         let Some(&id) = module.signal_names.get(name) else {
             continue;
         };
@@ -83,7 +114,15 @@ fn collect(
             && !module.interconnect_names.contains(name)
             && (local.local(name).is_empty() || resolved.by_strength(name))
         {
-            connections.insert(id, Vec::new());
+            connections.insert(
+                id,
+                Drivers {
+                    resolution,
+                    overlapping: driver_ranges_overlap(&local.continuous(name)),
+                    children: Vec::new(),
+                    siblings: Vec::new(),
+                },
+            );
         }
     }
     // The analyzer has already resolved bidirectional switches and
@@ -137,12 +176,13 @@ fn collect(
         // pieces via one common endpoint to keep this linear in size.
         let first = parts[0].signal;
         if let Some(drivers) = connections.get_mut(&first) {
-            drivers.push((child_id, port));
-            drivers.extend(parts[1..].iter().map(|p| (owner, p.signal)));
+            drivers.children.push((child_id, port));
+            drivers.siblings.extend(parts[1..].iter().map(|p| p.signal));
         }
         for part in &parts[1..] {
             if let Some(drivers) = connections.get_mut(&part.signal) {
-                drivers.push((owner, first));
+                drivers.children.push((child_id, port));
+                drivers.siblings.push(first);
             }
         }
     });

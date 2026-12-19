@@ -472,6 +472,73 @@ fn strength_format_preserves_disjoint_port_and_local_drives() {
 }
 
 #[test]
+fn shared_wired_outputs_resolve_a_split_port_and_read_back_the_result() {
+    let source = r#"`timescale 1ns/1ns
+      module Source(input [7:0] d, output wire [7:0] pin, seen);
+        assign pin = d;
+        assign seen = pin;
+      endmodule
+      module Bus(input [3:0] a, b, input [7:0] d,
+                 output wor [3:0] x, output wand [3:0] y, output wire [7:0] seen);
+        assign x = a, x = b, y = a, y = b;
+        Source src(d, {x, y}, seen);
+      endmodule
+      module Top;
+        reg [3:0] a, b;
+        reg [7:0] d;
+        wire [3:0] x, y;
+        wire [7:0] seen;
+        Bus bus(a, b, d, x, y, seen);
+        initial begin
+          a = 9; b = 12; d = 8'h3e;
+          #1 $display("%b %b %b", x, y, seen);
+          a = 5; b = 7; d = 8'h25;
+          #1 $display("%b %b %b", x, y, seen);
+        end
+      endmodule"#;
+    for state in [false, true] {
+        assert_eq!(
+            display(source, state),
+            ["1111 1000 11111000", "0111 0101 01110101"]
+        );
+    }
+}
+
+#[test]
+fn shared_wired_outputs_preserve_unknown_and_floating_bits() {
+    let source = r#"`timescale 1ns/1ns
+      module Source(output wire [3:0] pin);
+        assign pin = 4'b0x1z;
+      endmodule
+      module Top;
+        trior [3:0] a;
+        triand [3:0] b;
+        Source first(a), second(b);
+        assign a = 4'b11xz, b = 4'b11xz;
+        initial #1 $display("%b %b %b %b", a, b, first.pin, second.pin);
+      endmodule"#;
+    assert_eq!(display(source, true), ["111z 0xxz 111z 0xxz"]);
+}
+
+#[test]
+fn shared_wired_outputs_apply_strength_before_wired_logic() {
+    let source = r#"`timescale 1ns/1ns
+      module Source(output wire a, b);
+        assign (weak0, weak1) a = 0, b = 1;
+      endmodule
+      module Top;
+        wand a;
+        wor b;
+        Source src(a, b);
+        assign a = 1, b = 0;
+        initial #1 $display("%v %v %v %v", a, b, src.a, src.b);
+      endmodule"#;
+    for state in [false, true] {
+        assert_eq!(display(source, state), ["St1 St0 St1 St0"]);
+    }
+}
+
+#[test]
 fn shared_wire_port_resolves_child_strength_per_instance() {
     let source = r#"`timescale 1ns/1ns
       module Source(input wire d, output wire y);

@@ -178,7 +178,7 @@ fn interface_port_writes<'a, 'm>(
 /// Connections that affect the lowering of a local continuous driver.
 #[derive(Default)]
 pub(crate) struct PortDrivers {
-    pub(super) shared: HashSet<(ModuleId, SourceVarId)>,
+    pub(super) shared: HashMap<(ModuleId, SourceVarId), sv::ast::NetResolution>,
     /// Child outputs driving other bits of a locally driven vector.
     pub(super) disjoint: HashMap<(ModuleId, SourceVarId), Vec<BitAccess>>,
 }
