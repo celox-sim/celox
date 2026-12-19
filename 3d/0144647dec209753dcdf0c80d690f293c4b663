@@ -1,0 +1,1 @@
+PR #6526 failed its WASI build because PassOptions was unused with native workers compiled out. Keep the single-worker WASM path and type-check the native branch on all targets.
