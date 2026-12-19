@@ -15,6 +15,50 @@ fn simulation(source: &str) -> crate::Simulation<InterpBackend> {
 }
 
 #[test]
+fn direct_two_state_starts_with_zero_before_array_writes() {
+    let source = "`timescale 1ns/1ns
+        module tb;
+            logic [64:0] mem[0:256];
+            logic [7:0] init=8'hax;
+            wire [64:0] first=mem[0], last=mem[256];
+            logic [7:0] before_write;
+            initial begin
+              #2; before_write = mem[256][7:0];
+              mem[256][7:0] = init | 8'h05;
+              #2; $finish;
+            end
+        endmodule";
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(source, std::path::Path::new("two-state.sv"))],
+        "tb",
+    )
+    .four_state(false)
+    .build_interpreter()
+    .unwrap();
+    sim.run_until(1).unwrap();
+    let saved = sim.checkpoint().unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            sim.get_four_state(sim.signal("last")),
+            (0u8.into(), 0u8.into())
+        );
+        assert_eq!(
+            sim.get_four_state(sim.signal("init")),
+            (0xa0u8.into(), 0u8.into())
+        );
+        sim.run_until(3).unwrap();
+        for (name, expected) in [("first", 0u8), ("last", 0xa5), ("before_write", 0)] {
+            assert_eq!(
+                sim.get_four_state(sim.signal(name)),
+                (expected.into(), 0u8.into()),
+                "{name}"
+            );
+        }
+        sim.restore(&saved).unwrap();
+    }
+}
+
+#[test]
 fn direct_resident_x_preserves_strided_defaults_and_partial_writes() {
     let mut sim = simulation(
         "`timescale 1ns/1ns

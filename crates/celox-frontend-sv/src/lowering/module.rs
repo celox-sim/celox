@@ -115,12 +115,12 @@ pub(super) fn is_structure_parent(ty: &sv::ir::Type) -> bool {
     ty.structure_identity().is_some() && ty.unpacked_ranges().is_empty()
 }
 
-// Direct four-state images already start each variable (including
-// every strided element of a memory) with both planes set to X. Avoid
-// constructing and applying three memory-sized integers for that case.
-// Nets start at Z and a union can inherit a two-state member's default.
-fn needs_default(variable: &SvVariable, net: bool, initialized_x: bool) -> bool {
-    net || variable.union_default.is_some() || (!initialized_x && variable.is_4state)
+// A direct image starts each variable, including every strided element,
+// at its implicit value: X for four-state logic, zero in two-state
+// storage. Do not expand an entire memory into three integers for that
+// value. Nets start at Z and a union can inherit a member's default.
+fn needs_default(variable: &SvVariable, net: bool, direct_image: bool) -> bool {
+    net || variable.union_default.is_some() || (!direct_image && variable.is_4state)
 }
 
 pub(super) fn declare_variables(
@@ -128,7 +128,7 @@ pub(super) fn declare_variables(
     constants: &HashMap<String, i128>,
     parameter_types: &HashMap<String, (usize, bool)>,
     reflected_paths: &HashMap<String, sv::InterfaceMemberPath>,
-    initialized_x: bool,
+    direct_image: bool,
     warnings: &mut Vec<crate::warning::PendingWarning>,
 ) -> Result<Declarations, sv::AnalyzerError> {
     let mut package_variables = Vec::new();
@@ -209,7 +209,7 @@ pub(super) fn declare_variables(
                 },
             });
         } else if port.direction() != sv::ir::PortDirection::Ref
-            && needs_default(&variable, port.is_net(), initialized_x)
+            && needs_default(&variable, port.is_net(), direct_image)
         {
             let written_mask = (BigUint::from(1u8) << type_info.width) - BigUint::from(1u8);
             let (value, mask) = if port.is_net() {
@@ -272,7 +272,7 @@ pub(super) fn declare_variables(
         name_to_id.insert(signal.name().to_string(), id);
         // The package's object, or the other instance's, has its own
         // default value.
-        if needs_default(&variable, signal.is_net(), initialized_x)
+        if needs_default(&variable, signal.is_net(), direct_image)
             && signal.package_variable().is_none()
             && signal.hierarchical().is_none()
         {

@@ -1214,6 +1214,25 @@ mod tests {
     }
 
     #[test]
+    fn direct_two_state_omits_implicit_memory_defaults_before_scheduling() {
+        let ir = sv::analyze_source(
+            "module tb(output logic [7:0] q);
+               logic [64:0] mem [0:256];
+               wire [8:0] floating;
+               initial begin #2; mem[256][7:0]=8'h35; end
+            endmodule",
+            Path::new("defaults.sv"),
+        )
+        .unwrap();
+        let p = direct::lower(&ir.modules()[0], false, Interpretation::Timed).unwrap();
+        let mem = signal(&p, "mem");
+        let q = signal(&p, "q");
+        let net = signal(&p, "floating");
+        assert!(p.initial.iter().all(|v| v.address != mem && v.address != q));
+        assert!(p.initial.iter().any(|v| v.address == net));
+    }
+
+    #[test]
     fn direct_resident_x_omits_only_implicit_variables() {
         let p = plan(
             "module tb;

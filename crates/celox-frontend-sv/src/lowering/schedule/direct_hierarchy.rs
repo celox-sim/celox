@@ -151,7 +151,7 @@ impl Hierarchy<'_> {
                 &constants,
                 &parameter_types,
                 &HashMap::default(),
-                self.four_state,
+                true,
                 &mut Vec::new(),
             )
             .ok()?;
