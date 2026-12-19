@@ -86,7 +86,7 @@ pub(in crate::backend::interp) struct Cache {
     previous: Vec<u64>,
     runs: Vec<std::ops::Range<usize>>,
     listeners: Vec<Listener>,
-    indexed_feedback: Vec<bool>,
+    indexed_feedback: Vec<Option<FeedbackOutputs>>,
     memory_reads: HashMap<usize, MemoryRead>,
 }
 
@@ -522,6 +522,24 @@ struct Listener {
     statements: u64,
 }
 
+struct FeedbackOutputs {
+    outputs: std::ops::Range<usize>,
+    readers: Readers,
+}
+
+// Publish each affected word before clearing the converged members.
+// A word can also contain a preceding, downstream or clock driver.
+fn retire(words: &mut [u64], range: std::ops::Range<usize>) {
+    let mut i = range.start;
+    while i < range.end {
+        let lo = i % 64;
+        let n = (range.end - i).min(64 - lo);
+        let mask = (u64::MAX >> (64 - n)) << lo;
+        words[i / 64] &= !mask;
+        i += n;
+    }
+}
+
 struct Entry {
     outputs: std::ops::Range<usize>,
     self_read: bool,
@@ -812,7 +830,25 @@ impl Cache {
                     }
                     writes.iter().all(|&slot| !observer.observed(slot))
                 });
-                reusable && hidden_disjoint(&body[group.range.clone()], &hidden)
+                if !reusable || !hidden_disjoint(&body[group.range.clone()], &hidden) {
+                    return None;
+                }
+                // Entries already list physical words including both
+                // planes. Multiple members can share a word or rewrite
+                // the same destination before reaching a fixed point.
+                let mut words = Vec::new();
+                for entry in cache.entries[group.range.clone()].iter().flatten() {
+                    words.extend_from_slice(&cache.outputs[entry.outputs.clone()]);
+                }
+                words.sort_unstable();
+                words.dedup();
+                let start = cache.outputs.len();
+                cache.outputs.extend(words);
+                let end = cache.outputs.len();
+                Some(FeedbackOutputs {
+                    outputs: start..end,
+                    readers: Readers::default(),
+                })
             })
             .collect();
         #[cfg(target_endian = "little")]
@@ -922,6 +958,15 @@ impl Cache {
         if cache.words.len() >= 256 {
             let entries = (cache.words.len() / 8).min(1024).next_power_of_two();
             program.cache.recent_writes = vec![WriteRange::default(); entries];
+        }
+        for (group, info) in program
+            .feedback
+            .iter()
+            .zip(&mut program.cache.indexed_feedback)
+        {
+            if let Some(info) = info {
+                info.readers = waits.bind_group(group.range.clone());
+            }
         }
         program.cache.waits = waits;
         program.cache.domains = domains;
@@ -1202,7 +1247,9 @@ impl Cache {
     }
 
     pub(super) fn indexed_group(&self, index: usize) -> bool {
-        self.indexed_feedback.get(index).copied().unwrap_or(false)
+        self.indexed_feedback
+            .get(index)
+            .is_some_and(Option::is_some)
     }
 
     // The dependency index tracks external writes to a destination
@@ -1223,17 +1270,16 @@ impl Cache {
 
     pub(super) fn completed_group(
         &mut self,
+        id: usize,
         range: std::ops::Range<usize>,
-        backend: &mut InterpBackend,
+        backend: &InterpBackend,
     ) {
-        // Publish only the converged image. A later writer outside the
-        // component can still schedule it again on the following pass.
-        for index in range.clone() {
-            self.completed(index, backend);
-        }
-        for index in range {
-            self.pending[index / 64] &= !(1u64 << (index % 64));
-        }
+        let group = self.indexed_feedback[id]
+            .as_ref()
+            .expect("indexed component");
+        self.waits.record(group.readers);
+        self.observe_outputs(group.outputs.clone(), &backend.memory);
+        retire(&mut self.pending, range);
     }
 
     #[inline]
@@ -2003,6 +2049,21 @@ mod tests {
                     }
                     assert_eq!(cache.feedback_mask(range, 8), bits);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn completing_feedback_preserves_neighboring_pending_drivers() {
+        for start in 0..64 {
+            for len in [1, 2, 63, 64, 65, 129, 192, 512] {
+                let mut words = [u64::MAX; 10];
+                let mut expected = words;
+                for i in start..start + len {
+                    expected[i / 64] &= !(1u64 << (i % 64));
+                }
+                retire(&mut words, start..start + len);
+                assert_eq!(words, expected);
             }
         }
     }

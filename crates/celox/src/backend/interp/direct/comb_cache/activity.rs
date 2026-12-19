@@ -228,6 +228,28 @@ impl Activity {
                 }
             }
         }
+        self.finish_blocks(start)
+    }
+
+    pub(super) fn bind_group(&mut self, range: std::ops::Range<usize>) -> Readers {
+        if self.drivers.is_empty() {
+            return Readers::default();
+        }
+        let drivers = &self.drivers[range];
+        if drivers.iter().any(|r| r.0 == Readers::ALL.0) {
+            return Readers::ALL;
+        }
+        let start = self.blocks.len();
+        for r in drivers {
+            if r.0 != 0 {
+                self.blocks
+                    .extend_from_within(self.readers[r.0 - 1].clone());
+            }
+        }
+        self.finish_blocks(start)
+    }
+
+    fn finish_blocks(&mut self, start: usize) -> Readers {
         if self.blocks.len() == start {
             return Readers::default();
         }
@@ -304,5 +326,28 @@ impl Activity {
             *dst |= std::mem::take(src);
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod group_tests {
+    use super::*;
+    #[test]
+    fn feedback_readers_cover_each_driver_and_conservative_wakeups() {
+        let mut activity = Activity {
+            drivers: vec![Readers(0), Readers(1), Readers(0), Readers(2), Readers::ALL],
+            blocks: vec![(0, 1), (1, 3), (0, 2), (1, 7)],
+            readers: vec![0..2, 2..4],
+            pending: vec![0, 0],
+            ..Default::default()
+        };
+        let group = activity.bind_group(1..4);
+        activity.record(group);
+        assert_eq!(activity.pending, [3, 7]);
+        let all = activity.bind_group(2..5);
+        activity.record(all);
+        assert_eq!(activity.pending, [u64::MAX, u64::MAX]);
+        let none = Activity::default().bind_group(2..5);
+        assert_eq!(none.0, 0);
     }
 }
