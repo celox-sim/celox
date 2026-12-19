@@ -424,6 +424,9 @@ fn main() {
             };
             suite = survey::Corpus::Mc(year, dir.into(), manifest);
             survey = true;
+        } else if arg == "--sv-adversarial" {
+            suite = survey::Corpus::Adversarial;
+            survey = true;
         } else if arg == "--sv-transactions" {
             suite = survey::Corpus::Transactions;
             survey = true;
