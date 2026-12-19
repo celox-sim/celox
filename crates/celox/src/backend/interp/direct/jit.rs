@@ -1171,6 +1171,123 @@ impl Compiler<'_> {
         result
     }
 
+    // Keep the JIT unit bounded even for a wide exponent. The loop shifts
+    // out one bit per trip and multiplies at the result width, so no
+    // intermediate can grow with the numeric value of the exponent.
+    fn power(&mut self, base: &Expr, exp: &Expr, eager: bool) -> Option<RegisterId> {
+        let w = base.width;
+        let n = exp.width;
+        if n == 0 || n > 4096 {
+            return None;
+        }
+        if let (Op::Const(a, m), Op::Const(b, q)) = (&base.op, &exp.op)
+            && m.is_zero()
+            && q.is_zero()
+            && !(exp.signed && b.bit(n as u64 - 1))
+        {
+            let r = self.reg(w, false);
+            let value = a.modpow(b, &(BigUint::from(1u8) << w));
+            self.b.emit(I::Imm(r, SIRValue::new(value)));
+            return Some(r);
+        }
+        let left = self.value(base, eager)?;
+        let right = self.value(exp, eager)?;
+        let a = self.branch_bits(left);
+        let b = self.branch_bits(right);
+        let zero = self.reg(w, false);
+        let one = self.reg(w, false);
+        let empty = self.reg(n, false);
+        self.b.emit(I::Imm(zero, SIRValue::new(0u8)));
+        self.b.emit(I::Imm(one, SIRValue::new(1u8)));
+        self.b.emit(I::Imm(empty, SIRValue::new(0u8)));
+        let unknown = if self.layout.four_state {
+            let x = self.reg(w, true);
+            let mask = low_mask(w);
+            self.b
+                .emit(I::Imm(x, SIRValue::new_four_state(mask.clone(), mask)));
+            x
+        } else {
+            zero
+        };
+        let mut initial = b;
+        let mut start = one;
+        if exp.signed {
+            // Negative powers truncate to zero except for 0 and ±1.
+            let negative = self.reg(1, false);
+            self.b.emit(I::Slice(negative, b, n - 1, 1));
+            let nonnegative = self.reg(n, false);
+            self.b.emit(I::Mux(nonnegative, negative, empty, b));
+            initial = nonnegative;
+            let mut value = zero;
+            if base.signed {
+                let all = self.reg(w, false);
+                self.b.emit(I::Imm(all, SIRValue::new(low_mask(w))));
+                let odd = self.reg(1, false);
+                self.b.emit(I::Slice(odd, b, 0, 1));
+                let parity = self.reg(w, false);
+                self.b.emit(I::Mux(parity, odd, all, one));
+                let negative_one = self.reg(1, false);
+                self.b.emit(I::Binary(negative_one, a, BinaryOp::Eq, all));
+                value = self.reg(w, false);
+                self.b.emit(I::Mux(value, negative_one, parity, zero));
+            }
+            for (base, result) in [(one, one), (zero, unknown)] {
+                let test = self.reg(1, false);
+                let select = self.reg(w, true);
+                self.b.emit(I::Binary(test, a, BinaryOp::Eq, base));
+                self.b.emit(I::Mux(select, test, result, value));
+                value = select;
+            }
+            start = self.reg(w, true);
+            self.b.emit(I::Mux(start, negative, value, one));
+        }
+        let acc = self.reg(w, exp.signed);
+        let factor = self.reg(w, false);
+        let count = self.reg(n, false);
+        let head = self.b.new_block_with(vec![acc, factor, count]);
+        let body = self.b.new_block();
+        let end = self.b.new_block();
+        self.b.seal_block(Term::Jump(head, vec![start, a, initial]));
+        self.b.switch_to_block(head);
+        let more = self.reg(1, false);
+        self.b.emit(I::Binary(more, count, BinaryOp::NeCase, empty));
+        self.b.seal_block(Term::Branch {
+            cond: more,
+            true_block: (body, vec![]),
+            false_block: (end, vec![]),
+        });
+        self.b.switch_to_block(body);
+        let bit = self.reg(1, false);
+        let product = self.reg(w, exp.signed);
+        let next = self.reg(w, exp.signed);
+        let square = self.reg(w, false);
+        let rest = self.reg(n, false);
+        let shift = self.reg(1, false);
+        self.b.emit(I::Slice(bit, count, 0, 1));
+        self.b.emit(I::Binary(product, acc, BinaryOp::Mul, factor));
+        self.b.emit(I::Mux(next, bit, product, acc));
+        self.b
+            .emit(I::Binary(square, factor, BinaryOp::Mul, factor));
+        self.b.emit(I::Imm(shift, SIRValue::new(1u8)));
+        self.b.emit(I::Binary(rest, count, BinaryOp::Shr, shift));
+        self.b
+            .seal_block(Term::Jump(head, vec![next, square, rest]));
+        self.b.switch_to_block(end);
+        if left == a && right == b {
+            return Some(acc);
+        }
+        // Even X**0 and 1**Z are all X. Check both complete operands.
+        let first = self.reg(1, false);
+        let second = self.reg(1, false);
+        let known = self.reg(1, false);
+        let result = self.reg(w, true);
+        self.b.emit(I::Binary(first, left, BinaryOp::EqCase, a));
+        self.b.emit(I::Binary(second, right, BinaryOp::EqCase, b));
+        self.b.emit(I::Binary(known, first, BinaryOp::And, second));
+        self.b.emit(I::Mux(result, known, acc, unknown));
+        Some(result)
+    }
+
     fn expr(&mut self, e: &Expr) -> Option<RegisterId> {
         self.value(e, false)
     }
@@ -1208,6 +1325,11 @@ impl Compiler<'_> {
         if let Op::Invoke(call) = &e.op {
             let result = self.invoke(call, eager)?;
             return (self.b.register(&result).width() == w).then_some(result);
+        }
+        if let Op::Power(base, exp) = &e.op
+            && base.width == w
+        {
+            return self.power(base, exp, eager);
         }
         if let Op::Read(i) = e.op {
             let a = self.source.addresses[i];
