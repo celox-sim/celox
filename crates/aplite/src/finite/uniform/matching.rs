@@ -1,0 +1,428 @@
+//! Count injective assignments with overlapping domains. A projected
+//! control bit can select two disjoint families of assignments.
+use super::*;
+
+pub(super) struct Matching {
+    width: u32,
+    names: Vec<String>,
+    visible: usize,
+    selector: Option<String>,
+    branches: Vec<Branch>,
+    pub(super) total: BigUint,
+}
+
+struct Branch {
+    domains: Vec<u16>,
+    // Empty for a branch of independent unary constraints.
+    suffix: Vec<u64>,
+    total: u128,
+}
+
+const UNSEEN: u64 = u64::MAX;
+
+fn bits(mut mask: u16) -> impl Iterator<Item = u16> {
+    std::iter::from_fn(move || {
+        if mask == 0 {
+            return None;
+        }
+        let bit = mask.isolate_lowest_one();
+        mask ^= bit;
+        Some(bit)
+    })
+}
+
+// Visible rows come first. Below the projection boundary, all completions
+// of one prefix together contribute either zero or one, never their sum.
+fn count(
+    domains: &[u16],
+    visible: usize,
+    used: u16,
+    suffix: &mut [u64],
+    b: &mut Budget,
+) -> Res<u64> {
+    let slot = used as usize;
+    if suffix[slot] != UNSEEN {
+        return Ok(suffix[slot]);
+    }
+    let i = used.count_ones() as usize;
+    let mut ways = 0;
+    if i == domains.len() {
+        ways = 1;
+    } else {
+        let available = domains[i] & !used;
+        b.tick(1 + u64::from(available.count_ones()))?;
+        for bit in bits(available) {
+            ways += count(domains, visible, used | bit, suffix, b)?;
+            if i >= visible && ways != 0 {
+                break;
+            }
+        }
+    }
+    // At most 16! injections, strictly below the sentinel.
+    suffix[slot] = ways;
+    Ok(ways)
+}
+
+impl Branch {
+    fn parse(
+        formula: &Term,
+        names: &[String],
+        width: u32,
+        visible: usize,
+        guarded: bool,
+        b: &mut Budget,
+    ) -> Res<Option<(Self, bool)>> {
+        let n = names.len();
+        let mut pairs = HashSet::new();
+        let mut unary = Vec::new();
+        let mut pending = vec![formula];
+        let mut seen = HashSet::new();
+        while let Some(t) = pending.pop() {
+            b.tick(1)?;
+            if !seen.insert(t) {
+                continue;
+            }
+            let t = functional::predicate(t, b)?;
+            match (t.0.op.as_str(), t.0.args.as_slice()) {
+                ("and", [x, y]) => {
+                    pending.extend([x, y]);
+                    continue;
+                }
+                ("true", []) => continue,
+                ("not", [eq]) if eq.0.op == "=" => {
+                    let [x, y] = eq.0.args.as_slice() else {
+                        return Ok(None);
+                    };
+                    let index = |x: &Term| {
+                        names
+                            .iter()
+                            .position(|name| x.0.op.strip_prefix('@') == Some(name))
+                    };
+                    if let (Some(i), Some(j)) = (index(x), index(y))
+                        && i != j
+                    {
+                        pairs.insert((i.min(j), i.max(j)));
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+            unary.push(t);
+        }
+        let independent = pairs.is_empty();
+        if pairs.len() != n * (n - 1) / 2 && !(guarded && independent) {
+            return Ok(None);
+        }
+        let mut domains = vec![mask(1 << width) as u16; n];
+        for term in unary {
+            // Accept an arbitrary predicate on exactly one word. In
+            // particular a slice test need not exclude a contiguous range.
+            let mut stack = vec![term];
+            let mut visited = HashSet::new();
+            let mut source = None;
+            while let Some(t) = stack.pop() {
+                b.tick(1)?;
+                if !visited.insert(t) {
+                    continue;
+                }
+                if let Some(name) = t.0.op.strip_prefix('@') {
+                    if source.replace(name).is_some_and(|prev| prev != name) {
+                        return Ok(None);
+                    }
+                }
+                stack.extend(&t.0.args);
+            }
+            let Some(i) = names.iter().position(|name| Some(name.as_str()) == source) else {
+                return Ok(None);
+            };
+            for bit in bits(domains[i]) {
+                let value = u64::from(bit.trailing_zeros());
+                let inputs = BTreeMap::from([(names[i].clone(), Scalar::Bv { width, value })]);
+                if !evaluate(term, &inputs, &mut HashMap::new(), b, 0)?.boolean() {
+                    domains[i] ^= bit;
+                }
+            }
+        }
+        let total = if domains.contains(&0) {
+            0
+        } else {
+            // Even 16 independent 4-bit words fit in u128.
+            domains[..visible]
+                .iter()
+                .map(|d| u128::from(d.count_ones()))
+                .product()
+        };
+        Ok(Some((
+            Self {
+                domains,
+                suffix: Vec::new(),
+                total,
+            },
+            !independent,
+        )))
+    }
+}
+
+impl Matching {
+    pub(super) fn new(
+        formula: &Term,
+        inputs: &[Input],
+        selected: &HashSet<&str>,
+        b: &mut Budget,
+    ) -> Res<Option<Self>> {
+        if !(2..=17).contains(&inputs.len())
+            || inputs.iter().any(|x| !matches!(x.sort, Sort::Bv(1..=4)))
+        {
+            return Ok(None);
+        }
+        let root = functional::predicate(formula, b)?;
+        let (selector, terms) =
+            if let ("ite", [guard, yes, no]) = (root.0.op.as_str(), root.0.args.as_slice()) {
+                let Some((key, val)) = functional::equation(guard, b)? else {
+                    return Ok(None);
+                };
+                let Some(name) = key.0.op.strip_prefix('@') else {
+                    return Ok(None);
+                };
+                let Op::Word(v) = operation(val)? else {
+                    return Ok(None);
+                };
+                if key.0.sort != Sort::Bv(1) || !selected.contains(name) {
+                    return Ok(None);
+                }
+                // A hidden selector could give the same tuple two ranks.
+                (
+                    Some(name.to_owned()),
+                    if v == 1 { vec![no, yes] } else { vec![yes, no] },
+                )
+            } else {
+                (None, vec![root])
+            };
+        let mut rows: Vec<_> = inputs
+            .iter()
+            .filter(|x| Some(&x.name) != selector.as_ref())
+            .collect();
+        let Sort::Bv(width) = rows[0].sort else {
+            return Ok(None);
+        };
+        if rows.len() < 2
+            || rows.len() > (1 << width)
+            || rows.iter().any(|r| r.sort != Sort::Bv(width))
+        {
+            return Ok(None);
+        }
+        let slots = 1usize << (1 << width);
+
+        rows.sort_by_key(|r| !selected.contains(r.name.as_str()));
+        let visible = selected.len() - usize::from(selector.is_some());
+        let names: Vec<_> = rows.into_iter().map(|r| r.name.clone()).collect();
+        let mut branches = Vec::new();
+        let mut nodes = 0;
+        for term in terms {
+            let Some((mut branch, injective)) =
+                Branch::parse(term, &names, width, visible, selector.is_some(), b)?
+            else {
+                return Ok(None);
+            };
+            if injective {
+                nodes += slots;
+                if nodes > b.limits.max_terms || nodes + 2 > b.limits.max_clauses {
+                    return Ok(None);
+                }
+                b.tick(slots as u64)?;
+                branch.suffix = vec![UNSEEN; slots];
+            }
+            branches.push(branch);
+        }
+        if branches.iter().all(|br| br.suffix.is_empty()) {
+            return Ok(None);
+        }
+        let mut total = BigUint::ZERO;
+        for branch in &mut branches {
+            if !branch.suffix.is_empty() {
+                branch.total =
+                    u128::from(count(&branch.domains, visible, 0, &mut branch.suffix, b)?);
+            }
+            total += branch.total;
+        }
+        Ok(Some(Self {
+            width,
+            names,
+            visible,
+            selector,
+            branches,
+            total,
+        }))
+    }
+
+    pub(super) fn storage(&self) -> (usize, usize) {
+        let nodes = self
+            .branches
+            .iter()
+            .map(|br| br.suffix.len())
+            .sum::<usize>();
+        (nodes, nodes + self.total.bits().div_ceil(64) as usize)
+    }
+
+    pub(super) fn unrank(&self, rank: &BigUint) -> BTreeMap<String, Scalar> {
+        let mut rank = u128::try_from(rank).expect("at most 65 bits");
+        let mut model = BTreeMap::new();
+        let index = usize::from(rank >= self.branches[0].total);
+        if index == 1 {
+            rank -= self.branches[0].total;
+        }
+        if let Some(name) = &self.selector {
+            model.insert(
+                name.clone(),
+                Scalar::Bv {
+                    width: 1,
+                    value: index as u64,
+                },
+            );
+        }
+        let branch = &self.branches[index];
+        let mut used = 0u16;
+        for (i, name) in self.names.iter().enumerate() {
+            let domain = branch.domains[i];
+            let bit = if branch.suffix.is_empty() {
+                let size = u128::from(domain.count_ones());
+                let digit = if i < self.visible { rank % size } else { 0 };
+                rank /= size;
+                bits(domain).nth(digit as usize).unwrap()
+            } else {
+                // For a hidden row this stops at the same first witness
+                // as count(), before any unvisited suffix.
+                let bit = bits(domain & !used)
+                    .find(|bit| {
+                        let ways = branch.suffix[(used | bit) as usize];
+                        debug_assert_ne!(ways, UNSEEN);
+                        if rank < u128::from(ways) {
+                            return true;
+                        }
+                        rank -= u128::from(ways);
+                        false
+                    })
+                    .expect("valid matching rank");
+                used |= bit;
+                bit
+            };
+            model.insert(
+                name.clone(),
+                Scalar::Bv {
+                    width: self.width,
+                    value: u64::from(bit.trailing_zeros()),
+                },
+            );
+        }
+        model
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{and, boolv, bv, eq, ite, node, not, var};
+
+    #[test]
+    fn every_projected_rank_matches_brute_force() {
+        let vars = ["a", "b", "c"].map(|s| var(s.into(), Sort::Bv(2)));
+        let enable = var("switch".into(), Sort::Bv(1));
+        let mut active = boolv(true);
+        for (i, x) in vars.iter().enumerate() {
+            for y in &vars[..i] {
+                active = and(active, not(eq(x.clone(), y.clone())));
+            }
+            active = and(active, not(eq(x.clone(), bv(2, i as u64))));
+        }
+        let low = node(Sort::Bv(1), "(_ extract 0 0)", vec![vars[1].clone()]);
+        active = and(active, eq(low, bv(1, 0)));
+        let idle = eq(vars[0].clone(), bv(2, 0));
+        let choice = ite(eq(enable.clone(), bv(1, 0)), active.clone(), idle);
+        let wrapped = not(eq(ite(choice, bv(1, 1), bv(1, 0)), bv(1, 0)));
+        // The switch may be hidden. Then the two sets can overlap, so
+        // adding their projected counts would be unsound.
+        for (formula, guarded) in [(&active, false), (&wrapped, true)] {
+            for mask in 0..if guarded { 16 } else { 8 } {
+                let fields = [
+                    vars[0].clone(),
+                    vars[1].clone(),
+                    vars[2].clone(),
+                    enable.clone(),
+                ];
+                let projection: Env = fields
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| mask & (1 << i) != 0)
+                    .map(|(i, x)| (format!("out{i}"), x.clone()))
+                    .collect();
+                let sampler = UniformSampler::new(formula, &projection, Limits::default()).unwrap();
+                assert_eq!(
+                    matches!(sampler.plan.as_ref(), Plan::Matching(_)),
+                    !guarded || mask & 8 != 0
+                );
+                let mut expected = HashSet::new();
+                for code in 0..128u64 {
+                    let [a, b, c, s] = [code & 3, (code >> 2) & 3, (code >> 4) & 3, code >> 6];
+                    let valid = if guarded && s == 1 {
+                        a == 0
+                    } else {
+                        a != 0 && b % 2 == 0 && c != 2 && a != b && b != c && c != a
+                    };
+                    if valid {
+                        expected.insert(
+                            [a, b, c, s]
+                                .into_iter()
+                                .enumerate()
+                                .filter(|(i, _)| mask & (1 << i) != 0)
+                                .map(|(_, x)| x)
+                                .collect::<Vec<_>>(),
+                        );
+                    }
+                }
+                assert_eq!(sampler.count(), &BigUint::from(expected.len()));
+                for i in 0..expected.len() {
+                    let m = sampler.model_at(&i.into()).unwrap();
+                    assert!(m.original_formula_validated);
+                    assert!(
+                        expected.remove(
+                            &m.context_values
+                                .values()
+                                .map(Scalar::word)
+                                .collect::<Vec<_>>()
+                        )
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reject_incomplete_graphs_and_respect_table_limit() {
+        let [x, y, z] = ["x", "y", "z"].map(|s| var(s.into(), Sort::Bv(3)));
+        let vars = Env::from([
+            ("a".into(), x.clone()),
+            ("b".into(), y.clone()),
+            ("c".into(), z.clone()),
+        ]);
+        let neq = |a: &Term, b: &Term| not(eq(a.clone(), b.clone()));
+        let partial = and(neq(&x, &y), neq(&y, &z));
+        let full = and(partial.clone(), neq(&x, &z));
+        let full = and(full, and(neq(&x, &bv(3, 0)), neq(&y, &bv(3, 1))));
+        let cross = and(full.clone(), node(Sort::Bool, "bvult", vec![x, z]));
+        for (f, terms) in [(&partial, 1000), (&cross, 1000), (&full, 255), (&full, 256)] {
+            let sampler = UniformSampler::new(
+                f,
+                &vars,
+                Limits {
+                    max_terms: terms,
+                    ..Limits::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                matches!(sampler.plan.as_ref(), Plan::Matching(_)),
+                terms == 256
+            );
+        }
+    }
+}

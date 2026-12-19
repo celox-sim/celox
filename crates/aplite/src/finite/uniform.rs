@@ -10,6 +10,7 @@ mod diagram;
 mod distinct;
 mod dpll;
 mod functional;
+mod matching;
 mod modular;
 mod probe;
 mod replay;
@@ -30,6 +31,7 @@ enum Plan {
     Distinct(distinct::Distinct),
     Dpll(dpll::Dpll),
     Buckets(Box<diagram::Buckets>),
+    Matching(Box<matching::Matching>),
     Modular(modular::Product),
     Sum(sum::Sum),
     Product {
@@ -235,6 +237,7 @@ impl Plan {
         match self {
             Self::Bits { diagram, .. } => &diagram.total,
             Self::Distinct(distinct) => &distinct.total,
+            Self::Matching(m) => &m.total,
             Self::Modular(product) => &product.total,
             Self::Sum(sum) => &sum.total,
             Self::Dpll(tree) => tree.count(),
@@ -308,6 +311,9 @@ impl Plan {
             if let Some(distinct) = distinct::Distinct::new(formula, projection, budget)? {
                 return Ok(Self::Distinct(distinct));
             }
+            if let Some(m) = matching::Matching::new(formula, &inputs, selected, budget)? {
+                return Ok(Self::Matching(Box::new(m)));
+            }
             if inputs.len() == 2
                 && let Some(product) =
                     modular::Product::new(formula, projection.len(), selected, budget)?
@@ -360,6 +366,7 @@ impl Plan {
                 return model;
             }
             Self::Distinct(distinct) => return distinct.unrank(rank),
+            Self::Matching(m) => return m.unrank(rank),
             Self::Modular(product) => return product.unrank(rank),
             Self::Sum(sum) => return sum.unrank(rank),
             Self::Dpll(tree) => return tree.unrank(rank),
