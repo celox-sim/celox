@@ -33,6 +33,105 @@ fn saved() -> StateFile {
     bytes(&sim.save_state().unwrap())
 }
 #[test]
+fn suspended_memory_dumps_preserve_the_frame_across_backends() {
+    suspended_dump("", "");
+}
+
+#[test]
+fn forked_memory_dumps_preserve_the_frame_across_backends() {
+    suspended_dump("fork begin", "end begin #2; end join");
+}
+
+fn suspended_dump(start: &str, finish: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("first.bin");
+    let second = dir.path().join("second.bin");
+    let source = format!(
+        r#"`timescale 1ns/1ns
+module Top;
+  logic [7:0] mem [0:3];
+  initial begin
+    {start}
+    mem[2] = 8'h35;
+    #3;
+    $writememh("{}", mem, 2, 2);
+    mem[2] = 8'h21;
+    #2;
+    $writememb("{}", mem, 2, 2);
+    {finish}
+  end
+endmodule"#,
+        first.to_string_lossy().replace('\\', "/"),
+        second.to_string_lossy().replace('\\', "/")
+    );
+    fn shape(file: &StateFile) -> Vec<(String, u64, bool, celox_runtime::FrameValueKind)> {
+        let activations = &file.schedule.as_ref().unwrap().processes.activations;
+        assert!(!activations.is_empty());
+        let mut slots = activations
+            .iter()
+            .flat_map(|activation| {
+                let args = activation
+                    .private
+                    .iter()
+                    .filter(|(name, _)| name.contains("file_arg"));
+                // Each live fork arm shares the kernel's six-slot layout.
+                assert_eq!(args.clone().count(), 6);
+                args
+            })
+            .map(|(name, v)| (name.clone(), v.width, v.is_4state, v.kind))
+            .collect::<Vec<_>>();
+        slots.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        slots
+    }
+    fn finish_dumps<B: SimBackend>(sim: &mut Simulation<B>, first: &Path, second: &Path) {
+        let checkpoint = sim.checkpoint().unwrap();
+        sim.run_until(2).unwrap();
+        sim.restore(&checkpoint).unwrap();
+        sim.run_until(4).unwrap();
+        assert_eq!(std::fs::read_to_string(first).unwrap(), "35\n");
+        assert!(!second.exists());
+        sim.run_until(6).unwrap();
+        assert_eq!(std::fs::read_to_string(second).unwrap(), "00100001\n");
+        std::fs::remove_file(first).unwrap();
+        std::fs::remove_file(second).unwrap();
+    }
+    for four_state in [true, false] {
+        let build = || {
+            Simulation::from_sv_sources(vec![(&source[..], Path::new("dump.sv"))], "Top")
+                .four_state(four_state)
+        };
+        let mut direct = build().build_interpreter().unwrap();
+        let mut native = build().build_native().unwrap();
+        direct.run_until(1).unwrap();
+        native.run_until(1).unwrap();
+        let interpreted = bytes(&direct.save_state().unwrap());
+        let compiled = bytes(&native.save_state().unwrap());
+        // Each request owns its filename and bounds. The array stays in
+        // design storage. Slot names, widths, masks and kinds must agree.
+        let slots = shape(&interpreted);
+        assert_eq!(slots, shape(&compiled));
+        // Both schedules resolve before the portable restore rejects
+        // external I/O. The host filesystem is never part of a StateFile.
+        for result in [
+            native.load_state(&interpreted),
+            direct.load_state(&compiled),
+        ] {
+            assert!(
+                matches!(
+                    result,
+                    Err(celox::StateError::Checkpoint(
+                        celox::CheckpointError::ExternalSystemTasks
+                    ))
+                ),
+                "{result:?}"
+            );
+        }
+        finish_dumps(&mut direct, &first, &second);
+        finish_dumps(&mut native, &first, &second);
+    }
+}
+
+#[test]
 fn live_children_cross_backend() {
     let file = saved();
     let mut native = Simulation::from_sv_sources(vec![(SOURCE, Path::new("fork.sv"))], "Top")

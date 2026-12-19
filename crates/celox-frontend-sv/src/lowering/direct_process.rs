@@ -1056,6 +1056,43 @@ mod tests {
     }
 
     #[test]
+    fn fixed_memory_dumps_borrow_the_array_at_the_request_site() {
+        let plan = plan(
+            r#"module tb;
+            logic [4:0] words [1023:0];
+            int index;
+            initial begin
+                #1 index=10;
+                words[index]=5'bx1z01;
+                $writememh("hex",words,index,9);
+                #1 $writememb("bin",words,7,index);
+            end
+        endmodule"#,
+        )
+        .unwrap();
+        let memory = signal(&plan, "words");
+        let frame = plan.processes[0].frame.as_ref().unwrap();
+        let mut calls = Vec::new();
+        for site in &frame.requests {
+            if site.kind == celox_design::HostRequestKind::FileIo {
+                calls.push(site.operation);
+                assert_eq!(site.args[1].id, memory);
+                assert_eq!(site.args[1].width, 5 * 1024);
+                for index in [0, 2, 3] {
+                    assert!(frame.private.contains(&site.args[index].id));
+                }
+            }
+        }
+        assert_eq!(calls, [4, 5]);
+        assert!(
+            frame
+                .private
+                .iter()
+                .all(|&slot| plan.variables[slot].metadata.width < 5 * 1024)
+        );
+    }
+
+    #[test]
     fn delay_continuations_and_report_arguments() {
         let plan = plan(
             r#"`timescale 1ns/1ps

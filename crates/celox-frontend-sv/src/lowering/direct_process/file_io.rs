@@ -123,8 +123,8 @@ pub(super) fn execute(
             for arg in args.iter().skip(2) {
                 bounds.push(input(plan, context, process, arg, None)?);
             }
-            let mut array = input(plan, context, process, args.get(1)?, None)?;
-            if let T::WritememContainer(_, width, kind) = task {
+            let array = if let T::WritememContainer(_, width, kind) = task {
+                let mut array = input(plan, context, process, args.get(1)?, None)?;
                 array.value_kind = ValueKind::ObjRef;
                 plan.variables[array.id].metadata.value_kind = ValueKind::ObjRef;
                 strings = match kind {
@@ -142,15 +142,33 @@ pub(super) fn execute(
                     ],
                     sv::ir::MemoryDumpKind::Sequence => vec!["sequence".into(), width.to_string()],
                 };
+                array
             } else {
-                let SystemTaskArg::Expr(SourceExpr::Ident(name)) = &args[1] else {
+                let SystemTaskArg::Expr(expr @ SourceExpr::Ident(name)) = args.get(1)? else {
                     return None;
                 };
                 let (true, left, right, width) = context.file_shape(name)? else {
                     return None;
                 };
                 strings = vec![left.to_string(), right.to_string(), width.to_string()];
-            }
+                // The host snapshots the memory synchronously at this request,
+                // before another process can run. A plain array needs no
+                // extra copy in every suspended frame. Keep the evaluated
+                // filename and bounds in their original private slots.
+                let value = context.expr(expr, None)?;
+                if let Op::Read(id) = value.op {
+                    HostRequestValue {
+                        id,
+                        width: value.width,
+                        signed: value.signed,
+                        is_string: false,
+                        float_precision: None,
+                        value_kind: ValueKind::Bits,
+                    }
+                } else {
+                    input(plan, context, process, &args[1], None)?
+                }
+            };
             values.push(array);
             values.extend(bounds);
             if format == sv::ir::MemoryFormat::Binary {
