@@ -713,6 +713,99 @@ fn memcopy_preserves_nonoverlapping_global_load_gvn() {
 }
 
 #[test]
+fn memory_phis_only_retain_the_nearest_join_for_each_read() {
+    use super::super::gvn::{MemoryBlocks, memory_phis};
+
+    // Many independent bytes pass through a common chain of joins.
+    // Intermediate joins must propagate even with no local or dominated
+    // reads. Only the final join can affect a read in its subtree.
+    let mut frontiers = vec![Vec::new(); 1027];
+    for (i, frontier) in frontiers.iter_mut().enumerate().take(1024).skip(1) {
+        frontier.push(i + 1);
+    }
+    frontiers[1024].push(2);
+    let mut idom = vec![Some(0); frontiers.len()];
+    idom[1025] = Some(1024);
+    idom[1026] = Some(1025);
+    let mut accesses = HashMap::default();
+    for byte in 0..1024 {
+        accesses.insert(
+            GvnMemoryVariable::Byte(BaseReg::SimState, byte),
+            MemoryBlocks {
+                writes: vec![1],
+                reads: vec![1025, 1026],
+            },
+        );
+    }
+    let phis = memory_phis(accesses, &frontiers, &idom);
+    assert_eq!(phis[1024].len(), 1024);
+    assert_eq!(phis.iter().map(Vec::len).sum::<usize>(), 1024);
+}
+
+#[test]
+fn memory_phis_agree_with_unpruned_frontiers_at_every_load() {
+    use super::super::gvn::{MemoryBlocks, memory_phis};
+
+    // A join reached by two different writers and a loop with a
+    // backedge. Adjacent bytes can share their writes but not reads.
+    // Include both a dominating and a shadowing phi on some paths.
+    let frontiers = vec![
+        vec![],
+        vec![3],
+        vec![3],
+        vec![4],
+        vec![],
+        vec![6],
+        vec![4, 8],
+        vec![8],
+        vec![4],
+        vec![],
+        vec![8],
+        vec![],
+    ];
+    let idom = [0, 0, 0, 0, 0, 4, 4, 4, 4, 8, 6, 9];
+    let mut accesses = HashMap::default();
+    for i in 1..=512u32 {
+        let reads = (1..idom.len())
+            .filter(|&b| (b + i as usize).is_multiple_of(3))
+            .collect();
+        let writes = (1..idom.len())
+            .filter(|&b| (i / 4) & (1 << (b - 1)) != 0)
+            .collect();
+        accesses.insert(
+            GvnMemoryVariable::Byte(BaseReg::StackFrame, i64::from(i)),
+            MemoryBlocks { writes, reads },
+        );
+    }
+    let mut expected = vec![HashSet::default(); idom.len()];
+    for (&variable, blocks) in &accesses {
+        let mut placed = HashSet::default();
+        let mut queue = blocks.writes.clone();
+        while let Some(block) = queue.pop() {
+            for &join in &frontiers[block] {
+                if placed.insert(join) {
+                    queue.push(join);
+                }
+            }
+        }
+        for &read in &blocks.reads {
+            let mut ancestor = read;
+            while ancestor != 0 && !placed.contains(&ancestor) {
+                ancestor = idom[ancestor];
+            }
+            if ancestor != 0 {
+                expected[ancestor].insert(variable);
+            }
+        }
+    }
+    let actual = memory_phis(accesses, &frontiers, &idom.map(Some));
+    for (block, expected) in actual.iter().zip(&expected) {
+        assert_eq!(block.len(), expected.len());
+        assert!(block.iter().all(|var| expected.contains(var)));
+    }
+}
+
+#[test]
 fn gvn_write_ordinals_follow_layout_even_when_dominance_order_differs() {
     let mut vregs = VRegAllocator::new();
     for _ in 0..4 {
