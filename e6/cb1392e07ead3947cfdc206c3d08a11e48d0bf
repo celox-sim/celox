@@ -4,3 +4,5 @@ rev 2 (content) 2026-12-19 19:59 UTC — Check only lexical names for disable sh
 rev 1 (initial) 2026-12-19 19:59 UTC
 
 <!-- mergify-revision-data: {"schema_version":1,"pull_number":6496,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"acb94d06a6e6190c8c26607e572aa7a59ba281e0","timestamp_iso":"2026-12-19T19:59:15Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"acb94d06a6e6190c8c26607e572aa7a59ba281e0","new_sha":"e6cb1392e07ead3947cfdc206c3d08a11e48d0bf","timestamp_iso":"2026-12-19T19:59:15Z","reason":"Check only lexical names for disable shadowing. Preserve default actual resolution in the declaring scope per IEEE 1800-2023 16.8 and 16.12, including when a formal shares a module signal name.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/acb94d06a6e6190c8c26607e572aa7a59ba281e0...e6cb1392e07ead3947cfdc206c3d08a11e48d0bf"}]} -->
+
+Restrict loop-local genvar shadowing to the matching generate body, preserving the outer default disable condition in sibling assertions
