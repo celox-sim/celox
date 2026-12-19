@@ -1365,6 +1365,48 @@ impl Compiler<'_> {
         Some(result)
     }
 
+    // The clock stores ticks at global precision. Round at the scope
+    // of the call, then apply the 32-bit truncation of $stime. Splitting
+    // off the remainder avoids overflowing ticks near u64::MAX.
+    fn time_value(&mut self, unit: u64, width: usize) -> Option<RegisterId> {
+        let addr = *self.schema?.time_slots.first()?;
+        if unit == 0 || self.layout.widths[&addr] != 64 {
+            return None;
+        }
+        let ticks = self.load(addr)?;
+        let rounded = if unit == 1 {
+            ticks
+        } else {
+            let divisor = self.reg(64, false);
+            let half = self.reg(64, false);
+            let whole = self.reg(64, false);
+            let remainder = self.reg(64, false);
+            let up = self.reg(1, false);
+            let increment = self.reg(64, false);
+            let result = self.reg(64, false);
+            self.b.emit(I::Imm(divisor, SIRValue::new(unit)));
+            self.b.emit(I::Imm(half, SIRValue::new(unit.div_ceil(2))));
+            self.b
+                .emit(I::Binary(whole, ticks, BinaryOp::DivU, divisor));
+            self.b
+                .emit(I::Binary(remainder, ticks, BinaryOp::RemU, divisor));
+            self.b.emit(I::Binary(up, remainder, BinaryOp::GeU, half));
+            self.b.emit(I::Unary(increment, UnaryOp::Ident, up));
+            self.b
+                .emit(I::Binary(result, whole, BinaryOp::Add, increment));
+            result
+        };
+        match width {
+            64 => Some(rounded),
+            32 => {
+                let r = self.reg(32, false);
+                self.b.emit(I::Slice(r, rounded, 0, 32));
+                Some(r)
+            }
+            _ => None,
+        }
+    }
+
     fn expr(&mut self, e: &Expr) -> Option<RegisterId> {
         self.value(e, false)
     }
@@ -1415,6 +1457,9 @@ impl Compiler<'_> {
             && base.width == w
         {
             return self.power(base, exp, eager);
+        }
+        if let Op::Time(unit) = e.op {
+            return self.time_value(unit, w);
         }
         if let Op::Read(i) = e.op {
             let a = self.source.addresses[i];
