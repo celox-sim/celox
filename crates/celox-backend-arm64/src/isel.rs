@@ -735,7 +735,10 @@ impl<'a> ISelContext<'a> {
 
     /// Whether the given address refers to a 4-state variable.
     fn is_4state_var(&self, addr: &RegionedAbsoluteAddr) -> bool {
+        // A case comparison may need temporary masks in a two-state
+        // unit. Only a four-state image provides a second storage plane.
         self.four_state
+            && self.layout.four_state
             && self
                 .layout
                 .is_4states

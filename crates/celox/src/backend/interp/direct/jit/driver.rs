@@ -38,6 +38,10 @@ impl Expression<'_> {
     // Keep the synchronous compiler bounded. Every expression leaves
     // both words truncated to its declared width, including intermediates.
     fn expression(&mut self, expr: &Expr, depth: usize) -> Option<()> {
+        self.operand(expr, depth, self.four_state)
+    }
+
+    fn operand(&mut self, expr: &Expr, depth: usize, keep_unknown: bool) -> Option<()> {
         let w = expr.width;
         if !(1..=64).contains(&w) || depth > 32 || self.ops.len() >= 256 {
             return None;
@@ -45,12 +49,12 @@ impl Expression<'_> {
         match &expr.op {
             Op::Read(i) if self.signals.get(*i)?.width == w => self.read(*i, w, 0)?,
             Op::ElementOffset(x, ..) if x.width == w && !x.signed => {
-                self.expression(x, depth + 1)?
+                self.operand(x, depth + 1, keep_unknown)?
             }
             Op::Const(v, m) => {
                 // Explicit X/Z operands need the general expression
                 // rules even when storage is two-state.
-                if !self.four_state && !m.is_zero() {
+                if !keep_unknown && !m.is_zero() {
                     return None;
                 }
                 let mask = u64::MAX >> (64 - w);
@@ -58,10 +62,10 @@ impl Expression<'_> {
                     .push(Emit::Constant(v.to_u64()? & mask, m.to_u64()? & mask));
             }
             Op::Slice(a, index) if w == 1 && !index.signed && a.width <= 64 => {
-                self.expression(a, depth + 1)?;
+                self.operand(a, depth + 1, keep_unknown)?;
                 self.ops.push(Emit::Save);
                 self.expression(index, depth + 1)?;
-                if self.four_state {
+                if keep_unknown {
                     self.ops.push(Emit::BitSelect(a.width as u8));
                 } else {
                     // A miss produces zero before the surrounding
@@ -77,7 +81,7 @@ impl Expression<'_> {
                     }
                     self.read(i, w, *bit)?;
                 } else {
-                    self.expression(a, depth + 1)?;
+                    self.operand(a, depth + 1, keep_unknown)?;
                     if *bit != 0 {
                         self.ops.push(Emit::Shift(*bit as u8));
                     }
@@ -85,7 +89,7 @@ impl Expression<'_> {
                 }
             }
             Op::Unary(op, a) => {
-                self.expression(a, depth + 1)?;
+                self.operand(a, depth + 1, keep_unknown)?;
                 match op {
                     // Case comparisons already produce a known result.
                     UnaryOp::ToTwoState
@@ -148,9 +152,9 @@ impl Expression<'_> {
                 }
             }
             Op::Binary(op @ (BinaryOp::Shl | BinaryOp::Shr), a, b) if w == a.width => {
-                self.expression(a, depth + 1)?;
+                self.operand(a, depth + 1, keep_unknown)?;
                 self.ops.push(Emit::Save);
-                self.expression(b, depth + 1)?;
+                self.operand(b, depth + 1, keep_unknown)?;
                 self.ops.push(Emit::LogicalShift {
                     right: *op == BinaryOp::Shr,
                 });
@@ -205,20 +209,22 @@ impl Expression<'_> {
                     }
                     _ => return None,
                 };
-                self.expression(a, depth + 1)?;
+                let keep_unknown =
+                    keep_unknown || matches!(op, BinaryOp::EqCase | BinaryOp::NeCase);
+                self.operand(a, depth + 1, keep_unknown)?;
                 self.ops.push(Emit::Save);
-                self.expression(b, depth + 1)?;
+                self.operand(b, depth + 1, keep_unknown)?;
                 self.ops.push(action);
                 if matches!(action, Emit::Add | Emit::Sub | Emit::Mul) {
                     self.ops.push(Emit::Truncate(w as u8));
                 }
             }
             Op::Mux(c, a, b) if c.width == 1 && w == a.width && w == b.width => {
-                self.expression(c, depth + 1)?;
+                self.operand(c, depth + 1, keep_unknown)?;
                 self.ops.push(Emit::Save);
-                self.expression(a, depth + 1)?;
+                self.operand(a, depth + 1, keep_unknown)?;
                 self.ops.push(Emit::Save);
-                self.expression(b, depth + 1)?;
+                self.operand(b, depth + 1, keep_unknown)?;
                 self.ops.push(Emit::Select);
             }
             Op::Concat(parts) if !parts.is_empty() && parts.len() <= 64 => {
@@ -227,7 +233,7 @@ impl Expression<'_> {
                     if i > 0 {
                         self.ops.push(Emit::Save);
                     }
-                    self.expression(p, depth + 1)?;
+                    self.operand(p, depth + 1, keep_unknown)?;
                     width += p.width;
                     if i > 0 {
                         self.ops.push(Emit::Concat(p.width as u8));
