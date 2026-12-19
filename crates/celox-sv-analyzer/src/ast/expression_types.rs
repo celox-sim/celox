@@ -21,14 +21,12 @@ pub(super) use memo::Memo;
 #[cfg(test)]
 mod tests;
 
-/// The types found while one outermost [`type_of`] runs, for the scope,
-/// declarations and dimensions it was asked with. Typing a member
-/// expression tries several readings of it, and each asks for the type of
-/// its receiver again, so without them the work grows with the depth of a
-/// path.
+/// Types and misses found while resolving an expression in one lexical
+/// context. Member resolution tries several interpretations of the same
+/// receiver. Keep their cost bounded even before dimensions are complete.
 #[derive(Debug)]
 pub(super) struct Query {
-    /// The addresses of the outermost call's scope, declarations and
+    /// The addresses of the initiating call's scope, declarations and
     /// dimensions, which live while it runs.
     key: (usize, usize, usize),
     version: (u64, usize),
@@ -74,21 +72,27 @@ pub(super) fn type_of(
     {
         return Ok(ty);
     }
-    let outermost = session.type_query.is_none();
-    if outermost {
-        session.type_query = Some(Query {
-            key,
-            version,
-            types: HashMap::default(),
+    // Looking up a member can itself start type resolution in another
+    // scope. Give that lookup a cache of its own, then restore the caller's
+    // cache before the borrowed context can go out of scope.
+    let suspended = session
+        .type_query
+        .as_ref()
+        .is_none_or(|query| query.key != key)
+        .then(|| {
+            session.type_query.replace(Query {
+                key,
+                version,
+                types: HashMap::default(),
+            })
         });
-    }
     let ty = resolve(tree, session, id, native, dims);
     let version = (
         session.foreign.revision(),
         session.class_specializations.len(),
     );
-    if outermost {
-        session.type_query = None;
+    if let Some(previous) = suspended {
+        session.type_query = previous;
     } else if let Some(query) = &mut session.type_query
         && query.key == key
     {
