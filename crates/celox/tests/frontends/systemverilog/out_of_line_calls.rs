@@ -4374,14 +4374,58 @@ endmodule
 }
 
 #[test]
+fn static_task_event_counts_copy_in_pulses_and_checks_iff_at_the_edge() {
+    let source = r#"`timescale 1ns/1ns
+module Top(output bit observed, gated, rejected);
+    bit clk;
+    task sample(input bit x, input bit arm);
+        if (arm) begin @(posedge x); observed = 1; end
+    endtask
+    task gate(input bit en, input bit arm);
+        if (arm) begin @(posedge clk iff en); gated = 1; end
+    endtask
+    task closed(input bit en, input bit arm);
+        if (arm) begin @(posedge clk iff en); rejected = 1; end
+    endtask
+    initial sample(0, 1);
+    initial gate(0, 1);
+    initial closed(1, 1);
+    initial begin
+        #1 sample(1, 0); sample(0, 0);
+        gate(1, 0); closed(0, 0);
+        clk = 1;
+        gate(0, 0); closed(1, 0);
+    end
+endmodule
+"#;
+    for four_state in [false, true] {
+        for forced in [false, true] {
+            for backend in ["interpreter", "cranelift"] {
+                assert_eq!(
+                    simulate(
+                        source,
+                        four_state,
+                        forced,
+                        backend,
+                        2,
+                        &["observed", "gated", "rejected"]
+                    ),
+                    Ok(vec![value(1), value(1), value(0)]),
+                    "{backend}, forced {forced}, four_state {four_state}",
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn units_watch_static_storage_as_kernels_do() {
     // A static task's formals and locals are module-wide storage, which a
     // concurrent call may change while the process waits: an event control
-    // reading them gets a kernel's treatment, here the diagnostic for a
-    // static formal in an event expression and the proxy of a static local,
-    // with and without out-of-line calls.
+    // reading them gets a kernel's treatment. The second call changes
+    // the shared gate so both waiting processes must resume.
     let formal = r#"`timescale 1ns/1ns
-module Top(output int a);
+module Top(output int a, output int b);
     bit clk;
     task gated(input bit g, output int at);
         @(posedge clk iff g);
@@ -4389,16 +4433,15 @@ module Top(output int a);
     endtask
     bit no = 0, yes = 1;
     initial gated(no, a);
-    initial #1 gated(yes, a);
+    initial #1 gated(yes, b);
     initial #3 clk = 1;
 endmodule
 "#;
     for forced in [false, true] {
-        let run = simulate(formal, false, forced, "interpreter", 10, &["a"]);
-        assert!(
-            run.as_ref()
-                .is_err_and(|error| error.contains("static task argument")),
-            "forced {forced}: {run:?}"
+        assert_eq!(
+            simulate(formal, false, forced, "interpreter", 10, &["a", "b"]),
+            Ok(vec![value(3), value(3)]),
+            "forced {forced}"
         );
     }
     let local = r#"`timescale 1ns/1ns

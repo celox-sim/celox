@@ -89,6 +89,57 @@ pub(super) fn needs_host_request(
     false
 }
 
+/// Explicit event lists that must retain a process even when they cover all
+/// the inputs of the body. A host request such as `$strobe` needs a scheduled
+/// continuation (21.2.2), and several ordinary procedures may write the same
+/// variable (6.5). They are not competing combinational definitions.
+pub(super) fn required_level_processes(
+    module: &sv::ir::Module,
+    drivers: &ModuleDrivers,
+) -> HashSet<usize> {
+    let mut required = HashSet::default();
+    let mut lists = HashMap::default();
+    for (index, process) in module.initial_processes().iter().enumerate() {
+        if let Some((_, body)) = process.level_sensitive() {
+            if needs_host_request(module, body, &mut HashSet::default()) {
+                required.insert(process.creation_order());
+            } else {
+                lists.insert(index, process.creation_order());
+            }
+        }
+    }
+    if lists.is_empty() {
+        return required;
+    }
+    for writes in drivers.writes.values() {
+        let mut writers = writes.iter().filter_map(|write| write.local);
+        if writers
+            .next()
+            .is_none_or(|first| writers.all(|other| other == first))
+        {
+            continue;
+        }
+        for write in writes {
+            let Some(&order) = write.initial.and_then(|index| lists.get(&index)) else {
+                continue;
+            };
+            if !required.contains(&order)
+                && writes.iter().any(|other| {
+                    other.local.is_some()
+                        && other.local != write.local
+                        && net_driver_ranges_overlap(
+                            write.range.or(write.element),
+                            other.range.or(other.element),
+                        )
+                })
+            {
+                required.insert(order);
+            }
+        }
+    }
+    required
+}
+
 /// An edge signal's role and the clock of the declaring process. Keep these
 /// together when host requests move a process out of the retained FF list.
 pub(super) struct FfEventRole {
@@ -511,6 +562,8 @@ fn lower_module_with_overrides(
         .collect();
     validate_variable_driver_ranges(module, &drivers, &shared_all)?;
     validate_foreign_drivers(module, &drivers, &shared_memories, foreign_writes)?;
+    // Track creation order before scheduling can reorder process indices.
+    let required = required_level_processes(module, &drivers);
     // The drivers above were scanned before the scheduled edges move, as
     // the roles were: the rare rewrite works on a copy.
     let scheduled = module
@@ -714,6 +767,7 @@ fn lower_module_with_overrides(
         );
         module.clone().lower_level_sensitive_processes(|process| {
             !demoted.contains(&process.creation_order())
+                && !required.contains(&process.creation_order())
                 && process
                     .level_sensitive()
                     .is_some_and(|(items, body)| pm.can_lower_level_list(items, body))
