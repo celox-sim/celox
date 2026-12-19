@@ -1194,6 +1194,7 @@ impl InterpBackend {
             &plan.feedback,
             &signals,
             comb_cache::Drivers {
+                kernels: &kernels,
                 observer: &observer,
                 functions: &plan.functions,
                 sites: &schema.runtime_event_sites,

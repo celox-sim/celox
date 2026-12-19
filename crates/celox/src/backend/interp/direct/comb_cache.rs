@@ -547,6 +547,7 @@ impl Cache {
         if body.len() < 64 && !partitioned {
             return cache;
         }
+        cache.waits = Activity::new(drivers.kernels, signals, observer);
         cache.bindings = body
             .iter()
             .map(|s| {
@@ -579,10 +580,16 @@ impl Cache {
                 },
                 slots: &mut hidden,
             };
-            if scan.statement(stmt, &mut |i, _| writes.push(i)).is_none()
-                || writes.is_empty()
-                || hidden.iter().any(|&i| observer.observed(i))
-            {
+            // Reuse the same proof for process wakeups and for the
+            // snapshot. Include implicit stores to loop counters and
+            // private callee frames. An incomplete scan must wake all
+            // processes even if it has already found some destinations.
+            let bounded = scan.statement(stmt, &mut |i, _| writes.push(i)).is_some()
+                && !hidden.iter().any(|&i| observer.observed(i));
+            cache
+                .waits
+                .bind_driver(bounded.then(|| writes.iter().chain(&hidden).map(|&i| signals[i])));
+            if !bounded || writes.is_empty() {
                 continue;
             }
             reads.clear();
@@ -842,10 +849,11 @@ impl Cache {
         if program.cache.words.is_empty() {
             // No snapshot means there is no index of writes to publish.
             program.cache.clocks.clear();
+            program.cache.waits = Activity::default();
             return;
         }
+        let mut waits = std::mem::take(&mut program.cache.waits);
         let cache = &program.cache;
-        let mut waits = Activity::new(program);
         let processes = (0..program.kernels.len())
             .map(|i| {
                 // A kernel samples its NBAs into private slots. Publication
@@ -1450,6 +1458,7 @@ fn comb_statement(stmt: &Stmt, writes: &mut Vec<usize>) -> Option<()> {
 }
 
 pub(super) struct Drivers<'a> {
+    pub(super) kernels: &'a [Kernel],
     pub(super) observer: &'a Observer,
     pub(super) functions: &'a HashMap<usize, Function>,
     pub(super) sites: &'a [celox_design::RuntimeEventSite],
@@ -2184,6 +2193,70 @@ mod tests {
         let mut copy_out = call;
         copy_out.outputs.push((1, read(12)));
         assert!(scan(&Stmt::Assign(2, invoke(copy_out)), &functions).is_none());
+    }
+
+    #[test]
+    fn cached_function_wakes_its_consumer_without_disturbing_unrelated_waits() {
+        let mut source=String::from(
+            "module Top(input bit cold, input bit en, input logic [7:0] d, output wire [7:0] q, output bit seen, output bit [15:0] sink);
+             function logic [7:0] hold(input bit set, input logic [7:0] value);
+                if (set) hold=value;
+             endfunction
+             assign q=hold(en,d);
+             initial begin @(q); seen=1; end "
+        );
+        for i in 0..128 {
+            source.push_str(&format!("wire w{i}=~cold;"));
+        }
+        for i in 0..16 {
+            source.push_str(&format!("initial begin @(posedge cold); sink[{i}]=1; end "));
+        }
+        source.push_str("endmodule");
+        let mut sim = crate::Simulation::from_sv_sources(
+            vec![(source.as_str(), std::path::Path::new("call_wake.sv"))],
+            "Top",
+        )
+        .four_state(true)
+        .build_interpreter()
+        .unwrap();
+        let q = sim.signal("q");
+        let p = sim.simulator.backend.direct.as_mut().unwrap();
+        let consumer = p
+            .kernels
+            .iter()
+            .position(|k| {
+                k.process
+                    .waits
+                    .iter()
+                    .flatten()
+                    .any(|&(i, _)| p.signals[i].offset == q.offset)
+            })
+            .unwrap();
+        let driver = p
+            .comb
+            .iter()
+            .position(|s| {
+                matches!(
+                    s,
+                    Stmt::Assign(
+                        _,
+                        Expr {
+                            op: Op::Invoke(_),
+                            ..
+                        }
+                    )
+                )
+            })
+            .unwrap();
+        assert!(p.cache.entries[driver].is_some());
+        let n = p.kernels.len();
+        assert!((17..=64).contains(&n));
+        let mut before = [0];
+        assert!(p.cache.waits.take(&mut before, n));
+        p.cache.waits.driver(driver);
+        let mut pending = [0];
+        assert!(p.cache.waits.take(&mut pending, n));
+        assert_eq!(pending, [1 << consumer]);
     }
 
     #[test]
