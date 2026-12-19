@@ -477,6 +477,32 @@ mod tests {
     }
 
     #[test]
+    fn full_module_paths_validate_every_terminal_and_merge_overlapping_lists() {
+        let analyze = |paths| {
+            let source = format!(
+                "module M(input wire a,b,en, output wire y,z);
+                   assign y=a^b; assign z=a|b;
+                   specify {paths} endspecify
+                 endmodule"
+            );
+            crate::analyze_source(&source, Path::new("full-paths.sv"))
+        };
+        analyze("if (en) (a,b *> y,z)=2; ifnone (a *> y,z)=3; ifnone (b *> y,z)=3;").unwrap();
+        for paths in ["(a,missing *> y)=2;", "(a,b *> y,missing)=2;"] {
+            let err = analyze(paths).unwrap_err();
+            assert!(
+                matches!(err.source_error(), AnalyzerError::InvalidModulePathTerminal { name, .. } if name == "missing"),
+                "{paths}: {err}"
+            );
+        }
+        let err = analyze("(a,b *> y,z)=2; (b=>z)=3;").unwrap_err();
+        assert!(
+            matches!(err.source_error(), AnalyzerError::Unsupported(reason) if reason.contains("unequal delays")),
+            "{err}"
+        );
+    }
+
+    #[test]
     fn conditional_module_paths_require_matching_choices_for_every_source() {
         for paths in [
             "if (en) (a=>y)=2; if (~en) (b=>y)=2;",

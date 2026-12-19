@@ -5,8 +5,20 @@
 //! behavior (30.7). Other sources or distributed delays break this equivalence.
 use super::*;
 use celox_sv_syntax::{DimensionKind, ExprKind, ModulePathCondition};
-use continuous_delays::PathChoices;
-use std::collections::BTreeMap;
+use continuous_delays::{PathChoices, PathDelay};
+use std::collections::{BTreeMap, BTreeSet};
+
+struct PathGroup<'a> {
+    sources: BTreeSet<&'a str>,
+    condition: Condition,
+    ticks: PathDelay,
+}
+
+enum Condition {
+    Unconditional,
+    If(Expr),
+    IfNone,
+}
 
 pub(super) fn collect(
     tree: &AnalysisContext<'_>,
@@ -24,7 +36,8 @@ pub(super) fn collect(
         return Ok(HashMap::default());
     }
     let native = tree.declarations();
-    let mut outputs: BTreeMap<&str, BTreeMap<&str, PathChoices>> = BTreeMap::new();
+    let mut groups = Vec::new();
+    let mut outputs: BTreeMap<&str, BTreeSet<usize>> = BTreeMap::new();
     let mut guard_signals = None;
     let mut pending = tree.body_membership()?;
     while let Some(id) = pending.pop() {
@@ -38,63 +51,56 @@ pub(super) fn collect(
         };
         let block_paths = parameters::specify_block_paths(block, tree, session, dimensions)?;
         for (path, ticks) in block_paths.paths {
-            let source = terminal(&path.source, true, ports, tree, dimensions)?;
-            let destination = terminal(&path.destination, false, ports, tree, dimensions)?;
-            let choices = outputs
-                .entry(destination)
-                .or_default()
-                .entry(source)
-                .or_default();
-            match path.condition {
-                ModulePathCondition::If(id) => {
-                    let guard = bind_guard(
-                        id,
-                        &block_paths.specparam_ends,
-                        guard_signals
-                            .get_or_insert_with(|| guard_signal_names(tree, ports, implicit_nets)),
-                        tree,
-                        session,
-                        &block_paths.dimensions,
-                    )?;
-                    if choices
-                        .conditions
-                        .iter()
-                        .any(|(previous, _)| *previous == guard)
-                    {
-                        return Err(unsupported("module path with a repeated condition"));
-                    }
-                    choices.conditions.push((guard, ticks));
-                }
-                ModulePathCondition::Unconditional | ModulePathCondition::IfNone => {
-                    let slot = if path.condition == ModulePathCondition::IfNone {
-                        &mut choices.ifnone
-                    } else {
-                        &mut choices.unconditional
-                    };
-                    if slot.as_ref().is_some_and(|previous| *previous != ticks) {
-                        return Err(unsupported(
-                            "module paths with unequal delays to the same output",
-                        ));
-                    }
-                    *slot = Some(ticks);
-                    if choices.ifnone.is_some() && choices.unconditional.is_some() {
-                        return Err(AnalyzerError::Parse(format!(
-                            "both ifnone and unconditional paths from {source} to {destination}"
-                        )));
-                    }
-                }
+            let sources = path
+                .sources
+                .iter()
+                .map(|name| terminal(name, true, ports, tree, dimensions))
+                .collect::<Converted<_>>()?;
+            for name in &path.destinations {
+                let destination = terminal(name, false, ports, tree, dimensions)?;
+                outputs.entry(destination).or_default().insert(groups.len());
             }
+            let condition = match path.condition {
+                ModulePathCondition::If(id) => Condition::If(bind_guard(
+                    id,
+                    &block_paths.specparam_ends,
+                    guard_signals
+                        .get_or_insert_with(|| guard_signal_names(tree, ports, implicit_nets)),
+                    tree,
+                    session,
+                    &block_paths.dimensions,
+                )?),
+                ModulePathCondition::Unconditional => Condition::Unconditional,
+                ModulePathCondition::IfNone => Condition::IfNone,
+            };
+            groups.push(PathGroup {
+                sources,
+                condition,
+                ticks,
+            });
         }
     }
     let mut by_driver = HashMap::default();
-    for (destination, paths) in outputs {
+    for (destination, incoming) in outputs {
+        // Full paths connect every input to every output (30.4.6). Expand
+        // only the current output, sharing the bound guards and delay tables.
+        let mut paths = BTreeMap::<_, Vec<_>>::new();
+        for index in incoming {
+            let group = &groups[index];
+            for &source in &group.sources {
+                paths.entry(source).or_default().push(group);
+            }
+        }
         let sources: HashSet<_> = paths.keys().copied().collect();
-        let mut paths = paths.into_values();
-        let ticks = paths.next().expect("at least one declared path");
+        let mut paths = paths
+            .into_iter()
+            .map(|(source, groups)| choices(source, destination, groups));
+        let ticks = paths.next().expect("at least one declared path")?;
         // The most recent source, or any tie between sources, selects
         // the same delay if every source has the same choices (30.5.3).
         // Guards are unique per source above, and their order is immaterial.
         for other in paths {
+            let other = other?;
             if ticks.conditions.is_empty() && other.conditions.is_empty() {
                 // Without conditions, ifnone is unconditional (30.4.4.4).
                 if ticks.unconditional.as_ref().or(ticks.ifnone.as_ref())
@@ -224,6 +230,48 @@ pub(super) fn collect(
         by_driver.insert(index, ticks);
     }
     Ok(by_driver)
+}
+
+fn choices(source: &str, destination: &str, groups: Vec<&PathGroup<'_>>) -> Converted<PathChoices> {
+    let mut choices = PathChoices::default();
+    for group in groups {
+        match &group.condition {
+            Condition::If(guard) => {
+                if choices
+                    .conditions
+                    .iter()
+                    .any(|(previous, _)| previous == guard)
+                {
+                    return Err(unsupported("module path with a repeated condition"));
+                }
+                choices
+                    .conditions
+                    .push((guard.clone(), group.ticks.clone()));
+            }
+            Condition::Unconditional | Condition::IfNone => {
+                let slot = if matches!(group.condition, Condition::IfNone) {
+                    &mut choices.ifnone
+                } else {
+                    &mut choices.unconditional
+                };
+                if slot
+                    .as_ref()
+                    .is_some_and(|previous| *previous != group.ticks)
+                {
+                    return Err(unsupported(
+                        "module paths with unequal delays to the same output",
+                    ));
+                }
+                *slot = Some(group.ticks.clone());
+                if choices.ifnone.is_some() && choices.unconditional.is_some() {
+                    return Err(AnalyzerError::Parse(format!(
+                        "both ifnone and unconditional paths from {source} to {destination}"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(choices)
 }
 
 fn guard_signal_names(
