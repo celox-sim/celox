@@ -1058,6 +1058,64 @@ pub(super) fn parameters_from_native(
     )
 }
 
+// Consecutive initializers often see a large, identical package scope.
+// Borrow a working copy, record only local edits, then restore the imports.
+// Taking the map leaves the cache empty even if binding returns an error.
+#[derive(Default)]
+struct InitializerImports {
+    owner: Option<Arc<scope::ScopeSymbols>>,
+    values: HashMap<String, Expr>,
+}
+
+type ImportEdits = Vec<(String, Option<Expr>)>;
+
+impl InitializerImports {
+    fn take(&mut self, scope: &Arc<scope::ScopeSymbols>) -> HashMap<String, Expr> {
+        if self
+            .owner
+            .take()
+            .is_some_and(|owner| Arc::ptr_eq(&owner, scope))
+        {
+            std::mem::take(&mut self.values)
+        } else {
+            scope.parameter_values.clone()
+        }
+    }
+
+    fn hide(values: &mut HashMap<String, Expr>, name: &str, edits: &mut ImportEdits) {
+        if let Some((key, value)) = values.remove_entry(name) {
+            edits.push((key, Some(value)));
+        }
+    }
+
+    fn bind(
+        values: &mut HashMap<String, Expr>,
+        name: String,
+        value: Expr,
+        edits: &mut ImportEdits,
+    ) {
+        let old = values.insert(name.clone(), value);
+        edits.push((name, old));
+    }
+
+    fn put(
+        &mut self,
+        scope: &Arc<scope::ScopeSymbols>,
+        mut values: HashMap<String, Expr>,
+        edits: ImportEdits,
+    ) {
+        for (name, prior) in edits.into_iter().rev() {
+            if let Some(prior) = prior {
+                values.insert(name, prior);
+            } else {
+                values.remove(&name);
+            }
+        }
+        self.values = values;
+        self.owner = Some(scope.clone());
+    }
+}
+
 /// A declaration-order prefix, independent of the inherited environment.
 /// Keep that prefix separate: its values and type markers override inherited
 /// bindings, but inherited values must not resolve a forward prefix reference.
@@ -1088,6 +1146,7 @@ pub(super) struct ParameterEnvironment<'a> {
     /// not again for each declaration of the scope (see
     /// [`Self::packed_dimensions`]).
     imported_dimensions: Option<(Arc<scope::ScopeSymbols>, ScopedMap<VariableDimensions>)>,
+    initializer_imports: InitializerImports,
 }
 
 impl<'a> ParameterEnvironment<'a> {
@@ -1165,6 +1224,7 @@ impl<'a> ParameterEnvironment<'a> {
             arrays: HashMap::default(),
             array_shapes: HashMap::default(),
             imported_dimensions: None,
+            initializer_imports: InitializerImports::default(),
         }
     }
 
@@ -1581,47 +1641,70 @@ pub(super) fn parameters_from_native_with_environment(
             // Build the preliminary context only for a width proof or a
             // plain binding, and share it when both are needed.
             let mut preliminary = None;
-            let proof_context = |session: &mut Session| {
-                let mut proof_context =
+            let mut edits = Vec::new();
+            let reuse = !numeric && imported.parameter_values.len() > parameters.len();
+            let mut proof_context = |session: &mut Session| {
+                let mut context =
                     PackedDimensions::new(scope_dimensions.clone(), const_env, type_aliases);
                 if !numeric {
-                    // Preliminary collection must not expand unresolved initializer
-                    // chains merely to validate a shape. Only resolved prefix values
-                    // are available here; imported bindings remain shadowed by locals.
-                    proof_context.parameter_values = imported.parameter_values.clone().into();
-                    for parameter in parameters.iter() {
-                        proof_context.parameter_values.remove(parameter.name());
-                    }
-                    proof_context.parameter_values.remove(&name);
-                    proof_context.remove(&name);
+                    // Only resolved earlier declarations are available for a
+                    // width proof. A later local must not reveal an import.
+                    context.remove(&name);
                     let resolved_numeric = parameters
                         .iter()
-                        .filter(|parameter| environment.values.contains_key(parameter.name()))
-                        .map(|parameter| parameter.name().to_string())
+                        .filter(|p| environment.values.contains_key(p.name()))
+                        .map(|p| p.name().to_string())
                         .collect();
-                    proof_context
-                        .parameter_values
-                        .extend(parameter_value_env_filtered(
-                            syntax_tree,
-                            session,
-                            parameters,
-                            const_env,
-                            Some(&resolved_numeric),
-                        ));
-                    proof_context.parameter_values.extend(
-                        environment
-                            .literals
-                            .iter()
-                            .map(|(name, value)| (name.clone(), value.clone())),
+                    let prefix = parameter_value_env_filtered(
+                        syntax_tree,
+                        session,
+                        parameters,
+                        const_env,
+                        Some(&resolved_numeric),
                     );
+                    let hidden = parameters
+                        .iter()
+                        .map(Parameter::name)
+                        .chain([name.as_str()]);
+                    let mut values = if reuse {
+                        let mut values = environment.initializer_imports.take(&imported);
+                        for key in hidden {
+                            InitializerImports::hide(&mut values, key, &mut edits);
+                        }
+                        for (key, value) in prefix {
+                            InitializerImports::bind(&mut values, key, value, &mut edits);
+                        }
+                        values
+                    } else {
+                        let mut values = imported.parameter_values.clone();
+                        for key in hidden {
+                            values.remove(key);
+                        }
+                        values.extend(prefix);
+                        values
+                    };
+                    for (key, value) in &environment.literals {
+                        if reuse {
+                            if values.get(key) != Some(value) {
+                                InitializerImports::bind(
+                                    &mut values,
+                                    key.clone(),
+                                    value.clone(),
+                                    &mut edits,
+                                );
+                            }
+                        } else {
+                            values.insert(key.clone(), value.clone());
+                        }
+                    }
+                    context.parameter_values = values.into();
                 }
-                proof_context
+                context
             };
-            if let Some(value) =
+            let value = if let Some(value) =
                 skipped::literal_widths_in(root, syntax_tree, session, |session| {
                     preliminary.insert(proof_context(session))
-                })?
-            {
+                })? {
                 Some(value)
             } else if native_prefix.floating().is_none()
                 && skipped::needs_selected(syntax_tree, root, syntax_tree.declarations())
@@ -1707,7 +1790,15 @@ pub(super) fn parameters_from_native_with_environment(
                     }
                     Err(error) => return Err(error),
                 }
+            };
+            if reuse && let Some(context) = preliminary {
+                environment.initializer_imports.put(
+                    &imported,
+                    context.parameter_values.into_inner(),
+                    edits,
+                );
             }
+            value
         } else {
             None
         };
