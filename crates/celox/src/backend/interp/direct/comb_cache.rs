@@ -1517,7 +1517,82 @@ fn local_step(step: &FunctionStep) -> bool {
     }
 }
 
+// A process always runs. Its write index can include effects that
+// would make it unsafe to cache a driver or eliminate an evaluation.
+// Collect the active stores of all operands, even in the index and
+// delay of an NBA. The NBA destination is published separately.
+pub(super) fn kernel_outputs(
+    actions: &[Action],
+    functions: &HashMap<usize, Function>,
+) -> Option<Vec<usize>> {
+    let mut writes = Vec::new();
+    let mut implicit = Vec::new();
+    let mut scan = Scan::Kernel {
+        functions: Some(functions),
+        implicit: &mut implicit,
+    };
+    for action in actions {
+        match action {
+            Action::Assign(i, e) | Action::Sample(i, e) if scan.expression(e) => writes.push(*i),
+            Action::Execute(s) => scan.statement(s, &mut |i, _| writes.push(i))?,
+            Action::Nonblocking(_, pos, _, e, delay, None, _)
+                if scan.sampled(pos) && scan.sampled(delay) && scan.expression(e) => {}
+            Action::IfFalse(e, _) | Action::Eval(e) if scan.expression(e) => {}
+            Action::Emit(_, args) if args.iter().all(|e| scan.expression(e)) => {}
+            Action::Host(_)
+            | Action::Local(_)
+            | Action::Stop
+            | Action::Wait(_)
+            | Action::Jump(_)
+            | Action::Delay(_)
+            | Action::DeferActive
+            | Action::AssertionRegion { .. }
+            | Action::Finish => {}
+            _ => return None,
+        }
+    }
+    writes.extend(implicit);
+    Some(writes)
+}
+
+// Match Eval::invoke_frame including the argument stores and the
+// restoration of automatic locals. Do not follow reference aliases
+// or recurse into another callee. Ordinary global stores are explicit.
+fn kernel_call(
+    functions: &HashMap<usize, Function>,
+    call: &Invocation,
+    implicit: &mut Vec<usize>,
+) -> bool {
+    let Some(f) = functions.get(&call.function) else {
+        return false;
+    };
+    if !call.references.is_empty() || !call.outputs.is_empty() {
+        return false;
+    }
+    implicit.extend_from_slice(&call.parameters);
+    implicit.extend_from_slice(&f.locals);
+    let mut inner = Vec::new();
+    let mut scan = Scan::Kernel {
+        functions: None,
+        implicit: &mut inner,
+    };
+    for step in &f.body {
+        match step {
+            FunctionStep::Execute(stmt)
+                if scan.statement(stmt, &mut |i, _| implicit.push(i)).is_some() => {}
+            FunctionStep::Return => {}
+            _ => return false,
+        }
+    }
+    implicit.extend(inner);
+    true
+}
+
 enum Scan<'a> {
+    Kernel {
+        functions: Option<&'a HashMap<usize, Function>>,
+        implicit: &'a mut Vec<usize>,
+    },
     #[cfg(hotspot_jit)]
     Native {
         remaining: usize,
@@ -1537,9 +1612,17 @@ enum Scan<'a> {
 }
 
 impl Scan<'_> {
+    fn sampled<T>(&mut self, value: &Sample<T>) -> bool {
+        match value {
+            Sample::Fixed(_) => true,
+            Sample::Dynamic(e) => self.expression(e),
+        }
+    }
+
     // Even an RHS can call a function with nonlocal writes. Check every
     // operand, including exponents, gathered inputs and event arguments.
     fn expression(&mut self, e: &Expr) -> bool {
+        use celox_frontend_core::direct::{ContainerMethod, ObjectMethod};
         match &e.op {
             Op::Read(_) | Op::Const(..) | Op::Time(_) => true,
             Op::Unary(_, a) | Op::Select(a, _) | Op::ElementOffset(a, ..) | Op::Window(a, ..) => {
@@ -1551,8 +1634,42 @@ impl Scan<'_> {
             Op::Binary(_, a, b) | Op::Slice(a, b) => self.expression(a) && self.expression(b),
             Op::Mux(a, b, c) => self.expression(a) && self.expression(b) && self.expression(c),
             Op::Concat(parts) | Op::Lookup(parts) => parts.iter().all(|e| self.expression(e)),
+            // An unseeded draw advances only the private process stream.
+            Op::Object(method, args)
+                if matches!(self, Self::Kernel { .. })
+                    && args.is_empty()
+                    && matches!(**method, ObjectMethod::Random { range: false }) =>
+            {
+                true
+            }
+            Op::Container(method, _, args) if matches!(self, Self::Kernel { .. }) => {
+                match method {
+                    ContainerMethod::Element
+                    | ContainerMethod::Call(celox_heap::containers::EXISTS) => {}
+                    ContainerMethod::Update { .. } => {
+                        // A copy-on-write update stores the replacement
+                        // handle in the receiver. A nested path or object
+                        // field needs its own write and alias analysis.
+                        let Some(Expr {
+                            op: Op::Read(i), ..
+                        }) = args.first()
+                        else {
+                            return false;
+                        };
+                        if let Self::Kernel { implicit, .. } = self {
+                            implicit.push(*i);
+                        }
+                    }
+                    _ => return false,
+                }
+                args.iter().all(|e| self.expression(e))
+            }
             Op::Invoke(call) => {
                 let private = match self {
+                    Self::Kernel {
+                        functions: Some(functions),
+                        implicit,
+                    } => kernel_call(functions, call, implicit),
                     Self::Driver {
                         functions, slots, ..
                     } => local_call(functions, call, slots),
@@ -1675,6 +1792,86 @@ impl Scan<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_writes_include_container_receivers_and_callee_stores() {
+        use celox_frontend_core::direct::{ContainerMethod, ObjectMethod};
+        let expr = |op| Expr {
+            width: 32,
+            signed: false,
+            op,
+        };
+        let read = |i| expr(Op::Read(i));
+        let update = |receiver| {
+            expr(Op::Container(
+                ContainerMethod::Update {
+                    opcode: celox_heap::containers::SET,
+                    back: false,
+                    pop: false,
+                },
+                0,
+                vec![receiver, read(3), read(4)],
+            ))
+        };
+        let get = expr(Op::Container(
+            ContainerMethod::Element,
+            0,
+            vec![read(2), read(3)],
+        ));
+        let random = expr(Op::Object(
+            Box::new(ObjectMethod::Random { range: false }),
+            vec![],
+        ));
+        let mut functions = HashMap::default();
+        functions.insert(
+            5,
+            Function {
+                locals: vec![9],
+                result: Some(5),
+                body: vec![
+                    FunctionStep::Execute(Stmt::Assign(5, random.clone())),
+                    FunctionStep::Execute(Stmt::Assign(7, read(6))),
+                    FunctionStep::Return,
+                ],
+            },
+        );
+        let mut call = Invocation {
+            function: 5,
+            parameters: vec![6],
+            arguments: vec![get.clone()],
+            references: vec![],
+            outputs: vec![],
+            dependencies: vec![],
+        };
+        let invoke = |call: Invocation| expr(Op::Invoke(Box::new(call)));
+        let actions = [
+            Action::Eval(update(read(1))),
+            Action::Assign(8, get.clone()),
+            Action::Nonblocking(
+                10,
+                Sample::Dynamic(Box::new(invoke(call.clone()))),
+                32,
+                get.clone(),
+                Sample::Fixed(0),
+                None,
+                false,
+            ),
+        ];
+        let mut outputs = kernel_outputs(&actions, &functions).unwrap();
+        outputs.sort_unstable();
+        outputs.dedup();
+        assert_eq!(outputs, [1, 5, 6, 7, 8, 9]);
+        // Only the process write index may admit these effects.
+        assert!(!pure(&random) && !pure(&get) && !pure(&update(read(1))));
+        assert!(kernel_outputs(&[Action::Eval(update(get))], &functions).is_none());
+        let run = |c| kernel_outputs(&[Action::Eval(invoke(c))], &functions);
+        call.outputs.push((20, read(5)));
+        assert!(run(call.clone()).is_none());
+        call.outputs.clear();
+        functions.get_mut(&5).unwrap().body =
+            vec![FunctionStep::Execute(Stmt::Assign(5, invoke(call.clone())))];
+        assert!(kernel_outputs(&[Action::Eval(invoke(call))], &functions).is_none());
+    }
 
     #[test]
     fn process_writes_track_only_active_outputs_before_nba_publication() {
