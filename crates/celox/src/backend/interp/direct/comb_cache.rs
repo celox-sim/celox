@@ -1205,6 +1205,22 @@ impl Cache {
         self.indexed_feedback.get(index).copied().unwrap_or(false)
     }
 
+    // The dependency index tracks external writes to a destination
+    // as well as its inputs. Start a converged component with just the
+    // affected batches. A dirty word may also contain unrelated drivers.
+    #[cfg(hotspot_jit)]
+    pub(super) fn feedback_mask(&self, range: std::ops::Range<usize>, width: usize) -> u64 {
+        debug_assert!(range.len() <= 64 * width);
+        let mut mask = 0;
+        let mut cursor = range.start;
+        while let Some(i) = self.next(cursor, range.end) {
+            let n = (i - range.start) / width;
+            mask |= 1u64 << n;
+            cursor = range.start + (n + 1) * width;
+        }
+        mask
+    }
+
     pub(super) fn completed_group(
         &mut self,
         range: std::ops::Range<usize>,
@@ -1466,7 +1482,7 @@ fn pure_statement(s: &Stmt, writes: &mut impl FnMut(usize, &Stmt), indices: bool
 // A combinational pass has no pending NBA list. A blocking wrapper
 // just executes its body immediately, including in a nested conditional.
 // Clock sampling still distinguishes active and deferred writes.
-fn comb_statement(stmt: &Stmt, writes: &mut Vec<usize>) -> Option<()> {
+pub(super) fn comb_statement(stmt: &Stmt, writes: &mut Vec<usize>) -> Option<()> {
     Scan::Comb.statement(stmt, &mut |i, _| writes.push(i))
 }
 
@@ -1614,7 +1630,7 @@ fn kernel_call(
 // and excludes observed slots. A component can retire the pending bits
 // of those calls only if each invocation overwrites its result before
 // using it, and no other statement uses the slots as ordinary signals.
-fn hidden_disjoint(stmts: &[Stmt], slots: &[usize]) -> bool {
+pub(super) fn hidden_disjoint(stmts: &[Stmt], slots: &[usize]) -> bool {
     slots.is_empty()
         || stmts.iter().all(|s| {
             let mut reads = false;
@@ -1662,6 +1678,16 @@ fn feedback_call(
     hidden.extend_from_slice(&call.parameters);
     hidden.push(result);
     true
+}
+
+#[cfg(hotspot_jit)]
+pub(super) fn feedback_outputs(
+    stmt: &Stmt,
+    functions: &HashMap<usize, Function>,
+    writes: &mut Vec<usize>,
+    hidden: &mut Vec<usize>,
+) -> Option<()> {
+    Scan::Feedback { functions, hidden }.statement(stmt, &mut |i, _| writes.push(i))
 }
 
 enum Scan<'a> {
@@ -1955,6 +1981,30 @@ mod tests {
         functions.get_mut(&5).unwrap().body =
             vec![FunctionStep::Execute(Stmt::Assign(5, invoke(call.clone())))];
         assert!(kernel_outputs(&[Action::Eval(invoke(call))], &functions).is_none());
+    }
+
+    #[cfg(hotspot_jit)]
+    #[test]
+    fn initial_feedback_batches_ignore_dirty_neighbors_and_cover_unaligned_ranges() {
+        let mut cache = Cache {
+            pending: vec![0; 10],
+            ..Default::default()
+        };
+        for start in 0..64 {
+            for len in [32, 33, 63, 64, 65, 256, 511, 512] {
+                for pattern in [1, 1 << 63, u64::MAX, 0x0400404000000180, 0] {
+                    cache.pending.fill(pattern);
+                    let range = start..start + len;
+                    let mut bits = 0;
+                    for index in range.clone() {
+                        if pattern & (1u64 << (index % 64)) != 0 {
+                            bits |= 1u64 << ((index - start) / 8);
+                        }
+                    }
+                    assert_eq!(cache.feedback_mask(range, 8), bits);
+                }
+            }
+        }
     }
 
     #[test]
