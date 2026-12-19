@@ -7,6 +7,9 @@ use crate::backend::native::{
     scalar_driver::{Counter, Operation as Emit, Output},
 };
 struct Expression<'a> {
+    // SignalRef describes the declared type. A two-state image has
+    // no mask plane, even for logic and its observation counters.
+    four_state: bool,
     signals: &'a [SignalRef],
     ops: Vec<Emit>,
 }
@@ -16,7 +19,11 @@ impl Expression<'_> {
     fn read(&mut self, source: usize, width: usize, bit: usize) -> Option<()> {
         let (lane, offset, plane) = locate_lane(*self.signals.get(source)?, bit, width)?;
         let base = lane.offset.checked_add(offset / 8)?;
-        let mask = if lane.is_4state { plane } else { 0 };
+        let mask = if self.four_state && lane.is_4state {
+            plane
+        } else {
+            0
+        };
         if offset % 8 + width > 64 {
             return None;
         }
@@ -41,6 +48,11 @@ impl Expression<'_> {
                 self.expression(x, depth + 1)?
             }
             Op::Const(v, m) => {
+                // Explicit X/Z operands need the general expression
+                // rules even when storage is two-state.
+                if !self.four_state && !m.is_zero() {
+                    return None;
+                }
                 let mask = u64::MAX >> (64 - w);
                 self.ops
                     .push(Emit::Constant(v.to_u64()? & mask, m.to_u64()? & mask));
@@ -49,7 +61,14 @@ impl Expression<'_> {
                 self.expression(a, depth + 1)?;
                 self.ops.push(Emit::Save);
                 self.expression(index, depth + 1)?;
-                self.ops.push(Emit::BitSelect(a.width as u8));
+                if self.four_state {
+                    self.ops.push(Emit::BitSelect(a.width as u8));
+                } else {
+                    // A miss produces zero before the surrounding
+                    // expression runs. The base is already truncated.
+                    self.ops.push(Emit::LogicalShift { right: true });
+                    self.ops.push(Emit::Truncate(1));
+                }
             }
             Op::Select(a, bit) if bit.checked_add(w)? <= a.width => {
                 if let Op::Read(i) = a.op {
@@ -226,12 +245,18 @@ impl Expression<'_> {
 
 // Gated or slice-specific listeners require their full observation
 // context. Whole-signal counters can be maintained in the same entry.
-fn destination(signals: &[SignalRef], index: usize, observer: &Observer) -> Option<Output> {
+fn destination(
+    signals: &[SignalRef],
+    index: usize,
+    observer: &Observer,
+    four_state: bool,
+) -> Option<Output> {
     let signal = *signals.get(index)?;
     if observer.needs_service(index) {
         return None;
     }
     let mut out = plain(signal)?;
+    out.four_state &= four_state;
     if observer.observed(index) {
         let refs = observer.counters(index)?;
         for (slot, counter) in [
@@ -245,7 +270,7 @@ fn destination(signals: &[SignalRef], index: usize, observer: &Observer) -> Opti
                 }
                 *slot = Some(Counter {
                     offset: c.offset,
-                    four_state: c.is_4state,
+                    four_state: four_state && c.is_4state,
                 });
             }
         }
@@ -259,8 +284,9 @@ pub(super) fn compile(
     index: usize,
     stmt: &Stmt,
     memory: usize,
+    four_state: bool,
 ) -> Option<HotspotCode> {
-    let (ops, out) = bind(signals, observer, index, stmt)?;
+    let (ops, out) = bind(signals, observer, index, stmt, four_state)?;
     HotspotCode::scalar_driver(&ops, out, memory)
 }
 
@@ -269,6 +295,7 @@ pub(in crate::backend::interp::direct) fn bind(
     observer: &Observer,
     index: usize,
     stmt: &Stmt,
+    four_state: bool,
 ) -> Option<(Vec<Emit>, Output)> {
     let Stmt::Assign(i, e) = stmt else {
         return None;
@@ -276,11 +303,12 @@ pub(in crate::backend::interp::direct) fn bind(
     if observer.sensitive(index) {
         return None;
     }
-    let out = destination(signals, *i, observer)?;
+    let out = destination(signals, *i, observer, four_state)?;
     if e.width != usize::from(out.width) {
         return None;
     }
     let mut program = Expression {
+        four_state,
         signals,
         ops: Vec::with_capacity(12),
     };
@@ -321,7 +349,7 @@ fn slice(
     width: usize,
     rhs: Vec<Emit>,
 ) -> Option<Step> {
-    let out = destination(signals, i, observer)?;
+    let out = destination(signals, i, observer, true)?;
     let Op::Const(value, mask) = &pos.op else {
         return None;
     };
@@ -332,6 +360,7 @@ fn slice(
     let end = lo.checked_add(width)?;
     let hi = usize::from(out.width).checked_sub(end)?;
     let mut e = Expression {
+        four_state: true,
         signals,
         ops: Vec::with_capacity(16),
     };
@@ -407,6 +436,7 @@ pub(super) fn staged(
     let mut steps = Vec::with_capacity(len + wait);
     let expression = |e: &Expr| {
         let mut code = Expression {
+            four_state: true,
             ops: Vec::with_capacity(12),
             signals,
         };

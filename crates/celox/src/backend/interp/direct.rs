@@ -1208,7 +1208,7 @@ impl InterpBackend {
             startup: plan.startup,
             initial_waits: initial_waits.map(|w| Box::new(w.resolve(&backend))),
             #[cfg(hotspot_jit)]
-            comb_warmup: jit::comb_warmup(plan.comb.len(), kernels.len()),
+            comb_warmup: jit::comb_warmup(plan.comb.len()),
             comb: Arc::new(plan.comb),
             reactive_comb: plan.reactive_comb,
             feedback: plan.feedback,

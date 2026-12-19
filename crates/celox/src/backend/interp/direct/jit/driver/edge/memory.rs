@@ -186,6 +186,7 @@ impl Pair<'_> {
             // The index and value are sampled at the edge. Read the other
             // bits at publication to retain intervening and earlier writes.
             let mut word = Expression {
+                four_state: true,
                 signals: self.signals,
                 ops: Vec::new(),
             };
@@ -198,7 +199,7 @@ impl Pair<'_> {
             ops.push(Emit::InsertBit(signal.width as u8));
             self.steps[1].push(Step::Write(
                 ops,
-                destination(self.signals, i, self.observer)?,
+                destination(self.signals, i, self.observer, true)?,
             ));
             return Some(());
         }

@@ -60,6 +60,7 @@ impl WireRead {
         self,
         target: usize,
         counters: Option<&celox_runtime::timing::CountedRefs>,
+        four_state: bool,
     ) -> Option<Action<'static>> {
         let mut out = Output {
             offset: target,
@@ -81,7 +82,7 @@ impl WireRead {
                     }
                     *slot = Some(Counter {
                         offset: v.offset,
-                        four_state: v.is_4state,
+                        four_state: four_state && v.is_4state,
                     });
                 }
             }
@@ -121,7 +122,7 @@ impl Cache {
         true
     }
 
-    fn candidate(&self, i: usize) -> Option<Candidate> {
+    fn candidate(&self, i: usize, four_state: bool) -> Option<Candidate> {
         let entry = self.entries[i].as_ref()?;
         if entry.always
             || entry.self_read
@@ -132,9 +133,13 @@ impl Cache {
             return None;
         }
         let wire = match &self.bindings[i] {
-            Binding::Wire(copy) => Some(copy.read.action(copy.target, copy.counters.as_deref())?),
+            Binding::Wire(copy) => Some(copy.read.action(
+                copy.target,
+                copy.counters.as_deref(),
+                four_state,
+            )?),
             Binding::Lane(lane) => match lane.wire() {
-                Some((read, target)) => Some(read.action(target, None)?),
+                Some((read, target)) => Some(read.action(target, None, four_state)?),
                 None => None,
             },
             Binding::Other => None,
@@ -191,7 +196,6 @@ impl Cache {
             || self.bindings.len() != self.entries.len()
             || backend.layout.trace.is_some()
             || backend.layout.settle.is_some()
-            || !backend.four_state
             || runtime.pass_budget() == 0
         {
             return;
@@ -231,7 +235,8 @@ impl Cache {
         let base = self.native.candidates.len() - n;
         let ids = &mut self.native.candidates[base..];
         ids.sort_unstable();
-        let Some((batch, rx)) = self.page(backend.memory.len_words(), base) else {
+        let Some((batch, rx)) = self.page(backend.memory.len_words(), base, backend.four_state)
+        else {
             self.native.candidates.truncate(base);
             return;
         };
@@ -274,7 +279,8 @@ impl Cache {
             cursor = group.range.end;
         }
         self.native.candidates.extend(cursor..self.entries.len());
-        let page = self.page(state, 0);
+        // Eager clock preparation only runs in four-state mode.
+        let page = self.page(state, 0, true);
         self.native.candidates = Vec::new();
         let (batch, rx) = page?;
         self.native.pending = Some(rx);
@@ -285,7 +291,12 @@ impl Cache {
         self.native.code.is_some()
     }
 
-    fn page(&mut self, state: usize, base: usize) -> Option<(Batch, mpsc::Receiver<Compiled>)> {
+    fn page(
+        &mut self,
+        state: usize,
+        base: usize,
+        four_state: bool,
+    ) -> Option<(Batch, mpsc::Receiver<Compiled>)> {
         let start = Instant::now();
         let layout = Layout {
             state,
@@ -300,7 +311,7 @@ impl Cache {
 
         let batch: Vec<_> = self.native.candidates[base..]
             .iter()
-            .filter_map(|&i| self.candidate(i))
+            .filter_map(|&i| self.candidate(i, four_state))
             .collect();
         if batch.is_empty() {
             return None;
@@ -308,6 +319,7 @@ impl Cache {
         let (tx, rx) = mpsc::channel();
         Some((
             Batch {
+                four_state,
                 target,
                 layout,
                 candidates: batch,
@@ -359,6 +371,7 @@ impl Cache {
 }
 
 pub(in crate::backend::interp::direct) struct Batch {
+    four_state: bool,
     target: PageBuilder,
     layout: Layout,
     candidates: Vec<Candidate>,
@@ -379,6 +392,7 @@ impl Batch {
             return;
         }
         let Self {
+            four_state,
             target,
             layout,
             candidates: batch,
@@ -399,8 +413,13 @@ impl Batch {
                 let action = match wire {
                     Some(action) => action,
                     None => {
-                        let (ops, out) =
-                            super::super::jit::bind(signals, observer, i, &statements[i])?;
+                        let (ops, out) = super::super::jit::bind(
+                            signals,
+                            observer,
+                            i,
+                            &statements[i],
+                            four_state,
+                        )?;
                         Action::expression(ops, out)
                     }
                 };
