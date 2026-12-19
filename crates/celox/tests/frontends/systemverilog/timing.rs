@@ -2459,3 +2459,41 @@ endmodule
         );
     }
 }
+
+#[test]
+fn simultaneous_module_paths_use_the_shorter_delay_for_each_transition() {
+    let source = r#"
+        module Delay(input wire a, output wire y);
+            timeunit 1ns / 1ns;
+            assign y = a;
+            specify
+                (a+=>y) = (2, 8);
+                (a + *> y) = (6, 3);
+            endspecify
+        endmodule
+        module Top(output wire y);
+            timeunit 1ns / 1ns;
+            bit a;
+            Delay d(a, y);
+            initial begin #10 a = 1; #10 a = 0; end
+        endmodule
+    "#;
+    for four_state in [false, true] {
+        let mut sim = celox::Simulation::from_sv_sources(
+            vec![(source, std::path::Path::new("paths.sv"))],
+            "Top",
+        )
+        .four_state(four_state)
+        .build()
+        .unwrap();
+        let y = sim.signal("y");
+        for (time, value) in [(11, 0u8), (12, 1), (22, 1), (23, 0)] {
+            sim.run_until(time).unwrap();
+            assert_eq!(
+                sim.get(y),
+                value.into(),
+                "tick {time}, four_state={four_state}"
+            );
+        }
+    }
+}

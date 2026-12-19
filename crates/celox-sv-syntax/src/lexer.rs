@@ -702,7 +702,11 @@ fn scan(
                     }
                     prefixes
                 };
-                let length = if bytes
+                // In +=> and -=> the polarity operator precedes a single
+                // parallel-path operator (IEEE 1800-2023 30.4.2).
+                let length = if matches!(b, b'+' | b'-') && source[at + 1..].starts_with("=>") {
+                    1
+                } else if bytes
                     .get(at + 1)
                     .is_some_and(|&c| c.is_ascii() && PREFIXES[b as usize] & (1u128 << c) != 0)
                 {
