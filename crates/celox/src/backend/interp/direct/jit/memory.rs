@@ -183,6 +183,39 @@ impl Compiler<'_> {
         Some(offset)
     }
 
+    // The address guard has already ruled out unknown or invalid
+    // logical offsets. Split the index before accounting for padding.
+    // A bit write never straddles two elements.
+    pub(super) fn bit_offset(
+        &mut self,
+        dst: AbsoluteAddr,
+        offset: RegisterId,
+    ) -> Option<SIROffset> {
+        let Some(array) = self.layout.unpacked_arrays.get(&dst) else {
+            return Some(SIROffset::Dynamic(offset));
+        };
+        let width = array.element_width;
+        if width == 0 {
+            return None;
+        }
+        if width == 1 {
+            return Some(self.element_offset(offset, 1, 0));
+        }
+        let offset = self.branch_bits(offset);
+        let divisor = self.imm64(width);
+        let index = self.reg(64, false);
+        let bit = self.reg(64, false);
+        self.b
+            .emit(I::Binary(index, offset, BinaryOp::DivU, divisor));
+        self.b.emit(I::Binary(bit, offset, BinaryOp::RemU, divisor));
+        Some(SIROffset::Element {
+            index,
+            element_width: width,
+            bit_offset: 0,
+            dynamic_bit_offset: Some(bit),
+        })
+    }
+
     pub(super) fn element_offset(
         &mut self,
         offset: RegisterId,
