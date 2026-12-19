@@ -1,13 +1,13 @@
 //! Choose a variable elimination order before allocating any count tables.
 use super::*;
 
-pub(super) fn plan(graph: &[u128], ternary: bool, b: &mut Budget) -> Res<(Vec<usize>, Vec<u128>)> {
+pub(super) fn plan(graph: &[u128], longer: bool, b: &mut Budget) -> Res<(Vec<usize>, Vec<u128>)> {
     let mut order = greedy(graph.to_vec(), b)?;
     let mut separators = vec![0; graph.len()];
     let entries = layout(graph, &order, &mut separators, b)?;
     // Skip local search when the greedy tables are small and likely to fit.
     let threshold = (2 * b.limits.max_clauses as u128).min(1 << 20);
-    if ternary && entries > threshold {
+    if longer && entries > threshold {
         improve(graph, &mut order, entries, &mut separators, b)?;
         layout(graph, &order, &mut separators, b)?;
     }

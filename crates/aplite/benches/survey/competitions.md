@@ -66,6 +66,23 @@ with Florim Hamiti for MC 2020, under
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 Only the manifests and reference counts are distributed here.
 
+### Projected counting after resolution
+
+MC 2022 track 3 problems 012 and 037 test whether the counter can
+handle longer clauses after it eliminates hidden variables. Both need
+the larger profile. With the MC 2022 files in `work/mc`, run
+
+```sh
+for id in 012 037; do
+  cargo bench --locked -p aplite --bench constrained_random -- \
+    --mc2022="$PWD/work/mc" --uniform --large-count --samples=32 "track3_$id"
+done
+```
+
+The expected projected counts are 20,651,069,910,020 and 36,306,376,231,336.
+A hidden variable can have two legal values for one visible tuple.
+Both completions contribute a single rank together.
+
 ## Running the MC 2024 subset
 
 MC 2024 has three suites. The yearly command runs the first one.
