@@ -429,6 +429,7 @@ pub(super) fn pack(
 // Compare the selected value and destination at the point of execution:
 // either can have changed since the last pass, including via a restore.
 struct MemoryRead {
+    inverted: bool,
     address: SignalRef,
     memory: SignalRef,
     target: SignalRef,
@@ -437,19 +438,28 @@ struct MemoryRead {
 }
 
 impl MemoryRead {
+    fn slice(expr: &Expr) -> Option<(&Expr, &Expr, bool)> {
+        let (slice, inverted) = match &expr.op {
+            Op::Unary(UnaryOp::BitNot, a) if a.width == expr.width => (a.as_ref(), true),
+            _ => (expr, false),
+        };
+        let Op::Slice(base, index) = &slice.op else {
+            return None;
+        };
+        Some((base, index, inverted))
+    }
+
     fn bind(stmt: &Stmt, signals: &[SignalRef], four_state: bool) -> Option<Self> {
         let Stmt::Assign(dest, expr) = stmt else {
             return None;
         };
-        let Op::Slice(base, index) = &expr.op else {
-            return None;
-        };
+        let (base, index, inverted) = Self::slice(expr)?;
         let Op::Read(slot) = base.op else { return None };
         let memory = signals[slot];
         let target = signals[*dest];
         if memory.width != base.width
             || expr.width != target.width
-            || !(1..=64).contains(&expr.width)
+            || expr.width == 0
             || target.array_layout.is_some()
             || four_state && !target.is_4state
             || !pure_with_indices(index, false)
@@ -467,6 +477,7 @@ impl MemoryRead {
             return None;
         }
         Some(Self {
+            inverted,
             address,
             memory,
             target,
@@ -482,19 +493,35 @@ impl MemoryRead {
             self.window = eval.window(position, self.memory.width, width)?;
             self.previous = address;
         }
-        let expected = match self.window {
-            Some(w) if w.width == width => read_lane(eval.backend, self.memory, w.object, width),
-            Some(_) => return Ok(false),
-            None => {
+        // Compare in place. read_lane retains the parent mask stride
+        // even if the selected element spans several machine words.
+        if self.window.is_some_and(|w| w.width != width) {
+            return Ok(false);
+        }
+        for offset in (0..width).step_by(64) {
+            let n = (width - offset).min(64);
+            let (mut data, mask) = if let Some(w) = self.window {
+                let Some(lane) = read_lane(eval.backend, self.memory, w.object + offset, n) else {
+                    return Ok(false);
+                };
+                lane
+            } else {
                 let missing = if eval.backend.four_state {
-                    narrow_mask(width)
+                    narrow_mask(n)
                 } else {
                     0
                 };
-                Some((missing, missing))
+                (missing, missing)
+            };
+            if self.inverted {
+                // Bitwise NOT maps both Z and X to X.
+                data = (!data | mask) & narrow_mask(n);
             }
-        };
-        Ok(expected.is_some() && expected == read_lane(eval.backend, self.target, 0, width))
+            if read_lane(eval.backend, self.target, offset, n) != Some((data, mask)) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }
 
@@ -1219,13 +1246,8 @@ impl Cache {
         eval: &mut Eval<'_>,
     ) -> Exec<bool> {
         if !self.memory_reads.is_empty()
-            && let Stmt::Assign(
-                _,
-                Expr {
-                    op: Op::Slice(_, position),
-                    ..
-                },
-            ) = stmt
+            && let Stmt::Assign(_, expr) = stmt
+            && let Some((_, position, _)) = MemoryRead::slice(expr)
             && let Some(read) = self.memory_reads.get_mut(&i)
         {
             return read.unchanged(eval, position);
@@ -2789,6 +2811,75 @@ mod tests {
         cache.refresh_group(1..3, &memory);
         assert_eq!(cache.previous, [1, 0, 8]);
         assert_eq!(cache.pending, [7 | 32 | 64]);
+    }
+
+    #[test]
+    fn inverted_wide_memory_reads_compare_each_lane_after_a_restore() {
+        // The memory exceeds the driver's subscription budget. Include a
+        // partial final word and change a bit beyond the first two lanes.
+        let mut source = String::from(
+            "module Top(output wire [134:0] q);
+                timeunit 1ps; timeprecision 1ps;
+                logic [134:0] mem [0:255];
+                logic [8:0] addr;
+                assign q = ~mem[addr];
+                initial begin
+                    addr=7;
+                    mem[7]='0;
+                    mem[8]='1;
+                    #2; mem[7][132]=1;
+                    #2; mem[7][67:66]=2'bzx;
+                    #2; addr=8;
+                    #2; addr=256;
+                end",
+        );
+        for i in 0..96 {
+            source.push_str(&format!(" wire [8:0] w{i}=~addr;"));
+        }
+        source.push_str("endmodule");
+        for four in [true, false] {
+            let mut sim = crate::Simulation::from_sv_sources(
+                vec![(source.as_str(), std::path::Path::new("wide-read.sv"))],
+                "Top",
+            )
+            .four_state(four)
+            .build_interpreter()
+            .unwrap();
+            let q = sim.signal("q");
+            let full = low_mask(135);
+            sim.run_until(1).unwrap();
+            let cp = sim.checkpoint().unwrap();
+            assert_eq!(sim.get_four_state(q), (full.clone(), 0u8.into()));
+            {
+                let plan = sim.simulator.backend.direct.as_ref().unwrap();
+                assert!(
+                    plan.cache
+                        .memory_reads
+                        .values()
+                        .any(|r| r.target.offset == q.offset && r.previous.is_some())
+                );
+            }
+            let changed = &full ^ (BigUint::from(1u8) << 132usize);
+            sim.run_until(3).unwrap();
+            assert_eq!(sim.get_four_state(q), (changed.clone(), 0u8.into()));
+            sim.run_until(5).unwrap();
+            let mask = if four {
+                BigUint::from(3u8) << 66usize
+            } else {
+                BigUint::zero()
+            };
+            assert_eq!(sim.get_four_state(q), (changed.clone(), mask));
+            sim.run_until(7).unwrap();
+            assert_eq!(sim.get_four_state(q), (0u8.into(), 0u8.into()));
+            sim.run_until(9).unwrap();
+            assert_eq!(
+                sim.get_four_state(q),
+                (full.clone(), if four { full.clone() } else { 0u8.into() })
+            );
+            sim.restore(&cp).unwrap();
+            sim.run_until(3).unwrap();
+            assert_eq!(sim.get_four_state(q), (changed, 0u8.into()));
+        }
     }
 
     #[test]
