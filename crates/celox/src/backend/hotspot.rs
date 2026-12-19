@@ -1591,6 +1591,74 @@ module Top (
         }
     }
 
+    // SV explicitly guards zero divisors with an X arm. Exercise the
+    // underlying arithmetic instructions without that frontend guard.
+    #[test]
+    fn compiled_case_operands_preserve_raw_division_and_remainder() {
+        use crate::ir::{BinaryOp, STABLE_REGION};
+        use celox_sir::{SIRBuilder, SIRInstruction as I, SIROffset::Static, SIRValue};
+        for four_state in [false, true] {
+            let sim = crate::SimulatorBuilder::<Simulator>::new(WIDE, "Top")
+                .four_state(four_state)
+                .build_interpreter()
+                .unwrap();
+            let layout = sim.backend.layout();
+            assert_eq!(layout.four_state, four_state);
+            let object = layout
+                .widths
+                .iter()
+                .find_map(|(&a, &width)| (width == 130).then_some(a))
+                .unwrap();
+            let addr = RegionedAbsoluteAddr::from_absolute_addr(STABLE_REGION, object);
+            let options = SimulatorOptions {
+                four_state,
+                ..Default::default()
+            };
+            for width in [8, 65] {
+                let mut b = SIRBuilder::new();
+                let lhs = b.alloc_logic(width);
+                let rhs = b.alloc_logic(width);
+                let unknown = b.alloc_logic(width);
+                let all = (BigUint::from(1u8) << width) - 1u8;
+                b.emit(I::Load(lhs, addr, Static(0), width));
+                b.emit(I::Load(rhs, addr, Static(65), width));
+                b.emit(I::Imm(unknown, SIRValue::new_four_state(all.clone(), all)));
+                for (bit, op) in [
+                    BinaryOp::DivU,
+                    BinaryOp::DivS,
+                    BinaryOp::RemU,
+                    BinaryOp::RemS,
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let result = b.alloc_logic(width);
+                    let flag = b.alloc_bit(1, false);
+                    b.emit(I::Binary(result, lhs, op, rhs));
+                    b.emit(I::Binary(flag, result, BinaryOp::EqCase, unknown));
+                    b.emit(I::Store(addr, Static(bit), 1, flag, vec![], vec![]));
+                }
+                let code = HotspotCode::compile(
+                    &[b.flush_eu().unwrap()],
+                    layout,
+                    &options,
+                    &CompileCancel::new(),
+                )
+                .unwrap();
+                let offset = layout.offsets[&object];
+                let mut image = vec![0u64; code.required_state_size.div_ceil(8)];
+                image[offset / 8] = 1u64 << (offset % 8 * 8);
+                code.run(&mut image).unwrap();
+                let flags = image[offset / 8].to_ne_bytes()[offset % 8] & 15;
+                assert_eq!(
+                    flags,
+                    if four_state { 15 } else { 0 },
+                    "four_state={four_state}, width={width}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn direct_comb_batches_share_the_live_image_in_statement_order() {
         use crate::ir::STABLE_REGION;

@@ -25,6 +25,7 @@ impl ISelContext<'_> {
             let physical_range = |addr: &RegionedAbsoluteAddr| {
                 let start = i64::from(layout.regioned_static_byte_and_intra(addr, 0)?.0);
                 let planes = if self.four_state
+                    && layout.four_state
                     && layout
                         .is_4states
                         .get(&addr.absolute_addr())

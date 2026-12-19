@@ -27,7 +27,7 @@ pub(super) fn lower_instruction(
             dirty_word_count: sparse.dirty_word_count,
             summary_words_offset: sparse.summary_words_offset as i32,
             summary_word_count: sparse.summary_word_count,
-            four_state: ctx.four_state && ctx.layout.is_4states[&abs],
+            four_state: ctx.is_4state_var(src),
         });
         return;
     }

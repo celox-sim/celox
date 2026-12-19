@@ -334,7 +334,7 @@ impl Compiler<'_> {
         let word = self.reg(stride, self.layout.is_4states[&src]);
         self.b.emit(I::Load(word, stable(src), at, stride));
         let pad = self.reg(stride, true);
-        let mask = if self.layout.four_state {
+        let mask = if self.keep_unknown {
             low_mask(stride)
         } else {
             BigUint::zero()

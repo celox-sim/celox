@@ -2935,6 +2935,198 @@ fn direct_real_loop_reports_a_stalled_step() {
 
 #[cfg(all(hotspot_jit, target_arch = "x86_64", not(feature = "arm64-codegen")))]
 #[test]
+fn compiled_case_operands_preserve_the_arithmetic_state_mode() {
+    let src = "module Top(input bit clk, input logic [7:0] d, input bit [3:0] idx,
+        input logic [70:0] wide, output wire mixed, rem0, quotient, rem_wide,
+        power_x, exponent_x, negative_x, dividend_x, quotient_x, rem_wide_x);
+        bit ready;
+        initial begin @(posedge clk); ready=1; end
+        assign mixed = (d[idx] === 1'bx) | ((d / idx) === 0);
+        assign rem0 = ($signed(d) % $signed(idx)) === 0;
+        assign quotient = (wide / idx) === 0;
+        assign rem_wide = ($signed(wide) % $signed(idx)) === 0;
+        assign power_x = (d[idx] ** 2) === 1'bx;
+        assign exponent_x = (d ** d[idx]) === 8'hxx;
+        assign negative_x = (d[idx] ** -1) === 1'bx;
+        assign dividend_x = (d[idx] / 1'b0) === 1'bx;
+        assign quotient_x = (d / idx) === 8'hxx;
+        assign rem_wide_x = ($signed(wide) % $signed(idx)) === 71'bx;
+    endmodule";
+    for four in [false, true] {
+        let build = || {
+            crate::Simulation::from_sv_sources(
+                vec![(src, std::path::Path::new("case_math.sv"))],
+                "Top",
+            )
+            .four_state(four)
+        };
+        let mut reference = build().build_interpreter().unwrap();
+        let mut sim = build().build_tiered().unwrap();
+        let idx = sim.signal("idx");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        for i in (0..16u8).cycle() {
+            sim.simulator.set(idx, i);
+            sim.simulator.eval_comb().unwrap();
+            let stats = sim.hotspot_stats().unwrap();
+            if stats.compiled_calls != 0 {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "{stats:?}");
+        }
+        assert!(
+            !sim.simulator
+                .backend
+                .interp_for_test()
+                .direct_needs_services(EntryKey::Comb)
+        );
+        let outputs = [
+            "mixed",
+            "rem0",
+            "quotient",
+            "rem_wide",
+            "power_x",
+            "exponent_x",
+            "negative_x",
+            "dividend_x",
+            "quotient_x",
+            "rem_wide_x",
+        ];
+        let mut differences = Vec::new();
+        for i in (0..16u8).chain([0]) {
+            let data = if i == 0 { 0x80u8 } else { 0x81u8 };
+            let wide = (1u128 << 69) | u128::from(data);
+            reference.simulator.set(reference.signal("d"), data);
+            reference.simulator.set(reference.signal("wide"), wide);
+            reference.simulator.set(reference.signal("idx"), i);
+            reference.simulator.eval_comb().unwrap();
+            sim.simulator.set(sim.signal("d"), data);
+            sim.simulator.set(sim.signal("wide"), wide);
+            sim.simulator.set(idx, i);
+            sim.simulator.eval_comb().unwrap();
+            for name in outputs {
+                let want = reference.get_four_state(reference.signal(name));
+                let got = sim.get_four_state(sim.signal(name));
+                if i == 0 {
+                    // The SV frontend guards a zero divisor with an explicit
+                    // X, which survives until the case comparison in both modes.
+                    let expected = match name {
+                        "quotient_x" | "rem_wide_x" | "dividend_x" => true,
+                        "negative_x" => four,
+                        _ => false,
+                    };
+                    assert_eq!(
+                        want,
+                        (u8::from(expected).into(), 0u8.into()),
+                        "reference four_state={four} {name}"
+                    );
+                }
+                if want != got {
+                    differences.push((i, name, got, want));
+                }
+            }
+        }
+        let stats = sim.hotspot_stats().unwrap();
+        assert!(stats.compiled_calls >= 16, "{stats:?}");
+        assert_eq!((stats.failed_entries, stats.rejected_entries), (0, 0));
+        assert!(differences.is_empty(), "four_state={four}: {differences:?}");
+    }
+}
+
+#[cfg(all(hotspot_jit, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+#[test]
+fn compiled_case_selects_keep_masks_in_a_two_state_image() {
+    let source = "module Top(input bit clk, input logic [7:0] d, input bit [7:0] b,
+                         input bit [3:0] idx, output wire missing, zero, pair, bits, div_zero,
+                         output wire from_logic, from_bit,
+                         output wire [1:0] stored);
+        bit ready;
+        initial begin @(posedge clk); ready=1; end
+        assign from_logic = d[d[idx]] === 1'bx;
+        assign from_bit = d[b[idx]] === 1'bx;
+        assign missing = d[idx] === 1'bx;
+        assign zero = d[idx] === 1'b0;
+        assign pair = d[idx+:2] !== 2'bx1;
+        assign bits = b[idx] === 1'b0;
+        assign stored = d[idx+:2];
+        // Other expressions still use two-state arithmetic in the same entry.
+        assign div_zero = (d / idx) == 0;
+    endmodule";
+    let build = || {
+        crate::Simulation::from_sv_sources(
+            vec![(source, std::path::Path::new("case_select.sv"))],
+            "Top",
+        )
+        .four_state(false)
+    };
+    let mut reference = build().build_interpreter().unwrap();
+    reference.simulator.set(reference.signal("d"), 0x80u8);
+    reference.simulator.set(reference.signal("b"), 0x80u8);
+    let mut sim = build().build_tiered().unwrap();
+    let idx = sim.signal("idx");
+    sim.simulator.set(sim.signal("d"), 0x80u8);
+    sim.simulator.set(sim.signal("b"), 0x80u8);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    for i in (0..16u8).cycle() {
+        sim.simulator.set(idx, i);
+        sim.simulator.eval_comb().unwrap();
+        let stats = sim.hotspot_stats().unwrap();
+        if stats.compiled_calls != 0 {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{stats:?}");
+    }
+    assert!(
+        !sim.simulator
+            .backend
+            .interp_for_test()
+            .direct_needs_services(EntryKey::Comb)
+    );
+    for (i, expect) in [
+        (0u8, [0u8, 1, 1, 1, 0]),
+        (6, [0, 1, 1, 1, 2]),
+        (7, [0, 0, 0, 0, 1]),
+        (8, [1, 0, 1, 1, 0]),
+        (15, [1, 0, 1, 1, 0]),
+    ] {
+        reference.simulator.set(reference.signal("idx"), i);
+        reference.simulator.eval_comb().unwrap();
+        sim.simulator.set(idx, i);
+        sim.simulator.eval_comb().unwrap();
+        for (name, want) in [("from_logic", u8::from(i >= 8)), ("from_bit", 0)] {
+            assert_eq!(
+                reference.get(reference.signal(name)),
+                want.into(),
+                "interpreter {name} at {i}"
+            );
+            assert_eq!(
+                sim.get(sim.signal(name)),
+                want.into(),
+                "compiled {name} at {i}"
+            );
+        }
+        assert_eq!(
+            sim.get(sim.signal("div_zero")),
+            u8::from(i == 0).into(),
+            "division index {i}"
+        );
+        for (signal, value) in ["missing", "zero", "pair", "bits", "stored"]
+            .into_iter()
+            .zip(expect)
+        {
+            assert_eq!(
+                sim.get(sim.signal(signal)),
+                value.into(),
+                "{signal} index {i}"
+            );
+        }
+    }
+    let stats = sim.hotspot_stats().unwrap();
+    assert_eq!(stats.failed_entries, 0);
+    assert_eq!(stats.rejected_entries, 0);
+}
+
+#[cfg(all(hotspot_jit, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+#[test]
 fn compiled_packed_windows_cover_crossings_and_pad_outside_bits() {
     let source = "module Top(input bit clk,input logic [4095:0] d,input logic [31:0] at,
                            output wire [7:0] q,output wire [63:0] word);

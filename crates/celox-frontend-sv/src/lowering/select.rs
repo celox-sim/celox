@@ -1989,6 +1989,20 @@ pub(super) fn out_of_range_constant_selects(
     enumerate: bool,
 ) -> Option<sv::ir::Expr> {
     use sv::ir::Expr;
+    // Missing lanes of a logic select behave like literal X bits. Keep
+    // them through case equality and $isunknown until masks are compared,
+    // even when the destination is two-state (11.5.1, 11.4.5).
+    let four_state = four_state
+        || matches!(
+            expr,
+            Expr::Binary {
+                op: sv::ir::BinaryOp::EqCase | sv::ir::BinaryOp::NeCase,
+                ..
+            } | Expr::Call {
+                callee: sv::ir::Callee::System(sv::ir::SystemFunction::Isunknown),
+                ..
+            }
+        );
     let rewrite = |expr: &Expr| {
         out_of_range_constant_selects(
             expr,
