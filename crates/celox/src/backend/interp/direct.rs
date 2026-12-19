@@ -2868,6 +2868,9 @@ impl Eval<'_> {
                     self.store(*i, value);
                 }
             }
+            Stmt::Assign(i, expr) if pending.is_none() && matches!(expr.op, Op::ReadMemory(..)) => {
+                self.assign_memory(*i, expr)?
+            }
             Stmt::Assign(..) | Stmt::Store(..) => {
                 if let Some(write) = self.sample(stmt)? {
                     self.issue(write, pending);
@@ -3067,6 +3070,9 @@ impl Program {
             while let Some(action) = actions.get(pc) {
                 pc += 1;
                 match action {
+                    Action::Assign(id, expr) if matches!(expr.op, Op::ReadMemory(..)) => {
+                        eval.assign_memory(*id, expr)?
+                    }
                     Action::Assign(id, expr) => {
                         let value = eval.expr(expr)?;
                         eval.store(*id, value);
@@ -3768,6 +3774,9 @@ impl Program {
             match action {
                 Action::Eval(expr) => {
                     eval.expr(expr)?;
+                }
+                Action::Assign(i, expr) if matches!(expr.op, Op::ReadMemory(..)) => {
+                    eval.assign_memory(*i, expr)?
                 }
                 Action::Assign(i, expr) => {
                     let value = eval.expr(expr)?;
