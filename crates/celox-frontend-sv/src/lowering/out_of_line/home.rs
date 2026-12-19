@@ -341,7 +341,8 @@ impl HomeLink {
             // The subroutines that differ, and everything that calls them.
             let mut callers: HashMap<&str, Vec<&str>> = HashMap::default();
             let mut pending = Vec::new();
-            for (name, subroutine) in subroutines {
+            for subroutine in subroutines.values() {
+                let name = &subroutine.name;
                 for callee in callees(subroutine) {
                     if let Some((callee, _)) = subroutines.get_key_value(&callee) {
                         callers

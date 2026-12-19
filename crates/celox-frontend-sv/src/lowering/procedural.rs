@@ -161,6 +161,27 @@ pub(super) struct FunctionSites {
     pub flush: Option<u32>,
 }
 
+/// Position in one specialized module, shared by both ways of lowering
+/// calls. This is independent of the function cache and its storage slots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct SubroutineId(usize);
+
+impl SubroutineId {
+    pub fn resolve(self, module: &sv::ir::Module) -> &sv::ir::Subroutine {
+        &module.subroutines()[self.0]
+    }
+}
+
+pub(super) fn declarations(
+    module: &sv::ir::Module,
+) -> impl Iterator<Item = (SubroutineId, &Arc<sv::ir::Subroutine>)> {
+    module
+        .subroutines()
+        .iter()
+        .enumerate()
+        .map(|(i, sub)| (SubroutineId(i), sub))
+}
+
 /// The subroutines of a module by name. A lookup that misses one the module
 /// does not carry, as its processes and initializers reach none of them,
 /// stops with an internal error (see `sv::ir::Module::pruned`): it found a
@@ -168,7 +189,7 @@ pub(super) struct FunctionSites {
 /// the call does.
 pub(super) struct Subroutines {
     module: String,
-    by_name: HashMap<String, Arc<sv::ir::Subroutine>>,
+    by_name: HashMap<String, (SubroutineId, Arc<sv::ir::Subroutine>)>,
     pruned: Arc<[String]>,
 }
 
@@ -176,25 +197,27 @@ impl Subroutines {
     pub fn of(module: &sv::ir::Module) -> Self {
         Self {
             module: module.name().to_string(),
-            by_name: module
-                .subroutines()
-                .iter()
-                .map(|subroutine| (subroutine.name.clone(), subroutine.clone()))
+            by_name: declarations(module)
+                .map(|(id, sub)| (sub.name.clone(), (id, sub.clone())))
                 .collect(),
             pruned: module.pruned_subroutines().clone(),
         }
     }
 
     pub fn get(&self, name: &str) -> Option<&Arc<sv::ir::Subroutine>> {
-        self.get_key_value(name).map(|(_, subroutine)| subroutine)
+        self.resolve(name).map(|(_, sub)| sub)
     }
 
     pub fn get_key_value(&self, name: &str) -> Option<(&String, &Arc<sv::ir::Subroutine>)> {
-        let found = self.by_name.get_key_value(name);
+        self.resolve(name).map(|(_, sub)| (&sub.name, sub))
+    }
+
+    pub fn resolve(&self, name: &str) -> Option<(SubroutineId, &Arc<sv::ir::Subroutine>)> {
+        let found = self.by_name.get(name);
         if found.is_none() {
             sv::ir::check_carried(&self.module, &self.pruned, name);
         }
-        found
+        found.map(|(id, sub)| (*id, sub))
     }
 
     pub fn contains_key(&self, name: &str) -> bool {
@@ -206,7 +229,7 @@ impl Subroutines {
     }
 
     pub fn values(&self) -> impl Iterator<Item = &Arc<sv::ir::Subroutine>> {
-        self.by_name.values()
+        self.by_name.values().map(|(_, sub)| sub)
     }
 }
 
@@ -216,15 +239,6 @@ impl std::ops::Index<&str> for Subroutines {
     fn index(&self, name: &str) -> &Self::Output {
         self.get(name)
             .unwrap_or_else(|| panic!("the module has subroutine `{name}`"))
-    }
-}
-
-impl<'a> IntoIterator for &'a Subroutines {
-    type Item = (&'a String, &'a Arc<sv::ir::Subroutine>);
-    type IntoIter = std::collections::hash_map::Iter<'a, String, Arc<sv::ir::Subroutine>>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.by_name.iter()
     }
 }
 
@@ -829,6 +843,26 @@ mod subroutines_tests {
     #[should_panic(expected = "internal error: the lowering of `p` calls `p::unreached`")]
     fn a_lookup_of_a_subroutine_the_module_does_not_carry_stops() {
         table().contains_key("p::unreached");
+    }
+
+    #[test]
+    fn indexed_and_direct_calls_use_the_same_declarations() {
+        let source = r#"module Top;
+            task automatic z; #1; endtask
+            function automatic int a; return 42; endfunction
+            initial begin z(); $display("%d", a()); end
+        endmodule"#;
+        let ir = sv::analyze_source(source, std::path::Path::new("calls.sv")).unwrap();
+        let module = &ir.modules()[0];
+        let table = Subroutines::of(module);
+        let mut count = 0;
+        for (expected, original) in declarations(module) {
+            let (actual, indexed) = table.resolve(&original.name).unwrap();
+            assert_eq!(actual, expected);
+            assert!(std::ptr::eq(actual.resolve(module), indexed.as_ref()));
+            count += 1;
+        }
+        assert_eq!(count, 2);
     }
 
     #[test]

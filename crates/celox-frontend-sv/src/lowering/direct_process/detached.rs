@@ -32,9 +32,10 @@ pub(super) fn expand(
                 expand(plan, context, process, arg)?;
                 capture(plan, process, arg)?;
             }
-            let Some(&sub) = context.detached.get(&call.function) else {
+            let Some(&declaration) = context.detached.get(&call.function) else {
                 return Some(());
             };
+            let sub = declaration.resolve(context.module);
             let [body @ .., Stmt::Return(Some(result))] = sub.body.as_slice() else {
                 return None;
             };
