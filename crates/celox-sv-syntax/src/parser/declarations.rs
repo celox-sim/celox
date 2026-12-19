@@ -649,6 +649,9 @@ impl Parser<'_> {
                     parent.record(self, start, BodyItemKind::Unit(id))?;
                     continue;
                 }
+                if !self.syntax_only {
+                    self.apply_default_disables(&frame.unit.items)?;
+                }
                 return Ok(frame.unit);
             }
             if self.peek().is_empty() {

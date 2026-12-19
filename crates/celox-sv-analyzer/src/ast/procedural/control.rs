@@ -1426,7 +1426,10 @@ impl BodyBuilder<'_, '_, '_> {
                         .and_then(|monitor| monitor.multiclock.take())
                     {
                         let action_index_type = || match &multiclock.outcomes {
-                            multiclock::Outcomes::Counts { .. } => assertions::attempt_count_type(),
+                            multiclock::Outcomes::Counts { .. }
+                            | multiclock::Outcomes::Implication { .. } => {
+                                assertions::attempt_count_type()
+                            }
                             multiclock::Outcomes::Ordered { .. } => int_type(),
                         };
                         // A strong until or a negated sequence can have

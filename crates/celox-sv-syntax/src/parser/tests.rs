@@ -4175,6 +4175,103 @@ fn timing_controls_leave_parentheses_to_the_controlled_expression() {
 }
 
 #[test]
+fn default_disable_follows_lexical_scopes_and_explicit_clauses() {
+    let syntax = parse(
+        "module M(input bit clk, rst, other, a);
+            always @(posedge clk) assert property (a);
+            if (1) begin : g
+                assert property (@(posedge clk) a);
+                if (1) begin : h
+                    assert property (@(posedge clk) a);
+                    default disable iff other;
+                end
+            end
+            module N;
+                assert property (@(posedge clk) a);
+            endmodule
+            assert property (@(posedge clk) disable iff (0) a);
+            property p; disable iff (other) a; endproperty
+            assert property (@(posedge clk) p);
+            default disable iff rst;
+        endmodule",
+    );
+    let conditions: Vec<_> = syntax
+        .statements
+        .iter()
+        .filter_map(|statement| {
+            let StatementKind::Assertion {
+                header: AssertionHeader::Concurrent { property, .. },
+                ..
+            } = statement.kind
+            else {
+                return None;
+            };
+            Some(syntax.token_text(syntax.expression(property.disable.unwrap()).tokens))
+        })
+        .collect();
+    assert_eq!(conditions, ["rst", "rst", "other", "rst", "0", "other"]);
+}
+
+#[test]
+fn default_disable_checks_lexical_references_in_generate_blocks_and_loops() {
+    for nested in [
+        "if (1) begin : g bit rst; assert property (@(posedge clk) 1); end",
+        "for (genvar rst = 0; rst < 1; ++rst) begin : g assert property (@(posedge clk) 1); end",
+    ] {
+        let source = format!(
+            "module M(input bit clk);
+                struct packed {{ bit rst; }} state;
+                default disable iff state.rst;
+                {nested}
+            endmodule"
+        );
+        assert_eq!(substituted(&source)[1], "state.rst");
+    }
+}
+
+#[test]
+fn default_disable_is_not_shadowed_by_sibling_generate_scopes() {
+    for sibling in [
+        "for (genvar rst = 0; rst < 1; ++rst) begin : g wire x = rst; end",
+        "for (genvar rst = 0; rst < 1; ++rst) wire x = rst;",
+        "if (1) wire x = rst;",
+        "for (genvar i = 0; i < 1; ++i) if (1) begin : rst wire x; end",
+    ] {
+        let source = format!(
+            "module M(input bit clk, rst);
+                default disable iff rst;
+                if (1) begin : outer
+                    {sibling}
+                    assert property (@(posedge clk) 1);
+                end
+            endmodule"
+        );
+        assert_eq!(substituted(&source)[1], "rst", "{sibling}");
+    }
+}
+
+#[test]
+fn nested_default_disables_reject_duplicates_and_unsafe_rebinding() {
+    for source in [
+        "module M; if (1) begin : g default disable iff a; default disable iff b; end endmodule",
+        "module M(input bit clk, rst); default disable iff rst;
+            if (1) begin : g bit rst; assert property (@(posedge clk) 0); end endmodule",
+        "module M(input bit clk, rst); default disable iff rst;
+            if (1) begin : outer
+                for (genvar rst = 0; rst < 1; ++rst) assert property (@(posedge clk) 0);
+            end endmodule",
+        "module M(input bit clk); struct packed { bit rst; } state;
+            default disable iff state.rst;
+            if (1) begin : g bit state; assert property (@(posedge clk) 0); end endmodule",
+        "module M(input bit clk, i, input bit [1:0] rst); default disable iff rst[i];
+            for (genvar i = 0; i < 2; ++i) begin : g assert property (@(posedge clk) 0); end endmodule",
+    ] {
+        let error = Declarations::parse(source, Path::new("headers.sv")).unwrap_err();
+        assert!(error.to_string().contains("default disable iff"), "{error}");
+    }
+}
+
+#[test]
 fn clocked_overlapped_implication_retains_both_boolean_operands() {
     let syntax = parse(
         "module M; p: assert property (@(posedge clk) disable iff (reset) (a && ready) |-> b == 3) else $error; endmodule",
@@ -4278,6 +4375,21 @@ fn substituted(source: &str) -> [String; 4] {
         expression(property.antecedent),
         expression(Some(property.condition)),
     ]
+}
+
+#[test]
+fn property_default_arguments_resolve_in_the_enclosing_scope() {
+    // 16.8 and 16.12 resolve b's default in M, even when a formal has
+    // the same name. An explicit actual still overrides that default.
+    for (actuals, condition) in [("1'b1", "a"), ("1'b1, 1'b0", "1'b0")] {
+        let source = format!(
+            "module M(input bit clk, a);
+                property p(a, b = a); b; endproperty
+                assert property (@(posedge clk) p({actuals}));
+            endmodule"
+        );
+        assert_eq!(substituted(&source)[3], condition);
+    }
 }
 
 #[test]
@@ -4640,6 +4752,24 @@ fn sequences_keep_their_operators() {
         shown("module M; assert property (@(posedge c0) a ##1 @(posedge c0) b); endmodule"),
         "(a ##[1:1] b)"
     );
+    // Clock identity follows the bound actual, including in a guard or select.
+    for (outer, inner, actual, changed) in [
+        ("posedge c", "posedge c", "d", true),
+        ("posedge d", "posedge c", "d", false),
+        ("posedge d", "negedge c", "d", true),
+        ("posedge clk iff c", "posedge clk iff c", "d", true),
+        ("posedge clk iff d", "posedge clk iff c", "d", false),
+        ("posedge clk[c]", "posedge clk[c]", "d", true),
+        ("posedge clk[d]", "posedge clk[c]", "d", false),
+        ("posedge f(.i(d))", "posedge f(.i(c))", "d", false),
+        ("posedge f(.j(d))", "posedge f(.i(c))", "d", true),
+    ] {
+        let source = format!(
+            "module M; property p(c); 1 ##1 @({inner}) 0; endproperty
+             assert property (@({outer}) p({actual})); endmodule"
+        );
+        assert_eq!(shown(&source).contains('@'), changed, "{source}");
+    }
     // A clocked subsequence in parentheses of its own is a sequence too.
     assert_eq!(
         shown("module M; assert property (@(posedge c0) a ##1 (@(posedge c1) b)); endmodule"),
