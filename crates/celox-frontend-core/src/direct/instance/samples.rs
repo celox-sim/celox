@@ -183,7 +183,11 @@ impl Plan {
     // eligible event loops so their reads can coexist with the chosen driver.
     // All other observers and writers, including clocked code, private call
     // storage, and host or frame references, pin the entire signal.
-    pub(super) fn forward_wait_samples(&mut self, body: &mut [Stmt]) -> Vec<(usize, usize)> {
+    pub(super) fn forward_wait_samples(
+        &mut self,
+        body: &mut [Stmt],
+        joined: &mut dyn FnMut(usize, usize),
+    ) -> Vec<(usize, usize)> {
         let mut waits = Vec::new();
         for (id, p) in self.processes.iter_mut().enumerate() {
             if !regular_wait(p) {
@@ -305,6 +309,7 @@ impl Plan {
                     {
                         // Keep all process indices stable, including the
                         // first process of any subsequent program.
+                        joined(id, group.first);
                         tail[0].repeats = false;
                         group.last = id;
                         continue;

@@ -14,7 +14,7 @@ impl Plan {
     /// Top-level one-bit inputs that only feed process waits still need a
     /// host event so a scheduled clock can drive them. Follow simple port
     /// and net copies in evaluation order, preserving existing polarities.
-    pub(super) fn declare_waited_inputs(&mut self) {
+    pub(super) fn declare_waited_inputs(&mut self, swapped: &mut dyn FnMut(usize, usize)) {
         use celox_design::{DomainKind, ValueKind};
         if self.processes.iter().all(|p| p.waits.is_empty())
             && !self
@@ -148,6 +148,7 @@ impl Plan {
                 while dest[i] != i {
                     let j = dest[i];
                     self.processes.swap(group[i].0, group[j].0);
+                    swapped(group[i].0, group[j].0);
                     dest.swap(i, j);
                 }
             }
@@ -642,7 +643,12 @@ mod tests {
         later.repeats = false;
         later.actions = vec![Action::Finish];
         p.processes.push(later);
-        assert_eq!(p.simplify_private_drivers(), [3]);
+        let mut shared = Vec::new();
+        assert_eq!(
+            p.simplify_with_shared_waits(false, |id, first| shared.push((id, first))),
+            [3]
+        );
+        assert_eq!(shared, [(1, 0)]);
         assert_eq!(p.processes.len(), 3);
         let first = &p.processes[0];
         assert!(matches!(
@@ -1636,9 +1642,13 @@ mod tests {
                 waits: vec![vec![(signal, CounterKind::Rises)]],
             });
         }
-        plan.declare_waited_inputs();
+        let mut origins = [1, 2, 0];
+        let plan = plan
+            .try_schedule_with_swaps(|i, j| origins.swap(i, j))
+            .unwrap();
         let order: Vec<_> = plan.processes.iter().map(|p| p.sv_index.unwrap()).collect();
         assert_eq!(order, [1, 0, 2]);
+        assert_eq!(origins, [1, 0, 2]);
         for process in &plan.processes {
             assert_eq!(process.waits[0], [(0, CounterKind::Rises)]);
         }
