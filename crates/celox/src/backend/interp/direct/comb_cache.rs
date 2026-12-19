@@ -351,6 +351,16 @@ fn disjoint_scatter(stmt: &Stmt) -> bool {
     scatter_ranges(parts, *target).is_some()
 }
 
+fn fixed_start(pos: &Expr) -> Option<usize> {
+    let Op::Const(value, mask) = &pos.op else {
+        return None;
+    };
+    if !mask.is_zero() || pos.width == 0 || pos.signed && value.bit(pos.width as u64 - 1) {
+        return None;
+    }
+    value.to_usize()
+}
+
 // Return disjoint lanes in bit order, retaining the source order index.
 fn scatter_ranges(parts: &[Stmt], target: usize) -> Option<Vec<(usize, usize, usize)>> {
     let mut ranges = Vec::with_capacity(parts.len());
@@ -358,17 +368,10 @@ fn scatter_ranges(parts: &[Stmt], target: usize) -> Option<Vec<(usize, usize, us
         let Stmt::Store(id, pos, width, _) = part else {
             return None;
         };
-        let Op::Const(value, mask) = &pos.op else {
-            return None;
-        };
-        if *id != target
-            || !mask.is_zero()
-            || pos.width == 0
-            || pos.signed && value.bit(pos.width as u64 - 1)
-        {
+        if *id != target {
             return None;
         }
-        let start = value.to_usize()?;
+        let start = fixed_start(pos)?;
         ranges.push((start, start.checked_add(*width)?, index));
     }
     ranges.sort_unstable();
@@ -601,24 +604,9 @@ fn retire(words: &mut [u64], range: std::ops::Range<usize>) {
 // static slots must also be fully assigned before any read. In particular
 // this excludes automatic frames (restored on return), partial stores,
 // calls in conditional arms, and functions that retain state across calls.
-fn initializes_frame(stmt: &Stmt, functions: &HashMap<usize, Function>, slots: &[usize]) -> bool {
-    let Stmt::Assign(dst, rhs) = stmt else {
-        return false;
-    };
-    // Negation and fixed selections always evaluate their operand.
-    // Do not look through conditional arms or short-circuit operators.
-    let mut value = rhs;
-    while let Op::Unary(_, operand) | Op::Select(operand, _) = &value.op {
-        value = operand;
-    }
-    let Op::Invoke(call) = &value.op else {
-        return false;
-    };
-    let f = &functions[&call.function];
+fn initializes_frame(f: &Function, call: &Invocation, slots: &[usize]) -> bool {
     if !f.locals.is_empty()
         || !call.dependencies.is_empty()
-        || slots.contains(dst)
-        || !call.arguments.iter().all(pure)
         || call.parameters.len() != call.arguments.len()
     {
         return false;
@@ -635,6 +623,62 @@ fn initializes_frame(stmt: &Stmt, functions: &HashMap<usize, Function>, slots: &
     slots
         .iter()
         .all(|i| call.parameters.contains(i) || initial.clone().any(|j| j == *i))
+}
+
+// A slice store evaluates its RHS only after finding a valid window.
+// A single store can occur inside a concatenation assignment. Keep the
+// destination subscribed even when its call frame is overwritten.
+fn assigned_value<'a>(mut stmt: &'a Stmt, signals: &[SignalRef]) -> Option<(usize, &'a Expr)> {
+    while let Stmt::Block(parts) | Stmt::Parallel(parts) = stmt {
+        let [only] = parts.as_slice() else {
+            return None;
+        };
+        stmt = only;
+    }
+    match stmt {
+        Stmt::Assign(dst, rhs) => Some((*dst, rhs)),
+        Stmt::Store(dst, pos, width, rhs)
+            if *width != 0 && fixed_start(pos)? < signals[*dst].width =>
+        {
+            Some((*dst, rhs))
+        }
+        _ => None,
+    }
+}
+
+// The argument scan checks each call's own frame. Also prove that
+// each call executes on every evaluation of the enclosing assignment.
+// Conditions, variable windows and short circuits can skip an operand.
+fn unconditional_calls(e: &Expr) -> bool {
+    match &e.op {
+        Op::Invoke(call) => call.arguments.iter().all(unconditional_calls),
+        Op::Unary(_, a) | Op::Select(a, _) => unconditional_calls(a),
+        Op::Binary(op, a, b) if !matches!(op, BinaryOp::LogicAnd | BinaryOp::LogicOr) => {
+            unconditional_calls(a) && unconditional_calls(b)
+        }
+        Op::Concat(parts) => parts.iter().all(unconditional_calls),
+        _ => pure(e),
+    }
+}
+
+fn storage_words(signal: SignalRef, four_state: bool) -> std::ops::Range<usize> {
+    let plane = signal
+        .array_layout
+        .map_or_else(|| get_byte_size(signal.width), |a| a.plane_size);
+    let bytes = plane * if four_state && signal.is_4state { 2 } else { 1 };
+    signal.offset / 8..(signal.offset + bytes).div_ceil(8)
+}
+
+// Both lists advance in address order. Unindexed readers still observe
+// intervening stores to their words, including masks and array padding.
+fn unindexed_word(ranges: &mut &[std::ops::Range<usize>], word: usize) -> bool {
+    while let Some((r, rest)) = ranges.split_first() {
+        if r.end > word {
+            return r.start <= word;
+        }
+        *ranges = rest;
+    }
+    false
 }
 
 // Subscriptions to one physical word in driver order. A positive segment
@@ -705,6 +749,7 @@ impl Cache {
         cache.pending = vec![u64::MAX; body.len().div_ceil(64)];
         let mut subscriptions = Vec::new();
         let mut segment = 1;
+        let mut unindexed = Vec::new();
         let mut in_feedback = vec![false; body.len()];
         for group in feedback {
             in_feedback[group.range.clone()].fill(true);
@@ -713,13 +758,15 @@ impl Cache {
         let mut reads = Vec::new();
         for stmt in body {
             let entry = cache.entries.len();
-            if cache.entries.last().is_some_and(Option::is_none) || in_feedback[entry] {
+            if in_feedback[entry] {
                 segment = entry + 1;
             }
             cache.entries.push(None);
             writes.clear();
             hidden.clear();
+            let mut initialized = true;
             let mut scan = Scan::Driver {
+                initialized: &mut initialized,
                 functions: drivers.functions,
                 stops: &|i| {
                     // Eval::emit aborts the pass before completed() only for
@@ -739,6 +786,7 @@ impl Cache {
                 .waits
                 .bind_driver(bounded.then(|| writes.iter().chain(&hidden).map(|&i| signals[i])));
             if !bounded || writes.is_empty() {
+                segment = entry + 2;
                 continue;
             }
             reads.clear();
@@ -748,7 +796,9 @@ impl Cache {
             let fresh = !hidden.is_empty()
                 && !in_feedback[entry]
                 && !observer.sensitive(entry)
-                && initializes_frame(stmt, drivers.functions, &hidden);
+                && initialized
+                && assigned_value(stmt, signals)
+                    .is_some_and(|(dst, rhs)| !hidden.contains(&dst) && unconditional_calls(rhs));
             if !fresh {
                 reads.extend(hidden.iter().map(|&i| (i, None)));
             }
@@ -770,6 +820,7 @@ impl Cache {
                         && pair.iter().any(|&i| observer.observed(i))
                 }) && !disjoint_scatter(stmt)
             {
+                segment = entry + 2;
                 continue;
             }
             writes.dedup();
@@ -811,6 +862,14 @@ impl Cache {
                 ) {
                     subscriptions.truncate(start);
                     cache.outputs.truncate(output_start);
+                    // The access set is complete even when its expansion
+                    // exceeds the word budget. Preserve every input and
+                    // output range without splitting unrelated frames.
+                    unindexed.extend(
+                        reads
+                            .iter()
+                            .map(|&(i, _)| storage_words(signals[i], four_state)),
+                    );
                     break;
                 }
             }
@@ -857,8 +916,13 @@ impl Cache {
         // Index only referenced words. A large memory elsewhere in the
         // address space must not increase the cost of checking these drivers.
         subscriptions.sort_unstable();
+        unindexed.sort_unstable_by_key(|r| r.start);
+        let mut ranges = unindexed.as_slice();
         for group in subscriptions.chunk_by_mut(|a, b| a.0 == b.0) {
-            if group.len() > 1 && group.iter().any(|use_| use_.3 != 0) {
+            if group.len() > 1
+                && group.iter().any(|use_| use_.3 != 0)
+                && !unindexed_word(&mut ranges, group[0].0)
+            {
                 trim_overwrites(group);
             }
             let start = cache.listeners.len();
@@ -930,15 +994,9 @@ impl Cache {
             writes.dedup();
             let start = cache.outputs.len();
             for &i in &writes {
-                let signal = signals[i];
-                let plane = signal
-                    .array_layout
-                    .map_or_else(|| get_byte_size(signal.width), |a| a.plane_size);
-                let bytes = plane * if four_state && signal.is_4state { 2 } else { 1 };
-                let begin = cache.words.partition_point(|w| w.index < signal.offset / 8);
-                let end = cache
-                    .words
-                    .partition_point(|w| w.index < (signal.offset + bytes).div_ceil(8));
+                let words = storage_words(signals[i], four_state);
+                let begin = cache.words.partition_point(|w| w.index < words.start);
+                let end = cache.words.partition_point(|w| w.index < words.end);
                 cache.outputs.extend(begin..end);
             }
             if let Some(read) = MemoryRead::bind(&body[id], signals, four_state) {
@@ -1958,6 +2016,7 @@ enum Scan<'a> {
     },
     Driver {
         functions: &'a HashMap<usize, Function>,
+        initialized: &'a mut bool,
         stops: &'a dyn Fn(usize) -> bool,
         slots: &'a mut Vec<usize>,
     },
@@ -2090,8 +2149,26 @@ impl Scan<'_> {
                         implicit,
                     } => kernel_call(functions, call, implicit),
                     Self::Driver {
-                        functions, slots, ..
-                    } => local_call(functions, call, slots),
+                        functions,
+                        slots,
+                        initialized,
+                        ..
+                    } => {
+                        let start = slots.len();
+                        if !local_call(functions, call, slots) {
+                            return false;
+                        }
+                        // Only this call's writes may establish its frame.
+                        // A later argument can call the very same function.
+                        if **initialized {
+                            **initialized = initializes_frame(
+                                &functions[&call.function],
+                                call,
+                                &slots[start..],
+                            );
+                        }
+                        true
+                    }
                     #[cfg(hotspot_jit)]
                     Self::Native {
                         functions,
@@ -2906,6 +2983,7 @@ mod tests {
             let mut slots = Vec::new();
             Scan::Driver {
                 functions,
+                initialized: &mut true,
                 stops: &|site| site == 0,
                 slots: &mut slots,
             }
@@ -3046,6 +3124,60 @@ mod tests {
     }
 
     #[test]
+    fn unindexed_operands_block_only_overlapping_frame_words() {
+        // The ranges are sorted by start but can overlap and nest. A
+        // later reader must still see the first of two stores to word 9.
+        let spans = [3..6, 4..5, 5..7, 9..11, 18..22];
+        let mut rest = spans.as_slice();
+        let exposed: Vec<_> = (1..=24).filter(|i| unindexed_word(&mut rest, *i)).collect();
+        assert_eq!(exposed, [3, 4, 5, 6, 9, 10, 18, 19, 20, 21]);
+    }
+
+    #[test]
+    fn a_slice_must_be_in_range_before_its_call_can_overwrite_a_frame() {
+        let signals = [SignalRef {
+            offset: 0,
+            width: 256,
+            is_4state: true,
+            array_layout: None,
+        }];
+        let expr = |op| Expr {
+            op,
+            width: 16,
+            signed: false,
+        };
+        let source = || {
+            expr(Op::Invoke(Box::new(Invocation {
+                function: 2,
+                parameters: vec![1],
+                arguments: vec![expr(Op::Read(0))],
+                references: vec![],
+                outputs: vec![],
+                dependencies: vec![],
+            })))
+        };
+        let indexed = |pos| Stmt::Store(0, pos, 16, source());
+        let literal = |v: u16, mask: u16| expr(Op::Const(v.into(), mask.into()));
+        let always = |stmt| {
+            assigned_value(&stmt, &signals)
+                .is_some_and(|(dst, rhs)| dst == 0 && unconditional_calls(rhs))
+        };
+        assert!(always(Stmt::Parallel(vec![indexed(literal(0, 0))])));
+        assert!(always(Stmt::Block(vec![indexed(literal(240, 0))])));
+        assert!(!always(indexed(literal(256, 0))));
+        assert!(!always(indexed(literal(0, 1))));
+        assert!(!always(indexed(expr(Op::Read(3)))));
+        let mut negative = literal(0x80, 0);
+        negative.width = 8;
+        negative.signed = true;
+        assert!(!always(indexed(negative)));
+        assert!(!always(Stmt::Parallel(vec![
+            indexed(literal(0, 0)),
+            indexed(literal(16, 0))
+        ])));
+    }
+
+    #[test]
     fn overwritten_call_slots_respect_intervening_reads_and_barriers() {
         // One word can contain part of another signal. Only an unobserved
         // overwrite of the same bits before the next reader is redundant.
@@ -3066,15 +3198,20 @@ mod tests {
 
     #[test]
     fn shared_case_calls_quiesce_and_keep_the_last_frame_visible() {
-        shared_case_calls(false);
+        shared_case_calls(false, false);
     }
 
     #[test]
     fn inverted_case_call_quiesces_before_a_second_call() {
-        shared_case_calls(true);
+        shared_case_calls(true, false);
     }
 
-    fn shared_case_calls(invert: bool) {
+    #[test]
+    fn nested_case_actuals_quiesce_with_a_shared_inner_frame() {
+        shared_case_calls(false, true);
+    }
+
+    fn shared_case_calls(invert: bool, nested: bool) {
         let mut source = String::from(
             "module Top(input logic sel,input logic [7:0] a,b,output wire [7:0] q,r);
             function [7:0] choose;
@@ -3093,6 +3230,15 @@ mod tests {
             assign q=choose(a,8'h11,sel);
             assign r=choose(b,8'h22,sel);",
         );
+        if nested {
+            source = source
+                .replace(
+                    "assign q=choose(a,",
+                    "function [7:0] track(input [7:0] v); track=v; endfunction
+                assign q=choose(track(a),",
+                )
+                .replace("assign r=choose(b,", "assign r=choose(track(b),");
+        }
         if invert {
             source = source.replace("q=choose", "q=~choose");
         }
