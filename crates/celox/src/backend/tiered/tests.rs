@@ -6317,15 +6317,10 @@ fn direct_sparse_feedback_preserves_unknowns_and_rejects_oscillation() {
     ));
 }
 
-#[test]
-fn direct_sparse_driver_compiles_parallel_slices_as_one_assignment() {
-    let mut source = String::from(
-        "module Top(input logic cold, input logic [7:0] d, output logic [7:0] hi, lo);
-         assign {hi[6:3], lo[4:1]} = d;",
-    );
-    // Keep the sparse scheduler active with one hot driver.
+// Keep the sparse scheduler active with one busy combinational driver.
+fn with_cold_drivers(mut source: String) -> String {
     for i in 0..4096 {
-        source.push_str(&format!("wire w{i} = ~cold;"));
+        source.push_str(&format!("wire w{i}=~cold;"));
     }
     for i in 0..64 {
         source.push_str(&format!(
@@ -6333,6 +6328,87 @@ fn direct_sparse_driver_compiles_parallel_slices_as_one_assignment() {
         ));
     }
     source.push_str("endmodule");
+    source
+}
+
+#[test]
+fn direct_sparse_driver_keeps_block_order_and_conditional_slices() {
+    let source = with_cold_drivers(String::from(
+        "module Top(input logic cold, input logic [7:0] d, input logic sel, output logic [15:0] y);
+         always_comb begin
+            y[5:0] = d[5:0];
+            if (sel) y[11:6] = y[5:0]; else y[11:6] = d[7:2];
+            y[9:8] = d[3:2];
+            y[15:12] = y[11:8];
+         end ",
+    ));
+    let build = || {
+        crate::Simulation::from_sv_sources(
+            vec![(source.as_str(), std::path::Path::new("block_driver.sv"))],
+            "Top",
+        )
+        .four_state(true)
+    };
+    let mut sim = build().build_tiered().unwrap();
+    let mut reference = build().build_interpreter().unwrap();
+    let input = sim.signal("d");
+    let control = sim.signal("sel");
+    let out = sim.signal("y");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    for i in (0..=u8::MAX).cycle() {
+        sim.simulator.set(input, i);
+        sim.simulator.set(control, i & 1);
+        sim.simulator.eval_comb().unwrap();
+        let stats = sim.hotspot_stats().unwrap();
+        if stats.compiled_calls >= 4 {
+            assert_eq!(stats.compiled_entries, 1, "{stats:?}");
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{stats:?}");
+    }
+    let checkpoint = sim.checkpoint().unwrap();
+    let mut last = sim.hotspot_stats().unwrap().compiled_calls;
+    for (bits, mask, sel, unknown) in [
+        (0xa5u8, 0x81u8, 1u8, 0u8),
+        (0x53, 0x24, 0, 0),
+        (0, 0xff, 1, 0),
+        (0xff, 0xff, 1, 1),
+        (0x5a, 0x55, 0, 1),
+        (0x78, 0, 1, 0),
+    ] {
+        if mask == 0x24 {
+            sim.restore(&checkpoint).unwrap();
+            last = sim.hotspot_stats().unwrap().compiled_calls;
+        }
+        sim.simulator
+            .set_four_state(input, bits.into(), mask.into());
+        sim.simulator
+            .set_four_state(control, sel.into(), unknown.into());
+        sim.simulator.eval_comb().unwrap();
+        reference
+            .simulator
+            .set_four_state(reference.signal("d"), bits.into(), mask.into());
+        reference
+            .simulator
+            .set_four_state(reference.signal("sel"), sel.into(), unknown.into());
+        reference.simulator.eval_comb().unwrap();
+        assert_eq!(
+            sim.get_four_state(out),
+            reference.get_four_state(reference.signal("y"))
+        );
+        let stats = sim.hotspot_stats().unwrap();
+        assert!(stats.compiled_calls > last, "{stats:?}");
+        assert_eq!((stats.failed_entries, stats.rejected_entries), (0, 0));
+        last = stats.compiled_calls;
+    }
+}
+
+#[test]
+fn direct_sparse_driver_compiles_parallel_slices_as_one_assignment() {
+    let source = with_cold_drivers(String::from(
+        "module Top(input logic cold, input logic [7:0] d, output logic [7:0] hi, lo);
+         assign {hi[6:3], lo[4:1]} = d;",
+    ));
     let mut sim = crate::Simulation::from_sv_sources(
         vec![(source.as_str(), std::path::Path::new("parallel_driver.sv"))],
         "Top",
