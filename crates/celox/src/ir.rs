@@ -643,6 +643,10 @@ pub struct RuntimeProgram {
     /// empty when it counts none. Only a host runtime reads them.
     #[cfg_attr(not(feature = "host-runtime"), allow(dead_code))]
     pub(crate) activation_sites: Vec<crate::ActivationSite>,
+    /// All deferred records are nonfatal combinational actions with
+    /// explicit flush records in the direct execution plan.
+    #[cfg_attr(not(feature = "host-runtime"), allow(dead_code))]
+    pub(crate) direct_comb_deferrals: bool,
 }
 
 /// Lowered SIR whose backend-independent optimization pipeline has not run.
@@ -1815,6 +1819,7 @@ impl RuntimeProgram {
                 testbench: None,
                 rtl_accesses,
                 activation_sites: Vec::new(),
+                direct_comb_deferrals: false,
             },
         ))
     }

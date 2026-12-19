@@ -409,6 +409,9 @@ pub(crate) fn native_slot_end(program: &crate::ir::RuntimeProgram) -> bool {
     {
         return false;
     }
+    if program.direct_comb_deferrals {
+        return true;
+    }
     let observed: HashSet<u32> = schema
         .comb_observers
         .iter()
