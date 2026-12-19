@@ -242,10 +242,24 @@ fn disjoint_parts(parts: &[Stmt]) -> bool {
 }
 
 fn select(value: Expr, lsb: usize, width: usize) -> Expr {
+    // A ROM row can be small even when its packed literal spans hundreds
+    // of kilobits. Keep only the selected bits in the execution plan.
+    let op = if let Op::Const(mut bits, mut mask) = value.op {
+        bits >>= lsb;
+        mask >>= lsb;
+        if bits.bits().max(mask.bits()) > width as u64 {
+            let keep = (BigUint::from(1u8) << width) - 1u8;
+            bits &= &keep;
+            mask &= keep;
+        }
+        Op::Const(bits, mask)
+    } else {
+        Op::Select(Box::new(value), lsb)
+    };
     Expr {
         width,
         signed: false,
-        op: Op::Select(Box::new(value), lsb),
+        op,
     }
 }
 
@@ -911,6 +925,36 @@ pub(in crate::lowering) fn capture_bound(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn static_literal_windows_keep_both_planes_without_retaining_the_source() {
+        let bit = |i: usize| BigUint::from(1u8) << i;
+        let start = 170_001;
+        let width = 2688;
+        let input = Expr {
+            signed: true,
+            width: 344_064,
+            op: Op::Const(
+                bit(2) | bit(start) | bit(start + 65) | bit(start + width - 1) | bit(start + width),
+                bit(start - 1) | bit(start) | bit(start + 67) | bit(start + width + 1),
+            ),
+        };
+        let window = select(input, start, width);
+        assert!(!window.signed);
+        assert_eq!(window.width, width);
+        let Op::Const(value, mask) = window.op else {
+            panic!("expected a folded literal")
+        };
+        assert_eq!(value, bit(0) | bit(65) | bit(width - 1));
+        assert_eq!(mask, bit(0) | bit(67));
+
+        let input = Expr {
+            signed: true,
+            width: 64,
+            op: Op::Read(6),
+        };
+        assert!(matches!(select(input, 15, 4).op, Op::Select(_, 15)));
+    }
 
     #[test]
     fn repeated_concat_targets_require_disjoint_independent_ranges() {
