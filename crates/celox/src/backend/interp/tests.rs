@@ -2692,6 +2692,98 @@ fn compiled_array_arguments_restore_automatic_lanes_in_both_planes() {
 
 #[cfg(all(hotspot_jit, target_arch = "x86_64", not(feature = "arm64-codegen")))]
 #[test]
+fn compiled_powers_cover_signed_exponents_and_unknown_operands() {
+    let src = "module Top(input logic signed [64:0] a,input logic signed [7:0] b,
+                  input logic [65:0] u, output wire [64:0] y,z,magnitude,
+                  output wire [2:0] tests);
+        assign y=a**b;
+        assign z=a**u;
+        assign magnitude=$unsigned(a)**b;
+        for (genvar i=0;i<3;i++) assign tests[i]=u >= 2**i;
+    endmodule";
+    let all = (&BigUint::from(1u8) << 65usize) - 1u8;
+    let high = BigUint::from(1u8) << 65usize;
+    let zero = BigUint::default();
+    for four in [false, true] {
+        let build = || {
+            crate::Simulation::from_sv_sources(
+                vec![(src, std::path::Path::new("powers.sv"))],
+                "Top",
+            )
+            .four_state(four)
+        };
+        let mut sim = build().build_tiered().unwrap();
+        let mut reference = build().build_interpreter().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        for i in (0..64u8).cycle() {
+            sim.simulator.set(sim.signal("u"), i);
+            sim.simulator.eval_comb().unwrap();
+            let stats = sim.hotspot_stats().unwrap();
+            if stats.compiled_calls > 0 {
+                assert_eq!(stats.failed_entries, 0);
+                assert_eq!(stats.rejected_entries, 0);
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "{stats:?}");
+        }
+        assert!(
+            !sim.simulator
+                .backend
+                .interp_for_test()
+                .direct_needs_services(EntryKey::Comb)
+        );
+        for base in [
+            zero.clone(),
+            1u8.into(),
+            3u8.into(),
+            all.clone(),
+            &all - 1u8,
+        ] {
+            for n in [0u8, 1, 2, 3, 4, 65, 127, 128, 254, 255] {
+                for pos in 0..if four { 4 } else { 1 } {
+                    let mask = |i, w| {
+                        if pos == i {
+                            BigUint::from(1u8) << w
+                        } else {
+                            zero.clone()
+                        }
+                    };
+                    let unsigned = if n > 127 { &high + n } else { BigUint::from(n) };
+                    for (name, v, m) in [
+                        ("a", base.clone(), mask(1, 64usize)),
+                        ("b", n.into(), mask(2, 7)),
+                        ("u", unsigned, mask(3, 65)),
+                    ] {
+                        sim.simulator
+                            .set_four_state(sim.signal(name), v.clone(), m.clone());
+                        reference
+                            .simulator
+                            .set_four_state(reference.signal(name), v, m);
+                    }
+                    sim.simulator.eval_comb().unwrap();
+                    reference.simulator.eval_comb().unwrap();
+                    for name in ["y", "z", "magnitude", "tests"] {
+                        let value = sim.get_four_state(sim.signal(name));
+                        assert_eq!(
+                            value,
+                            reference.get_four_state(reference.signal(name)),
+                            "{name} a={base} n={n} mask={pos} four={four}"
+                        );
+                        if pos == 0 && base == all && n >= 128 && name == "magnitude" {
+                            assert_eq!(value, (zero.clone(), zero.clone()));
+                        }
+                        if pos == 1 && name != "tests" {
+                            assert_eq!(value, (all.clone(), all.clone()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(all(hotspot_jit, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+#[test]
 fn compiled_array_ports_copy_logical_lanes_without_padding() {
     for (lane, len) in [(3usize, 3usize), (13, 5), (65, 3)] {
         let last = len - 1;
