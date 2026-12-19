@@ -6430,6 +6430,145 @@ fn direct_wait_term_bits_survive_process_scans_and_cover_the_high_bit() {
 }
 
 #[test]
+fn direct_sparse_feedback_preserves_static_call_order() {
+    let mut source = String::from(
+        "module Top(input logic cold, invert, input logic [7:0] keep, input logic [7:0] d, output wire [7:0] a, b);
+         function logic [7:0] pass(input logic [7:0] q);
+             pass = q;
+         endfunction
+         assign a = invert ? ~b : d;
+         wire [7:0] wire0 = a & keep;",
+    );
+    for i in 1..55 {
+        let rhs = format!("wire{} & keep", i - 1);
+        let rhs = if matches!(i, 8 | 32) {
+            format!("pass({rhs})")
+        } else {
+            rhs
+        };
+        source.push_str(&format!("wire [7:0] wire{i} = {rhs};"));
+    }
+    source.push_str("assign b = wire54 & keep;");
+    for i in 0..4096 {
+        source.push_str(&format!("wire w{i} = ~cold;"));
+    }
+    for i in 0..64 {
+        source.push_str(&format!(
+            "bit r{i}; initial begin @(posedge cold); r{i}=1; end "
+        ));
+    }
+    source.push_str("endmodule");
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(source.as_str(), std::path::Path::new("feedback_batches.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_tiered()
+    .unwrap();
+    let input = sim.signal("d");
+    let invert = sim.signal("invert");
+    let a = sim.signal("a");
+    let b = sim.signal("b");
+    sim.simulator.set(invert, 0u8);
+    sim.simulator.set(sim.signal("keep"), 255u8);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    for i in (0..=u8::MAX).cycle() {
+        sim.simulator.set(input, i);
+        sim.simulator.eval_comb().unwrap();
+        let stats = sim.hotspot_stats().unwrap();
+        if stats.compiled_calls != 0 {
+            assert_eq!(stats.compiled_entries, 1, "{stats:?}");
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{stats:?}");
+    }
+    for (value, mask) in [
+        (0u8, 0u8),
+        (0xff, 0xff),
+        (0x55, 0x55),
+        (0x55, 0x11),
+        (0xa5, 0),
+    ] {
+        sim.simulator
+            .set_four_state(input, value.into(), mask.into());
+        sim.simulator.eval_comb().unwrap();
+        for signal in [a, b] {
+            assert_eq!(sim.get_four_state(signal), (value.into(), mask.into()));
+        }
+    }
+    sim.simulator.set(invert, 1u8);
+    assert!(matches!(
+        sim.simulator.eval_comb(),
+        Err(celox_runtime::SimulatorErrorCode::DetectedTrueLoop)
+    ));
+}
+
+#[test]
+fn direct_sparse_feedback_propagates_mask_only_changes_across_batches() {
+    let mut source = String::from(
+        "module Top(input logic cold, invert, input logic [7:0] keep, input logic [7:0] d, output wire [7:0] a, b);
+         assign a = invert ? ~b : d;
+         wire [7:0] wire0 = a & keep;",
+    );
+    for i in 1..55 {
+        source.push_str(&format!("wire [7:0] wire{i} = wire{} & keep;", i - 1));
+    }
+    source.push_str("assign b = wire54 & keep;");
+    for i in 0..4096 {
+        source.push_str(&format!("wire w{i} = ~cold;"));
+    }
+    for i in 0..64 {
+        source.push_str(&format!(
+            "bit r{i}; initial begin @(posedge cold); r{i}=1; end "
+        ));
+    }
+    source.push_str("endmodule");
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(source.as_str(), std::path::Path::new("feedback_batches.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_tiered()
+    .unwrap();
+    let input = sim.signal("d");
+    let invert = sim.signal("invert");
+    let a = sim.signal("a");
+    let b = sim.signal("b");
+    sim.simulator.set(invert, 0u8);
+    sim.simulator.set(sim.signal("keep"), 255u8);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    for i in (0..=u8::MAX).cycle() {
+        sim.simulator.set(input, i);
+        sim.simulator.eval_comb().unwrap();
+        let stats = sim.hotspot_stats().unwrap();
+        if stats.compiled_calls != 0 {
+            assert_eq!(stats.compiled_entries, 1, "{stats:?}");
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{stats:?}");
+    }
+    for (value, mask) in [
+        (0u8, 0u8),
+        (0xff, 0xff),
+        (0x55, 0x55),
+        (0x55, 0x11),
+        (0xa5, 0),
+    ] {
+        sim.simulator
+            .set_four_state(input, value.into(), mask.into());
+        sim.simulator.eval_comb().unwrap();
+        for signal in [a, b] {
+            assert_eq!(sim.get_four_state(signal), (value.into(), mask.into()));
+        }
+    }
+    sim.simulator.set(invert, 1u8);
+    assert!(matches!(
+        sim.simulator.eval_comb(),
+        Err(celox_runtime::SimulatorErrorCode::DetectedTrueLoop)
+    ));
+}
+
+#[test]
 fn direct_sparse_feedback_preserves_unknowns_and_rejects_oscillation() {
     let mut source = String::from(
         "module Top(input logic cold, invert, input logic [7:0] d, output wire [7:0] a, b);
