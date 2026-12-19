@@ -427,6 +427,8 @@ where
             call_stack,
         } = input;
 
+        let plane_count = if four_state { 2 } else { 1 };
+        let mut stable_bytes = STATE_HEADER_SIZE;
         let mut stable_objects = state_objects
             .into_iter()
             .map(|object| {
@@ -434,6 +436,7 @@ where
                     .get(&object.address)
                     .map(|layout| layout.plane_size)
                     .unwrap_or_else(|| get_byte_size(object.width));
+                stable_bytes += size * plane_count;
                 let alignment = unpacked_arrays
                     .get(&object.address)
                     .map(|layout| layout.element_stride.min(8))
@@ -448,6 +451,22 @@ where
             })
             .collect::<Vec<_>>();
         sort_layout_objects(&mut stable_objects, &access_rank);
+        if stable_bytes > i32::MAX as usize {
+            // A single RAM can otherwise push even one-bit controls out
+            // of reach of signed machine displacements. Keep access order
+            // among small homes and move the largest planes to the end.
+            let mut large = Vec::new();
+            stable_objects.retain(|&object| {
+                if object.3 > LARGE_OBJECT_BYTES {
+                    large.push(object);
+                    false
+                } else {
+                    true
+                }
+            });
+            large.sort_by_key(|object| object.3);
+            stable_objects.extend(large);
+        }
 
         let mut offsets = HashMap::default();
         let mut widths = HashMap::default();
@@ -464,7 +483,6 @@ where
                 .unwrap_or(0)
                 * 8;
 
-        let plane_count = if four_state { 2 } else { 1 };
         let current_offset = place_region(
             stable_objects,
             &lane_writers.stable,
@@ -1051,6 +1069,43 @@ mod tests {
         assert!(mixed[2].1 >= 4 + LANE_SEGMENT_GUARD);
         assert!(mixed[3].1 >= mixed[2].1 + 4 + LANE_SEGMENT_GUARD);
         assert!(end >= mixed[3].1 + 8 + LANE_SEGMENT_GUARD);
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn large_stable_images_pack_small_objects_before_ranked_memories() {
+        struct Source;
+        impl LayoutSource<u32> for Source {
+            fn layout_input(&self, _mode: MemoryLayoutMode) -> LayoutInput<u32> {
+                LayoutInput {
+                    state_objects: [(1, 8usize << 29), (2, 8usize << 29), (3, 32), (4, 8)]
+                        .into_iter()
+                        .map(|(address, width)| StateObjectLayout {
+                            address,
+                            width,
+                            is_4state: true,
+                        })
+                        .collect(),
+                    working_addresses: Vec::new(),
+                    sparse_addresses: Vec::new(),
+                    unpacked_arrays: HashMap::default(),
+                    requirements: LayoutRequirements::default(),
+                    ff_referenced_addresses: HashSet::default(),
+                    num_events: 0,
+                    runtime_event_sites: Vec::new(),
+                    lane_writers: LaneWriters::default(),
+                    access_rank: [(2, 0), (4, 1), (1, 2)].into_iter().collect(),
+                    call_stack: None,
+                }
+            }
+        }
+        let layout = MemoryLayout::build(&Source, true, MemoryLayoutMode::Packed);
+        assert_eq!(layout.offsets[&4], STATE_HEADER_SIZE);
+        assert!(layout.offsets[&3] < layout.offsets[&2]);
+        assert!(layout.offsets[&2] + (1 << 30) <= layout.offsets[&1]);
+        assert_eq!(layout.offsets[&1] + (1 << 30), layout.total_size);
+        let compact = MemoryLayout::build(&Source, false, MemoryLayoutMode::Packed);
+        assert!(compact.offsets[&1] < compact.offsets[&3]);
     }
 
     #[test]
