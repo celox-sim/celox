@@ -59,6 +59,42 @@ sv_backends! {
         assert_eq!(sim.get(ok), BigUint::from(1u8));
     }
 
+    fn invalid_memory_reads_report_status_without_consuming_input(sim) {
+        @setup {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("input.bin");
+            std::fs::write(&path, [0xab, 0xcd]).unwrap();
+            let source = format!(r#"module Top(output bit ok);
+                int fd, count, status;
+                string reason;
+                logic [7:0] mem [1:0];
+                initial begin
+                    fd = $fopen("{}", "rb");
+                    mem[0] = 'x; mem[1] = 8'h5a;
+                    count = $fread(mem, fd, -1);
+                    status = $ferror(fd, reason);
+                    ok = count == 0 && status != 0 && reason != "";
+                    ok &= mem[0] === 8'hxx && mem[1] === 8'h5a;
+                    count = $fread(mem, fd, 2);
+                    status = $ferror(fd, reason);
+                    ok &= count == 0 && status != 0 && $ftell(fd) == 0;
+                    count = $fread(mem, fd, 0, -1);
+                    status = $ferror(fd, reason);
+                    ok &= count == 0 && status != 0 && mem[0] === 8'hxx;
+                    count = $fread(mem, fd, 1, 2);
+                    status = $ferror(fd, reason);
+                    ok &= count == 1 && status == 0 && reason == "";
+                    ok &= mem[0] === 8'hxx && mem[1] === 8'hab && $fgetc(fd) == 8'hcd;
+                    $fclose(fd);
+                end
+            endmodule"#, path.display());
+        }
+        @build celox::Simulation::from_sv_sources(vec![(&source, Path::new("fread_range.sv"))], "Top").four_state(true);
+        sim.run_until(0).unwrap();
+        let ok = sim.signal("ok");
+        assert_eq!(sim.get(ok), BigUint::from(1u8));
+    }
+
     fn descending_non_byte_memory_bounds_and_partial_word(sim) {
         @setup {
             let directory = tempfile::tempdir().unwrap();
