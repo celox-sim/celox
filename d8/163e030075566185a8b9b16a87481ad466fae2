@@ -1,0 +1,1 @@
+Give each object an explicit slot in the two override tests. They assumed a particular ordering of simultaneous initial procedures. Keep the output assertions and wait for the constant port connections to settle.
