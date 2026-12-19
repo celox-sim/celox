@@ -388,7 +388,7 @@ impl Generator<'_> {
         index_callee(
             &mut outlines.callees,
             &mut outlines.roles,
-            &self.program.sir.updates.observe,
+            &self.program.sir.updates,
             unit,
             &self.role,
         )
@@ -415,7 +415,7 @@ impl Generator<'_> {
     /// The callee `index` ([`Self::add_callee`]).
     pub(super) fn callee(&self, index: u32) -> &Unit {
         self.outlined.as_deref().expect("callees").callees[index as usize]
-            .get(&self.program.sir.updates.observe)
+            .get(&self.program.sir.updates)
     }
 
     /// A copy of `unit` that sets the finish slot after every `$finish`
