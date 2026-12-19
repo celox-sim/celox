@@ -1097,6 +1097,76 @@ fn compiled_process_interns_string_literals_in_byte_order() {
     }
 }
 
+#[cfg(all(hotspot_jit, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+#[test]
+fn compiled_latches_track_independent_overlapping_slices_in_both_planes() {
+    let source = r#"module Top(input logic [129:0] d, input logic en,
+        output logic [65:0] q, output logic [3:0] r, output logic z);
+        wire [129:0] bus;
+        assign bus=d;
+        always_latch if(en) q=bus[128:63];
+        always_latch if(en) r=bus[65:62];
+        always_latch if(en) z=bus[129];
+    endmodule"#;
+    let make = || {
+        crate::Simulation::from_sv_sources(
+            vec![(source, std::path::Path::new("latches.sv"))],
+            "Top",
+        )
+        .four_state(true)
+    };
+    let mut sim = make().build_tiered().unwrap();
+    let mut plain = make().build_interpreter().unwrap();
+    let d = sim.signal("d");
+    let en = sim.signal("en");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    sim.simulator.set(en, 1u8);
+    for i in (0..u8::MAX).cycle() {
+        sim.simulator
+            .set_four_state(d, BigUint::from(i) << 61usize, BigUint::default());
+        sim.simulator.eval_comb().unwrap();
+        let stats = sim.hotspot_stats().unwrap();
+        if stats.compiled_calls != 0 {
+            assert_eq!((stats.failed_entries, stats.rejected_entries), (0, 0));
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{stats:?}");
+    }
+    assert!(
+        !sim.simulator
+            .backend
+            .interp_for_test()
+            .direct_needs_services(EntryKey::Comb)
+    );
+    let input = plain.signal("d");
+    let enable = plain.signal("en");
+    for index in [62usize, 63, 64, 65, 66, 127, 128, 129, 0] {
+        let bit = BigUint::from(1u8) << index;
+        for (gate, v, m) in [
+            (1u8, 0u8, 0u8),
+            (1, 0, 1),
+            (1, 1, 1),
+            (0, 1, 0),
+            (1, 1, 0),
+            (1, 0, 0),
+        ] {
+            sim.simulator.set(en, gate);
+            sim.simulator.set_four_state(d, &bit * v, &bit * m);
+            sim.simulator.eval_comb().unwrap();
+            plain.simulator.set(enable, gate);
+            plain.simulator.set_four_state(input, &bit * v, &bit * m);
+            plain.simulator.eval_comb().unwrap();
+            for name in ["q", "r", "z"] {
+                assert_eq!(
+                    sim.get_four_state(sim.signal(name)),
+                    plain.get_four_state(plain.signal(name)),
+                    "{name} bit={index} gate={gate} v={v} m={m}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn direct_sv_sorts_drivers_and_preserves_wide_four_state_planes() {
     let source = "module Top(input logic [129:0] a, output logic [129:0] y);

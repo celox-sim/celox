@@ -612,6 +612,12 @@ impl Compiler<'_> {
                 self.runtime_feedback(group, body);
                 continue;
             }
+            if let Some(gate) = job.source.gates.get(&i)
+                && let Some(unit) = job.compiler(self.layout).gated(s, gate)
+            {
+                self.b.inline_execution_unit(&unit);
+                continue;
+            }
             self.runtime_driver(i, s);
         }
         units.extend(self.finish_unit());

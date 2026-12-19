@@ -12,10 +12,11 @@ use super::*;
 
 /// A saved input slice has its own occurrence count. It can change
 /// twice before the testbench requests combinational evaluation.
-struct SliceCounter<A> {
-    lsb: usize,
-    width: usize,
-    counter: A,
+#[derive(Clone)]
+pub(super) struct SliceCounter<A> {
+    pub(super) lsb: usize,
+    pub(super) width: usize,
+    pub(super) counter: A,
 }
 
 #[derive(Clone)]
@@ -30,7 +31,7 @@ pub(super) struct Declaration {
     gated: Vec<(usize, CounterKind, celox_design::WaitGate<AbsoluteAddr>)>,
     pub(super) sensitivity: HashMap<usize, Sensitivity<AbsoluteAddr>>,
     pub(super) counters: Vec<(usize, EventWatch<AbsoluteAddr>)>,
-    slices: HashMap<usize, Vec<SliceCounter<AbsoluteAddr>>>,
+    pub(super) slices: HashMap<usize, Vec<SliceCounter<AbsoluteAddr>>>,
 }
 
 pub(super) struct Observer {
@@ -743,6 +744,11 @@ impl Observer {
 
     pub(super) fn sensitive(&self, index: usize) -> bool {
         self.sensitivity.contains_key(&index)
+    }
+
+    #[cfg(hotspot_jit)]
+    pub(super) fn gated(&self, index: usize) -> bool {
+        self.gated.contains_key(&index)
     }
 
     pub(super) fn needs_service(&self, index: usize) -> bool {
