@@ -2002,7 +2002,7 @@ pub struct InterpBackend {
     /// The scheduler's outlined bodies, run by the interpreter itself
     /// when a unit calls one.
     scheduler_callees: Vec<ExecutionUnit<RegionedAbsoluteAddr>>,
-    layout: MemoryLayout,
+    layout: Arc<MemoryLayout>,
     four_state: bool,
     memory: MemoryImage,
     runtime_event_buffer: Arc<RuntimeEventBuffer>,
@@ -2234,7 +2234,7 @@ impl InterpBackend {
             updates: HashMap::default(),
             process_units: Vec::new(),
             scheduler_callees: Vec::new(),
-            layout,
+            layout: Arc::new(layout),
             four_state,
             memory,
             runtime_event_buffer,
@@ -2268,10 +2268,11 @@ impl InterpBackend {
         let words = self.memory.len_words() + super::hotspot::SCRATCH_BYTES / 8;
         self.memory.reserve_total(words);
         self.memory.resize_zeroed_within_capacity(words);
-        self.hotspots =
-            Some(HotspotRuntime::new(&self.layout, options).map_err(|error| {
+        self.hotspots = Some(
+            HotspotRuntime::with_setup(&self.layout, options, |_, _, _| {}).map_err(|error| {
                 crate::CodegenError::message(format!("hotspot worker: {error}"))
-            })?);
+            })?,
+        );
         Ok(())
     }
 
