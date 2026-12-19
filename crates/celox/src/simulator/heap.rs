@@ -102,6 +102,10 @@ fn testbench_hardware_ranges<B: SimBackend>(
 }
 
 impl<B: SimBackend> Simulator<B> {
+    pub(crate) fn handle_slot_slice(&self) -> &[(usize, HandleKind)] {
+        &self.heap.handle_slots
+    }
+
     /// Byte offsets of every handle slot in the stable and working regions,
     /// with what its handles refer to, sorted by offset.
     pub(crate) fn handle_slots(&self) -> Arc<[(usize, HandleKind)]> {
