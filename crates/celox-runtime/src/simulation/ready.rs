@@ -31,7 +31,7 @@ pub(super) fn group_masks<B: crate::backend::SimBackend>(
         {
             let group = &mut masks[id / 64];
             let bit = 1u64 << (id % 64);
-            if model.rearms_first_wait[id] || p.assertion {
+            if model.rearm[id] != crate::schedule::Rearm::Dynamic || p.assertion {
                 group.ordinary |= bit;
             } else if p.program.is_none()
                 && p.host_requests.is_empty()

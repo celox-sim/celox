@@ -236,6 +236,14 @@ pub trait SimBackend {
         false
     }
 
+    /// The zero resume ID suspends at a single initial #0. All later
+    /// resume IDs meet the same contract as process_rearms_first_wait.
+    /// A ready group must stop before the initial suspension.
+    #[doc(hidden)]
+    fn process_rearms_after_initial_delay(&self, _index: usize) -> bool {
+        false
+    }
+
     /// All shared signals this kernel can write before NBA publication.
     /// Return None for unknown effects, including calls and host requests.
     /// The runtime asks once when indexing a static set of waits.

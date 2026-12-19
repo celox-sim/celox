@@ -463,6 +463,60 @@ impl Kernel {
     // A branch after the wait may only go forward. Finishing the body
     // restarts the loop, and only sampling may precede its one event wait.
     // Every successful entry thus returns Wait(0), including its first run.
+    // A level-sensitive root may yield to Inactive once before it
+    // starts looping. Both nonzero resume IDs execute the same body:
+    // one starts at pc 1 and the other jumps there from the last pc.
+    // Every forward branch must reach the trailing samples and wait.
+    fn delayed_wait(&self) -> Option<(&[Action], &[Action])> {
+        let p = &self.process;
+        let [
+            Action::Delay(0),
+            actions @ ..,
+            Action::Wait(0),
+            Action::Jump(1),
+        ] = p.actions.as_slice()
+        else {
+            return None;
+        };
+        if p.repeats
+            || p.deadline.is_some()
+            || p.waits.len() != 1
+            || p.program.is_some()
+            || p.frame.is_some()
+            || p.assertion
+            || p.kind != celox_design::ProcessKind::Regular
+            || self.loop_count.is_some()
+            || self.continuations != [0, 1, p.actions.len() - 1]
+        {
+            return None;
+        }
+        let sample = actions
+            .iter()
+            .position(|a| matches!(a, Action::Sample(..)))
+            .unwrap_or(actions.len());
+        let (body, samples) = actions.split_at(sample);
+        if !samples
+            .iter()
+            .all(|a| matches!(a, Action::Sample(_, e) if comb_cache::pure(e)))
+        {
+            return None;
+        }
+        for (index, action) in body.iter().enumerate() {
+            // PC zero is the initial delay. A branch to the first
+            // sample is safe, a branch past it would leave stale data.
+            let forward = |next: usize| next > index + 1 && next <= body.len() + 1;
+            match action {
+                Action::Assign(_, e) if comb_cache::pure(e) => {}
+                Action::Execute(Stmt::Store(_, pos, _, e))
+                    if comb_cache::pure(pos) && comb_cache::pure(e) => {}
+                Action::IfFalse(e, next) if forward(*next) && comb_cache::pure(e) => {}
+                Action::Jump(next) if forward(*next) => {}
+                _ => return None,
+            }
+        }
+        Some((body, samples))
+    }
+
     fn rearms_first_wait(&self) -> bool {
         let p = &self.process;
         if !p.repeats
@@ -3771,6 +3825,13 @@ impl Program {
         self.kernels
             .get(index)
             .is_some_and(Kernel::rearms_first_wait)
+    }
+
+    pub(super) fn rearms_after_initial_delay(&self, index: usize) -> bool {
+        self.kernels
+            .get(index)
+            .and_then(Kernel::delayed_wait)
+            .is_some()
     }
 
     pub(super) fn active_writes(&self, index: usize) -> Option<Vec<SignalRef>> {

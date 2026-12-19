@@ -3866,6 +3866,64 @@ fn check_wait_fanout(processes: usize) {
 }
 
 #[test]
+fn direct_level_wait_preserves_the_initial_delay_and_rearms_after_restore() {
+    use crate::backend::SimBackend;
+    let sv = r#"
+        `timescale 1ns/1ns
+        module Top(input logic a, b, input logic [7:0] data,
+                   output logic [7:0] q, output logic second, queued);
+            bit [7:0] marker;
+            always @(a or b)
+                if (a) q = data;
+                else q = marker;
+            always @(a) begin #0; second = a; end
+            always @(b) queued <= b;
+            initial marker = 8'h5a;
+        endmodule
+    "#;
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(sv, std::path::Path::new("level_wait.sv"))],
+        "Top",
+    )
+    .four_state(false)
+    .build_interpreter()
+    .unwrap();
+    let backend = &sim.simulator.backend;
+    assert!(!backend.process_rearms_first_wait(0));
+    assert!(backend.process_rearms_after_initial_delay(0));
+    for i in 1..=3 {
+        assert!(!backend.process_rearms_after_initial_delay(i));
+    }
+    let (a, b, data, q) = (
+        sim.signal("a"),
+        sim.signal("b"),
+        sim.signal("data"),
+        sim.signal("q"),
+    );
+    sim.run_until(1).unwrap();
+    assert_eq!(sim.get(q), 0x5au8.into());
+    let saved = sim.checkpoint().unwrap();
+    for x in [0x31u8, 0x62] {
+        sim.modify(|io| {
+            io.set(data, x);
+            io.set(a, 1u8);
+        })
+        .unwrap();
+        sim.run_until(2).unwrap();
+        assert_eq!(sim.get(q), x.into());
+        sim.modify(|io| io.set(data, !x)).unwrap();
+        sim.run_until(3).unwrap();
+        assert_eq!(sim.get(q), x.into());
+        sim.modify(|io| io.set(b, 1u8)).unwrap();
+        sim.run_until(4).unwrap();
+        assert_eq!(sim.get(q), (!x).into());
+        assert_eq!(sim.get(sim.signal("second")), 1u8.into());
+        assert_eq!(sim.get(sim.signal("queued")), 1u8.into());
+        sim.restore(&saved).unwrap();
+    }
+}
+
+#[test]
 fn direct_wait_rearms_only_static_single_wait_loops() {
     use crate::backend::SimBackend;
     let sv = r#"
