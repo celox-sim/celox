@@ -100,7 +100,7 @@ fn guard_input(e: &Expr) -> Option<(usize, bool)> {
 impl Pair<'_> {
     fn expression(&self, e: &Expr) -> Option<Vec<Emit>> {
         let mut ops = Expression {
-            four_state: true,
+            four_state: self.layout.four_state,
             signals: self.signals,
             ops: Vec::with_capacity(12),
         };
@@ -108,12 +108,13 @@ impl Pair<'_> {
         Some(ops.ops)
     }
 
-    // Match updates::edge_operands. Each private slot is four-state, even
-    // for a two-state destination. Conversion happens at the actual write.
+    // Match updates::edge_operands. The slot follows the image mode,
+    // independent of the declared destination type. Within a four-state
+    // image, conversion to bit still happens at publication.
     fn slot(&mut self, e: &Expr) -> Option<usize> {
         let addr = self.slots.next()?;
         if self.layout.widths.get(addr) != Some(&e.width)
-            || self.layout.is_4states.get(addr) != Some(&true)
+            || self.layout.is_4states.get(addr) != Some(&self.layout.four_state)
             || self.layout.unpacked_arrays.contains_key(addr)
         {
             return None;
@@ -144,7 +145,7 @@ impl Pair<'_> {
             Output {
                 offset,
                 width,
-                four_state: true,
+                four_state: self.layout.four_state,
                 changes: None,
                 rises: None,
                 falls: None,
@@ -163,12 +164,17 @@ impl Pair<'_> {
         }
         let offset = self.sample_to(e)?;
         let width = u8::try_from(e.width).ok().filter(|&w| w <= 64)?;
-        Self::captured(offset, width)
+        self.captured(offset, width)
     }
 
-    fn captured(offset: usize, width: u8) -> Option<Vec<Emit>> {
+    fn captured(&self, offset: usize, width: u8) -> Option<Vec<Emit>> {
+        let plane = if self.layout.four_state {
+            i32::from(width.div_ceil(8))
+        } else {
+            0
+        };
         Some(vec![
-            Emit::Read(offset.try_into().ok()?, i32::from(width.div_ceil(8)), 0),
+            Emit::Read(offset.try_into().ok()?, plane, 0),
             Emit::Truncate(width),
         ])
     }
@@ -287,7 +293,8 @@ impl Pair<'_> {
         let Some((target, _)) = self.complete(yes) else {
             return Some(false);
         };
-        let Some(out) = destination(self.signals, target, self.observer, true) else {
+        let Some(out) = destination(self.signals, target, self.observer, self.layout.four_state)
+        else {
             return Some(false);
         };
         // Check the entire chain before advancing the shared slot cursor.
@@ -342,7 +349,7 @@ impl Pair<'_> {
         for exit in exits {
             self.steps[0][exit] = Step::Jump(self.steps[0].len());
         }
-        self.steps[1].push(Step::Write(Self::captured(slot, out.width)?, out));
+        self.steps[1].push(Step::Write(self.captured(slot, out.width)?, out));
         Some(true)
     }
 
@@ -434,13 +441,21 @@ impl Pair<'_> {
                         self.transfer(*i, n.to_usize()?, e)?;
                     } else {
                         let value = self.sample(e)?;
-                        self.steps[1].push(slice(self.signals, self.observer, *i, pos, *w, value)?);
+                        self.steps[1].push(slice(
+                            self.signals,
+                            self.observer,
+                            *i,
+                            pos,
+                            *w,
+                            value,
+                            self.layout.four_state,
+                        )?);
                     }
                     continue;
                 }
                 _ => return None,
             };
-            let out = destination(self.signals, i, self.observer, true)?;
+            let out = destination(self.signals, i, self.observer, self.layout.four_state)?;
             if usize::from(out.width) != rhs.width {
                 return None;
             }

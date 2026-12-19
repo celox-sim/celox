@@ -564,7 +564,7 @@ impl Source {
                     slots.push(slot);
                 }
                 #[cfg(target_arch = "x86_64")]
-                if options.four_state && comb_warmup(drivers) != 0 {
+                if comb_warmup(drivers) != 0 {
                     let mut words = Vec::new();
                     // Even a single group can skip both native calls while
                     // its sampled inputs and destinations stay unchanged.
@@ -3888,7 +3888,6 @@ impl InterpBackend {
             && program.domains[id].edge.is_none()
             && program.comb_warmup != 0
             && self.emit_triggers
-            && self.four_state
             && self.layout.trace.is_none()
             && self.layout.settle.is_none()
             && let Some(sparse) = units.sparse.as_mut()
