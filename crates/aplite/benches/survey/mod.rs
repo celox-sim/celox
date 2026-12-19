@@ -2,6 +2,7 @@
 use super::*;
 use std::{collections::BTreeMap, io::Write};
 
+mod adversarial;
 pub(super) mod guards;
 mod ranges;
 mod research;
@@ -218,11 +219,11 @@ impl Results {
 
 // Check the complete rank map on small projections outside the timed draws.
 // A hidden witness cannot make a repeated projected tuple count as distinct.
-fn check_ranks(case: &Case, sampler: &UniformSampler) {
+fn check_ranks(case: &Case, sampler: &UniformSampler, rank_limit: usize) {
     let Ok(n) = usize::try_from(sampler.count()) else {
         return;
     };
-    if n > 256 {
+    if n > rank_limit {
         return;
     }
     let mut ranks = Results::default();
@@ -233,7 +234,13 @@ fn check_ranks(case: &Case, sampler: &UniformSampler) {
     assert_eq!(ranks.models.len(), n, "{}", case.name);
 }
 
-fn exact_results(case: &Case, count: &BigUint, samples: usize, limits: Limits) -> (Results, u128) {
+fn exact_results(
+    case: &Case,
+    count: &BigUint,
+    samples: usize,
+    limits: Limits,
+    rank_limit: usize,
+) -> (Results, u128) {
     let start = Instant::now();
     let prepared = UniformSampler::new(&case.formula, &case.context, limits);
     let setup = start.elapsed().as_nanos();
@@ -241,7 +248,7 @@ fn exact_results(case: &Case, count: &BigUint, samples: usize, limits: Limits) -
         Ok(sampler) => {
             assert_eq!(sampler.count(), count, "{}", case.name);
             let results = draws(case, &sampler, samples);
-            check_ranks(case, &sampler);
+            check_ranks(case, &sampler, rank_limit);
             results
         }
         Err(reason) => {
@@ -303,6 +310,7 @@ impl Coverage {
 pub(super) enum Corpus {
     Offline,
     Transactions,
+    Adversarial,
     Guards,
     Ranges,
     Satlib(std::path::PathBuf),
@@ -314,8 +322,16 @@ pub(super) fn run(samples: usize, filter: &str, exact: bool, suite: Corpus, larg
     println!(
         "case,solver,expected,expected_models,status,requested,completed,preparation_ns,first_ns,mean_ns,p50_ns,p95_ns,distinct,limit_ns,reason"
     );
+    // Include the sole idle tuple among all 14,834 eight-port routes.
+    // A short random sample is unlikely to exercise that branch.
+    let rank_limit = if matches!(suite, Corpus::Adversarial) {
+        16_384
+    } else {
+        256
+    };
     let inputs = match suite {
         Corpus::Offline => cases(),
+        Corpus::Adversarial => adversarial::cases(),
         Corpus::Transactions => transactions::cases(),
         Corpus::Guards => guards::cases(),
         Corpus::Satlib(dir) => research::satlib(&dir),
@@ -341,7 +357,7 @@ pub(super) fn run(samples: usize, filter: &str, exact: bool, suite: Corpus, larg
             } else {
                 ("uniform", Limits::default())
             };
-            let (results, setup) = exact_results(&case, &count, samples, limits);
+            let (results, setup) = exact_results(&case, &count, samples, limits, rank_limit);
             coverage
                 .entry(solver)
                 .or_default()

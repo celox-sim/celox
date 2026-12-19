@@ -419,6 +419,41 @@ ordering. Timings cover the solver only.
 | `sv_riscv_jump` | 2 | [RISC-V DV jumps](https://github.com/chipsalliance/riscv-dv/blob/f557b89ed6881a20515481a2585e9d004cd9642b/src/riscv_directed_instr_lib.sv) signed offsets from −1023 to 1023 or zero for the compressed case, 5–10 mixed instructions and registers outside x0–x3 |
 | `sv_axi` | 6 | [PULP AXI](https://github.com/pulp-platform/axi/blob/5210dd43453c63c596d5bad32c4e751dec1396e3/src/axi_test.sv) joint constraints on WRAP, LEN, SIZE and an unaligned start within a 64-byte or 4 KiB region on a 64-bit bus |
 
+### Adversarial SV constraints
+
+Use `--sv-adversarial` to compare finding a single assignment, proving
+infeasibility and sampling distinct tuples. These 24 synthetic cases have
+[SystemVerilog classes](benches/survey/adversarial.sv) and equivalent
+[solver inputs](benches/survey/adversarial.rs). The benchmark runs the
+solver directly. The enable-only and first-row projections are Aplite
+queries. Calling SV `randomize()` on the whole object varies all fields.
+
+```sh
+cargo bench --locked -p aplite --bench constrained_random -- --sv-adversarial --samples=1
+cargo bench --locked -p aplite --bench constrained_random -- --sv-adversarial --uniform --samples=32
+cargo bench --locked -p aplite --bench constrained_random -- --sv-adversarial --uniform --large-count --samples=32 sv_grants_over_8
+```
+
+| Filter | Sizes | What makes the constraint difficult |
+| --- | --- | --- |
+| `sv_crossbar` | 4, 8, 16 ports | An active route is a permutation with no fixed points. Idle permits only the identity. Compare active routes, the joint tuple and the enable bit alone. |
+| `sv_banks` | 4, 8, 16 ports | All destinations must be distinct. Restricting half the ports to even destinations gives two independent permutations. Restricting one more port makes the assignment impossible. |
+| `sv_grants` | 4×4, 6×6, 8×8 | Each row and column must be half full. Increasing only the last column quota by one contradicts the sum of the row quotas. |
+
+For eight ports, `sv_crossbar_joint_8` has 14,833 active routes and
+one idle route. Sampling the joint tuple uniformly gives idle probability
+1/14,834. Projecting onto `enable` gives it probability 1/2. This suite
+checks every rank for up to 16,384 tuples outside the timed region, so
+it checks the idle route even if no random draw hits it.
+
+The grant model counts each bit as a 32-bit integer. In SV the
+`with (int'(item[i]))` cast sets the width of the column sum
+(IEEE 1800-2023 §18.5.7.2, Array reduction iterative constraints).
+The reference counts labeled matrices by tracking the remaining column
+quotas after each row. Every legal first row extends to a solution by
+alternating it with its complement. For an 8×8 matrix this gives 70
+first rows and 116,963,796,250 complete matrices.
+
 ### Aggregate constraints
 
 The optional `--ranges` suite covers 24 synthetic SV-style workloads.
