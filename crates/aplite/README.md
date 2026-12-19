@@ -461,6 +461,11 @@ cargo bench --locked -p aplite --bench constrained_random -- --sv-adversarial --
 | `sv_banks` | 4, 8, 16 ports | All destinations must be distinct. Restricting half the ports to even destinations gives two independent permutations. Restricting one more port makes the assignment impossible. |
 | `sv_grants` | 4×4, 6×6, 8×8 | Each row and column must be half full. Increasing only the last column quota by one contradicts the sum of the row quotas. |
 
+To run the 18 whole-object cases in a SystemVerilog simulator, see
+[Comparing SystemVerilog constraint solvers](benches/survey/simulators.md).
+The harness checks returned assignments and measures both first calls
+and repeated draws.
+
 For eight ports, `sv_crossbar_joint_8` has 14,833 active routes and
 one idle route. Sampling the joint tuple uniformly gives idle probability
 1/14,834. Projecting onto `enable` gives it probability 1/2. This suite
