@@ -619,3 +619,40 @@ fn conditional_handles_of_unrelated_classes_have_no_type() {
         "s ? e : f",
     );
 }
+
+#[test]
+fn nested_type_queries_restore_the_enclosing_receiver_cache() {
+    let tree = crate::source_tree::parse_scope_fixture(
+        "module M; logic [7:0] a; assign x=a; assign y=top.dut.u0.u1.u2.u3.u4.value; endmodule",
+        Path::new("nested-lookup.sv"),
+    )
+    .unwrap();
+    let tree = AnalysisContext::unspecialized(&tree);
+    let native = tree.declarations();
+    let id = native.assign_statements[0].assignments[0].right;
+    let path = native.assign_statements[1].assignments[0].right;
+    let mut session = Session::default();
+    let outer = PackedDimensions::default();
+    let mut inner =
+        dimensions::query_operand_dimensions_id(id, &tree, &mut session, &outer).unwrap();
+    inner.scope_types_complete = false;
+    let key = query_key(&tree, native, &outer);
+    let version = (
+        session.foreign.revision(),
+        session.class_specializations.len(),
+    );
+    session.type_query = Some(Query {
+        key,
+        version,
+        types: [(id, None)].into_iter().collect(),
+    });
+    // Receiver lookups during incomplete dimension discovery must share
+    // misses locally. The enclosing scope has its own answer for `a`.
+    assert!(type_of(&tree, &mut session, path, native, &inner).is_err());
+    assert!(type_of(&tree, &mut session, id, native, &inner).is_ok());
+    let restored = session.type_query.as_ref().unwrap();
+    assert_eq!(restored.key, key);
+    assert_eq!(restored.types.len(), 1);
+    assert_eq!(restored.types.get(&id), Some(&None));
+    assert!(type_of(&tree, &mut session, id, native, &outer).is_err());
+}
