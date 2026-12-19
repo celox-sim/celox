@@ -20,6 +20,9 @@ use celox_sv_syntax::{Declarations, ExprKind};
 /// that may be a hierarchical reference to a static variable of one.
 #[derive(Debug)]
 pub(crate) struct Candidate {
+    /// In `g.f.v` the owner is an instance of a generated subroutine.
+    /// Keep the leaf name for lifetime analysis before binding the path.
+    qualified: bool,
     subroutine: String,
     variable: String,
 }
@@ -46,16 +49,21 @@ pub(crate) fn candidates(native: &Declarations) -> Vec<Candidate> {
         if separator != "." {
             continue;
         }
-        let ExprKind::Name(subroutine) = &native.expression(*receiver).kind else {
-            continue;
+        let (subroutine, qualified) = match &native.expression(*receiver).kind {
+            ExprKind::Name(name) => (name, false),
+            ExprKind::Member {
+                separator, name, ..
+            } if separator == "." => (name, true),
+            _ => continue,
         };
         let subroutine = instances::normalize_identifier(&subroutine.spelling);
         if !subroutines.contains(&subroutine) {
             continue;
         }
         let variable = instances::normalize_identifier(&name.spelling);
-        if seen.insert((subroutine.clone(), variable.clone())) {
+        if seen.insert((qualified, subroutine.clone(), variable.clone())) {
             found.push(Candidate {
+                qualified,
                 subroutine,
                 variable,
             });
@@ -125,6 +133,18 @@ impl BodyBuilder<'_, '_, '_> {
         let tree = self.tree.clone();
         for candidate in file_candidates(&tree) {
             let (subroutine, variable) = (&candidate.subroutine, &candidate.variable);
+            if candidate.qualified {
+                // Bind by the full name of each elaborated owner. The normal
+                // hierarchical path binder resolves relative block names and
+                // evaluates constant generate indices at the use site.
+                let generated = self.dims.generated_subroutines.clone();
+                for owner in generated.names(subroutine) {
+                    if generated.visible(owner, &tree) {
+                        self.bind_static_reference(&tree, owner, owner, variable);
+                    }
+                }
+                continue;
+            }
             // A variable `f` of the scope is no subroutine.
             if self.dims.get(subroutine).is_some() {
                 continue;
@@ -132,38 +152,48 @@ impl BodyBuilder<'_, '_, '_> {
             let Some(owner) = self.static_owner(subroutine)? else {
                 continue;
             };
-            let Some((unique, r#type)) = self
-                .state
-                .subroutine_statics
-                .get(&owner)
-                .and_then(|statics| statics.get(variable))
-                .cloned()
-            else {
-                continue;
-            };
-            if r#type.is_unpacked_struct_in(&self.session.types) {
-                continue;
-            }
-            let source = format!("{subroutine}.{variable}");
-            let shape = bound_dimensions_from_type(
-                &r#type,
-                &tree.functions,
-                &mut self.session.types,
-                &self.dims.const_env,
-            );
-            let entry = self.take_binding(&source, Some(unique), r#type.packed_ranges.len());
-            self.dims.insert(source.clone(), shape);
-            self.dims
-                .expression_signedness
-                .insert(source, r#type.is_signed());
-            self.names
-                .scopes
-                .last_mut()
-                .expect("a body always has a scope")
-                .entries
-                .push(entry);
+            self.bind_static_reference(&tree, &owner, subroutine, variable);
         }
         Ok(())
+    }
+
+    fn bind_static_reference(
+        &mut self,
+        tree: &AnalysisContext<'_>,
+        owner: &str,
+        subroutine: &str,
+        variable: &str,
+    ) {
+        let Some((unique, r#type)) = self
+            .state
+            .subroutine_statics
+            .get(owner)
+            .and_then(|statics| statics.get(variable))
+            .cloned()
+        else {
+            return;
+        };
+        if r#type.is_unpacked_struct_in(&self.session.types) {
+            return;
+        }
+        let source = format!("{subroutine}.{variable}");
+        let shape = bound_dimensions_from_type(
+            &r#type,
+            &tree.functions,
+            &mut self.session.types,
+            &self.dims.const_env,
+        );
+        let entry = self.take_binding(&source, Some(unique), r#type.packed_ranges.len());
+        self.dims.insert(source.clone(), shape);
+        self.dims
+            .expression_signedness
+            .insert(source, r#type.is_signed());
+        self.names
+            .scopes
+            .last_mut()
+            .expect("a body always has a scope")
+            .entries
+            .push(entry);
     }
 
     /// The owner name (see `BodyBuilder::set_owner`) of the subroutine
@@ -187,6 +217,18 @@ impl BodyBuilder<'_, '_, '_> {
             )
             .is_ok();
             return Ok(visible.then(|| classes::Class::subroutine_name(&method.owner, name)));
+        }
+        // A local reference `f.v` in a generate block names the nearest
+        // enclosing declaration of `f`, even when it declares no static `v`.
+        if let Some(generate) = &self.tree.generate_scope {
+            let mut scope = generate.path.as_ref();
+            while !scope.is_empty() {
+                let owner = format!("{scope}.{}", generate::scope_component(name));
+                if self.dims.subroutine_param_names.contains_key(&owner) {
+                    return Ok(Some(owner));
+                }
+                scope = generate::parent_scope(scope);
+            }
         }
         Ok(Some(name.to_owned()))
     }

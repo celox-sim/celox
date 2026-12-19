@@ -14,6 +14,108 @@ pub(super) fn displayed(source: &str) -> Vec<String> {
         .collect()
 }
 
+// Each selected generate block declares its own task and static local
+// (IEEE 1800-2023 27.3, 23.6). Observe the local while the task is suspended.
+#[test]
+fn generated_task_enable_and_static_references_share_one_instance() {
+    let source = r#"
+        `timescale 1ns/1ns
+        module Top;
+            localparam SELECT = 1;
+            if (SELECT) begin : g
+                task sample;
+                    bit x;
+                    x = 1;
+                    #2 x = 0;
+                endtask
+            end else begin : g
+                task sample;
+                    bit x;
+                    x = 0;
+                endtask
+            end
+            task sample;
+                bit x;
+                x = 1;
+            endtask
+            initial g.sample;
+            initial begin
+                sample();
+                #1 $display("%b %b", g.sample.x, sample.x);
+                #2 $display("%b %b", g.sample.x, sample.x);
+            end
+        endmodule
+    "#;
+    assert_eq!(displayed(source), ["1 1", "0 1"]);
+}
+
+#[test]
+fn generated_task_statics_are_distinct_for_each_loop_iteration() {
+    let source = r#"
+        module Top;
+            for (genvar i = 0; i < 2; i++) begin : lanes
+                task set_value(input bit value);
+                    bit x;
+                    x = value;
+                endtask
+            end
+            localparam LAST = 1;
+            initial begin
+                lanes[0].set_value(0);
+                lanes[LAST].set_value(1);
+                $display("%b %b", lanes[0].set_value.x, lanes[LAST].set_value.x);
+            end
+        endmodule
+    "#;
+    assert_eq!(displayed(source), ["0 1"]);
+}
+
+#[test]
+fn unnamed_generated_tasks_are_only_visible_within_their_scope() {
+    let source = r#"
+        module Top;
+            if (1) begin
+                task sample;
+                    bit x;
+                    x = 1;
+                endtask
+                initial begin sample(); $display("%b", sample.x); end
+            end
+            EXTERNAL
+        endmodule
+    "#;
+    assert_eq!(displayed(&source.replace("EXTERNAL", "")), ["1"]);
+    for statement in ["genblk1.sample;", "$display(genblk1.sample.x);"] {
+        let error = build_error(&source.replace("EXTERNAL", &format!("initial {statement}")));
+        assert!(
+            error.contains("unresolved hierarchical reference `genblk1.sample"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn generated_tasks_do_not_leak_names_or_expose_automatic_locals() {
+    let source = r#"
+        module Top;
+            if (1) begin : g
+                task automatic sample;
+                    bit x;
+                    x = 1;
+                endtask
+            end
+            initial STATEMENT
+        endmodule
+    "#;
+    let error = build_error(&source.replace("STATEMENT", "sample();"));
+    assert!(error.contains("call of `sample`"), "{error}");
+    let error = build_error(&source.replace("STATEMENT", "$display(g.sample.x);"));
+    assert!(
+        error.contains("unresolved hierarchical reference `g.sample.x`"),
+        "{error}"
+    );
+}
+
 #[test]
 fn packed_parameter_bounds_use_the_declared_width_of_earlier_parameters() {
     let source = r#"

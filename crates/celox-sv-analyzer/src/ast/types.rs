@@ -815,7 +815,7 @@ impl ClassScope {
 pub(super) struct GenerateScope {
     /// The path of the instance's elaborated scope, as the typedefs it
     /// declares are named by (see [`declaration_name`]).
-    path: Arc<str>,
+    pub(super) path: Arc<str>,
     /// The declarations, by address.
     declarations: usize,
     tokens: celox_sv_syntax::TokenRange,

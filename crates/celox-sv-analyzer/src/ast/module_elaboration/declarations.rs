@@ -364,6 +364,9 @@ impl ScopeElaboration<'_> {
         self.check_signature_directions(&declared, &directions);
         self.dpi_items =
             generate::items(syntax_tree, session, &self.const_env, &self.type_aliases)?;
+        self.packed_dimensions.generated_subroutines = Arc::new(
+            generate::SubroutineInstances::collect(&self.dpi_items, syntax_tree.declarations()),
+        );
         self.dpi_imports = dpi::imports(&self.dpi_items, syntax_tree, session, &self.type_aliases)?;
         for import in &self.dpi_imports {
             // Shapes check the actuals as assignments to the formals.
