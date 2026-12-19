@@ -2467,9 +2467,14 @@ impl Eval<'_> {
     }
 
     pub(super) fn sparse_driver(&mut self, index: usize, stmt: &Stmt) -> Option<Exec> {
-        if !matches!(stmt, Stmt::Assign(..) | Stmt::Parallel(_)) {
-            return None;
-        }
+        // A block is one driver. Its conditional writes must see all
+        // earlier stores, and its listeners run only after the last one.
+        let expensive = match stmt {
+            Stmt::Assign(_, rhs) => rhs.width > 64,
+            Stmt::Parallel(_) => false,
+            Stmt::Block(_) | Stmt::Store(..) | Stmt::If(..) => true,
+            _ => return None,
+        };
         let Compilation::Ready(units) = self.backend.direct_units.as_deref()? else {
             return None;
         };
@@ -2479,7 +2484,7 @@ impl Eval<'_> {
         let extent = self.backend.memory.len_words() * 8;
         runtime.run_driver(
             index,
-            matches!(stmt, Stmt::Assign(_, rhs) if rhs.width > 64),
+            expensive,
             self.backend.memory.as_mut_slice(),
             #[cfg(target_arch = "x86_64")]
             || {
@@ -2495,13 +2500,18 @@ impl Eval<'_> {
                 if self.observer.sensitive(index) {
                     return None;
                 }
-                // A parallel scatter samples every RHS before the first
-                // store. Retain the entire statement as one driver. As
-                // with scalar assignments, only speculate pure operands.
+                // The shared compiler preserves blocking order in a block
+                // and samples all sources of a parallel scatter together.
+                // Bound the preflight work as well as the emitted code.
+                let limit = if matches!(stmt, Stmt::Block(_) | Stmt::If(..)) {
+                    MAX_EXPR_INSTRUCTIONS / 8
+                } else {
+                    256
+                };
                 let mut count = 0;
                 updates::operands(std::slice::from_ref(stmt), &mut |expr| {
                     count += 1;
-                    (count <= 256 && comb_cache::pure_with_indices(expr, false)).then_some(())
+                    (count <= limit && comb_cache::pure_with_indices(expr, false)).then_some(())
                 })?;
                 let mut compiler = Compiler {
                     functions: self.functions,
