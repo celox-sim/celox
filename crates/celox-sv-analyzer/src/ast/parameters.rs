@@ -1301,6 +1301,35 @@ pub(super) fn body_parameters_are_local(tree: &AnalysisContext<'_>) -> bool {
     }
 }
 
+// A direct selection, reduction or concatenation names all of its
+// operands in the expression, including the bounds of each select.
+// Calls, type queries and scoped paths can refer to additional bindings.
+fn initializer_names(
+    root: celox_sv_syntax::ExprId,
+    native: &celox_sv_syntax::Declarations,
+) -> Option<HashSet<String>> {
+    use celox_sv_syntax::ExprKind;
+    let mut names = HashSet::default();
+    let mut pending = vec![root];
+    while let Some(id) = pending.pop() {
+        match &native.expression(id).kind {
+            ExprKind::Name(name) if !name.spelling.starts_with('$') => {
+                names.insert(instances::normalize_identifier(&name.spelling));
+            }
+            ExprKind::Literal(_) => {}
+            ExprKind::Group(_)
+            | ExprKind::Unary { postfix: false, .. }
+            | ExprKind::Binary { .. }
+            | ExprKind::Conditional { .. }
+            | ExprKind::Concatenation(_)
+            | ExprKind::Replication { .. }
+            | ExprKind::Select { .. } => pending.extend(skipped::children(id, native)),
+            _ => return None,
+        }
+    }
+    Some(names)
+}
+
 // In ordinary integral arithmetic the binder keeps names symbolic.
 // Later evaluation reads their values, widths and signs from the numeric
 // prefix. A cast, query, reduction, sized literal or nonnumeric binding
@@ -1599,13 +1628,25 @@ pub(super) fn parameters_from_native_with_environment(
             {
                 let mut dimensions =
                     PackedDimensions::new(scope_dimensions.clone(), const_env, type_aliases);
-                dimensions.parameter_values = parameter_value_env_with_imported(
-                    syntax_tree,
-                    session,
-                    parameters,
-                    const_env,
-                    &imported,
-                )
+                dimensions.parameter_values = if imported.parameter_values.is_empty()
+                    && let Some(names) = initializer_names(root, syntax_tree.declarations())
+                {
+                    parameter_value_env_for_references(
+                        syntax_tree,
+                        session,
+                        parameters,
+                        const_env,
+                        &names,
+                    )
+                } else {
+                    parameter_value_env_with_imported(
+                        syntax_tree,
+                        session,
+                        parameters,
+                        const_env,
+                        &imported,
+                    )
+                }
                 .into();
                 // Enum constants are unavailable during preliminary collection.
                 // Leave unresolved values for the subsequent lowering pass;
