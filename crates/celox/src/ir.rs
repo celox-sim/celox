@@ -208,10 +208,19 @@ impl RuntimeDesign {
     /// The frame layout uses these paths as keys when crossing backends.
     #[cfg(feature = "host-runtime")]
     pub(crate) fn name_frame_slot(&mut self, address: AbsoluteAddr, name: String) {
-        Arc::make_mut(&mut self.variables)
+        let variable = Arc::make_mut(&mut self.variables)
             .get_mut(&address)
-            .unwrap()
-            .path = vec![name];
+            .unwrap();
+        // Frontend temporaries can already have a projection path. Drop
+        // that alias before giving the slot its portable frame key. Like
+        // slots allocated here, private frame keys are not design signals.
+        let instance = Arc::make_mut(&mut self.instances)
+            .get_mut(&address.instance_id)
+            .unwrap();
+        if instance.resolves_path_to(&variable.path, address) {
+            instance.path_index.remove(&variable.path);
+        }
+        variable.path = vec![name];
     }
 
     #[cfg(all(feature = "host-runtime", hotspot_jit))]
