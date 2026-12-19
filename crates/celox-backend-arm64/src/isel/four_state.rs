@@ -644,7 +644,11 @@ pub(super) fn lower_binary_mask(
             // this arm should never be reached.
             unreachable!("wildcard mask is computed inline, not via lower_binary_mask")
         }
-        BinaryOp::DivU | BinaryOp::DivS | BinaryOp::RemU | BinaryOp::RemS => {
+        // A two-state unit may still carry temporary masks. Only a
+        // four-state simulation introduces X for a known zero divisor.
+        BinaryOp::DivU | BinaryOp::DivS | BinaryOp::RemU | BinaryOp::RemS
+            if ctx.layout.four_state =>
+        {
             // IEEE 1800-2023 11.4.3: a zero divisor also produces all X.
             let zero = ctx.alloc_vreg(SpillDesc::remat(0));
             block.push(MInst::LoadImm {

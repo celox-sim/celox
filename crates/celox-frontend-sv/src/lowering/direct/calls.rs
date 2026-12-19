@@ -480,12 +480,7 @@ impl<'a> Context<'a> {
             let SourceExpr::Ident(name) = part else {
                 self.process_random?;
                 let width = b.width;
-                let mut place = self.operand(part)?;
-                // A four-state read of a two-state element carries a coercion.
-                // A reference binds the place underneath it.
-                if let Op::Unary(UnaryOp::ToTwoState, inner) = place.op {
-                    place = *inner;
-                }
+                let place = self.place_operand(part)?;
                 let mut target = &place;
                 while let Op::Checked(_, _, inner) = &target.op {
                     target = inner;

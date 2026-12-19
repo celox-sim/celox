@@ -475,7 +475,7 @@ fn lower_wide_logical_mask(
     ctx.wide_masks.insert(dst, vec![(result_mask, d_width)]);
 }
 
-/// Every other operator: an unknown bit in either operand, or a zero divisor, makes
+/// An unknown operand, or a zero divisor in a four-state image, makes
 /// the whole result unknown.
 fn lower_wide_conservative_mask(
     ctx: &mut ISelContext,
@@ -489,10 +489,12 @@ fn lower_wide_conservative_mask(
 ) {
     // Conservative: any X in any chunk of either operand → all-X result
     let mut all_masks: Vec<VReg> = lm_chunks.iter().chain(rm_chunks.iter()).copied().collect();
-    if matches!(
-        op,
-        BinaryOp::DivU | BinaryOp::DivS | BinaryOp::RemU | BinaryOp::RemS
-    ) {
+    if ctx.layout.four_state
+        && matches!(
+            op,
+            BinaryOp::DivU | BinaryOp::DivS | BinaryOp::RemU | BinaryOp::RemS
+        )
+    {
         let zero = ctx.alloc_vreg(SpillDesc::remat(0));
         block.push(MInst::LoadImm {
             dst: zero,
