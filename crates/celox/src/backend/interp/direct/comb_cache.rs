@@ -1485,18 +1485,51 @@ fn local_call(
     slots.extend_from_slice(&call.parameters);
     slots.extend(f.result);
     let local = |i| slots[start..].contains(&i);
-    f.body.iter().all(|step| {
+    // Static temporaries do not belong to the list of automatic slots
+    // restored on return. Track their actual storage in both directions.
+    // Never infer that a write dominates a read or that the cell is private:
+    // a partial update, another call or a restore can change its next input.
+    let mut reads = Vec::new();
+    let mut writes = Vec::new();
+    for step in &f.body {
         if !local_step(step) {
             return false;
         }
-        let mut reads = true;
-        let mut writes = true;
+        let mut timed = false;
         step.accesses(
-            &mut |x| reads &= matches!(x,Input::Signal(i) if local(i)),
-            &mut |i| writes &= local(i),
+            &mut |input| match input {
+                Input::Signal(i) if !local(i) => reads.push(i),
+                Input::Time => timed = true,
+                _ => {}
+            },
+            &mut |i| {
+                if !local(i) {
+                    writes.push(i)
+                }
+            },
         );
-        reads && writes
-    })
+        if timed {
+            return false;
+        }
+    }
+    if reads.is_empty() && writes.is_empty() {
+        return true;
+    }
+    // Keep free inputs and externally visible stores on their own paths.
+    // Only closed calls with the same additional read and write sets
+    // can use the read-write slot index.
+    if !call.dependencies.is_empty() {
+        return false;
+    }
+    reads.sort_unstable();
+    reads.dedup();
+    writes.sort_unstable();
+    writes.dedup();
+    if reads != writes {
+        return false;
+    }
+    slots.extend(writes);
+    true
 }
 
 // Use the stricter scan inside the callee. In particular a nested call,
@@ -2257,6 +2290,96 @@ mod tests {
         let mut pending = [0];
         assert!(p.cache.waits.take(&mut pending, n));
         assert_eq!(pending, [1 << consumer]);
+    }
+
+    #[test]
+    fn static_case_temporary_is_an_input_and_output_of_its_driver() {
+        let mut source = String::from(
+            "module Top(input logic sel,input logic [7:0] a,b,output wire [7:0] q);
+            function [7:0] choose;
+                input [7:0] left;
+                input [7:0] right;
+                input take;
+                reg [7:0] result;
+                begin
+                    case (take)
+                        1'b0: result=left;
+                        default: result=right;
+                    endcase
+                    choose=result;
+                end
+            endfunction
+            assign q=choose(a,b,sel);",
+        );
+        for i in 0..96 {
+            source.push_str(&format!("wire [7:0] w{i}=~a;"));
+        }
+        source.push_str("endmodule");
+        let mut sim = crate::Simulation::from_sv_sources(
+            vec![(source.as_str(), std::path::Path::new("case-temp.sv"))],
+            "Top",
+        )
+        .four_state(true)
+        .build_interpreter()
+        .unwrap();
+        let (a, b, sel, q) = (
+            sim.signal("a"),
+            sim.signal("b"),
+            sim.signal("sel"),
+            sim.signal("q"),
+        );
+        {
+            let program = sim.simulator.backend.direct.as_ref().unwrap();
+            let (driver, call) = program
+                .comb
+                .iter()
+                .enumerate()
+                .find_map(|(i, s)| match s {
+                    Stmt::Assign(
+                        _,
+                        Expr {
+                            op: Op::Invoke(call),
+                            ..
+                        },
+                    ) => Some((i, call)),
+                    _ => None,
+                })
+                .unwrap();
+            let entry = program.cache.entries[driver]
+                .as_ref()
+                .expect("bounded call");
+            assert!(entry.self_read && !entry.always);
+            let f = &program.functions[&call.function];
+            let mut writes = Vec::new();
+            for step in &f.body {
+                step.accesses(&mut |_| {}, &mut |i| writes.push(i));
+            }
+            let temp = writes
+                .into_iter()
+                .find(|&i| {
+                    Some(i) != f.result && !call.parameters.contains(&i) && !f.locals.contains(&i)
+                })
+                .unwrap();
+            let word = program.signals[temp].offset / 8;
+            assert!(
+                program.cache.outputs[entry.outputs.clone()]
+                    .iter()
+                    .any(|&i| program.cache.words[i].index == word)
+            );
+        }
+        sim.simulator.set(a, 0x37u8);
+        sim.simulator.set(b, 0xa5u8);
+        sim.simulator.set(sel, 0u8);
+        sim.run_until(1).unwrap();
+        assert_eq!(sim.get(q), 0x37u8.into());
+        let cp = sim.checkpoint().unwrap();
+        sim.simulator.set(sel, 1u8);
+        sim.run_until(2).unwrap();
+        assert_eq!(sim.get(q), 0xa5u8.into());
+        sim.restore(&cp).unwrap();
+        sim.simulator.set(a, 0x66u8);
+        sim.run_until(3).unwrap();
+        assert_eq!(sim.get(q), 0x66u8.into());
     }
 
     #[test]
