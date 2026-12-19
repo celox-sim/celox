@@ -239,17 +239,20 @@ pub(crate) fn parse_execution(
     path: &Path,
     first_modules: bool,
 ) -> Result<(SourceTree, Vec<String>), AnalyzerError> {
-    let declarations = celox_sv_syntax::Declarations::parse_indexed(code, path, |tokens| {
-        !first_modules
-            || later_module_declarations(tokens, &mut Default::default())
-                .0
-                .is_empty()
-    })
-    .map_err(parse_error)?;
-    match declarations {
-        Some(declarations) => Ok((one_unit(declarations, path)?, Vec::new())),
-        None => parse_source_with_first_modules(code, path, &mut Default::default()),
-    }
+    let mut names = Vec::new();
+    let declarations =
+        celox_sv_syntax::Declarations::parse_indexed_excluding(code, path, |tokens| {
+            if !first_modules {
+                return Vec::new();
+            }
+            let (dropped, duplicates) = later_module_declarations(tokens, &mut Default::default());
+            names = duplicates;
+            dropped
+        })
+        .map_err(parse_error)?;
+    names.sort();
+    names.dedup();
+    Ok((one_unit(declarations, path)?, names))
 }
 
 fn one_unit(

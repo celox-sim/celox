@@ -957,6 +957,29 @@ mod tests {
     }
 
     #[test]
+    fn execution_filters_macro_duplicates_before_parsing_their_bodies() {
+        let code = r#"`define CELL M
+module `CELL; endmodule
+`line 127 "renamed.sv" 0
+(* marker=1 *) module `CELL; broken + ; endmodule : M
+module N; `CELL x(); endmodule
+module N; also broken + ; endmodule
+module M; also broken + ; endmodule
+module Z; endmodule
+"#;
+        let path = Path::new("macros.sv");
+        let fast = ParsedSource::parse_for_execution(code, path, true).unwrap();
+        let full =
+            ParsedSource::parse_with_first_modules(code, path, &mut Default::default()).unwrap();
+        assert_eq!(fast.module_names(), ["M", "N", "Z"]);
+        assert_eq!(fast.duplicate_modules, ["M", "N"]);
+        assert_eq!(fast.declarations().tokens, full.declarations().tokens);
+        assert_eq!(fast.tree.source_text(), full.tree.source_text());
+        assert!(fast.declarations().contiguous_text().is_none());
+        assert!(ParsedSource::parse_for_execution(code, path, false).is_err());
+    }
+
+    #[test]
     fn execution_trivia_preserves_filtered_definitions_and_their_diagnostics() {
         let path = Path::new("input.sv");
         let code = format!(

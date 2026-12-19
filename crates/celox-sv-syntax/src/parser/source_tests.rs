@@ -330,3 +330,53 @@ fn borrowed_tokens_preserve_expansion_locations_spelling_and_order() {
     assert!(tokens.get_range(end..end + 1).is_none());
     assert!(tokens.get_range(end..0).is_none());
 }
+
+#[test]
+fn indexed_exclusions_check_range_bounds_before_splicing() {
+    let path = Path::new("exclude.sv");
+    for text in [
+        "module A; endmodule",
+        "`define NAME A\nmodule `NAME; endmodule",
+    ] {
+        for invalid in [
+            vec![0..1, 1..1],
+            vec![0..2, 1..3],
+            vec![2..3, 0..1],
+            vec![0..1, 1..usize::MAX],
+        ] {
+            let error = Declarations::parse_indexed_excluding(text, path, |_| invalid).unwrap_err();
+            assert_eq!(error.diagnostic.message, "invalid token exclusion range");
+        }
+    }
+}
+
+#[test]
+fn indexed_exclusions_preserve_trivia_around_compact_declarations() {
+    let path = Path::new("compact.sv");
+    let code =
+        "module A; endmodule\n/* abc */ module B; broken +; endmodule\n// end\nmodule C; endmodule";
+    let kept = Declarations::parse_indexed_excluding(code, path, |input| {
+        let start = input
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.text == "module")
+            .nth(1)
+            .unwrap()
+            .0;
+        let end = input
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.text == "endmodule")
+            .nth(1)
+            .unwrap()
+            .0;
+        std::iter::once(start..end + 1).collect()
+    })
+    .unwrap();
+    let rendered = kept
+        .token_slice()
+        .iter()
+        .map(|token| token.text)
+        .collect::<String>();
+    assert_eq!(rendered, code.replace("module B; broken +; endmodule", ""));
+}
