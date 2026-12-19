@@ -461,12 +461,20 @@ cargo bench --locked -p aplite --bench constrained_random -- --satlib="$PWD/work
 
 ### Model Counting Competition
 
-The [competition survey](benches/survey/competitions.md) covers 61 MC 2024
-cases with independent reference counts. Run `--mc2024=DIR` and
-`--mc2024-extra=DIR` for ten ordinary and ten projected problems each.
-Use `--mc2024-wide=DIR` for eight ordinary and thirteen projected problems
-with up to 3,637 variables. The survey explains how to compare completion
-rates and preparation time with Ganak and d4.
+The [competition survey](benches/survey/competitions.md) covers 185
+problems from 2020 through 2026, including 88 projected counts.
+Download the archives for the year of interest and run the matching
+suite. This example uses the two 2026 public TAR files in `work/mc`.
+
+```sh
+python3 crates/aplite/benches/survey/prepare_mc.py work/mc --year 2026
+cargo bench --locked -p aplite --bench constrained_random -- --mc2026="$PWD/work/mc" --uniform --samples=32
+```
+
+Each year has a `--mcYEAR=DIR` suite. For MC 2024, also run
+`--mc2024-extra=DIR` and `--mc2024-wide=DIR` to cover all 61 cases.
+The survey explains how to compare completion rates and preparation
+time with Ganak and d4.
 
 ## Development and releases
 

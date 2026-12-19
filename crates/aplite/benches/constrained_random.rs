@@ -407,14 +407,22 @@ fn main() {
         } else if let Some(dir) = arg.strip_prefix("--satlib=") {
             suite = survey::Corpus::Satlib(dir.into());
             survey = true;
-        } else if let Some(dir) = arg.strip_prefix("--mc2024=") {
-            suite = survey::Corpus::Mc2024(dir.into(), include_str!("survey/mc2024.csv"));
-            survey = true;
-        } else if let Some(dir) = arg.strip_prefix("--mc2024-extra=") {
-            suite = survey::Corpus::Mc2024(dir.into(), include_str!("survey/mc2024_extra.csv"));
-            survey = true;
-        } else if let Some(dir) = arg.strip_prefix("--mc2024-wide=") {
-            suite = survey::Corpus::Mc2024(dir.into(), include_str!("survey/mc2024_wide.csv"));
+        } else if let Some((flag, dir)) = arg.split_once('=')
+            && flag.starts_with("--mc")
+        {
+            let (year, manifest) = match flag {
+                "--mc2020" => (2020, include_str!("survey/mc2020.csv")),
+                "--mc2021" => (2021, include_str!("survey/mc2021.csv")),
+                "--mc2022" => (2022, include_str!("survey/mc2022.csv")),
+                "--mc2023" => (2023, include_str!("survey/mc2023.csv")),
+                "--mc2024" => (2024, include_str!("survey/mc2024.csv")),
+                "--mc2024-extra" => (2024, include_str!("survey/mc2024_extra.csv")),
+                "--mc2024-wide" => (2024, include_str!("survey/mc2024_wide.csv")),
+                "--mc2025" => (2025, include_str!("survey/mc2025.csv")),
+                "--mc2026" => (2026, include_str!("survey/mc2026.csv")),
+                _ => panic!("unknown competition suite {flag}"),
+            };
+            suite = survey::Corpus::Mc(year, dir.into(), manifest);
             survey = true;
         } else if arg == "--sv-transactions" {
             suite = survey::Corpus::Transactions;
