@@ -1222,6 +1222,37 @@ mod tests {
     }
 
     #[test]
+    fn direct_and_scheduled_instance_ids_follow_declaration_order() {
+        let source = "module Cell(input wire [1:0] a, output wire [1:0] y);
+                          assign y = ~a;
+                      endmodule
+                      module Pair(input wire [3:0] a, output wire [3:0] y);
+                          Cell cells[4:3](a, y);
+                      endmodule
+                      module Top(input wire [15:0] a, output wire [15:0] y);
+                          Pair z(a[3:0], y[3:0]);
+                          Pair x(a[7:4], y[7:4]);
+                          Pair u(a[11:8], y[11:8]);
+                          Pair a_last(a[15:12], y[15:12]);
+                      endmodule";
+        let Lowered::Direct(plan) = lower(source, Interpretation::Timed).unwrap() else {
+            panic!("expected a direct plan");
+        };
+        let scheduled = lower(source, Interpretation::Disabled).unwrap().scheduled();
+        let lookup = &scheduled.scheduled.frontend_lookup;
+        assert_eq!(plan.instances.len(), 12);
+        assert_eq!(lookup.instance_ids.len(), 13);
+        for (ordinal, child) in plan.instances.iter().enumerate() {
+            let (path, _) = lookup
+                .instance_ids
+                .iter()
+                .find(|(_, id)| id.0 == ordinal + 1)
+                .unwrap();
+            assert_eq!(path.0, child.path);
+        }
+    }
+
+    #[test]
     fn direct_instance_array_paths_keep_declared_indices() {
         let source = "module Cell(input wire a, output wire y);
                           assign y = ~a;

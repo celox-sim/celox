@@ -168,24 +168,24 @@ endmodule
 #[test]
 fn each_instance_of_a_module_runs_the_override_of_its_objects() {
     // Two instances of one specialization: the object of each drives the
-    // instance it was created in. `b` registers first.
+    // instance it was created in. Put `b` in slot zero explicitly so the
+    // check is independent of time-zero Active region ordering.
     let source = r#"`timescale 1ns/1ns
 package agent;
   virtual class drv; pure virtual task drive(int v); pure virtual function int seen(); endclass
   drv d[2];
-  int n;
-  function void register(drv x); d[n] = x; n++; endfunction
+  function void register(bit slot, drv x); d[slot] = x; endfunction
 endpackage
-module bfm (input logic clk);
+module bfm (input logic clk, input bit slot);
   import agent::*;
   logic [7:0] bus = 0;
   class concrete extends drv;
     task drive(int v); @(posedge clk); bus = v; endtask
     function int seen(); return bus; endfunction
   endclass
-  initial begin concrete c = new; register(c); end
+  initial begin concrete c = new; #0; register(slot, c); end
 endmodule
-module top; logic clk = 0; bfm a(clk); bfm b(clk); initial forever #5 clk = ~clk;
+module top; logic clk = 0; bfm a(clk, 1'b1); bfm b(clk, 1'b0); initial forever #5 clk = ~clk;
   initial begin
     #1 fork agent::d[0].drive(7); agent::d[1].drive(9); join
     $display("a %0d b %0d seen %0d %0d at %0t", a.bus, b.bus, agent::d[0].seen(), agent::d[1].seen(), $time);
@@ -380,19 +380,18 @@ fn nested_helpers_of_overrides_select_the_instance_of_the_object() {
 package agent;
   virtual class drv; pure virtual task drive(int x); endclass
   drv d[2];
-  int n;
-  function void register(drv x); d[n] = x; n++; endfunction
+  function void register(bit slot, drv x); d[slot] = x; endfunction
 endpackage
-module m;
+module m(input bit slot);
   import agent::*;
   int value;
   function automatic int add(int x); value += x; return value; endfunction
   task automatic update(int x); #2; $display("%m %0d", add(x)); endtask
   class c extends drv; task drive(int x); update(x); endtask endclass
-  initial begin c h = new; register(h); end
+  initial begin c h = new; #0; register(slot, h); end
 endmodule
 module top;
-  m a(); m b();
+  m a(1'b1); m b(1'b0);
   initial begin
     #1 agent::d[0].drive(3);
     agent::d[1].drive(7);

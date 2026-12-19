@@ -22,12 +22,17 @@ pub struct InstancePort {
 /// Module-local graph operands for child variables. References grow down from
 /// the end of the ID space. Assembly checks disjointness with declared variables.
 #[derive(Clone, Debug, Default)]
-pub struct InstancePorts(Vec<InstancePort>);
+pub struct InstancePorts {
+    ports: Vec<InstancePort>,
+    // The frontend visits each child, including unconnected children, in
+    // declaration order. Port operands alone cannot recover that order.
+    declarations: Vec<(String, usize)>,
+}
 
 impl InstancePorts {
     pub fn bind(&mut self, name: &str, index: usize, variable: SourceVarId) -> SourceVarId {
-        let slot = u32::try_from(self.0.len()).expect("too many instance port references");
-        self.0.push(InstancePort {
+        let slot = u32::try_from(self.ports.len()).expect("too many instance port references");
+        self.ports.push(InstancePort {
             name: name.to_owned(),
             index,
             variable,
@@ -36,10 +41,10 @@ impl InstancePorts {
     }
 
     pub fn get(&self, id: SourceVarId) -> Option<&InstancePort> {
-        self.0.get((!id.0) as usize)
+        self.ports.get((!id.0) as usize)
     }
     pub(crate) fn iter(&self) -> impl Iterator<Item = (SourceVarId, &InstancePort)> {
-        self.0
+        self.ports
             .iter()
             .enumerate()
             .map(|(i, port)| (SourceVarId(!(i as u32)), port))
@@ -386,6 +391,42 @@ pub struct AliasWorkingBinding {
 }
 
 impl SimModule {
+    /// Declare a child in source order and return its hierarchy index.
+    /// Keep the position within the group, so a later module-ID relocation
+    /// (e.g. a mixed-language parent) updates the same child.
+    pub fn declare_instance(&mut self, name: &str, child: ModuleId) -> usize {
+        let group = self.instances.entry(name.to_owned()).or_default();
+        let position = group.len();
+        group.push(child);
+        self.instance_ports
+            .declarations
+            .push((name.to_owned(), position));
+        self.instance_index(name, position)
+    }
+
+    pub(crate) fn visit_children(&self, mut visit: impl FnMut(&str, usize, ModuleId, bool)) {
+        let mut emit = |name: &str, children: &[ModuleId], position: usize| {
+            let indexed = children.len() > 1 || self.indexed_instance_names.contains(name);
+            visit(
+                name,
+                self.instance_index(name, position),
+                children[position],
+                indexed,
+            );
+        };
+        if self.instance_ports.declarations.is_empty() {
+            for (name, children) in &self.instances {
+                for position in 0..children.len() {
+                    emit(name, children, position);
+                }
+            }
+        } else {
+            for (name, position) in &self.instance_ports.declarations {
+                emit(name, &self.instances[name], *position);
+            }
+        }
+    }
+
     /// The hierarchy index of element `position` of instance `name`.
     pub fn instance_index(&self, name: &str, position: usize) -> usize {
         self.instance_index_bases.get(name).copied().unwrap_or(0) + position
