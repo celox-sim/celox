@@ -214,19 +214,18 @@ pub(crate) fn net_permissions(
     source: celox_sv_syntax::TokenSlice<'_>,
     mut declared: Option<&mut fxhash::FxHashSet<String>>,
 ) -> Result<Vec<(String, bool)>, AnalyzerError> {
-    let tokens: Vec<_> = source
-        .iter()
-        .filter(|t| !t.is_trivia())
-        .map(|t| t.text)
-        .collect();
+    // Look ahead only at module headers. The iterator borrows the original
+    // tokens, so scanning directives needs no second token table.
+    let mut tokens = source.iter().filter(|t| !t.is_trivia()).map(|t| t.text);
     let mut modules = Vec::new();
     let mut implicit_nets_allowed = true;
     let mut current_module = None;
-    let mut index = 0;
-    while index < tokens.len() {
-        match tokens[index] {
-            "default_nettype" if index > 0 && tokens[index - 1] == "`" => {
-                if let Some(&value) = tokens.get(index + 1) {
+    let mut previous = None;
+    while let Some(token) = tokens.next() {
+        let last = previous.replace(token);
+        match token {
+            "default_nettype" if last == Some("`") => {
+                if let Some(value) = tokens.next() {
                     if !matches!(value, "wire" | "none") {
                         return Err(AnalyzerError::Unsupported(format!(
                             "`default_nettype {value}`"
@@ -241,10 +240,9 @@ pub(crate) fn net_permissions(
                         )));
                     }
                     implicit_nets_allowed = next_implicit_nets_allowed;
-                    index += 1;
                 }
             }
-            "resetall" if index > 0 && tokens[index - 1] == "`" => {
+            "resetall" if last == Some("`") => {
                 if !implicit_nets_allowed && let Some(module) = current_module {
                     return Err(AnalyzerError::Unsupported(format!(
                         "`default_nettype change inside module `{module}`"
@@ -253,24 +251,27 @@ pub(crate) fn net_permissions(
                 implicit_nets_allowed = true;
             }
             "module" | "macromodule" => {
-                let mut name_index = index + 1;
-                if tokens
-                    .get(name_index)
-                    .is_some_and(|token| matches!(*token, "automatic" | "static"))
-                {
-                    name_index += 1;
-                }
-                let prototype = index > 0 && tokens[index - 1] == "extern";
-                if let Some(&name) = tokens.get(name_index)
-                    && !prototype
+                let mut header = tokens.clone();
+                let Some(first) = header.next() else {
+                    continue;
+                };
+                let name = if matches!(first, "automatic" | "static") {
+                    let Some(name) = header.next() else {
+                        continue;
+                    };
+                    name
+                } else {
+                    first
+                };
+                if last != Some("extern")
                     && let Some(declared) = declared.as_deref_mut()
                     && !declared.insert(crate::ast::instances::normalize_identifier(name))
                 {
                     // A later declaration: skip to its `endmodule`, past
                     // nested module declarations.
-                    let mut depth = 0usize;
-                    while index < tokens.len() {
-                        match tokens[index] {
+                    let mut depth = 1usize;
+                    for nested in tokens.by_ref() {
+                        match nested {
                             "module" | "macromodule" => depth += 1,
                             "endmodule" => {
                                 depth -= 1;
@@ -280,9 +281,8 @@ pub(crate) fn net_permissions(
                             }
                             _ => {}
                         }
-                        index += 1;
                     }
-                } else if let Some(&name) = tokens.get(name_index) {
+                } else {
                     modules.push((name.to_owned(), implicit_nets_allowed));
                     current_module = Some(name);
                 }
@@ -290,7 +290,6 @@ pub(crate) fn net_permissions(
             "endmodule" => current_module = None,
             _ => {}
         }
-        index += 1;
     }
     Ok(modules)
 }
@@ -299,6 +298,36 @@ pub(crate) fn net_permissions(
 mod tests {
     use super::*;
 
+    #[test]
+    fn net_permissions_look_past_lifetimes_and_skip_nested_duplicates() {
+        let code = "`default_nettype none
+            module /*a*/ automatic A; endmodule
+            module static A;
+                module Inner; endmodule
+                `default_nettype wire
+            endmodule
+            macromodule /*b*/ static B; endmodule
+            `resetall
+            module C; endmodule";
+        let mut names = fxhash::FxHashSet::default();
+        let permissions =
+            source_first_module_implicit_net_permissions(code, Path::new("names.sv"), &mut names)
+                .unwrap();
+        assert_eq!(
+            permissions,
+            [("A".into(), false), ("B".into(), false), ("C".into(), true)]
+        );
+        assert_eq!(names.len(), 3);
+        assert!(!names.contains("Inner"));
+        let later = source_first_module_implicit_net_permissions(
+            "extern module A(); module A; endmodule module automatic D; endmodule",
+            Path::new("later.sv"),
+            &mut names,
+        )
+        .unwrap();
+        assert_eq!(later, [("A".into(), true), ("D".into(), true)]);
+        assert_eq!(names.len(), 4);
+    }
     #[test]
     fn anonymous_enum_declarations_materialize_storage() {
         for items in ["a,b,c", "start=10,step[10]", "start=10,stop[11:13]"] {
