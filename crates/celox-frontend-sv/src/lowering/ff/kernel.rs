@@ -134,7 +134,7 @@ impl Ff<'_, '_> {
         };
         let starts_with_event_wait = slots.requires_timed_simulation;
         let first_created = self.m.created.len();
-        fn has_fork(
+        fn needs_frame(
             m: &ProcModule<'_>,
             body: &[sv::ir::Stmt],
             visited: &mut HashSet<String>,
@@ -144,7 +144,18 @@ impl Ff<'_, '_> {
             let mut calls = Vec::new();
             for stmt in body {
                 stmt.walk(&mut |stmt| {
-                    found |= matches!(stmt, sv::ir::Stmt::Fork { .. } | sv::ir::Stmt::WaitFork);
+                    // A fixed memory dump can suspend even outside a fork. Its
+                    // captured filename and bounds must be saved in the same
+                    // activation slots as in a directly executed process.
+                    found |= matches!(
+                        stmt,
+                        sv::ir::Stmt::Fork { .. }
+                            | sv::ir::Stmt::WaitFork
+                            | sv::ir::Stmt::SystemTask {
+                                task: sv::ir::SystemTask::Writemem(_),
+                                ..
+                            }
+                    );
                     stmt_calls(stmt, &mut calls);
                 });
             }
@@ -166,7 +177,7 @@ impl Ff<'_, '_> {
                         collect_calls(default, &mut calls);
                     }
                 }
-                if visited.insert(name) && has_fork(m, &subroutine.body, visited, defaults) {
+                if visited.insert(name) && needs_frame(m, &subroutine.body, visited, defaults) {
                     return true;
                 }
             }
@@ -278,7 +289,7 @@ impl Ff<'_, '_> {
             &mut HashSet::default(),
             &mut HashSet::default(),
         );
-        self.activation.forked = has_fork(
+        self.activation.forked = needs_frame(
             self.m,
             body,
             &mut HashSet::default(),
