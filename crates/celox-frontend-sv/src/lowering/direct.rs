@@ -3421,6 +3421,31 @@ mod tests {
     }
 
     #[test]
+    fn static_wire_overlaps_are_resolved_before_scheduling_partial_drivers() {
+        for net in ["wire", "wand", "wor"] {
+            let source = format!(
+                "module Top(input wire [39:0] a, input wire [111:0] b,
+                                      output {net} [143:0] y);
+                                    assign y[39:0] = a;
+                                    assign y[143:32] = b;
+                                  endmodule"
+            );
+            let ir = sv::analyze_source(&source, Path::new("parts.sv")).unwrap();
+            for four in [true, false] {
+                let scheduled = lower(&ir.modules()[0], four, Interpretation::Timed)
+                    .unwrap()
+                    .schedule()
+                    .unwrap();
+                let [Stmt::Assign(2, value)] = scheduled.comb.as_slice() else {
+                    panic!("{net} {four}: {:?}", scheduled.comb);
+                };
+                assert_eq!(value.width, 144);
+                assert_eq!(matches!(value.op, Op::Unary(UnaryOp::FromPlanes, _)), four);
+            }
+        }
+    }
+
+    #[test]
     fn parallel_wire_drivers_resolve_once_per_net() {
         let source = "module Top(input wire [3:0] a, b, c, output wire [3:0] y);
                          assign y = a;
