@@ -1,0 +1,1 @@
+Allow event-bearing sequence methods in nested Boolean expressions per the review on #6480 while rejecting ordinary nested calls with edge arguments.
