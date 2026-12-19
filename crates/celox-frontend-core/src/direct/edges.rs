@@ -1208,6 +1208,40 @@ mod tests {
     }
 
     #[test]
+    fn forwarded_output_clocks_cross_only_intervening_instance_boundaries() {
+        for dst in 0..8 {
+            for src in 0..8 {
+                if src == dst {
+                    continue;
+                }
+                let mut plan = plan(8);
+                // A child with no storage can share its first address
+                // with another instance. Preserve the hierarchy order.
+                let starts = [2, 2, 5];
+                for (id, first) in starts.into_iter().enumerate() {
+                    plan.instances.push(super::super::Instance {
+                        path: vec![("child".into(), id)],
+                        name: "child".into(),
+                        first,
+                        indexed: true,
+                        scale: plan.scale,
+                    });
+                }
+                plan.variables[dst].metadata.kind = DomainKind::ClockPosedge;
+                plan.variables[src].var_kind = VariableKind::Output;
+                plan.comb.push(Stmt::Assign(dst, read(src)));
+                plan.ff.push((dst, vec![]));
+                plan.bind_events(false).unwrap();
+                let forwarded = starts.iter().any(|&first| dst < first && first <= src);
+                let expected = if forwarded { src } else { dst };
+                assert_eq!(plan.ff[0].0, expected, "{dst} <- {src}");
+                assert_eq!(plan.aliases.get(&dst).copied(), forwarded.then_some(src));
+                assert_eq!(plan.variables[expected].kind, DomainKind::ClockPosedge);
+            }
+        }
+    }
+
+    #[test]
     fn private_event_aliases_preserve_clocked_reads_and_trigger_identity() {
         let mut plan = plan(8);
         plan.instances.push(super::super::Instance {

@@ -1360,6 +1360,20 @@ impl Plan {
     /// scalar assignment in an interface or its modport driver. Timed
     /// processes observe the update itself, so keep those edges distinct.
     pub fn bind_events(&mut self, follow_assignments: bool) -> Option<()> {
+        // A child output must cross at least one instance boundary.
+        // Find the first boundary after the destination instead of walking
+        // the hierarchy again for each scalar output connection.
+        let mut starts = Vec::new();
+        if !follow_assignments {
+            starts.extend(self.instances.iter().map(|child| child.first));
+            starts.sort_unstable();
+        }
+        let crosses_boundary = |dst: usize, src: usize| {
+            dst < src
+                && starts
+                    .get(starts.partition_point(|&first| first <= dst))
+                    .is_some_and(|&first| first <= src)
+        };
         let mut inputs = HashMap::default();
         for stmt in &self.comb {
             if let Stmt::Assign(dst, rhs) = stmt
@@ -1383,7 +1397,7 @@ impl Plan {
                             && !self.procedural_outputs.contains(dst)
                         || self.variables[*dst].var_kind == crate::VariableKind::Input
                         || self.variables[src].var_kind == crate::VariableKind::Output
-                            && self.instances.iter().any(|child| *dst < child.first && child.first <= src))
+                            && crosses_boundary(*dst, src))
                     && (!self.variables[src].is_4state || self.variables[*dst].is_4state)
                 {
                     inputs.insert(*dst, src);
@@ -1398,21 +1412,22 @@ impl Plan {
             .chain(&mut resets)
         {
             let mut chain = Vec::new();
-            let source = self.variables[*event].metadata.clone();
+            let kind = self.variables[*event].kind;
+            let type_kind = self.variables[*event].type_kind;
             while let Some(&parent) = inputs.get(event) {
                 if chain.len() >= inputs.len() {
                     return None;
                 }
                 let target = &mut self.variables[parent].metadata;
-                if target.kind != celox_design::DomainKind::Other && target.kind != source.kind {
+                if target.kind != celox_design::DomainKind::Other && target.kind != kind {
                     // This assignment is itself an event source when its
                     // input is observed with another edge or reset role.
                     break;
                 }
                 chain.push(*event);
                 *event = parent;
-                target.kind = source.kind;
-                target.type_kind = source.type_kind;
+                target.kind = kind;
+                target.type_kind = type_kind;
             }
             for alias in chain {
                 self.aliases.insert(alias, *event);
