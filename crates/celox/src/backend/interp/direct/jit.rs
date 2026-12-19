@@ -524,20 +524,38 @@ impl Source {
                 crate::scheduler::declare_native_services(schema);
             }
             for domain in domains {
-                let mut slots = Vec::new();
-                let _ = updates::edge_operands(&domain.body, &mut |e| {
-                    if e.width == 0 || e.width > 4096 {
+                // Validate the complete edge before reserving any of its
+                // shadow slots. A counted write has one packed slot per
+                // operand, with one value for each iteration.
+                let mut widths = Vec::new();
+                let mut repeated_bits = 0usize;
+                let ok = updates::edge_operands(&domain.body, &mut |e, trips| {
+                    if !(1..=4096).contains(&e.width) {
                         return None;
                     }
+                    let width = e.width.checked_mul(trips.unwrap_or(1))?;
+                    if trips.is_some() {
+                        repeated_bits = repeated_bits.checked_add(width)?;
+                        if repeated_bits > 1024 * 1024 {
+                            return None;
+                        }
+                    }
+                    widths.push(width);
+                    Some(())
+                });
+                if ok.is_none() {
+                    widths.clear();
+                }
+                let mut slots = Vec::with_capacity(widths.len());
+                for width in widths {
                     let slot = if options.four_state {
-                        design.allocate_testbench_logic_slot(e.width)
+                        design.allocate_testbench_logic_slot(width)
                     } else {
-                        design.allocate_testbench_slot(e.width, false)
+                        design.allocate_testbench_slot(width, false)
                     };
                     schema.comb_writes.insert(slot);
                     slots.push(slot);
-                    Some(())
-                });
+                }
                 #[cfg(target_arch = "x86_64")]
                 if options.four_state && comb_warmup(drivers) != 0 {
                     let mut words = Vec::new();
