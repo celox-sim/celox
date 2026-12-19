@@ -222,6 +222,41 @@ fn trailing_copy_alias_eliminates_a_false_register_cycle() {
 }
 
 #[test]
+fn phi_alias_checks_use_block_ids_and_rescan_during_verification() {
+    let src = VReg(0);
+    let copy = VReg(1);
+    let dst = VReg(3);
+    let overwrite = VReg(2);
+    let mut function = one_edge_function(&[(dst, src)]);
+    function.blocks[0]
+        .insts
+        .insert(0, MInst::Mov { dst: copy, src });
+    // A verifier may receive blocks in a different layout order.
+    function.blocks.swap(0, 1);
+    let mut allocation = AssignmentMap::default();
+    allocation.set(src, PhysReg::RAX);
+    allocation.set(copy, PhysReg::RDX);
+    allocation.set(overwrite, PhysReg::RDX);
+    allocation.set(dst, PhysReg::RDX);
+    let plan = SsaDestructionPlan::build(&function, &allocation).unwrap();
+    plan.verify(&function, &allocation, 0).unwrap();
+    assert_eq!(plan.stats().effective_copies, 0);
+    // Verification must not reuse the alias inferred by the builder
+    // once the predecessor overwrites the copy.
+    function.blocks[1].insts.insert(
+        1,
+        MInst::LoadImm {
+            dst: overwrite,
+            value: 3,
+        },
+    );
+    assert!(plan.verify(&function, &allocation, 0).is_err());
+    let changed = SsaDestructionPlan::build(&function, &allocation).unwrap();
+    assert_eq!(changed.stats().effective_copies, 1);
+    changed.verify(&function, &allocation, 0).unwrap();
+}
+
+#[test]
 fn semantic_only_phi_retains_ssa_row_without_a_machine_copy() {
     let function = one_edge_function(&[(VReg(1), VReg(0))]);
     let mut assignment = AssignmentMap::default();
