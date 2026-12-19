@@ -41,21 +41,51 @@ fn clock_statement(
     deferred: &mut impl FnMut(usize, &Stmt),
     indices: bool,
 ) -> Option<()> {
+    clock_effects(s, active, deferred, &mut Scan::Pure { indices })
+}
+
+// Calls run while the NBA is sampled. Their actuals, locals and global
+// stores can wake waiters immediately. Only the enclosing destination
+// waits for publication. Group skipping still requires a pure body.
+fn clock_writes(
+    body: &[Stmt],
+    functions: &HashMap<usize, Function>,
+) -> Option<(Vec<usize>, Vec<usize>)> {
+    let mut active = Vec::new();
+    let mut deferred = Vec::new();
+    let mut implicit = Vec::new();
+    let mut scan = Scan::Kernel {
+        functions: Some(functions),
+        implicit: &mut implicit,
+    };
+    for stmt in body {
+        clock_effects(stmt, &mut active, &mut |i, _| deferred.push(i), &mut scan)?;
+    }
+    active.extend(implicit);
+    Some((active, deferred))
+}
+
+fn clock_effects(
+    s: &Stmt,
+    active: &mut Vec<usize>,
+    deferred: &mut impl FnMut(usize, &Stmt),
+    scan: &mut Scan<'_>,
+) -> Option<()> {
     match s {
         Stmt::Blocking(inner) | Stmt::Active(inner) => {
-            pure_statement(inner, &mut |i, _| active.push(i), indices)?
+            scan.statement(inner, &mut |i, _| active.push(i))?
         }
         Stmt::Block(parts) => {
             for part in parts {
-                clock_statement(part, active, deferred, indices)?;
+                clock_effects(part, active, deferred, scan)?;
             }
         }
-        Stmt::If(cond, yes, no) if pure_with_indices(cond, indices) => {
+        Stmt::If(cond, yes, no) if scan.expression(cond) => {
             for part in yes.iter().chain(no) {
-                clock_statement(part, active, deferred, indices)?;
+                clock_effects(part, active, deferred, scan)?;
             }
         }
-        _ => pure_statement(s, deferred, indices)?,
+        _ => scan.statement(s, deferred)?,
     }
     Some(())
 }
@@ -927,11 +957,7 @@ impl Cache {
             .iter()
             .enumerate()
             .map(|(index, domain)| {
-                let mut active = Vec::new();
-                let mut deferred = Vec::new();
-                for stmt in domain.body.iter() {
-                    clock_statement(stmt, &mut active, &mut |i, _| deferred.push(i), true)?;
-                }
+                let (active, deferred) = clock_writes(&domain.body, &program.functions)?;
                 let mut groups = Vec::new();
                 if cache.clocks.get(index).is_some_and(Option::is_some) {
                     let mut outputs = Vec::new();
@@ -1610,28 +1636,7 @@ fn local_call(
 // Use the stricter scan inside the callee. In particular a nested call,
 // heap mutation or diagnostic cannot disappear between unchanged inputs.
 fn local_step(step: &FunctionStep) -> bool {
-    use FunctionStep::*;
-    let body = |steps: &[FunctionStep]| steps.iter().all(local_step);
-    match step {
-        Execute(stmt) => Scan::Comb.statement(stmt, &mut |_, _| {}).is_some(),
-        Named(_, parts) => body(parts),
-        If(cond, yes, no) => pure(cond) && body(yes) && body(no),
-        Case(cond, arms, other) => {
-            pure(cond)
-                && arms
-                    .iter()
-                    .all(|(labels, parts)| labels.iter().all(pure) && body(parts))
-                && body(other)
-        }
-        Loop(test, parts, step) => {
-            let valid = match test {
-                LoopTest::Always => true,
-                LoopTest::Before(e) | LoopTest::After(e) | LoopTest::Repeat(e) => pure(e),
-            };
-            valid && body(parts) && body(step)
-        }
-        Return | Break | Continue | Disable(_) => true,
-    }
+    Scan::Comb.step(step)
 }
 
 // A process always runs. Its write index can include effects that
@@ -1650,16 +1655,25 @@ pub(super) fn kernel_outputs(
     };
     for action in actions {
         match action {
-            Action::Assign(i, e) | Action::Sample(i, e) if scan.expression(e) => writes.push(*i),
+            Action::Assign(i, e) | Action::Sample(i, e) | Action::Probe(i, e)
+                if scan.expression(e) =>
+            {
+                writes.push(*i)
+            }
             Action::Execute(s) => scan.statement(s, &mut |i, _| writes.push(i))?,
             Action::Nonblocking(_, pos, _, e, delay, None, _)
                 if scan.sampled(pos) && scan.sampled(delay) && scan.expression(e) => {}
-            Action::IfFalse(e, _) | Action::Eval(e) if scan.expression(e) => {}
+            Action::IfFalse(e, _) | Action::Eval(e) | Action::Pause(e, _) if scan.expression(e) => {
+            }
             Action::Emit(_, args) if args.iter().all(|e| scan.expression(e)) => {}
             Action::Host(_)
             | Action::Local(_)
             | Action::Stop
             | Action::Wait(_)
+            | Action::LevelWait(_)
+            | Action::Pending(_)
+            | Action::Yield
+            | Action::PublishOutput
             | Action::Jump(_)
             | Action::Delay(_)
             | Action::DeferActive
@@ -1693,13 +1707,13 @@ fn kernel_call(
         functions: None,
         implicit: &mut inner,
     };
+    // Validate every condition, label and operand before trusting the
+    // body. A process may execute any arm, including nonlocal stores.
+    if !scan.steps(&f.body) {
+        return false;
+    }
     for step in &f.body {
-        match step {
-            FunctionStep::Execute(stmt)
-                if scan.statement(stmt, &mut |i, _| implicit.push(i)).is_some() => {}
-            FunctionStep::Return => {}
-            _ => return false,
-        }
+        step.accesses(&mut |_| {}, &mut |i| implicit.push(i));
     }
     implicit.extend(inner);
     true
@@ -1797,6 +1811,36 @@ enum Scan<'a> {
 }
 
 impl Scan<'_> {
+    fn steps(&mut self, steps: &[FunctionStep]) -> bool {
+        steps.iter().all(|step| self.step(step))
+    }
+
+    fn step(&mut self, step: &FunctionStep) -> bool {
+        use FunctionStep::*;
+        match step {
+            Execute(stmt) => self.statement(stmt, &mut |_, _| {}).is_some(),
+            Named(_, parts) => self.steps(parts),
+            If(cond, yes, no) => self.expression(cond) && self.steps(yes) && self.steps(no),
+            Case(cond, arms, other) => {
+                self.expression(cond)
+                    && arms.iter().all(|(labels, parts)| {
+                        labels.iter().all(|e| self.expression(e)) && self.steps(parts)
+                    })
+                    && self.steps(other)
+            }
+            Loop(test, parts, step) => {
+                let valid = match test {
+                    LoopTest::Always => true,
+                    LoopTest::Before(e) | LoopTest::After(e) | LoopTest::Repeat(e) => {
+                        self.expression(e)
+                    }
+                };
+                valid && self.steps(parts) && self.steps(step)
+            }
+            Return | Break | Continue | Disable(_) => true,
+        }
+    }
+
     fn sampled<T>(&mut self, value: &Sample<T>) -> bool {
         match value {
             Sample::Fixed(_) => true,
@@ -1819,6 +1863,18 @@ impl Scan<'_> {
             Op::Binary(_, a, b) | Op::Slice(a, b) => self.expression(a) && self.expression(b),
             Op::Mux(a, b, c) => self.expression(a) && self.expression(b) && self.expression(c),
             Op::Concat(parts) | Op::Lookup(parts) => parts.iter().all(|e| self.expression(e)),
+            // Interned literals and record values live in the heap. The
+            // receiver can still write a signal, e.g. when popping a queue.
+            Op::String(_) if matches!(self, Self::Kernel { .. }) => true,
+            Op::Object(method, args)
+                if matches!(self, Self::Kernel { .. })
+                    && matches!(
+                        **method,
+                        ObjectMethod::Load(_) | ObjectMethod::Box { .. } | ObjectMethod::Unbox(_)
+                    ) =>
+            {
+                args.iter().all(|e| self.expression(e))
+            }
             // An unseeded draw advances only the private process stream.
             Op::Object(method, args)
                 if matches!(self, Self::Kernel { .. })
@@ -1827,10 +1883,24 @@ impl Scan<'_> {
             {
                 true
             }
+            // These operations return a value to an explicit destination.
+            // Their argument expressions may still perform hidden writes.
+            // A packed path (for example $readmemh(file_bits, ram))
+            // interns bytes without writing any other signal. Visit the
+            // operand just like the file request's other arguments.
+            Op::StringMethod(celox_frontend_core::direct::StringMethod::FromBits, args)
+            | Op::ReadMemory(_, args)
+            | Op::TimeFormat(_, args)
+                if matches!(self, Self::Kernel { .. }) =>
+            {
+                args.iter().all(|e| self.expression(e))
+            }
             Op::Container(method, _, args) if matches!(self, Self::Kernel { .. }) => {
                 match method {
                     ContainerMethod::Element
-                    | ContainerMethod::Call(celox_heap::containers::EXISTS) => {}
+                    | ContainerMethod::Call(
+                        celox_heap::containers::EXISTS | celox_heap::containers::LEN,
+                    ) => {}
                     ContainerMethod::Update { .. } => {
                         // A copy-on-write update stores the replacement
                         // handle in the receiver. A nested path or object
@@ -1971,7 +2041,8 @@ impl Scan<'_> {
             }
             // Emit records an event in its own buffer, outside the signal image.
             Stmt::Emit(_, args)
-                if matches!(self, Self::Outputs) && args.iter().all(|e| self.expression(e)) => {}
+                if matches!(self, Self::Outputs | Self::Kernel { .. })
+                    && args.iter().all(|e| self.expression(e)) => {}
             _ => return None,
         }
         Some(())
@@ -1981,6 +2052,240 @@ impl Scan<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clock_writes_separate_call_side_effects_from_nba_publication() {
+        let expr = |op| Expr {
+            op,
+            width: 8,
+            signed: false,
+        };
+        let read = |i| expr(Op::Read(i));
+        let invoke = |id| {
+            expr(Op::Invoke(Box::new(Invocation {
+                function: id,
+                parameters: vec![2],
+                arguments: vec![read(0)],
+                references: vec![],
+                outputs: vec![],
+                dependencies: vec![],
+            })))
+        };
+        let mut functions = HashMap::default();
+        functions.insert(
+            3,
+            Function {
+                result: Some(3),
+                locals: vec![3],
+                body: vec![
+                    FunctionStep::Execute(Stmt::Assign(4, read(2))),
+                    FunctionStep::Execute(Stmt::Assign(3, read(4))),
+                ],
+            },
+        );
+        let body = [Stmt::Block(vec![
+            Stmt::If(
+                invoke(3),
+                vec![Stmt::Active(Box::new(Stmt::Assign(5, read(1))))],
+                vec![
+                    Stmt::Assign(6, invoke(3)),
+                    Stmt::Store(7, invoke(3), 1, read(0)),
+                ],
+            ),
+            Stmt::Emit(0, vec![invoke(3)]),
+        ])];
+        let (mut active, deferred) = clock_writes(&body, &functions).unwrap();
+        active.sort_unstable();
+        active.dedup();
+        assert_eq!(active, [2, 3, 4, 5]);
+        assert_eq!(deferred, [6, 7]);
+        // A known write set does not make a call safe to skip.
+        assert!(clock_statement(&body[0], &mut Vec::new(), &mut |_, _| {}, false).is_none());
+        assert!(clock_writes(&[Stmt::Emit(0, vec![invoke(99)])], &functions).is_none());
+        functions
+            .get_mut(&3)
+            .unwrap()
+            .body
+            .push(FunctionStep::Execute(Stmt::Assign(4, invoke(3))));
+        assert!(clock_writes(&body, &functions).is_none());
+    }
+
+    #[test]
+    fn packed_path_conversion_preserves_process_write_tracking() {
+        use celox_frontend_core::direct::{ContainerMethod, StringMethod};
+        let expr = |op| Expr {
+            width: 32,
+            signed: false,
+            op,
+        };
+        let read = |i| expr(Op::Read(i));
+        let path = |value| expr(Op::StringMethod(StringMethod::FromBits, vec![value]));
+        let functions = HashMap::default();
+        let input = path(read(3));
+        assert!(!pure(&input));
+        let convert = Action::Assign(4, input);
+        assert_eq!(kernel_outputs(&[convert], &functions).unwrap(), [4]);
+        // Converting a value must not hide the write made by evaluating it.
+        let pop = expr(Op::Container(
+            ContainerMethod::Update {
+                opcode: celox_heap::containers::DELETE,
+                back: false,
+                pop: true,
+            },
+            0,
+            vec![read(7)],
+        ));
+        let mut out = kernel_outputs(&[Action::Assign(5, path(pop))], &functions).unwrap();
+        out.sort_unstable();
+        assert_eq!(out, [5, 7]);
+    }
+
+    #[test]
+    fn boxed_queue_records_preserve_receiver_writes() {
+        use celox_frontend_core::direct::{ContainerMethod, Field, ObjectMethod};
+        let expr = |op| Expr {
+            width: 32,
+            signed: false,
+            op,
+        };
+        let read = |i| expr(Op::Read(i));
+        let field = Field {
+            offset: 0,
+            width: 32,
+            four_state: false,
+            nullable: true,
+        };
+        let object = |method, arg| expr(Op::Object(Box::new(method), vec![arg]));
+        let update = |slot, opcode, pop: bool, value| {
+            expr(Op::Container(
+                ContainerMethod::Update {
+                    opcode,
+                    back: !pop,
+                    pop,
+                },
+                0,
+                vec![read(slot), read(0), value],
+            ))
+        };
+        let boxed = object(
+            ObjectMethod::Box {
+                size: 4,
+                fields: vec![(field, None)],
+            },
+            read(2),
+        );
+        let pop = update(4, celox_heap::containers::DELETE, true, read(1));
+        let loaded = object(ObjectMethod::Load(field), pop);
+        let actions = [
+            Action::Eval(update(3, celox_heap::containers::INSERT, false, boxed)),
+            Action::Eval(loaded.clone()),
+            Action::Assign(5, expr(Op::String(b"init.hex".to_vec()))),
+        ];
+        let functions = HashMap::default();
+        let mut outputs = kernel_outputs(&actions, &functions).unwrap();
+        outputs.sort_unstable();
+        assert_eq!(outputs, [3, 4, 5]);
+        assert!(!pure(&loaded));
+        let store = expr(Op::Object(
+            Box::new(ObjectMethod::Store(field)),
+            vec![read(2), read(1), read(6)],
+        ));
+        assert!(kernel_outputs(&[Action::Eval(store)], &functions).is_none());
+    }
+
+    #[test]
+    fn process_writes_follow_all_control_paths_and_implicit_updates() {
+        use celox_frontend_core::direct::ContainerMethod;
+        let expr = |op| Expr {
+            width: 32,
+            signed: false,
+            op,
+        };
+        let read = |i| expr(Op::Read(i));
+        let update = expr(Op::Container(
+            ContainerMethod::Update {
+                opcode: celox_heap::containers::SET,
+                back: false,
+                pop: false,
+            },
+            0,
+            vec![read(12), read(13), read(14)],
+        ));
+        let length = expr(Op::Container(
+            ContainerMethod::Call(celox_heap::containers::LEN),
+            0,
+            vec![read(1)],
+        ));
+        let mut functions = HashMap::default();
+        functions.insert(
+            4,
+            Function {
+                result: Some(4),
+                locals: vec![8],
+                body: vec![
+                    FunctionStep::If(
+                        length.clone(),
+                        vec![FunctionStep::Execute(Stmt::Assign(4, read(2)))],
+                        vec![FunctionStep::Case(
+                            read(3),
+                            vec![(
+                                vec![update],
+                                vec![FunctionStep::Execute(Stmt::Assign(6, read(7)))],
+                            )],
+                            vec![FunctionStep::Execute(Stmt::Store(10, read(3), 1, read(7)))],
+                        )],
+                    ),
+                    FunctionStep::Return,
+                ],
+            },
+        );
+        let call = expr(Op::Invoke(Box::new(Invocation {
+            function: 4,
+            parameters: vec![2],
+            arguments: vec![length.clone()],
+            references: vec![],
+            outputs: vec![],
+            dependencies: vec![],
+        })));
+        let actions = [
+            Action::LevelWait(0),
+            Action::Pending(1),
+            Action::Probe(9, call),
+            Action::Yield,
+            Action::Assign(
+                11,
+                expr(Op::TimeFormat(
+                    false,
+                    vec![read(0), read(2), read(3), read(7), read(13)],
+                )),
+            ),
+        ];
+        let mut outputs = kernel_outputs(&actions, &functions).unwrap();
+        outputs.sort_unstable();
+        outputs.dedup();
+        assert_eq!(outputs, [2, 4, 6, 8, 9, 10, 11, 12]);
+        assert!(!pure(&length));
+        // An unknown store, even inside a conditional path, prevents
+        // the process from claiming that its write set is complete.
+        let body = functions.get_mut(&4).unwrap();
+        body.body.push(FunctionStep::If(
+            read(3),
+            vec![],
+            vec![FunctionStep::Execute(Stmt::Assign(
+                4,
+                expr(Op::Container(
+                    ContainerMethod::Update {
+                        opcode: celox_heap::containers::SET,
+                        back: false,
+                        pop: false,
+                    },
+                    0,
+                    vec![length, read(13), read(14)],
+                )),
+            ))],
+        ));
+        assert!(kernel_outputs(&actions, &functions).is_none());
+    }
 
     #[test]
     fn process_writes_include_container_receivers_and_callee_stores() {
