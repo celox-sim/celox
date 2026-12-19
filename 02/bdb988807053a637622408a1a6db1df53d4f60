@@ -1,8 +1,7 @@
 Revision history for #6498:
 
+rev 3 (rebase) 2026-12-19 20:16 UTC
 rev 2 (content) 2026-12-19 19:59 UTC — Rewrite explicitly clocked value changes in select indices as requested in review
 rev 1 (initial) 2026-12-19 19:59 UTC
 
-<!-- mergify-revision-data: {"schema_version":1,"pull_number":6498,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"0132b180274b39ddbe4d9b7428935b3f94f522f6","timestamp_iso":"2026-12-19T19:59:15Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"0132b180274b39ddbe4d9b7428935b3f94f522f6","new_sha":"afa50df1ef3b089c9d8634bef3487fb06aae51aa","timestamp_iso":"2026-12-19T19:59:15Z","reason":"Rewrite explicitly clocked value changes in select indices as requested in review","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/0132b180274b39ddbe4d9b7428935b3f94f522f6...afa50df1ef3b089c9d8634bef3487fb06aae51aa"}]} -->
-
-Reapply after the generate loop scoping review
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6498,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"0132b180274b39ddbe4d9b7428935b3f94f522f6","timestamp_iso":"2026-12-19T19:59:15Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"0132b180274b39ddbe4d9b7428935b3f94f522f6","new_sha":"afa50df1ef3b089c9d8634bef3487fb06aae51aa","timestamp_iso":"2026-12-19T19:59:15Z","reason":"Rewrite explicitly clocked value changes in select indices as requested in review","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/0132b180274b39ddbe4d9b7428935b3f94f522f6...afa50df1ef3b089c9d8634bef3487fb06aae51aa"},{"number":3,"change_type":"rebase","old_sha":"afa50df1ef3b089c9d8634bef3487fb06aae51aa","new_sha":"02bdb988807053a637622408a1a6db1df53d4f60","timestamp_iso":"2026-12-19T20:16:46Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/afa50df1ef3b089c9d8634bef3487fb06aae51aa...02bdb988807053a637622408a1a6db1df53d4f60"}]} -->
