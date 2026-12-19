@@ -2630,6 +2630,68 @@ fn compiled_streams_gather_chunks_and_both_logic_planes() {
 
 #[cfg(all(hotspot_jit, target_arch = "x86_64", not(feature = "arm64-codegen")))]
 #[test]
+fn compiled_array_arguments_restore_automatic_lanes_in_both_planes() {
+    for width in [3usize, 13, 65] {
+        let top = width - 1;
+        let last = 3 * width - 1;
+        let src = format!(
+            "module Top(input logic [{last}:0] d, output wire [{last}:0] y);
+              logic [{top}:0] words [0:2];
+              for(genvar i=0;i<3;i++) assign words[i]=d[i*{width} +: {width}];
+              function automatic logic [{last}:0] reorder(input logic [{top}:0] arg[7:5]);
+                 return {{arg[6],arg[5],arg[7]}};
+              endfunction
+              assign y=reorder(words);
+            endmodule"
+        );
+        let build = || {
+            crate::Simulation::from_sv_sources(
+                vec![(src.as_str(), std::path::Path::new("array_arg.sv"))],
+                "Top",
+            )
+            .four_state(true)
+        };
+        let mut sim = build().build_tiered().unwrap();
+        let mut plain = build().build_interpreter().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        for i in (0..64u8).cycle() {
+            sim.simulator.set(sim.signal("d"), i);
+            sim.simulator.eval_comb().unwrap();
+            let stats = sim.hotspot_stats().unwrap();
+            if stats.compiled_calls > 0 {
+                assert_eq!(stats.failed_entries, 0);
+                assert_eq!(stats.rejected_entries, 0);
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "{stats:?}");
+        }
+        assert!(
+            !sim.simulator
+                .backend
+                .interp_for_test()
+                .direct_needs_services(EntryKey::Comb),
+            "lane width {width}"
+        );
+        for i in 0..3 * width {
+            let bit = |shift| BigUint::from(1u8) << ((i + shift) % (3 * width));
+            let d = bit(0) | bit(width);
+            let m = bit(0) | bit(width + 1);
+            sim.simulator
+                .set_four_state(sim.signal("d"), d.clone(), m.clone());
+            plain.simulator.set_four_state(plain.signal("d"), d, m);
+            sim.simulator.eval_comb().unwrap();
+            plain.simulator.eval_comb().unwrap();
+            assert_eq!(
+                sim.get_four_state(sim.signal("y")),
+                plain.get_four_state(plain.signal("y")),
+                "width={width} bit={i}"
+            );
+        }
+    }
+}
+
+#[cfg(all(hotspot_jit, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+#[test]
 fn compiled_array_ports_copy_logical_lanes_without_padding() {
     for (lane, len) in [(3usize, 3usize), (13, 5), (65, 3)] {
         let last = len - 1;
