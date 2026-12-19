@@ -814,6 +814,70 @@ fn level_list_retry_demotes_a_split_interconnect_clone() {
 }
 
 #[test]
+fn timed_edges_sharing_writes_keep_process_waits() {
+    use celox_frontend_core::direct::{Interpretation, Lowered};
+    for (body, count) in [
+        (
+            "always @(posedge c) q <= d; always @(negedge c) q <= ~d;",
+            2,
+        ),
+        ("always @* q = d; always @(negedge c) q <= 1;", 2),
+        (
+            "logic p;
+          function pick(input a); reg v; begin if (a) v=a; pick=v; end endfunction
+          always @(posedge c) p <= pick(d); always @(posedge c) q <= pick(p);",
+            2,
+        ),
+        (
+            "logic p;
+          function pick(input a); reg v; begin v=a; pick=v; end endfunction
+          always @(posedge c) p <= pick(d); always @(posedge c) q <= pick(p);",
+            0,
+        ),
+        (
+            "logic [3:0] a; always @(posedge c) a[0] <= d;
+          always @(negedge c) a[3] <= d; assign q = a[3];",
+            0,
+        ),
+    ] {
+        let source = format!("module Top(input logic c,d, output logic q); {body} endmodule");
+        for four_state in [false, true] {
+            let plan = lower_sources(
+                &[(&source, Path::new("writers.sv"))],
+                "Top",
+                &[],
+                &[],
+                &[],
+                four_state,
+                Default::default,
+                &FrontendTraceOptions::default(),
+                None,
+                false,
+                &mut Vec::new(),
+                Default::default(),
+                &[],
+                Interpretation::Timed,
+            )
+            .unwrap();
+            let Lowered::Direct(plan) = plan else {
+                panic!("expected a direct plan");
+            };
+            let waiting = plan
+                .processes
+                .iter()
+                .filter(|p| !p.waits.is_empty())
+                .count();
+            assert_eq!(waiting, count, "{body} (four_state={four_state})");
+            assert_eq!(
+                plan.ff.is_empty(),
+                count != 0,
+                "{body} (four_state={four_state})"
+            );
+        }
+    }
+}
+
+#[test]
 fn independent_discovery_publishes_the_same_timed_plan_in_source_order() {
     use celox_frontend_core::direct::{Interpretation, Lowered};
     use std::fmt::Write;

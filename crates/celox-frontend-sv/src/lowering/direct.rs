@@ -74,6 +74,7 @@ pub(super) fn lower_flat(
         mode,
         allow_inferred_latches,
         SharedAlways::default(),
+        &HashMap::default(),
         &[],
         ff::shared_tasks(module).dump_ports,
         None,
@@ -93,6 +94,7 @@ pub(super) fn lower_with(
     mode: Interpretation,
     allow_inferred_latches: bool,
     shared: SharedAlways<'_>,
+    foreign_writes: &HashMap<String, hierarchy::ForeignWrites>,
     shared_properties: &[u32],
     dump_ports: bool,
     nets: Option<&NetModule<ModuleId>>,
@@ -271,11 +273,22 @@ pub(super) fn lower_with(
             .initial_processes()
             .iter()
             .any(|p| !p.is_initializer());
+    let shared_stars = if !rtl && !four_state && !timed_stimulus {
+        always_star_processes_sharing_edge_variables(
+            module,
+            &constants,
+            &parameters,
+            foreign_writes,
+        )
+    } else {
+        HashSet::default()
+    };
     let star = |p: &sv::ir::CombProcess| {
         p.kind() == CombProcessKind::AlwaysStar
             && (four_state
                 || rtl
                 || timed_stimulus
+                || shared_stars.contains(&p.process_id())
                 || !matches!(
                     p.body(),
                     [SourceStmt::Assign {
@@ -396,8 +409,21 @@ pub(super) fn lower_with(
             }
         }
     }
+    let waits = if !rtl && !module.ff_processes().is_empty() {
+        let tables = procedural::ModuleTables::new(module, shared);
+        waiting_edges(
+            module,
+            &constants,
+            &parameters,
+            foreign_writes,
+            &tables,
+            EdgeStorage::Exclusive,
+        )
+    } else {
+        HashSet::default()
+    };
     let needs_wait = |p: &sv::ir::FfProcess| {
-        p.events().len() > 2 || clock_event_from_ff_process(p).is_none()
+        waits.contains(&p.process_id()) || p.events().len() > 2
             || needs_host_request(module,p.body(),&mut HashSet::default())
             || (!p.is_always_ff() && !timed_targets.is_empty() && p.body().iter().any(|s| {
                 let mut shared = false;
