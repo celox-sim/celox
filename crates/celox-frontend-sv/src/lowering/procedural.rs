@@ -12,6 +12,7 @@ mod expr_types;
 mod hidden;
 mod loops;
 mod memory_files;
+pub(super) mod recursion;
 mod sensitivity;
 mod slt;
 mod system_tasks;
