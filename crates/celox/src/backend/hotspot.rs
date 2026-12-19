@@ -217,6 +217,8 @@ pub(crate) struct HotspotRuntime {
     scalar_at: u16,
     #[cfg(target_arch = "x86_64")]
     scalar_drivers: usize,
+    #[cfg(all(test, target_arch = "x86_64"))]
+    pub(super) linked_calls: usize,
     entries: crate::HashMap<EntryKey, Entry>,
     requests: Option<mpsc::SyncSender<Request>>,
     completed: mpsc::Receiver<Completed>,
@@ -399,6 +401,8 @@ impl HotspotRuntime {
             scalar_at: 0,
             #[cfg(target_arch = "x86_64")]
             scalar_drivers: 0,
+            #[cfg(all(test, target_arch = "x86_64"))]
+            linked_calls: 0,
             entries: crate::HashMap::default(),
             requests: Some(requests),
             completed,
@@ -805,6 +809,27 @@ impl HotspotRuntime {
         self.stats.compiled_entries += assignments;
         self.stats.code_bytes += bytes;
         self.stats.compile_time += time;
+    }
+
+    // Page entries refer to the same ordinal as run_driver. Look up its
+    // published code in the live runtime, with no pointers into the worker
+    // or the simulator embedded in the shared machine code. The caller
+    // accounts for the calls of the whole pass together.
+    #[cfg(target_arch = "x86_64")]
+    #[inline]
+    pub(super) fn linked_driver(
+        &mut self,
+        id: usize,
+        memory: &mut [u64],
+    ) -> Result<(), SimulatorErrorCode> {
+        let Some(Driver::Native(code)) = self.drivers.get(id) else {
+            return Err(SimulatorErrorCode::InternalError);
+        };
+        #[cfg(test)]
+        {
+            self.linked_calls += 1;
+        }
+        code.run(memory)
     }
 
     #[cfg(target_arch = "x86_64")]
