@@ -137,6 +137,16 @@ pub(super) fn lower_with(
     {
         return None;
     }
+    // Direct plans need the same history writers as symbolic lowering.
+    // Insert them before declaring the signals and classifying event waits.
+    let (prepared, clocked) = match clocked_values::prepare(std::borrow::Cow::Borrowed(module)) {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            diagnostic.error = Some(error);
+            return None;
+        }
+    };
+    let module = prepared.as_ref();
     let constants = module_constants_with_overrides(module, &[]);
     let parameters = module_parameter_types(module);
     let mut warnings = Vec::new();
@@ -492,6 +502,16 @@ pub(super) fn lower_with(
             sampled.insert(name, copy);
         }
         declarations.next_id = pm.next_id;
+    }
+    // Initialize histories from declarations before taking either copy.
+    // Subsequent slots sample both the operand and its prior-edge register.
+    for binding in clocked {
+        let [source, current, history, prior] = binding
+            .bind(&mut declarations.variables, &declarations.name_to_id)
+            .ok()?
+            .map(|id| id.0 as usize);
+        initial_copies.push((source, history));
+        sample_shadows.extend([(source, current), (history, prior)]);
     }
     // Keep strength samples in the same image as logic signals so a
     // monitor sees changes of strength even if the logic value stays X.

@@ -575,6 +575,36 @@ impl Module {
         self
     }
 
+    /// Add the clocked storage and the two Preponed samples used to
+    /// evaluate a continuous value change function (16.5.1, 16.9.3).
+    /// The frontend binds the sample and initialization copies when it
+    /// allocates variables. Only the history register has an edge writer.
+    #[doc(hidden)]
+    pub fn add_clocked_history(
+        &mut self,
+        ty: &Type,
+        clock: String,
+        edge: FfEdge,
+        current: String,
+        history: String,
+        prior: String,
+    ) {
+        for name in [&current, &history, &prior] {
+            self.signals
+                .push(Signal::new(name.clone(), ty.clone(), false));
+        }
+        let mut process = FfProcess::new(
+            vec![FfEvent::new(edge, clock)],
+            vec![Stmt::Assign {
+                lhs: LValue::Ident(history),
+                rhs: Expr::Ident(current),
+                nonblocking: true,
+            }],
+        );
+        process.synthetic = true;
+        self.ff_processes.push(process);
+    }
+
     /// Declare a variable local to a procedural block (see [`Self::locals`]).
     pub fn add_local(mut self, local: LocalVariable) -> Self {
         self.locals.push(Arc::new(local));
@@ -3008,7 +3038,8 @@ impl ConstExpr {
 
     /// Rewrite in evaluation order, keeping the boxes and argument vectors
     /// of nodes that survive substitution. A replacement is not revisited.
-    pub(crate) fn rewrite(&mut self, replace: &mut impl FnMut(&mut Self) -> bool) {
+    #[doc(hidden)]
+    pub fn rewrite(&mut self, replace: &mut impl FnMut(&mut Self) -> bool) {
         if replace(self) {
             return;
         }

@@ -2,6 +2,8 @@
 
 use super::*;
 
+pub(super) mod clocked_values;
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn lower_module(
     module: std::borrow::Cow<'_, sv::ir::Module>,
@@ -399,7 +401,7 @@ fn lower_module_with_overrides(
     let constants = module_constants_with_overrides(&module, parameter_overrides);
     // The module's processes are rewritten in place when the lowering owns
     // the module; a shared module is copied for the first rewrite.
-    let mut module = module;
+    let (mut module, clocked) = clocked_values::prepare(module)?;
     if let LevelLists::Lowered { demoted } = level_lists
         && module.comb_processes().iter().any(|process| {
             process.kind() == sv::ir::CombProcessKind::AlwaysStar
@@ -819,6 +821,11 @@ fn lower_module_with_overrides(
     declaration_initial_memory_values.extend(declaration_values);
     initial_memory_values.extend(initial_values);
 
+    // Lower the synthesized edge writers as ordinary process targets.
+    // Their storage is internal once those writes have been recorded.
+    for binding in clocked {
+        binding.bind(&mut variables, &name_to_id)?;
+    }
     let shared_variables = variables
         .iter()
         .map(|(&id, variable)| (id, variable.to_symbolic_variable()))
