@@ -134,11 +134,9 @@ impl<B: SimBackend> SimulationState<B> {
     /// Freeze the pending values in issue order before observer execution
     /// can reach their staging slots again (4.6, 10.4.2).
     fn capture_flagged(&mut self, backend: &mut B, program: bool) -> Result<(), Halt> {
-        if self.model.has_pending_nba_sites {
-            for process in 0..self.model.processes.len() {
-                if self.model.processes[process].program.is_some() != program {
-                    continue;
-                }
+        for index in 0..self.model.flagged_processes.len() {
+            let process = self.model.flagged_processes[index];
+            if self.model.processes[process].program.is_some() == program {
                 self.capture_process_nba(backend, process)?;
             }
         }
@@ -182,15 +180,18 @@ impl<B: SimBackend> SimulationState<B> {
         let flagged = if observing {
             self.capture_flagged(executor.backend_mut(), false)?;
             0
-        } else if self.model.has_pending_nba_sites {
+        } else if !self.model.flagged_processes.is_empty() {
             let backend = executor.backend();
+            // Only zero, one and several affect transition recording.
             self.model
-                .processes
+                .flagged_processes
                 .iter()
+                .map(|&i| &self.model.processes[i])
                 .filter(|process| process.program.is_none())
                 .flat_map(|process| &process.nba_sites)
                 .filter_map(|site| site.pending)
                 .filter(|&pending| backend.get_as::<u8>(pending) != 0)
+                .take(2)
                 .count()
         } else {
             0
@@ -285,7 +286,7 @@ impl<B: SimBackend> SimulationState<B> {
         if observing {
             self.capture_flagged(executor.backend_mut(), true)?;
         }
-        let any_flagged = !observing && self.model.has_pending_nba_sites && {
+        let any_flagged = !observing && !self.model.flagged_processes.is_empty() && {
             let backend = executor.backend();
             self.model
                 .program_processes
@@ -392,7 +393,8 @@ impl<B: SimBackend> SimulationState<B> {
     where
         E: SimulationExecutor<Backend = B>,
     {
-        for process in 0..self.model.processes.len() {
+        for index in 0..self.model.flagged_processes.len() {
+            let process = self.model.flagged_processes[index];
             if self.model.processes[process].program.is_some() != program {
                 continue;
             }
