@@ -143,6 +143,91 @@ fn until_pass_actions_run_on_vacuous_success() {
     }
 }
 
+/// A release at tick 2 satisfies the first obligations, but the same
+/// starts at ticks 0 and 1 match b again at 3 and 4. At tick 5 they fail
+/// once each. The last start matches only at zero delay and fails only
+/// with nonoverlapped implication (IEEE 1800-2023 16.7, 16.12.7, 16.12.12).
+#[test]
+fn until_checks_every_match_of_an_open_antecedent() {
+    let source = "`timescale 1ns/1ns
+        module Top(output int passes, fails, overlapped, delayed, fixed_pass, fixed_fail);
+            localparam N = 2;
+            bit clk;
+            int t;
+            bit [7:0] av = 8'b01000011, bv = 8'b01111011;
+            bit [7:0] cv = 8'b01011011, dv = 8'b01000100;
+            wire a = av[t], b = bv[t], c = cv[t], d = dv[t];
+            always @(posedge clk) t <= t + 1;
+            default clocking @(posedge clk); endclocking
+            assert property (a ##[*] b |=> c until d) passes++; else fails++;
+            assert property (a ##[0:$] b |-> (c until d)) else overlapped++;
+            assert property (a ##[+] b |=> c until d) else delayed++;
+            assert property (a ##N b |=> c until d) fixed_pass++; else fixed_fail++;
+            initial repeat (8) begin #1 clk = 1; #1 clk = 0; end
+        endmodule";
+    for four_state in [false, true] {
+        let mut sim = celox::Simulation::from_sv_sources(
+            vec![(source, std::path::Path::new("until-window.sv"))],
+            "Top",
+        )
+        .four_state(four_state)
+        .build()
+        .unwrap();
+        sim.run_until(17).unwrap();
+        let counts = [
+            "passes",
+            "fails",
+            "overlapped",
+            "delayed",
+            "fixed_pass",
+            "fixed_fail",
+        ]
+        .map(|name| u32::try_from(sim.get(sim.signal(name))).unwrap());
+        // Five missed starts pass vacuously. At a fixed delay the
+        // missing endpoint on tick 2 gives one more vacuous success.
+        assert_eq!(counts, [5, 3, 2, 2, 6, 1], "four-state {four_state}");
+    }
+}
+
+/// A reset between clocks cancels both earlier matches and starts
+/// waiting for their lower bound. At the end only starts with an
+/// outstanding strong consequent fail, once per start.
+#[test]
+fn until_open_antecedents_clear_on_disable_and_count_pending_starts() {
+    let source = "`timescale 1ns/1ns
+        module Top(output int immediate, delayed);
+            bit clk, reset, a = 1, b = 1, c = 1, d;
+            localparam N = 2;
+            assert property (@(posedge clk) disable iff (reset)
+                a ##[*] b |=> c s_until d) else immediate++;
+            assert property (@(posedge clk) disable iff (reset)
+                a ##[N:$] b |=> c s_until_with d) else delayed++;
+            initial begin
+                #1 clk = 1; #1 clk = 0;
+                #1 reset = 1; #1 reset = 0;
+                a = 0; c = 0;
+                repeat (4) begin #1 clk = 1; #1 clk = 0; end
+                a = 1; c = 1;
+                repeat (3) begin #1 clk = 1; #1 clk = 0; end
+                #1 $finish;
+            end
+        endmodule";
+    for four_state in [false, true] {
+        let mut sim = celox::Simulation::from_sv_sources(
+            vec![(source, std::path::Path::new("until-reset.sv"))],
+            "Top",
+        )
+        .four_state(four_state)
+        .build()
+        .unwrap();
+        sim.run_until(20).unwrap();
+        assert!(sim.is_finished());
+        let counts =
+            ["immediate", "delayed"].map(|name| u32::try_from(sim.get(sim.signal(name))).unwrap());
+        assert_eq!(counts, [3, 1], "four-state {four_state}");
+    }
+}
+
 /// Until properties outside the supported subset are rejected: operands
 /// that are not Boolean expressions, an until as an operand of another
 /// property operator, an instance of a named sequence as an operand, an
@@ -157,6 +242,8 @@ fn until_properties_outside_the_subset_are_rejected() {
         "assert property (@(posedge clk) a until (b until c));",
         "assert property (@(posedge clk) a ##1 (b until c));",
         "sequence s; a ##1 b; endsequence assert property (@(posedge clk) s until c);",
+        "sequence s; a ##1 b; endsequence assert property (@(posedge clk) a ##[*] b |=> c until s);",
+        "assert property (@(posedge clk) a ##[*] b |=> a ##1 b until c);",
         "initial expect (@(posedge clk) a until b);",
         "initial $assertoff; assert property (@(posedge clk) a until b);",
     ];
