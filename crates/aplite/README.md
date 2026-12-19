@@ -188,8 +188,21 @@ below 1024 have 1024 × 1023 × … × 1017 possible tuples. Each word can
 also exclude individual constants. For nested domains, the sampler starts
 with the smallest domain and releases newly allowed values at each step.
 All prior choices remain in the larger domain, so the number of remaining
-choices is independent of the values already selected. Incomparable
-domains use the general path.
+choices is independent of the values already selected.
+
+When the domains overlap arbitrarily, Aplite can count matchings for
+words of the same width up to four bits. Each word may have its own
+restrictions, such as avoiding its own port number or selecting an even
+port. The set of already used values determines how many assignments
+remain. A table indexed by this set takes up to 65,536 entries.
+Projected words are assigned first. Each prefix counts once if the
+remaining hidden words can be assigned at all.
+
+A projected one-bit selector can choose between two sets of constraints.
+For example, the active branch may require a matching and the idle
+branch may fix each word independently. The two rank ranges are disjoint
+because the selector is visible. If the selector is hidden, the general
+solver handles any overlap between the branches.
 
 For large Boolean clause sets with unit clauses, Aplite can probe both
 values of an input before partitioning. If one choice causes a conflict,
