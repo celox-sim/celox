@@ -112,7 +112,7 @@ uniform over the projection.
 Finding one solution can cost much less than counting all solutions for
 uniform sampling. Aplite found a witness for all 185 selected problems
 from the [2020–2026 Model Counting Competitions](https://mccompetition.org/past_iterations).
-At default limits it completed exact sampling on 120 of them. These
+At default limits it completed exact sampling on 127 of them. These
 figures describe the selected cases, which favor smaller inputs.
 
 | Workload | What it tests | Completed |
@@ -122,18 +122,18 @@ figures describe the selected cases, which favor smaller inputs.
 | Aggregate constraints | Credit limits, signed ranges and wrapping sums over 4–16 fields | 24/24 |
 | Veryl combinational loop examples | Whether branch conditions along a path can hold together | 13/13 |
 | [SATLIB](https://www.cs.ubc.ca/~hoos/SATLIB/benchm.html) | Random 3-SAT and infeasible formulas | 150/150 |
-| MC 2020–2026 ordinary | Count assignments to all variables | 59/97 |
-| MC 2022–2026 projected | Count distinct values of selected variables | 61/88 |
+| MC 2020–2026 ordinary | Count assignments to all variables | 64/97 |
+| MC 2022–2026 projected | Count distinct values of selected variables | 63/88 |
 
 Completion requires a matching reference count and, for satisfiable
 inputs, 32 draws checked against the original formula. Start with the
 default limits and retry cases marked `limit` with `--large-count`.
 The larger profile completed 26/27 problems from MC 2025 and all 26
 from the [MC 2026 public set](https://mccompetition.org/2026/mc_description).
-For MC 2024 it completed **48 of 61** problems, including
+For MC 2024 it completed **55 of 61** problems, including
 all 40 in `--mc2024` and `--mc2024-extra`. On the 21 problems in
-`--mc2024-wide`, it completed eight compared with seven at default limits.
-The wide suite peaked at 4.5 GiB with a 120-second deadline per problem.
+`--mc2024-wide`, it completed 15 compared with 11 at default limits.
+The wide suite peaked at 4.2 GiB with a 120-second deadline per problem.
 See the [selection criteria and commands](https://github.com/celox-sim/celox/blob/master/crates/aplite/benches/survey/competitions.md).
 These measurements exclude simulator overhead.
 

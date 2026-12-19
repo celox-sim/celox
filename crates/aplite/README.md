@@ -191,6 +191,13 @@ All prior choices remain in the larger domain, so the number of remaining
 choices is independent of the values already selected. Incomparable
 domains use the general path.
 
+For large Boolean clause sets with unit clauses, Aplite can probe both
+values of an input before partitioning. If one choice causes a conflict,
+the other is mandatory. If both choices imply the same value for a second
+bit, that bit is fixed. Opposite implications identify equal or inverted
+bits. A projected representative takes priority over hidden variables.
+The sampler restores removed bits before checking the original formula.
+
 For Boolean clauses on at most 1,024 inputs per component, Aplite can
 count with #DPLL. Unit propagation fixes forced values. If the remaining
 clauses separate, their counts multiply. A cache indexed by the complete
@@ -207,6 +214,25 @@ on the projection would leave a satisfiable formula. A propagation
 conflict proves uniqueness. Inconclusive checks retain the bit.
 A literal with only one polarity can also be satisfied directly during
 search when its variable is hidden.
+
+A fully visible subproblem with up to 12 bits can use a truth table.
+A 64-bit word tests all assignments to six bits. The remaining bits pick
+the word. Counting set bits gives the number of tuples, and selecting the
+set bit at a given rank recovers the assignment.
+
+For a large projection, Aplite can prove that every visible pattern has a
+witness by removing blocked clauses. A hidden literal blocks a clause when
+resolving it with any clause containing the opposite literal always gives
+a tautology. If all clauses disappear, the visible bits are free. A draw
+restores clauses in reverse order, flipping the blocking bit whenever a
+clause is false. The tautology check protects every clause already restored.
+An incomplete elimination supplies no count.
+
+These two Rust implementations adapt
+[Ganak's word tables](https://github.com/meelgroup/ganak/blob/52dee44282b25a52a740639cab8c0f48c8acc5ca/src/frontier_tables.hpp)
+and [blocked clause checks](https://github.com/meelgroup/ganak/blob/52dee44282b25a52a740639cab8c0f48c8acc5ca/src/bce.cpp).
+The [MIT notices](LICENSE-GANAK) ship with the crate. Both paths run in
+process without a C++ dependency.
 
 When every block of clauses encodes a parity equation, Gaussian elimination
 replaces branching. Each block must exclude every assignment of one parity
