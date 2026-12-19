@@ -106,11 +106,21 @@ fn diagnostic(
             target: expression_types::class_name(table, target)
                 .unwrap_or_else(|| table.spell(target)),
         },
-        _ => AnalyzerError::IncompatibleAssignment {
-            context: context(),
-            actual: table.spell(source),
-            target: table.spell(target),
-        },
+        _ => {
+            let actual = table.spell(source);
+            let expected = table.spell(target);
+            // The same declaration in two instances has the same spelling
+            // but denotes distinct enum types (IEEE 1800-2023 6.22).
+            let mut context = context();
+            if actual == expected && table.is_enum(source) && table.is_enum(target) {
+                context.push_str(" between distinct enum types");
+            }
+            AnalyzerError::IncompatibleAssignment {
+                context,
+                actual,
+                target: expected,
+            }
+        }
     }
 }
 

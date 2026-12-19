@@ -22,6 +22,12 @@ impl KeptContainer {
         self.0.as_ref()
     }
 
+    /// The element and index types of a hierarchical container may
+    /// refer to enumerations specific to the declaring instance.
+    pub(in crate::ast) fn declaration_mut(&mut self) -> Option<&mut ContainerType> {
+        self.0.as_mut().map(Arc::make_mut)
+    }
+
     /// The kept container type, for another holder to keep.
     pub(in crate::ast) fn binding(&self) -> Option<Arc<ContainerType>> {
         self.0.clone()
@@ -45,6 +51,11 @@ impl KeptStructure {
     /// The declaration of the kept structure type.
     pub(in crate::ast) fn declaration(&self) -> Option<&Arc<UnpackedStruct>> {
         self.0.as_ref()
+    }
+
+    /// A hierarchical element can contain fields of instance-specific type.
+    pub(in crate::ast) fn declaration_mut(&mut self) -> Option<&mut UnpackedStruct> {
+        self.0.as_mut().map(Arc::make_mut)
     }
 
     /// The kept structure type, for another holder to keep.

@@ -620,9 +620,17 @@ impl<'a> Hierarchy<'a> {
         let [parent] = self.parents.get(&module)?.as_slice() else {
             return None;
         };
+        let segment = self.only_segment(*parent, module)?;
+        let mut path = self.instance_path(*parent)?;
+        path.push(segment);
+        Some(path)
+    }
+
+    /// The segment of the only instance of `module` under `parent`.
+    fn only_segment(&self, parent: ModuleId, module: ModuleId) -> Option<(String, usize)> {
         let mut positions: HashMap<&str, usize> = HashMap::default();
         let mut segments = Vec::new();
-        for instance in self.elaborated[parent].instances() {
+        for instance in self.elaborated[&parent].instances() {
             // As `find_instance` numbers the elements of an instance array.
             let position = positions.entry(&instance.instance_name).or_default();
             let index = instance.array_index_base + *position;
@@ -636,9 +644,139 @@ impl<'a> Hierarchy<'a> {
             }
         }
         let [segment] = segments.try_into().ok()?;
-        let mut path = self.instance_path(*parent)?;
-        path.push(segment);
-        Some(path)
+        Some(segment)
+    }
+
+    /// Variables, enumeration constants and subroutine signatures of a
+    /// specialization name types of the same instance (IEEE 1800-2023 6.22).
+    fn qualify_enumerations(
+        &self,
+        ty: &mut sv::ast::Type,
+        owner: ModuleId,
+        caller: ModuleId,
+        start: HierarchicalStart,
+        path: &[(String, usize)],
+    ) {
+        ty.qualify_instance_enumerations(|scope| {
+            // A type argument retains the declaring instance. Walk back
+            // through any forwarding instances to the module of the enum.
+            let mut path = path;
+            let mut owners = vec![owner];
+            loop {
+                // A recursive instance has the same module name as its
+                // parent. Follow the actual type argument before considering
+                // the name of the module that declares the enumeration.
+                if owners.iter().any(|id| {
+                    self.keys[id]
+                        .parameter_overrides
+                        .iter()
+                        .filter_map(|arg| arg.bound_type.as_ref())
+                        .any(|ty| ty.contains_enumeration_from(scope))
+                }) {
+                    path = path.split_last()?.1;
+                    owners = self.parents_of(&owners);
+                    continue;
+                }
+                if owners.iter().any(|id| {
+                    let name = &self.keys[id].name;
+                    let packages = &self.analyzed[name].packages;
+                    let name = packages.configured_module_name(name).unwrap_or(name);
+                    scope
+                        .strip_prefix(name)
+                        .is_some_and(|rest| rest.starts_with('#'))
+                }) {
+                    return self.enum_instance(caller, start, path);
+                }
+                return None;
+            }
+        });
+    }
+
+    /// The possible parent specializations, keeping each once when several
+    /// paths through the hierarchy reach it.
+    fn parents_of(&self, modules: &[ModuleId]) -> Vec<ModuleId> {
+        modules
+            .iter()
+            .flat_map(|id| self.parents.get(id).into_iter().flatten().copied())
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
+    /// All instances sharing this analysis must be inside the named
+    /// instance. Siblings may share a parent even when they have no single
+    /// path of their own. Visit each parent specialization at most once.
+    fn all_under(&self, module: ModuleId, path: &[(String, usize)]) -> bool {
+        let mut pending = vec![module];
+        let mut seen = HashSet::default();
+        while let Some(id) = pending.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            if let Some(here) = self.instance_path(id) {
+                if !here.starts_with(path) {
+                    return false;
+                }
+            } else if let Some(parents) = self.parents.get(&id) {
+                pending.extend(parents);
+            } else {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The instance that owns a hierarchical enumeration. A name returning
+    /// to the referring instance keeps the original declaration (6.22).
+    fn enum_instance(
+        &self,
+        module: ModuleId,
+        start: HierarchicalStart,
+        mut path: &[(String, usize)],
+    ) -> Option<String> {
+        let HierarchicalStart::Ancestor(mut above) = start else {
+            if path.is_empty() || self.all_under(module, path) {
+                return None;
+            }
+            return Some(format!("root{path:?}"));
+        };
+        // Each step can have several parent specializations. Cancel a
+        // descent only if every possible parent returns to the caller
+        // through the same single child (including array indices).
+        let mut level = vec![module];
+        let mut below = Vec::new();
+        for _ in 0..above {
+            let parents = self.parents_of(&level);
+            below.push(level);
+            level = parents;
+        }
+        while let Some((children, segment)) = below.last().zip(path.first()) {
+            if !children.iter().all(|&child| {
+                self.parents.get(&child).is_some_and(|parents| {
+                    parents
+                        .iter()
+                        .all(|&parent| self.only_segment(parent, child).as_ref() == Some(segment))
+                })
+            }) {
+                break;
+            }
+            level = below.pop().unwrap();
+            above -= 1;
+            path = &path[1..];
+        }
+        if path.is_empty() {
+            return None;
+        }
+        // Names from the root and from a uniquely located ancestor may
+        // denote the same instance. Use the resolved segments, never the
+        // spelling of the name or the signal it selects.
+        if let [owner] = level.as_slice()
+            && let Some(mut absolute) = self.instance_path(*owner)
+        {
+            absolute.extend_from_slice(path);
+            return Some(format!("root{absolute:?}"));
+        }
+        Some(format!("ancestor{above}{path:?}"))
     }
 
     /// The path from the top instance of the instance that a name written
@@ -844,6 +982,9 @@ fn relative(
     {
         found.path.clear();
         return (HierarchicalStart::Ancestor(0), found);
+    }
+    if let Some(&owner) = found.modules.first() {
+        hierarchy.qualify_enumerations(&mut found.r#type, owner, module, start, &found.path);
     }
     (start, found)
 }

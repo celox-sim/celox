@@ -9,6 +9,16 @@ impl HierarchicalSignal {
     pub(super) fn bound_type(&self, table: &mut semantic_types::TyTable) -> Type {
         if events::is_event(&self.r#type) {
             classes::handle(table, events::CLASS)
+        } else if self.r#type.is_container() && self.r#type.binding.get(table).is_none() {
+            // The hierarchy has resolved the bounds and identified the
+            // declaring instance of the key and element enumerations. Keep
+            // that new binding also for readers of the container alone.
+            let mut ty =
+                semantic_types::bound_builtin(table, &Default::default(), self.r#type.clone());
+            if let Some(container) = ty.kept_container.declaration_mut() {
+                container.binding = ty.binding.clone();
+            }
+            ty
         } else {
             self.r#type.clone()
         }
