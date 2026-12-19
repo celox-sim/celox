@@ -115,6 +115,7 @@ Aplite は各組に一つずつ整数の順位を付け、範囲外の乱数を�
 | 問題の種類 | 何を確かめるか | 完了数 |
 | --- | --- | ---: |
 | 同梱の制約 | OpenTitan、RISC-V DV 由来の制約や[研究用 CNF](https://zenodo.org/records/4514919) | 64/64 |
+| SV のトランザクションと命令列 | SPI、I²C、JTAG、AXI バースト、RISC-V 命令列 | 24/24 |
 | 合計値の制約 | 4〜16 個の値の合計、符号付き範囲、桁あふれ | 24/24 |
 | Veryl の組み合わせループを模した条件 | 同じ経路上の分岐条件が同時に成立するか | 13/13 |
 | [SATLIB](https://www.cs.ubc.ca/~hoos/SATLIB/benchm.html) | ランダムな 3-SAT と解なしの判定 | 150/150 |
@@ -162,6 +163,7 @@ Celox のワークスペース直下で実行します。最初の 3 コマン�
 
 ```sh
 cargo bench --locked -p aplite --bench constrained_random -- --survey --uniform --samples=32
+cargo bench --locked -p aplite --bench constrained_random -- --sv-transactions --uniform --samples=32
 cargo bench --locked -p aplite --bench constrained_random -- --ranges --uniform --samples=32
 cargo bench --locked -p aplite --bench constrained_random -- --guards --uniform --samples=32
 cargo bench --locked -p aplite --bench constrained_random -- --satlib="$PWD/work/satlib" --uniform --samples=32

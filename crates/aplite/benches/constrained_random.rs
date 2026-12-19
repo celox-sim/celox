@@ -416,6 +416,9 @@ fn main() {
         } else if let Some(dir) = arg.strip_prefix("--mc2024-wide=") {
             suite = survey::Corpus::Mc2024(dir.into(), include_str!("survey/mc2024_wide.csv"));
             survey = true;
+        } else if arg == "--sv-transactions" {
+            suite = survey::Corpus::Transactions;
+            survey = true;
         } else if arg == "--ranges" {
             suite = survey::Corpus::Ranges;
             survey = true;
