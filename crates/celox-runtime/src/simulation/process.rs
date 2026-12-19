@@ -2,6 +2,7 @@
 //! where they resume.
 
 use super::ready::ReadySet;
+use crate::schedule::Rearm;
 
 use celox_design::{HostRequestKind, ProcessOp, ProcessStatus};
 
@@ -141,7 +142,18 @@ impl<B: SimBackend> SimulationState<B> {
                     a.kernel == process && a.live && a.pending.is_empty() && !a.control.exposed
                 })
         {
-            let plain = self.model.rearms_first_wait[process];
+            let plain = match self.model.rearm[process] {
+                Rearm::FirstWait => true,
+                Rearm::Dynamic => false,
+                // The resume ID lives in the checkpointed image. Even
+                // after a restore the initial #0 must visit Inactive.
+                Rearm::AfterInitialDelay => {
+                    executor
+                        .backend()
+                        .get_as::<u64>(self.model.processes[process].resume)
+                        != 0
+                }
+            };
             if plain || self.stage_updates(executor, process, returns)? {
                 if let Some(a) = self.process_state.activations.get_mut(process) {
                     a.control.level_wait = false;
@@ -637,7 +649,7 @@ impl<B: SimBackend> SimulationState<B> {
             if producer && let Some(updates) = &sites {
                 self.enqueue_staged(executor.backend_mut(), id, returns, updates[id - base])?;
             }
-            if producer || self.model.rearms_first_wait[id] {
+            if producer || self.model.rearm[id] != Rearm::Dynamic {
                 self.register_waiter(executor.backend_mut(), id, 0)?;
             } else {
                 match ProcessStatus::from_code(

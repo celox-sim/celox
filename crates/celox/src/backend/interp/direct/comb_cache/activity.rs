@@ -19,20 +19,27 @@ enum Watch {
     Operand,
 }
 
-// A leading sample is performed on every arm of this one wait. Where it
+// A sample is performed on every arm of this one wait. Where it
 // reads a fixed part of a signal, an unchanged operand gives us the same
 // value again. Track the operand until rearm, including writes by the body.
 // Keep normal tracking for any conflicting store, even through an alias.
 fn sampled_inputs(kernel: &Kernel, signals: &[SignalRef]) -> Vec<(usize, usize)> {
-    let actions = &kernel.process.actions;
-    let n = actions
-        .iter()
-        .take_while(|a| matches!(a, Action::Sample(..)))
-        .count();
-    if n == 0 || n > 64 || !kernel.rearms_first_wait() {
+    let (samples, body) = if let Some((body, samples)) = kernel.delayed_wait() {
+        (samples, body)
+    } else {
+        let actions = &kernel.process.actions;
+        let n = actions
+            .iter()
+            .take_while(|a| matches!(a, Action::Sample(..)))
+            .count();
+        if n == 0 || !kernel.rearms_first_wait() {
+            return Vec::new();
+        }
+        actions.split_at(n)
+    };
+    if samples.is_empty() || samples.len() > 64 {
         return Vec::new();
     }
-    let (samples, body) = actions.split_at(n);
     let mut writes = Vec::new();
     for action in body {
         match action {
