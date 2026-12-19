@@ -150,6 +150,64 @@ impl Declarations {
         Self::from_input(sources, tokens).map(Some)
     }
 
+    /// Parse a compilation unit after removing ordered, nonempty,
+    /// disjoint ranges of tokens. Only retained declarations must parse. Expanded
+    /// inputs keep their original spellings, origins and directive state.
+    #[doc(hidden)]
+    pub fn parse_indexed_excluding(
+        code: &str,
+        path: &Path,
+        exclude: impl FnOnce(crate::TokenSlice<'_>) -> Vec<std::ops::Range<usize>>,
+    ) -> Result<Self> {
+        let (mut sources, mut tokens) = Self::input(code, path, crate::lexer::Mode::Indexed)?;
+        let input = crate::TokenSlice::for_input(&sources, &tokens);
+        let mut dropped = exclude(input);
+        if dropped.is_empty() || input.is_empty() {
+            return Self::from_input(sources, tokens);
+        }
+        let mut previous = 0;
+        for range in &dropped {
+            if range.is_empty() || range.start < previous || range.end > input.len() {
+                let token = input.at(range.start.min(input.len() - 1));
+                return Err(ParseError {
+                    kind: ParseErrorKind::MalformedHeader,
+                    diagnostic: sources.error(token.origin, "invalid token exclusion range"),
+                });
+            }
+            previous = range.end;
+        }
+        // A compact input has no macro expansions. After a splice the
+        // original file can no longer supply the text between tokens.
+        // Translate ranges to bytes before restoring the omitted trivia.
+        // Expanded streams already contain all tokens, including trivia.
+        let compact = sources.compact_file;
+        if let Some(file) = compact {
+            for range in &mut dropped {
+                *range = input.at(range.start).origin.spelling.start
+                    ..input.at(range.end - 1).origin.spelling.end;
+            }
+            sources.compact_file = None;
+            sources.token_spans = Vec::new();
+            tokens = crate::lex(&sources, file).map_err(|diagnostic| ParseError {
+                kind: ParseErrorKind::MalformedHeader,
+                diagnostic,
+            })?;
+        }
+        let mut removed = dropped.into_iter().peekable();
+        let mut index = 0;
+        tokens.retain(|token| {
+            let position = if compact.is_some() {
+                token.origin.spelling.start
+            } else {
+                index
+            };
+            index += 1;
+            while removed.next_if(|r| r.end <= position).is_some() {}
+            removed.peek().is_none_or(|r| position < r.start)
+        });
+        Self::from_tokens(sources, tokens)
+    }
+
     fn input(code: &str, path: &Path, mode: crate::lexer::Mode) -> Result<(SourceMap, Vec<Token>)> {
         let mut pp = Preprocessor::new(Options {
             includes: IncludePolicy::Ignore,

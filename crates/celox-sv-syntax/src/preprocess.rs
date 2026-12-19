@@ -443,6 +443,12 @@ impl Preprocessor {
         // source for every macro invocation.
         let mut tokens = VecDeque::from(input);
         let mut output = Preprocessed::default();
+        // A compilation unit with sparse macros retains most of its
+        // tokens. Repeatedly growing the output copies the full stream
+        // while the input queue is still live.
+        if !observe && self.context_depth == 1 && tokens.len() >= 4096 {
+            output.tokens.reserve_exact(tokens.len());
+        }
         let mut conditions: Vec<Conditional> = Vec::new();
         while let Some(token) = tokens.pop_front() {
             let active = conditions.last().is_none_or(|condition| condition.active);
