@@ -767,6 +767,49 @@ fn borrowed_range_context_matches_copied_context_with_aliases_and_stale_values()
 }
 
 #[test]
+fn parameter_powers_preserve_base_and_exponent_types() {
+    let source = r#"module Top;
+        localparam logic [7:0] A = 8'hff;
+        localparam logic signed [7:0] B = -1;
+        localparam logic [7:0] Z = 0;
+        localparam logic signed [3:0] N = -1;
+        localparam logic [7:0] U = A ** N, S = B ** N, V = Z ** N;
+        localparam logic [7:0] E = B ** (N - 1), P = A ** 4'hf;
+    endmodule"#;
+    let tree = crate::source_tree::parse_scope_fixture(source, Path::new("power.sv")).unwrap();
+    let tree = AnalysisContext::unspecialized(&tree);
+    let session = &mut Session::default();
+    let params = parameters_from_scope(
+        &tree,
+        session,
+        &TypeAliases::default(),
+        &ConstEnv::default(),
+        &HashMap::default(),
+    )
+    .unwrap();
+    let constants = const_env_from_parameters(&tree, session, &params);
+    let values = parameter_value_env(&tree, session, &params, &constants);
+    for (name, bits, mask) in [
+        ("U", 0u8, 0u8),
+        ("S", 255, 0),
+        ("V", 255, 255),
+        ("E", 1, 0),
+        ("P", 255, 0),
+    ] {
+        let Expr::Literal(literal) = &values[name] else {
+            panic!("{name}: {:?}", values[name])
+        };
+        let value = typecheck::parse_integral_literal(literal).unwrap();
+        assert_eq!(value.width, 8, "{name}: {literal}");
+        assert_eq!(value.mask, mask.into(), "{name}: {literal}");
+        assert_eq!(value.value, bits.into(), "{name}: {literal}");
+        if mask == 0 {
+            assert_eq!(constants[name], i128::from(bits), "{name}");
+        }
+    }
+}
+
+#[test]
 fn four_state_prefix_keeps_the_separate_range_projection() {
     let session = &mut Session::default();
     let tree = crate::source_tree::parse_scope_fixture(
