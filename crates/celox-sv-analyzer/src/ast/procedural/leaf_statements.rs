@@ -77,7 +77,7 @@ impl BodyBuilder<'_, '_, '_> {
         ] = stmts.as_slice()
         else {
             return Err(unsupported(
-                "procedural continuous assignment to a variable that is not a packed integral variable",
+                "procedural continuous assignment to a variable that is not a numeric variable",
             ));
         };
         // The driver waits on the expression, which no call may be part of
@@ -188,12 +188,12 @@ impl BodyBuilder<'_, '_, '_> {
         ] = stmts.as_slice()
         else {
             return Err(unsupported(
-                "force of a variable or net that is not of a packed integral type",
+                "force of a variable or net that is not of a numeric type",
             ));
         };
         if assigned.name() != lhs.name() {
             return Err(unsupported(
-                "force of a variable or net that is not of a packed integral type",
+                "force of a variable or net that is not of a numeric type",
             ));
         }
         let rhs = rhs.clone();

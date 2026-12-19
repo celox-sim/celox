@@ -889,7 +889,35 @@ module top;
   end
 endmodule"#;
 
+/// A released variable follows its still-active assign, or holds its
+/// forced value if it has no such driver (IEEE 1800-2023 10.6.2).
+const REAL_FORCE: &str = r#"`timescale 1ns/1ns
+module top;
+  real src = 0.25, r;
+  shortreal s;
+  realtime t;
+  initial begin
+    assign r = src + 1.0;
+    #1 force r = -src;
+    force s = src;
+    force t = 3;
+    #1 src = 0.375;
+    #1 r = 8.0; s = 9.0; t = 10.0;
+    $display("%.3f %.3f %.3f", r, s, t);
+    release r; release s; release t;
+    #1 $display("%.3f %.3f %.3f", r, s, t);
+    src = 1.5; t = 0.5;
+    #1 $display("%.3f %.3f %.3f", r, s, t);
+  end
+endmodule"#;
+
 sv_backends! {
+    fn real_procedural_force(sim) {
+        @setup {}
+        @build simulation(REAL_FORCE, true);
+        sim.run_until(100).unwrap();
+        assert_eq!(display_lines(&mut sim), ["-0.375 0.375 3.000", "1.375 0.375 3.000", "2.500 0.375 0.500"]);
+    }
     fn delayed_drivers_drive_again_after_the_release(sim) {
         @setup {}
         @build simulation(DELAYED, false);
@@ -1328,7 +1356,7 @@ fn rejected_forces_name_their_reason() {
         ),
         (
             "string m [2]; initial force m[0] = \"a\";",
-            "not of a packed integral type or a fixed-size unpacked array of one",
+            "not of a numeric type or a fixed-size unpacked array of integral elements",
         ),
         (
             "logic d, q, r; always_comb begin q = d; r = q; end initial force q = 1'b1;",
@@ -1391,8 +1419,8 @@ fn rejected_forces_name_their_reason() {
             "force of an expression that calls",
         ),
         (
-            "real r; initial force r = 1.0;",
-            "not of a packed integral type",
+            "real r[2]; initial force r[0] = 1.0;",
+            "not of a numeric type",
         ),
         (
             "logic v, a; function logic f(logic x); return x; endfunction \
