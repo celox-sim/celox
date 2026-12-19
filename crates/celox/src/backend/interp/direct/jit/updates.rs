@@ -230,6 +230,9 @@ impl Compiler<'_> {
     }
 
     pub(super) fn edge(&mut self, id: usize, body: &[Stmt], at: UpdateEntry) -> Option<Vec<Unit>> {
+        // Standalone clock entries have exclusive access to the state
+        // header during sampling. Linked services already borrow the heap.
+        self.flow.heap_access = self.services.is_none();
         let mut active = false;
         walk(
             body,

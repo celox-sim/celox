@@ -88,6 +88,44 @@ impl Compiler<'_> {
             .then_some(i)
     }
 
+    pub(super) fn exists(
+        &mut self,
+        layout: u64,
+        args: &[Expr],
+        width: usize,
+    ) -> Option<RegisterId> {
+        let [receiver, index] = args else {
+            return None;
+        };
+        self.heap_slot(receiver)?;
+        if width > 64 {
+            return None;
+        }
+        let [key, invalid] = self.heap_words(index)?;
+        let [handle, _] = self.heap_words(receiver)?;
+        // An unknown key never exists, even when clearing its masked bits
+        // would produce a valid key. Do not look it up in the heap.
+        let zero = self.b.alloc_bit(64, false);
+        self.b.emit(I::Imm(zero, SIRValue::new(0u8)));
+        let valid = self.b.alloc_bit(1, false);
+        self.b.emit(I::Binary(valid, invalid, BinaryOp::Eq, zero));
+        let lookup = self.b.new_block();
+        let raw = self.b.alloc_bit(64, false);
+        let end = self.b.new_block_with(vec![raw]);
+        self.b.seal_block(Term::Branch {
+            cond: valid,
+            true_block: (lookup, vec![]),
+            false_block: (end, vec![zero]),
+        });
+        self.b.switch_to_block(lookup);
+        let found = self.heap_call(layout, heap::EXISTS, handle, key, zero);
+        self.b.seal_block(Term::Jump(end, vec![found]));
+        self.b.switch_to_block(end);
+        let result = self.reg(width, false);
+        self.b.emit(I::Slice(result, raw, 0, width));
+        Some(result)
+    }
+
     pub(super) fn element(
         &mut self,
         layout: u64,
