@@ -1685,6 +1685,49 @@ endmodule
 }
 
 #[test]
+fn continuous_assignment_publishes_recursive_function_writes() {
+    // Even with constant actuals this is not a constant function (13.4.3).
+    // Each activation updates a different bit of the module variable.
+    let source = r#"module Top(output wire [3:0] result, output logic [2:0] marks);
+    function automatic logic [3:0] visit(input logic [3:0] n, v);
+        marks[n] = v[0];
+        if (n == 0) return 1;
+        return v * visit(n - 1, ~v);
+    endfunction
+    assign result = visit(2, 2);
+endmodule
+"#;
+    assert_eq!(function_units(source, false), 1);
+    for four_state in [false, true] {
+        for backend in backends() {
+            assert_eq!(
+                simulate(source, four_state, false, backend, 0, &["result", "marks"]),
+                Ok(vec![value(10), value(0b010)]),
+                "{backend}, four-state {four_state}"
+            );
+        }
+    }
+}
+
+#[test]
+fn continuous_assignment_keeps_observed_function_writes_inline() {
+    let source = r#"module Top(input bit d, output bit side, output wire result, copy);
+    function automatic bit record(input bit x);
+        side = !x;
+        return x;
+    endfunction
+    assign result = record(d);
+    assign copy = side;
+endmodule
+"#;
+    assert_eq!(function_units(source, true), 0);
+    assert_eq!(
+        simulate(source, false, true, "interpreter", 0, &["result", "copy"]),
+        Ok(vec![value(0), value(1)])
+    );
+}
+
+#[test]
 fn calls_in_timing_controls_count_for_the_size_policy() {
     // The delays of `pause` call `cost`, whose 200 statements run at each:
     // inlined, `pause` is twice `cost`, over the threshold.

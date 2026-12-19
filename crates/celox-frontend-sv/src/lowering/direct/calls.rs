@@ -880,6 +880,9 @@ impl<'a> Context<'a> {
             if self.process_random.is_none()
                 && !(self.clocked && self.calls.in_index)
                 && !self.comb_random
+                // A single-evaluation continuous driver with automatic
+                // calls runs under an input-change observer (see lower_with).
+                && !(self.calls.continuous && !retained)
                 && self.calls.writes[writes..].iter().any(|i| {
                     combinational && !retained
                         || (result != Some(*i)
@@ -928,7 +931,9 @@ impl<'a> Context<'a> {
             signed_random,
             dependencies,
         } = effects.get(&id)?;
-        self.calls.observable |= *observable;
+        // A retained result is private to this call site. It already
+        // persists across evaluations, including partial assignments.
+        self.calls.observable |= *observable && !retained;
         if !owned.is_empty()
             && (!self.calls.active.is_empty()
                 || owned
