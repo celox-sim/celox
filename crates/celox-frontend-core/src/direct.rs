@@ -1391,7 +1391,16 @@ impl Plan {
     }
 
     pub fn try_schedule(self) -> Result<Self, String> {
-        self.schedule_comb(false)
+        self.try_schedule_with_swaps(|_, _| {})
+    }
+
+    /// Keep consumer-owned metadata aligned with the processes reordered
+    /// by scheduling. Each swap is reported in the order it is performed.
+    pub fn try_schedule_with_swaps(
+        self,
+        mut swapped: impl FnMut(usize, usize),
+    ) -> Result<Self, String> {
+        self.schedule_comb(false, &mut swapped)
     }
 
     /// Veryl's analyzer validates disjoint writers at bit granularity.
@@ -1405,10 +1414,14 @@ impl Plan {
         let observed = !self.sites.is_empty()
             && self.processes.is_empty()
             && self.comb.iter().any(|s| matches!(s, Stmt::OnChange(..)));
-        self.schedule_comb(observed)
+        self.schedule_comb(observed, &mut |_, _| {})
     }
 
-    fn schedule_comb(mut self, observed: bool) -> Result<Self, String> {
+    fn schedule_comb(
+        mut self,
+        observed: bool,
+        swapped: &mut dyn FnMut(usize, usize),
+    ) -> Result<Self, String> {
         if let Some((_, package, name)) = self.imports.first() {
             return Err(format!("unresolved package reference `{package}::{name}`"));
         }
@@ -1449,8 +1462,8 @@ impl Plan {
                     *stmt = Stmt::OnChange(terms, vec![body], None);
                 }
             }
-            self.declare_waited_inputs();
         }
+        self.declare_waited_inputs(swapped);
         Ok(self)
     }
 
@@ -1718,7 +1731,6 @@ impl Plan {
                 dst = src;
             }
         }
-        self.declare_waited_inputs();
         Ok(())
     }
 }
