@@ -40,11 +40,11 @@ impl Eval<'_> {
                     }
                 }
                 FunctionStep::Case(selector, arms, default) => {
-                    let selected = self.expr(selector)?;
+                    let selected = self.sample_value(selector, 0)?;
                     let mut branch = default;
                     'arms: for (labels, body) in arms {
                         for label in labels {
-                            if self.expr(label)? == selected {
+                            if selected.same_bits(&self.sample_value(label, 0)?) {
                                 branch = body;
                                 break 'arms;
                             }

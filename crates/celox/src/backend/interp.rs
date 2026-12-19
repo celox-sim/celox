@@ -2025,6 +2025,9 @@ pub struct InterpBackend {
     emit_triggers: bool,
     /// The function units the units call.
     calls: Calls,
+    // Direct calls complete synchronously. The vector is empty between
+    // entries, including when execution is suspended for a checkpoint.
+    direct_values: Vec<Option<direct::CallValue>>,
     #[cfg(hotspot_jit)]
     hotspots: Option<HotspotRuntime>,
     #[cfg(hotspot_jit)]
@@ -2248,6 +2251,7 @@ impl InterpBackend {
             trigger_snapshots: Vec::new(),
             emit_triggers: options.emit_triggers,
             calls: Calls::new(functions),
+            direct_values: Vec::new(),
             #[cfg(hotspot_jit)]
             hotspots: None,
             #[cfg(hotspot_jit)]
