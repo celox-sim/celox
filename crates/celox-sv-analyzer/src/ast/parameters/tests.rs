@@ -380,6 +380,46 @@ fn selected_operands_include_indices_and_all_four_state_dependencies() {
 }
 
 #[test]
+fn initializer_imports_survive_shadowed_literals_and_changed_scopes() {
+    let imported = |word: &str| {
+        let mut scope = scope::ScopeSymbols::default();
+        for name in ["a", "b", "untouched"] {
+            scope
+                .parameter_values
+                .insert(name.into(), Expr::Literal(word.into()));
+        }
+        Arc::new(scope)
+    };
+    let outer = imported("4'bz10x");
+    let mut scratch = InitializerImports::default();
+    let mut values = scratch.take(&outer);
+    let unchanged = values["untouched"].clone();
+    let before = values.get_key_value("untouched").unwrap().0.as_ptr();
+    let mut restore = Vec::new();
+    InitializerImports::hide(&mut values, "a", &mut restore);
+    for (name, bits) in [("a", "3"), ("b", "1"), ("b", "2"), ("local", "1")] {
+        InitializerImports::bind(
+            &mut values,
+            name.into(),
+            Expr::Literal(bits.into()),
+            &mut restore,
+        );
+    }
+    assert_eq!(values["b"], Expr::Literal("2".into()));
+    assert_eq!(values["untouched"], unchanged);
+    scratch.put(&outer, values, restore);
+    let values = scratch.take(&outer);
+    assert_eq!(values, outer.parameter_values);
+    assert_eq!(
+        values.get_key_value("untouched").unwrap().0.as_ptr(),
+        before
+    );
+    scratch.put(&outer, values, vec![]);
+    let inner = imported("4'bx10z");
+    assert_eq!(scratch.take(&inner), inner.parameter_values);
+}
+
+#[test]
 fn incremental_collection_binds_each_prefix_entry_once() {
     let session = &mut Session::default();
     let mut code = String::from("module Top;\n");
