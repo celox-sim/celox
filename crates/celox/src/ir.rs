@@ -371,6 +371,7 @@ impl RuntimeDesign {
         mut semantic: celox_design::ElaboratedDesign<AbsoluteAddr>,
         mut frontend: FrontendLookup,
         ordered: impl Iterator<Item = (AbsoluteAddr, VariableInfo)>,
+        capacity: usize,
     ) -> Result<Self, DesignProjectionError> {
         let mut instances = HashMap::default();
         instances.reserve(frontend.instance_ids.len());
@@ -395,9 +396,8 @@ impl RuntimeDesign {
             );
         }
         let mut variables = HashMap::default();
-        let count = ordered.size_hint().1.unwrap_or(0);
-        variables.reserve(count);
-        semantic.state_objects.reserve(count);
+        variables.reserve(capacity);
+        semantic.state_objects.reserve(capacity);
         for (address, info) in ordered {
             let instance = instances.get_mut(&address.instance_id).ok_or_else(|| {
                 DesignProjectionError::InvalidRuntimeDesign {

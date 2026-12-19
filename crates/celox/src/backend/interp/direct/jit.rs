@@ -416,6 +416,34 @@ pub(super) fn bind_static_frames(schema: &mut RuntimeSchema<AbsoluteAddr>, kerne
     }
 }
 
+// Determine the shadow slots before projecting source variables so
+// the same allocation can hold the scheduler and its sampled operands.
+pub(super) fn shadow_widths(domain: &Domain) -> Vec<usize> {
+    // Validate the complete edge before reserving any of its
+    // shadow slots. A counted write has one packed slot per
+    // operand, with one value for each iteration.
+    let mut widths = Vec::new();
+    let mut repeated_bits = 0usize;
+    let ok = updates::edge_operands(&domain.body, &mut |e, trips| {
+        if !(1..=4096).contains(&e.width) {
+            return None;
+        }
+        let width = e.width.checked_mul(trips.unwrap_or(1))?;
+        if trips.is_some() {
+            repeated_bits = repeated_bits.checked_add(width)?;
+            if repeated_bits > 1024 * 1024 {
+                return None;
+            }
+        }
+        widths.push(width);
+        Some(())
+    });
+    if ok.is_none() {
+        widths.clear();
+    }
+    widths
+}
+
 impl Source {
     #[cfg(target_arch = "x86_64")]
     pub(super) fn sample_slots(&self) -> impl Iterator<Item = &AbsoluteAddr> {
@@ -431,6 +459,7 @@ impl Source {
         schema: &mut RuntimeSchema<AbsoluteAddr>,
         addresses: &[AbsoluteAddr],
         domains: &[Domain],
+        edge_widths: Option<Vec<Vec<usize>>>,
         #[cfg(target_arch = "x86_64")] drivers: usize,
         options: &SimulatorOptions,
     ) -> Self {
@@ -438,7 +467,7 @@ impl Source {
         #[cfg(target_arch = "x86_64")]
         let mut masks = Vec::new();
         let mut wait_flags = HashMap::default();
-        if options.emit_triggers && options.scheduler != crate::SchedulerMode::Reference {
+        if let Some(edge_widths) = edge_widths {
             let slots = celox_design::SchedulerSlots::declare(
                 schema.processes.len(),
                 domains.len(),
@@ -530,29 +559,7 @@ impl Source {
             {
                 crate::scheduler::declare_native_services(schema);
             }
-            for domain in domains {
-                // Validate the complete edge before reserving any of its
-                // shadow slots. A counted write has one packed slot per
-                // operand, with one value for each iteration.
-                let mut widths = Vec::new();
-                let mut repeated_bits = 0usize;
-                let ok = updates::edge_operands(&domain.body, &mut |e, trips| {
-                    if !(1..=4096).contains(&e.width) {
-                        return None;
-                    }
-                    let width = e.width.checked_mul(trips.unwrap_or(1))?;
-                    if trips.is_some() {
-                        repeated_bits = repeated_bits.checked_add(width)?;
-                        if repeated_bits > 1024 * 1024 {
-                            return None;
-                        }
-                    }
-                    widths.push(width);
-                    Some(())
-                });
-                if ok.is_none() {
-                    widths.clear();
-                }
+            for (_domain, widths) in domains.iter().zip(edge_widths) {
                 let mut slots = Vec::with_capacity(widths.len());
                 for width in widths {
                     let slot = if options.four_state {
@@ -569,7 +576,7 @@ impl Source {
                     // Even a single group can skip both native calls while
                     // its sampled inputs and destinations stay unchanged.
                     if !slots.is_empty() {
-                        for _ in 0..domain.body.len().div_ceil(comb_cache::GROUP * 64) {
+                        for _ in 0.._domain.body.len().div_ceil(comb_cache::GROUP * 64) {
                             let slot = design.allocate_testbench_slot(64, false);
                             schema.comb_writes.insert(slot);
                             words.push(slot);
