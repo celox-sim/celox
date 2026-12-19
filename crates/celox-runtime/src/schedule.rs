@@ -12,6 +12,13 @@ use crate::{
     },
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Rearm {
+    Dynamic,
+    FirstWait,
+    AfterInitialDelay,
+}
+
 /// Scalar sources ordered by byte offset, then topology position. A
 /// four-state source has entries for both its value and its unknown bit.
 pub(crate) struct EventSources(Vec<(usize, usize)>);
@@ -68,7 +75,7 @@ pub struct ResolvedSchedule<B: SimBackend> {
     /// The description of each process by activation: a kernel's, which
     /// the activations it spawns share.
     pub(crate) processes: Vec<std::sync::Arc<ProcessRefs>>,
-    pub(crate) rearms_first_wait: Vec<bool>,
+    pub(crate) rearm: Vec<Rearm>,
     /// For large static wait sets, map a single write to the kernels
     /// that can observe it. Offsets narrow the search; terms still check
     /// the exact signal and the currently armed site.
@@ -730,8 +737,16 @@ impl<B: SimBackend> ResolvedSchedule<B> {
                 })
                 .map(|(index, _)| index)
                 .collect(),
-            rearms_first_wait: (0..processes.len())
-                .map(|i| backend.process_rearms_first_wait(i))
+            rearm: (0..processes.len())
+                .map(|i| {
+                    if backend.process_rearms_first_wait(i) {
+                        Rearm::FirstWait
+                    } else if backend.process_rearms_after_initial_delay(i) {
+                        Rearm::AfterInitialDelay
+                    } else {
+                        Rearm::Dynamic
+                    }
+                })
                 .collect(),
             processes,
             waits_by_offset,
