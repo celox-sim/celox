@@ -710,6 +710,17 @@ pub(in crate::ast) fn literal_widths(
     session: &mut Session,
     dims: &PackedDimensions,
 ) -> Converted<Option<ConstExpr>> {
+    literal_widths_in(root, tree, session, |_| dims)
+}
+
+// A shape proof needs the visible declarations only when a width is
+// oversized or a replication can expand an operand.
+pub(super) fn literal_widths_in<'a>(
+    root: ExprId,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    context: impl FnOnce(&mut Session) -> &'a PackedDimensions,
+) -> Converted<Option<ConstExpr>> {
     let native = tree.declarations();
     let mut jobs = vec![(root, true, false)];
     let mut oversized = None;
@@ -878,6 +889,7 @@ pub(in crate::ast) fn literal_widths(
     if oversized.is_none() && !replication {
         return Ok(None);
     }
+    let dims = context(session);
     let proof = proof(root, tree, session, dims)?;
     if let Some(proof) = expr_to_const(session, proof)
         && let Some(ty) = infer_const_expr_type_inner(
