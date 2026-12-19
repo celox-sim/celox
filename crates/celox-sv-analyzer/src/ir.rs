@@ -400,6 +400,7 @@ impl Module {
             )];
             body.extend(Arc::unwrap_or_clone(process.body));
             self.initial_processes.push(InitialProcess {
+                process_id: process.process_id,
                 creation_order: process.creation_order,
                 site: process.site,
                 scheduled_edge,
@@ -527,6 +528,7 @@ impl Module {
                 body: loop_body,
             });
             self.initial_processes.push(InitialProcess {
+                process_id: process.process_id,
                 creation_order: process.creation_order,
                 site: process.process_site,
                 scheduled_edge: false,
@@ -604,6 +606,7 @@ impl Module {
                 body.to_vec(),
             );
             comb.explicit_sensitivity = Some(items.to_vec());
+            comb.process_id = process.process_id;
             comb.creation_order = process.creation_order;
             self.comb_processes.insert(at, comb);
         }
@@ -651,6 +654,20 @@ impl Module {
             pruned_subroutines: Arc::default(),
             pruned_locals: Arc::default(),
         }
+        .number_processes()
+    }
+
+    fn number_processes(mut self) -> Self {
+        let slots = self
+            .comb_processes
+            .iter_mut()
+            .map(|p| &mut p.process_id)
+            .chain(self.ff_processes.iter_mut().map(|p| &mut p.process_id))
+            .chain(self.initial_processes.iter_mut().map(|p| &mut p.process_id));
+        for (index, slot) in slots.enumerate() {
+            *slot = ProcessId(index);
+        }
+        self
     }
 
     /// The state module of a package named `package` that no source
@@ -2193,8 +2210,15 @@ impl PartialEq for ProcessAssignments {
 }
 impl Eq for ProcessAssignments {}
 
+/// Identity in a specialized module before any scheduling decisions.
+/// Several distinct processes can originate from one module item, with
+/// the same creation order. Changing a process's kind preserves its ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ProcessId(usize);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CombProcess {
+    process_id: ProcessId,
     creation_order: usize,
     site: Option<SourceSpan>,
     /// Where an `always` procedure is written, for diagnostics about it as
@@ -2265,6 +2289,11 @@ impl CombProcess {
         self.explicit_sensitivity.as_deref()
     }
 
+    /// Identity assigned before selecting a representation for this process.
+    pub fn process_id(&self) -> ProcessId {
+        self.process_id
+    }
+
     /// Position among elaborated module items, shared across process kinds.
     pub fn creation_order(&self) -> usize {
         self.creation_order
@@ -2287,6 +2316,7 @@ impl CombProcess {
             },
         };
         Self {
+            process_id: ProcessId(0),
             creation_order: 0,
             site: None,
             process_site: None,
@@ -2332,6 +2362,7 @@ pub enum CombProcessKind {
 pub struct FfProcess {
     always_ff: bool,
     synthetic: bool,
+    process_id: ProcessId,
     creation_order: usize,
     site: Option<ProcessSite>,
     events: Vec<FfEvent>,
@@ -2351,6 +2382,11 @@ impl FfProcess {
         self.synthetic
     }
 
+    /// Identity assigned before selecting a representation for this process.
+    pub fn process_id(&self) -> ProcessId {
+        self.process_id
+    }
+
     /// Position among elaborated module items, shared across process kinds.
     pub fn creation_order(&self) -> usize {
         self.creation_order
@@ -2365,6 +2401,7 @@ impl FfProcess {
         Self {
             always_ff: false,
             synthetic: false,
+            process_id: ProcessId(0),
             creation_order: 0,
             site: None,
             events,
@@ -2384,6 +2421,7 @@ impl FfProcess {
 /// A scheduled procedure, including initial/always processes and final procedures.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InitialProcess {
+    process_id: ProcessId,
     creation_order: usize,
     site: Option<ProcessSite>,
     scheduled_edge: bool,
@@ -2412,6 +2450,11 @@ impl InitialProcess {
         self.scheduled_edge
     }
 
+    /// Identity assigned before selecting a representation for this process.
+    pub fn process_id(&self) -> ProcessId {
+        self.process_id
+    }
+
     /// Position among elaborated module items, shared across process kinds.
     pub fn creation_order(&self) -> usize {
         self.creation_order
@@ -2428,6 +2471,7 @@ impl InitialProcess {
         kind: celox_design::ProcessKind,
     ) -> Self {
         Self {
+            process_id: ProcessId(0),
             creation_order: 0,
             site: None,
             scheduled_edge: false,
