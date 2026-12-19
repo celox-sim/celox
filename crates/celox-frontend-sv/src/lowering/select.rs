@@ -327,17 +327,62 @@ pub(super) fn unpacked_element_width(variable: &SvVariable) -> Option<usize> {
     (element_count != 0).then(|| variable.width.checked_div(element_count))?
 }
 
-fn dynamic_array_selection_width(
+/// The bit position used to compute the run-time index includes all
+/// complete elements, including a constant column within a selected row.
+/// Only the remainder within that element belongs to the packed access.
+fn dynamic_array_selection(
     variable: &SvVariable,
-    access: BitAccess,
+    msb: &sv::ir::ConstExpr,
+    lsb: &sv::ir::ConstExpr,
     packed_element_width: usize,
-) -> Option<usize> {
-    let access_width = access.msb.checked_sub(access.lsb)?.checked_add(1)?;
-    let element_width = packed_element_width.max(access_width);
-    (element_width.is_multiple_of(packed_element_width)
-        && variable.width.is_multiple_of(element_width)
-        && access.msb < element_width)
-        .then_some(element_width)
+    constants: &HashMap<String, i128>,
+    parameter_types: &HashMap<String, (usize, bool)>,
+) -> Option<(usize, BitAccess)> {
+    let (base, high) = split_dynamic_array_offset(msb, constants, parameter_types)?;
+    let (other, low) = split_dynamic_array_offset(lsb, constants, parameter_types)?;
+    if base != other {
+        return None;
+    }
+    let high = usize::try_from(high).ok()?;
+    let low = usize::try_from(low).ok()?;
+    let access = BitAccess::new(low.min(high), low.max(high));
+    let width = access.msb.checked_sub(access.lsb)?.checked_add(1)?;
+    let element_width = packed_element_width.max(width);
+    if !element_width.is_multiple_of(packed_element_width)
+        || !variable.width.is_multiple_of(element_width)
+        || access.msb / element_width != access.lsb / element_width
+    {
+        return None;
+    }
+    let mut stride = element_width;
+    if access.msb >= element_width {
+        // Only a larger unpacked subarray can contain the column.
+        // A packed select past one element must not reach its neighbor.
+        stride = packed_element_width;
+        for &dimension in variable.array_dims.iter().skip(1).rev() {
+            stride = stride.checked_mul(dimension)?;
+            if access.msb < stride {
+                break;
+            }
+        }
+        if access.msb >= stride || !stride.is_multiple_of(element_width) {
+            return None;
+        }
+    }
+    if stride > 1
+        && !dynamic_array_base_has_stride(
+            base,
+            i128::try_from(stride).ok()?,
+            constants,
+            parameter_types,
+        )
+    {
+        return None;
+    }
+    Some((
+        element_width,
+        BitAccess::new(access.lsb % element_width, access.msb % element_width),
+    ))
 }
 
 fn dynamic_array_index_kind(variable: &SvVariable, element_width: usize) -> SLTIndexKind {
@@ -779,6 +824,35 @@ pub(super) fn enumeration_pays(count: usize, select_width: usize, vector_width: 
     count * select_width.div_ceil(64) <= 2 * vector_width.div_ceil(64)
 }
 
+/// A flattened position can include an unpacked column or a packed
+/// select that reaches past its element. Only the analyzer's window
+/// distinguishes those two positions once the dimensions are flattened.
+fn within_element_window(
+    window: &sv::ir::SelectWindow,
+    msb: &sv::ir::ConstExpr,
+    lsb: &sv::ir::ConstExpr,
+    constants: &HashMap<String, i128>,
+    parameter_types: &HashMap<String, (usize, bool)>,
+) -> bool {
+    let Some(at) = window.at.as_deref() else {
+        // A dynamic index into a fixed member needs clipping at run time.
+        return false;
+    };
+    let (origin, start) =
+        split_dynamic_array_offset(at, constants, parameter_types).unwrap_or((at, 0));
+    let range = i128::from(window.lsb)..=i128::from(window.msb);
+    [msb, lsb].into_iter().all(|position| {
+        split_dynamic_array_offset(position, constants, parameter_types).is_some_and(
+            |(base, offset)| {
+                base == origin
+                    && offset
+                        .checked_sub(start)
+                        .is_some_and(|bit| range.contains(&bit))
+            },
+        )
+    })
+}
+
 /// `folded`, the select `original` with the values its position reads
 /// substituted, unless that turned a run-time select within one array
 /// element into a constant one reaching past the element: the run-time form
@@ -814,31 +888,12 @@ pub(super) fn keep_element_window(
     // keeps within the element; otherwise the run-time form, which stays
     // within the window.
     if let sv::ir::LValue::Select {
-        window:
-            Some(sv::ir::SelectWindow {
-                lsb: window_lsb,
-                msb: window_msb,
-                at: Some(at),
-            }),
+        window: Some(window),
         ..
     } = original
+        && window.at.is_some()
     {
-        let sv::ir::LValue::Select { msb, lsb, .. } = &folded else {
-            return original.clone();
-        };
-        let split = |expr: &sv::ir::ConstExpr| {
-            split_dynamic_array_offset(expr, constants, parameter_types)
-                .map(|(base, offset)| (base.clone(), offset))
-        };
-        let (at_base, at_offset) = split(at).unwrap_or_else(|| ((**at).clone(), 0));
-        let within = |position: &sv::ir::ConstExpr| {
-            split(position).is_some_and(|(base, offset)| {
-                base == at_base
-                    && (i128::from(*window_lsb)..=i128::from(*window_msb))
-                        .contains(&(offset - at_offset))
-            })
-        };
-        return if within(msb) && within(lsb) {
+        return if within_element_window(window, msb, lsb, constants, parameter_types) {
             folded
         } else {
             original.clone()
@@ -1576,25 +1631,14 @@ pub(super) fn dynamic_array_element_subselection(
     {
         return None;
     }
-    let (msb_base, msb_offset) = split_dynamic_array_offset(msb, constants, parameter_types)?;
-    let (lsb_base, lsb_offset) = split_dynamic_array_offset(lsb, constants, parameter_types)?;
-    if msb_base != lsb_base {
-        return None;
-    }
-    let msb = usize::try_from(msb_offset).ok()?;
-    let lsb = usize::try_from(lsb_offset).ok()?;
-    let access = BitAccess::new(msb.min(lsb), msb.max(lsb));
-    let element_width = dynamic_array_selection_width(variable, access, packed_element_width)?;
-    if element_width > 1
-        && !dynamic_array_base_has_stride(
-            msb_base,
-            i128::try_from(element_width).ok()?,
-            constants,
-            parameter_types,
-        )
-    {
-        return None;
-    }
+    let (element_width, access) = dynamic_array_selection(
+        variable,
+        msb,
+        lsb,
+        packed_element_width,
+        constants,
+        parameter_types,
+    )?;
     Some((id, element_width, access))
 }
 
@@ -1698,12 +1742,24 @@ pub(super) fn dynamic_array_element_lvalue(
     constants: &HashMap<String, i128>,
     parameter_types: &HashMap<String, (usize, bool)>,
 ) -> Option<(SourceVarId, usize, sv::ir::ConstExpr, BitAccess)> {
-    let sv::ir::LValue::Select { name, msb, lsb, .. } = lvalue else {
+    let sv::ir::LValue::Select {
+        name,
+        msb,
+        lsb,
+        window,
+        ..
+    } = lvalue
+    else {
         return None;
     };
     let id = *name_to_id.get(name)?;
     let variable = variables.get(&id)?;
     let packed_element_width = unpacked_element_width(variable).filter(|width| *width != 0)?;
+    if let Some(window) = window
+        && !within_element_window(window, msb, lsb, constants, parameter_types)
+    {
+        return None;
+    }
     let is_dynamic = sv::typecheck::eval_const_expr_with_types(msb, constants, parameter_types)
         .is_none()
         || sv::typecheck::eval_const_expr_with_types(lsb, constants, parameter_types).is_none();
@@ -1718,27 +1774,15 @@ pub(super) fn dynamic_array_element_lvalue(
     {
         return None;
     }
-    let (msb_base, msb_offset) = split_dynamic_array_offset(msb, constants, parameter_types)?;
-    let (lsb_base, lsb_offset) = split_dynamic_array_offset(lsb, constants, parameter_types)?;
-    if msb_base != lsb_base {
-        return None;
-    }
-    let offset = lsb.clone();
-    let msb = usize::try_from(msb_offset).ok()?;
-    let lsb = usize::try_from(lsb_offset).ok()?;
-    let access = BitAccess::new(msb.min(lsb), msb.max(lsb));
-    let element_width = dynamic_array_selection_width(variable, access, packed_element_width)?;
-    if element_width > 1
-        && !dynamic_array_base_has_stride(
-            msb_base,
-            i128::try_from(element_width).ok()?,
-            constants,
-            parameter_types,
-        )
-    {
-        return None;
-    }
-    (access.msb < element_width).then_some((id, element_width, offset, access))
+    let (element_width, access) = dynamic_array_selection(
+        variable,
+        msb,
+        lsb,
+        packed_element_width,
+        constants,
+        parameter_types,
+    )?;
+    Some((id, element_width, lsb.clone(), access))
 }
 
 /// A select of one bit of an unpacked array at a run-time position that may
@@ -2519,5 +2563,91 @@ fn base_is_four_state(
             else_expr,
         } => any(&[condition, then_expr, else_expr]),
         Expr::Inside { .. } | Expr::Call { .. } => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sv::ir::{BinaryOp, ConstExpr};
+
+    #[test]
+    fn element_write_respects_the_selected_column_window() {
+        let id = SourceVarId(0);
+        let mut array = SvVariable::temporary("data".to_owned(), 2 * 5 * 8, false, true);
+        array.array_dims = vec![2, 5];
+        let mut variables = HashMap::default();
+        variables.insert(id, array);
+        let mut names = VariableNames::default();
+        names.insert("data".to_owned(), id);
+        let row = ConstExpr::Binary {
+            left: Box::new(ConstExpr::Ident("i".to_owned())),
+            op: BinaryOp::Mul,
+            right: Box::new(ConstExpr::Literal("40".to_owned())),
+        };
+        let bound = |offset: usize| ConstExpr::Binary {
+            left: Box::new(row.clone()),
+            op: BinaryOp::Add,
+            right: Box::new(ConstExpr::Literal(offset.to_string())),
+        };
+        // The same flattened positions describe data[i][0][13:10]
+        // and data[i][1][5:2]. Only the latter is a whole in-bounds write.
+        let select = |at| {
+            let lhs = sv::ir::LValue::Select {
+                name: "data".to_owned(),
+                msb: bound(13),
+                lsb: bound(10),
+                window: Some(sv::ir::SelectWindow {
+                    lsb: 0,
+                    msb: 7,
+                    at: Some(Box::new(at)),
+                }),
+                array_slice_width: None,
+                array_slice_reversed: false,
+            };
+            dynamic_array_element_lvalue(
+                &lhs,
+                &variables,
+                &names,
+                &HashMap::default(),
+                &HashMap::default(),
+            )
+            .map(|(_, width, _, access)| (width, access))
+        };
+        assert_eq!(select(row.clone()), None);
+        assert_eq!(select(bound(8)), Some((8, BitAccess::new(2, 5))));
+        assert_eq!(select(bound(4)), None);
+    }
+
+    #[test]
+    fn constant_column_is_part_of_the_element_index_only_with_a_row_stride() {
+        let mut array = SvVariable::temporary("data".to_owned(), 2 * 5 * 8, false, true);
+        array.array_dims = vec![2, 5];
+        let select = |stride: usize, low: usize, high: usize| {
+            let bound = |offset: usize| ConstExpr::Binary {
+                left: Box::new(ConstExpr::Binary {
+                    left: Box::new(ConstExpr::Ident("i".to_owned())),
+                    op: BinaryOp::Mul,
+                    right: Box::new(ConstExpr::Literal(stride.to_string())),
+                }),
+                op: BinaryOp::Add,
+                right: Box::new(ConstExpr::Literal(offset.to_string())),
+            };
+            dynamic_array_selection(
+                &array,
+                &bound(high),
+                &bound(low),
+                8,
+                &HashMap::default(),
+                &HashMap::default(),
+            )
+        };
+        // data[i][4][5:2]
+        assert_eq!(select(40, 34, 37), Some((8, BitAccess::new(2, 5))));
+        // A packed select crossing an element or escaping the entire row
+        // must still go through the normal out-of-range handling.
+        assert_eq!(select(40, 30, 33), None);
+        assert_eq!(select(40, 40, 43), None);
+        assert_eq!(select(8, 10, 13), None);
     }
 }
