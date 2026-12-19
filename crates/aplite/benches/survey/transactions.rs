@@ -1,6 +1,7 @@
 //! Fixed configurations of SV transaction and instruction constraints.
 //! Source links, parameter choices and omitted policies are in the README.
 use super::*;
+mod dma;
 
 pub(super) fn cases() -> Vec<Counted> {
     let mut cases = Vec::new();
@@ -10,6 +11,7 @@ pub(super) fn cases() -> Vec<Counted> {
     pages(&mut cases);
     jump(&mut cases);
     axi(&mut cases);
+    dma::cases(&mut cases);
     cases
 }
 
