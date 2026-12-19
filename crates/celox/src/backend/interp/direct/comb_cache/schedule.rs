@@ -47,9 +47,15 @@ pub(super) struct NativePass {
 // there are no references to the running state, pending bits or JIT pages.
 struct Candidate {
     index: usize,
-    wire: Option<Action<'static>>,
+    source: Source,
     writes: Vec<Watch>,
     activity: Vec<(usize, u64)>,
+}
+
+enum Source {
+    Wire(Action<'static>),
+    Expression,
+    Linked { self_read: bool },
 }
 
 struct Compiled {
@@ -146,20 +152,22 @@ impl Cache {
         {
             return None;
         }
-        let wire = if linked {
-            Some(Action::linked(entry.self_read))
+        let source = if linked {
+            Source::Linked {
+                self_read: entry.self_read,
+            }
         } else {
             match &self.bindings[i] {
-                Binding::Wire(copy) => Some(copy.read.action(
+                Binding::Wire(copy) => Source::Wire(copy.read.action(
                     copy.target,
                     copy.counters.as_deref(),
                     four_state,
                 )?),
                 Binding::Lane(lane) => match lane.wire() {
-                    Some((read, target)) => Some(read.action(target, None, four_state)?),
-                    None => None,
+                    Some((read, target)) => Source::Wire(read.action(target, None, four_state)?),
+                    None => Source::Expression,
                 },
-                Binding::Other => None,
+                Binding::Other => Source::Expression,
             }
         };
         let activity = self.waits.driver_blocks(i)?;
@@ -194,7 +202,7 @@ impl Cache {
             .collect();
         Some(Candidate {
             index: i,
-            wire,
+            source,
             activity: activity.to_vec(),
             writes,
         })
@@ -433,35 +441,47 @@ impl Batch {
         let mut assignments = 0;
         let (actions, activity): (Vec<_>, Vec<_>) = batch
             .into_iter()
-            .map(|c| ((c.index, c.wire, c.writes), c.activity))
+            .map(|c| ((c.index, c.source, c.writes), c.activity))
             .unzip();
         let drivers = actions
             .into_iter()
             .zip(&activity)
-            .filter_map(|((i, wire, writes), active)| {
-                let scalar = wire.is_none();
-                let action = match wire {
-                    Some(action) => action,
-                    None => {
-                        let (ops, out) = super::super::jit::bind(
-                            signals,
-                            observer,
-                            i,
-                            &statements[i],
-                            four_state,
-                        )?;
-                        Action::expression(ops, out)
+            .filter_map(|((i, source, writes), active)| {
+                // The individual compiler can win the race with this
+                // page. Still emit a simple assignment in place to avoid
+                // a callback on every visit. A self-read needs the linked
+                // action so its own pending bit survives the write.
+                let linked = matches!(source, Source::Linked { .. });
+                let bind = || {
+                    let (ops, out) =
+                        super::super::jit::bind(signals, observer, i, &statements[i], four_state)?;
+                    Some(Action::expression(ops, out))
+                };
+                let (action, scalar) = match source {
+                    Source::Wire(action) => (action, false),
+                    Source::Expression => (bind()?, true),
+                    Source::Linked { self_read: true } => (Action::linked(true), false),
+                    Source::Linked { self_read: false } => {
+                        bind().map_or_else(|| (Action::linked(false), false), |a| (a, true))
                     }
                 };
-                let driver = Driver {
+                let mut driver = Driver {
                     action,
                     writes,
                     activity: active,
                 };
-                if !driver.valid(layout) {
+                if driver.valid(layout) {
+                    assignments += usize::from(scalar);
+                } else if scalar && linked {
+                    // Direct scalar addressing can be more restrictive
+                    // than the existing compiled entry on large images.
+                    driver.action = Action::linked(false);
+                    if !driver.valid(layout) {
+                        return None;
+                    }
+                } else {
                     return None;
                 }
-                assignments += usize::from(scalar);
                 Some((i, driver))
             })
             .collect::<Vec<_>>();
@@ -481,6 +501,74 @@ impl Batch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scheduled_assignments_can_overtake_individual_compilation() {
+        // Steer the same assignment through all three outcomes without
+        // depending on which JIT worker happens to finish first.
+        let mut source = String::from("module Top(input logic [7:0] a");
+        for i in 0..BATCH {
+            source.push_str(&format!(", output logic [7:0] q{i}"));
+        }
+        source.push_str(");");
+        for i in 0..BATCH {
+            source.push_str(&format!("assign q{i} = a + 8'd{};", i + 1));
+        }
+        source.push_str("endmodule");
+        for four_state in [false, true] {
+            let mut sim = crate::Simulation::from_sv_sources(
+                vec![(source.as_str(), std::path::Path::new("page.sv"))],
+                "Top",
+            )
+            .four_state(four_state)
+            .build_interpreter()
+            .unwrap();
+            let backend = &mut sim.simulator.backend;
+            let state = backend.memory.len_words();
+            let plan = backend.direct.as_mut().unwrap();
+            let cache = &mut plan.cache;
+            cache.native.visits.resize(plan.comb.len(), 0);
+            for i in 0..3 {
+                cache.link_driver(i);
+            }
+            // The linked path handles self-rescheduling and statements
+            // that cannot be represented by a scalar assignment.
+            cache.entries[1].as_mut().unwrap().self_read = true;
+            let mut statements = plan.comb[..3].to_vec();
+            statements[2] = Stmt::Block(vec![statements[2].clone()]);
+            let (batch, rx) = cache.page(state, 0, four_state).unwrap();
+            batch.compile(
+                &plan.signals,
+                &plan.observer,
+                &statements,
+                usize::MAX,
+                &CompileCancel::new(),
+            );
+            let done = rx.recv().unwrap();
+            assert_eq!(done.assignments, 1);
+            let pass = cache.native.code.as_mut().unwrap();
+            pass.install(done.page.unwrap(), usize::MAX).unwrap();
+            cache.pending.fill(0);
+            cache.pending[0] = 7;
+            let mut callbacks = Vec::new();
+            let progress = pass
+                .run_with(
+                    &mut vec![0; state],
+                    &mut cache.pending,
+                    &mut cache.previous,
+                    cache.waits.activity_words(),
+                    0..plan.comb.len(),
+                    |id, _| {
+                        callbacks.push(id);
+                        true
+                    },
+                )
+                .unwrap();
+            assert_eq!(progress.processed, 3);
+            assert_eq!(callbacks, [1, 2]);
+            assert!(cache.pending.iter().all(|&w| w == 0));
+        }
+    }
 
     #[test]
     fn page_warmup_queues_once_and_releases_uncompiled_drivers() {
