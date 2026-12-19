@@ -7,16 +7,20 @@ fn outlined_settles_borrow_only_unmodified_program_bodies() {
         blocks: HashMap::default(),
         register_map: HashMap::default(),
     };
-    let settles = [unit(0), unit(1)];
+    let updates = UpdateBodies {
+        observe: vec![unit(0), unit(1)],
+        ..Default::default()
+    };
+    let settles = &updates.observe;
     let mut changed = settles[0].clone();
     changed.entry_block_id = celox_sir::BlockId(2);
     let mut bodies = vec![];
     let mut roles = vec![];
     for source in [&settles[1], &settles[0], &changed, &settles[1].clone()] {
-        index_callee(&mut bodies, &mut roles, &settles, source, "settle");
+        index_callee(&mut bodies, &mut roles, &updates, source, "settle");
     }
     assert_eq!(roles, ["settle"; 3]);
-    let mut results = bodies.into_iter().map(|body| body.resolve(&settles));
+    let mut results = bodies.into_iter().map(|body| body.resolve(&updates));
     let mut first = results.next().unwrap();
     assert!(std::ptr::eq(first.as_ref(), &settles[1]));
     assert!(std::ptr::eq(results.next().unwrap().as_ref(), &settles[0]));
@@ -25,6 +29,51 @@ fn outlined_settles_borrow_only_unmodified_program_bodies() {
     // used by the interpreter and other stages unchanged.
     first.to_mut().entry_block_id = celox_sir::BlockId(4);
     assert_eq!(settles[1].entry_block_id, celox_sir::BlockId(1));
+}
+
+#[test]
+fn outlined_event_bodies_keep_their_phase_and_position() {
+    use celox_sir::UpdateEntry::{Publish, Sample, Transition};
+    let address = |n| AbsoluteAddr {
+        instance_id: celox_design::InstanceId(0),
+        var_id: celox_design::StateObjectId(n),
+    };
+    let mut updates = UpdateBodies::default();
+    for (n, entry) in [Transition, Sample, Publish].into_iter().enumerate() {
+        let code = (0..2)
+            .map(|j| Unit {
+                entry_block_id: celox_sir::BlockId(n * 2 + j),
+                blocks: HashMap::default(),
+                register_map: HashMap::default(),
+            })
+            .collect();
+        updates
+            .events
+            .entry(address(0))
+            .or_default()
+            .set(entry, code);
+    }
+    let mut bodies = Vec::new();
+    let mut roles = Vec::new();
+    let mut expected = Vec::new();
+    for entry in [Publish, Transition, Sample] {
+        for unit in updates.at(&address(0), entry).unwrap().iter().rev() {
+            let i = index_callee(&mut bodies, &mut roles, &updates, unit, "event");
+            assert_eq!(i as usize, expected.len());
+            assert_eq!(
+                index_callee(&mut bodies, &mut roles, &updates, &unit.clone(), "private"),
+                i
+            );
+            expected.push(unit);
+        }
+    }
+    assert_eq!(bodies.len(), 6);
+    for (body, original) in bodies.into_iter().zip(expected) {
+        let mut borrowed = body.resolve(&updates);
+        assert!(std::ptr::eq(borrowed.as_ref(), original));
+        borrowed.to_mut().entry_block_id = celox_sir::BlockId(99);
+        assert_ne!(borrowed.entry_block_id, original.entry_block_id);
+    }
 }
 
 #[cfg(hotspot_jit)]
