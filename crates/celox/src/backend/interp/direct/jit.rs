@@ -1643,6 +1643,34 @@ impl Compiler<'_> {
             return self.copy_lanes(src, dst, e.width, lane);
         }
         if e.width > 4096
+            && let Op::Const(data, mask) = &e.op
+            && self.layout.widths[&dst] == e.width
+            && !self.layout.unpacked_arrays.contains_key(&dst)
+            && !self.source.watches.contains_key(&dst)
+            && (self.layout.four_state || mask.is_zero())
+        {
+            // Wide resets and packed initializers need no register
+            // spanning the entire vector. Visit each limb only once.
+            let logic = !mask.is_zero();
+            let convert = logic && !self.layout.is_4states[&dst];
+            if !copy_fits(self.b.built().instructions, e.width.div_ceil(64), convert) {
+                return None;
+            }
+            let mut bits = data.iter_u64_digits();
+            let mut unknown = mask.iter_u64_digits();
+            for bit in (0..e.width).step_by(64) {
+                let width = 64.min(e.width - bit);
+                let keep = u64::MAX >> (64 - width);
+                let value = bits.next().unwrap_or_default() & keep;
+                let plane = unknown.next().unwrap_or_default() & keep;
+                let r = self.reg(width, logic);
+                self.b
+                    .emit(I::Imm(r, SIRValue::new_four_state(value, plane)));
+                self.store_part(dst, Static(bit), width, r)?;
+            }
+            return Some(());
+        }
+        if e.width > 4096
             && let Op::Read(src) = e.op
             && let src = self.source.addresses[src]
             && self.layout.widths[&src] == e.width
