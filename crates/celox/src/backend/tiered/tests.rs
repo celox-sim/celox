@@ -6497,6 +6497,82 @@ fn with_cold_drivers(mut source: String) -> String {
     source
 }
 
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn direct_sparse_driver_links_compiled_blocks_with_live_readbacks() {
+    let mut source = String::from(
+        "module Top(input logic cold, input logic [7:0] d, input logic sel, output wire [1535:0] y);",
+    );
+    for i in 0..96 {
+        source.push_str(&format!(
+            "logic [15:0] tmp{i};
+             always_comb begin
+                tmp{i}[5:0] = d[5:0] ^ 6'd{k};
+                if (sel) tmp{i}[11:6] = tmp{i}[5:0]; else tmp{i}[11:6] = d[7:2];
+                tmp{i}[9:8] = d[3:2];
+                tmp{i}[15:12] = tmp{i}[11:8];
+             end
+             assign y[{off}+:16] = tmp{i};",
+            off = i * 16,
+            k = i % 64
+        ));
+    }
+    let source = with_cold_drivers(source);
+    let build = || {
+        crate::Simulation::from_sv_sources(
+            vec![(source.as_str(), std::path::Path::new("linked_blocks.sv"))],
+            "Top",
+        )
+        .four_state(true)
+    };
+    let mut sim = build().build_tiered().unwrap();
+    let mut reference = build().build_interpreter().unwrap();
+    let input = sim.signal("d");
+    let select = sim.signal("sel");
+    let out = sim.signal("y");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    for i in (0..=u8::MAX).cycle() {
+        sim.simulator.set(input, i);
+        sim.simulator.set(select, i & 1);
+        sim.simulator.eval_comb().unwrap();
+        if let Phase::Interpreting(Some(interp)) = &sim.simulator.backend.phase
+            && interp.linked_driver_calls() >= 128
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?}",
+            sim.hotspot_stats()
+        );
+    }
+    let checkpoint = sim.checkpoint().unwrap();
+    for (d, mask, sel, x) in [
+        (0x81u8, 0xa5u8, 1u8, 0u8),
+        (0xff, 0xff, 1, 1),
+        (0x48, 0x24, 0, 0),
+        (0x50, 0, 1, 0),
+    ] {
+        if d == 0x48 {
+            sim.restore(&checkpoint).unwrap();
+        }
+        sim.simulator.set_four_state(input, d.into(), mask.into());
+        sim.simulator.set_four_state(select, sel.into(), x.into());
+        sim.simulator.eval_comb().unwrap();
+        reference
+            .simulator
+            .set_four_state(reference.signal("d"), d.into(), mask.into());
+        reference
+            .simulator
+            .set_four_state(reference.signal("sel"), sel.into(), x.into());
+        reference.simulator.eval_comb().unwrap();
+        assert_eq!(
+            sim.get_four_state(out),
+            reference.get_four_state(reference.signal("y"))
+        );
+    }
+}
+
 #[test]
 fn direct_sparse_driver_keeps_block_order_and_conditional_slices() {
     let source = with_cold_drivers(String::from(
