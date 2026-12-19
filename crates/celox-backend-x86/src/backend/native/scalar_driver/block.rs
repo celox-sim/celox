@@ -38,11 +38,14 @@ pub enum Step {
 // Each expression has its own (smaller) limit on operands and stack use.
 const MAX_OPERATIONS: usize = 65536;
 
-fn checked(steps: &[Step], first_write: usize, size: usize) -> bool {
+fn checked(steps: &[Step], first_write: usize, image_size: usize) -> bool {
+    // Only indexed transfers can materialize full-width state addresses.
+    // Check every fixed operand against the directly addressable prefix.
+    let size = image_size.min(i32::MAX as usize);
     if steps.is_empty()
         || steps.len() > MAX_OPERATIONS
-        || first_write > size
-        || size > i32::MAX as usize
+        || first_write > image_size
+        || image_size > isize::MAX as usize
     {
         return false;
     }
@@ -79,7 +82,7 @@ fn checked(steps: &[Step], first_write: usize, size: usize) -> bool {
                 ops
             }
             Step::Indexed(ops, transfer) => {
-                let Some(cost) = transfer.checked(first_write, size) else {
+                let Some(cost) = transfer.checked(first_write, image_size) else {
                     return false;
                 };
                 if cost > remaining {
@@ -627,6 +630,80 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn indexed_transfers_reach_both_planes_past_signed_and_unsigned_offsets() {
+        // Only the touched pages need backing. Put the first plane across
+        // the signed boundary and the sample above the 4 GiB boundary.
+        let size = (1usize << 32) + 4096;
+        let mut state = memmap2::MmapOptions::new()
+            .len(size)
+            .no_reserve_swap()
+            .map_anon()
+            .unwrap();
+        let array = Transfer {
+            direction: Direction::Load,
+            data: (1usize << 31) - 2,
+            mask: (1usize << 32) + 64,
+            stride: 8,
+            count: 2,
+            width: 33,
+            slot: size - 10,
+        };
+        let emit = |direction, size| {
+            compile(
+                &[Step::Indexed(
+                    vec![Read(0, 8, 0)],
+                    Transfer { direction, ..array },
+                )],
+                16,
+                size,
+            )
+        };
+        assert!(emit(Direction::Store, size - 1).is_none());
+        let store = emit(Direction::Store, size).unwrap();
+        let load = emit(Direction::Load, size).unwrap();
+        for i in 0..2 {
+            state[0] = 33 * i as u8;
+            state[array.slot..].copy_from_slice(&[1, 2, 3, 4, 0xff, 5, 6, 7, 8, 0xfe]);
+            assert_eq!(unsafe { store.call(&mut state) }, 0);
+            let a = array.data + i * 8;
+            let b = array.mask + i * 8;
+            assert_eq!(&state[a..a + 6], &[1, 2, 3, 4, 1, 0]);
+            assert_eq!(&state[b..b + 6], &[5, 6, 7, 8, 0, 0]);
+            state[array.slot..].fill(0);
+            assert_eq!(unsafe { load.call(&mut state) }, 0);
+            assert_eq!(&state[array.slot..], &[1, 2, 3, 4, 1, 5, 6, 7, 8, 0]);
+        }
+        state[8] = 1;
+        assert_eq!(unsafe { load.call(&mut state) }, 0);
+        assert_eq!(
+            &state[array.slot..],
+            &[255, 255, 255, 255, 1, 255, 255, 255, 255, 1]
+        );
+        assert_eq!(unsafe { store.call(&mut state) }, 0);
+        assert_eq!(state[array.data + 8], 1);
+        assert_eq!(state[array.mask + 8], 5);
+        // Other instructions still require encodable displacements.
+        assert!(
+            compile(
+                &[Step::Write(vec![Constant(0, 0)], word(array.mask))],
+                16,
+                size
+            )
+            .is_none()
+        );
+        assert!(
+            compile(
+                &[Step::Write(vec![Read(i32::MAX - 1, 8, 0)], word(16))],
+                16,
+                size
+            )
+            .is_none()
+        );
+        assert!(compile(&[Step::Write(vec![Constant(0, 0)], word(16))], 16, size).is_some());
     }
 
     #[test]
