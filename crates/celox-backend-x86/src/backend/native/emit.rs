@@ -54,7 +54,8 @@ use operands::{
 };
 use packed_compare::{emit_packed_byte_affine_compare, emit_packed_lane_compare};
 pub use pipeline::{
-    AllocatedFunction, allocate_owned_prepared_eu, emit_owned_prepared_eu, emit_prepared_eu,
+    AllocatedFunction, ImageEmission, allocate_owned_prepared_eu, emit_owned_prepared_eu,
+    emit_prepared_eu,
 };
 use simd::emit_simd;
 

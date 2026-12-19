@@ -3300,6 +3300,7 @@ impl InterpBackend {
     ) -> Result<(), SimulatorError> {
         #[cfg(target_arch = "x86_64")]
         let prepare = self.can_prepare_clocks();
+        let image_words = self.direct_hotspot_words();
         let Some(program) = self.direct.as_mut() else {
             return Ok(());
         };
@@ -3321,21 +3322,17 @@ impl InterpBackend {
         // The Rust service kernel accesses the semantic image only. Its
         // temporaries live on the Rust stack and need no native scratch space.
         let mut options = options.clone();
-        options.x86_options = options
-            .x86_options
-            .with_native_callees([self.memory.len_words() * 8]);
+        let floor = self
+            .layout
+            .embedded_scratch()
+            .map_or(self.memory.len_words() * 8, |r| r.start);
+        options.x86_options = options.x86_options.with_native_callees([floor]);
         // The worker may prepare clock entries while the simulator runs
         // the initial blocks. Only immutable layout and plan data cross
         // this boundary. The live masks stay in the simulation image.
         #[cfg(target_arch = "x86_64")]
         let mut warmup = prepare
-            .then(|| {
-                warmup::Inputs::new(
-                    program,
-                    &job.source.shadows,
-                    self.memory.len_words() * 8 + crate::backend::hotspot::SCRATCH_BYTES,
-                )
-            })
+            .then(|| warmup::Inputs::new(program, &job.source.shadows, image_words * 8))
             .flatten();
         self.hotspots = Some(
             HotspotRuntime::with_setup(&self.layout, &options, move |layout, cancel, _options| {
@@ -3376,9 +3373,7 @@ impl InterpBackend {
             })
             .map_err(|error| crate::CodegenError::message(format!("hotspot worker: {error}")))?,
         );
-        self.memory.resize_zeroed_within_capacity(
-            self.memory.len_words() + crate::backend::hotspot::SCRATCH_BYTES / 8,
-        );
+        self.memory.resize_zeroed_within_capacity(image_words);
         self.direct_units = Some(Box::new(Compilation::Pending(rx)));
         Ok(())
     }

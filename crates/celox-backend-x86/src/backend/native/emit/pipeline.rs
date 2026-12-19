@@ -73,6 +73,8 @@ pub struct AllocatedFunction {
     allocation: crate::native::regalloc::RegallocResult,
     destruction: SsaDestructionPlan,
     semantic_size: usize,
+    image_size: usize,
+    scratch: Option<std::ops::Range<usize>>,
     tick_loop: bool,
     check_runtime_events: bool,
     timing: bool,
@@ -438,11 +440,23 @@ fn allocate_prepared_eu_inner(
         allocation: ra,
         destruction: ssa_destruction,
         semantic_size,
+        image_size: layout.merged_total_size,
+        scratch: layout.embedded_scratch(),
         tick_loop: label == "eval_comb_apply_ff" && options.native_tick_loop,
         check_runtime_events,
         timing,
         total_start,
     })
+}
+
+/// Code and allocation bounds for a state image. The native emitter
+/// works in a signed-displacement window. Only the caller's full image
+/// requirement is suitable for checking the size at invocation.
+pub struct ImageEmission {
+    /// Machine code, symbols and the end of its native scratch window.
+    pub native: EmitResult,
+    /// Minimum size of the complete backing allocation, including RAMs.
+    pub required_state_size: usize,
 }
 
 impl AllocatedFunction {
@@ -454,6 +468,46 @@ impl AllocatedFunction {
         self
     }
 
+    /// The layout used for selection also owns the scratch reservation.
+    /// Its bounds cannot be replaced between allocation and linking.
+    pub fn emit_for_image(
+        self,
+        arena_base: Option<usize>,
+        trace: Option<&mut NativeFunctionTrace>,
+        is_cancelled: impl Fn() -> bool,
+    ) -> Result<ImageEmission, ChainedEmitError> {
+        let image_size = self.image_size;
+        let native = if let Some(range) = self.scratch.clone() {
+            let fail = || {
+                EmitError::from(EmitInputError::new(
+                    "EMIT.NATIVE_ARENA_RANGE",
+                    None,
+                    None,
+                    None,
+                    "native arena exceeds reserved scratch",
+                ))
+            };
+            if range.is_empty()
+                || range.start < celox_state_layout::STATE_HEADER_SIZE
+                || range.end > image_size
+                || arena_base.is_some_and(|base| base > range.end)
+            {
+                return Err(fail().into());
+            }
+            let result = self.emit_above(range.start, arena_base, trace, is_cancelled)?;
+            if result.required_state_size as usize > range.end {
+                return Err(fail().into());
+            }
+            result
+        } else {
+            self.emit(arena_base, trace, is_cancelled)?
+        };
+        Ok(ImageEmission {
+            required_state_size: image_size.max(native.required_state_size as usize),
+            native,
+        })
+    }
+
     /// Emit using an arena above every generated callee's complete
     /// `required_state_size`, including its nested callees. Generated calls
     /// without a nonzero extent are rejected by the emitter.
@@ -463,11 +517,22 @@ impl AllocatedFunction {
         trace: Option<&mut NativeFunctionTrace>,
         is_cancelled: impl Fn() -> bool,
     ) -> Result<EmitResult, ChainedEmitError> {
+        let start = self.semantic_size;
+        self.emit_above(start, arena_base, trace, is_cancelled)
+    }
+
+    fn emit_above(
+        self,
+        start: usize,
+        arena_base: Option<usize>,
+        trace: Option<&mut NativeFunctionTrace>,
+        is_cancelled: impl Fn() -> bool,
+    ) -> Result<EmitResult, ChainedEmitError> {
         if is_cancelled() {
             return Err(ChainedEmitError::Cancelled);
         }
         let emit_start = self.timing.then(crate::timing::now);
-        let state_size = arena_base.map_or(self.semantic_size, |base| base.max(self.semantic_size));
+        let state_size = start.max(arena_base.unwrap_or_default());
         let native_callee_end = [arena_base.unwrap_or(0)];
         let callee_ends = if arena_base.is_some() {
             &native_callee_end[..]
