@@ -832,3 +832,40 @@ fn inverted_conjunctions_preserve_boolean_and_wide_truth_values() {
         }
     }
 }
+
+#[test]
+fn staged_boolean_rewrites_preserve_block_and_instruction_positions() {
+    let imm = |value| MInst::LoadImm {
+        dst: VReg(0),
+        value,
+    };
+    let mut blocks: Vec<_> = (0..3)
+        .map(|b| {
+            let mut block = MBlock::new(BlockId(b));
+            block.insts = (0..4).map(imm).collect();
+            block
+        })
+        .collect();
+    let untouched = blocks[1].insts.as_ptr();
+    let mut edits = Rewrites::default();
+    edits.at(0, 0).extend([imm(4), imm(5)]);
+    edits.at(0, 1).push(imm(6));
+    edits.at(2, 3).extend([imm(7), imm(8)]);
+    edits.apply(&mut blocks);
+    assert_eq!(blocks[1].insts.as_ptr(), untouched);
+    for (block, expected) in
+        blocks
+            .iter()
+            .zip([vec![4, 5, 6, 2, 3], vec![0, 1, 2, 3], vec![0, 1, 2, 7, 8]])
+    {
+        let values = block
+            .insts
+            .iter()
+            .map(|inst| match *inst {
+                MInst::LoadImm { value, .. } => value,
+                _ => panic!(),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(values, expected);
+    }
+}
