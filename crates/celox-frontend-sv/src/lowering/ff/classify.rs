@@ -36,6 +36,9 @@ pub(super) struct Writes {
     pub(super) nonblocking: HashSet<SourceVarId>,
     /// The bits whose working value is the process result.
     pub(super) targets: Vec<(SourceVarId, BitAccess)>,
+    /// Module targets that a function called by a continuous assignment
+    /// may write out of line. The process publishes their scanned ranges.
+    pub(super) continuous_targets: HashSet<SourceVarId>,
     /// The words `$readmemh`/`$readmemb` calls may load, which the process
     /// assigns by the call although the file gives only some of them.
     pub(super) memory_loads: Vec<(SourceVarId, BitAccess)>,

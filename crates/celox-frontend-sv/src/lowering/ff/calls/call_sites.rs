@@ -157,16 +157,16 @@ impl Ff<'_, '_> {
                 );
                 return Ok(None);
             }
-            // The process's outputs are the variables its own statements
-            // assign: a function may write only the static storage of
-            // subroutines, which the process does not own, and none that
-            // assembly instruments, which it does in the process's own
-            // stores only (comb-observer captures).
+            // A continuous assignment can publish its callees' writes
+            // alongside its own. Observed stores still need the caller's
+            // instrumentation, including combinational observer captures.
             self.m.check_storage_index();
             if touched.is_some_and(|(_, writes)| {
-                writes
-                    .iter()
-                    .any(|id| !self.m.is_static_storage(*id) || self.m.is_observed(*id))
+                writes.iter().any(|id| {
+                    self.m.is_observed(*id)
+                        || (!self.m.is_static_storage(*id)
+                            && !self.writes.continuous_targets.contains(id))
+                })
             }) {
                 self.record_outcome(
                     name,
