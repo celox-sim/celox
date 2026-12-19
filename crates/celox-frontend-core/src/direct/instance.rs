@@ -689,10 +689,22 @@ impl Plan {
     /// [`Self::simplify_private_drivers`]. Four-state storage allows
     /// expressions to move through assignments that retain both planes.
     pub fn simplify_for_storage(&mut self, four_state: bool) -> Vec<usize> {
+        self.simplify_with_shared_waits(four_state, |_, _| {})
+    }
+
+    /// Like [`Self::simplify_for_storage`]. For each wait fused with a
+    /// preceding edge loop, report (member, owner) in process index order.
+    /// A simulator exporting each original continuation needs the owner's
+    /// suspension even when the member no longer executes any actions.
+    pub fn simplify_with_shared_waits(
+        &mut self,
+        four_state: bool,
+        mut joined: impl FnMut(usize, usize),
+    ) -> Vec<usize> {
         let Some(top) = self.private_start() else {
             return Vec::new();
         };
-        let mut removed = self.forward_private_wires();
+        let mut removed = self.forward_wires(&mut joined);
         let mut body = std::mem::take(&mut self.comb);
         let n = self.variables.len();
         let mut live = vec![false; n];
@@ -855,6 +867,10 @@ impl Plan {
     /// share identical clock copies. Return the slots whose stores were removed
     /// so the host applies the same visibility rules as other dead stores.
     pub fn forward_private_wires(&mut self) -> Vec<usize> {
+        self.forward_wires(&mut |_, _| {})
+    }
+
+    fn forward_wires(&mut self, joined: &mut dyn FnMut(usize, usize)) -> Vec<usize> {
         let n = self.variables.len();
         let Some(top) = self.private_start() else {
             return Vec::new();
@@ -864,7 +880,7 @@ impl Plan {
         // process frames, waits, and testbench requests. Leave combinational
         // code out of this walk so its private temporaries remain eligible.
         let mut body = std::mem::take(&mut self.comb);
-        let samples = self.forward_wait_samples(&mut body);
+        let samples = self.forward_wait_samples(&mut body, joined);
         let mut used = vec![false; n];
         let mut mark = Relocation {
             offset: 0,
