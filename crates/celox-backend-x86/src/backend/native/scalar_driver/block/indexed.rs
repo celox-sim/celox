@@ -81,8 +81,8 @@ impl Transfer {
         a.lea(r8, ptr(rdi + rax))?;
         let bytes = self.width.div_ceil(8);
         for (plane, base) in [self.data, self.mask].into_iter().enumerate() {
-            let array = (r8, base as i32);
-            let slot = (rdi, (self.slot + plane * bytes) as i32);
+            let array = address(a, r8, base, bytes, r9)?;
+            let slot = address(a, rdi, self.slot + plane * bytes, bytes, r10)?;
             let (src, dst) = match self.direction {
                 Direction::Load => (array, slot),
                 Direction::Store => (slot, array),
@@ -94,7 +94,8 @@ impl Transfer {
             a.set_label(&mut miss)?;
             // Both planes set represents an X bit.
             for base in [self.slot, self.slot + bytes] {
-                copy_plane(a, None, (rdi, base as i32), self.width)?;
+                let slot = address(a, rdi, base, bytes, r10)?;
+                copy_plane(a, None, slot, self.width)?;
             }
             a.set_label(&mut done)?;
         } else {
@@ -105,6 +106,25 @@ impl Transfer {
 }
 
 type Address = (AsmRegister64, i32);
+
+// The index is already part of the base register. Keep the short
+// addressing mode when every chunk of this plane fits a disp32. For
+// a distant plane compute its address once, before the unrolled copy.
+fn address(
+    a: &mut CodeAssembler,
+    base: AsmRegister64,
+    offset: usize,
+    bytes: usize,
+    temp: AsmRegister64,
+) -> Result<Address, IcedError> {
+    if offset + bytes <= (1usize << 31) {
+        Ok((base, offset as i32))
+    } else {
+        a.mov(temp, offset as u64)?;
+        a.add(temp, base)?;
+        Ok((temp, 0))
+    }
+}
 
 // Copy only complete bytes and clear the padding of the final partial
 // byte. An absent source supplies ones for an invalid read.
