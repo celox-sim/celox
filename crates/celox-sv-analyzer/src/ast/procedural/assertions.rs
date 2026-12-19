@@ -126,6 +126,16 @@ pub(super) struct SequenceMonitor {
 /// `until`), by which `timed_tasks::concurrent_actions` finds the action.
 pub(super) const ACTION_LOOP: &str = "repeat@assertion";
 
+/// A concurrent assertion starts at most one attempt per time step on
+/// its clock (IEEE 1800-2023 16.5). Both the count and the index after
+/// the last action must represent every scheduler time slot, including
+/// time zero: one more than the largest timestamp.
+pub(super) fn attempt_count_type() -> Type {
+    let mut ty = vector_type(celox_design::SCHEDULER_TIME_WIDTH + 1, false);
+    ty.kind = TypeKind::Bit;
+    ty
+}
+
 /// Whether the disable condition of a concurrent assertion over cycles was
 /// true since each attempt started (IEEE 1800-2023 16.12): an attempt is
 /// disabled when the condition is true at any time from its start in the
