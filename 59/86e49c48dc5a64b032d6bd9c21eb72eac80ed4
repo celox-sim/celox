@@ -1,0 +1,1 @@
+Keep two-state zero-divisor behavior inside case comparisons and retain temporary unknowns for exponentiation. Exercise both after tiered compilation.
