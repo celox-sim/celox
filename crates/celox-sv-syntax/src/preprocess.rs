@@ -279,6 +279,7 @@ impl Preprocessor {
         // A file with only literal, retained directives also has no
         // expansion boundaries. Check the complete word after each
         // backtick. Treat comments and quoted backticks conservatively.
+        let mut conditional = false;
         if !self.options.strip_comments
             && !code.contains('\r')
             && code.split('`').skip(1).all(|tail| {
@@ -286,10 +287,20 @@ impl Preprocessor {
                     .split(|c: char| c.is_ascii_whitespace())
                     .next()
                     .unwrap_or_default();
-                retained_directive(name)
+                if matches!(name, "ifdef" | "ifndef" | "elsif" | "else" | "endif") {
+                    conditional = true;
+                    true
+                } else {
+                    retained_directive(name)
+                }
             })
         {
             let file = self.sources.add(path, code);
+            if conditional {
+                let input = crate::lexer::conditional_text(&self.sources, file)?;
+                let source = self.process(input, 0, false)?;
+                return Ok((source.text(), source.warnings));
+            }
             crate::lexer::check(&self.sources, file)?;
             return Ok((code.to_owned(), Vec::new()));
         }

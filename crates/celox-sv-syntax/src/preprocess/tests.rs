@@ -72,6 +72,54 @@ fn parser_tokens_preserve_spelling_expansions_and_source_locations() {
 }
 
 #[test]
+fn conditional_text_keeps_spelling_errors_and_inactive_line_counts() {
+    let path = Path::new("conditional.sv");
+    let mut rendered = Preprocessor::default();
+    let mut full = Preprocessor::default();
+    for code in [
+        "`define ON 1\n",
+        "// license\nwire a = b;\n`ifdef ON\nmodule a; endmodule\n`endif",
+        "`ifdef ON// enabled\nwire a = b;\n`endif",
+        "`ifdef OFF\n`else wire// enabled\na = b;\n`endif",
+        "`default_nettype none\n`ifdef ON\nmodule ok; assign a=b; endmodule\n`endif\n",
+        "a-b/`ifdef /* flag */\n ON // still active\n x\n`else\n b /*\n c */ d\n`endif z",
+        "`ifndef ON\na/* skipped\n\n text */ b\n`elsif ON\nc // text\n`else\nd\n`endif",
+        "`ifdef OFF\n`ifndef ON\nfoo`else bar`endif baz\n`endif\n`resetall\n",
+        "a`ifdef OFF ignored`endif b`ifdef ON c`endif d",
+        "/* `ifdef ON */ a /* b */ c `ifdef ON\n\"`endif \"\n`endif",
+        "`ifdef OFF\na\n`endif // comment without final newline",
+        "`ifdef ON\na b c\n`endif\na`ifdef OFF\nx\n`endif\ny",
+        "`ifdef ON\na b c\n`else\n`elsif ON\n`endif",
+        "`ifdef ON\n`else\n`else\n`endif",
+        "`ifdef /* no operand */",
+        "`ifdef (ON)\n`endif",
+        "`ifdef OFF\n/* malformed",
+        "`undef ON\n",
+        "`ifdef ON\nx\n`else y\n`endif",
+    ] {
+        let expected = full.preprocess(code, path).map(|p| (p.text(), p.warnings));
+        assert_eq!(rendered.preprocess_text(code, path), expected, "{code}");
+    }
+    // Exercise joins between retained tokens and skipped or active text.
+    for prefix in ["", "// x\n", "/* a */", "left", "x/", "a\n"] {
+        for suffix in ["", "// tail", "z", "/* b */ y", "\nq"] {
+            for body in [
+                "// x\nwire w;",
+                "x // end\nwire w;",
+                " Q/* c */\n Z ",
+                "a b c",
+                "/*m\nn*/ x\ny",
+                "a/**/b+z",
+            ] {
+                let code = format!("{prefix}`ifndef OFF {body}`else {body}`endif {suffix}");
+                let expected = full.preprocess(&code, path).map(|p| (p.text(), p.warnings));
+                assert_eq!(rendered.preprocess_text(&code, path), expected, "{code}");
+            }
+        }
+    }
+}
+
+#[test]
 fn parser_tokens_preserve_lexical_and_directive_errors() {
     let path = Path::new("invalid.sv");
     for code in [
