@@ -379,7 +379,9 @@ fn runtime_validation_reports_omissions_and_duplicate_addresses() {
     design.validate().unwrap();
     let edit = |d: &mut RuntimeDesign, replacement: Option<AbsoluteAddr>| {
         let source = d.variables[&second].source_id;
-        let owner = d.instances.get_mut(&second.instance_id).unwrap();
+        let owner = Arc::make_mut(&mut d.instances)
+            .get_mut(&second.instance_id)
+            .unwrap();
         let i = owner.state_addresses.binary_search(&second).unwrap();
         if let Some(address) = replacement {
             owner.state_addresses[i] = address;
@@ -403,4 +405,51 @@ fn runtime_validation_reports_omissions_and_duplicate_addresses() {
             "runtime variable {second} is not indexed by instance"
         ))
     );
+}
+
+#[cfg(feature = "host-runtime")]
+#[test]
+fn cloning_the_scheduler_design_shares_source_tables_until_mutation() {
+    let (program, _) = crate::compile_sv_to_sir(
+        &[(
+            "module Top(input logic [7:0] d, output logic [7:0] q); assign q=d; endmodule",
+            std::path::Path::new("clone.sv"),
+        )],
+        "Top",
+        &[],
+        &[],
+        true,
+        &Default::default(),
+        None,
+        None,
+        None,
+        None,
+        &[],
+        &Default::default(),
+    )
+    .unwrap();
+    let mut original = program.runtime.design;
+    let slot = original.allocate_testbench_logic_slot(8);
+    let mut copy = original.clone();
+    assert!(std::ptr::eq(original.semantic(), copy.semantic()));
+    assert!(std::ptr::eq(
+        original.variable(&slot).unwrap(),
+        copy.variable(&slot).unwrap()
+    ));
+    let n = original.state_objects.len();
+    let clone_slot = copy.allocate_testbench_copy(slot);
+    copy.name_frame_slot(slot, "other".into());
+    assert_eq!(original.state_objects.len(), n);
+    assert_eq!(copy.state_objects.len(), n + 1);
+    assert!(!original.state_objects.contains_key(&clone_slot));
+    assert_eq!(
+        copy.state_objects[&clone_slot],
+        original.state_objects[&slot]
+    );
+    assert_ne!(
+        original.variable(&slot).unwrap().path,
+        copy.variable(&slot).unwrap().path
+    );
+    original.validate().unwrap();
+    copy.validate().unwrap();
 }

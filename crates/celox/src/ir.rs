@@ -35,7 +35,7 @@ pub(crate) use celox_sir::{
     collect_exact_zero_registers,
 };
 use celox_testbench::TestbenchProgram;
-use std::{fmt, ops::Deref};
+use std::{fmt, ops::Deref, sync::Arc};
 
 /// Source-independent identity of one elaborated state object.
 pub type AbsoluteAddr = celox_design::StateAddr;
@@ -90,16 +90,19 @@ impl RuntimeInstance {
 /// The semantic state table, hierarchy, paths, and source-facing variable
 /// properties are projected into this model once. The compiler can then drop
 /// [`FrontendLookup`] instead of retaining it beside a duplicate state table.
+/// Scheduler preparation clones the runtime schema to bind its own entries.
+/// Keep the much larger source tables shared, detaching only the tables
+/// changed by a subsequent projection, private slot or state-image edit.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct RuntimeDesign {
-    semantic: celox_design::ElaboratedDesign<AbsoluteAddr>,
-    instances: HashMap<InstanceId, RuntimeInstance>,
-    instance_ids: HashMap<InstancePath, InstanceId>,
-    variables: HashMap<AbsoluteAddr, RuntimeVariable>,
-    package_instances: crate::HashSet<InstanceId>,
+    semantic: Arc<celox_design::ElaboratedDesign<AbsoluteAddr>>,
+    instances: Arc<HashMap<InstanceId, RuntimeInstance>>,
+    instance_ids: Arc<HashMap<InstancePath, InstanceId>>,
+    variables: Arc<HashMap<AbsoluteAddr, RuntimeVariable>>,
+    package_instances: Arc<crate::HashSet<InstanceId>>,
     /// Source-declared lexical scopes used only by reflection. Keep the
     /// real-instance display path unchanged for lookup and VCD bookkeeping.
-    reflection_instance_paths: std::collections::BTreeMap<InstanceId, Vec<String>>,
+    reflection_instance_paths: Arc<std::collections::BTreeMap<InstanceId, Vec<String>>>,
     /// The root instance and next state object and source variable IDs.
     /// Projection fixes the hierarchy. Only testbench slots add IDs later.
     #[serde(skip)]
@@ -121,7 +124,11 @@ impl RuntimeDesign {
         address: AbsoluteAddr,
         kind: celox_design::DomainKind,
     ) {
-        self.semantic.state_objects.get_mut(&address).unwrap().kind = kind;
+        Arc::make_mut(&mut self.semantic)
+            .state_objects
+            .get_mut(&address)
+            .unwrap()
+            .kind = kind;
     }
 
     /// Add compiler-owned storage after source hierarchy projection. The slot
@@ -161,7 +168,7 @@ impl RuntimeDesign {
         };
         let source_id = SourceVarId(source);
         let path = vec![format!("__celox_tb_{object}")];
-        self.semantic.state_objects.insert(
+        Arc::make_mut(&mut self.semantic).state_objects.insert(
             address,
             celox_design::VariableMetadata {
                 width: width.max(1),
@@ -176,7 +183,7 @@ impl RuntimeDesign {
                 },
             },
         );
-        self.variables.insert(
+        Arc::make_mut(&mut self.variables).insert(
             address,
             RuntimeVariable {
                 address,
@@ -189,7 +196,9 @@ impl RuntimeDesign {
                 unpacked_ranges: vec![],
             },
         );
-        let instance = self.instances.get_mut(&instance_id).unwrap();
+        let instance = Arc::make_mut(&mut self.instances)
+            .get_mut(&instance_id)
+            .unwrap();
         instance.state_addresses.push(address);
         instance.source_variables.insert(source_id, address);
         // Compiler storage is deliberately absent from source lookup and VCD.
@@ -199,13 +208,23 @@ impl RuntimeDesign {
     /// The frame layout uses these paths as keys when crossing backends.
     #[cfg(feature = "host-runtime")]
     pub(crate) fn name_frame_slot(&mut self, address: AbsoluteAddr, name: String) {
-        self.variables.get_mut(&address).unwrap().path = vec![name];
+        Arc::make_mut(&mut self.variables)
+            .get_mut(&address)
+            .unwrap()
+            .path = vec![name];
     }
 
     #[cfg(all(feature = "host-runtime", hotspot_jit))]
     pub(crate) fn resize_frame_slot(&mut self, address: AbsoluteAddr, width: usize) {
-        self.semantic.state_objects.get_mut(&address).unwrap().width = width;
-        self.variables.get_mut(&address).unwrap().packed_dims[0] = width;
+        Arc::make_mut(&mut self.semantic)
+            .state_objects
+            .get_mut(&address)
+            .unwrap()
+            .width = width;
+        Arc::make_mut(&mut self.variables)
+            .get_mut(&address)
+            .unwrap()
+            .packed_dims[0] = width;
     }
 
     /// Process control paths are also the portable state-file keys.
@@ -217,8 +236,10 @@ impl RuntimeDesign {
         width: usize,
     ) -> AbsoluteAddr {
         let address = self.allocate_testbench_slot(width, false);
-        self.variables.get_mut(&address).unwrap().path =
-            vec![format!("$process[{process}]"), name.to_owned()];
+        Arc::make_mut(&mut self.variables)
+            .get_mut(&address)
+            .unwrap()
+            .path = vec![format!("$process[{process}]"), name.to_owned()];
         address
     }
 
@@ -226,7 +247,10 @@ impl RuntimeDesign {
     /// stored in a four-state build.
     pub(crate) fn allocate_testbench_logic_slot(&mut self, width: usize) -> AbsoluteAddr {
         let address = self.allocate_testbench_slot(width, false);
-        let object = self.semantic.state_objects.get_mut(&address).unwrap();
+        let object = Arc::make_mut(&mut self.semantic)
+            .state_objects
+            .get_mut(&address)
+            .unwrap();
         object.is_4state = true;
         object.type_kind = celox_design::PortTypeKind::Logic;
         address
@@ -235,7 +259,9 @@ impl RuntimeDesign {
     pub(crate) fn allocate_testbench_copy(&mut self, source: AbsoluteAddr) -> AbsoluteAddr {
         let info = self.semantic.state_objects[&source].clone();
         let address = self.allocate_testbench_slot(info.width, false);
-        self.semantic.state_objects.insert(address, info);
+        Arc::make_mut(&mut self.semantic)
+            .state_objects
+            .insert(address, info);
         address
     }
 
@@ -401,11 +427,11 @@ impl RuntimeDesign {
         variables: HashMap<AbsoluteAddr, RuntimeVariable>,
     ) -> Result<Self, DesignProjectionError> {
         let design = Self {
-            semantic,
-            instances,
-            instance_ids: frontend.instance_ids,
-            variables,
-            package_instances: frontend.package_instances,
+            semantic: Arc::new(semantic),
+            instances: Arc::new(instances),
+            instance_ids: Arc::new(frontend.instance_ids),
+            variables: Arc::new(variables),
+            package_instances: Arc::new(frontend.package_instances),
             reflection_instance_paths: Default::default(),
             next_testbench_ids: None,
         };
@@ -423,7 +449,7 @@ impl RuntimeDesign {
         &mut self,
         paths: std::collections::BTreeMap<InstanceId, Vec<String>>,
     ) {
-        self.reflection_instance_paths = paths;
+        self.reflection_instance_paths = Arc::new(paths);
     }
 
     pub fn instances(&self) -> impl Iterator<Item = &RuntimeInstance> {
@@ -548,7 +574,7 @@ impl RuntimeDesign {
             ));
         }
 
-        for (path, instance_id) in &self.instance_ids {
+        for (path, instance_id) in self.instance_ids.iter() {
             let instance = self.instances.get(instance_id).ok_or_else(|| {
                 format!("instance path {path:?} references missing {instance_id}")
             })?;
@@ -558,7 +584,7 @@ impl RuntimeDesign {
         }
 
         let mut indexed = 0;
-        for (instance_id, instance) in &self.instances {
+        for (instance_id, instance) in self.instances.iter() {
             if instance.id != *instance_id {
                 return Err(format!("instance map key disagrees for {instance_id}"));
             }
@@ -646,7 +672,7 @@ impl RuntimeDesign {
 
     #[cfg(feature = "host-runtime")]
     pub(crate) fn memory_file_bases_mut(&mut self) -> &mut [celox_design::MemoryFileBase] {
-        &mut self.semantic.memory_file_bases
+        &mut Arc::make_mut(&mut self.semantic).memory_file_bases
     }
 
     /// The values the state starts with.
@@ -659,7 +685,7 @@ impl RuntimeDesign {
     pub(crate) fn take_initial_state(
         &mut self,
     ) -> Vec<celox_design::InitialStateValue<AbsoluteAddr>> {
-        std::mem::take(&mut self.semantic.initial_state)
+        std::mem::take(&mut Arc::make_mut(&mut self.semantic).initial_state)
     }
 
     #[cfg(feature = "host-runtime")]
@@ -667,7 +693,7 @@ impl RuntimeDesign {
         &mut self,
         initial_state: Vec<celox_design::InitialStateValue<AbsoluteAddr>>,
     ) {
-        self.semantic.initial_state = initial_state;
+        Arc::make_mut(&mut self.semantic).initial_state = initial_state;
     }
 }
 
