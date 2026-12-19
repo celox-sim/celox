@@ -521,7 +521,13 @@ impl Source {
             // A delay which can be zero needs the ordered scheduler's
             // round budget and inactive-region services. Bind the ABI before
             // the simulator captures its immutable runtime metadata.
-            if !schema.nba_sites.is_empty() || schema.processes.iter().any(|p| !p.const_delays) {
+            if !schema.nba_sites.is_empty()
+                || schema.processes.iter().any(|p| !p.const_delays)
+                || schema
+                    .runtime_event_sites
+                    .iter()
+                    .any(|site| site.deferred.is_some())
+            {
                 crate::scheduler::declare_native_services(schema);
             }
             for domain in domains {
@@ -622,6 +628,7 @@ fn copy_fits(used: usize, lanes: usize, convert: bool) -> bool {
 }
 
 struct Compiler<'a> {
+    schema: Option<&'a RuntimeSchema<AbsoluteAddr>>,
     functions: &'a HashMap<usize, Function>,
     active: Vec<usize>,
     services: Option<Vec<Service>>,
@@ -1791,9 +1798,50 @@ impl Compiler<'_> {
         !written
     }
 
+    fn record(
+        &mut self,
+        site: usize,
+        args: &[Expr],
+        schema: &RuntimeSchema<AbsoluteAddr>,
+    ) -> Option<()> {
+        let meta = schema.runtime_event_sites.get(site)?;
+        let mut values = args
+            .iter()
+            .map(|e| self.expr(e))
+            .collect::<Option<Vec<_>>>()?;
+        if meta.timestamp_arg {
+            values.push(self.load(*schema.time_slots.first()?)?);
+        }
+        self.b.emit(I::RuntimeEvent {
+            site_id: site.try_into().ok()?,
+            args: values,
+        });
+        Some(())
+    }
+
     fn statement(&mut self, s: &Stmt) -> Option<()> {
         match s {
             Stmt::Assign(i, e) => self.assign(*i, e)?,
+            // The flush record precedes every arm of an always_comb
+            // activation. The host still handles both maturity regions.
+            // Exclude speculative calls and events that stop the caller.
+            Stmt::Emit(site, args) if self.active.is_empty() => {
+                let schema = self.schema?;
+                let meta = schema.runtime_event_sites.get(*site)?;
+                if meta.kind.is_fatal()
+                    || meta.kind == RuntimeEventKind::Finish
+                    || !matches!(
+                        meta.deferred,
+                        Some(
+                            celox_design::DeferredSite::FlushPoint
+                                | celox_design::DeferredSite::Action { .. }
+                        )
+                    )
+                {
+                    return None;
+                }
+                self.record(*site, args, schema)?;
+            }
             Stmt::Store(i, pos, 1, rhs)
                 if !matches!(pos.op, Op::Const(..) | Op::ElementOffset(..)) =>
             {
@@ -2278,17 +2326,7 @@ impl Compiler<'_> {
                     if meta.kind.is_fatal() || meta.deferred.is_some() {
                         return None;
                     }
-                    let mut values = args
-                        .iter()
-                        .map(|e| self.expr(e))
-                        .collect::<Option<Vec<_>>>()?;
-                    if meta.timestamp_arg {
-                        values.push(self.load(*schema.time_slots.first()?)?);
-                    }
-                    self.b.emit(I::RuntimeEvent {
-                        site_id: *site as u32,
-                        args: values,
-                    });
+                    self.record(*site, args, schema)?;
                     (meta.kind == RuntimeEventKind::Finish).then_some(ProcessStatus::Finish)
                 }
                 Action::Stop => {
@@ -2464,6 +2502,7 @@ impl Job {
 
     fn compiler<'a>(&'a self, layout: &'a MemoryLayout) -> Compiler<'a> {
         Compiler {
+            schema: Some(&self.runtime.runtime_schema),
             functions: &self.functions,
             active: Vec::new(),
             services: None,
@@ -2825,6 +2864,7 @@ impl Eval<'_> {
                 let limit = MAX_EXPR_INSTRUCTIONS / 8;
                 comb_cache::native_driver(stmt, self.functions, self.observer, limit)?;
                 let mut compiler = Compiler {
+                    schema: None,
                     functions: self.functions,
                     active: Vec::new(),
                     services: None,
