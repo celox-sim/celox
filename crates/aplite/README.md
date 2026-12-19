@@ -204,6 +204,14 @@ branch may fix each word independently. The two rank ranges are disjoint
 because the selector is visible. If the selector is hidden, the general
 solver handles any overlap between the branches.
 
+For a conjunction of slice equalities, bitwise XORs and complements
+over at most 128 input bits, Aplite can eliminate binary equations
+directly. A byte swap, for example, leaves one free bit for each pair
+of corresponding input and output bits. An extra requirement that the
+two words have different XOR parities contradicts those equations.
+Hidden columns pivot first, so the remaining free projected bits
+identify distinct tuples.
+
 For binary matrices up to 8×8, each row and column can have its own
 required sum. The sums must be wide enough to avoid overflow. Aplite
 checks that the row and column totals agree, then counts possible next
