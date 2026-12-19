@@ -1,1 +1,6 @@
-Reapply after the property scope review
+Revision history for #6497:
+
+rev 2 (rebase) 2026-12-19 19:59 UTC — Reapply after the property scope review
+rev 1 (initial) 2026-12-19 19:59 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6497,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"9bf4d325c53fc6bee5fdab177ef11b5ddf226ae1","timestamp_iso":"2026-12-19T19:59:15Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"9bf4d325c53fc6bee5fdab177ef11b5ddf226ae1","new_sha":"e2f25934f94f5065467bc018fbe71f881cfef411","timestamp_iso":"2026-12-19T19:59:15Z","reason":"Reapply after the property scope review","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/9bf4d325c53fc6bee5fdab177ef11b5ddf226ae1...e2f25934f94f5065467bc018fbe71f881cfef411"}]} -->
