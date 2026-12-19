@@ -3,6 +3,34 @@ use crate::ir::{
     BasicBlock, BlockId, RegisterId, RegisterType, SIRInstruction, SIRTerminator, SIRValue,
 };
 
+#[cfg(hotspot_jit)]
+#[test]
+fn scheduler_source_moves_the_original_blocks_without_boundaries() {
+    let id = BlockId(13);
+    let unit = ExecutionUnit {
+        entry_block_id: id,
+        blocks: [(
+            id,
+            BasicBlock {
+                id,
+                params: Vec::new(),
+                instructions: Vec::new(),
+                terminator: SIRTerminator::Return,
+            },
+        )]
+        .into_iter()
+        .collect(),
+        register_map: Default::default(),
+    };
+    let (expected, boundaries) = SirSources::Group(&[&unit]).merge();
+    let original = std::ptr::from_ref(&unit.blocks[&id]);
+    let (moved, actual) = SirSources::Scheduler(unit).merge();
+    assert_eq!(moved, expected);
+    assert_eq!(original, std::ptr::from_ref(&moved.blocks[&id]));
+    assert_eq!(boundaries, actual);
+    assert!(actual.is_empty());
+}
+
 #[test]
 fn replacing_code_installs_the_new_callee_table() {
     let image = crate::Simulator::builder(
