@@ -1513,6 +1513,66 @@ fn compiled_narrow_shifts_retain_sign_planes_and_short_last_words() {
     }
 }
 
+#[cfg(all(hotspot_jit, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+#[test]
+fn compiled_clocked_alternatives_select_sampled_values_with_a_known_guard() {
+    let src = r#"`timescale 1ns/1ns
+      module Top(input logic en, input logic [64:0] d,
+                 output logic [64:0] q, output bit [64:0] r, output logic [64:0] prev);
+        bit clk;
+        always #1 clk=~clk;
+        always_ff @(posedge clk) begin
+          if(en) q<=d; else q<=65'd3;
+          if(en) r<=d; else r<=65'd7;
+          if(en) prev<=q; else prev<=r;
+        end
+      endmodule"#;
+    let make = || {
+        crate::Simulation::from_sv_sources(vec![(src, std::path::Path::new("select.sv"))], "Top")
+            .four_state(true)
+    };
+    let mut reference = make().build_interpreter().unwrap();
+    let mut sim = make().build_tiered().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let top = BigUint::from(1u8) << 64usize;
+    for n in 1u64.. {
+        for (name, value, mask) in [
+            ("en", (n & 1).into(), ((n >> 1) & 1).into()),
+            (
+                "d",
+                &top | BigUint::from(n),
+                &top | BigUint::from(n.rotate_left(2) | 1),
+            ),
+        ] {
+            let input = sim.signal(name);
+            let before = reference.signal(name);
+            sim.simulator
+                .set_four_state(input, value.clone(), mask.clone());
+            reference.simulator.set_four_state(before, value, mask);
+        }
+        reference.run_until(2 * n).unwrap();
+        sim.run_until(2 * n).unwrap();
+        for name in ["q", "r", "prev"] {
+            assert_eq!(
+                sim.get_four_state(sim.signal(name)),
+                reference.get_four_state(reference.signal(name)),
+                "{name} cycle {n}"
+            );
+        }
+        if sim.scheduler_stats().compiled_slots >= 128 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?} {:?}",
+            sim.scheduler_stats(),
+            sim.hotspot_stats()
+        );
+    }
+    let stats = sim.hotspot_stats().unwrap();
+    assert_eq!(stats.failed_entries + stats.rejected_entries, 0);
+}
+
 #[test]
 fn direct_sv_sorts_drivers_and_preserves_wide_four_state_planes() {
     let source = "module Top(input logic [129:0] a, output logic [129:0] y);
