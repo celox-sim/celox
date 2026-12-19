@@ -163,6 +163,64 @@ impl Branch {
     }
 }
 
+// An augmenting path can move an earlier row to a different value.
+// Failure proves that even this prefix has no injective assignment.
+fn feasible(domains: &[u16], b: &mut Budget) -> Res<bool> {
+    fn augment(
+        row: usize,
+        domains: &[u16],
+        owners: &mut [Option<usize>; 16],
+        visited: &mut u16,
+        b: &mut Budget,
+    ) -> Res<bool> {
+        b.tick(1 + u64::from(domains[row].count_ones()))?;
+        for bit in bits(domains[row]) {
+            if *visited & bit != 0 {
+                continue;
+            }
+            *visited |= bit;
+            let j = bit.trailing_zeros() as usize;
+            if let Some(previous) = owners[j]
+                && !augment(previous, domains, owners, visited, b)?
+            {
+                continue;
+            }
+            owners[j] = Some(row);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+    let mut owners = [None; 16];
+    for i in 0..domains.len() {
+        if !augment(i, domains, &mut owners, &mut 0, b)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+pub(in crate::finite) fn infeasible_matching(
+    formula: &Term,
+    variables: &HashMap<String, Sort>,
+    b: &mut Budget,
+) -> Res<bool> {
+    if formula.0.op != "and" || !(2..=16).contains(&variables.len()) {
+        return Ok(false);
+    }
+    let Some(&Sort::Bv(width @ 1..=4)) = variables.values().next() else {
+        return Ok(false);
+    };
+    if variables.values().any(|sort| *sort != Sort::Bv(width)) {
+        return Ok(false);
+    }
+    let mut names: Vec<_> = variables.keys().cloned().collect();
+    names.sort_unstable();
+    let Some((branch, true)) = Branch::parse(formula, &names, width, 0, false, b)? else {
+        return Ok(false);
+    };
+    Ok(!feasible(&branch.domains, b)?)
+}
+
 impl Matching {
     pub(super) fn new(
         formula: &Term,
@@ -322,6 +380,21 @@ impl Matching {
 mod tests {
     use super::*;
     use crate::{and, boolv, bv, eq, ite, node, not, var};
+
+    #[test]
+    fn augmenting_paths_agree_with_every_three_row_graph() {
+        let mut budget = Budget {
+            limits: Limits::default(),
+            start: Instant::now(),
+            work: 0,
+            time_check_in: 0,
+        };
+        for graph in 0..4096u16 {
+            let [a, b, c] = [graph & 15, (graph >> 4) & 15, graph >> 8];
+            let expected = bits(a).any(|x| bits(b & !x).any(|y| c & !(x | y) != 0));
+            assert_eq!(feasible(&[a, b, c], &mut budget).unwrap(), expected);
+        }
+    }
 
     #[test]
     fn every_projected_rank_matches_brute_force() {
