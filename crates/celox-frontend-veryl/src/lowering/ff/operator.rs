@@ -353,7 +353,6 @@ impl<'a> FfParser<'a> {
             binary_semantics(*op, lhs_width, rhs_width, lhs_signed, rhs_signed, context);
 
         if matches!(op, Op::Pow) {
-            let width = semantics.result_width;
             self.parse_expression_in_context(
                 left,
                 targets,
@@ -380,7 +379,7 @@ impl<'a> FfParser<'a> {
                 .stack
                 .pop_back()
                 .expect("Invalid RHS for power operation");
-            let result = self.lower_runtime_pow(base, exponent, width, rhs_signed, ir_builder);
+            let result = self.lower_runtime_pow(base, exponent, semantics, ir_builder);
 
             let result = if let Some(context) = context {
                 self.cast_reg_width_ext(ir_builder, result, context.width, context.signed)
@@ -428,10 +427,11 @@ impl<'a> FfParser<'a> {
         &self,
         base: RegisterId,
         exponent: RegisterId,
-        width: usize,
-        exponent_signed: bool,
+        semantics: crate::context_width::BinarySemantics,
         ir_builder: &mut SIRBuilder<A>,
     ) -> RegisterId {
+        let width = semantics.result_width;
+        let exponent_signed = semantics.rhs_signed;
         let exponent_width = ir_builder.register(&exponent).width();
         debug_assert!(width > 0);
         debug_assert!(exponent_width > 0);
@@ -447,15 +447,12 @@ impl<'a> FfParser<'a> {
         let zero = constant(BigUint::from(0u8), BigUint::from(0u8));
         let one = constant(BigUint::from(1u8), BigUint::from(0u8));
         let width_mask = (BigUint::from(1u8) << width) - BigUint::from(1u8);
-        let minus_one = constant(width_mask.clone(), BigUint::from(0u8));
-        let unknown = constant(BigUint::from(0u8), width_mask);
+        let unknown = constant(width_mask.clone(), width_mask.clone());
 
         // Exponentiation by squaring keeps the generated SIR linear in the
         // exponent width instead of in its runtime value.
         let mut result = one;
         let mut factor = base;
-        let exponent_lsb = ir_builder.alloc_logic(1);
-        ir_builder.emit(SIRInstruction::Slice(exponent_lsb, exponent, 0, 1));
         let magnitude_width = exponent_width - usize::from(exponent_signed);
         for bit_index in 0..magnitude_width {
             let bit = ir_builder.alloc_logic(1);
@@ -496,27 +493,36 @@ impl<'a> FfParser<'a> {
             ));
             let base_is_one = ir_builder.alloc_logic(1);
             ir_builder.emit(SIRInstruction::Binary(base_is_one, base, BinaryOp::Eq, one));
-            let base_is_minus_one = ir_builder.alloc_logic(1);
-            ir_builder.emit(SIRInstruction::Binary(
-                base_is_minus_one,
-                base,
-                BinaryOp::Eq,
-                minus_one,
-            ));
-            let minus_one_result = ir_builder.alloc_logic(width);
-            ir_builder.emit(SIRInstruction::Mux(
-                minus_one_result,
-                exponent_lsb,
-                minus_one,
-                one,
-            ));
-            let nonunit = ir_builder.alloc_logic(width);
-            ir_builder.emit(SIRInstruction::Mux(
-                nonunit,
-                base_is_minus_one,
-                minus_one_result,
-                zero,
-            ));
+            let nonunit = if semantics.lhs_signed {
+                let minus_one = ir_builder.alloc_logic(width);
+                ir_builder.emit(SIRInstruction::Imm(minus_one, SIRValue::new(width_mask)));
+                let exponent_lsb = ir_builder.alloc_logic(1);
+                ir_builder.emit(SIRInstruction::Slice(exponent_lsb, exponent, 0, 1));
+                let base_is_minus_one = ir_builder.alloc_logic(1);
+                ir_builder.emit(SIRInstruction::Binary(
+                    base_is_minus_one,
+                    base,
+                    BinaryOp::Eq,
+                    minus_one,
+                ));
+                let minus_one_result = ir_builder.alloc_logic(width);
+                ir_builder.emit(SIRInstruction::Mux(
+                    minus_one_result,
+                    exponent_lsb,
+                    minus_one,
+                    one,
+                ));
+                let nonunit = ir_builder.alloc_logic(width);
+                ir_builder.emit(SIRInstruction::Mux(
+                    nonunit,
+                    base_is_minus_one,
+                    minus_one_result,
+                    zero,
+                ));
+                nonunit
+            } else {
+                zero
+            };
             let negative_nonzero = ir_builder.alloc_logic(width);
             ir_builder.emit(SIRInstruction::Mux(
                 negative_nonzero,

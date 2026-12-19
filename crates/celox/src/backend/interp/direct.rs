@@ -2218,6 +2218,7 @@ impl Eval<'_> {
                 alu_unary(op, &self.expr(a)?, a.width, a.signed, w).map_err(error_code)?
             }
             Op::Power(base, exp) => {
+                let signed_base = base.signed;
                 let base = self.expr(base)?;
                 let exponent = self.expr(exp)?;
                 // A single X or Z bit makes the entire power unknown.
@@ -2230,7 +2231,7 @@ impl Eval<'_> {
                         SIRValue::new_four_state(mask.clone(), mask)
                     } else if base.payload == BigUint::from(1u8) {
                         SIRValue::new(1u8)
-                    } else if base.payload == low_mask(w) {
+                    } else if signed_base && base.payload == low_mask(w) {
                         if exponent.payload.bit(0) {
                             base
                         } else {

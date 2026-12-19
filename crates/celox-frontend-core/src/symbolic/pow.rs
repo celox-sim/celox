@@ -25,17 +25,12 @@ pub fn lower_runtime_pow<A: Hash + Eq + Clone>(
     let zero = constant(arena, BigUint::from(0u8), BigUint::from(0u8))?;
     let one = constant(arena, BigUint::from(1u8), BigUint::from(0u8))?;
     let width_mask = (BigUint::from(1u8) << width) - BigUint::from(1u8);
-    let minus_one = constant(arena, width_mask.clone(), BigUint::from(0u8))?;
-    let unknown = constant(arena, BigUint::from(0u8), width_mask)?;
+    let unknown = constant(arena, width_mask.clone(), width_mask.clone())?;
 
     // Exponentiation by squaring keeps the generated graph linear in the
     // exponent width instead of in its runtime value.
     let mut result = one;
     let mut factor = base;
-    let exponent_lsb = arena.alloc(SLTNode::Slice {
-        expr: exponent,
-        access: BitAccess::new(0, 0),
-    })?;
     let magnitude_width = exponent_width - usize::from(exponent_signed);
     for bit_index in 0..magnitude_width {
         let bit = arena.alloc(SLTNode::Slice {
@@ -60,21 +55,32 @@ pub fn lower_runtime_pow<A: Hash + Eq + Clone>(
         })?;
         let base_is_zero = arena.alloc(SLTNode::Binary(base, BinaryOp::Eq, zero))?;
         let base_is_one = arena.alloc(SLTNode::Binary(base, BinaryOp::Eq, one))?;
-        let base_is_minus_one = arena.alloc(SLTNode::Binary(base, BinaryOp::Eq, minus_one))?;
-        let minus_one_result = arena.alloc(SLTNode::Mux {
-            cond: exponent_lsb,
-            then_expr: minus_one,
-            else_expr: one,
-        })?;
-        let negative_nonzero = arena.alloc(SLTNode::Mux {
-            cond: base_is_minus_one,
-            then_expr: minus_one_result,
-            else_expr: zero,
-        })?;
+        // For a negative exponent only signed -1 preserves odd parity.
+        // An unsigned all-ones value greater than one truncates to zero.
+        let nonunit = if result_signed {
+            let minus_one = constant(arena, width_mask, BigUint::from(0u8))?;
+            let exponent_lsb = arena.alloc(SLTNode::Slice {
+                expr: exponent,
+                access: BitAccess::new(0, 0),
+            })?;
+            let base_is_minus_one = arena.alloc(SLTNode::Binary(base, BinaryOp::Eq, minus_one))?;
+            let minus_one_result = arena.alloc(SLTNode::Mux {
+                cond: exponent_lsb,
+                then_expr: minus_one,
+                else_expr: one,
+            })?;
+            arena.alloc(SLTNode::Mux {
+                cond: base_is_minus_one,
+                then_expr: minus_one_result,
+                else_expr: zero,
+            })?
+        } else {
+            zero
+        };
         let negative_nonzero = arena.alloc(SLTNode::Mux {
             cond: base_is_one,
             then_expr: one,
-            else_expr: negative_nonzero,
+            else_expr: nonunit,
         })?;
         let negative_result = arena.alloc(SLTNode::Mux {
             cond: base_is_zero,
