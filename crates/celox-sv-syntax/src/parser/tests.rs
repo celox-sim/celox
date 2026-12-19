@@ -3265,6 +3265,66 @@ fn specparam_retains_its_body_item_boundary() {
 }
 
 #[test]
+fn full_module_path_keeps_the_authored_terminal_lists() {
+    let native =
+        parse("module M; specify if (en) (a, b, c *> y, z) = (2, 3); endspecify endmodule");
+    let BodyItemKind::Specify(block) = &native.body_item(native.units[0].items[0]).kind else {
+        panic!("expected a specify block");
+    };
+    let [path] = block.paths.as_slice() else {
+        panic!("expected a single declaration");
+    };
+    assert!(matches!(path.condition, ModulePathCondition::If(_)));
+    assert_eq!(
+        path.sources.iter().map(Name::value).collect::<Vec<_>>(),
+        ["a", "b", "c"]
+    );
+    assert_eq!(
+        path.destinations
+            .iter()
+            .map(Name::value)
+            .collect::<Vec<_>>(),
+        ["y", "z"]
+    );
+    assert_eq!(path.delays.len(), 2);
+}
+
+#[test]
+fn module_path_lists_retain_unsupported_terminal_diagnostics() {
+    for path in ["a+=>y", "a-=>y", "a,b + *> y", "a,b[0] *> y", "a *> y,z[0]"] {
+        let native = parse(&format!(
+            "module M; specify ({path})=3; endspecify endmodule"
+        ));
+        let BodyItemKind::Specify(block) = &native.body_item(native.units[0].items[0]).kind else {
+            panic!("expected a specify block");
+        };
+        assert!(block.paths.is_empty(), "{path}");
+        assert!(
+            block
+                .unsupported
+                .as_deref()
+                .is_some_and(|why| why.contains("terminal")),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn module_path_terminal_lists_require_full_connections_and_nonempty_items() {
+    for path in ["a, b => y", "a => y, z", "a, *> y", "a *> y,", "a,, b *> y"] {
+        let code = format!("module M; specify ({path})=3; endspecify endmodule");
+        let error = Declarations::parse(&code, Path::new("path.sv")).unwrap_err();
+        assert_eq!(error.kind, ParseErrorKind::MalformedHeader, "{code}");
+        if path.contains("=>") {
+            assert!(
+                error.to_string().contains("parallel module paths"),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
 fn module_path_delay_lists_allow_outer_parentheses_or_bare_expressions() {
     let native = parse(
         "module M(input a, output y); assign y=a; specify (a=>y)=(1+2)*3,5; endspecify endmodule",

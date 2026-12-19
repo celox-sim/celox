@@ -828,12 +828,14 @@ pub struct GenerateCaseArm {
     pub body: BodyItemId,
 }
 
-/// A scalar simple module path and its transition delay expressions (30.4.2, 30.5).
+/// A simple module path and its transition delay expressions (30.4.2, 30.5).
+/// Both lists are nonempty. A parallel connection has one terminal on each
+/// side. Multiple terminals specify every source/destination pair (30.4.6).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ModulePath {
     pub condition: ModulePathCondition,
-    pub source: Name,
-    pub destination: Name,
+    pub sources: Vec<Name>,
+    pub destinations: Vec<Name>,
     pub delays: Vec<ExprId>,
 }
 

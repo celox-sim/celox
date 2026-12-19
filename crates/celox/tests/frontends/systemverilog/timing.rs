@@ -59,6 +59,53 @@ fn timed_task_activations_survive_each_optimization_level() {
 }
 
 #[test]
+fn full_module_path_delays_each_gate_from_its_first_effective_edge() {
+    let source = r#"
+        module Top(input wire a, b, output wire y, z);
+            timeunit 1ns / 1ps;
+            or (y, a, b);
+            and (z, a, b);
+            specify (a,b *> y,z)=0.4; endspecify
+        endmodule
+    "#;
+    for four_state in [false, true] {
+        let mut sim = celox::Simulation::from_sv_sources(
+            vec![(source, std::path::Path::new("full_path.sv"))],
+            "Top",
+        )
+        .four_state(four_state)
+        .build()
+        .unwrap();
+        let [a, b, y, z] = ["a", "b", "y", "z"].map(|name| sim.signal(name));
+        sim.run_until(0).unwrap();
+        sim.modify(|io| {
+            io.set(a, 0u8);
+            io.set(b, 0u8);
+        })
+        .unwrap();
+        sim.run_until(400).unwrap();
+        // A 399 ps pulse is rejected by the 400 ps inertial path.
+        sim.modify(|io| io.set(a, 1u8)).unwrap();
+        sim.run_until(799).unwrap();
+        sim.modify(|io| io.set(a, 0u8)).unwrap();
+        sim.run_until(801).unwrap();
+        assert_eq!(sim.get(y), 0u8.into());
+
+        // The second edge changes only the AND result. The pending OR
+        // update must still arrive 400 ps after the first edge.
+        sim.run_until(900).unwrap();
+        sim.modify(|io| io.set(a, 1u8)).unwrap();
+        sim.run_until(1100).unwrap();
+        sim.modify(|io| io.set(b, 1u8)).unwrap();
+        for (time, or, and) in [(1299, 0u8, 0u8), (1300, 1, 0), (1499, 1, 0), (1500, 1, 1)] {
+            sim.run_until(time).unwrap();
+            assert_eq!(sim.get(y), or.into(), "at {time}, four_state={four_state}");
+            assert_eq!(sim.get(z), and.into(), "at {time}, four_state={four_state}");
+        }
+    }
+}
+
+#[test]
 fn time_literal_delays_round_at_scope_precision() {
     let source = r#"
         module Fine(output bit done);
