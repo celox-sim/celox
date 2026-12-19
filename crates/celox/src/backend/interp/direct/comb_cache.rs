@@ -570,6 +570,72 @@ fn retire(words: &mut [u64], range: std::ops::Range<usize>) {
     }
 }
 
+// An unconditional call starts with fresh parameter values. Its other
+// static slots must also be fully assigned before any read. In particular
+// this excludes automatic frames (restored on return), partial stores,
+// calls in conditional arms, and functions that retain state across calls.
+fn initializes_frame(stmt: &Stmt, functions: &HashMap<usize, Function>, slots: &[usize]) -> bool {
+    let Stmt::Assign(dst, rhs) = stmt else {
+        return false;
+    };
+    // Negation and fixed selections always evaluate their operand.
+    // Do not look through conditional arms or short-circuit operators.
+    let mut value = rhs;
+    while let Op::Unary(_, operand) | Op::Select(operand, _) = &value.op {
+        value = operand;
+    }
+    let Op::Invoke(call) = &value.op else {
+        return false;
+    };
+    let f = &functions[&call.function];
+    if !f.locals.is_empty()
+        || !call.dependencies.is_empty()
+        || slots.contains(dst)
+        || !call.arguments.iter().all(pure)
+        || call.parameters.len() != call.arguments.len()
+    {
+        return false;
+    }
+    let initial = f.body.iter().map_while(|s| match s {
+        FunctionStep::Execute(Stmt::Assign(
+            i,
+            Expr {
+                op: Op::Const(..), ..
+            },
+        )) => Some(*i),
+        _ => None,
+    });
+    slots
+        .iter()
+        .all(|i| call.parameters.contains(i) || initial.clone().any(|j| j == *i))
+}
+
+// Subscriptions to one physical word in driver order. A positive segment
+// marks an unconditional frame store. Walk backwards to the last such
+// store before each reader. A reader in the same driver (an actual) sees
+// the preceding value. A missing access summary starts a new segment.
+fn trim_overwrites(uses: &mut [(usize, usize, u64, usize)]) {
+    let mut segment = 0;
+    let mut overwritten = 0;
+    for driver in uses.chunk_by_mut(|a, b| a.1 == b.1).rev() {
+        let mut reads = 0;
+        let mut writes = 0;
+        for (_, _, mask, run) in driver {
+            if *run == 0 {
+                reads |= *mask;
+            } else {
+                if *run != segment {
+                    segment = *run;
+                    overwritten = 0;
+                }
+                writes |= *mask;
+                *mask &= !overwritten;
+            }
+        }
+        overwritten = (overwritten | writes) & !reads;
+    }
+}
+
 struct Entry {
     outputs: std::ops::Range<usize>,
     self_read: bool,
@@ -611,10 +677,18 @@ impl Cache {
         }
         cache.pending = vec![u64::MAX; body.len().div_ceil(64)];
         let mut subscriptions = Vec::new();
+        let mut segment = 1;
+        let mut in_feedback = vec![false; body.len()];
+        for group in feedback {
+            in_feedback[group.range.clone()].fill(true);
+        }
         let mut writes = Vec::new();
         let mut reads = Vec::new();
         for stmt in body {
             let entry = cache.entries.len();
+            if cache.entries.last().is_some_and(Option::is_none) || in_feedback[entry] {
+                segment = entry + 1;
+            }
             cache.entries.push(None);
             writes.clear();
             hidden.clear();
@@ -641,9 +715,16 @@ impl Cache {
                 continue;
             }
             reads.clear();
-            // Treat implicit storage as both an input and an output. Static
-            // state may affect the next invocation even if no actual changed.
-            reads.extend(hidden.iter().map(|&i| (i, None)));
+            // A shared static slot is observable at the end of the pass,
+            // but an earlier call need not wake merely to reproduce a
+            // value the next call overwrites before anyone reads it.
+            let fresh = !hidden.is_empty()
+                && !in_feedback[entry]
+                && !observer.sensitive(entry)
+                && initializes_frame(stmt, drivers.functions, &hidden);
+            if !fresh {
+                reads.extend(hidden.iter().map(|&i| (i, None)));
+            }
             writes.extend_from_slice(&hidden);
             let mut timed = false;
             let mut subscribe = |source, selection| match source {
@@ -665,11 +746,12 @@ impl Cache {
                 continue;
             }
             writes.dedup();
-            let self_read = writes.iter().any(|&i| {
-                reads
-                    .binary_search_by_key(&signals[i].offset, |&(j, _)| signals[j].offset)
-                    .is_ok()
-            });
+            let self_read = !hidden.is_empty()
+                || writes.iter().any(|&i| {
+                    reads
+                        .binary_search_by_key(&signals[i].offset, |&(j, _)| signals[j].offset)
+                        .is_ok()
+                });
             // For a large parallel scatter the cost of evaluating every
             // store scales with the number of parts. Allow proportionally
             // more words, without indexing an unbounded dynamic RAM read.
@@ -689,7 +771,12 @@ impl Cache {
                     selection,
                     remaining,
                     |word, mask| {
-                        subscriptions.push((word, entry, mask));
+                        let run = if pos >= inputs && fresh && hidden.contains(&i) {
+                            segment
+                        } else {
+                            0
+                        };
+                        subscriptions.push((word, entry, mask, run));
                         if pos >= inputs {
                             cache.outputs.push(word);
                         }
@@ -743,7 +830,10 @@ impl Cache {
         // Index only referenced words. A large memory elsewhere in the
         // address space must not increase the cost of checking these drivers.
         subscriptions.sort_unstable();
-        for group in subscriptions.chunk_by(|a, b| a.0 == b.0) {
+        for group in subscriptions.chunk_by_mut(|a, b| a.0 == b.0) {
+            if group.len() > 1 && group.iter().any(|use_| use_.3 != 0) {
+                trim_overwrites(group);
+            }
             let start = cache.listeners.len();
             for uses in group.chunk_by(|a, b| a.1 == b.1) {
                 // Fanout from a clock or input port often occupies a run
@@ -753,6 +843,9 @@ impl Cache {
                 let block = id / 64;
                 let bit = 1u64 << (id % 64);
                 let mask = uses.iter().fold(0, |bits, item| bits | item.2);
+                if mask == 0 {
+                    continue;
+                }
                 if let Some(last) = cache.listeners[start..].last_mut()
                     && last.block == block
                     && last.mask == mask
@@ -2796,6 +2889,125 @@ mod tests {
         let mut pending = [0];
         assert!(p.cache.waits.take(&mut pending, n));
         assert_eq!(pending, [1 << consumer]);
+    }
+
+    #[test]
+    fn overwritten_call_slots_respect_intervening_reads_and_barriers() {
+        // One word can contain part of another signal. Only an unobserved
+        // overwrite of the same bits before the next reader is redundant.
+        let mut uses = [
+            (4, 0, 0xffff, 1),
+            (4, 1, 0x000f, 0),
+            (4, 2, 0x0fff, 1),
+            (4, 3, 0xffff, 4),
+            (4, 4, 0x00ff, 0),
+            (4, 4, 0xffff, 4),
+        ];
+        trim_overwrites(&mut uses);
+        assert_eq!(
+            uses.map(|(_, _, m, _)| m),
+            [0xf00f, 0xf, 0xfff, 0xff, 0xff, 0xffff]
+        );
+    }
+
+    #[test]
+    fn shared_case_calls_quiesce_and_keep_the_last_frame_visible() {
+        shared_case_calls(false);
+    }
+
+    #[test]
+    fn inverted_case_call_quiesces_before_a_second_call() {
+        shared_case_calls(true);
+    }
+
+    fn shared_case_calls(invert: bool) {
+        let mut source = String::from(
+            "module Top(input logic sel,input logic [7:0] a,b,output wire [7:0] q,r);
+            function [7:0] choose;
+                input [7:0] left;
+                input [7:0] right;
+                input take;
+                reg [7:0] result;
+                begin
+                    case (take)
+                        1'b0: result=left;
+                        default: result=right;
+                    endcase
+                    choose=result;
+                end
+            endfunction
+            assign q=choose(a,8'h11,sel);
+            assign r=choose(b,8'h22,sel);",
+        );
+        if invert {
+            source = source.replace("q=choose", "q=~choose");
+        }
+        let expected = |v: u8| if invert { !v } else { v };
+        for i in 0..96 {
+            source.push_str(&format!("wire [7:0] w{i}=~a;"));
+        }
+        source.push_str("endmodule");
+        let mut sim = crate::Simulation::from_sv_sources(
+            vec![(source.as_str(), std::path::Path::new("shared-frame.sv"))],
+            "Top",
+        )
+        .four_state(true)
+        .build_interpreter()
+        .unwrap();
+        let (a, b, sel, q, r) = (
+            sim.signal("a"),
+            sim.signal("b"),
+            sim.signal("sel"),
+            sim.signal("q"),
+            sim.signal("r"),
+        );
+        let drivers = {
+            let program = sim.simulator.backend.direct.as_ref().unwrap();
+            program
+                .comb
+                .iter()
+                .enumerate()
+                .filter_map(|(i, s)| {
+                    let Stmt::Assign(dst, rhs) = s else {
+                        return None;
+                    };
+                    let value = match &rhs.op {
+                        Op::Unary(_, e) => e.as_ref(),
+                        _ => rhs,
+                    };
+                    let Op::Invoke(call) = &value.op else {
+                        return None;
+                    };
+                    Some((i, program.signals[*dst], program.signals[call.function]))
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(drivers.len(), 2);
+        assert_eq!(drivers[0].2.offset, drivers[1].2.offset);
+        sim.simulator.set(a, 0x31u8);
+        sim.simulator.set(b, 0x42u8);
+        sim.simulator.set(sel, 0u8);
+        sim.run_until(1).unwrap();
+        assert_eq!(sim.get(q), expected(0x31).into());
+        assert_eq!(sim.get(r), 0x42u8.into());
+        let cp = sim.checkpoint().unwrap();
+        for (t, v) in [(2, 0x56u8), (3, 0x73u8)] {
+            if t == 3 {
+                sim.restore(&cp).unwrap();
+            }
+            sim.simulator.set(a, v);
+            sim.run_until(t).unwrap();
+            assert_eq!(sim.get(q), expected(v).into());
+            assert_eq!(sim.get(r), 0x42u8.into());
+            // Publishing a changed result can schedule the producer itself.
+            // An idle pass must consume that work without ping-ponging.
+            sim.simulator.eval_comb().unwrap();
+            let backend = &sim.simulator.backend;
+            assert_eq!(backend.get(drivers[1].2), backend.get(drivers[1].1));
+            let program = backend.direct.as_ref().unwrap();
+            let first = drivers[0].0;
+            assert_eq!(program.cache.next(first, first + 1), None);
+        }
     }
 
     #[test]
