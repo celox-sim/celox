@@ -6,6 +6,7 @@
 //! cost-aware spill decisions without knowing about bit layouts.
 
 use std::fmt;
+use std::num::NonZeroUsize;
 
 use crate::HashMap;
 
@@ -554,21 +555,21 @@ pub enum BaseReg {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct MemoryAliasRange {
     offset: i32,
-    byte_len: usize,
+    // Use the length niche for absent ranges. A packed lane comparison
+    // has two such ranges and affects the size of every MIR instruction.
+    byte_len: NonZeroUsize,
 }
 
 impl MemoryAliasRange {
     pub fn new(offset: i32, byte_len: usize) -> Option<Self> {
-        if byte_len == 0 {
-            return None;
-        }
+        let byte_len = NonZeroUsize::new(byte_len)?;
         i64::from(offset)
-            .checked_add(i64::try_from(byte_len).ok()?)
+            .checked_add(i64::try_from(byte_len.get()).ok()?)
             .map(|_| Self { offset, byte_len })
     }
 
     pub fn end(self) -> i64 {
-        i64::from(self.offset) + self.byte_len as i64
+        i64::from(self.offset) + self.byte_len.get() as i64
     }
 
     pub fn offset(self) -> i32 {
@@ -576,7 +577,7 @@ impl MemoryAliasRange {
     }
 
     pub fn byte_len(self) -> usize {
-        self.byte_len
+        self.byte_len.get()
     }
 }
 

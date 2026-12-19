@@ -62,6 +62,33 @@ fn uses_does_not_inflate_the_previous_inline_representation() {
 }
 
 #[test]
+fn optional_alias_ranges_use_the_nonzero_length() {
+    use std::mem::size_of;
+    assert_eq!(
+        size_of::<Option<MemoryAliasRange>>(),
+        size_of::<MemoryAliasRange>(),
+        "MInst {} bytes, rhs {}",
+        size_of::<MInst>(),
+        size_of::<PackedLaneCompareRhs>()
+    );
+    // Alias analysis may name an entire region past the signed displacement range.
+    let n = i32::MAX as usize + 1;
+    let range = MemoryAliasRange::new(i32::MIN, n).unwrap();
+    assert_eq!(range.offset(), i32::MIN);
+    assert_eq!(range.byte_len(), n);
+    assert_eq!(range.end(), 0);
+    #[cfg(target_pointer_width = "64")]
+    {
+        assert!(MemoryAliasRange::new(1, i64::MAX as usize).is_none());
+        assert!(MemoryAliasRange::new(0, usize::MAX).is_none());
+        assert_eq!(
+            MemoryAliasRange::new(0, i64::MAX as usize).unwrap().end(),
+            i64::MAX
+        );
+    }
+}
+
+#[test]
 fn memory_alias_range_must_be_nonempty() {
     assert_eq!(MemoryAliasRange::new(8, 0), None);
     assert_eq!(MemoryAliasRange::new(8, 1).unwrap().end(), 9);
