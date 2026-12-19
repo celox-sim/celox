@@ -114,7 +114,9 @@ fn pattern_value(
         return Ok(bound_patterns::Value::Expression {
             expr: Expr::Literal(typecheck::format_integral_literal_binary(&literal)),
             signed: Some(shape.signed),
-            value_type: bound_patterns::ValueType::Known(shape.pattern_type(functions, dims)),
+            value_type: Box::new(bound_patterns::ValueType::Known(
+                shape.pattern_type(functions, dims),
+            )),
         });
     }
     Ok(bound_patterns::Value::list(parts))

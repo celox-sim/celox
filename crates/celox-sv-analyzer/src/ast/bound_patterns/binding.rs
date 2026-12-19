@@ -154,7 +154,7 @@ pub(super) fn value_mode(
                         values.push(Value::Expression {
                             expr,
                             signed,
-                            value_type,
+                            value_type: Box::new(value_type),
                         });
                     }
                 }
@@ -167,7 +167,9 @@ pub(super) fn value_mode(
                     Kind::Repeat(n) => Items::Repeat(n, items),
                     Kind::Keyed(keys) => Items::Keyed(keys.into_iter().zip(items).collect()),
                 };
-                values.push(Value::Pattern(BoundPattern { items }));
+                values.push(Value::Pattern(BoundPattern {
+                    items: Arc::new(items),
+                }));
             }
         }
     }
@@ -193,6 +195,34 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn cloned_port_patterns_detach_only_when_rebinding_values() {
+        // Every ordinary port and parameter reserves space for this option.
+        assert_eq!(
+            std::mem::size_of::<Option<BoundPattern>>(),
+            std::mem::size_of::<usize>()
+        );
+        let inner = BoundPattern {
+            items: Arc::new(Items::Value(Expr::Literal("1".into()))),
+        };
+        let original = BoundPattern {
+            items: Arc::new(Items::List(vec![Value::Pattern(inner)])),
+        };
+        let mut rebound = original.clone();
+        assert!(Arc::ptr_eq(&original.items, &rebound.items));
+        rebound.map_expressions(&mut |_| Expr::Literal("2".into()));
+        assert!(!Arc::ptr_eq(&original.items, &rebound.items));
+        for (pattern, expected) in [(original, "1"), (rebound, "2")] {
+            let Items::List(entries) = pattern.items.as_ref() else {
+                unreachable!()
+            };
+            let [Value::Pattern(nested)] = entries.as_slice() else {
+                unreachable!()
+            };
+            assert_eq!(*nested.items, Items::Value(Expr::Literal(expected.into())));
+        }
+    }
+
     #[test]
     fn deeply_nested_native_override_pattern_jobs_use_the_default_stack() {
         let session = &mut Session::default();
@@ -231,7 +261,7 @@ mod tests {
         let mut at = &pattern;
         let mut depth = 0;
         loop {
-            let Items::List(items) = &at.items else {
+            let Items::List(items) = at.items.as_ref() else {
                 panic!()
             };
             assert_eq!(items.len(), 1);
