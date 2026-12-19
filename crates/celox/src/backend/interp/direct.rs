@@ -658,17 +658,6 @@ impl InterpBackend {
             .into_iter()
             .map(|(r, c)| (addr(r), addr(c)))
             .collect();
-        // An import is a placeholder. Only its owning instance has a
-        // state object and publishes a source path.
-        let variables = plan
-            .variables
-            .into_iter()
-            .enumerate()
-            .filter(|(i, _)| !plan.bindings.contains_key(i))
-            .map(|(i, info)| (addr(i), info));
-        let mut design = RuntimeDesign::from_direct(design, lookup, variables)
-            .map_err(|err| crate::CodegenError::message(err.to_string()))?;
-        drop(plan.bindings);
         let mut handles = HashMap::default();
         let mut domains = Vec::new();
         let mut schema = RuntimeSchema {
@@ -688,34 +677,6 @@ impl InterpBackend {
             ..Default::default()
         };
         schema.comb_writes.extend(forwarded.into_iter().map(addr));
-        let mut write = |i| {
-            let address = addr(i);
-            schema.rtl_writes.insert(VarAtomBase::new(
-                address,
-                0,
-                design.state_objects[&address].width - 1,
-            ));
-        };
-        let mut rtl_accesses = crate::HashSet::default();
-        let mut reads_time = false;
-        let mut read = |input| match input {
-            Input::Signal(i) => {
-                rtl_accesses.insert(addr(i));
-            }
-            Input::Time => reads_time = true,
-        };
-        for stmt in &plan.comb {
-            stmt.accesses(&mut read, &mut |i| {
-                if matches!(stmt, Stmt::OnChange(_, _, Some(_))) {
-                    // The low phase can change a latch before the next
-                    // sample. The testbench must settle both phases.
-                    schema.persistent_comb_state.insert(addr(i));
-                } else {
-                    schema.comb_writes.insert(addr(i));
-                }
-                write(i);
-            });
-        }
         let mut watched = vec![false; count];
         for &address in &design.events.ordered_events {
             let event = InterpEventRef::from_parts(address, domains.len());
@@ -744,7 +705,69 @@ impl InterpBackend {
                 .entry(UpdateEntry::Transition)
                 .unwrap()
                 .id();
-            for stmt in &body {
+            if body.iter().any(Stmt::commits_in_active) && !schema.active_commits.contains(&addr(i))
+            {
+                schema.active_commits.push(addr(i));
+            }
+            Arc::get_mut(&mut domains[id].body).unwrap().extend(body);
+        }
+        // Do not resize two large state maps partway through adding
+        // process and scheduler slots. Each process gets resume, status
+        // and delay, plus wake, waiting and baseline when scheduled.
+        let process_slots = 3 * plan.processes.len();
+        let capacity = count - plan.bindings.len() + process_slots;
+        #[cfg(hotspot_jit)]
+        let (capacity, widths) = if _tiered
+            && options.emit_triggers
+            && options.scheduler != crate::SchedulerMode::Reference
+        {
+            let widths: Vec<_> = domains.iter().map(jit::shadow_widths).collect();
+            let shadows = widths.iter().map(Vec::len).sum::<usize>();
+            (capacity + process_slots + shadows, Some(widths))
+        } else {
+            (capacity, None)
+        };
+        // An import is a placeholder. Only its owning instance has a
+        // state object and publishes a source path.
+        let variables = plan
+            .variables
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| !plan.bindings.contains_key(i))
+            .map(|(i, info)| (addr(i), info));
+        let mut design = RuntimeDesign::from_direct(design, lookup, variables, capacity)
+            .map_err(|err| crate::CodegenError::message(err.to_string()))?;
+        drop(plan.bindings);
+        let mut write = |i| {
+            let address = addr(i);
+            schema.rtl_writes.insert(VarAtomBase::new(
+                address,
+                0,
+                design.state_objects[&address].width - 1,
+            ));
+        };
+        let mut rtl_accesses = crate::HashSet::default();
+        let mut reads_time = false;
+        let mut read = |input| match input {
+            Input::Signal(i) => {
+                rtl_accesses.insert(addr(i));
+            }
+            Input::Time => reads_time = true,
+        };
+        for stmt in &plan.comb {
+            stmt.accesses(&mut read, &mut |i| {
+                if matches!(stmt, Stmt::OnChange(_, _, Some(_))) {
+                    // The low phase can change a latch before the next
+                    // sample. The testbench must settle both phases.
+                    schema.persistent_comb_state.insert(addr(i));
+                } else {
+                    schema.comb_writes.insert(addr(i));
+                }
+                write(i);
+            });
+        }
+        for domain in &domains {
+            for stmt in domain.body.iter() {
                 stmt.accesses(&mut read, &mut write);
                 // Automatic call temporaries and induction variables are
                 // recomputed within the clock edge. A state file must be
@@ -753,11 +776,6 @@ impl InterpBackend {
                     schema.comb_writes.insert(addr(local));
                 });
             }
-            if body.iter().any(Stmt::commits_in_active) && !schema.active_commits.contains(&addr(i))
-            {
-                schema.active_commits.push(addr(i));
-            }
-            Arc::get_mut(&mut domains[id].body).unwrap().extend(body);
         }
         for p in &plan.processes {
             if p.kind == celox_design::ProcessKind::Callable {
@@ -1047,6 +1065,7 @@ impl InterpBackend {
                 &mut schema,
                 &addresses,
                 &domains,
+                widths,
                 #[cfg(target_arch = "x86_64")]
                 plan.comb.len(),
                 options,

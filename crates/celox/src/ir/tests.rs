@@ -332,8 +332,14 @@ fn direct_projection_moves_the_declared_shapes_and_keeps_ambiguous_paths() {
         (addr(2), signal),
         (addr(3), info(5, "temp")),
     ];
+    // A filtered stream may have many imported placeholders. Reserve
+    // the space requested for owned variables and later process slots.
+    let capacity = ordered.len() + 41;
     let design =
-        RuntimeDesign::from_direct(Default::default(), lookup, ordered.into_iter()).unwrap();
+        RuntimeDesign::from_direct(Default::default(), lookup, ordered.into_iter(), capacity)
+            .unwrap();
+    assert!(design.variables.capacity() >= capacity);
+    assert!(design.state_objects.capacity() >= capacity);
     let child = &design.instances[&owner];
     assert_eq!(child.display_path, ["lane[7]"]);
     assert_eq!(child.state_addresses(), [addr(0), addr(2), addr(3)]);
