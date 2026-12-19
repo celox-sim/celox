@@ -1015,7 +1015,7 @@ impl Cache {
         if self.dirty.len().saturating_add(writes.slots.len()) <= self.words.len() / 4 {
             self.dirty.extend_from_slice(&writes.slots);
         } else {
-            self.reconcile();
+            self.rescan_words();
         }
     }
 
@@ -1047,6 +1047,13 @@ impl Cache {
     // without disturbing the private sample slots of other domains.
     fn reconcile(&mut self) {
         self.waits.record(Readers::ALL);
+        self.rescan_words();
+    }
+
+    // Once the list of dirty words is long, comparing the full snapshot
+    // is cheaper. This does not change which waiters the writers reached.
+    // Keep recording readers even after we stop appending dirty words.
+    fn rescan_words(&mut self) {
         self.rescan = true;
         self.dirty.clear();
     }
@@ -1100,7 +1107,7 @@ impl Cache {
         }
         let range = range.words;
         if self.dirty.len().saturating_add(range.len()) > self.words.len() / 4 {
-            self.reconcile();
+            self.rescan_words();
         } else {
             self.dirty.extend(range);
         }
@@ -1115,7 +1122,11 @@ impl Cache {
         if !self.flush(memory) {
             self.rescan = false;
             self.dirty.clear();
-            self.refresh(memory);
+            if self.untracked || !memory.vcd_tracking_enabled() {
+                self.refresh(memory);
+            } else {
+                self.refresh_words(memory);
+            }
         }
     }
 
@@ -1152,8 +1163,12 @@ impl Cache {
     }
 
     pub(super) fn refresh(&mut self, memory: &MemoryImage) {
-        self.mark_ports(0, usize::MAX);
         self.waits.record(Readers::ALL);
+        self.refresh_words(memory);
+    }
+
+    fn refresh_words(&mut self, memory: &MemoryImage) {
+        self.mark_ports(0, usize::MAX);
         let image = memory.as_slice();
         for range in &self.runs {
             let index = self.words[range.start].index;
