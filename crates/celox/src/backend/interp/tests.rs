@@ -3085,6 +3085,78 @@ fn direct_real_loop_reports_a_stalled_step() {
 
 #[cfg(all(hotspot_jit, target_arch = "x86_64", not(feature = "arm64-codegen")))]
 #[test]
+fn compiled_case_selects_keep_masks_in_a_two_state_image() {
+    let source = "module Top(input bit clk, input logic [7:0] d, input bit [7:0] b,
+                         input bit [3:0] idx, output wire missing, zero, pair, bits, div_zero,
+                         output wire [1:0] stored);
+        bit ready;
+        initial begin @(posedge clk); ready=1; end
+        assign missing = d[idx] === 1'bx;
+        assign zero = d[idx] === 1'b0;
+        assign pair = d[idx+:2] !== 2'bx1;
+        assign bits = b[idx] === 1'b0;
+        assign stored = d[idx+:2];
+        // Other expressions still use two-state arithmetic in the same entry.
+        assign div_zero = (d / idx) == 0;
+    endmodule";
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(source, std::path::Path::new("case_select.sv"))],
+        "Top",
+    )
+    .four_state(false)
+    .build_tiered()
+    .unwrap();
+    let idx = sim.signal("idx");
+    sim.simulator.set(sim.signal("d"), 0x80u8);
+    sim.simulator.set(sim.signal("b"), 0x80u8);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    for i in (0..16u8).cycle() {
+        sim.simulator.set(idx, i);
+        sim.simulator.eval_comb().unwrap();
+        let stats = sim.hotspot_stats().unwrap();
+        if stats.compiled_calls != 0 {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{stats:?}");
+    }
+    assert!(
+        !sim.simulator
+            .backend
+            .interp_for_test()
+            .direct_needs_services(EntryKey::Comb)
+    );
+    for (i, expect) in [
+        (0u8, [0u8, 1, 1, 1, 0]),
+        (6, [0, 1, 1, 1, 2]),
+        (7, [0, 0, 0, 0, 1]),
+        (8, [1, 0, 1, 1, 0]),
+        (15, [1, 0, 1, 1, 0]),
+    ] {
+        sim.simulator.set(idx, i);
+        sim.simulator.eval_comb().unwrap();
+        assert_eq!(
+            sim.get(sim.signal("div_zero")),
+            u8::from(i == 0).into(),
+            "division index {i}"
+        );
+        for (signal, value) in ["missing", "zero", "pair", "bits", "stored"]
+            .into_iter()
+            .zip(expect)
+        {
+            assert_eq!(
+                sim.get(sim.signal(signal)),
+                value.into(),
+                "{signal} index {i}"
+            );
+        }
+    }
+    let stats = sim.hotspot_stats().unwrap();
+    assert_eq!(stats.failed_entries, 0);
+    assert_eq!(stats.rejected_entries, 0);
+}
+
+#[cfg(all(hotspot_jit, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+#[test]
 fn compiled_packed_windows_cover_crossings_and_pad_outside_bits() {
     let source = "module Top(input bit clk,input logic [4095:0] d,input logic [31:0] at,
                            output wire [7:0] q,output wire [63:0] word);

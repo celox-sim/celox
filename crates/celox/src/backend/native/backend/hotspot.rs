@@ -14,6 +14,20 @@ pub(crate) struct PreparedHotspotScheduler {
     pub(super) callees: Vec<Option<Arc<HotspotCode>>>,
 }
 
+// Exact comparisons can introduce temporary X/Z bits into a unit whose
+// storage has only a value plane. Carry the masks through optimization
+// and instruction selection. The layout still determines every load and
+// store, including those in a scheduler that inlined such a unit.
+#[cfg(hotspot_jit)]
+fn needs_operand_masks(unit: &ExecutionUnit<RegionedAbsoluteAddr>) -> bool {
+    unit.blocks.values().any(|block| {
+        block
+            .instructions
+            .iter()
+            .any(|inst| matches!(inst, SIRInstruction::Imm(_, value) if value.mask.bits() != 0))
+    })
+}
+
 #[cfg(hotspot_jit)]
 impl PreparedHotspotScheduler {
     /// Optimize, allocate and compile independent callees while Comb compiles.
@@ -92,10 +106,11 @@ impl PreparedHotspotScheduler {
         // the initial image should request a subsequent compilation.
         let budgeted = inline_budget.is_some() && (budgeted || native.baseline);
         native.native_tick_loop = false;
+        let masks = options.four_state || needs_operand_masks(&unit);
         let unit = prepare_merged_sir(
             SirSources::Scheduler(unit),
             program.layout(),
-            options.four_state,
+            masks,
             "hotspot",
             NativeMergeKind::Partial,
             &options.optimize_options.diagnostics,
@@ -108,7 +123,7 @@ impl PreparedHotspotScheduler {
         let allocated = emit::allocate_owned_prepared_eu(
             unit,
             program.layout(),
-            options.four_state,
+            masks,
             "hotspot",
             &native,
             None,
@@ -120,7 +135,7 @@ impl PreparedHotspotScheduler {
         let allocated = emit::allocate_prepared_eu_with_functions(
             &unit,
             program.layout(),
-            options.four_state,
+            masks,
             "hotspot",
             native.native_tick_loop,
             None,
@@ -322,7 +337,7 @@ impl HotspotCode {
         let compiled = compile_unit_refs_inspected(
             &refs,
             layout,
-            options.four_state,
+            options.four_state || units.iter().any(needs_operand_masks),
             "hotspot",
             NativeMergeKind::Partial,
             &native,

@@ -525,7 +525,9 @@ impl Context<'_> {
             signed,
             op: Op::Slice(Box::new(input), Box::new(offset)),
         };
-        if self.four_state && var.is_some_and(|var| !var.is_4state) {
+        // A bit select must still convert missing lanes to zero when
+        // a case comparison keeps X bits in a two-state simulation.
+        if var.is_some_and(|var| !var.is_4state) {
             Some(Expr {
                 width,
                 signed,

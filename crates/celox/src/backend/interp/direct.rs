@@ -1632,9 +1632,14 @@ impl Eval<'_> {
         }
     }
 
-    fn selected(&self, value: Option<SIRValue>, window: Option<Window>, width: usize) -> SIRValue {
+    fn selected(
+        value: Option<SIRValue>,
+        window: Option<Window>,
+        width: usize,
+        four_state: bool,
+    ) -> SIRValue {
         let mut result = SIRValue::new(0u8);
-        let mut missing = if self.backend.four_state {
+        let mut missing = if four_state {
             low_mask(width)
         } else {
             BigUint::zero()
@@ -1643,7 +1648,7 @@ impl Eval<'_> {
             let lanes = low_mask(window.width);
             result.payload = ((value.payload >> window.object) & &lanes) << window.part;
             result.mask = ((value.mask >> window.object) & &lanes) << window.part;
-            if self.backend.four_state {
+            if four_state {
                 missing ^= lanes << window.part;
             }
         }
@@ -1672,7 +1677,7 @@ impl Eval<'_> {
                 SampledValue::Word(bits >> skip, mask >> skip)
             });
         }
-        let mut value = self.expr_general(rhs)?;
+        let mut value = self.expr_general(rhs, self.backend.four_state)?;
         if skip != 0 {
             value.payload >>= skip;
             value.mask >>= skip;
@@ -1707,7 +1712,7 @@ impl Eval<'_> {
             Reference::Property { owner, field, .. } => return self.load_field(owner, &field),
             Reference::Element { array, window } => {
                 let value = window.map(|_| self.read(array));
-                return self.selected(value, window, width);
+                return Self::selected(value, window, width, self.backend.four_state);
             }
         };
         if let Some(value) = self.working.as_ref().and_then(|slots| slots.get(&i)) {
@@ -2090,6 +2095,10 @@ impl Eval<'_> {
     }
 
     fn expr(&mut self, e: &Expr) -> Exec<SIRValue> {
+        self.operand(e, self.backend.four_state)
+    }
+
+    fn operand(&mut self, e: &Expr, keep_unknown: bool) -> Exec<SIRValue> {
         #[cfg(target_endian = "little")]
         if matches!(
             e.op,
@@ -2098,12 +2107,12 @@ impl Eval<'_> {
         {
             return Ok(SIRValue::new(value));
         }
-        self.expr_general(e)
+        self.expr_general(e, keep_unknown)
     }
 
     // Callers that already tried word() can enter here without walking
     // the same expression twice when an operand contains X or Z.
-    fn expr_general(&mut self, e: &Expr) -> Exec<SIRValue> {
+    fn expr_general(&mut self, e: &Expr, keep_unknown: bool) -> Exec<SIRValue> {
         use crate::interpreter::{alu_binary, alu_unary, eval_mux};
         let w = e.width;
         Ok(match &e.op {
@@ -2112,7 +2121,7 @@ impl Eval<'_> {
                 if !self.test(condition)? {
                     self.emit(*site, &[])?;
                 }
-                self.expr(value)?
+                self.operand(value, keep_unknown)?
             }
             Op::Time(unit) => {
                 let ticks = self
@@ -2263,17 +2272,20 @@ impl Eval<'_> {
                     value
                 }
             }
-            Op::Unary(UnaryOp::Ident, a) => resize_direct(self.expr(a)?, a.width, e),
+            Op::Unary(UnaryOp::Ident, a) => {
+                resize_direct(self.operand(a, keep_unknown)?, a.width, e)
+            }
             Op::Unary(UnaryOp::Float { op, precision }, a) if a.width > 64 || w > 64 => {
-                wide_real(self.expr(a)?, *op, *precision)
+                wide_real(self.operand(a, keep_unknown)?, *op, *precision)
             }
             Op::Unary(op, a) => {
-                alu_unary(op, &self.expr(a)?, a.width, a.signed, w).map_err(error_code)?
+                alu_unary(op, &self.operand(a, keep_unknown)?, a.width, a.signed, w)
+                    .map_err(error_code)?
             }
             Op::Power(base, exp) => {
                 let signed_base = base.signed;
-                let base = self.expr(base)?;
-                let exponent = self.expr(exp)?;
+                let base = self.operand(base, keep_unknown)?;
+                let exponent = self.operand(exp, keep_unknown)?;
                 // A single X or Z bit makes the entire power unknown.
                 if !base.mask.is_zero() || !exponent.mask.is_zero() {
                     let mask = low_mask(w);
@@ -2303,7 +2315,11 @@ impl Eval<'_> {
                 }
             }
             Op::Binary(op, a, b) => {
-                let left = self.expr(a)?;
+                // Case equality observes the mask of the complete operand
+                // (including nested selects) before any storage conversion.
+                let keep_unknown =
+                    keep_unknown || matches!(op, BinaryOp::EqCase | BinaryOp::NeCase);
+                let left = self.operand(a, keep_unknown)?;
                 // Only evaluate a side-effecting operand if it can affect
                 // the result. An unknown left side still needs the right.
                 if (*op == BinaryOp::LogicAnd && left.payload.is_zero() && left.mask.is_zero())
@@ -2314,7 +2330,7 @@ impl Eval<'_> {
                 alu_binary(
                     op,
                     &left,
-                    &self.expr(b)?,
+                    &self.operand(b, keep_unknown)?,
                     a.width,
                     b.width,
                     w,
@@ -2324,7 +2340,7 @@ impl Eval<'_> {
                 .map_err(error_code)?
             }
             Op::Mux(c, a, b) => {
-                let condition = self.expr(c)?;
+                let condition = self.operand(c, keep_unknown)?;
                 // A known choice evaluates one arm. Its owned planes only
                 // need truncation, including when they contain Z bits.
                 if condition.mask.is_zero() {
@@ -2332,14 +2348,19 @@ impl Eval<'_> {
                         .payload
                         .trailing_zeros()
                         .is_some_and(|bit| bit < c.width as u64);
-                    truncate_direct(self.expr(if set { a } else { b })?, w)
+                    truncate_direct(self.operand(if set { a } else { b }, keep_unknown)?, w)
                 } else if crate::interpreter::logic_truth(&condition, c.width) {
-                    truncate_direct(self.expr(a)?, w)
+                    truncate_direct(self.operand(a, keep_unknown)?, w)
                 } else {
                     // An ambiguous integral conditional maps even shared Z
                     // bits to X (IEEE 1800-2023, Table 11-20).
-                    let mut merged =
-                        eval_mux(&condition, &self.expr(a)?, &self.expr(b)?, c.width, w);
+                    let mut merged = eval_mux(
+                        &condition,
+                        &self.operand(a, keep_unknown)?,
+                        &self.operand(b, keep_unknown)?,
+                        c.width,
+                        w,
+                    );
                     merged.payload |= &merged.mask;
                     merged
                 }
@@ -2350,7 +2371,7 @@ impl Eval<'_> {
                 {
                     return Ok(part);
                 }
-                let mut value = self.expr(a)?;
+                let mut value = self.operand(a, keep_unknown)?;
                 value.payload >>= *lsb;
                 value.mask >>= *lsb;
                 truncate_direct(value, w)
@@ -2364,8 +2385,8 @@ impl Eval<'_> {
                 {
                     return Ok(part);
                 }
-                let value = window.map(|_| self.expr(a)).transpose()?;
-                self.selected(value, window, w)
+                let value = window.map(|_| self.operand(a, keep_unknown)).transpose()?;
+                Self::selected(value, window, w, keep_unknown)
             }
             Op::Lookup(args) => {
                 let (selector, rest) = args
@@ -2373,21 +2394,21 @@ impl Eval<'_> {
                     .ok_or(SimulatorErrorCode::InternalError)?;
                 let (default, pairs) =
                     rest.split_last().ok_or(SimulatorErrorCode::InternalError)?;
-                let selector = self.expr(selector)?;
+                let selector = self.operand(selector, keep_unknown)?;
                 let mut selected = default;
                 for [key, value] in pairs.as_chunks::<2>().0 {
-                    let key = self.expr(key)?;
+                    let key = self.operand(key, keep_unknown)?;
                     if selector.payload == key.payload && selector.mask == key.mask {
                         selected = value;
                         break;
                     }
                 }
-                self.expr(selected)?
+                self.operand(selected, keep_unknown)?
             }
             Op::Gather(parts, args) => {
                 let inputs = args
                     .iter()
-                    .map(|arg| self.expr(arg))
+                    .map(|arg| self.operand(arg, keep_unknown))
                     .collect::<Exec<Vec<_>>>()?;
                 let mut value = SIRValue::new(0u8);
                 for part in parts {
@@ -2412,13 +2433,13 @@ impl Eval<'_> {
                 value
             }
             Op::CountBits(args) => {
-                let data = self.expr(&args[0])?;
+                let data = self.operand(&args[0], keep_unknown)?;
                 // Use the two planes of each control's low bit as an index.
                 // Counting their intersections takes one pass per plane,
                 // independent of the number of controls.
                 let mut selected = [false; 4];
                 for arg in &args[1..] {
-                    let control = self.expr(arg)?;
+                    let control = self.operand(arg, keep_unknown)?;
                     let index =
                         (control.mask.bit(0) as usize) * 2 + control.payload.bit(0) as usize;
                     selected[index] = true;
@@ -2437,7 +2458,7 @@ impl Eval<'_> {
             Op::Concat(parts) => {
                 let mut value = SIRValue::new(0u8);
                 for p in parts {
-                    let next = self.expr(p)?;
+                    let next = self.operand(p, keep_unknown)?;
                     value.payload = (value.payload << p.width) | next.payload;
                     value.mask = (value.mask << p.width) | next.mask;
                 }
@@ -2639,7 +2660,7 @@ impl Eval<'_> {
             return Ok(v != 0);
         }
         Ok(crate::interpreter::logic_truth(
-            &self.expr_general(e)?,
+            &self.expr_general(e, self.backend.four_state)?,
             e.width,
         ))
     }
@@ -2864,7 +2885,7 @@ impl Eval<'_> {
                 if let Some(value) = self.word(e) {
                     self.backend.set(self.signals[*i], value);
                 } else {
-                    let value = self.expr_general(e)?;
+                    let value = self.expr_general(e, self.backend.four_state)?;
                     self.store(*i, value);
                 }
             }
