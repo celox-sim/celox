@@ -751,6 +751,9 @@ pub(super) struct ElaboratedItems {
     pub parameters: crate::ir::GeneratedParameterLiterals,
     // No retained literals distinguish a full walk from a subroutine walk.
     numeric_only: bool,
+    // An earlier walk can share these parameters if their binding did
+    // not consume any call sites. Keep the original declaration order.
+    bound: Option<Arc<Vec<Parameter>>>,
 }
 
 type NestedBlocks = HashMap<Vec<String>, HashSet<String>>;
@@ -831,9 +834,17 @@ fn items_with_literal_use(
     literal_use: LiteralUse,
     fixed: Option<&[Parameter]>,
 ) -> Result<ElaboratedItems, AnalyzerError> {
-    memo::items(tree, session, env, aliases, literal_use, |session| {
-        elaborate(tree, session, env, aliases, literal_use, fixed)
-    })
+    memo::items(
+        tree,
+        session,
+        env,
+        aliases,
+        literal_use,
+        |session, bound| {
+            let fixed = fixed.map(|v| Arc::new(v.to_vec())).or(bound);
+            elaborate(tree, session, env, aliases, literal_use, fixed)
+        },
+    )
 }
 
 /// These root items are all emitted directly by `item_job`: none can
@@ -867,16 +878,22 @@ fn elaborate(
     env: &ConstEnv,
     aliases: &TypeAliases,
     literal_use: LiteralUse,
-    fixed: Option<&[Parameter]>,
+    fixed: Option<Arc<Vec<Parameter>>>,
 ) -> Result<ElaboratedItems, AnalyzerError> {
+    let site = session.next_call_site;
     let parameters = if let Some(fixed) = fixed {
-        // The module binder already checked these declarations in order.
-        // A closed numeric initializer cannot allocate call sites. Only
-        // the generate body needs a fresh elaboration on this cache miss.
-        fixed.to_vec()
+        fixed
     } else {
-        parameters_from_scope(tree, session, aliases, env, &tree.parameter_overrides)?
+        Arc::new(parameters_from_scope(
+            tree,
+            session,
+            aliases,
+            env,
+            &tree.parameter_overrides,
+        )?)
     };
+    let bound =
+        (site == session.next_call_site && !parameters.is_empty()).then(|| parameters.clone());
     let flat = flat_without_parameters(tree);
     let needs_functions = !flat && elaboration::needs_functions(tree)?;
     // Literal bindings for numeric parameters are dropped below. When no
@@ -899,7 +916,7 @@ fn elaborate(
         imported: scope::imported(tree),
         env: env.clone().into(),
         literals: literals.into(),
-        parameters: Arc::new(parameters),
+        parameters,
         ..Scope::default()
     };
     scope.refresh_parameter_dimensions();
@@ -932,6 +949,7 @@ fn elaborate(
         items: elaborator.items.into(),
         parameters: Arc::new(elaborator.scopes),
         numeric_only,
+        bound,
     })
 }
 
