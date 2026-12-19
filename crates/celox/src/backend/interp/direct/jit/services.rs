@@ -228,6 +228,7 @@ impl Compiler<'_> {
 
     fn probe(&self) -> Compiler<'_> {
         Compiler {
+            schema: self.schema,
             functions: self.functions,
             active: Vec::new(),
             services: None,
@@ -303,7 +304,11 @@ impl Compiler<'_> {
             Stmt::Active(s) | Stmt::Blocking(s) => self.runtime_statement(s, false),
             // Probe the whole assignment. Copying unpacked elements and
             // wide buses does not require loading the RHS into one register.
-            Stmt::Assign(..) | Stmt::Store(..) | Stmt::Parallel(_) | Stmt::Loop { .. }
+            Stmt::Assign(..)
+            | Stmt::Store(..)
+            | Stmt::Parallel(_)
+            | Stmt::Loop { .. }
+            | Stmt::Emit(..)
                 if !sampling && !self.flow.sampling_call && {
                     let mut probe = self.probe();
                     probe.statement(s).is_some()

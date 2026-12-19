@@ -1981,6 +1981,132 @@ fn direct_sv_string_updates_sample_the_index_and_keep_the_current_handle() {
     }
 }
 
+#[cfg(all(hotspot_jit, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+#[test]
+fn direct_slot_end_keeps_fatal_and_procedural_deferrals_on_the_host() {
+    for (body, eligible) in [
+        ("", true),
+        (
+            "always_comb assert final (!go) else $fatal(1, \"stop\");",
+            false,
+        ),
+        (
+            "initial begin #1; assert #0 (1) $display(\"procedural\"); end",
+            false,
+        ),
+    ] {
+        let source = format!(
+            r#"`timescale 1ns/1ns
+            module Top;
+                bit go;
+                always #5 go=!go;
+                always_comb if (go) assert final (1) $display("comb");
+                {body}
+            endmodule"#
+        );
+        let sim = crate::Simulation::from_sv_sources(
+            vec![(source.as_str(), std::path::Path::new("slot_end.sv"))],
+            "Top",
+        )
+        .four_state(true)
+        .build_tiered()
+        .unwrap();
+        let program = &sim.simulator.program;
+        assert_eq!(program.direct_comb_deferrals, eligible, "{body}");
+        assert_eq!(
+            crate::scheduler::native_slot_end(program),
+            eligible,
+            "{body}"
+        );
+    }
+}
+
+#[cfg(all(hotspot_jit, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+#[test]
+fn compiled_comb_reports_flush_before_reactivation_in_the_same_slot() {
+    // Dropping enable on the second activation must also cancel reports
+    // from a branch that is no longer taken.
+    let src = r#"`timescale 1ns/1ns
+      module Top;
+        bit enable;
+        // A separate feedback component forces the mixed combinational pass.
+        wire a,b;
+        assign a = enable ? enable : (b & enable);
+        assign b = a;
+        int n=0;
+        always #5 begin
+          n=n+1;
+          enable=1;
+          #0 enable=n[0];
+        end
+        always_comb begin
+          if(b) begin
+            assert final (1) $display("final %0d",n);
+            assert #0 (1) $display("observed %0d",n);
+          end
+        end
+      endmodule"#;
+    let make = || {
+        crate::Simulation::from_sv_sources(vec![(src, std::path::Path::new("reports.sv"))], "Top")
+            .four_state(true)
+    };
+    let mut reference = make().build_interpreter().unwrap();
+    let mut sim = make().build_tiered().unwrap();
+    let text = |events: Vec<crate::RuntimeEvent>| {
+        events
+            .into_iter()
+            .map(|event| match event {
+                crate::RuntimeEvent::Display { message } => String::from_utf8(message).unwrap(),
+                other => panic!("unexpected event {other:?}"),
+            })
+            .collect::<Vec<_>>()
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    for n in 1.. {
+        let t = n * 5 + 1;
+        reference.run_until(t).unwrap();
+        sim.run_until(t).unwrap();
+        let events = if n % 2 == 1 {
+            vec![format!("observed {n}"), format!("final {n}")]
+        } else {
+            vec![]
+        };
+        assert_eq!(
+            text(reference.drain_runtime_events()),
+            events,
+            "reference at {t}"
+        );
+        assert_eq!(text(sim.drain_runtime_events()), events, "tiered at {t}");
+        if sim.scheduler_stats().compiled_slots >= 100 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?} {:?}",
+            sim.scheduler_stats(),
+            sim.hotspot_stats()
+        );
+    }
+    let before = sim.scheduler_stats();
+    let end = sim.time() + 160;
+    reference.run_until(end).unwrap();
+    sim.run_until(end).unwrap();
+    let expected = text(reference.drain_runtime_events());
+    assert_eq!(expected.len(), 32);
+    assert_eq!(text(sim.drain_runtime_events()), expected);
+    let after = sim.scheduler_stats();
+    assert_eq!(after.compiled_slots - before.compiled_slots, 32);
+    assert_eq!(after.compiled_runs - before.compiled_runs, 1);
+    let stats = sim.hotspot_stats().unwrap();
+    assert_eq!(stats.failed_entries + stats.rejected_entries, 0);
+    assert!(
+        !sim.simulator
+            .backend
+            .interp_for_test()
+            .direct_needs_services(EntryKey::Comb)
+    );
+}
+
 #[test]
 fn direct_sv_deferred_reports_follow_the_waiting_child() {
     let source = r#"`timescale 1ns/1ns

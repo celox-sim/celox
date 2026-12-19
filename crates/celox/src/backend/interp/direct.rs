@@ -336,6 +336,67 @@ struct Nba {
     string_index: Option<SignalRef>,
 }
 
+// Direct combinational procedures emit their own queue flush before
+// testing a guard. Unlike an observed SIR capture, there is no observer
+// entry for those records. Only an entirely combinational set of
+// nonfatal deferred sites can mature in the native slot-end service.
+fn direct_comb_deferrals(plan: &Plan) -> bool {
+    fn collect(stmt: &Stmt, pending: &mut crate::HashSet<usize>) {
+        match stmt {
+            Stmt::Emit(site, _) => {
+                pending.remove(site);
+            }
+            Stmt::OnChange(_, body, _) | Stmt::Block(body) | Stmt::Call(body) => {
+                for s in body {
+                    collect(s, pending);
+                }
+            }
+            Stmt::If(_, yes, no) => {
+                for s in yes.iter().chain(no) {
+                    collect(s, pending);
+                }
+            }
+            Stmt::Loop { body, step, .. } => {
+                for s in body.iter().chain(step) {
+                    collect(s, pending);
+                }
+            }
+            Stmt::Active(s) | Stmt::Blocking(s) => collect(s, pending),
+            _ => {}
+        }
+    }
+    let mut pending = crate::HashSet::default();
+    for (i, site) in plan.sites.iter().enumerate() {
+        let Some(deferred) = site.deferred else {
+            continue;
+        };
+        if site.kind.is_fatal()
+            || !matches!(
+                deferred,
+                celox_design::DeferredSite::FlushPoint | celox_design::DeferredSite::Action { .. }
+            )
+        {
+            return false;
+        }
+        pending.insert(i);
+    }
+    if pending.is_empty()
+        || plan
+            .processes
+            .iter()
+            .any(|p| p.assertion || p.program.is_some())
+    {
+        return false;
+    }
+    for s in &plan.comb {
+        collect(s, &mut pending);
+        if pending.is_empty() {
+            return true;
+        }
+    }
+    false
+}
+
 // A single writer to an unobserved internal variable can stage its NBA
 // inline. A port or a second writer requires ordered publication. Include
 // combinational readers since they may feed a wait or a clock.
@@ -494,6 +555,7 @@ impl InterpBackend {
         _tiered: bool,
     ) -> Result<(Self, RuntimeProgram), SimulatorError> {
         frame::fold_initializers(&mut plan);
+        let direct_comb_deferrals = _tiered && direct_comb_deferrals(&plan);
         let forwarded = if plan.comb.len() >= 64
             && !record_waveforms
             && options.dead_store_policy == crate::DeadStorePolicy::PreserveTopPorts
@@ -1103,6 +1165,7 @@ impl InterpBackend {
                 .program
                 .map(|program| program.with_random_seed_option(plan.testbench_random_seed)),
             activation_sites: Vec::new(),
+            direct_comb_deferrals,
         };
         let mode = if record_waveforms {
             MemoryLayoutMode::Packed

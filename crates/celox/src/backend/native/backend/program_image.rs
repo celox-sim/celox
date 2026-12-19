@@ -343,6 +343,7 @@ impl NativeProgramImage {
             design: self.design.clone(),
             rtl_accesses: self.runtime_schema.rtl_accesses.iter().copied().collect(),
             activation_sites: self.runtime_schema.activation_sites.clone(),
+            direct_comb_deferrals: false,
             runtime_schema: RuntimeSchema {
                 runtime_errors: self.runtime_schema.runtime_errors.clone(),
                 runtime_event_sites: self.runtime_schema.runtime_event_sites.clone(),
