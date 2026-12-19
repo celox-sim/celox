@@ -154,6 +154,9 @@ pub fn compile(ops: &[Operation], to: usize, bytes: usize, size: usize) -> Optio
 /// Compile an assignment with the destination's physical representation.
 /// Truncate both words to the physical destination before packing.
 pub fn compile_to(ops: &[Operation], output: Output, size: usize) -> Option<JitCode> {
+    // Scalar reads and writes use signed disp32. A larger state does
+    // not change the encodable prefix or the extent of this entry.
+    let size = size.min(i32::MAX as usize);
     if !output.within(size) || !valid(ops, size) {
         return None;
     }
