@@ -1,0 +1,6 @@
+Revision history for #6216:
+
+rev 2 (content) 2026-12-19 09:12 UTC — Sync Wasmtime 51.0.2 after the advisories check and preserve direct projection validation added in #6363
+rev 1 (initial) 2026-12-19 09:12 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6216,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"f75b7c55f26e089383008acb70a1778ae1b80052","timestamp_iso":"2026-12-19T09:12:08Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"f75b7c55f26e089383008acb70a1778ae1b80052","new_sha":"56fd95ffb5bc417e7fc3ebb564a4866e989da6f1","timestamp_iso":"2026-12-19T09:12:08Z","reason":"Sync Wasmtime 51.0.2 after the advisories check and preserve direct projection validation added in #6363","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/f75b7c55f26e089383008acb70a1778ae1b80052...56fd95ffb5bc417e7fc3ebb564a4866e989da6f1"}]} -->
