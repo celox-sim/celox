@@ -225,8 +225,7 @@ impl Eval<'_> {
             && self.signals[dest].width == expr.width
             && args.first().is_some_and(|arg| {
                 matches!(arg.op,Op::Read(i) if i==dest) && arg.width == expr.width
-            })
-            && args[1..].iter().all(comb_cache::pure);
+            });
         if let Some(value) = self.load_memory(load, args, in_place.then_some(dest))? {
             self.store(dest, value);
         }
@@ -264,16 +263,17 @@ impl Eval<'_> {
             celox_design::MemoryFileAddressing::Offset { .. } => None,
             _ => return Err(SimulatorErrorCode::InternalError),
         };
+        // A dynamic filename is evaluated before sampling the destination.
+        // Its conversion to a string cannot invalidate that sample. Only
+        // the bounds run between the read and the write of the array.
+        let indices = &args[1 + usize::from(dynamic)..];
+        let dest = dest.filter(|_| indices.iter().all(comb_cache::pure));
         let mut result = if dest.is_some() {
             None
         } else {
             Some(self.expr(&args[0])?)
         };
-        for (address, arg) in bounds
-            .into_iter()
-            .flatten()
-            .zip(&args[1 + usize::from(dynamic)..])
-        {
+        for (address, arg) in bounds.into_iter().flatten().zip(indices) {
             let bits = self.expr(arg)?;
             if !bits.mask.is_zero() {
                 return Err(SimulatorErrorCode::Runtime {
@@ -659,5 +659,44 @@ fn memory_runs_preserve_gaps_masks_and_file_order() {
         }
         merge_memory_runs(&mut actual, &runs);
         assert_eq!(actual, expected, "word width {width}");
+    }
+}
+
+#[test]
+fn packed_file_names_and_runtime_bounds_preserve_untouched_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("image.hex");
+    std::fs::write(&path, "3a\n4f\n").unwrap();
+    let source = format!(
+        r#"module Top(output wire [31:0] q);
+        timeunit 1ps; timeprecision 1ps;
+        logic [7:0] mem [0:3];
+        logic [4095:0] filename;
+        int first;
+        assign q = {{mem[3], mem[2], mem[1], mem[0]}};
+        initial begin
+            filename="{}";
+            first = 1;
+            mem[0]=8'h11;
+            mem[3]=8'h22;
+            #2;
+            $readmemh(filename, mem, first, first+1);
+        end
+    endmodule"#,
+        path.to_string_lossy().replace('\\', "/")
+    );
+    for four in [false, true] {
+        let mut sim = crate::Simulation::from_sv_sources(
+            vec![(source.as_str(), std::path::Path::new("packed-path.sv"))],
+            "Top",
+        )
+        .four_state(four)
+        .build_interpreter()
+        .unwrap();
+        sim.run_until(3).unwrap();
+        assert_eq!(
+            sim.get_four_state(sim.signal("q")),
+            (0x224f3a11u32.into(), 0u8.into())
+        );
     }
 }
