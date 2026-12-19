@@ -100,28 +100,28 @@ pub(super) struct Activity {
 }
 
 impl Activity {
-    pub(super) fn new(p: &Program) -> Self {
+    pub(super) fn new(kernels: &[Kernel], signals: &[SignalRef], observer: &Observer) -> Self {
         let mut activity = Self::default();
         // The runtime indexes shared waits starting at eight processes.
         // Even within one word, marking only the affected listeners avoids
         // comparing every sampled input between consecutive writes.
-        if p.kernels.len() < 8 {
+        if kernels.len() < 8 {
             return activity;
         }
-        for (process, kernel) in p.kernels.iter().enumerate() {
+        for (process, kernel) in kernels.iter().enumerate() {
             let sites = &kernel.process.waits;
             let selective = matches!(sites.as_slice(), [site] if (4..=64).contains(&site.len()));
             let inputs = if selective {
-                sampled_inputs(kernel, &p.signals)
+                sampled_inputs(kernel, signals)
             } else {
                 Vec::new()
             };
             for (index, &(signal, kind)) in sites.iter().flatten().enumerate() {
                 let term = if selective { 1u64 << index } else { 0 };
-                let (start, len) = extent(p.signals[signal]);
+                let (start, len) = extent(signals[signal]);
                 let watch =
                     if let Some(&(_, source)) = inputs.iter().find(|(slot, _)| *slot == signal) {
-                        let (offset, size) = extent(p.signals[source]);
+                        let (offset, size) = extent(signals[source]);
                         activity.ranges.push(Range {
                             watch: Watch::Operand,
                             start: offset,
@@ -142,7 +142,7 @@ impl Activity {
                     term,
                     through: 0,
                 });
-                if let Some(c) = p.observer.counters(signal).and_then(|c| c.counter(kind)) {
+                if let Some(c) = observer.counters(signal).and_then(|c| c.counter(kind)) {
                     activity.ranges.push(Range {
                         watch: Watch::Signal,
                         start: c.offset,
@@ -168,19 +168,16 @@ impl Activity {
             high = high.max(r.end);
             r.through = high;
         }
-        activity.process_words = p.kernels.len().div_ceil(64);
-        activity.pending = vec![u64::MAX; activity.process_words + p.kernels.len()];
-        let mut writes = Vec::new();
-        for stmt in p.comb.iter() {
-            writes.clear();
-            let readers = if comb_statement(stmt, &mut writes).is_some() {
-                activity.bind(writes.iter().map(|&i| p.signals[i]))
-            } else {
-                Readers::ALL
-            };
-            activity.drivers.push(readers);
-        }
+        activity.process_words = kernels.len().div_ceil(64);
+        activity.pending = vec![u64::MAX; activity.process_words + kernels.len()];
         activity
+    }
+
+    pub(super) fn bind_driver(&mut self, outputs: Option<impl Iterator<Item = SignalRef>>) {
+        if !self.ranges.is_empty() {
+            let readers = outputs.map_or(Readers::ALL, |writes| self.bind(writes));
+            self.drivers.push(readers);
+        }
     }
 
     pub(super) fn overlapping(&self, offset: usize, len: usize) -> std::ops::Range<usize> {
