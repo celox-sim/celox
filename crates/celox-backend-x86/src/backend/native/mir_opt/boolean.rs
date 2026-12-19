@@ -2,6 +2,67 @@
 
 use super::*;
 
+#[derive(Clone, Copy)]
+enum User {
+    Unused,
+    One(Option<VReg>),
+    Multiple,
+}
+impl User {
+    fn record(&mut self, user: Option<VReg>) {
+        *self = match *self {
+            Self::Unused => Self::One(user),
+            Self::One(_) | Self::Multiple => Self::Multiple,
+        };
+    }
+}
+
+// Boolean folds read the original definition of every operand. Stage
+// just the sites that change so definitions can borrow the instructions
+// and unaffected blocks keep their storage.
+#[derive(Default)]
+struct Rewrites {
+    // Block, instruction, start of the replacement, in traversal order.
+    sites: Vec<(usize, usize, usize)>,
+    instructions: Vec<MInst>,
+}
+
+impl Rewrites {
+    fn at(&mut self, block: usize, instruction: usize) -> &mut Vec<MInst> {
+        self.sites
+            .push((block, instruction, self.instructions.len()));
+        &mut self.instructions
+    }
+
+    fn apply(self, blocks: &mut [MBlock]) {
+        let mut sites = self.sites.into_iter().peekable();
+        let count = self.instructions.len();
+        let mut code = self.instructions.into_iter();
+        for (index, block) in blocks.iter_mut().enumerate() {
+            let Some(&(next, _, _)) = sites.peek() else {
+                break;
+            };
+            if index != next {
+                continue;
+            }
+            let original = std::mem::take(&mut block.insts);
+            block.insts.reserve(original.len());
+            for (pc, inst) in original.into_iter().enumerate() {
+                if let Some(&(b, pos, start)) = sites.peek()
+                    && (b, pos) == (index, pc)
+                {
+                    sites.next();
+                    let end = sites.peek().map_or(count, |site| site.2);
+                    block.insts.extend(code.by_ref().take(end - start));
+                } else {
+                    block.push(inst);
+                }
+            }
+        }
+        debug_assert!(sites.next().is_none() && code.next().is_none());
+    }
+}
+
 /// An OR tree observed only by zero tests needs a nonzero witness for each
 /// inequality. Carry each differing bit to the branch instead of normalizing
 /// every leaf separately with SETNE and MOVZX.
@@ -98,20 +159,6 @@ pub(super) fn balance_private_bitwise_trees(func: &mut MFunction) {
     enum Definition {
         Binary(Operation, VReg, VReg),
         Not(VReg),
-    }
-    #[derive(Clone, Copy)]
-    enum User {
-        Unused,
-        One(Option<VReg>),
-        Multiple,
-    }
-    impl User {
-        fn record(&mut self, user: Option<VReg>) {
-            *self = match *self {
-                Self::Unused => Self::One(user),
-                Self::One(_) | Self::Multiple => Self::Multiple,
-            };
-        }
     }
     fn operands(inst: &MInst) -> Option<(Operation, VReg, VReg)> {
         let (and, word32, lhs, rhs) = match *inst {
@@ -300,7 +347,7 @@ pub(super) fn fold_inverted_conjunctions(func: &mut MFunction) {
         }
         for inst in &block.insts {
             if let Some(dst) = inst.def() {
-                definitions[dst.0 as usize] = Some(inst.clone());
+                definitions[dst.0 as usize] = Some(inst);
             }
             for source in inst.uses() {
                 uses[source.0 as usize] += 1;
@@ -308,10 +355,10 @@ pub(super) fn fold_inverted_conjunctions(func: &mut MFunction) {
         }
     }
     let is_boolean = |value: VReg| zeros[value.0 as usize] & !1 == !1;
-    for block in &mut func.blocks {
-        let original = std::mem::take(&mut block.insts);
-        for mut inst in original {
-            if let MInst::And { dst, lhs, rhs } | MInst::And32 { dst, lhs, rhs } = inst {
+    let mut edits = Rewrites::default();
+    for (index, block) in func.blocks.iter().enumerate() {
+        for (pc, inst) in block.insts.iter().enumerate() {
+            if let MInst::And { dst, lhs, rhs } | MInst::And32 { dst, lhs, rhs } = *inst {
                 for (comparison, other) in [(lhs, rhs), (rhs, lhs)] {
                     if uses[comparison.0 as usize] != 1 || !is_boolean(other) {
                         continue;
@@ -322,26 +369,27 @@ pub(super) fn fold_inverted_conjunctions(func: &mut MFunction) {
                         kind: CmpKind::Eq,
                         ..
                     }) = definitions[comparison.0 as usize]
-                        && is_boolean(condition)
+                        && is_boolean(*condition)
                     {
                         let inverted = func.vregs.alloc();
                         func.spill_descs.push(SpillDesc::transient());
+                        let block = edits.at(index, pc);
                         block.push(MInst::BitNot {
                             dst: inverted,
-                            src: condition,
+                            src: *condition,
                         });
-                        inst = MInst::And32 {
+                        block.push(MInst::And32 {
                             dst,
                             lhs: inverted,
                             rhs: other,
-                        };
+                        });
                         break;
                     }
                 }
             }
-            block.push(inst);
         }
     }
+    edits.apply(&mut func.blocks);
 }
 
 /// Recover a scalar choice from `b ^ ((a ^ b) & -condition)`. The mask may
@@ -352,23 +400,22 @@ pub(super) fn fold_masked_selects(func: &mut MFunction) {
     for block in &func.blocks {
         for inst in &block.insts {
             if let Some(dst) = inst.def() {
-                definitions[dst.0 as usize] = Some(inst.clone());
+                definitions[dst.0 as usize] = Some(inst);
             }
         }
     }
-    let definition = |value: VReg| definitions[value.0 as usize].as_ref();
+    let definition = |value: VReg| definitions[value.0 as usize];
     let constant = |value: VReg| match definition(value) {
         Some(MInst::LoadImm { value, .. }) => Some(*value),
         _ => None,
     };
-    for block in &mut func.blocks {
-        let original = std::mem::take(&mut block.insts);
-        for inst in original {
-            let (dst, lhs, rhs, word32) = match inst {
+    let mut edits = Rewrites::default();
+    for (index, block) in func.blocks.iter().enumerate() {
+        for (pc, inst) in block.insts.iter().enumerate() {
+            let (dst, lhs, rhs, word32) = match *inst {
                 MInst::Xor { dst, lhs, rhs } => (dst, lhs, rhs, false),
                 MInst::Xor32 { dst, lhs, rhs } => (dst, lhs, rhs, true),
                 _ => {
-                    block.push(inst);
                     continue;
                 }
             };
@@ -449,6 +496,7 @@ pub(super) fn fold_masked_selects(func: &mut MFunction) {
                 }
             }
             if let Some((cond, true_val, false_val)) = replacement {
+                let block = edits.at(index, pc);
                 let result = if word32 {
                     let value = func.vregs.alloc();
                     func.spill_descs.push(SpillDesc::transient());
@@ -465,14 +513,13 @@ pub(super) fn fold_masked_selects(func: &mut MFunction) {
                 if word32 {
                     block.push(MInst::Mov32 { dst, src: result });
                 }
-            } else {
-                block.push(inst);
             }
         }
     }
+    edits.apply(&mut func.blocks);
 }
 
-fn tested_bits(mut value: VReg, definitions: &[Option<MInst>]) -> (VReg, u64) {
+fn tested_bits(mut value: VReg, definitions: &[Option<&MInst>]) -> (VReg, u64) {
     let mut mask = u64::MAX;
     loop {
         match &definitions[value.0 as usize] {
@@ -492,7 +539,7 @@ fn tested_bits(mut value: VReg, definitions: &[Option<MInst>]) -> (VReg, u64) {
                             if let Some(MInst::LoadImm { value, .. }) =
                                 definitions[constant.0 as usize]
                             {
-                                Some((source, value))
+                                Some((source, *value))
                             } else {
                                 None
                             }
@@ -526,19 +573,19 @@ fn tested_bits(mut value: VReg, definitions: &[Option<MInst>]) -> (VReg, u64) {
 
 pub(super) fn fold_zero_conjunctions(func: &mut MFunction) {
     let mut definitions = vec![None; func.vregs.count() as usize];
-    let mut users = vec![Vec::new(); func.vregs.count() as usize];
+    let mut users = vec![User::Unused; func.vregs.count() as usize];
     for block in &func.blocks {
         for phi in &block.phis {
             for &(_, value) in &phi.sources {
-                users[value.0 as usize].push(None);
+                users[value.0 as usize].record(None);
             }
         }
         for inst in &block.insts {
             if let Some(dst) = inst.def() {
-                definitions[dst.0 as usize] = Some(inst.clone());
+                definitions[dst.0 as usize] = Some(inst);
             }
             for value in inst.uses() {
-                users[value.0 as usize].push(inst.def());
+                users[value.0 as usize].record(inst.def());
             }
         }
     }
@@ -546,30 +593,27 @@ pub(super) fn fold_zero_conjunctions(func: &mut MFunction) {
         Some(MInst::And { lhs, rhs, .. } | MInst::And32 { lhs, rhs, .. }) => Some((*lhs, *rhs)),
         _ => None,
     };
-    for block in &mut func.blocks {
-        let original = std::mem::take(&mut block.insts);
-        for inst in original {
+    let mut edits = Rewrites::default();
+    for (index, block) in func.blocks.iter().enumerate() {
+        for (pc, inst) in block.insts.iter().enumerate() {
             let Some(dst) = inst.def() else {
-                block.push(inst);
                 continue;
             };
             let Some((lhs, rhs)) = and_operands(dst) else {
-                block.push(inst);
                 continue;
             };
             // Visit only roots of private AND trees. Shared subtrees remain
             // leaves, bounding the total walk by the original instruction count.
-            if let [Some(user)] = users[dst.0 as usize].as_slice()
-                && and_operands(*user).is_some()
+            if let User::One(Some(user)) = users[dst.0 as usize]
+                && and_operands(user).is_some()
             {
-                block.push(inst);
                 continue;
             }
             let mut stack = vec![rhs, lhs];
             let mut tested = Vec::new();
             let mut other = Vec::new();
             while let Some(value) = stack.pop() {
-                if users[value.0 as usize].len() == 1 {
+                if matches!(users[value.0 as usize], User::One(_)) {
                     if let Some((lhs, rhs)) = and_operands(value) {
                         stack.extend([rhs, lhs]);
                         continue;
@@ -581,16 +625,16 @@ pub(super) fn fold_zero_conjunctions(func: &mut MFunction) {
                         ..
                     }) = definitions[value.0 as usize]
                     {
-                        tested.push(lhs);
+                        tested.push(*lhs);
                         continue;
                     }
                 }
                 other.push(value);
             }
             if tested.len() < 2 {
-                block.push(inst);
                 continue;
             }
+            let block = edits.at(index, pc);
             let mut groups = Vec::<(VReg, u64)>::new();
             let mut group_indices = HashMap::<VReg, usize>::default();
             for value in tested {
@@ -683,6 +727,7 @@ pub(super) fn fold_zero_conjunctions(func: &mut MFunction) {
             }
         }
     }
+    edits.apply(&mut func.blocks);
 }
 
 #[cfg(test)]
