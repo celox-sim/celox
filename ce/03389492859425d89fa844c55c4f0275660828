@@ -1,3 +1,6 @@
-Preserve enum identity for type arguments shared by sibling children and for nested specializations of the same module.
+Revision history for #6461:
 
-Handle hierarchical selections of enum fields inside unpacked struct containers and protect declaration-scope member widths after review.
+rev 2 (content) 2026-12-19 17:56 UTC — Preserve enum identity for type arguments shared by sibling children and for nested specializations of the same module.  Handle hierarchical selections of enum fields inside unpacked struct containers and protect declaration-scope member widths after review.
+rev 1 (initial) 2026-12-19 17:56 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6461,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"9f0ee109a7599c1f1f1c8542290c3115cb831e91","timestamp_iso":"2026-12-19T17:56:36Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"9f0ee109a7599c1f1f1c8542290c3115cb831e91","new_sha":"ce03389492859425d89fa844c55c4f0275660828","timestamp_iso":"2026-12-19T17:56:36Z","reason":"Preserve enum identity for type arguments shared by sibling children and for nested specializations of the same module.\n\nHandle hierarchical selections of enum fields inside unpacked struct containers and protect declaration-scope member widths after review.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/9f0ee109a7599c1f1f1c8542290c3115cb831e91...ce03389492859425d89fa844c55c4f0275660828"}]} -->
