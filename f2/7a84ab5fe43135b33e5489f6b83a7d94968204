@@ -1,0 +1,1 @@
+Stack sync after #6316 moved the queued wire fix locally. Preserve the queued commit and sync the remaining arithmetic change after #6322 lands.
