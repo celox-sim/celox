@@ -6,6 +6,56 @@ mod test_utils;
 
 all_backends! {
 
+    // Check the payload as well as the mask. With a false integer
+    // comparison, setting only the mask would encode Z instead of X.
+    fn wide_relations_produce_x_for_either_unknown_operand(sim) {
+        @omit_veryl;
+        @build Simulator::builder(r#"
+module Top (
+    a: input logic<66>,
+    b: input logic<66>,
+    lt: output logic,
+    ge: output logic,
+    sa: input signed logic<130>,
+    sb: input signed logic<130>,
+    gt: output logic,
+    le: output logic,
+) {
+    assign lt = a <: b;
+    assign ge = a >= b;
+    assign gt = sa >: sb;
+    assign le = sa <= sb;
+}
+"#, "Top").four_state(true);
+
+        for (left, right, first, second, high) in [
+            ("a", "b", "lt", "ge", 65usize),
+            ("sa", "sb", "gt", "le", 129),
+        ] {
+            let lhs = sim.signal(left);
+            let rhs = sim.signal(right);
+            let zero = BigUint::from(0u8);
+            let one = BigUint::from(1u8);
+            for index in [0, 64, high] {
+                let bit = &one << index;
+                for (value, mask) in [(&zero, &zero), (&zero, &bit), (&bit, &bit)] {
+                    for swap in [false, true] {
+                        let (a, b) = if swap { (rhs, lhs) } else { (lhs, rhs) };
+                        sim.modify(|io| {
+                            io.set_four_state(a, value.clone(), mask.clone());
+                            io.set_four_state(b, zero.clone(), zero.clone());
+                        }).unwrap();
+                        for (out, known) in [(first, &zero), (second, &one)] {
+                            let expected = if mask == &zero { (known, &zero) } else { (&one, &one) };
+                            let (v, m) = sim.get_four_state(sim.signal(out));
+                            assert_eq!((&v, &m), expected, "{out} bit={index} value={value} mask={mask} swap={swap}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn ff_assert_uses_procedural_four_state_truth(sim) {
         @omit_veryl;
         @build Simulator::builder(r#"
