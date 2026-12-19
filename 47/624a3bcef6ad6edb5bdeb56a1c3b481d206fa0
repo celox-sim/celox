@@ -1,0 +1,1 @@
+Count a combinational process once during elaboration even when both its imperative and symbolic forms are available. Regression found in the full Yosys run.
