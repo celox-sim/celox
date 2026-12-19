@@ -62,9 +62,20 @@ pub(super) fn bit_interval(access: BitAccess) -> Option<(usize, usize)> {
     ))
 }
 
-pub(super) fn build_logic_path_memory_ssa<Addr>(
+/// Check overlapping definitions after all instance and package bindings
+/// have been resolved. A feedback path does not itself violate this rule.
+pub fn validate_logic_path_drivers<Addr>(
     input: &[LogicPath<Addr>],
-) -> Result<LogicPathMemorySsa, SchedulerError<Addr>>
+) -> Result<(), SchedulerError<Addr>>
+where
+    Addr: Copy + Ord + Hash + Eq + Display + Debug,
+{
+    logic_path_definitions(input).map(drop)
+}
+
+fn logic_path_definitions<Addr>(
+    input: &[LogicPath<Addr>],
+) -> Result<DisjointIntervalMap<Addr, usize>, SchedulerError<Addr>>
 where
     Addr: Copy + Ord + Hash + Eq + Display + Debug,
 {
@@ -95,6 +106,16 @@ where
         }
     };
 
+    Ok(definitions)
+}
+
+pub(super) fn build_logic_path_memory_ssa<Addr>(
+    input: &[LogicPath<Addr>],
+) -> Result<LogicPathMemorySsa, SchedulerError<Addr>>
+where
+    Addr: Copy + Ord + Hash + Eq + Display + Debug,
+{
+    let definitions = logic_path_definitions(input)?;
     let mut dependencies = LogicPathEdges::new(input.len());
     let mut values = LogicPathEdges::new(input.len());
     for (user, path) in input.iter().enumerate() {

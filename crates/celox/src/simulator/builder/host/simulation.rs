@@ -315,6 +315,53 @@ impl<'a> SimulatorBuilder<'a, crate::Simulation> {
         Ok(simulation)
     }
 
+    /// Check a pure SystemVerilog design through elaboration, including
+    /// parameter overrides, all selected roots and the diagnostic policy.
+    /// Does not schedule the design, link DPI imports or run initializers.
+    pub fn check_sv_elaboration(self) -> Result<Vec<CompilationWarning>, SimulatorError> {
+        if !self.sources.is_empty()
+            || self.sv_sources.is_empty()
+            || self.frontend_artifact.is_some()
+        {
+            return Err(crate::CodegenError::message(
+                "SystemVerilog elaboration requires pure SystemVerilog sources",
+            )
+            .into());
+        }
+        let options = &self.options;
+        let top = match options.top_level_modules.as_slice() {
+            [one] => one.as_str(),
+            _ => self.top,
+        };
+        let (_, mut warnings) = lower_sv(
+            &self.sv_sources,
+            top,
+            &[],
+            &[],
+            options.four_state,
+            &options.trace,
+            None,
+            self.metadata,
+            self.clock_type,
+            self.reset_type,
+            &self.param_overrides,
+            &options.optimize_options,
+            &options.diagnostics,
+            &options.diagnostic_policy,
+            options.sv_timescale,
+            options.legacy_empty_reductions,
+            crate::backend::memory_layout::MemoryLayoutMode::ElementStrided,
+            options.allow_inferred_latches,
+            &options.signal_access.force_signals,
+            &self.sv_param_literals,
+            &options.top_level_modules,
+            None,
+        )
+        .map_err(|error| error.apply_diagnostic_policy(&options.diagnostic_policy))?;
+        options.diagnostic_policy.apply(&mut warnings)?;
+        Ok(warnings)
+    }
+
     /// Compiles the design up to the scheduler plan, as [`Self::build`]
     /// does, but generates no code, and reports the plan: per process
     /// kernel where it comes from, whether the compiled scheduler runs it

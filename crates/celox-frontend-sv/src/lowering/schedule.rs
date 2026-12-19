@@ -320,6 +320,52 @@ pub fn lower_sources(
     force_signals: &[String],
     interpretation: Interpretation,
 ) -> Result<Lowered<ScheduledRtlOutput>, FrontendError> {
+    elaborate_sources(
+        sources,
+        top,
+        parameter_overrides,
+        ignored_loops,
+        true_loops,
+        four_state,
+        parallel,
+        trace_options,
+        trace,
+        allow_inferred_latches,
+        warnings,
+        analysis_options,
+        force_signals,
+        Some(interpretation),
+    )
+    .map(|program| program.expect("execution requested"))
+}
+
+/// Elaborate the selected design through hierarchy, connection and driver
+/// validation (IEEE 1800-2023 3.12). With no execution request the result is
+/// `None`. Otherwise continue to the requested scheduler or interpreter.
+#[allow(clippy::too_many_arguments)]
+pub fn elaborate_sources(
+    sources: &[(&str, &Path)],
+    top: &str,
+    parameter_overrides: &[(String, sv::ir::ConstExpr)],
+    ignored_loops: &[(
+        (Vec<(String, usize)>, Vec<String>),
+        (Vec<(String, usize)>, Vec<String>),
+    )],
+    true_loops: &[(
+        (Vec<(String, usize)>, Vec<String>),
+        (Vec<(String, usize)>, Vec<String>),
+        usize,
+    )],
+    four_state: bool,
+    parallel: impl Fn() -> celox_frontend_core::ParallelScheduleOptions,
+    trace_options: &FrontendTraceOptions,
+    trace: Option<&mut FrontendTrace>,
+    allow_inferred_latches: bool,
+    warnings: &mut Vec<crate::FrontendWarning>,
+    analysis_options: sv::AnalysisOptions,
+    force_signals: &[String],
+    execution: Option<Interpretation>,
+) -> Result<Option<Lowered<ScheduledRtlOutput>>, FrontendError> {
     let mut found = Vec::new();
     let mut trace = trace;
     // The scan of the constant calls of the sources does not see the
@@ -351,7 +397,7 @@ pub fn lower_sources(
         &mut found,
         analysis_options,
         force_signals,
-        interpretation,
+        execution,
     );
     // The analysis lowers for constant evaluation only the functions the
     // scan of the sources finds constant expressions may call. Were a
@@ -378,7 +424,7 @@ pub fn lower_sources(
             &mut retried,
             retry_options,
             force_signals,
-            interpretation,
+            execution,
         );
         if scheduled.is_ok() {
             retried.push((
@@ -415,8 +461,9 @@ fn schedule_sources_collecting(
     warnings: &mut Vec<crate::warning::PendingWarning>,
     analysis_options: sv::AnalysisOptions,
     force_signals: &[String],
-    interpretation: Interpretation,
-) -> Result<Lowered<ScheduledRtlOutput>, FrontendError> {
+    execution: Option<Interpretation>,
+) -> Result<Option<Lowered<ScheduledRtlOutput>>, FrontendError> {
+    let interpretation = execution.unwrap_or(Interpretation::Disabled);
     let frontend_timing = trace_options.phase_timing;
     let mut checkpoint = std::time::Instant::now();
     macro_rules! checkpoint {
@@ -480,7 +527,7 @@ fn schedule_sources_collecting(
             if frontend_timing {
                 tracing::debug!("[sv-frontend] flat module: {:?}", checkpoint.elapsed());
             }
-            return Ok(Lowered::Direct(Box::new(plan)));
+            return Ok(Some(Lowered::Direct(Box::new(plan))));
         }
         Some(parsed)
     } else {
@@ -1248,7 +1295,7 @@ fn schedule_sources_collecting(
         plan.precision =
             celox_design::TimePrecision::try_from(base.packages.global_time_precision())
                 .map_err(|e| sv::AnalyzerError::Unsupported(e.to_string()))?;
-        return Ok(Lowered::Direct(Box::new(plan)));
+        return Ok(Some(Lowered::Direct(Box::new(plan))));
     }
     // A failed direct binding still needs the port and driver diagnostics.
     // In containers, discovering the CPU quota can require walking cgroups.
@@ -1368,8 +1415,15 @@ fn schedule_sources_collecting(
                 let base = analyzed
                     .get(&key.name)
                     .ok_or_else(|| unsupported_sv_instance(key.name.clone()))?;
-                let level_lists = LevelLists::Lowered {
-                    demoted: level_lists,
+                // An ordinary always procedure may share variables with
+                // other procedures (6.5). Turning it into a combinational
+                // definition is an execution optimization.
+                let level_lists = if execution.is_some() {
+                    LevelLists::Lowered {
+                        demoted: level_lists,
+                    }
+                } else {
+                    LevelLists::Processes
                 };
                 // Move out the discovery result: final lowering owns its source
                 // module, so keeping another complete IR through retries is needless.
@@ -1770,6 +1824,16 @@ fn schedule_sources_collecting(
         checkpoint!("packages");
         drop(package_states);
         drop(std::mem::take(&mut lowered_modules));
+        if execution.is_none() {
+            celox_frontend_core::symbolic::assembly::check_symbolic_rtl(
+                symbolic,
+                four_state,
+                parallel,
+                trace_options,
+                trace,
+            )?;
+            return Ok(None);
+        }
         let mut loop_members = Vec::new();
         let scheduled =
             celox_frontend_core::symbolic::assembly::schedule_symbolic_rtl_reporting_loops(
@@ -1818,7 +1882,7 @@ fn schedule_sources_collecting(
                         }
                     }
                 }
-                return Ok(Lowered::Scheduled(scheduled));
+                return Ok(Some(Lowered::Scheduled(scheduled)));
             }
             Err(error) => error,
         };
