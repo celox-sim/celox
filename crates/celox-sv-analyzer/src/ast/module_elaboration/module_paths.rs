@@ -129,16 +129,67 @@ pub(super) fn collect(
                 .iter()
                 .any(|a| a.lhs.name() == destination)
         });
-        let Some((index, driver)) = drivers.next() else {
-            return Err(unsupported(
-                "module path destination without a direct continuous driver",
-            ));
-        };
+        let direct = drivers.next();
         if drivers.next().is_some() {
             return Err(unsupported(
                 "module path destination with multiple drivers or a net delay",
             ));
         }
+        // Hierarchy link directions are established later. A connected port
+        // could act as an additional driver of the path destination.
+        if instances
+            .iter()
+            .flat_map(|instance| &instance.port_connections)
+            .any(|c| {
+                let mut connected = false;
+                let mut consider = |expr: &Expr| {
+                    procedural_assigns::reads(expr, &mut |name| connected |= name == destination);
+                };
+                if let Some(actual) = c.actual_expr() {
+                    consider(actual);
+                }
+                if let Some(pattern) = c.bound_pattern() {
+                    pattern.expressions(&mut consider);
+                }
+                connected
+            })
+        {
+            return Err(unsupported(
+                "module path destination in an instance connection",
+            ));
+        }
+        for body in initial
+            .iter()
+            .map(|p| &p.body)
+            .chain(ff.iter().map(|p| &p.body))
+            .chain(
+                processes
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| Some(*i) != direct.map(|(index, _)| index))
+                    .map(|(_, p)| &p.body),
+            )
+        {
+            let mut writes = false;
+            for stmt in body {
+                stmt.visit(
+                    &mut |_| {},
+                    &mut |lhs| writes |= lhs.name() == destination,
+                    &mut |_| {},
+                );
+            }
+            if writes || procedural_forces::assigns(body, destination, subroutines, false) {
+                return Err(unsupported(
+                    "module path destination with a procedural or additional driver",
+                ));
+            }
+        }
+        let Some((index, driver)) = direct else {
+            // No instance, procedural or continuous driver can change
+            // this output. A specify path delays transitions, it never
+            // generates one (30.4, 30.5.3).
+            continue;
+        };
         let [
             Stmt::Assign {
                 lhs: LValue::Ident(name),
@@ -178,55 +229,6 @@ pub(super) fn collect(
                 "module path output driver with inputs outside its declared paths or a function call",
             ));
         }
-        // Hierarchy link directions are established later. A connected port
-        // could act as an additional driver of the path destination.
-        if instances
-            .iter()
-            .flat_map(|instance| &instance.port_connections)
-            .any(|c| {
-                let mut connected = false;
-                let mut consider = |expr: &Expr| {
-                    procedural_assigns::reads(expr, &mut |name| connected |= name == destination);
-                };
-                if let Some(actual) = c.actual_expr() {
-                    consider(actual);
-                }
-                if let Some(pattern) = c.bound_pattern() {
-                    pattern.expressions(&mut consider);
-                }
-                connected
-            })
-        {
-            return Err(unsupported(
-                "module path destination in an instance connection",
-            ));
-        }
-        for body in initial
-            .iter()
-            .map(|p| &p.body)
-            .chain(ff.iter().map(|p| &p.body))
-            .chain(
-                processes
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| *i != index)
-                    .map(|(_, p)| &p.body),
-            )
-        {
-            let mut writes = false;
-            for stmt in body {
-                stmt.visit(
-                    &mut |_| {},
-                    &mut |lhs| writes |= lhs.name() == destination,
-                    &mut |_| {},
-                );
-            }
-            if writes || procedural_forces::assigns(body, destination, subroutines, false) {
-                return Err(unsupported(
-                    "module path destination with a procedural or additional driver",
-                ));
-            }
-        }
         by_driver.insert(index, ticks);
     }
     Ok(by_driver)
@@ -254,15 +256,13 @@ fn choices(source: &str, destination: &str, groups: Vec<&PathGroup<'_>>) -> Conv
                 } else {
                     &mut choices.unconditional
                 };
-                if slot
-                    .as_ref()
-                    .is_some_and(|previous| *previous != group.ticks)
-                {
-                    return Err(unsupported(
-                        "module paths with unequal delays to the same output",
-                    ));
+                // These paths have the same source, destination and
+                // activation condition. They always compete (30.5.3).
+                if let Some(previous) = slot {
+                    previous.minimize(&group.ticks);
+                } else {
+                    *slot = Some(group.ticks.clone());
                 }
-                *slot = Some(group.ticks.clone());
                 if choices.ifnone.is_some() && choices.unconditional.is_some() {
                     return Err(AnalyzerError::Parse(format!(
                         "both ifnone and unconditional paths from {source} to {destination}"

@@ -3290,8 +3290,36 @@ fn full_module_path_keeps_the_authored_terminal_lists() {
 }
 
 #[test]
+fn simple_path_polarity_preserves_terminal_lists() {
+    for path in [
+        "a+=>y",
+        "a-=>y",
+        "a + => y",
+        "a- =>y",
+        "a,b + *> y",
+        "a -*> y,z",
+    ] {
+        let native = parse(&format!(
+            "module M; specify ({path})=3; endspecify endmodule"
+        ));
+        let BodyItemKind::Specify(block) = &native.body_item(native.units[0].items[0]).kind else {
+            panic!("expected a specify block");
+        };
+        assert_eq!(block.paths.len(), 1, "{path}");
+        assert_eq!(
+            block.paths[0].sources.len(),
+            1 + usize::from(path.contains(",b"))
+        );
+        assert_eq!(
+            block.paths[0].destinations.len(),
+            1 + usize::from(path.contains(",z"))
+        );
+    }
+}
+
+#[test]
 fn module_path_lists_retain_unsupported_terminal_diagnostics() {
-    for path in ["a+=>y", "a-=>y", "a,b + *> y", "a,b[0] *> y", "a *> y,z[0]"] {
+    for path in ["a,b[0] *> y", "a *> y,z[0]"] {
         let native = parse(&format!(
             "module M; specify ({path})=3; endspecify endmodule"
         ));
@@ -3306,6 +3334,15 @@ fn module_path_lists_retain_unsupported_terminal_diagnostics() {
                 .is_some_and(|why| why.contains("terminal")),
             "{path}"
         );
+    }
+}
+
+#[test]
+fn polarized_parallel_paths_require_an_intact_arrow() {
+    for path in ["a += > y", "a -=/* split */> y"] {
+        let code = format!("module M; specify ({path})=3; endspecify endmodule");
+        let error = Declarations::parse(&code, Path::new("path.sv")).unwrap_err();
+        assert_eq!(error.kind, ParseErrorKind::MalformedHeader, "{code}");
     }
 }
 

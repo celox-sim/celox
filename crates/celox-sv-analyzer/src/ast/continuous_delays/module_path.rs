@@ -7,6 +7,14 @@ use super::*;
 pub(in crate::ast) struct PathDelay([[u64; 4]; 4]);
 
 impl PathDelay {
+    /// Simultaneously active paths compete separately for every transition.
+    /// Compute the X transitions before comparing the tables (30.5.3).
+    pub(in crate::ast) fn minimize(&mut self, other: &Self) {
+        for (entry, candidate) in self.0.iter_mut().flatten().zip(other.0.iter().flatten()) {
+            *entry = (*entry).min(*candidate);
+        }
+    }
+
     pub(in crate::ast) fn new(values: &[u64]) -> Converted<Self> {
         let [t01, t10, t0z, tz1, t1z, tz0] = match *values {
             [t] => return Ok(Self([[t; 4]; 4])),
@@ -104,5 +112,20 @@ impl PathChoices {
                 select(sample, std::array::from_fn(|new| self.transition(old, new)))
             }),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn simultaneous_paths_select_each_transition_after_expanding_delays() {
+        let mut delay = PathDelay::new(&[2, 8, 7, 9, 3, 1]).unwrap();
+        delay.minimize(&PathDelay::new(&[6, 4, 2, 1, 5, 7]).unwrap());
+        assert_eq!(delay.0[0][1], 2);
+        assert_eq!(delay.0[1][0], 4);
+        assert_eq!(delay.0[3][1], 6); // min(max(2,9), max(6,1))
+        assert_eq!(delay.0[3][0], 7); // min(max(8,1), max(4,7))
     }
 }
