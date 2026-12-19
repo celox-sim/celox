@@ -115,30 +115,26 @@ pub(super) fn expand(
     instance_id: &mut usize,
 ) {
     let module = &modules[target];
-    for (inst_name, children) in &module.instances {
-        // Generate loops can elaborate several scalar declarations under the
-        // same flattened name. Keep those scopes distinct until generate
-        // hierarchy segments become part of InstancePath.
-        let indexed = module.indexed_instance_names.contains(inst_name) || children.len() > 1;
-        for (idx, child) in children.iter().enumerate() {
-            let mut path = path.clone();
-            path.push((inst_name.clone(), module.instance_index(inst_name, idx)));
-            let id = InstanceId(*instance_id);
-            expanded.insert(InstancePath(path.clone()), id);
-            instance_modules.insert(id, *child);
-            if indexed {
-                indexed_instances.insert(id);
-            }
-            *instance_id += 1;
-            expand(
-                child,
-                path,
-                modules,
-                expanded,
-                instance_modules,
-                indexed_instances,
-                instance_id,
-            );
+    // Use the same preorder as direct::Plan::append. In particular two
+    // generate iterations with the same display name have distinct IDs.
+    module.visit_children(|name, index, child, indexed| {
+        let mut path = path.clone();
+        path.push((name.to_owned(), index));
+        let id = InstanceId(*instance_id);
+        expanded.insert(InstancePath(path.clone()), id);
+        instance_modules.insert(id, child);
+        if indexed {
+            indexed_instances.insert(id);
         }
-    }
+        *instance_id += 1;
+        expand(
+            &child,
+            path,
+            modules,
+            expanded,
+            instance_modules,
+            indexed_instances,
+            instance_id,
+        );
+    });
 }

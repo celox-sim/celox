@@ -320,13 +320,7 @@ pub(crate) fn elaborate_instances(
     let mut clock_inputs = std::collections::BTreeMap::new();
     for (instance, child_id, child, connections) in resolved_instances {
         let name = &instance.instance_name;
-        let position = module.instances.get(name).map_or(0, Vec::len);
-        let index = module.instance_index(name, position);
-        module
-            .instances
-            .entry(name.clone())
-            .or_default()
-            .push(child_id);
+        let index = module.declare_instance(name, child_id);
         let mut references = HashMap::default();
         let mut child_ref = |id| {
             *references
