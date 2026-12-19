@@ -216,60 +216,49 @@ pub(super) fn optimize_with_options(
     let comb_phase_start = timing.then(crate::timing::now);
     let comb_eu_count = program.sir.updates.observe.len();
     let sir = &mut *program.sir;
-    let mut optimize_observations = || {
-        for (i, eu) in sir.updates.observe.iter_mut().enumerate() {
-            if timing {
-                let inst_count: usize = eu.blocks.values().map(|b| b.instructions.len()).sum();
-                tracing::debug!(
-                    "[phase] observe eu[{i}]: blocks={} insts={inst_count}",
-                    eu.blocks.len()
-                );
-            }
-            comb_passes.run(eu, &options);
-        }
-    };
-    let mut optimize_events = || {
-        for (at, first_passes) in [
-            (celox_sir::UpdateEntry::Transition, &ff_passes),
-            (celox_sir::UpdateEntry::FromInputs, &comb_ff_passes),
-        ] {
+    let mut observations = sir.updates.observe.as_mut_slice();
+    for (at, first_passes) in [
+        (celox_sir::UpdateEntry::Transition, &ff_passes),
+        (celox_sir::UpdateEntry::FromInputs, &comb_ff_passes),
+    ] {
+        optimize_unit_groups_cached(at.groups_mut(&mut sir.updates.events), &options, |units| {
+            // Combinational units and the first batch of event
+            // representatives are independent. Queue them together
+            // so a large settle can use all available workers.
+            let observe = std::mem::take(&mut observations);
+            let count = observe.len();
+            pass_manager::for_each_unit(observe.iter_mut().chain(units), &options, |index, eu| {
+                if index < count {
+                    if timing {
+                        let inst_count: usize =
+                            eu.blocks.values().map(|b| b.instructions.len()).sum();
+                        tracing::debug!(
+                            "[phase] observe eu[{index}]: blocks={} insts={inst_count}",
+                            eu.blocks.len()
+                        );
+                    }
+                    comb_passes.run(eu, &options);
+                } else {
+                    first_passes.run(eu, &options);
+                }
+            });
+        });
+        if at == celox_sir::UpdateEntry::FromInputs {
             optimize_unit_groups_cached(
                 at.groups_mut(&mut sir.updates.events),
-                first_passes,
                 &options,
-            );
-            if at == celox_sir::UpdateEntry::FromInputs {
-                optimize_unit_groups_cached(
-                    at.groups_mut(&mut sir.updates.events),
-                    &comb_ff_late_passes,
-                    &options,
-                );
-            }
-            optimize_unified_commit_groups(
-                at.groups_mut(&mut sir.updates.events),
-                on(SirPass::CommitSinking),
-                on(SirPass::InlineCommitForwarding),
-            );
-            optimize_unit_groups_cached(
-                at.groups_mut(&mut sir.updates.events),
-                &ff_post_passes,
-                &options,
+                |units| comb_ff_late_passes.run_parallel(units, &options),
             );
         }
-    };
-    #[cfg(target_arch = "wasm32")]
-    {
-        optimize_observations();
-        optimize_events();
+        optimize_unified_commit_groups(
+            at.groups_mut(&mut sir.updates.events),
+            on(SirPass::CommitSinking),
+            on(SirPass::InlineCommitForwarding),
+        );
+        optimize_unit_groups_cached(at.groups_mut(&mut sir.updates.events), &options, |units| {
+            ff_post_passes.run_parallel(units, &options)
+        });
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    std::thread::scope(|scope| {
-        let worker = scope.spawn(&mut optimize_observations);
-        optimize_events();
-        worker
-            .join()
-            .expect("observation SIR optimization worker must not panic");
-    });
     if let Some(s) = phase_start {
         tracing::debug!("[phase] eval_apply_ffs ({eu_count} EUs): {:?}", s.elapsed());
     }
@@ -293,8 +282,8 @@ pub(super) fn optimize_with_options(
             .sir
             .updates
             .groups_mut(celox_sir::UpdateEntry::Sample),
-        &eval_only_passes,
         &options,
+        |units| eval_only_passes.run_parallel(units, &options),
     );
     if let Some(s) = phase_start {
         tracing::debug!("[phase] eval_only_ffs ({eu_count} EUs): {:?}", s.elapsed());

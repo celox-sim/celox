@@ -72,9 +72,7 @@ pub(super) fn optimize_late_comb(
 
     // Identity-store bypass can make an entire expression DAG dead.
     if on(SirPass::LoopIdiom) {
-        for eu in &mut program.sir.updates.observe {
-            pass_manager::run_pass(&LoopIdiomPass, eu, options);
-        }
+        optimize_units(&mut program.sir.updates.observe, &LoopIdiomPass, options);
     }
     verify_stage(program, "loop idiom");
     checkpoint!("loop idiom");
@@ -83,9 +81,11 @@ pub(super) fn optimize_late_comb(
     }
     if on(SirPass::PackedScatterStore) {
         let packed_scatter_store = PackedScatterStorePass::for_program(program);
-        for eu in &mut program.sir.updates.observe {
-            pass_manager::run_pass(&packed_scatter_store, eu, options);
-        }
+        optimize_units(
+            &mut program.sir.updates.observe,
+            &packed_scatter_store,
+            options,
+        );
     }
     verify_stage(program, "packed scatter");
     checkpoint!("packed scatter");
@@ -94,9 +94,11 @@ pub(super) fn optimize_late_comb(
     }
     if on(SirPass::IndexedStoreRecovery) {
         let indexed_store_recovery = IndexedStoreRecoveryPass::for_program(program);
-        for eu in &mut program.sir.updates.observe {
-            pass_manager::run_pass(&indexed_store_recovery, eu, options);
-        }
+        optimize_units(
+            &mut program.sir.updates.observe,
+            &indexed_store_recovery,
+            options,
+        );
     }
     verify_stage(program, "indexed-store recovery");
     checkpoint!("indexed-store recovery");
@@ -104,9 +106,11 @@ pub(super) fn optimize_late_comb(
         tracing::debug!("[branchify-stats] late indexed");
     }
     if on(SirPass::GuardedRegionSinking) {
-        for eu in &mut program.sir.updates.observe {
-            pass_manager::run_pass(&GuardedRegionSinkingPass, eu, options);
-        }
+        optimize_units(
+            &mut program.sir.updates.observe,
+            &GuardedRegionSinkingPass,
+            options,
+        );
     }
     verify_stage(program, "guarded-region sinking");
     checkpoint!("guarded-region sinking");
@@ -119,9 +123,7 @@ pub(super) fn optimize_late_comb(
         if trace {
             tracing::debug!("[branchify-stats] late sparse constructed");
         }
-        for eu in &mut program.sir.updates.observe {
-            pass_manager::run_pass(&sparse_case_pass, eu, options);
-        }
+        optimize_units(&mut program.sir.updates.observe, &sparse_case_pass, options);
     }
     verify_stage(program, "sparse-case dispatch");
     checkpoint!("sparse-case dispatch");
@@ -132,28 +134,25 @@ pub(super) fn optimize_late_comb(
     // Recover control dependence created by the program-wide transforms, then
     // repair value placement and correlated merge state on that final CFG.
     if on(SirPass::BranchifyMux) {
-        for (eu, watermark) in program
-            .sir
-            .updates
-            .observe
-            .iter_mut()
-            .zip(branchify_watermarks)
-        {
-            // These stages follow the opt-in of the passes they belong to.
-            if pass_manager::ExecutionUnitPass::handles_calls(&BranchifyMuxPass)
-                || !pass_manager::makes_calls(eu)
-            {
-                pass_branchify_mux::run_late_branchify_mux(eu, options, watermark);
-            }
-        }
-        for eu in &mut program.sir.updates.observe {
-            if pass_manager::ExecutionUnitPass::handles_calls(&GuardedRegionSinkingPass)
-                || !pass_manager::makes_calls(eu)
-            {
-                pass_guarded_region_sinking::sink_pure_values_with_predicate_repair(eu);
-            }
-            pass_manager::run_pass(&PhiOutcomeCompressionPass, eu, options);
-        }
+        pass_manager::for_each_unit(
+            program.sir.updates.observe.iter_mut(),
+            options,
+            |index, eu| {
+                let watermark = branchify_watermarks[index];
+                // These stages follow the opt-in of the passes they belong to.
+                if pass_manager::ExecutionUnitPass::handles_calls(&BranchifyMuxPass)
+                    || !pass_manager::makes_calls(eu)
+                {
+                    pass_branchify_mux::run_late_branchify_mux(eu, options, watermark);
+                }
+                if pass_manager::ExecutionUnitPass::handles_calls(&GuardedRegionSinkingPass)
+                    || !pass_manager::makes_calls(eu)
+                {
+                    pass_guarded_region_sinking::sink_pure_values_with_predicate_repair(eu);
+                }
+                pass_manager::run_pass(&PhiOutcomeCompressionPass, eu, options);
+            },
+        );
     }
     verify_stage(program, "branchify and placement repair");
     checkpoint!("branchify and placement repair");
@@ -161,18 +160,28 @@ pub(super) fn optimize_late_comb(
     // Final canonicalization must precede native lowering, which fixes live
     // ranges and spill slots.
     if on(SirPass::Gvn) {
-        for eu in &mut program.sir.updates.observe {
-            pass_manager::run_pass(&GvnPass, eu, options);
-        }
+        optimize_units(&mut program.sir.updates.observe, &GvnPass, options);
     }
     verify_stage(program, "final GVN");
     checkpoint!("final GVN");
     if on(SirPass::ControlFlowSimplify) {
-        for eu in &mut program.sir.updates.observe {
-            pass_manager::run_pass(&ControlFlowSimplifyPass, eu, options);
-        }
+        optimize_units(
+            &mut program.sir.updates.observe,
+            &ControlFlowSimplifyPass,
+            options,
+        );
     }
     verify_stage(program, "final CFG simplify");
     checkpoint!("final CFG simplify");
     let _ = checkpoint;
+}
+
+fn optimize_units(
+    units: &mut [ExecutionUnit<RegionedAbsoluteAddr>],
+    pass: &dyn pass_manager::ExecutionUnitPass,
+    options: &PassOptions,
+) {
+    pass_manager::for_each_unit(units.iter_mut(), options, |_, eu| {
+        pass_manager::run_pass(pass, eu, options)
+    });
 }

@@ -147,7 +147,7 @@ impl ExecutionUnitPassManager {
         units: &mut [ExecutionUnit<RegionedAbsoluteAddr>],
         options: &PassOptions,
     ) {
-        self.run_each_parallel(units, |unit| unit, Self::run, options);
+        for_each_unit(units.iter_mut(), options, |_, eu| self.run(eu, options));
     }
 
     /// [`Self::run_function`] over the bodies of function units, as
@@ -158,74 +158,66 @@ impl ExecutionUnitPassManager {
         unit: impl Fn(&mut T) -> &mut ExecutionUnit<RegionedAbsoluteAddr> + Sync,
         options: &PassOptions,
     ) {
-        self.run_each_parallel(functions, unit, Self::run_function, options);
+        for_each_unit(functions.iter_mut().map(unit), options, |_, eu| {
+            self.run_function(eu, options)
+        });
     }
+}
 
-    fn run_each_parallel<T: Send>(
-        &self,
-        items: &mut [T],
-        unit: impl Fn(&mut T) -> &mut ExecutionUnit<RegionedAbsoluteAddr> + Sync,
-        run: impl Fn(&Self, &mut ExecutionUnit<RegionedAbsoluteAddr>, &PassOptions) + Sync,
-        options: &PassOptions,
-    ) {
-        // As many workers as compiling may use (see
-        // `OptimizeOptions::compile_threads`), no more than the host has.
-        #[cfg(not(target_arch = "wasm32"))]
-        let worker_count = items.len().min(
+/// Execute independent unit-local work with one compile-thread budget.
+/// Keep original indices for per-unit metadata even when larger units
+/// begin first. The caller participates in the queue.
+pub(super) fn for_each_unit<'a>(
+    units: impl Iterator<Item = &'a mut ExecutionUnit<RegionedAbsoluteAddr>>,
+    options: &PassOptions,
+    run: impl Fn(usize, &mut ExecutionUnit<RegionedAbsoluteAddr>) + Sync,
+) {
+    let workers = if cfg!(target_arch = "wasm32") {
+        1
+    } else {
+        units.size_hint().0.min(
             std::thread::available_parallelism()
                 .map_or(1, usize::from)
                 .min(options.optimize_options.compile_threads()),
-        );
-        #[cfg(target_arch = "wasm32")]
-        let worker_count = 1;
-        if worker_count <= 1 {
-            for item in items {
-                run(self, unit(item), options);
-            }
-            return;
+        )
+    };
+    if workers <= 1 {
+        for (index, eu) in units.enumerate() {
+            run(index, eu);
         }
-
-        let mut pending = items
-            .iter_mut()
-            .enumerate()
-            .map(|(index, item)| {
-                let eu = unit(item);
-                let work = eu.blocks.len()
-                    + eu.blocks
-                        .values()
-                        .map(|block| block.instructions.len())
-                        .sum::<usize>();
-                (work, index, item)
-            })
-            .collect::<Vec<_>>();
-        // Workers pop the largest units first to keep the long tail bounded.
-        pending.sort_unstable_by_key(|(work, index, _)| (*work, *index));
-        #[expect(
-            clippy::disallowed_types,
-            reason = "cross-thread: the scoped SIR optimization worker threads pop execution units from this shared work queue"
-        )]
-        let pending = std::sync::Mutex::new(pending);
-
-        std::thread::scope(|scope| {
-            for _ in 0..worker_count {
-                let pending = &pending;
-                let unit = &unit;
-                let run = &run;
-                scope.spawn(move || {
-                    loop {
-                        let task = pending
-                            .lock()
-                            .expect("SIR optimization work queue must not be poisoned")
-                            .pop();
-                        let Some((_, _, item)) = task else {
-                            break;
-                        };
-                        run(self, unit(item), options);
-                    }
-                });
-            }
-        });
+        return;
     }
+    let mut pending = units
+        .enumerate()
+        .map(|(index, eu)| {
+            let work = eu.blocks.len()
+                + eu.blocks
+                    .values()
+                    .map(|block| block.instructions.len())
+                    .sum::<usize>();
+            (work, index, eu)
+        })
+        .collect::<Vec<_>>();
+    pending.sort_unstable_by_key(|(work, index, _)| (*work, *index));
+    #[expect(
+        clippy::disallowed_types,
+        reason = "cross-thread: scoped SIR workers pop independent units from this queue"
+    )]
+    let pending = std::sync::Mutex::new(pending);
+    let work = || loop {
+        let task = pending
+            .lock()
+            .expect("SIR optimization work queue must not be poisoned")
+            .pop();
+        let Some((_, index, eu)) = task else { break };
+        run(index, eu);
+    };
+    std::thread::scope(|scope| {
+        for _ in 1..workers {
+            scope.spawn(work);
+        }
+        work();
+    });
 }
 
 pub(super) fn verify_unpacked_element_boundaries(
@@ -341,6 +333,38 @@ mod tests {
             )]
             .into_iter()
             .collect(),
+        }
+    }
+
+    #[test]
+    fn mixed_units_keep_their_indices_and_run_exactly_once() {
+        let caller = std::thread::current().id();
+        for threads in [1, 4] {
+            let mut options = PassOptions::default();
+            options.optimize_options.set_compile_threads(threads);
+            let mut observe = [unit(false), unit(true), unit(false)];
+            let mut events = [unit(true), unit(false)];
+            let counts = [const { AtomicUsize::new(0) }; 5];
+            for_each_unit(
+                observe.iter_mut().chain(&mut events),
+                &options,
+                |index, eu| {
+                    if threads == 1 {
+                        assert_eq!(std::thread::current().id(), caller);
+                    }
+                    assert_eq!(makes_calls(eu), index % 2 == 1);
+                    counts[index].fetch_add(1, Ordering::Relaxed);
+                    eu.blocks.get_mut(&BlockId(0)).unwrap().instructions[0] =
+                        SIRInstruction::Imm(RegisterId(0), SIRValue::new(index as u8));
+                },
+            );
+            for (index, eu) in observe.iter().chain(&events).enumerate() {
+                assert_eq!(counts[index].load(Ordering::Relaxed), 1);
+                assert_eq!(
+                    eu.blocks[&BlockId(0)].instructions[0],
+                    SIRInstruction::Imm(RegisterId(0), SIRValue::new(index as u8))
+                );
+            }
         }
     }
 

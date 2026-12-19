@@ -51,8 +51,8 @@ pub(super) fn optimize_unit_groups_cached<'a>(
             &'a mut Vec<ExecutionUnit<RegionedAbsoluteAddr>>,
         ),
     >,
-    passes: &ExecutionUnitPassManager,
     options: &PassOptions,
+    optimize: impl FnOnce(&mut [ExecutionUnit<RegionedAbsoluteAddr>]),
 ) {
     let mut groups: crate::HashMap<_, _> = groups
         .into_iter()
@@ -153,7 +153,7 @@ pub(super) fn optimize_unit_groups_cached<'a>(
         counts.push(group.len());
         units.extend(group);
     }
-    passes.run_parallel(&mut units, options);
+    optimize(&mut units);
     let mut optimized = units.into_iter();
     for (class, count) in classes.iter().zip(counts) {
         **groups
@@ -235,6 +235,17 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_event_set_still_runs_the_observation_batch() {
+        let mut groups = HashMap::default();
+        let mut ran = false;
+        super::optimize_unit_groups_cached(&mut groups, &crate::PassOptions::default(), |units| {
+            assert!(units.is_empty());
+            ran = true;
+        });
+        assert!(ran);
+    }
+
+    #[test]
     fn fingerprint_is_independent_of_hash_map_iteration_order() {
         assert_eq!(fingerprint(&[unit(false)]), fingerprint(&[unit(true)]));
     }
@@ -285,7 +296,10 @@ mod tests {
         let calls = Arc::new(AtomicUsize::new(0));
         let mut passes = ExecutionUnitPassManager::new();
         passes.add_pass(Flip(Arc::clone(&calls)));
-        super::optimize_unit_groups_cached(&mut groups, &passes, &crate::PassOptions::default());
+        let options = crate::PassOptions::default();
+        super::optimize_unit_groups_cached(&mut groups, &options, |units| {
+            passes.run_parallel(units, &options)
+        });
         assert_eq!(calls.load(Ordering::Relaxed), 2);
         assert_eq!(groups.len(), 4);
         for id in 0..3 {
