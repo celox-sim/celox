@@ -294,6 +294,7 @@ fn build(steps: &[Step]) -> Result<Vec<u8>, encode::Error> {
                         }
                     }
                     [Operation::Read(offset, 0, 0)] => a.cmp(qword_ptr(rdi + *offset), 0i32)?,
+                    _ if super::known::emit(&mut a, ops, 64)? => a.test(rax, rax)?,
                     _ => {
                         emit(&mut a, ops)?;
                         a.not(rdx)?;
