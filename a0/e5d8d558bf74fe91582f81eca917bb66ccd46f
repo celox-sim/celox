@@ -1,1 +1,6 @@
-Sync with master before the dependent assertion parsing changes
+Revision history for #6479:
+
+rev 2 (rebase) 2026-12-19 19:42 UTC — Sync with master before the dependent assertion parsing changes
+rev 1 (initial) 2026-12-19 19:42 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6479,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"fc9890f9b2dae357bd112c0411cf759b8d956e8e","timestamp_iso":"2026-12-19T19:42:44Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"fc9890f9b2dae357bd112c0411cf759b8d956e8e","new_sha":"a0e5d8d558bf74fe91582f81eca917bb66ccd46f","timestamp_iso":"2026-12-19T19:42:44Z","reason":"Sync with master before the dependent assertion parsing changes","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/fc9890f9b2dae357bd112c0411cf759b8d956e8e...a0e5d8d558bf74fe91582f81eca917bb66ccd46f"}]} -->
