@@ -158,6 +158,25 @@ impl FstWriter<File> {
 }
 
 impl<W: Write + Seek> FstWriter<W> {
+    pub(crate) fn relocate(
+        &mut self,
+        resolve: impl Fn(&VcdSignalDesc) -> Option<usize>,
+    ) -> Option<()> {
+        let end = crate::waveform::relocate_memory(&mut self.descs, &mut self.groups, resolve)?;
+        self.memory_required = end;
+        for (signal, desc) in self.signals.iter_mut().zip(&self.descs) {
+            match &mut signal.source {
+                Source::String { offset, .. } | Source::Memory { offset, .. } => {
+                    *offset = desc.offset
+                }
+                Source::External { .. } => unreachable!("external signals follow memory"),
+            }
+        }
+        self.activity.clear();
+        self.rescan();
+        Some(())
+    }
+
     pub fn from_writer(writer: W, descs: &[VcdSignalDesc]) -> Self {
         Self::from_writer_with_time_precision(writer, descs, celox_design::TimePrecision::default())
     }

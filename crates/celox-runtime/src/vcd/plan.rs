@@ -159,6 +159,24 @@ impl TracePlan {
         }
     }
 
+    pub(super) fn relocate(&mut self, descs: &[VcdSignalDesc], end: usize) {
+        self.memory_required = end;
+        for (entry, desc) in self.entries.iter().zip(descs) {
+            let offset = match entry.kind {
+                Kind::String => &mut self.strings[entry.index].offset,
+                Kind::Bit => &mut self.bits[entry.index].offset,
+                Kind::Word => &mut self.words[entry.index].offset,
+                Kind::Generic => match &mut self.generic[entry.index].source {
+                    GenericSource::Memory { offset, .. } => offset,
+                    GenericSource::External { .. } => {
+                        unreachable!("external signals follow memory")
+                    }
+                },
+            };
+            *offset = desc.offset;
+        }
+    }
+
     pub(super) fn suffix(&mut self, index: usize) -> &mut VcdRecordSuffix {
         let entry = self.entries[index];
         match entry.kind {

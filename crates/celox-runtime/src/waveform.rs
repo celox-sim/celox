@@ -89,6 +89,39 @@ impl WaveformWriter<File> {
     }
 }
 
+// The order of memory signals is fixed by registration. Keep header IDs,
+// external signals and cached values in place, replacing only addresses
+// and the activity index. Validate the full map before changing a writer.
+pub(crate) fn relocate_memory(
+    descs: &mut [VcdSignalDesc],
+    groups: &mut fxhash::FxHashMap<usize, Vec<usize>>,
+    resolve: impl Fn(&VcdSignalDesc) -> Option<usize>,
+) -> Option<usize> {
+    let mut end = 0;
+    let mut offsets = Vec::with_capacity(descs.len());
+    for desc in descs.iter() {
+        let offset = resolve(desc)?;
+        let size = if desc.width == 0 {
+            celox_heap::HANDLE_BYTES
+        } else {
+            desc.width
+                .div_ceil(8)
+                .checked_mul(if desc.is_4state { 2 } else { 1 })?
+        };
+        end = end.max(offset.checked_add(size)?);
+        offsets.push(offset);
+    }
+    groups.clear();
+    for (index, (desc, offset)) in descs.iter_mut().zip(offsets).enumerate() {
+        desc.offset = offset;
+        groups
+            .entry(offset / celox_state_layout::TRACE_GROUP_BYTES)
+            .or_default()
+            .push(index);
+    }
+    Some(end)
+}
+
 impl<W: Write + Seek> WaveformWriter<W> {
     pub fn from_writer_with_time_precision(
         writer: W,
@@ -142,6 +175,17 @@ impl<W: Write + Seek> WaveformWriter<W> {
         match self {
             Self::Vcd(writer) => writer.last_timestamp(),
             Self::Fst(writer) => writer.last_timestamp(),
+        }
+    }
+
+    /// Move an open trace to another layout of the same signals. The
+    /// resolver must preserve each width and plane count. Return None
+    /// without changing the writer if a location is unavailable.
+    #[doc(hidden)]
+    pub fn relocate(&mut self, resolve: impl Fn(&VcdSignalDesc) -> Option<usize>) -> Option<()> {
+        match self {
+            Self::Vcd(writer) => writer.relocate(resolve),
+            Self::Fst(writer) => writer.relocate(resolve),
         }
     }
 
@@ -256,6 +300,60 @@ impl<W: Write + Seek> WaveformWriter<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moved_trace_keeps_values_and_observes_new_activity_groups() {
+        const GROUP: usize = celox_state_layout::TRACE_GROUP_BYTES;
+        let desc = |name: &str, offset, width, is_4state| VcdSignalDesc {
+            name: name.into(),
+            scope: "top".into(),
+            offset,
+            width,
+            is_4state,
+        };
+        let descs = [
+            desc("a", 0, 1, false),
+            desc("b", 8, 64, false),
+            desc("c", 16, 8, true),
+        ];
+        for format in [WaveformFormat::Vcd, WaveformFormat::Fst] {
+            let mut writer = WaveformWriter::from_writer_with_time_precision(
+                std::io::Cursor::new(Vec::new()),
+                format,
+                &descs,
+                Default::default(),
+            );
+            let mut before = [0; 18];
+            before[0] = 1;
+            before[8] = 12;
+            before[17] = 4;
+            writer.dump(0, &before).unwrap();
+            let first = writer.statistics().changes;
+            assert!(
+                writer
+                    .relocate(|d| (d.offset < 16).then_some(d.offset + GROUP))
+                    .is_none()
+            );
+            writer.dump(1, &before).unwrap();
+            let mut after = vec![0; GROUP + 18];
+            after[GROUP..].copy_from_slice(&before);
+            writer.relocate(|d| Some(d.offset + GROUP)).unwrap();
+            writer.dump(2, &after).unwrap();
+            assert_eq!(writer.statistics().changes, first);
+            after[GROUP] = 0;
+            after[GROUP + 9] = 1;
+            after[GROUP + 17] = 0;
+            writer
+                .dump_with_activity(3, &after, &[], Some(&[1]))
+                .unwrap();
+            assert_eq!(writer.statistics().changes, first + 3);
+            // Moving back also lowers the minimum memory size.
+            writer.relocate(|d| d.offset.checked_sub(GROUP)).unwrap();
+            writer.dump(4, &before).unwrap();
+            assert_eq!(writer.statistics().changes, first + 6);
+            writer.into_inner().unwrap();
+        }
+    }
 
     #[test]
     fn format_follows_the_fst_extension() {
