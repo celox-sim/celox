@@ -2571,18 +2571,8 @@ impl Eval<'_> {
                 // The shared compiler preserves blocking order in a block
                 // and samples all sources of a parallel scatter together.
                 // Bound the preflight work as well as the emitted code.
-                let limit = if matches!(stmt, Stmt::Block(_) | Stmt::If(..)) {
-                    MAX_EXPR_INSTRUCTIONS / 8
-                } else {
-                    256
-                };
-                let mut count = 0;
-                updates::operands(std::slice::from_ref(stmt), &mut |expr| {
-                    count += 1;
-                    (count <= limit
-                        && comb_cache::driver_operand(expr, self.functions, self.observer))
-                    .then_some(())
-                })?;
+                let limit = MAX_EXPR_INSTRUCTIONS / 8;
+                comb_cache::native_driver(stmt, self.functions, self.observer, limit)?;
                 let mut compiler = Compiler {
                     functions: self.functions,
                     active: Vec::new(),
