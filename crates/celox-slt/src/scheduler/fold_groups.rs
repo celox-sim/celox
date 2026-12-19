@@ -1134,8 +1134,7 @@ pub(super) fn prepare_fold_group_projections<
     builder: &mut SIRBuilder<Addr>,
     arena: &SLTNodeArena<Addr>,
     lower_cache: &mut HashMap<NodeId, RegisterId>,
-    dep_memo: &mut HashMap<NodeId, HashSet<Addr>>,
-    inverse_dep_memo: &mut HashMap<Addr, HashSet<NodeId>>,
+    dependencies: &mut InputDependencies<Addr>,
 ) -> HashMap<usize, PreparedFoldProjection> {
     let mut counts = HashMap::default();
     for &idx in indices {
@@ -1166,7 +1165,7 @@ pub(super) fn prepare_fold_group_projections<
         let Some(access) = fold_group_projection_access(path.expr, group, arena) else {
             continue;
         };
-        collect_logic_path_input_deps(path, arena, dep_memo, inverse_dep_memo);
+        dependencies.record_path(path, arena);
         let packed_result = lower_cache
             .get(&group)
             .copied()
@@ -1193,8 +1192,7 @@ pub(super) fn prepare_atomic_fold_group_results<
     builder: &mut SIRBuilder<Addr>,
     arena: &SLTNodeArena<Addr>,
     lower_cache: &mut HashMap<NodeId, RegisterId>,
-    dep_memo: &mut HashMap<NodeId, HashSet<Addr>>,
-    inverse_dep_memo: &mut HashMap<Addr, HashSet<NodeId>>,
+    dependencies: &mut InputDependencies<Addr>,
     four_state: bool,
 ) -> HashMap<usize, PreparedFoldProjection> {
     let jointly_lowered = jointly_lower_fold_group_families(
@@ -1214,7 +1212,6 @@ pub(super) fn prepare_atomic_fold_group_results<
         builder,
         arena,
         lower_cache,
-        dep_memo,
-        inverse_dep_memo,
+        dependencies,
     )
 }

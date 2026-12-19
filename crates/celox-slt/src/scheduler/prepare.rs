@@ -15,8 +15,7 @@ pub(super) fn emit_prepared_fold_group_paths<
     builder: &mut SIRBuilder<Addr>,
     arena: &SLTNodeArena<Addr>,
     lower_cache: &mut HashMap<NodeId, RegisterId>,
-    dep_memo: &mut HashMap<NodeId, HashSet<Addr>>,
-    inverse_dep_memo: &mut HashMap<Addr, HashSet<NodeId>>,
+    dependencies: &mut InputDependencies<Addr>,
     unpacked_element_widths: &HashMap<Addr, usize>,
 ) {
     if indices.is_empty() {
@@ -31,12 +30,11 @@ pub(super) fn emit_prepared_fold_group_paths<
         builder,
         arena,
         lower_cache,
-        dep_memo,
-        inverse_dep_memo,
+        dependencies,
     );
     for &idx in indices {
         let path = &input[idx];
-        collect_logic_path_input_deps(path, arena, dep_memo, inverse_dep_memo);
+        dependencies.record_path(path, arena);
         let prepared_result = prepared_results.get(&idx).map(|projection| {
             lowerer.project_materialized(builder, projection.packed_result, projection.access)
         });
@@ -49,7 +47,7 @@ pub(super) fn emit_prepared_fold_group_paths<
             unpacked_element_widths,
             prepared_result,
         );
-        invalidate_logic_path_target(path, inverse_dep_memo, lower_cache);
+        invalidate_logic_path_target(path, dependencies, lower_cache);
     }
 }
 
@@ -64,8 +62,7 @@ pub(super) fn flush_pending_fold_paths<Addr: Clone + Eq + Ord + Hash + Debug + C
     builder: &mut SIRBuilder<Addr>,
     arena: &SLTNodeArena<Addr>,
     lower_cache: &mut HashMap<NodeId, RegisterId>,
-    dep_memo: &mut HashMap<NodeId, HashSet<Addr>>,
-    inverse_dep_memo: &mut HashMap<Addr, HashSet<NodeId>>,
+    dependencies: &mut InputDependencies<Addr>,
     unpacked_element_widths: &HashMap<Addr, usize>,
     four_state: bool,
 ) {
@@ -91,8 +88,7 @@ pub(super) fn flush_pending_fold_paths<Addr: Clone + Eq + Ord + Hash + Debug + C
         builder,
         arena,
         lower_cache,
-        dep_memo,
-        inverse_dep_memo,
+        dependencies,
         unpacked_element_widths,
     );
 }
