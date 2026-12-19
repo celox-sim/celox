@@ -344,11 +344,39 @@ fn selected_defaults_materialize_only_their_evaluation_context() {
         &HashMap::default(),
     )
     .unwrap();
-    assert_eq!(PARAMETER_VALUE_MATERIALIZATIONS.get(), 48);
+    assert_eq!(PARAMETER_VALUE_MATERIALIZATIONS.get(), 1);
     assert_eq!(
         const_env_from_parameters(&tree, session, &parameters)["Last"],
         47
     );
+}
+
+#[test]
+fn selected_operands_include_indices_and_all_four_state_dependencies() {
+    let source = r#"module Top;
+        localparam logic [7:0] A=8'b011z10x0;
+        localparam logic [7:0] Unused=8'h84;
+        localparam logic [7:0] B=A;
+        localparam int P=2;
+        localparam int Width=2;
+        localparam logic [1:0] Masked=B[P +: Width];
+        localparam logic [7:0] Known={A[P+:Width],B[7:2]};
+    endmodule"#;
+    let tree = crate::source_tree::parse_scope_fixture(source, Path::new("part.sv")).unwrap();
+    let tree = AnalysisContext::unspecialized(&tree);
+    let session = &mut Session::default();
+    let all = parameters_from_scope(
+        &tree,
+        session,
+        &TypeAliases::default(),
+        &ConstEnv::default(),
+        &HashMap::default(),
+    )
+    .unwrap();
+    let constants = const_env_from_parameters(&tree, session, &all);
+    assert_eq!(constants["Masked"], 2);
+    let values = parameter_value_env(&tree, session, &all, &constants);
+    assert_eq!(values["Known"], Expr::Literal("8'b10011z10".into()));
 }
 
 #[test]
