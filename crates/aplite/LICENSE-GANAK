@@ -1,3 +1,7 @@
+The blocked-clause solver in src/finite/uniform/dpll/blocked.rs adapts
+https://github.com/meelgroup/ganak/blob/52dee44282b25a52a740639cab8c0f48c8acc5ca/src/bce.cpp
+Copyright (C) 2023 Authors of GANAK
+
 The word table in src/finite/uniform/dpll/words.rs adapts word_count from
 https://github.com/meelgroup/ganak/blob/52dee44282b25a52a740639cab8c0f48c8acc5ca/src/frontier_tables.hpp
 
