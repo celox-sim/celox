@@ -583,6 +583,108 @@ fn inherited_scope_shares_evaluation_and_range_values_until_an_unresolved_rank()
 }
 
 #[test]
+fn prefix_hides_inherited_members_before_masking_future_bindings() {
+    let tree = crate::source_tree::parse_scope_fixture(
+        "module M; parameter logic [7:0] A = 8'hb4; parameter logic [7:0] Z = 8'hzz; endmodule",
+        Path::new("shadowed.sv"),
+    )
+    .unwrap();
+    let tree = AnalysisContext::unspecialized(&tree);
+    let session = &mut Session::default();
+    let params = parameters_from_scope(
+        &tree,
+        session,
+        &TypeAliases::default(),
+        &ConstEnv::default(),
+        &HashMap::default(),
+    )
+    .unwrap();
+    let mut inherited: ConstEnv = (0..128).map(|i| (format!("i{i}"), i)).collect();
+    for name in ["A", "Z", "NEXT", "pkg::A"] {
+        inherited.insert(name.to_owned(), 12);
+        inherited.insert(parameter_members_marker(name), 1);
+        inherited.insert(parameter_member_value_marker(name, "field"), 4);
+        inherited.insert(parameter_dimension_marker(name, 0, "left"), 33);
+        inherited.insert(parameter_dimension_marker(name, 0, "right"), 0);
+    }
+    for count in 0..=params.len() {
+        let prefix = &params[..count];
+        let future = vec!["NEXT".to_owned(), "NEXT".to_owned()];
+        let env = ParameterEnvironment::new(&tree, session, prefix, &inherited, &future);
+        let mut ranges = inherited.clone();
+        for p in prefix {
+            clear_binding(&mut ranges, p.name(), p.packed_ranges.len());
+        }
+        ranges.extend(env.values.iter().map(|(k, v)| (k.clone(), *v)));
+        assert_eq!(env.constants, ranges);
+        assert_eq!(env.constants["NEXT"], 12);
+        assert!(!env.bindings.contains_key("NEXT"));
+        assert!(!env.bindings.contains_key(&parameter_members_marker("NEXT")));
+        assert_eq!(env.bindings["pkg::A"], 12);
+        for p in prefix {
+            assert!(
+                !env.bindings
+                    .contains_key(&parameter_member_value_marker(p.name(), "field"))
+            );
+        }
+    }
+    assert_eq!(inherited["A"], 12);
+}
+
+#[test]
+fn packed_prefix_publishes_member_chunks_without_searching_the_scope() {
+    let tree = crate::source_tree::parse_scope_fixture(
+        r#"module Top;
+            typedef struct packed { logic [129:0] data; bit tag; } lane_t;
+            typedef struct packed { logic valid; lane_t lane; } packet_t;
+            localparam packet_t A = 'x;
+            localparam packet_t B = '1;
+            localparam packet_t C = '0;
+        endmodule"#,
+        Path::new("packed_prefix.sv"),
+    )
+    .unwrap();
+    let tree = AnalysisContext::unspecialized(&tree);
+    let session = &mut Session::default();
+    let mut base: ConstEnv = (0..128).map(|i| (format!("inherited_{i}"), i)).collect();
+    base.insert(parameter_members_marker("pkg::A"), 1);
+    base.insert(parameter_member_value_marker("pkg::A", "other"), 99);
+    let aliases = type_aliases_from_scope_with_env(&tree, session, &base).unwrap();
+    let parameters =
+        parameters_from_scope(&tree, session, &aliases, &base, &HashMap::default()).unwrap();
+    let expected = const_env_from_parameters(&tree, session, &parameters);
+    assert!(
+        expected.contains_key(&dimensions::parameter_member_mask_marker(
+            "A",
+            "lane.data",
+            1
+        ))
+    );
+    assert_eq!(
+        expected[&parameter_member_chunk_marker("B", "lane.data", 1)],
+        3
+    );
+    assert_eq!(
+        expected[&parameter_member_value_marker("C", "lane.data")],
+        0
+    );
+    let mut combined = base.clone();
+    combined.extend(expected.iter().map(|(k, v)| (k.clone(), *v)));
+    MEMBER_SCANS.set(0);
+    for split in 0..=parameters.len() {
+        let mut prefix =
+            ParameterEnvironment::new(&tree, session, &parameters[..split], &base, &[]);
+        for parameter in &parameters[split..] {
+            prefix.append(&tree, session, parameter);
+        }
+        assert_eq!(prefix.values, expected);
+        assert_eq!(prefix.constants, combined);
+        assert_eq!(prefix.bindings, combined);
+    }
+    assert_eq!(MEMBER_SCANS.get(), 0);
+}
+
+#[test]
 fn incremental_prefix_matches_rebuilding_with_inherited_values_and_overrides() {
     let session = &mut Session::default();
     let tree = crate::source_tree::parse_scope_fixture(
