@@ -4,3 +4,5 @@ rev 2 (content) 2026-12-19 19:04 UTC — Allow event-bearing sequence methods in
 rev 1 (initial) 2026-12-19 19:04 UTC
 
 <!-- mergify-revision-data: {"schema_version":1,"pull_number":6480,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"0c4ee59a2cdb1fe54c5a2d267821dc64f300839f","timestamp_iso":"2026-12-19T19:04:35Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"0c4ee59a2cdb1fe54c5a2d267821dc64f300839f","new_sha":"68f2ecf5f2a49ac5ccf74adfde4600fcf5d8a859","timestamp_iso":"2026-12-19T19:04:35Z","reason":"Allow event-bearing sequence methods in nested Boolean expressions per the review on #6480 while rejecting ordinary nested calls with edge arguments.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/0c4ee59a2cdb1fe54c5a2d267821dc64f300839f...68f2ecf5f2a49ac5ccf74adfde4600fcf5d8a859"}]} -->
+
+Preserve Boolean grouping for sequence methods with event arguments as requested in review
