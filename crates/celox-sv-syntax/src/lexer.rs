@@ -403,6 +403,65 @@ fn lex_with_context(
     })
 }
 
+/// Materialize only directive operands and boundaries for a text-only
+/// compilation unit with no replacement macros, includes or line changes.
+/// The original scanner checks every byte. Keep the first and last token
+/// of each literal run for spacing and comment handling in the renderer.
+/// The interior is copied verbatim when active, or contributes only line
+/// breaks when inactive. Never expose this representation to the parser.
+pub(crate) fn conditional_text(sources: &SourceMap, file: FileId) -> Result<Vec<Token>, Error> {
+    let code = &sources.file(file).text;
+    let token = |kind, start, end| {
+        TokenView {
+            kind,
+            text: &code[start..end],
+            origin: Origin {
+                spelling: Span { file, start, end },
+                expansion: None,
+            },
+        }
+        .source_token()
+    };
+    let mut tokens = Vec::new();
+    let mut suffix = None;
+    let mut middle = None;
+    let flush =
+        |tokens: &mut Vec<Token>, from: Option<usize>, last: Option<(TokenKind, usize, usize)>| {
+            if let Some((kind, start, end)) = last {
+                if let Some(from) = from
+                    && from < start
+                {
+                    tokens.push(token(TokenKind::StringFragment, from, start));
+                }
+                tokens.push(token(kind, start, end));
+            }
+        };
+    let mut operands = 0;
+    scan(sources, file, false, |kind, start, end| {
+        if &code[start..end] == "`" {
+            flush(&mut tokens, middle.take(), suffix.take());
+            tokens.push(token(kind, start, end));
+            // A directive consumes at most a name and one condition.
+            // Keep intervening trivia, including physical line breaks.
+            operands = 2;
+        } else if operands != 0 {
+            operands -= usize::from(!kind.is_trivia());
+            tokens.push(token(kind, start, end));
+        } else if middle.is_none() {
+            tokens.push(token(kind, start, end));
+            // Keep the newline following a leading line comment visible
+            // to the renderer so it does not insert an extra terminator.
+            if kind != TokenKind::Comment || !code[start..end].starts_with("//") {
+                middle = Some(end);
+            }
+        } else {
+            suffix = Some((kind, start, end));
+        }
+    })?;
+    flush(&mut tokens, middle, suffix);
+    Ok(tokens)
+}
+
 /// Check even discarded input with exactly the same lexical rules.
 pub(crate) fn check(sources: &SourceMap, file: FileId) -> Result<usize, Error> {
     let mut count = 0;
