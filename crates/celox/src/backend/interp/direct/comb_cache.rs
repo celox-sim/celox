@@ -1705,6 +1705,20 @@ fn local_call(
     call: &Invocation,
     slots: &mut Vec<usize>,
 ) -> bool {
+    // Bound both recursion and repeated visits through a fan-out of calls.
+    inspect_call(functions, call, slots, &mut 16)
+}
+
+fn inspect_call(
+    functions: &HashMap<usize, Function>,
+    call: &Invocation,
+    slots: &mut Vec<usize>,
+    remaining: &mut usize,
+) -> bool {
+    if *remaining == 0 {
+        return false;
+    }
+    *remaining -= 1;
     let Some(f) = functions.get(&call.function) else {
         return false;
     };
@@ -1715,7 +1729,20 @@ fn local_call(
     slots.extend_from_slice(&f.locals);
     slots.extend_from_slice(&call.parameters);
     slots.extend(f.result);
-    let local = |i| slots[start..].contains(&i);
+    let end = slots.len();
+    // First collect the slots of every reachable nested call. Keep each
+    // frame's own storage test separate: sharing a slot with a nested
+    // callee cannot turn a nonlocal read or store into a local one.
+    if !(Scan::Callee {
+        functions,
+        slots,
+        remaining,
+    })
+    .steps(&f.body)
+    {
+        return false;
+    }
+    let local = |i| slots[start..end].contains(&i);
     // Static temporaries do not belong to the list of automatic slots
     // restored on return. Track their actual storage in both directions.
     // Never infer that a write dominates a read or that the cell is private:
@@ -1723,9 +1750,6 @@ fn local_call(
     let mut reads = Vec::new();
     let mut writes = Vec::new();
     for step in &f.body {
-        if !local_step(step) {
-            return false;
-        }
         let mut timed = false;
         step.accesses(
             &mut |input| match input {
@@ -1763,8 +1787,7 @@ fn local_call(
     true
 }
 
-// Use the stricter scan inside the callee. In particular a nested call,
-// heap mutation or diagnostic cannot disappear between unchanged inputs.
+// Feedback components require a stronger proof than driver caching.
 fn local_step(step: &FunctionStep) -> bool {
     Scan::Comb.step(step)
 }
@@ -1914,6 +1937,11 @@ pub(super) fn feedback_outputs(
 }
 
 enum Scan<'a> {
+    Callee {
+        functions: &'a HashMap<usize, Function>,
+        slots: &'a mut Vec<usize>,
+        remaining: &'a mut usize,
+    },
     Feedback {
         functions: &'a HashMap<usize, Function>,
         hidden: &'a mut Vec<usize>,
@@ -2052,6 +2080,11 @@ impl Scan<'_> {
             Op::Invoke(call) => {
                 let private = match self {
                     Self::Feedback { functions, hidden } => feedback_call(functions, call, hidden),
+                    Self::Callee {
+                        functions,
+                        slots,
+                        remaining,
+                    } => inspect_call(functions, call, slots, remaining),
                     Self::Kernel {
                         functions: Some(functions),
                         implicit,
@@ -2164,7 +2197,11 @@ impl Scan<'_> {
             Stmt::Blocking(inner)
                 if matches!(
                     self,
-                    Self::Comb | Self::Feedback { .. } | Self::Outputs | Self::Driver { .. }
+                    Self::Comb
+                        | Self::Feedback { .. }
+                        | Self::Outputs
+                        | Self::Driver { .. }
+                        | Self::Callee { .. }
                 ) =>
             {
                 self.visit(inner, writes, repeated)?
@@ -2321,6 +2358,101 @@ mod tests {
             vec![read(2), read(1), read(6)],
         ));
         assert!(kernel_outputs(&[Action::Eval(store)], &functions).is_none());
+    }
+
+    #[test]
+    fn nested_driver_calls_publish_their_private_words_across_branches() {
+        let mut source = String::from(
+            "module Top(input logic sel, input logic [7:0] a,output wire [7:0] q);
+            function [7:0] inc(input logic [7:0] v);
+                reg [7:0] tmp;
+                begin
+                    case(v[0])
+                       1'b0: tmp=v+1;
+                       default: tmp=v-1;
+                    endcase
+                    inc=tmp;
+                end
+            endfunction
+            function [7:0] flip(input logic [7:0] v);
+                reg [7:0] tmp;
+                begin
+                    case(v[7])
+                       1'b1: tmp=v;
+                       default: tmp=~v;
+                    endcase
+                    flip=tmp;
+                end
+            endfunction
+            function [7:0] choose(input logic take,input logic [7:0] val);
+                reg [7:0] result;
+                begin
+                    if(take) result=inc(val);
+                    else result=flip(val);
+                    choose=result;
+                end
+            endfunction
+            assign q=choose(sel,a);",
+        );
+        for i in 0..96 {
+            source.push_str(&format!("wire [7:0] w{i}=~a;"));
+        }
+        source.push_str("endmodule");
+        let mut sim = crate::Simulation::from_sv_sources(
+            vec![(source.as_str(), std::path::Path::new("nested-call.sv"))],
+            "Top",
+        )
+        .four_state(true)
+        .build_interpreter()
+        .unwrap();
+        {
+            let program = sim.simulator.backend.direct.as_ref().unwrap();
+            let driver = program
+                .comb
+                .iter()
+                .position(|s| {
+                    matches!(
+                        s,
+                        Stmt::Assign(
+                            _,
+                            Expr {
+                                op: Op::Invoke(_),
+                                ..
+                            }
+                        )
+                    )
+                })
+                .unwrap();
+            let entry = program.cache.entries[driver]
+                .as_ref()
+                .expect("bounded nested calls");
+            assert!(entry.self_read && !entry.always);
+            let mut functions = 0;
+            for f in program.functions.values() {
+                let result = f.result.unwrap();
+                let word = program.signals[result].offset / 8;
+                assert!(
+                    program.cache.outputs[entry.outputs.clone()]
+                        .iter()
+                        .any(|&i| program.cache.words[i].index == word)
+                );
+                functions += 1;
+            }
+            assert_eq!(functions, 3);
+        }
+        let (a, sel, q) = (sim.signal("a"), sim.signal("sel"), sim.signal("q"));
+        sim.simulator.set(a, 0x02u8);
+        sim.simulator.set(sel, 0u8);
+        sim.run_until(1).unwrap();
+        assert_eq!(sim.get(q), 0xfdu8.into());
+        let cp = sim.checkpoint().unwrap();
+        sim.simulator.set(sel, 1u8);
+        sim.run_until(2).unwrap();
+        assert_eq!(sim.get(q), 0x03u8.into());
+        sim.restore(&cp).unwrap();
+        sim.simulator.set(a, 0x18u8);
+        sim.run_until(3).unwrap();
+        assert_eq!(sim.get(q), 0xe7u8.into());
     }
 
     #[test]
