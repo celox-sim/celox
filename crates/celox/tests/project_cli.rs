@@ -882,6 +882,48 @@ fn attached_simulation(executable: &Path) -> celox::Simulation<celox::NativeBack
 }
 
 #[test]
+fn single_unit_reads_repeated_root_paths_once_but_expands_each_include() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("inputs.f"), "pkg.sv\ntop.sv\npkg.sv\n").unwrap();
+    fs::write(
+        root.path().join("pkg.sv"),
+        "package P; localparam int N = 42; endpackage",
+    )
+    .unwrap();
+    fs::write(
+        root.path().join("field.svh"),
+        "localparam int `NAME = P::N;",
+    )
+    .unwrap();
+    fs::write(
+        root.path().join("top.sv"),
+        r#"module Top;
+            `define NAME first
+            `include "field.svh"
+            `undef NAME
+            `define NAME second
+            `include "field.svh"
+            initial $display("%0d %0d", first, second);
+        endmodule"#,
+    )
+    .unwrap();
+    let output = invoke(root.path(), &["run", "-f", "inputs.f", "--top", "Top"]);
+    success(&output);
+    assert_eq!(output.stdout, b"42 42\n");
+
+    let separate = invoke(
+        root.path(),
+        &["run", "-f", "inputs.f", "--top", "Top", "--separate-units"],
+    );
+    assert!(!separate.status.success());
+    let error = String::from_utf8_lossy(&separate.stderr);
+    assert!(
+        error.contains("Duplicate package declaration: P"),
+        "{error}"
+    );
+}
+
+#[test]
 fn single_unit_shares_header_macros_and_unit_declarations_in_filelist_order() {
     let root = tempfile::tempdir().unwrap();
     fs::create_dir(root.path().join("include")).unwrap();

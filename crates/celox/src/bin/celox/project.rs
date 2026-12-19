@@ -8,6 +8,9 @@ use std::{
 use clap::Args;
 use serde::Deserialize;
 
+#[path = "sv_files.rs"]
+mod sv_files;
+
 #[derive(Args, Default)]
 pub(super) struct DesignArgs {
     /// Ordered SV sources, or one Veryl project entry file. For `run`, an
@@ -853,16 +856,7 @@ impl Design {
             .map(PathBuf::as_path)
             .collect::<Vec<_>>();
         if self.single_unit.unwrap_or(true) {
-            let sources = self
-                .sources
-                .iter()
-                .map(|path| {
-                    encoding
-                        .read(path)
-                        .map(|text| (text, path))
-                        .map_err(|error| format!("failed to read {}: {error}", path.display()))
-                })
-                .collect::<Result<Vec<_>, _>>()?;
+            let sources = sv_files::read_unit(&self.sources, encoding)?;
             // The analyzer preprocesses its input. With a single file and
             // no substitutions, it can read the original source and path
             // directly, including a retained timescale directive.
