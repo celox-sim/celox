@@ -76,6 +76,31 @@ pub struct Activation {
     pub join: Option<(ForkJoin, Vec<usize>)>,
 }
 impl Activation {
+    // Select by signal before decoding either plane. A single numeric
+    // array in a suspended process can contain hundreds of MiB.
+    fn append_roots(
+        &self,
+        frame: &celox_design::ProcessFrame<SignalRef>,
+        cells: &[Value],
+        needed: impl Fn(SignalRef) -> bool,
+        values: &mut Vec<(SignalRef, Value)>,
+    ) {
+        for (index, &slot) in frame.private.iter().take(self.private.len()).enumerate() {
+            if needed(slot)
+                && let Some(value) = self.private.get(index)
+            {
+                values.push((slot, value));
+            }
+        }
+        for (&slot, &cell) in frame.locals.iter().zip(&self.locals) {
+            if let Some(cell) = cell
+                && needed(slot)
+            {
+                values.push((slot, cells[cell].clone()));
+            }
+        }
+    }
+
     fn root(kernel: usize) -> Self {
         Self {
             control: ProcessControl::default(),
@@ -555,16 +580,12 @@ impl<B: SimBackend> SimulationState<B> {
                 continue;
             }
             if let Some(frame) = &self.model.processes[id].frame {
-                values.extend(
-                    frame
-                        .private
-                        .iter()
-                        .copied()
-                        .zip(activation.private.values()),
+                activation.append_roots(
+                    frame,
+                    &self.process_state.cells,
+                    |slot| executor.needs_process_value(slot),
+                    &mut values,
                 );
-                values.extend(frame.locals.iter().zip(&activation.locals).filter_map(
-                    |(&slot, cell)| cell.map(|cell| (slot, self.process_state.cells[cell].clone())),
-                ));
             }
         }
         executor.retain_process_values(&values);
@@ -892,4 +913,61 @@ pub(super) fn assertion_action_fork() -> Halt {
         signals: Vec::new(),
     }
     .into()
+}
+
+#[cfg(test)]
+mod process_root_tests {
+    use super::*;
+
+    #[test]
+    fn process_root_filter_keeps_frame_indices_and_cell_aliases() {
+        let slot = |offset, width| SignalRef {
+            offset,
+            width,
+            is_4state: true,
+            array_layout: None,
+        };
+        let a = slot(0, 32);
+        let data = slot(8, 8192);
+        let b = slot(2056, 32);
+        let c = slot(2064, 32);
+        let d = slot(2072, 32);
+        let frame = celox_design::ProcessFrame {
+            resume_count: 1,
+            private: vec![a, data, b],
+            locals: vec![c, a, b, d],
+            random: a,
+            seed: 0,
+            starts_with_event_wait: false,
+            event_probes: Vec::new(),
+        };
+        let value = |v: u32| -> Value { (v.into(), (v + 16).into()) };
+        let mut active = Activation::root(0);
+        active.private = FrameImage::from_values(
+            &Arc::new(ImageLayout::new(&frame.private, true)),
+            &[value(1), value(2), value(3)],
+        );
+        active.locals = vec![Some(0), Some(1), None, Some(0)];
+        let cells = [value(4), value(5)];
+        let mut roots = Vec::new();
+        active.append_roots(&frame, &cells, |slot| slot != data && slot != a, &mut roots);
+        assert_eq!(roots, [(b, value(3)), (c, value(4)), (d, value(4))]);
+        roots.clear();
+        active.append_roots(&frame, &cells, |_| true, &mut roots);
+        assert_eq!(
+            roots,
+            [
+                (a, value(1)),
+                (data, value(2)),
+                (b, value(3)),
+                (c, value(4)),
+                (a, value(5)),
+                (d, value(4))
+            ]
+        );
+        roots.clear();
+        active.private.clear();
+        active.append_roots(&frame, &cells, |_| true, &mut roots);
+        assert_eq!(roots, [(c, value(4)), (a, value(5)), (d, value(4))]);
+    }
 }
