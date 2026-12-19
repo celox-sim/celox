@@ -38,6 +38,8 @@ pub enum AnalyzerWarning {
     PackedToUnpackedAssignment { site: Option<SourceSpan> },
     /// A force or release on a variable selection or unpacked array element (10.6.2).
     NonstandardForceTarget { site: Option<SourceSpan> },
+    /// A block without a controlling generate construct (27.3).
+    StandaloneGenerateBlock { site: Option<SourceSpan> },
     /// An integer literal used as a bounded operand of `$isunbounded` (20.6.3).
     IsunboundedLiteral { site: Option<SourceSpan> },
     /// The vendor alias of the standard formatting function (21.3.3).
