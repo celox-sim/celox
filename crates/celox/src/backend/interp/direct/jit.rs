@@ -655,6 +655,110 @@ fn element_parts(
     })
 }
 
+// A feedback group can propagate a change one driver per iteration.
+// Keep the original iteration order and convergence test. Each bit
+// represents one consecutive batch of drivers that needs to run.
+const FEEDBACK_BATCH: usize = 8;
+
+#[derive(Default)]
+struct FeedbackBatch {
+    calls: bool,
+    signals: Vec<usize>,
+    readers: u64,
+    forward: u64,
+}
+
+impl Job {
+    fn feedback_batches(
+        &self,
+        layout: &MemoryLayout,
+        body: &[Stmt],
+        signals: &[usize],
+    ) -> Option<Vec<FeedbackBatch>> {
+        if body.len() < 32 || body.len() > 64 * FEEDBACK_BATCH || layout.trace.is_some() {
+            return None;
+        }
+        let mut batches: Vec<FeedbackBatch> = (0..body.len().div_ceil(FEEDBACK_BATCH))
+            .map(|_| FeedbackBatch::default())
+            .collect();
+        let mut readers = HashMap::<usize, u64>::default();
+        let mut writers = HashMap::default();
+        let mut hidden = Vec::new();
+        let mut writes = Vec::new();
+        for (position, stmt) in body.iter().enumerate() {
+            let chunk = position / FEEDBACK_BATCH;
+            let bit = 1u64 << chunk;
+            writes.clear();
+            // No side effects or implicit writes may be skipped.
+            let private = hidden.len();
+            comb_cache::feedback_outputs(stmt, &self.functions, &mut writes, &mut hidden)?;
+            if hidden.len() != private {
+                // Calls overwrite their own hidden storage and can share
+                // it with another invocation. Always replay them in order.
+                batches[chunk].calls = true;
+            }
+            for &i in &writes {
+                let a = self.source.addresses[i];
+                if self.observer.observed(i)
+                    || self.source.watches.contains_key(&a)
+                    || self.source.slices.contains_key(&a)
+                    || writers.insert(i, chunk).is_some_and(|other| other != chunk)
+                {
+                    return None;
+                }
+            }
+            stmt.visit(&mut |i| *readers.entry(i).or_default() |= bit, &mut |_| {});
+        }
+        if !comb_cache::hidden_disjoint(body, &hidden) {
+            return None;
+        }
+        for i in hidden {
+            let a = self.source.addresses[i];
+            if self.observer.observed(i)
+                || self.source.watches.contains_key(&a)
+                || self.source.slices.contains_key(&a)
+            {
+                return None;
+            }
+            readers.entry(i).or_default();
+        }
+        // Two logical signals may share physical storage. Restrict the
+        // partition to disjoint objects, including their unknown planes.
+        let mut ranges = Vec::with_capacity(readers.len() + writers.len());
+        for &i in readers
+            .keys()
+            .chain(writers.keys().filter(|i| !readers.contains_key(*i)))
+        {
+            let a = self.source.addresses[i];
+            let start = layout.offsets[&a];
+            let planes = 1 + usize::from(layout.four_state && layout.is_4states[&a]);
+            ranges.push((start, start + layout.plane_size(&a) * planes));
+        }
+        ranges.sort_unstable();
+        if ranges.windows(2).any(|p| p[0].1 > p[1].0) {
+            return None;
+        }
+        for &i in signals {
+            let owner = writers.remove(&i)?;
+            let batch = &mut batches[owner];
+            batch.signals.push(i);
+            batch.readers |= readers.get(&i).copied().unwrap_or(0);
+        }
+        // A purely forward output is outside the convergence test.
+        // Schedule its downstream consumers unconditionally in this
+        // pass, without requesting an additional iteration.
+        for (i, owner) in writers {
+            let consumers = readers.get(&i).copied().unwrap_or(0);
+            let earlier = (1u64 << owner) - 1;
+            if consumers & earlier != 0 {
+                return None;
+            }
+            batches[owner].forward |= consumers & !(1u64 << owner);
+        }
+        Some(batches)
+    }
+}
+
 impl Compiler<'_> {
     fn reg(&mut self, w: usize, logic: bool) -> RegisterId {
         if logic && self.layout.four_state {
@@ -2403,31 +2507,17 @@ impl Compiler<'_> {
         }
         self.finish_unit()
     }
-    /// Run all drivers in source order, then compare the final state
-    /// with the snapshot from the start of this iteration. An intermediate
-    /// write can be undone by another driver in the same component.
-    fn feedback(
-        &mut self,
-        body: &[Stmt],
-        group: &celox_frontend_core::direct::Feedback,
-    ) -> Option<Unit> {
-        let remaining = self.reg(16, false);
-        let head = self.b.new_block_with(vec![remaining]);
-        let check = self.b.new_block();
-        let done = self.b.new_block();
-        let fail = self.b.new_block();
-        let budget = self.reg(16, false);
-        self.b.emit(I::Imm(budget, SIRValue::new(FEEDBACK_LIMIT)));
-        self.b.seal_block(Term::Jump(head, vec![budget]));
-        self.b.switch_to_block(head);
-        let mut saved = Vec::with_capacity(group.signals.len());
-        for &i in &group.signals {
+    // All writers of each compared signal belong to the same batch.
+    // Snapshot just before its first writer and compare after its last.
+    fn feedback_pass(&mut self, body: &[Stmt], signals: &[usize]) -> Option<RegisterId> {
+        let mut saved = Vec::with_capacity(signals.len());
+        for &i in signals {
             let a = self.source.addresses[i];
             saved.push((a, self.load(a)?));
         }
         for stmt in body {
             self.statement(stmt)?;
-            if !feedback_fits(self.b.built().instructions, group.signals.len()) {
+            if !feedback_fits(self.b.built().instructions, signals.len()) {
                 return None;
             }
         }
@@ -2443,6 +2533,90 @@ impl Compiler<'_> {
             self.b.emit(I::Binary(bits, changed, BinaryOp::Or, neq));
             changed = bits;
         }
+        Some(changed)
+    }
+
+    fn feedback_pending(
+        &mut self,
+        body: &[Stmt],
+        batches: &[FeedbackBatch],
+        mut pending: RegisterId,
+    ) -> Option<RegisterId> {
+        for (n, (parts, batch)) in body.chunks(FEEDBACK_BATCH).zip(batches).enumerate() {
+            let bit = 1u64 << n;
+            let flag = self.reg(64, false);
+            self.b.emit(I::Imm(flag, SIRValue::new(bit)));
+            let current = if batch.calls {
+                let required = self.reg(64, false);
+                self.b
+                    .emit(I::Binary(required, pending, BinaryOp::Or, flag));
+                required
+            } else {
+                pending
+            };
+            let run = self.reg(64, false);
+            self.b.emit(I::Binary(run, current, BinaryOp::And, flag));
+            let execute = self.b.new_block();
+            let next = self.reg(64, false);
+            let join = self.b.new_block_with(vec![next]);
+            self.b.seal_block(Term::Branch {
+                cond: run,
+                true_block: (execute, vec![]),
+                false_block: (join, vec![pending]),
+            });
+            self.b.switch_to_block(execute);
+            let changed = self.feedback_pass(parts, &batch.signals)?;
+            // Revisit the writer on a change too. This keeps the number
+            // of loop iterations and the oscillation limit unchanged.
+            let active = self.reg(64, false);
+            self.b.emit(I::Imm(
+                active,
+                SIRValue::new(batch.forward | batch.readers | bit),
+            ));
+            let quiet = self.reg(64, false);
+            self.b.emit(I::Imm(quiet, SIRValue::new(batch.forward)));
+            let wake = self.reg(64, false);
+            self.b.emit(I::Mux(wake, changed, active, quiet));
+            let rest = self.reg(64, false);
+            self.b.emit(I::Binary(rest, current, BinaryOp::Xor, flag));
+            let merged = self.reg(64, false);
+            self.b.emit(I::Binary(merged, rest, BinaryOp::Or, wake));
+            self.b.seal_block(Term::Jump(join, vec![merged]));
+            self.b.switch_to_block(join);
+            pending = next;
+        }
+        Some(pending)
+    }
+
+    fn feedback(
+        &mut self,
+        body: &[Stmt],
+        group: &celox_frontend_core::direct::Feedback,
+        batches: Option<&[FeedbackBatch]>,
+    ) -> Option<Unit> {
+        let remaining = self.reg(16, false);
+        let budget = self.reg(16, false);
+        self.b.emit(I::Imm(budget, SIRValue::new(FEEDBACK_LIMIT)));
+        let mut args = vec![remaining];
+        let mut first = vec![budget];
+        if batches.is_some() {
+            args.push(self.reg(64, false));
+            first.push(self.load(self.source.service_slot)?);
+        }
+        let pending = args.get(1).copied();
+        let head = self.b.new_block_with(args);
+        let check = self.b.new_block();
+        let done = self.b.new_block();
+        let fail = self.b.new_block();
+        self.b.seal_block(Term::Jump(head, first));
+        self.b.switch_to_block(head);
+        let changed = match batches {
+            Some(plan) => self.feedback_pending(body, plan, pending?)?,
+            None => self.feedback_pass(body, &group.signals)?,
+        };
+        if self.b.built().instructions > MAX_EXPR_INSTRUCTIONS - 2 {
+            return None;
+        }
         self.b.seal_block(Term::Branch {
             cond: changed,
             true_block: (check, vec![]),
@@ -2455,7 +2629,14 @@ impl Compiler<'_> {
         self.b.emit(I::Binary(ticks, remaining, BinaryOp::Sub, one));
         self.b.seal_block(Term::Branch {
             cond: ticks,
-            true_block: (head, vec![ticks]),
+            true_block: (
+                head,
+                if batches.is_some() {
+                    vec![ticks, changed]
+                } else {
+                    vec![ticks]
+                },
+            ),
             false_block: (fail, vec![]),
         });
         self.b.switch_to_block(fail);
@@ -2590,7 +2771,12 @@ impl Job {
         // compiler as a normal combinational pass, including immediate
         // writes to loop variables. There is no separate sampling phase.
         let body = &self.comb[group.range.clone()];
-        self.compiler(layout).feedback(body, group)
+        if let Some(batches) = self.feedback_batches(layout, body, &group.signals)
+            && let Some(unit) = self.compiler(layout).feedback(body, group, Some(&batches))
+        {
+            return Some(unit);
+        }
+        self.compiler(layout).feedback(body, group, None)
     }
 
     /// A selected entry retains its original process or event ordinal.
@@ -2848,6 +3034,7 @@ impl Eval<'_> {
     pub(super) fn sparse_feedback(
         &mut self,
         group: &celox_frontend_core::direct::Feedback,
+        cache: Option<&comb_cache::Cache>,
     ) -> Option<Exec> {
         let Compilation::Ready(units) = self.backend.direct_units.as_deref()? else {
             return None;
@@ -2855,14 +3042,36 @@ impl Eval<'_> {
         let job = &units.sparse.as_ref()?.job;
         // The sparse schedule stops before the component. No individual
         // driver in this range can use the same entry.
-        self.backend.hotspots.as_mut()?.run_driver(
+        let runtime = self.backend.hotspots.as_mut()?;
+        // A standalone feedback entry cannot call a runtime service.
+        // Borrow the private service slot to pass the initial mask, then
+        // restore it before the next driver or checkpoint, even on error.
+        let memory = &mut self.backend.memory;
+        let count = group.range.len();
+        let saved = if (32..=64 * FEEDBACK_BATCH).contains(&count) {
+            let offset = self.backend.layout.offsets[&job.source.service_slot];
+            let old = read_lane_plane(memory.as_slice(), offset, 0, 64);
+            let bits = match cache {
+                Some(c) => c.feedback_mask(group.range.clone(), FEEDBACK_BATCH),
+                None => u64::MAX >> (64 - count.div_ceil(FEEDBACK_BATCH)),
+            };
+            memory.write_bytes(offset, &bits.to_le_bytes());
+            Some((offset, old))
+        } else {
+            None
+        };
+        let result = runtime.run_driver(
             group.range.start,
             true,
-            self.backend.memory.as_mut_slice(),
+            memory.as_mut_slice(),
             #[cfg(target_arch = "x86_64")]
             || None,
             || job.feedback_unit(&self.backend.layout, group),
-        )
+        );
+        if let Some((offset, old)) = saved {
+            memory.write_bytes(offset, &old.to_le_bytes());
+        }
+        result
     }
 
     pub(super) fn sparse_driver(&mut self, index: usize, stmt: &Stmt) -> Option<Exec> {

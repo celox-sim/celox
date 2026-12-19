@@ -3198,7 +3198,7 @@ impl Program {
                 let indexed = self.cache.indexed_group(id);
                 #[cfg(hotspot_jit)]
                 let compiled = if self.comb_warmup != 0 {
-                    eval.sparse_feedback(group)
+                    eval.sparse_feedback(group, indexed.then_some(&self.cache))
                 } else {
                     None
                 };
