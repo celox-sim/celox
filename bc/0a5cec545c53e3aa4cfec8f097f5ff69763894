@@ -1,6 +1,1 @@
-Revision history for #6400:
-
-rev 2 (content) 2026-12-19 10:30 UTC — Address review on #6400 by preserving borrowed array paths in frame binding and exercising validation, enumeration and waveforms.
-rev 1 (initial) 2026-12-19 10:30 UTC
-
-<!-- mergify-revision-data: {"schema_version":1,"pull_number":6400,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"b9138cacdd56650d45cd68a57f5b76fc663c3ec4","timestamp_iso":"2026-12-19T10:30:16Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"b9138cacdd56650d45cd68a57f5b76fc663c3ec4","new_sha":"bc0a5cec545c53e3aa4cfec8f097f5ff69763894","timestamp_iso":"2026-12-19T10:30:16Z","reason":"Address review on #6400 by preserving borrowed array paths in frame binding and exercising validation, enumeration and waveforms.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/b9138cacdd56650d45cd68a57f5b76fc663c3ec4...bc0a5cec545c53e3aa4cfec8f097f5ff69763894"}]} -->
+Address #6400 review about native and direct suspended memory-dump frame layouts. Rebase after #6385 and #6386 merged.
