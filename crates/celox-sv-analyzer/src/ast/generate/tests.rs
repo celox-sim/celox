@@ -8,6 +8,63 @@ fn analyze(source: &str) -> Result<Source, AnalyzerError> {
 }
 
 #[test]
+fn flat_parameters_still_bind_values_and_keep_array_declarations() {
+    for (decl, flat, empty) in [
+        ("module Top; logic z;", true, true),
+        (
+            "module Top #(parameter int W=3); logic [W-1:0] x;",
+            true,
+            false,
+        ),
+        (
+            "module Top; localparam int W=3; logic [W-1:0] x;",
+            true,
+            false,
+        ),
+        (
+            "module Top; localparam int P[2]='{6,7}; wire [P[0]:0] x;",
+            true,
+            false,
+        ),
+        (
+            "module Top; if (1) begin: g localparam int W=5; logic [W-1:0] x; end",
+            false,
+            false,
+        ),
+        (
+            "module Top; generate localparam int W=5; endgenerate",
+            false,
+            false,
+        ),
+    ] {
+        let syntax = crate::source_tree::parse_scope_fixture(
+            &format!("{decl} endmodule"),
+            Path::new("flat_parameters.sv"),
+        )
+        .unwrap();
+        let tree = AnalysisContext::unspecialized(&syntax);
+        assert_eq!(flat_items(&tree, true), flat, "{decl}");
+        assert_eq!(flat_without_parameters(&tree), empty, "{decl}");
+    }
+    let analyzed = crate::analyze_source(
+        "module Top #(parameter W=5);
+          localparam int P[2]='{W+1, W+3};
+          logic [P[0]-1:0] a;
+          logic [P[1]-1:0] b;
+         endmodule",
+        Path::new("flat_arrays.sv"),
+    )
+    .unwrap();
+    let widths = analyzed.modules()[0]
+        .signals()
+        .iter()
+        .filter(|s| matches!(s.name(), "a" | "b"))
+        .map(|s| s.r#type().resolved_width())
+        .collect::<Vec<_>>();
+    assert_eq!(widths, [Some(6), Some(8)]);
+}
+
+#[test]
 fn consecutive_parameter_runs_bind_each_prefix_once() {
     let session = &mut Session::default();
     for count in [16, 64, 256] {
