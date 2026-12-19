@@ -318,6 +318,13 @@ impl Compiler<'_> {
             {
                 self.statement(s).expect("probed native statement")
             }
+            Stmt::Assign(i, expr) if !sampling && matches!(expr.op, Op::ReadMemory(..)) => {
+                let (i, expr) = (*i, expr.clone());
+                self.service(move |e, _| {
+                    e.assign_memory(i, &expr)?;
+                    Ok(0)
+                });
+            }
             Stmt::Store(..) | Stmt::Assign(..) => {
                 let stmt = s.clone();
                 self.service(move |e, writes| {
