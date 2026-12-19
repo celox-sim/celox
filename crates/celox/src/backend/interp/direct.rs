@@ -1240,8 +1240,16 @@ impl InterpBackend {
                 status: backend.resolve_signal(&slots.status),
             })
             .collect();
+        // The layout records the declared type even in a two-state
+        // simulation. Direct dependencies and lane copies address the
+        // physical image. Counting an absent mask plane would also
+        // subscribe a driver to changes in the following object.
         let signals: Vec<_> = (0..count)
-            .map(|i| backend.resolve_signal(&addr(i)))
+            .map(|i| {
+                let mut signal = backend.resolve_signal(&addr(i));
+                signal.is_4state &= backend.four_state;
+                signal
+            })
             .collect();
         let observer = Arc::new(observation.resolve(&backend, &signals));
         for stmt in &mut plan.comb {
