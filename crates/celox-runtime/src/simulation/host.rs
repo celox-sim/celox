@@ -266,6 +266,13 @@ pub trait HostBoundary: UnitExecutor {
     /// batch before it returns, plus its last slot's).
     fn await_runtime_event_room(&mut self) {}
 
+    /// Include this slot in [`Self::retain_process_values`]. Hosts that can
+    /// rule out a root by address may skip materializing the saved value.
+    /// Existing hosts receive all the live slots in frame order.
+    fn needs_process_value(&self, _signal: crate::SignalRef) -> bool {
+        true
+    }
+
     /// Live values kept in dynamic process frames, outside backend state memory.
     fn retain_process_values(&mut self, _values: &[(crate::SignalRef, crate::timing::Value)]) {}
 
