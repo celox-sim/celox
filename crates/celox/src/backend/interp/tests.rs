@@ -1343,6 +1343,86 @@ fn compiled_clock_reads_raw_ticks_and_rounded_time_in_one_entry() {
     assert_eq!(stats.failed_entries + stats.rejected_entries, 0);
 }
 
+#[cfg(all(hotspot_jit, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+#[test]
+fn compiled_updates_follow_scaled_short_indices_for_packed_arrays() {
+    for width in [3usize, 6, 33, 128] {
+        let source = format!(
+            r#"module Top(input logic [5:0] i, input logic [{top}:0] value,
+            input logic [0:52][{top}:0] a,
+            output logic [0:52][{top}:0] y,
+            output logic [52:0][{top}:0] z);
+            always_comb begin
+                y=a;
+                z='0;
+                y[i]=value;
+                z[i]=value;
+            end
+        endmodule"#,
+            top = width - 1
+        );
+        let make = || {
+            crate::Simulation::from_sv_sources(
+                vec![(source.as_str(), std::path::Path::new("packed.sv"))],
+                "Top",
+            )
+            .four_state(true)
+        };
+        let mut sim = make().build_tiered().unwrap();
+        let mut plain = make().build_interpreter().unwrap();
+        let input = sim.signal("i");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        for index in (0..64u8).cycle() {
+            sim.simulator.set(input, index);
+            sim.simulator.eval_comb().unwrap();
+            let stats = sim.hotspot_stats().unwrap();
+            if stats.compiled_calls != 0 {
+                assert_eq!(stats.failed_entries + stats.rejected_entries, 0);
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "{stats:?}");
+        }
+        assert!(
+            !sim.simulator
+                .backend
+                .interp_for_test()
+                .direct_needs_services(EntryKey::Comb),
+            "width={width}"
+        );
+        let high = BigUint::from(1u8) << (width - 1);
+        let all = (BigUint::from(1u8) << (width * 53)) - 1u8;
+        for (name, v, m) in [
+            ("value", high.clone(), &high | BigUint::from(1u8)),
+            ("a", all, BigUint::default()),
+        ] {
+            let signal = sim.signal(name);
+            let baseline = plain.signal(name);
+            sim.simulator.set_four_state(signal, v.clone(), m.clone());
+            plain.simulator.set_four_state(baseline, v, m);
+        }
+        let baseline = plain.signal("i");
+        for (value, mask) in (0..64u8)
+            .map(|i| (i, 0u8))
+            .chain([(3, 4), (63, 1), (0, 32)])
+        {
+            sim.simulator
+                .set_four_state(input, value.into(), mask.into());
+            plain
+                .simulator
+                .set_four_state(baseline, value.into(), mask.into());
+            sim.simulator.eval_comb().unwrap();
+            plain.simulator.eval_comb().unwrap();
+            for name in ["y", "z"] {
+                assert_eq!(
+                    sim.get_four_state(sim.signal(name)),
+                    plain.get_four_state(plain.signal(name)),
+                    "{name} stride {width} index {value}/{mask}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn direct_sv_sorts_drivers_and_preserves_wide_four_state_planes() {
     let source = "module Top(input logic [129:0] a, output logic [129:0] y);
