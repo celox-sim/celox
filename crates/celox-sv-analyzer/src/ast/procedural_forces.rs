@@ -857,13 +857,15 @@ pub(super) fn lower(
             holders,
             hierarchical,
         } = check_target(&name, ports, signals, comb, ff, initial, subroutines)?;
-        // The type of the target tells whether it is integral (6.11.1); as
-        // an extension, a fixed-size unpacked array of an integral type is a
-        // target too, of which a force names an element or a select of one.
-        let integral = dimensions.get(&name).is_some_and(|shape| {
+        // Whole numeric variables include real and shortreal (10.6.2).
+        // The extension for unpacked array elements is integral only.
+        let supported = dimensions.get(&name).is_some_and(|shape| {
             let Some(mut id) = shape.type_id(types, functions, &dimensions.const_env) else {
                 return false;
             };
+            if types.data(id).is_numeric() {
+                return true;
+            }
             while let semantic_types::TyData::Array {
                 kind: semantic_types::ArrayKind::Fixed(_),
                 element,
@@ -873,9 +875,9 @@ pub(super) fn lower(
             }
             types.is_integral(id)
         });
-        if !integral {
+        if !supported {
             return Err(unsupported(format!(
-                "force or release of `{name}`, which is not of a packed integral type or a fixed-size unpacked array of one"
+                "force or release of `{name}`, which is not of a numeric type or a fixed-size unpacked array of integral elements"
             )));
         }
         // A control of a target of another instance denotes the control of
