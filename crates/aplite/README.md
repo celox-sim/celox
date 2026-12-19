@@ -362,6 +362,33 @@ over all selected cases, including how many completed cases returned the
 first result within 10, 100, 1000 and 10000 ms. These thresholds classify
 measured latencies under default limits.
 
+### SV transactions and instruction streams
+
+Use `--sv-transactions` to measure 24 cases built from public verification
+code. For example, a legal AXI burst can have many possible start addresses.
+Sampling the control fields alone gives each legal combination one rank.
+Sampling the entire burst gives it one rank per legal address.
+
+```sh
+cargo bench --locked -p aplite --bench constrained_random -- --sv-transactions --uniform --samples=32
+cargo bench --locked -p aplite --bench constrained_random -- --sv-transactions --samples=1
+```
+
+The [models](benches/survey/transactions.rs) encode hard constraints with
+fixed parameters. Reference counts come from permutations, sums over legal
+field ranges and direct counts of distinct tuples. The tests include two
+contradictions. They omit UVM execution, `dist` weights and `solve before`
+ordering. Timings cover the solver only.
+
+| Filter | Cases | Source and configuration |
+| --- | ---: | --- |
+| `sv_spi` | 4 | [OpenTitan SPI](https://github.com/lowRISC/opentitan/blob/b40178a90b2d36a46e62ee21d3e4729b7ee06b67/hw/dv/sv/spi_agent/spi_item.sv) ordinary, SCK-only and CSB-only transfers, dummy counters from 1 to 1000, lane counts 0, 1, 2 or 4 and single-lane writes |
+| `sv_i2c` | 4 | [OpenTitan I²C](https://github.com/lowRISC/opentitan/blob/b40178a90b2d36a46e62ee21d3e4729b7ee06b67/hw/dv/sv/i2c_agent/i2c_item.sv) first byte in 0–127 and complementary stop and continue flags on reads |
+| `sv_jtag` | 4 | [OpenTitan JTAG](https://github.com/lowRISC/opentitan/blob/b40178a90b2d36a46e62ee21d3e4729b7ee06b67/hw/dv/sv/jtag_agent/jtag_item.sv) IR and DR lengths capped at 5 and 32 with at least one nonzero, up to 40 DR pauses and a length-dependent pause position |
+| `sv_riscv_pages` | 4 | [RISC-V DV load/store](https://github.com/chipsalliance/riscv-dv/blob/f557b89ed6881a20515481a2585e9d004cd9642b/src/riscv_load_store_instr_lib.sv) 2–8 streams with distinct or shared page IDs, 4–1024 pages and distinct base registers outside x0–x7 |
+| `sv_riscv_jump` | 2 | [RISC-V DV jumps](https://github.com/chipsalliance/riscv-dv/blob/f557b89ed6881a20515481a2585e9d004cd9642b/src/riscv_directed_instr_lib.sv) signed offsets from −1023 to 1023 or zero for the compressed case, 5–10 mixed instructions and registers outside x0–x3 |
+| `sv_axi` | 6 | [PULP AXI](https://github.com/pulp-platform/axi/blob/5210dd43453c63c596d5bad32c4e751dec1396e3/src/axi_test.sv) joint constraints on WRAP, LEN, SIZE and an unaligned start within a 64-byte or 4 KiB region on a 64-bit bus |
+
 ### Aggregate constraints
 
 The optional `--ranges` suite covers 24 synthetic SV-style workloads.

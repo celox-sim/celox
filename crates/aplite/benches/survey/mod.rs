@@ -6,6 +6,7 @@ pub(super) mod guards;
 mod ranges;
 mod research;
 mod sv_cases;
+mod transactions;
 
 type Counted = (Case, BigUint);
 
@@ -301,6 +302,7 @@ impl Coverage {
 
 pub(super) enum Corpus {
     Offline,
+    Transactions,
     Guards,
     Ranges,
     Satlib(std::path::PathBuf),
@@ -314,6 +316,7 @@ pub(super) fn run(samples: usize, filter: &str, exact: bool, suite: Corpus, larg
     );
     let inputs = match suite {
         Corpus::Offline => cases(),
+        Corpus::Transactions => transactions::cases(),
         Corpus::Guards => guards::cases(),
         Corpus::Satlib(dir) => research::satlib(&dir),
         Corpus::Ranges => ranges::cases(),

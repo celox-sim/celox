@@ -117,6 +117,7 @@ limits. The table shows which workloads finished exact sampling at those limits.
 | Workload | What it tests | Completed |
 | --- | --- | ---: |
 | Bundled constraints | OpenTitan, RISC-V DV and [research CNFs](https://zenodo.org/records/4514919) | 64/64 |
+| SV transactions and instructions | SPI, I²C, JTAG, AXI bursts and RISC-V instruction streams | 24/24 |
 | Aggregate constraints | Credit limits, signed ranges and wrapping sums over 4–16 fields | 24/24 |
 | Veryl combinational loop examples | Whether branch conditions along a path can hold together | 13/13 |
 | [SATLIB](https://www.cs.ubc.ca/~hoos/SATLIB/benchm.html) | Random 3-SAT and infeasible formulas | 150/150 |
@@ -167,6 +168,7 @@ from SATLIB under `work/satlib`, keeping the original directory structure.
 
 ```sh
 cargo bench --locked -p aplite --bench constrained_random -- --survey --uniform --samples=32
+cargo bench --locked -p aplite --bench constrained_random -- --sv-transactions --uniform --samples=32
 cargo bench --locked -p aplite --bench constrained_random -- --ranges --uniform --samples=32
 cargo bench --locked -p aplite --bench constrained_random -- --guards --uniform --samples=32
 cargo bench --locked -p aplite --bench constrained_random -- --satlib="$PWD/work/satlib" --uniform --samples=32
