@@ -243,10 +243,12 @@ pub(super) fn bind(
                         ),
                         _ => ("process_argument", "process_result"),
                     };
-                    for arg in &request.args {
-                        // Monitor arguments refer to live design variables.
+                    for (pos, arg) in request.args.iter().enumerate() {
+                        // Monitors and the memory in a dump request can
+                        // borrow live design variables. Only private copies
+                        // receive a frame name for portable state files.
                         if request.kind == HostRequestKind::FileIo
-                            && matches!(request.operation, 16..=18)
+                            && matches!((request.operation, pos), (16..=18, _) | (4 | 5, 1))
                             && !source.is_some_and(|s| s.private.contains(&arg.id))
                         {
                             continue;
@@ -414,4 +416,46 @@ fn expression_slots(e: &Expr, design: &mut RuntimeDesign, temp: &mut Temps<'_>) 
     };
     let slot = design.allocate_testbench_slot(e.width, string);
     design.name_frame_slot(slot, temp.root("string"));
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn borrowed_dump_buffers_keep_their_design_paths() {
+        let source = r#"module Top;
+            logic [7:0] bytes [0:3];
+            logic [12:0] words [2:1];
+            initial begin
+                #1;
+                bytes[1] = 8'h5a;
+                words[2] = 13'h123;
+                $writememh("hex.out", bytes, 1, 2);
+                $writememb("bin.out", words);
+            end
+        endmodule"#;
+        let sim = crate::Simulation::from_sv_sources(
+            vec![(source, std::path::Path::new("borrowed.sv"))],
+            "Top",
+        )
+        .four_state(true)
+        .build_interpreter()
+        .unwrap();
+        let host = &sim.simulator;
+        host.program().design.validate().unwrap();
+        let signals = host.named_signals();
+        let waveform = host.build_vcd_descs(true);
+        for name in ["bytes", "words"] {
+            let offset = sim.signal(name).offset;
+            assert!(
+                signals
+                    .iter()
+                    .any(|s| s.name == name && s.signal.offset == offset)
+            );
+            assert!(
+                waveform
+                    .iter()
+                    .any(|s| s.name == name && s.offset == offset)
+            );
+        }
+    }
 }

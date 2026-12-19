@@ -38,7 +38,14 @@ impl Ff<'_, '_> {
             _ => return Err(unsupported("empty file I/O argument")),
         };
         let width = self.b.register(&reg).width();
-        let four_state = matches!(self.b.register(&reg), celox_sir::RegisterType::Logic { .. });
+        // A suspended process stores bit arguments in four-state cells,
+        // including a literal path or bound. Its saved layout must match
+        // the cells allocated by direct_process::host::cell.
+        let four_state = if self.activation.forked {
+            !handle
+        } else {
+            matches!(self.b.register(&reg), celox_sir::RegisterType::Logic { .. })
+        };
         let (id, _) = self.m.temp("file_arg", width, signed, four_state);
         let value_kind = if handle {
             celox_design::ValueKind::StrRef
@@ -406,8 +413,19 @@ impl Ff<'_, '_> {
                             .id(name)
                             .ok_or_else(|| unsupported(format!("`{task}` array `{name}`")))?;
                         let (left, right, width) = self.m.file_memory_shape(id)?;
+                        // A synchronous request can read a fixed array in place.
+                        // Keep the same private frame as the direct process so a
+                        // suspended dump can resume on either backend.
+                        let memory = self.m.var(id);
                         (
-                            self.file_io_arg(&args[1])?,
+                            HostRequestValue {
+                                id,
+                                width: memory.width,
+                                signed: memory.signed,
+                                is_string: false,
+                                float_precision: None,
+                                value_kind: celox_design::ValueKind::Bits,
+                            },
                             vec![left.to_string(), right.to_string(), width.to_string()],
                         )
                     }
