@@ -182,8 +182,10 @@ use ranking without replacement even when a separate arithmetic constraint
 needs a decision diagram. Larger partitions use the joint plan to bound
 the number of divisions per draw.
 
-A complete set of pairwise word disequalities can also exclude constants
-from individual domains. When the domains are nested, the sampler starts
+For pairwise distinct words, a shared unsigned upper bound (`<` or `<=`)
+limits the pool of values. For example, eight distinct 32-bit page IDs
+below 1024 have 1024 × 1023 × … × 1017 possible tuples. Each word can
+also exclude individual constants. For nested domains, the sampler starts
 with the smallest domain and releases newly allowed values at each step.
 All prior choices remain in the larger domain, so the number of remaining
 choices is independent of the values already selected. Incomparable
@@ -214,14 +216,16 @@ witness with every free hidden bit set to zero.
 
 Aplite can tabulate counts on separators when all remaining variables
 in a connected formula are projected and there are at most 127 of them.
-It handles binary clauses and also tries formulas containing ternary
-clauses if no clause is longer and there are at most twice as many clauses
-as variables. Each clause connects all its variables to each other.
+Binary clauses are always eligible. If any clause is longer, the formula
+must have at most twice as many clauses as variables and no clause may
+exceed 26 literals. For example, resolving a hidden variable between two
+three-literal clauses can leave a four-literal clause on visible variables.
+Each clause connects all its variables to each other.
 
 The initial order removes the variable that requires the fewest new edges
 between its remaining neighbours. Those neighbours form its separator.
-For expensive ternary problems a bounded search moves variables in the
-order to reduce the total number of table entries. This search is
+For expensive problems with longer clauses, a bounded search moves
+variables in the order to reduce the number of table entries. This search is
 deterministic and consumes no random bits from the sampler.
 
 The first variable removed from a clause checks that clause. Each table
