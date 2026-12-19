@@ -476,6 +476,8 @@ pub(super) fn member_keys(name: &str, env: &ConstEnv) -> Vec<String> {
     if !env.contains_key(&count) {
         return Vec::new();
     }
+    #[cfg(test)]
+    MEMBER_SCANS.set(MEMBER_SCANS.get() + 1);
     let mut keys = vec![count];
     keys.extend(
         env.keys()
@@ -530,6 +532,7 @@ fn insert_parameter_member_markers(
     parameter: &Parameter,
     value: Option<i128>,
     literal: Option<&Expr>,
+    mut published: Option<&mut Vec<String>>,
 ) {
     if parameter.members.is_empty() || parameter.packed_ranges.len() != 1 {
         return;
@@ -556,9 +559,14 @@ fn insert_parameter_member_markers(
     };
     let name = parameter.name();
     let mut count = 0i128;
-    for (path, offset, r#type, two_state) in
-        packed_structs::constant_members(functions, &parameter.members, env)
-    {
+    let members = packed_structs::constant_members(functions, &parameter.members, env);
+    let mut insert = |key: String, value| {
+        if let Some(keys) = &mut published {
+            keys.push(key.clone());
+        }
+        env.insert(key, value);
+    };
+    for (path, offset, r#type, two_state) in members {
         let member = &bits >> offset;
         let mask = &unknown >> offset;
         let mut values = member.iter_u64_digits();
@@ -571,24 +579,24 @@ fn insert_parameter_member_markers(
             if two_state {
                 value &= !unknown;
             } else if unknown != 0 {
-                env.insert(
+                insert(
                     dimensions::parameter_member_mask_marker(name, &path, chunk),
                     unknown as i128,
                 );
             }
-            env.insert(
+            insert(
                 parameter_member_chunk_marker(name, &path, chunk),
                 value as i128,
             );
         }
-        env.insert(
+        insert(
             parameter_member_type_marker(name, &path),
             ((r#type.width as i128) << 1) | i128::from(r#type.signed),
         );
         count += 1;
     }
     if count > 0 {
-        env.insert(parameter_members_marker(name), count);
+        insert(parameter_members_marker(name), count);
     }
 }
 
@@ -1149,6 +1157,26 @@ pub(super) struct ParameterEnvironment<'a> {
     initializer_imports: InitializerImports,
 }
 
+/// The rest of the keys that a successful `bind_parameter` may publish.
+fn add_parameter_keys(keys: &mut Vec<String>, parameter: &Parameter) {
+    let name = parameter.name();
+    keys.extend([
+        name.to_string(),
+        parameter_marker(name),
+        unbounded_parameter_marker(name),
+        local_parameter_marker(name),
+        parameter_width_marker(name),
+        parameter_signed_marker(name),
+        parameter_dimensions_marker(name),
+        parameter_rank_marker(name),
+        parameter_signed_element_marker(name),
+    ]);
+    for index in 0..parameter.packed_ranges.len() {
+        keys.push(parameter_dimension_marker(name, index, "left"));
+        keys.push(parameter_dimension_marker(name, index, "right"));
+    }
+}
+
 impl<'a> ParameterEnvironment<'a> {
     pub(super) fn new(
         tree: &AnalysisContext<'_>,
@@ -1157,13 +1185,24 @@ impl<'a> ParameterEnvironment<'a> {
         base: &'a ConstEnv,
         shadowed: &[String],
     ) -> Self {
+        // Both lookups hide the prefix. Clear inherited structures and
+        // their member paths once, before the maps diverge. Only value
+        // lookup masks the names of declarations still to be bound.
+        let mut constants = base.clone();
+        clear_bindings(
+            &mut constants,
+            parameters.iter().map(|p| (p.name(), p.packed_ranges.len())),
+        );
+        let mut bindings = constants.clone();
+        clear_bindings(
+            &mut bindings,
+            shadowed.iter().map(|name| (name.as_str(), 0)),
+        );
         let shadowed: HashSet<&str> = shadowed
             .iter()
             .map(String::as_str)
             .chain(parameters.iter().map(Parameter::name))
             .collect();
-        let mut bindings = base.clone();
-        clear_bindings(&mut bindings, shadowed.iter().map(|&name| (name, 0)));
         // Removing the last inherited key can leave an empty trie with
         // its own root. Share that empty prefix so `append` can keep the
         // evaluation and local values in one map as declarations arrive.
@@ -1188,30 +1227,28 @@ impl<'a> ParameterEnvironment<'a> {
             .map(|(name, value)| (name.clone(), value.clone()))
             .collect();
         for parameter in parameters {
-            bind_parameter(
+            let mut keys = Vec::new();
+            if !bind_parameter_tracking_members(
                 tree,
                 session,
                 &mut bindings,
                 &mut types,
                 &mut literals,
                 parameter,
-            );
-            for key in binding_keys(parameter.name(), &bindings, parameter.packed_ranges.len()) {
+                Some(&mut keys),
+            ) {
+                continue;
+            }
+            add_parameter_keys(&mut keys, parameter);
+            for key in keys {
                 if let Some(value) = bindings.get(&key) {
                     values.insert(key, *value);
                 }
             }
         }
-        let mut constants = base.clone();
         let has_inherited_literal_shadow = parameters.iter().any(|parameter| {
             !values.contains_key(parameter.name()) && base.contains_key(parameter.name())
         });
-        clear_bindings(
-            &mut constants,
-            parameters
-                .iter()
-                .map(|parameter| (parameter.name(), parameter.packed_ranges.len())),
-        );
         constants.extend(values.iter().map(|(name, value)| (name.clone(), *value)));
         Self {
             base,
@@ -1274,21 +1311,26 @@ impl<'a> ParameterEnvironment<'a> {
         if share_constants {
             self.constants.clear();
         }
-        let bound = bind_parameter(
+        let mut keys = Vec::new();
+        let bound = bind_parameter_tracking_members(
             tree,
             session,
             &mut self.bindings,
             &mut self.types,
             &mut self.literals,
             parameter,
+            Some(&mut keys),
         );
+        if bound && !(share_values && share_constants) {
+            add_parameter_keys(&mut keys, parameter);
+        }
         if share_values {
             self.values = self.bindings.clone();
         } else {
             clear_binding(&mut self.values, name, depth);
-            for key in binding_keys(name, &self.bindings, depth) {
-                if let Some(value) = self.bindings.get(&key) {
-                    self.values.insert(key, *value);
+            for key in &keys {
+                if let Some(value) = self.bindings.get(key) {
+                    self.values.insert(key.clone(), *value);
                 }
             }
         }
@@ -1323,22 +1365,6 @@ impl<'a> ParameterEnvironment<'a> {
             self.constants.remove(name);
             self.has_inherited_literal_shadow |= self.base.contains_key(name);
         }
-        let mut keys = vec![
-            name.to_string(),
-            parameter_marker(name),
-            unbounded_parameter_marker(name),
-            local_parameter_marker(name),
-            parameter_width_marker(name),
-            parameter_signed_marker(name),
-            parameter_dimensions_marker(name),
-            parameter_rank_marker(name),
-            parameter_signed_element_marker(name),
-        ];
-        for index in 0..parameter.packed_ranges.len() {
-            keys.push(parameter_dimension_marker(name, index, "left"));
-            keys.push(parameter_dimension_marker(name, index, "right"));
-        }
-        keys.extend(member_keys(name, &self.values));
         for key in keys {
             if let Some(value) = self.values.get(&key) {
                 self.constants.insert(key, *value);
@@ -2281,6 +2307,21 @@ pub(super) fn bind_parameter(
     literals: &mut HashMap<String, Expr>,
     parameter: &Parameter,
 ) -> bool {
+    bind_parameter_tracking_members(tree, session, env, types, literals, parameter, None)
+}
+
+// Member paths and mask chunks depend on the resolved value. Keep their
+// keys at publication time for a prefix that must project this binding
+// into another map, without searching every other declaration.
+fn bind_parameter_tracking_members(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    env: &mut ConstEnv,
+    types: &mut HashMap<String, ExprType>,
+    literals: &mut HashMap<String, Expr>,
+    parameter: &Parameter,
+    published: Option<&mut Vec<String>>,
+) -> bool {
     let functions = &tree.functions;
     #[cfg(test)]
     PARAMETER_BINDINGS.with(|count| count.set(count.get() + 1));
@@ -2336,7 +2377,7 @@ pub(super) fn bind_parameter(
         // Shadow a numeric inherited binding with the four-state declaration.
         env.remove(parameter.name());
         insert_parameter_dimension_markers(functions, env, parameter);
-        insert_parameter_member_markers(functions, env, parameter, None, Some(&literal));
+        insert_parameter_member_markers(functions, env, parameter, None, Some(&literal), published);
         literals.insert(parameter.name().to_string(), literal);
         return true;
     }
@@ -2347,7 +2388,7 @@ pub(super) fn bind_parameter(
         env.insert(local_parameter_marker(parameter.name()), value);
     }
     insert_parameter_dimension_markers(functions, env, parameter);
-    insert_parameter_member_markers(functions, env, parameter, Some(value), None);
+    insert_parameter_member_markers(functions, env, parameter, Some(value), None, published);
     true
 }
 
@@ -2363,7 +2404,7 @@ pub(super) fn bind_generate_parameter_members(
     for key in member_keys(parameter.name(), env) {
         env.remove(&key);
     }
-    insert_parameter_member_markers(functions, env, parameter, value, literal);
+    insert_parameter_member_markers(functions, env, parameter, value, literal, None);
 }
 
 /// Record packed bounds for parameter selects and array queries.
@@ -3647,6 +3688,7 @@ fn infer_parameter_value_type_with(
 thread_local! {
     pub(super) static PARAMETER_VALUE_MATERIALIZATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static DECLARATION_ENV_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static MEMBER_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static PARAMETER_BINDINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static LITERAL_ENV_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static LITERAL_RESOLUTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
