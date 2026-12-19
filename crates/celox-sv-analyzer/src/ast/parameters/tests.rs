@@ -473,6 +473,48 @@ fn shared_parameter_prefix_after_shadowing_the_last_inherited_binding() {
 }
 
 #[test]
+fn inherited_scope_shares_evaluation_and_range_values_until_an_unresolved_rank() {
+    let syntax = crate::source_tree::parse_scope_fixture(
+        "module Top #(
+            parameter int N = 5, M = N + 1,
+            parameter logic [N-1:0] MASK = 'x,
+            parameter int FORWARD = LAST, LAST = 20);
+        endmodule",
+        Path::new("inherited_prefix.sv"),
+    )
+    .unwrap();
+    let tree = AnalysisContext::unspecialized(&syntax);
+    let session = &mut Session::default();
+    let base: ConstEnv = (0..128).map(|i| (format!("item_{i}"), i)).collect();
+    let parameters = parameters_from_scope(
+        &tree,
+        session,
+        &TypeAliases::default(),
+        &base,
+        &HashMap::default(),
+    )
+    .unwrap();
+    let mut env = ParameterEnvironment::new(&tree, session, &[], &base, &[]);
+    for (i, p) in parameters.iter().enumerate() {
+        env.append(&tree, session, p);
+        assert_eq!(env.constants["item_45"], 45);
+        assert_eq!(env.bindings["item_77"], 77);
+        assert!(!env.values.contains_key("item_77"));
+        if i < 3 {
+            assert!(env.bindings.ptr_eq(&env.constants));
+        }
+    }
+    assert_eq!(env.constants["M"], 6);
+    assert!(!env.values.contains_key("MASK"));
+    assert!(env.literals.contains_key("MASK"));
+    let rank = parameter_rank_marker("FORWARD");
+    assert_eq!(env.constants[&rank], 1);
+    assert!(!env.bindings.contains_key(&rank));
+    assert_eq!(env.values["LAST"], 20);
+    assert_eq!(base.len(), 128);
+}
+
+#[test]
 fn incremental_prefix_matches_rebuilding_with_inherited_values_and_overrides() {
     let session = &mut Session::default();
     let tree = crate::source_tree::parse_scope_fixture(
