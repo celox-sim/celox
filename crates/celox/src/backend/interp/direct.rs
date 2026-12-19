@@ -1308,6 +1308,14 @@ struct Write {
     value: SampledValue,
 }
 
+/// Staged arguments, automatic locals and copy-outs share a buffer.
+/// Frames hold indices, so nested calls can grow it without moving a
+/// live reference. Publishing consumes each staged value in source order.
+pub(super) struct CallValue {
+    slot: usize,
+    value: SampledValue,
+}
+
 /// Keep a scalar RHS inline through concatenation staging and NBA publication.
 #[derive(Clone, PartialEq)]
 enum SampledValue {
@@ -1316,7 +1324,36 @@ enum SampledValue {
     Wide(SIRValue),
 }
 
+#[cfg(all(test, target_endian = "little"))]
+#[test]
+fn direct_case_matching_does_not_truncate_wide_operands() {
+    use SampledValue::{Wide, Word};
+    let value = Word(1, 1);
+    let wide = |bits: BigUint, mask: BigUint| Wide(SIRValue::new_four_state(bits, mask));
+    let low = wide(1u8.into(), 1u8.into());
+    assert!(value.same_bits(&low) && low.same_bits(&value));
+    let hi = (BigUint::from(1u8) << 64usize) | BigUint::from(1u8);
+    assert!(!value.same_bits(&wide(hi.clone(), 1u8.into())));
+    assert!(!wide(1u8.into(), hi).same_bits(&value));
+    assert!(!value.same_bits(&Word(1, 0)));
+    assert!(!value.same_bits(&Word(0, 1)));
+}
+
 impl SampledValue {
+    // A case label can call a function, mutate the selector, or use a
+    // wider representation. Compare exact values without resampling.
+    fn same_bits(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Wide(a), Self::Wide(b)) => a == b,
+            #[cfg(target_endian = "little")]
+            (Self::Word(a, am), Self::Word(b, bm)) => a == b && am == bm,
+            #[cfg(target_endian = "little")]
+            (Self::Word(a, am), Self::Wide(b)) | (Self::Wide(b), Self::Word(a, am)) => {
+                b.payload.to_u64() == Some(*a) && b.mask.to_u64() == Some(*am)
+            }
+        }
+    }
+
     fn into_value(self) -> SIRValue {
         match self {
             #[cfg(target_endian = "little")]
@@ -1662,6 +1699,11 @@ impl Eval<'_> {
     }
 
     fn sample_value(&mut self, rhs: &Expr, skip: usize) -> Exec<SampledValue> {
+        if skip == 0
+            && let Op::Invoke(call) = &rhs.op
+        {
+            return self.invoke(call);
+        }
         #[cfg(target_endian = "little")]
         if let Some((bits, mask)) = self.sample_word(rhs) {
             // A signed part select below bit zero clips both planes.
@@ -2134,7 +2176,7 @@ impl Eval<'_> {
                 });
             }
             Op::Array(call) => self.array(call, w)?,
-            Op::Invoke(call) => self.invoke(call)?,
+            Op::Invoke(call) => self.invoke(call)?.into_value(),
             Op::Object(method, args) => self.object(method, args)?,
             Op::Container(method, layout, args) => self.container(*method, *layout, args, w)?,
             Op::Resolve(drives, args) => {
@@ -2674,13 +2716,14 @@ impl Eval<'_> {
         Ok(())
     }
 
-    fn invoke(&mut self, call: &celox_frontend_core::direct::Invocation) -> Exec<SIRValue> {
+    fn invoke(&mut self, call: &celox_frontend_core::direct::Invocation) -> Exec<SampledValue> {
         if self.depth >= celox_sir::MAX_CALL_DEPTH {
             return Err(SimulatorErrorCode::Runtime {
                 message: format!("call depth exceeds {}", celox_sir::MAX_CALL_DEPTH),
                 signals: Vec::new(),
             });
         }
+        let base = self.backend.direct_values.len();
         self.depth += 1;
         // Expression and statement trees remain recursive even though the
         // HDL activation record lives in the state image.
@@ -2689,10 +2732,48 @@ impl Eval<'_> {
         #[cfg(target_family = "wasm")]
         let result = self.invoke_frame(call);
         self.depth -= 1;
+        self.backend.direct_values.truncate(base);
         result
     }
 
-    fn invoke_frame(&mut self, call: &celox_frontend_core::direct::Invocation) -> Exec<SIRValue> {
+    fn publish_call_values(&mut self, range: std::ops::Range<usize>) {
+        for at in range {
+            let CallValue { slot, value } = self.backend.direct_values[at].take().unwrap();
+            self.store_call_value(slot, value);
+        }
+    }
+
+    fn store_call_value(&mut self, slot: usize, value: SampledValue) {
+        #[cfg(target_endian = "little")]
+        if let SampledValue::Word(bits, mask) = &value
+            && self.references.is_empty()
+            && self.working.is_none()
+            && !self.observer.observed(slot)
+            && let signal = self.signals[slot]
+            && signal.array_layout.is_none()
+            && (1..=64).contains(&signal.width)
+        {
+            let keep = narrow_mask(signal.width);
+            self.put_lane(signal, *bits & keep, *mask & keep);
+            return;
+        }
+        self.store(slot, value.into_value());
+    }
+
+    fn capture_slot(&mut self, i: usize) -> SampledValue {
+        #[cfg(target_endian = "little")]
+        if self.signals[i].array_layout.is_none()
+            && let Some((bits, mask)) = self.lane_bits(i, 0, self.signals[i].width)
+        {
+            return SampledValue::Word(bits, mask);
+        }
+        SampledValue::Wide(self.read(i))
+    }
+
+    fn invoke_frame(
+        &mut self,
+        call: &celox_frontend_core::direct::Invocation,
+    ) -> Exec<SampledValue> {
         let id = call.function;
         let args = &call.arguments;
         let function = self
@@ -2709,41 +2790,52 @@ impl Eval<'_> {
                     .map(|target| (*formal, target))
             })
             .collect::<Exec<Vec<_>>>()?;
-        let values = args
-            .iter()
-            .map(|e| self.expr(e))
-            .collect::<Exec<Vec<_>>>()?;
+        let actuals = self.backend.direct_values.len();
+        self.backend
+            .direct_values
+            .reserve(args.len() + function.locals.len() + call.outputs.len());
+        for (position, e) in args.iter().enumerate() {
+            let value = self.sample_value(e, 0)?;
+            if let Some(&slot) = call.parameters.get(position) {
+                self.backend
+                    .direct_values
+                    .push(Some(CallValue { slot, value }));
+            }
+        }
+        let saved = self.backend.direct_values.len();
         // Ref formals have no local value. Restoring a caller's alias here
         // would undo the callee's writes through a forwarded reference.
-        let saved: Vec<_> = function
-            .locals
-            .iter()
-            .filter(|i| !references.iter().any(|(formal, _)| formal == *i))
-            .map(|&i| (i, self.read(i)))
-            .collect();
-        for (&i, value) in call.parameters.iter().zip(values) {
-            self.store(i, value);
+        for &slot in &function.locals {
+            if !references.iter().any(|&(formal, _)| formal == slot) {
+                let value = self.capture_slot(slot);
+                self.backend
+                    .direct_values
+                    .push(Some(CallValue { slot, value }));
+            }
         }
+        let outputs = self.backend.direct_values.len();
+        self.publish_call_values(actuals..saved);
         let previous = self.references.len();
         self.references.extend(references);
-        let mut outputs = Vec::with_capacity(call.outputs.len());
-        let result: Exec<SIRValue> = (|| {
+        let result: Exec<SampledValue> = (|| {
             self.function_steps(&function.body)?;
             for (dest, value) in &call.outputs {
-                outputs.push((*dest, self.expr(value)?));
+                let value = self.sample_value(value, 0)?;
+                self.backend
+                    .direct_values
+                    .push(Some(CallValue { slot: *dest, value }));
             }
-            Ok(function
-                .result
-                .map_or_else(|| SIRValue::new(0u8), |i| self.read(i)))
+            // Capture the result before restoring automatic storage or
+            // copying out any output argument that can alias the caller.
+            Ok(function.result.map_or_else(
+                || SampledValue::Wide(SIRValue::new(0u8)),
+                |i| self.capture_slot(i),
+            ))
         })();
         self.references.truncate(previous);
-        for (i, value) in saved {
-            self.store(i, value);
-        }
+        self.publish_call_values(saved..outputs);
         let result = result?;
-        for (dest, value) in outputs {
-            self.store(dest, value);
-        }
+        self.publish_call_values(outputs..self.backend.direct_values.len());
         Ok(result)
     }
 
@@ -2848,6 +2940,11 @@ impl Eval<'_> {
                     && self.references.is_empty()
                     && self.signals[*i].width <= 64 =>
             {
+                if let Op::Invoke(call) = &e.op {
+                    let value = self.invoke(call)?;
+                    self.store_call_value(*i, value);
+                    return Ok(Flow::Next);
+                }
                 let target = self.signals[*i];
                 if self.backend.four_state
                     && target.width == e.width

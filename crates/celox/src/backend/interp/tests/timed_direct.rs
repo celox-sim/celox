@@ -826,6 +826,72 @@ fn direct_untimed_initializers_preserve_block_order_and_do_not_repeat() {
 }
 
 #[test]
+fn direct_function_case_compares_both_planes_before_later_labels() {
+    let mut sim = simulation(
+        "module tb;
+            int hits;
+            logic [15:0] result;
+            function automatic logic [1:0] next_label();
+                hits++;
+                return 2'bx1;
+            endfunction
+            function automatic logic [3:0] choose(input logic [1:0] v);
+                case (v)
+                    2'bz1: return 1;
+                    2'b11: return 2;
+                    next_label(): return 3;
+                    default: return 4;
+                endcase
+            endfunction
+            initial begin
+                result[15:12] = choose(2'bz1);
+                result[11:8] = choose(2'b11);
+                result[7:4] = choose(2'bx1);
+                result[3:0] = choose(2'b00);
+            end
+        endmodule",
+    );
+    sim.run_until(0).unwrap();
+    assert_eq!(sim.get(sim.signal("hits")), 2u8.into());
+    assert_eq!(sim.get(sim.signal("result")), 0x1234u16.into());
+}
+
+#[test]
+fn direct_function_results_precede_output_copy_and_nba_commit() {
+    let mut sim = simulation(
+        "module tb;
+            logic [3:0] data, immediate, delayed, saved;
+            bit [3:0] binary;
+            int calls;
+            function automatic logic [3:0] capture(input logic [3:0] v, output logic [3:0] other);
+                calls++;
+                other = {v[1:0], v[3:2]};
+                return v;
+            endfunction
+            initial begin
+                data = 4'b0xz1;
+                immediate = capture(data, data);
+                delayed <= capture(data, data);
+                binary = capture(data, saved);
+            end
+        endmodule",
+    );
+    sim.run_until(0).unwrap();
+    for (name, bits, mask) in [
+        ("immediate", 5u8, 6u8),
+        ("data", 5, 6),
+        ("saved", 5, 9),
+        ("delayed", 5, 9),
+        ("binary", 1, 0),
+    ] {
+        let signal = sim.signal(name);
+        let (v, m) = sim.get_four_state(signal);
+        assert_eq!((v, m), (BigUint::from(bits), BigUint::from(mask)), "{name}");
+    }
+    assert_eq!(sim.get(sim.signal("calls")), 3u8.into());
+}
+
+#[test]
 fn direct_function_case_samples_a_reference_once() {
     let mut sim = simulation(
         "module tb;

@@ -2447,6 +2447,51 @@ fn compiled_part_stores_keep_static_calls_in_evaluation_order() {
 }
 
 #[test]
+fn direct_calls_stage_values_across_nested_arguments_and_reuse_frame_storage() {
+    let source = "module Top(input logic [7:0] a,output logic [15:0] q);
+        function automatic logic [15:0] word_pair(input logic [7:0] left, right);
+            logic [7:0] hold;
+            hold=left;
+            return {hold,right};
+        endfunction
+        function automatic logic [7:0] upper(input logic [15:0] v);
+            return v[15:8];
+        endfunction
+        always_comb q=word_pair(a,upper(word_pair({a[3:0],a[7:4]},8'h80)));
+    endmodule";
+    let mut sim =
+        crate::Simulator::from_sv_sources(vec![(source, std::path::Path::new("calls.sv"))], "Top")
+            .four_state(true)
+            .build_interpreter()
+            .unwrap();
+    assert!(sim.backend.is_direct());
+    let [a, q] = ["a", "q"].map(|name| sim.signal(name));
+    let mut capacity = None;
+    for (bits, mask) in [
+        (0x3du8, 0x01u8),
+        (0xcb, 0x70),
+        (0xff, 0x0f),
+        (0, 0xff),
+        (0x12, 0),
+    ] {
+        sim.set_four_state(a, bits.into(), mask.into());
+        sim.eval_comb().unwrap();
+        let pair = |v: u8| u16::from_be_bytes([v, v.rotate_left(4)]);
+        assert_eq!(
+            sim.get_four_state(q),
+            (pair(bits).into(), pair(mask).into())
+        );
+        let frames = &sim.backend.direct_values;
+        assert!(frames.is_empty());
+        assert!(frames.capacity() > 0);
+        assert_eq!(
+            *capacity.get_or_insert(frames.capacity()),
+            frames.capacity()
+        );
+    }
+}
+
+#[test]
 fn direct_sv_call_statements_copy_out_and_clocked_functions_keep_state() {
     let source = "module Top(input logic clk, input bit [3:0] d, output int q);
         bit [7:0] expanded;
