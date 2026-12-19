@@ -7,8 +7,7 @@ use super::*;
 use celox_design::{CounterKind, DomainKind, ValueKind};
 
 fn regular_wait(p: &Process) -> bool {
-    p.repeats
-        && p.waits.len() == 1
+    p.waits.len() == 1
         && p.kind == ProcessKind::Regular
         && !p.assertion
         && p.frame.is_none()
@@ -16,7 +15,29 @@ fn regular_wait(p: &Process) -> bool {
         && p.program.is_none()
 }
 
+// A level-sensitive list in a two-state run yields once at time zero.
+// The body then runs before every sample. Removing a trailing sample
+// leaves earlier branch targets intact only if no branch can skip it.
+fn delayed_wait(actions: &[Action]) -> bool {
+    let [Action::Delay(0), run @ .., Action::Wait(0), Action::Jump(1)] = actions else {
+        return false;
+    };
+    let Some(n) = run.iter().position(|a| matches!(a, Action::Sample(..))) else {
+        return false;
+    };
+    let (body, samples) = run.split_at(n);
+    samples.iter().all(|a| matches!(a, Action::Sample(..)))
+        && body.iter().enumerate().all(|(index, a)| match a {
+            Action::Jump(to) | Action::IfFalse(_, to) => *to > index + 1 && *to <= n + 1,
+            Action::Assign(..) | Action::Execute(..) => true,
+            _ => false,
+        })
+}
+
 fn plain_wait(p: &Process) -> bool {
+    if !p.repeats {
+        return delayed_wait(&p.actions);
+    }
     let samples = p
         .actions
         .iter()
@@ -66,7 +87,7 @@ fn sampled_edge(p: &Process, vars: &[VariableInfo]) -> Option<SelectedBit> {
     let &(slot, CounterKind::Rises | CounterKind::Falls) = p.waits[0].first()? else {
         return None;
     };
-    if p.sv_index.is_none() || slot != *i || vars[slot].width != 1 {
+    if !p.repeats || p.sv_index.is_none() || slot != *i || vars[slot].width != 1 {
         return None;
     }
     let mut writes = false;
@@ -229,7 +250,7 @@ impl Plan {
                     }
                     Action::Execute(stmt) => stmt.relocate(&mut mark),
                     Action::IfFalse(e, _) => e.relocate(&mut mark),
-                    Action::Wait(_) | Action::Jump(_) => {}
+                    Action::Delay(0) | Action::Wait(_) | Action::Jump(_) => {}
                     _ => unreachable!(),
                 }
             }
@@ -300,6 +321,9 @@ impl Plan {
                 continue;
             }
 
+            // Only leading samples shift the body. A delayed loop ends
+            // with a jump back to instruction one, before all its samples.
+            let leading = self.processes[id].repeats;
             let mut removed = 0;
             actions.retain_mut(|a| match a {
                 Action::Sample(slot, e) => {
@@ -327,7 +351,7 @@ impl Plan {
                     }
                     true
                 }
-                Action::IfFalse(_, target) | Action::Jump(target) => {
+                Action::IfFalse(_, target) | Action::Jump(target) if leading => {
                     *target -= removed;
                     true
                 }
