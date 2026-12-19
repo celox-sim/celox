@@ -2,7 +2,7 @@
 //! without waves, and the end of the slot.
 use super::*;
 
-impl Plan {
+impl Plan<'_> {
     /// The end of a pass of the process phase: combinational logic settles,
     /// the waits see the pass, and the kernels they wake run in another.
     /// Returns the block the slot ends at, the block its domains run in, and
@@ -359,7 +359,7 @@ impl Plan {
                     g.b.switch_to_block(next);
                     continue;
                 }
-                let units = match self.lazy.as_ref().map(|lazy| &lazy.domains[index]) {
+                let units: &[Unit] = match self.lazy.as_ref().map(|lazy| &lazy.domains[index]) {
                     None | Some(DomainSettle::Pending) => &event.eval_apply,
                     Some(DomainSettle::Fused(units)) => {
                         // Fusion is needed only when combinational inputs

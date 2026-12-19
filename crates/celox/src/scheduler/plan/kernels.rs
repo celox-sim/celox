@@ -1,7 +1,7 @@
 //! The process kernels the scheduler runs, and why the others fall back.
 use super::*;
 
-impl PlanBuilder<'_> {
+impl PlanBuilder<'_, '_> {
     /// The kernels whose nonblocking assignments, host requests and loop
     /// checkpoints the native services serve inside the unit.
     pub(super) fn services(&mut self) {

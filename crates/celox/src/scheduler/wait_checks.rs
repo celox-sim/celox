@@ -934,7 +934,7 @@ impl Generator<'_> {
 }
 
 #[cfg(hotspot_jit)]
-impl Plan {
+impl Plan<'_> {
     /// Invalidate long change lists at their writers, after outlining so
     /// that event bodies, inlined kernels and generated NBA stores are all
     /// covered. On every entry host writes and restored state are unknown.
