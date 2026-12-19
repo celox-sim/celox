@@ -147,6 +147,70 @@ endmodule
     }
 }
 
+#[test]
+fn wildcard_references_prevent_later_declarations_in_the_same_scope() {
+    for items in [
+        "initial $display(c); int c;",
+        "class C; function int get(); return c; endfunction endclass int c;",
+        "class C; int x=c; typedef enum {c} E; endclass int c;",
+        "class C; typedef enum {c} E; endclass
+         class D; function int get(); return c; endfunction endclass int c;",
+        "class C; typedef enum {P} E; extern function logic [1:0] get(); endclass
+         function logic [P:0] C::get(); return P; endfunction parameter P=2;",
+        "T x; typedef logic T;",
+        "localparam int n = P; parameter P = 2;",
+    ] {
+        let source = format!(
+            "package pkg; int c; typedef int T; parameter P=1; endpackage
+             module top; import pkg::*; {items} endmodule"
+        );
+        let Err(error) = build(&source, false) else {
+            panic!("accepted a later declaration after a wildcard reference: {items}");
+        };
+        assert!(
+            error.to_string().contains("declared after a reference"),
+            "{items}: {error}"
+        );
+    }
+    for items in [
+        "int c; initial $display(c);",
+        "initial begin int c; $display(c); end int c;",
+        "class C #(int c = 0); int v = c; endclass int c;",
+        "class C; int c; function int get(); return c; endfunction endclass int c;",
+        "class C; typedef enum {c=1, d=c+1} E; extern function int get(); endclass
+         function int C::get(); return c; endfunction int c;",
+        "class B; int c; endclass
+         class D extends B; function int get(); return c; endfunction endclass int c;",
+        "class C; function int f(); return 1; endfunction
+         function int g(); return f(); endfunction endclass int f;",
+        "initial $display(f()); function automatic int f(); return 5; endfunction",
+    ] {
+        let source = format!("module top; import pf::*; {items} endmodule");
+        build(&source, false).unwrap_or_else(|e| panic!("{items}: {e}"));
+    }
+}
+
+#[test]
+fn class_enumerators_shadow_wildcard_candidates_in_methods() {
+    for declaration in ["typedef enum {c=7} E;", "enum {c=7} state;"] {
+        let source = format!(
+            "module top;
+                import pf::*;
+                class C;
+                    {declaration}
+                    function int get(); return c; endfunction
+                endclass
+                int c = 9;
+                C obj;
+                initial begin obj = new; $display(\"%0d %0d\", obj.get(), c); end
+            endmodule"
+        );
+        for displays in run(&source) {
+            assert_eq!(displays, ["7 9"], "{declaration}");
+        }
+    }
+}
+
 /// A name is bound once for a module: references before and after the
 /// import would bind different declarations, which is rejected.
 #[test]

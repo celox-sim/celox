@@ -77,8 +77,7 @@ impl ScopeImports {
         use celox_sv_syntax::{PackageBindingItemKind, PackageBindingKind};
         let mut imports = Self::default();
         let blocks = generate_scopes(tree)?;
-        let mut class_types = NameRanges::default();
-        class_types.extend_scopes(class_type_parameter_scopes(tree));
+        let class_types = class_member_scopes(tree, true);
         let mut shadows = NameRanges::default();
         shadows.extend_scopes(nested_declarations(tree));
         let aliases = type_alias_scopes(tree, &blocks);
@@ -517,16 +516,23 @@ pub(super) fn item_names(id: celox_sv_syntax::BodyItemId, tree: &SyntaxTree) -> 
     names
 }
 pub(super) fn scope_names(tree: &SyntaxTree) -> Converted<HashSet<String>> {
+    Ok(scope_declarations(tree)?.into_keys().collect())
+}
+
+/// Earliest point a declaration can hide a wildcard candidate (26.3).
+/// Nested scopes and subroutine calls see declarations throughout the
+/// scope. Values and typedefs can hide only subsequent references.
+fn scope_declarations(tree: &SyntaxTree) -> Converted<HashMap<String, usize>> {
     use celox_sv_syntax::{BodyItemKind, PortKind};
-    let mut names = HashSet::default();
+    let mut names = HashMap::default();
     if let Ok(unit) = tree.root_unit() {
         for parameter in unit.parameters.iter().flatten() {
-            names.insert(normalize_identifier(&parameter.name.spelling));
+            names.insert(normalize_identifier(&parameter.name.spelling), 0);
         }
         for id in tree.header_port_ids()? {
             match &unit.ports[id].kind {
                 PortKind::Named(name) | PortKind::Explicit { name, .. } => {
-                    names.insert(normalize_identifier(&name.spelling));
+                    names.insert(normalize_identifier(&name.spelling), 0);
                 }
                 _ => {}
             }
@@ -543,7 +549,18 @@ pub(super) fn scope_names(tree: &SyntaxTree) -> Converted<HashSet<String>> {
         if let BodyItemKind::Region(items) = &tree.declarations().body_item(id).kind {
             pending.extend(items);
         } else {
-            names.extend(item_names(id, tree));
+            let item = tree.declarations().body_item(id);
+            let start = match item.kind {
+                BodyItemKind::Data(_)
+                | BodyItemKind::Net(_)
+                | BodyItemKind::Parameter(_)
+                | BodyItemKind::TypeAlias(_) => item.tokens.start,
+                _ => 0,
+            };
+            for name in item_names(id, tree) {
+                let first = names.entry(name).or_insert(start);
+                *first = (*first).min(start);
+            }
         }
     }
     Ok(names)
@@ -831,9 +848,8 @@ pub(super) fn referenced_names(
     let Ok(ranges) = active_ranges(tree) else {
         return HashMap::default();
     };
-    let mut nested = NameRanges::default();
+    let mut nested = class_member_scopes(tree, false);
     nested.extend_scopes(nested_declarations(tree));
-    nested.extend_scopes(class_type_parameter_scopes(tree));
     let aliases = exclude_local_aliases
         .then(|| type_alias_scopes(tree, &generate_scopes(tree).unwrap_or_default()));
     let Facts { pattern_keys, .. } = Facts::of(tree);
@@ -1217,8 +1233,6 @@ fn scope_lookup(
     Ok(ScopeLookup::Outside)
 }
 
-/// Lexical class type-parameter scopes, including out-of-block methods.
-/// These prefixes name types rather than package dependencies (6.20.3, 8.25).
 /// The token ranges of the classes of the scope of `tree` that extend
 /// another class, and of their out-of-block methods (8.24), which see what
 /// the classes inherit.
@@ -1247,10 +1261,12 @@ fn derived_class_ranges(tree: &SyntaxTree) -> Vec<(usize, usize)> {
     ranges
 }
 
-fn class_type_parameter_scopes(tree: &SyntaxTree) -> Vec<(usize, usize, HashSet<String>)> {
-    use celox_sv_syntax::{BodyItemKind, ParameterKind};
+/// Lexical class members, including in out-of-block methods (8.24, 8.25).
+/// For a scope prefix only type parameters can stand in for a class.
+fn class_member_scopes(tree: &SyntaxTree, types_only: bool) -> NameRanges {
+    use celox_sv_syntax::{BodyItemKind, DataTypeKind, ParameterKind, TypeAliasTarget};
     let native = tree.declarations();
-    let mut result = Vec::new();
+    let mut result = NameRanges::default();
     let Ok(items) = body_items(tree) else {
         return result;
     };
@@ -1266,19 +1282,60 @@ fn class_type_parameter_scopes(tree: &SyntaxTree) -> Vec<(usize, usize, HashSet<
             .iter()
             .filter(|class| owner.start <= class.tokens.start && class.tokens.end <= owner.end)
         {
-            let names: HashSet<String> = class
+            let member = |name: &celox_sv_syntax::Name| {
+                (normalize_identifier(&name.spelling), class.tokens.start)
+            };
+            let mut names: Vec<_> = class
                 .parameter_ports
                 .iter()
                 .chain(&class.parameters)
                 .flat_map(|id| &native.parameter_declaration(*id).parameters)
-                .filter(|parameter| matches!(parameter.kind, ParameterKind::Type { .. }))
-                .map(|parameter| normalize_identifier(&parameter.name.spelling))
+                .filter(|parameter| {
+                    !types_only || matches!(parameter.kind, ParameterKind::Type { .. })
+                })
+                .map(|parameter| member(&parameter.name))
                 .collect();
+            if !types_only {
+                names.extend(
+                    class
+                        .methods
+                        .iter()
+                        .map(|method| member(&native.subroutine(method.subroutine).name)),
+                );
+                names.extend(class.properties.iter().flat_map(|property| {
+                    property
+                        .declaration
+                        .variables
+                        .iter()
+                        .map(|variable| member(&variable.name))
+                }));
+                let aliases = class.type_aliases.iter().filter_map(|&id| {
+                    match native.type_alias(id).target {
+                        TypeAliasTarget::DataType(ty) => Some(ty),
+                        _ => None,
+                    }
+                });
+                let properties = class.properties.iter().map(|p| p.declaration.data_type);
+                for ty in aliases.chain(properties) {
+                    let ty = native.data_type(ty);
+                    let DataTypeKind::Enum { items, .. } = &ty.kind else {
+                        continue;
+                    };
+                    // An initializer can refer to earlier enumerators (6.19).
+                    // The next initializer is the first possible such use.
+                    let mut start = ty.tokens.end;
+                    for item in items.iter().rev() {
+                        names.push((normalize_identifier(&item.name.spelling), start));
+                        if let Some(value) = item.value {
+                            start = native.expression(value).tokens.start;
+                        }
+                    }
+                }
+            }
             if names.is_empty() {
                 continue;
             }
-            result.push((class.tokens.start, class.tokens.end, names.clone()));
-            // Out-of-block definitions have their class's lexical type scope
+            // Out-of-block definitions have their class's lexical scope
             // only within that class's declaring scope (8.24, 8.25.1).
             let class_scope =
                 super::classes::enclosing_unit(native, class.tokens).map(|unit| unit.tokens);
@@ -1291,8 +1348,18 @@ fn class_type_parameter_scopes(tree: &SyntaxTree) -> Vec<(usize, usize, HashSet<
                 if super::classes::enclosing_unit(native, sub.tokens).map(|unit| unit.tokens)
                     == class_scope
                 {
-                    result.push((sub.tokens.start, sub.tokens.end, names.clone()));
+                    // The return type precedes the class qualifier and
+                    // resolves in the surrounding scope (8.24).
+                    let start = sub
+                        .return_type
+                        .map_or(sub.tokens.start, |ty| native.data_type(ty).tokens.end);
+                    for (name, _) in &names {
+                        result.add(name.clone(), start, sub.tokens.end);
+                    }
                 }
+            }
+            for (name, start) in names {
+                result.add(name, start, class.tokens.end);
             }
         }
     }
@@ -1655,7 +1722,7 @@ fn resolve_scope_imports(
             .iter()
             .map(|(name, target)| (name.as_str(), target.as_str())),
     );
-    let local = scope_names(tree)?;
+    let local = scope_declarations(tree)?;
     // The declaration `package_name::name` denotes, for an import.
     let provided = |package_name: &String, name: &String| -> Result<String, AnalyzerError> {
         package(package_name)?
@@ -1675,7 +1742,7 @@ fn resolve_scope_imports(
                            form: &str|
      -> Result<(), AnalyzerError> {
         let target = provided(package_name, name)?;
-        if local.contains(name) {
+        if local.contains_key(name) {
             return Err(AnalyzerError::ImportConflict {
                 name: name.clone(),
                 detail: format!(
@@ -1846,8 +1913,37 @@ fn resolve_scope_imports(
     };
     let mut module_visible: HashMap<String, (usize, (String, Vec<String>))> = HashMap::default();
     if !imports.wildcard.is_empty() {
+        let derived = derived_class_ranges(tree);
         for (name, offsets) in &referenced {
-            if local.contains(name) || bindings.iter().any(|binding| binding.name == *name) {
+            if let Some(&declared) = local.get(name) {
+                // An earlier reference that resolved through a wildcard
+                // makes the imported name local. A later declaration of
+                // that name is then illegal (IEEE 1800-2023 26.3).
+                for &offset in offsets.iter().take_while(|&&at| at < declared) {
+                    // A base class can provide the name (8.13). Its
+                    // members are resolved only when the class binds.
+                    if derived
+                        .iter()
+                        .any(|&(start, end)| (start..end).contains(&offset))
+                    {
+                        continue;
+                    }
+                    if !all_scopes
+                        .iter()
+                        .any(|scope| scope.contains(offset) && scope.declared.contains(name))
+                        && let Some((target, _)) = candidates(name, offset)?
+                    {
+                        return Err(AnalyzerError::ImportConflict {
+                            name: name.clone(),
+                            detail: format!(
+                                "declared after a reference imported `{target}` through a wildcard"
+                            ),
+                        });
+                    }
+                }
+                continue;
+            }
+            if bindings.iter().any(|binding| binding.name == *name) {
                 continue;
             }
             for &offset in offsets {
@@ -1868,7 +1964,7 @@ fn resolve_scope_imports(
         let Export::Item(package_name, name) = export else {
             continue;
         };
-        if local.contains(name) {
+        if local.contains_key(name) {
             return Err(AnalyzerError::ImportConflict {
                 name: name.clone(),
                 detail: format!(
@@ -1990,7 +2086,7 @@ fn resolve_scope_imports(
     };
     if !imports.wildcard.is_empty() {
         for name in referenced.keys() {
-            if local.contains(name) {
+            if local.contains_key(name) {
                 continue;
             }
             // An explicitly imported name is not a wildcard candidate
@@ -2042,7 +2138,7 @@ fn resolve_scope_imports(
             explicit.insert(name, target);
         }
         for name in referenced.keys() {
-            if local.contains(name) || bindings.iter().any(|binding| binding.name == *name) {
+            if local.contains_key(name) || bindings.iter().any(|binding| binding.name == *name) {
                 continue;
             }
             let target = outer_target(name)?;
@@ -2070,7 +2166,7 @@ fn resolve_scope_imports(
         // A declaration in another generate block also gives the name a
         // meaning there.
         if outside.is_none()
-            && !local.contains(&name)
+            && !local.contains_key(&name)
             && !referenced.contains_key(&name)
             && !all_scopes.iter().any(|scope| {
                 matches!(scope.id, ScopeOwner::Generate(_)) && scope.declared.contains(&name)
@@ -2195,7 +2291,7 @@ fn resolve_scope_imports(
             }
         }
         for (name, offsets) in &referenced {
-            if local.contains(name) || !aliased.contains(name) {
+            if local.contains_key(name) || !aliased.contains(name) {
                 continue;
             }
             for &offset in offsets {
