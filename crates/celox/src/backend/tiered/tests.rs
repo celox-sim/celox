@@ -6634,6 +6634,147 @@ fn direct_sparse_driver_inlines_private_function_calls() {
 }
 
 #[test]
+fn direct_sparse_driver_observes_unrolled_loop_assignments() {
+    let source=with_cold_drivers(String::from(
+        "module Top(input logic cold, input logic [7:0] d, input logic [2:0] sel, output logic [7:0] y);
+         always_comb begin
+            y = 8'h55;
+            for(int i=0; i<8; ++i) begin
+              if (sel == i[2:0]) y[i] = d[i];
+            end
+         end "
+    ));
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(source.as_str(), std::path::Path::new("loop_driver.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_tiered()
+    .unwrap();
+    let input = sim.signal("d");
+    let sel = sim.signal("sel");
+    let out = sim.signal("y");
+    sim.simulator.set(input, 0xaau8);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    for i in (0u8..8).cycle() {
+        sim.simulator.set(sel, i);
+        sim.simulator.eval_comb().unwrap();
+        assert_eq!(sim.simulator.get_as::<u8>(out), 0x55 ^ (1 << i));
+        let stats = sim.hotspot_stats().unwrap();
+        if stats.compiled_calls >= 4 {
+            assert_eq!(stats.compiled_entries, 1, "{stats:?}");
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{stats:?}");
+    }
+    let before = sim.hotspot_stats().unwrap().compiled_calls;
+    sim.simulator
+        .set_four_state(input, 0x80u8.into(), 0xffu8.into());
+    for i in 0u8..8 {
+        sim.simulator.set(sel, i);
+        sim.simulator.eval_comb().unwrap();
+        let m = 1u8 << i;
+        let expected = (0x55 & !m) | (0x80 & m);
+        assert_eq!(sim.get_four_state(out), (expected.into(), m.into()));
+    }
+    sim.simulator.set_four_state(sel, 0u8.into(), 1u8.into());
+    sim.simulator.eval_comb().unwrap();
+    assert_eq!(sim.get_four_state(out), (0x55u8.into(), 0u8.into()));
+    let stats = sim.hotspot_stats().unwrap();
+    assert!(stats.compiled_calls >= before + 9, "{stats:?}");
+    assert_eq!((stats.failed_entries, stats.rejected_entries), (0, 0));
+}
+
+#[test]
+fn direct_sparse_driver_reads_the_live_limit_and_publishes_the_counter() {
+    let source = with_cold_drivers(String::from(
+        "module Top(input bit cold, input bit [31:0] d, input bit [5:0] limit,
+          output int i, output bit [5:0] count);
+        always_comb begin
+            count=0;
+            for(i=0; i<limit; i=i+1) count=count+{5'b0,d[i]};
+        end ",
+    ));
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(source.as_str(), std::path::Path::new("runtime_loop.sv"))],
+        "Top",
+    )
+    .four_state(false)
+    .build_tiered()
+    .unwrap();
+    let input = sim.signal("d");
+    let limit = sim.signal("limit");
+    let counter = sim.signal("i");
+    let count = sim.signal("count");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut compiled = None;
+    for (n, width) in (0u8..=32).cycle().enumerate() {
+        let bits = 0x963c5211u32.rotate_left(n as u32);
+        sim.simulator.set(input, bits);
+        sim.simulator.set(limit, width);
+        sim.simulator.eval_comb().unwrap();
+        assert_eq!(sim.simulator.get_as::<u32>(counter), u32::from(width));
+        let mask = ((1u64 << width) - 1) as u32;
+        assert_eq!(
+            sim.simulator.get_as::<u8>(count),
+            (bits & mask).count_ones() as u8
+        );
+        let stats = sim.hotspot_stats().unwrap();
+        if stats.compiled_calls != 0 {
+            assert_eq!(stats.compiled_entries, 1, "{stats:?}");
+            let first = *compiled.get_or_insert(n);
+            if n - first == 33 {
+                assert!(stats.compiled_calls >= 34);
+                assert_eq!((stats.failed_entries, stats.rejected_entries), (0, 0));
+                break;
+            }
+        }
+        assert!(std::time::Instant::now() < deadline, "{stats:?}");
+    }
+}
+
+#[test]
+fn direct_sparse_driver_publishes_a_wide_parallel_scatter() {
+    use num_bigint::BigUint;
+    let bits = (0..257)
+        .map(|i| format!("y[{i}]"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let source = with_cold_drivers(format!(
+        "module Top(input logic cold, input logic [256:0] d, output wire [256:0] y);
+         assign {{{bits}}} = d;"
+    ));
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(source.as_str(), std::path::Path::new("scatter.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_tiered()
+    .unwrap();
+    let input = sim.signal("d");
+    let out = sim.signal("y");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let one = BigUint::from(1u8);
+    for i in (0usize..257).cycle() {
+        sim.simulator
+            .set_four_state(input, &one << i, BigUint::default());
+        sim.simulator.eval_comb().unwrap();
+        let stats = sim.hotspot_stats().unwrap();
+        if stats.compiled_calls >= 2 {
+            assert_eq!(stats.compiled_entries, 1, "{stats:?}");
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{stats:?}");
+    }
+    for i in [0usize, 63, 64, 128, 255, 256] {
+        sim.simulator
+            .set_four_state(input, &one << i, &one << (256 - i));
+        sim.simulator.eval_comb().unwrap();
+        assert_eq!(sim.get_four_state(out), (&one << (256 - i), &one << i));
+    }
+}
+
+#[test]
 fn direct_sparse_driver_compiles_parallel_slices_as_one_assignment() {
     let source = with_cold_drivers(String::from(
         "module Top(input logic cold, input logic [7:0] d, output logic [7:0] hi, lo);
