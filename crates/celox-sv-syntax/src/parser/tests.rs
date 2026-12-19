@@ -4235,6 +4235,27 @@ fn until_properties_of_boolean_operands_parse_into_their_form() {
 }
 
 #[test]
+fn until_consequent_preserves_the_antecedent_window() {
+    for (delay, implication, next) in [("##[*]", "|=>", true), ("##[+]", "|->", false)] {
+        let syntax = parse(&format!(
+            "module M; property p; @(posedge clk) a {delay} b {implication} (c until d); endproperty endmodule"
+        ));
+        let spec = syntax.assertion_declarations[0].body;
+        assert_eq!(spec.until.unwrap().next, next);
+        assert!(spec.antecedent.is_none());
+        let sequence = syntax.sequence(spec.sequence.unwrap());
+        assert!(matches!(
+            sequence.antecedent,
+            Some(SequenceExpr::Concat {
+                delay: CycleDelay { max: None, .. },
+                ..
+            })
+        ));
+        assert_eq!(sequence.consequent.boolean(), Some(spec.condition));
+    }
+}
+
+#[test]
 fn property_negation_binds_below_concatenation_and_above_or() {
     for (operand, count, sequence) in [
         ("not a", 1, false),

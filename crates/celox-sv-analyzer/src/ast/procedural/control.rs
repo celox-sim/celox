@@ -1020,6 +1020,7 @@ impl BodyBuilder<'_, '_, '_> {
                                 let monitor = if let Some(until) = until {
                                     Some(self.until_monitor(
                                         *antecedent,
+                                        sequence.and_then(|seq| seq.antecedent.as_ref()),
                                         *condition,
                                         *until,
                                         *disable,
@@ -1424,13 +1425,17 @@ impl BodyBuilder<'_, '_, '_> {
                         .as_mut()
                         .and_then(|monitor| monitor.multiclock.take())
                     {
+                        let action_index_type = || match &multiclock.outcomes {
+                            multiclock::Outcomes::Counts { .. } => assertions::attempt_count_type(),
+                            multiclock::Outcomes::Ordered { .. } => int_type(),
+                        };
                         // A strong until or a negated sequence can have
                         // attempts decided only when the simulation ends.
                         if let Some(unresolved) = stages
                             .as_mut()
                             .and_then(|monitor| monitor.unresolved.take())
                         {
-                            let index = self.declare(assertions::ACTION_LOOP, int_type());
+                            let index = self.declare(assertions::ACTION_LOOP, action_index_type());
                             let count = unresolved.count;
                             let action = match unresolved.outcome {
                                 celox_design::AssertionOutcome::Pass => &then_body,
@@ -1480,7 +1485,7 @@ impl BodyBuilder<'_, '_, '_> {
                         output.splice(region..region, multiclock.wake);
                         output.extend(multiclock.observed);
                         output.push(Stmt::AssertionRegion { reactive: true });
-                        let index = self.declare(assertions::ACTION_LOOP, int_type());
+                        let index = self.declare(assertions::ACTION_LOOP, action_index_type());
                         for (count, body) in multiclock
                             .outcomes
                             .action_loops(&index, then_body, else_body)

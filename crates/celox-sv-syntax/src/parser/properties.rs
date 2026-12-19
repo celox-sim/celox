@@ -374,18 +374,26 @@ impl Parser<'_> {
         };
         self.at += 1;
         let right = self.sequence_expr()?;
-        let operands = [Some(left), antecedent, Some(&right)];
-        if !locals.is_empty()
-            || operands
-                .iter()
-                .flatten()
-                .any(|operand| operand.boolean().is_none())
-        {
+        if !locals.is_empty() || left.boolean().is_none() || right.boolean().is_none() {
             return Err(
                 self.unsupported("until property of operands other than Boolean expressions")
             );
         }
         self.until_ends()?;
+        // The implication may start with a sequence over cycles. Keep it
+        // for elaboration, where its bounds can use instance parameters.
+        // UntilSpec::next already carries the extra tick of |=>.
+        let sequence = antecedent
+            .filter(|expr| expr.boolean().is_none())
+            .map(|expr| {
+                let id = SequenceId(self.sequences.len());
+                self.sequences.push(Sequence {
+                    antecedent: Some(expr.clone()),
+                    consequent: left.clone(),
+                    locals: Vec::new(),
+                });
+                id
+            });
         Ok(Some(PropertySpec {
             clock: None,
             disable: None,
@@ -393,7 +401,7 @@ impl Parser<'_> {
             antecedent: antecedent.and_then(SequenceExpr::boolean),
             condition: left.boolean().expect("a Boolean left operand"),
             equivalent: None,
-            sequence: None,
+            sequence,
             until: Some(UntilSpec {
                 release: right.boolean().expect("a Boolean right operand"),
                 strong,
@@ -1028,14 +1036,10 @@ impl Parser<'_> {
     ) -> Vec<(ExprId, AssertionDeclarationId)> {
         let names = &*self.visible_names(spec, names);
         let operands = match spec.sequence {
-            None => [
-                spec.antecedent,
-                Some(spec.condition),
-                spec.until.map(|until| until.release),
-            ]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>(),
+            None => [spec.antecedent, Some(spec.condition)]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>(),
             Some(sequence) => {
                 let sequence = &self.sequences[sequence.0];
                 sequence
@@ -1049,6 +1053,7 @@ impl Parser<'_> {
         };
         operands
             .into_iter()
+            .chain(spec.until.map(|until| until.release))
             .filter_map(|expr| self.instance(expr, names).map(|id| (expr, id)))
             .collect()
     }
@@ -1300,6 +1305,15 @@ impl Parser<'_> {
         resolved: &HashMap<AssertionDeclarationId, ResolvedDeclaration>,
         required: &mut Option<ClockRequirement>,
     ) -> Result<PropertySpec> {
+        if spec.until.is_some() {
+            if let Some((operand, _)) = self.instances(spec, names).first() {
+                return Err(self.unsupported_at(
+                    self.expressions[operand.0].tokens,
+                    "instance of a named sequence or property as an operand of an until property",
+                ));
+            }
+            return Ok(spec);
+        }
         if let Some(sequence) = spec.sequence {
             let names = &*self.visible_names(spec, names);
             let mut body = self.sequences[sequence.0].clone();
@@ -1335,19 +1349,6 @@ impl Parser<'_> {
             return Ok(result);
         }
         let mut result = spec;
-        if let Some(until) = spec.until {
-            if let Some(operand) = [spec.antecedent, Some(spec.condition), Some(until.release)]
-                .into_iter()
-                .flatten()
-                .find(|&operand| self.instance(operand, names).is_some())
-            {
-                return Err(self.unsupported_at(
-                    self.expressions[operand.0].tokens,
-                    "instance of a named sequence or property as an operand of an until property",
-                ));
-            }
-            return Ok(result);
-        }
         if let Some(equivalent) = spec.equivalent
             && let Some(operand) = [spec.condition, equivalent]
                 .into_iter()
