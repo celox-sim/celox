@@ -1,10 +1,10 @@
 # Comparing SystemVerilog constraint solvers
 
-Run [the same three SV classes](adversarial.sv) in different simulators
+Run [the same five SV classes](adversarial.sv) in different simulators
 to measure whether they find valid assignments, reject contradictory
 constraints and vary the assignments they return. The
-[probe](sv_probe.sv) calls `randomize()` on the whole object. Its 18 cases
-correspond to the 12 satisfiable and six infeasible whole-object queries
+[probe](sv_probe.sv) calls `randomize()` on the whole object. Its 22 cases
+correspond to the 14 satisfiable and eight infeasible whole-object queries
 in Aplite's [adversarial suite](../../README.md#adversarial-sv-constraints).
 The six Aplite queries that project onto just `enable` or one row of a
 matrix have no whole-object counterpart.
@@ -47,7 +47,8 @@ command. The runner appends `+CASE=<name>` and `+DRAWS=<n>` and substitutes
 arguments if the tool requires a particular order. Record the simulator
 version, solver engine and options with each CSV. Set a new log directory
 per configuration. Use `--filter sv_grants_over_8 --timeout 120` to retry
-the most expensive contradiction alone.
+the inconsistent grant matrix alone. Use `--filter sv_ring --timeout 90`
+to allow for solver diagnostics on the overcommitted ring.
 
 ## Reading the results
 
@@ -88,7 +89,8 @@ frequency and dependence between calls are separate measurements.
 
 ## Observations on Verilator 5.054
 
-With the default sampler and seed 1, both Z3 4.16.0 and cvc5 1.5.0
+For the 18 crossbar, bank and grant cases with the default sampler and
+seed 1, both Z3 4.16.0 and cvc5 1.5.0
 returned valid assignments for all 12 satisfiable queries. Each rejected
 five contradictions with confirmed SMT `unsat` replies. The remaining
 case, `sv_grants_over_8`, timed out at 10 seconds and again at 120 seconds

@@ -34,3 +34,17 @@ class grants #(int N = 4, bit OVER = 0);
         }
     }
 endclass
+
+class byte_swap;
+    rand bit [7:0][7:0] x, y;
+    constraint route {
+        foreach (x[i]) y[7-i] == x[i];
+    }
+endclass
+
+class credits;
+    rand bit [15:0] q[32];
+    constraint pairs {
+        foreach (q[i]) int'(q[i]) + int'(q[(i+1)%32]) <= 65535;
+    }
+endclass

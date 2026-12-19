@@ -443,7 +443,7 @@ ordering. Timings cover the solver only.
 ### Adversarial SV constraints
 
 Use `--sv-adversarial` to compare finding a single assignment, proving
-infeasibility and sampling distinct tuples. These 24 synthetic cases have
+infeasibility and sampling distinct tuples. These 28 synthetic cases have
 [SystemVerilog classes](benches/survey/adversarial.sv) and equivalent
 [solver inputs](benches/survey/adversarial.rs). The benchmark runs the
 solver directly. The enable-only and first-row projections are Aplite
@@ -460,8 +460,10 @@ cargo bench --locked -p aplite --bench constrained_random -- --sv-adversarial --
 | `sv_crossbar` | 4, 8, 16 ports | An active route is a permutation with no fixed points. Idle permits only the identity. Compare active routes, the joint tuple and the enable bit alone. |
 | `sv_banks` | 4, 8, 16 ports | All destinations must be distinct. Restricting half the ports to even destinations gives two independent permutations. Restricting one more port makes the assignment impossible. |
 | `sv_grants` | 4×4, 6×6, 8×8 | Each row and column must be half full. Increasing only the last column quota by one contradicts the sum of the row quotas. |
+| `sv_swap` | 64 bits | Eight slice equalities reverse byte order. Requiring different XOR parities is impossible. |
+| `sv_ring` | 32 queues of 16 bits | Each adjacent pair shares 65,535 credits. At the maximum total, every pair is full. One more credit makes the system inconsistent. |
 
-To run the 18 whole-object cases in a SystemVerilog simulator, see
+To run the 22 whole-object cases in a SystemVerilog simulator, see
 [Comparing SystemVerilog constraint solvers](benches/survey/simulators.md).
 The harness checks returned assignments and measures both first calls
 and repeated draws.
