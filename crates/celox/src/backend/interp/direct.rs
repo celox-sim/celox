@@ -1154,18 +1154,32 @@ impl InterpBackend {
         } else {
             MemoryLayoutMode::ElementStrided
         };
-        let mut layout = MemoryLayout::build(&Storage(&runtime), options.four_state, mode);
+        #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
+        let scratch = if _tiered && options.tier_promotion != crate::TierPromotion::Never {
+            crate::backend::hotspot::SCRATCH_BYTES
+        } else {
+            0
+        };
+        #[cfg(not(all(hotspot_jit, target_arch = "x86_64")))]
+        let scratch = 0;
+        let mut layout = MemoryLayout::build_with_bounded_scratch(
+            &Storage(&runtime),
+            options.four_state,
+            mode,
+            scratch,
+            i32::MAX as usize,
+            record_waveforms,
+        );
         layout.settle = crate::settle::runtime_layout(&runtime.runtime_schema, &layout);
-        if record_waveforms {
-            // The activity map is part of the image allocated below.
-            layout.enable_trace();
-        }
         // The direct tier knows its maximum scratch space before initializing
         // the state image. Reserve it here to avoid moving the whole image
         // when the tiered backend takes ownership. The JIT exposes the
         // extra words only when the worker starts.
         #[cfg(hotspot_jit)]
-        let spare_words = if _tiered && options.tier_promotion != crate::TierPromotion::Never {
+        let spare_words = if _tiered
+            && options.tier_promotion != crate::TierPromotion::Never
+            && layout.embedded_scratch().is_none()
+        {
             crate::backend::hotspot::SCRATCH_BYTES / 8
         } else {
             0

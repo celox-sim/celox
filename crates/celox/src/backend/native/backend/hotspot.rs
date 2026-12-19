@@ -151,7 +151,7 @@ impl PreparedHotspotScheduler {
                                 callees[child]
                                     .as_ref()
                                     .expect("private scheduler callee")
-                                    .required_state_size
+                                    .arena_end
                             }));
                     &nested
                 };
@@ -196,6 +196,9 @@ pub(crate) struct HotspotCode {
     pub(super) callees: Vec<Arc<HotspotCode>>,
     pub(super) extern_functions: Option<crate::dpi::ExternFunctionTable>,
     pub(crate) required_state_size: usize,
+    // In a bounded image this can precede large RAMs. A caller must
+    // clear this extent, while invocation still checks the whole image.
+    arena_end: usize,
     pub(crate) code_size: usize,
 }
 
@@ -230,6 +233,7 @@ impl HotspotCode {
     fn append(&mut self, next: Self) {
         self.code_size += next.code_size;
         self.required_state_size = self.required_state_size.max(next.required_state_size);
+        self.arena_end = self.arena_end.max(next.arena_end);
         self.following.push(next);
     }
 
@@ -251,6 +255,8 @@ impl HotspotCode {
             code_size: code.image().len(),
             code,
             required_state_size,
+            // Scalar entries do not allocate private state.
+            arena_end: celox_state_layout::STATE_HEADER_SIZE,
             following: Vec::new(),
             callees: Vec::new(),
             extern_functions: None,
@@ -376,6 +382,7 @@ impl HotspotCode {
             callees: Vec::new(),
             extern_functions: None,
             required_state_size: compiled.required_state_size,
+            arena_end: compiled.arena_end,
             code_size,
         })
     }
@@ -409,19 +416,32 @@ impl HotspotCode {
         let mut caller_options = options.clone();
         caller_options.x86_options = caller_options
             .x86_options
-            .with_native_callees(callees.iter().map(|code| code.required_state_size));
+            .with_native_callees(callees.iter().map(|code| code.arena_end));
+        #[cfg(target_arch = "x86_64")]
+        let emit::ImageEmission {
+            native: emitted,
+            required_state_size,
+        } = allocated
+            .emit_for_image(caller_options.x86_options.arena_base, None, || {
+                cancel.is_cancelled()
+            })
+            .map_err(hotspot_pipeline_error)?;
+        #[cfg(target_arch = "aarch64")]
         let emitted = allocated
             .emit(caller_options.x86_options.arena_base, None, || {
                 cancel.is_cancelled()
             })
             .map_err(hotspot_pipeline_error)?;
+        #[cfg(target_arch = "aarch64")]
+        let required_state_size = emitted.required_state_size as usize;
         let symbols = perf_symbols_for_emit_result("hotspot", &emitted);
         let mut caller = Self::from_compiled(
             CompiledNativeFunction {
                 code: emitted.code,
                 symbols,
                 trace: None,
-                required_state_size: emitted.required_state_size as usize,
+                required_state_size,
+                arena_end: emitted.required_state_size as usize,
                 #[cfg(target_arch = "x86_64")]
                 required_native_features: emitted.required_image_features,
                 #[cfg(target_arch = "aarch64")]
@@ -486,4 +506,68 @@ impl celox_runtime::backend::NativeProcessCode for HotspotCode {
         // SAFETY: the caller retains the image and header buffers throughout.
         unsafe { self.run_raw(state) }
     }
+}
+
+#[cfg(all(test, hotspot_jit, target_arch = "x86_64"))]
+#[test]
+fn bounded_hotspot_separates_callee_scratch_from_the_live_image() {
+    use crate::{backend::SimBackend, ir::STABLE_REGION};
+    use celox_sir::{SIRBuilder, SIRInstruction as I, SIROffset::Static, SIRValue};
+    let sim = crate::SimulatorBuilder::<crate::Simulator>::new(
+        "module Top (d: input logic<8>, y: output logic<8>,) { assign y = d; }",
+        "Top",
+    )
+    .build_interpreter()
+    .unwrap();
+    let mut layout = sim.backend.layout().clone();
+    let object = *layout.widths.iter().find(|(_, w)| **w == 8).unwrap().0;
+    let addr = RegionedAbsoluteAddr::from_absolute_addr(STABLE_REGION, object);
+    let mut b = SIRBuilder::new();
+    let v = b.alloc_bit(8, false);
+    b.emit(I::Imm(v, SIRValue::new(0xabu8)));
+    b.emit(I::Store(addr, Static(0), 8, v, vec![], vec![]));
+    let units = [b.flush_eu().unwrap()];
+    let start = layout.merged_total_size.next_multiple_of(16);
+    // Put a small arena between the known objects and a synthetic RAM.
+    // Compile the large layout without allocating or touching the RAM.
+    layout.scratch_base_offset = start;
+    layout.scratch_size = 4096;
+    layout.total_size = (1usize << 32) + start;
+    layout.merged_total_size = layout.total_size;
+    let compile = |layout: &MemoryLayout, floor: usize| {
+        let mut options = SimulatorOptions::default();
+        options.x86_options = options.x86_options.with_native_callees([floor]);
+        HotspotCode::compile(&units, layout, &options, &CompileCancel::new())
+    };
+    let leaf = compile(&layout, start).unwrap();
+    let caller = compile(&layout, leaf.arena_end).unwrap();
+    assert!(start < leaf.arena_end && leaf.arena_end < caller.arena_end);
+    assert!(caller.arena_end <= start + 4096);
+    assert_eq!(caller.required_state_size, layout.merged_total_size);
+    assert!(compile(&layout, start + 4096 - 16).is_err());
+    let mut corrupt = layout.clone();
+    corrupt.scratch_base_offset = 0;
+    assert!(compile(&corrupt, 0).is_err());
+    let mut corrupt = layout.clone();
+    corrupt.scratch_size = layout.merged_total_size;
+    assert!(compile(&corrupt, start).is_err());
+    assert!(compile(&layout, start + 4096 + 1).is_err());
+    let mut image = vec![0u64; (start + 4096 + 16) / 8];
+    assert!(caller.run(&mut image).is_err());
+
+    // Execute the identical addresses in a short image with a guard
+    // immediately beyond the reservation.
+    layout.total_size = image.len() * 8;
+    layout.merged_total_size = layout.total_size;
+    let code = compile(&layout, leaf.arena_end).unwrap();
+    image[start / 8..].fill(u64::MAX);
+    code.run(&mut image).unwrap();
+    let offset = layout.offsets[&object];
+    assert_eq!(image[offset / 8].to_le_bytes()[offset % 8], 0xab);
+    assert!(
+        image[start / 8..leaf.arena_end / 8]
+            .iter()
+            .all(|v| *v == u64::MAX)
+    );
+    assert!(image[(start + 4096) / 8..].iter().all(|v| *v == u64::MAX));
 }
