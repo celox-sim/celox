@@ -200,6 +200,17 @@ impl VcdWriter<File> {
 }
 
 impl<W: Write> VcdWriter<W> {
+    pub(crate) fn relocate(
+        &mut self,
+        resolve: impl Fn(&VcdSignalDesc) -> Option<usize>,
+    ) -> Option<()> {
+        let end = crate::waveform::relocate_memory(&mut self.descs, &mut self.groups, resolve)?;
+        self.plan.relocate(&self.descs, end);
+        self.activity.clear();
+        self.rescan();
+        Some(())
+    }
+
     pub fn from_writer(writer: W, descs: &[VcdSignalDesc]) -> Self {
         Self::from_writer_with_time_precision(writer, descs, celox_design::TimePrecision::default())
     }
