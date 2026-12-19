@@ -7,6 +7,7 @@ pub(super) struct Distinct {
     steps: Vec<(String, Vec<u64>)>,
     gaps: Vec<u64>,
     width: u32,
+    domain: u128,
     pub(super) total: BigUint,
 }
 
@@ -43,6 +44,7 @@ impl Distinct {
 
         let mut pending = vec![formula];
         let mut seen = HashSet::new();
+        let mut limits = vec![1u128 << width; n];
         let mut pairs = HashSet::new();
         let mut excluded = vec![BTreeSet::new(); n];
         while let Some(term) = pending.pop() {
@@ -57,6 +59,17 @@ impl Distinct {
                 ("true", []) => continue,
                 ("and", [a, b]) => {
                     pending.extend([a, b]);
+                    continue;
+                }
+                (op @ ("bvult" | "bvule"), [x, bound]) => {
+                    let Some(&i) = variable(x, width).and_then(|v| words.get(v)) else {
+                        return Ok(None);
+                    };
+                    let Op::Word(value) = operation(bound)? else {
+                        return Ok(None);
+                    };
+                    let end = u128::from(value) + u128::from(op == "bvule");
+                    limits[i] = limits[i].min(end);
                     continue;
                 }
                 ("not", [eq]) if eq.0.op == "=" && eq.0.sort == Sort::Bool => {
@@ -97,6 +110,19 @@ impl Distinct {
             return Ok(None);
         }
 
+        // A common upper bound shrinks the initial pool without
+        // materializing the excluded suffix of a 32- or 64-bit word.
+        let domain = limits[0];
+        if limits.iter().any(|&end| end != domain) {
+            return Ok(None);
+        }
+        if domain < 1u128 << width {
+            for blocked in &mut excluded {
+                b.tick(1 + blocked.len() as u64)?;
+                blocked.retain(|&v| u128::from(v) < domain);
+            }
+        }
+
         // With nested domains every previously selected value belongs to
         // the current domain. Exactly i values are therefore unavailable
         // at step i, independent of the rank prefix.
@@ -111,7 +137,6 @@ impl Distinct {
             .map(|(i, &v)| v - i as u64)
             .collect();
         let mut steps = Vec::with_capacity(n);
-        let domain = 1u128 << width;
         let mut total = BigUint::from(1u8);
         for (i, (name, index)) in order.into_iter().enumerate() {
             let blocked = &excluded[index];
@@ -131,6 +156,7 @@ impl Distinct {
             steps,
             gaps,
             width,
+            domain,
             total,
         }))
     }
@@ -140,7 +166,7 @@ impl Distinct {
     pub(super) fn unrank(&self, rank: &BigUint) -> BTreeMap<String, Scalar> {
         debug_assert!(rank < &self.total);
         let mut rank = rank.clone();
-        let mut left = (1u128 << self.width) - self.gaps.len() as u128;
+        let mut left = self.domain - self.gaps.len() as u128;
         let mut moved = HashMap::new();
         let initial = |i| i + self.gaps.partition_point(|&gap| gap <= i) as u64;
         let mut assignments = BTreeMap::new();
@@ -217,6 +243,49 @@ mod tests {
                 assert!(tuples.insert(tuple));
             }
         }
+    }
+
+    #[test]
+    fn bounded_words_keep_every_rank_with_holes_and_sv_wrappers() {
+        let (mut formula, vars) = query(3, 32);
+        let limit = |x: &Term, op: &str, v| crate::node(Sort::Bool, op, vec![x.clone(), bv(32, v)]);
+        let x = &vars["label0"];
+        let partial = and(formula.clone(), limit(x, "bvult", 5));
+        assert!(
+            Distinct::new(&partial, &vars, &mut budget())
+                .unwrap()
+                .is_none()
+        );
+        for v in vars.values() {
+            let p = limit(v, "bvult", 5);
+            formula = and(formula, not(eq(ite(p, bv(1, 1), bv(1, 0)), bv(1, 0))));
+            formula = and(formula, limit(v, "bvule", 9));
+            formula = and(formula, not(eq(v.clone(), bv(32, 7))));
+        }
+        formula = and(formula, not(eq(x.clone(), bv(32, 1))));
+        let d = Distinct::new(&formula, &vars, &mut budget())
+            .unwrap()
+            .unwrap();
+        assert_eq!(d.total, BigUint::from(4 * 4 * 3u32));
+        let mut seen = HashSet::new();
+        for i in 0..48u8 {
+            let m = d.unrank(&i.into());
+            let tuple = ["x0", "x1", "x2"].map(|name| m[name].word());
+            assert_ne!(tuple[0], 1);
+            assert!(tuple.iter().all(|&v| v < 5));
+            assert_eq!(tuple.into_iter().collect::<HashSet<_>>().len(), 3);
+            assert!(seen.insert(tuple));
+        }
+        for v in vars.values() {
+            formula = and(formula, limit(v, "bvule", 1));
+        }
+        assert_eq!(
+            Distinct::new(&formula, &vars, &mut budget())
+                .unwrap()
+                .unwrap()
+                .total,
+            BigUint::ZERO
+        );
     }
 
     #[test]
