@@ -1,4 +1,4 @@
-//! Resolution of whole-wire continuous drivers.
+//! Resolution of continuous net drivers, including overlapping static parts.
 use super::*;
 use std::collections::BTreeMap;
 use sv::ast::NetResolution;
@@ -44,11 +44,20 @@ pub(super) fn resolve(
     // selected lanes and assignments whose implicit strength is strong.
     let mut seen = vec![false; plan.variables.len()];
     let mut groups = BTreeMap::<usize, Vec<(usize, DriveStrength, Expr)>>::new();
+    let mut ranges = Vec::new();
     for (index, stmt) in plan.comb.iter().enumerate() {
         if let Stmt::Assign(id, _) = stmt
             && std::mem::replace(&mut seen[*id], true)
         {
             groups.entry(*id).or_default();
+        }
+        if let Stmt::Store(id, pos, width, _) = stmt
+            && let Op::Const(offset, mask) = &pos.op
+            && mask.bits() == 0
+            && let Ok(start) = usize::try_from(offset)
+            && let Some(end) = start.checked_add(*width)
+        {
+            ranges.push((*id, start, end));
         }
         if strengths.contains_key(&index) {
             let (Stmt::Assign(id, _) | Stmt::Store(id, ..)) = stmt else {
@@ -56,6 +65,17 @@ pub(super) fn resolve(
             };
             groups.entry(*id).or_default();
         }
+    }
+    // Disjoint slices stay as separate stores. A whole assignment
+    // overlaps every slice. Sorted intervals first overlap at a pair
+    // of neighbours, even when the first encloses several later ones.
+    ranges.sort_unstable();
+    let mut last = None;
+    for (id, start, end) in ranges {
+        if seen[id] || last.is_some_and(|(prev, hi)| prev == id && start < hi) {
+            groups.entry(id).or_default();
+        }
+        last = Some((id, end));
     }
     if groups.is_empty() {
         return Some(());
@@ -122,6 +142,17 @@ pub(super) fn resolve(
             continue;
         }
         let resolution = nets.net(name)?;
+        if !nets.by_strength(name) && parts.iter().any(|(_, _, v)| v.width != var.width) {
+            resolve_parts(
+                &mut comb,
+                id,
+                var.width,
+                parts,
+                resolution,
+                context.four_state,
+            )?;
+            continue;
+        }
         let value = if nets.by_strength(name) {
             let (drives, values) = parts
                 .into_iter()
@@ -142,6 +173,84 @@ pub(super) fn resolve(
         comb.push(Stmt::Assign(id, value));
     }
     plan.comb = comb;
+    Some(())
+}
+
+// Join only intersecting spans. A hole is not a drive: a connection
+// higher in the hierarchy can still write there. Within a span, pad
+// each contribution with Z (Table 6-2) or the identity of the two-state
+// reduction. The union of each such span contains no holes.
+fn resolve_parts(
+    comb: &mut Vec<Stmt>,
+    id: usize,
+    width: usize,
+    mut parts: Vec<(usize, DriveStrength, Expr)>,
+    resolution: NetResolution,
+    four_state: bool,
+) -> Option<()> {
+    let released = |width: usize| {
+        let bits = (BigUint::from(1u8) << width) - 1u8;
+        let op = if four_state {
+            Op::Const(0u8.into(), bits)
+        } else if resolution == NetResolution::Or {
+            Op::Const(0u8.into(), 0u8.into())
+        } else {
+            Op::Const(bits, 0u8.into())
+        };
+        Expr {
+            width,
+            signed: false,
+            op,
+        }
+    };
+    parts.sort_by_key(|p| p.0);
+    let mut iter = parts.into_iter().peekable();
+    while let Some((lo, _, first)) = iter.next() {
+        let mut end = lo + first.width;
+        let mut group = vec![(lo, first)];
+        while let Some((start, _, value)) = iter.next_if(|(start, _, _)| *start < end) {
+            end = end.max(start + value.width);
+            group.push((start, value));
+        }
+        let value = if group.len() == 1 {
+            group.pop()?.1
+        } else {
+            let values = group
+                .into_iter()
+                .map(|(start, value)| {
+                    let high = end - start - value.width;
+                    let low = start - lo;
+                    if high == 0 && low == 0 {
+                        return value;
+                    }
+                    let mut terms = Vec::with_capacity(3);
+                    if high != 0 {
+                        terms.push(released(high));
+                    }
+                    terms.push(value);
+                    if low != 0 {
+                        terms.push(released(low));
+                    }
+                    Expr {
+                        width: end - lo,
+                        signed: false,
+                        op: Op::Concat(terms),
+                    }
+                })
+                .collect::<Vec<_>>();
+            joined(&values, resolution, four_state)?
+        };
+        if value.width == width {
+            comb.push(Stmt::Assign(id, value));
+        } else {
+            let pos = Expr {
+                width: 128,
+                signed: true,
+                op: Op::Const(lo.into(), 0u8.into()),
+            };
+            comb.push(Stmt::Store(id, pos, value.width, value));
+        }
+    }
     Some(())
 }
 
