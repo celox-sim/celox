@@ -33,7 +33,7 @@ impl<'a, F: FnOnce() -> CombSlicer<'a>> Slicer<'a, F> {
 
 /// The state [`Plan::new`] builds a plan in: the design, and what the phases
 /// found of it so far. The phases run in the order `Plan::new` calls them.
-struct PlanBuilder<'a> {
+struct PlanBuilder<'a, 'units> {
     program: &'a LaidOutProgram,
     slots: &'a SchedulerSlots<AbsoluteAddr>,
     wiring_clocks: bool,
@@ -45,19 +45,19 @@ struct PlanBuilder<'a> {
     native_observers: bool,
     /// See `LaidOutProgram::shared_storage`.
     shared: &'a HashMap<AbsoluteAddr, AbsoluteAddr>,
-    found: Found,
+    found: Found<'units>,
 }
 
 /// What the phases of a [`PlanBuilder`] found; each field is empty until its
 /// phase ran.
 #[derive(Default)]
-struct Found {
+struct Found<'units> {
     /// The event signals, in event order.
     addresses: Vec<AbsoluteAddr>,
     /// See [`Plan::event_bits`].
     event_bits: usize,
     /// See [`Plan::events`].
-    events: Vec<Event>,
+    events: Vec<Event<'units>>,
     /// The events of each home an event signal has.
     event_storage: HashMap<AbsoluteAddr, Vec<usize>>,
     /// The events RTL logic drives.
@@ -238,7 +238,7 @@ fn undriven_storage<'a>(
 /// The events derived from an event of `plan`: the clocks registers and
 /// combinational logic compute from it.
 fn derived_events<'a>(
-    plan: &'a Plan,
+    plan: &'a Plan<'_>,
     topology: &'a celox_design::EventTopology<AbsoluteAddr>,
     index_of: &'a HashMap<AbsoluteAddr, usize>,
 ) -> impl Fn(usize) -> Vec<usize> + 'a {
@@ -263,11 +263,34 @@ fn derived_events<'a>(
     }
 }
 
-impl Plan {
+impl<'units> Plan<'units> {
+    // A retained plan can outlive its input program or instrument it in
+    // place. The hotspot worker consumes its plan before dropping the
+    // immutable program, so all three phases can use their original units.
     pub(super) fn new(
         program: &LaidOutProgram,
         slots: &SchedulerSlots<AbsoluteAddr>,
         wiring_clocks: bool,
+    ) -> Result<Self, String> {
+        Self::build(program, slots, wiring_clocks, |units| {
+            Cow::Owned(units.to_vec())
+        })
+    }
+
+    #[cfg(hotspot_jit)]
+    pub(super) fn for_hotspot(
+        program: &'units LaidOutProgram,
+        slots: &SchedulerSlots<AbsoluteAddr>,
+        wiring_clocks: bool,
+    ) -> Result<Self, String> {
+        Self::build(program, slots, wiring_clocks, Cow::Borrowed)
+    }
+
+    fn build<'p>(
+        program: &'p LaidOutProgram,
+        slots: &SchedulerSlots<AbsoluteAddr>,
+        wiring_clocks: bool,
+        retain: fn(&'p [Unit]) -> Cow<'units, [Unit]>,
     ) -> Result<Self, String> {
         let schema = &program.runtime.runtime_schema;
         let model = ScheduleModel::derive(&program.design, schema);
@@ -347,7 +370,7 @@ impl Plan {
                 ..Found::default()
             },
         };
-        builder.events()?;
+        builder.events(sir, retain)?;
         let wait_slicer = builder.observers(&mut comb_slicer);
         builder.host_clocks()?;
         builder.services();

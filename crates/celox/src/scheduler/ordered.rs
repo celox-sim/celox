@@ -334,7 +334,7 @@ impl Generator<'_> {
     }
 }
 
-impl Plan {
+impl Plan<'_> {
     fn intermediate_commits(&self, g: &mut Generator<'_>, ready: RegisterId) -> RegisterId {
         let mut commits = g.event_mask(&self.active);
         if !self.observed_active.is_empty() {

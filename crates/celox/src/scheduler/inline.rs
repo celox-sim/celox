@@ -28,18 +28,18 @@ impl Generator<'_> {
         finish_exit: celox_sir::BlockId,
     ) {
         let role = {
-            let role = if std::ptr::eq(units, event.eval_apply.as_slice()) {
+            let role = if std::ptr::eq(units, event.eval_apply.as_ref()) {
                 "eval_apply"
             } else if event
                 .eval_only
                 .as_ref()
-                .is_some_and(|eval| std::ptr::eq(units, eval.as_slice()))
+                .is_some_and(|eval| std::ptr::eq(units, eval.as_ref()))
             {
                 "eval_only"
             } else if event
                 .apply
                 .as_ref()
-                .is_some_and(|apply| std::ptr::eq(units, apply.as_slice()))
+                .is_some_and(|apply| std::ptr::eq(units, apply.as_ref()))
             {
                 "apply"
             } else {

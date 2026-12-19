@@ -11,7 +11,7 @@ impl Slot<'_> {
     }
 }
 
-impl Plan {
+impl Plan<'_> {
     /// The head of the slot loop: the time of the next slot, the earliest wake
     /// time of a kernel, queued nonblocking update or host clock, and whether
     /// the run stops before it. Returns that time, the host clocks armed at the
