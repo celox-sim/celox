@@ -498,8 +498,8 @@ fn lower_wide_conservative_mask(
     let has_x = any_chunk_has_x(ctx, block, &all_masks);
 
     let n_dst = ISelContext::num_chunks(d_width);
-    if n_dst == 0 {
-        // 1-bit result (comparison)
+    if d_width <= 1 {
+        // any_chunk_has_x already produces a single boolean bit.
         ctx.set_mask(dst, has_x);
         return;
     }
