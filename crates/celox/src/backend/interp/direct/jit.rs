@@ -1585,6 +1585,12 @@ impl Compiler<'_> {
                 _ => None,
             };
         }
+        if let Op::Unary(UnaryOp::Ident, wide) = &e.op
+            && wide.width > 4096
+            && w <= 64
+        {
+            return self.narrow_shift(wide, w);
+        }
         let r = self.reg(w, !matches!(e.op, Op::Unary(UnaryOp::ToTwoState, _)));
         let inst = match &e.op {
             Op::Const(v, m) if self.layout.four_state || m.bits() == 0 => {

@@ -365,6 +365,136 @@ impl Compiler<'_> {
             && (1..=63).contains(&index.width)
     }
 
+    // Only two adjacent words can reach the result of a truncated
+    // right shift. Materialize the final partial word separately so that
+    // a checked load can never run into padding or an adjacent signal.
+    pub(super) fn narrow_shift(&mut self, e: &Expr, width: usize) -> Option<RegisterId> {
+        // A fixed slice can arrive as a second shift whose constant
+        // position still contains width-limited coordinate arithmetic.
+        // Evaluate only pure, equally sized terms with known bits.
+        fn position(e: &Expr) -> Option<u64> {
+            if !(1..=64).contains(&e.width) {
+                return None;
+            }
+            let n = match &e.op {
+                Op::Const(n, m) if m.is_zero() => n.to_u64()?,
+                Op::Binary(op @ (BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul), l, r)
+                    if l.width == e.width && r.width == e.width =>
+                {
+                    let (a, b) = (position(l)?, position(r)?);
+                    match op {
+                        BinaryOp::Add => a.wrapping_add(b),
+                        BinaryOp::Sub => a.wrapping_sub(b),
+                        BinaryOp::Mul => a.wrapping_mul(b),
+                        _ => unreachable!(),
+                    }
+                }
+                _ => return None,
+            };
+            Some(n & narrow_mask(e.width))
+        }
+        let total = e.width;
+        let (input, bias) = match &e.op {
+            Op::Binary(BinaryOp::Shr, left, right)
+                if left.width == total
+                    && matches!(left.op, Op::Binary(BinaryOp::Sar | BinaryOp::Shr, ..)) =>
+            {
+                (left.as_ref(), usize::try_from(position(right)?).ok()?)
+            }
+            _ => (e, 0),
+        };
+        let Op::Binary(op @ (BinaryOp::Shr | BinaryOp::Sar), value, amount) = &input.op else {
+            return None;
+        };
+        let Op::Read(i) = value.op else {
+            return None;
+        };
+        let src = self.source.addresses[i];
+        if total != value.width
+            || total != self.layout.widths[&src]
+            || self.layout.unpacked_arrays.contains_key(&src)
+            || total > u32::MAX as usize
+            || bias.checked_add(width)? > total
+            || !(1..=63).contains(&amount.width)
+            || !(1..=64).contains(&width)
+            || total < 64
+        {
+            return None;
+        }
+        // Leave a high bit clear for the bias and the second address.
+        // Shift distances are unsigned, regardless of their declared type.
+        let raw = self.expr(amount)?;
+        let raw = self.extend_offset(raw, amount.width)?;
+        let offset = self.reg(64, true);
+        let extra = self.imm64(bias);
+        self.b.emit(I::Binary(offset, raw, BinaryOp::Add, extra));
+        let aligned = self.reg(64, true);
+        let mask = self.imm64(!63usize);
+        self.b.emit(I::Binary(aligned, offset, BinaryOp::And, mask));
+        let zero = self.imm64(0);
+        let logic = self.layout.is_4states[&src];
+        let fill = if *op == BinaryOp::Sar {
+            let sign = self.reg(1, logic);
+            self.b
+                .emit(I::Load(sign, stable(src), Static(total - 1), 1));
+            let fill = self.reg(64, logic);
+            self.b.emit(I::Concat(fill, vec![sign; 64]));
+            fill
+        } else {
+            zero
+        };
+        let last = total % 64;
+        let limit = self.imm64(total - last);
+        let tail = if last == 0 {
+            None
+        } else {
+            let low = self.reg(last, logic);
+            let high = self.reg(64 - last, true);
+            self.b
+                .emit(I::Load(low, stable(src), Static(total - last), last));
+            self.b.emit(I::Slice(high, fill, 0, 64 - last));
+            let mixed = self.reg(64, true);
+            self.b.emit(I::Concat(mixed, vec![high, low]));
+            Some(mixed)
+        };
+        let step = self.imm64(64);
+        let second = self.reg(64, true);
+        self.b.emit(I::Binary(second, aligned, BinaryOp::Add, step));
+        let words = [second, aligned].map(|at| {
+            let full = self.reg(1, true);
+            self.b.emit(I::Binary(full, at, BinaryOp::LtU, limit));
+            let valid = self.branch_bits(full);
+            let safe = self.reg(64, false);
+            self.b.emit(I::Mux(safe, valid, at, zero));
+            let word = self.reg(64, logic);
+            self.b
+                .emit(I::Load(word, stable(src), SIROffset::Dynamic(safe), 64));
+            let rest = if let Some(tail) = tail {
+                let equal = self.reg(1, false);
+                self.b.emit(I::Binary(equal, at, BinaryOp::EqCase, limit));
+                let rest = self.reg(64, true);
+                self.b.emit(I::Mux(rest, equal, tail, fill));
+                rest
+            } else {
+                fill
+            };
+            let result = self.reg(64, true);
+            self.b.emit(I::Mux(result, valid, word, rest));
+            result
+        });
+        let pair = self.reg(128, true);
+        self.b.emit(I::Concat(pair, words.to_vec()));
+        // Use the remainder, not a slice: a masked high distance bit
+        // must make the entire shift unknown.
+        let shift = self.reg(64, true);
+        self.b.emit(I::Binary(shift, offset, BinaryOp::RemU, step));
+        let moved = self.reg(128, true);
+        self.b.emit(I::Binary(moved, pair, BinaryOp::Shr, shift));
+        let result = self.reg(width, true);
+        self.b.emit(I::Slice(result, moved, 0, width));
+        Some(result)
+    }
+
     pub(super) fn memory_slice(
         &mut self,
         i: usize,

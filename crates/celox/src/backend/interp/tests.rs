@@ -1423,6 +1423,96 @@ fn compiled_updates_follow_scaled_short_indices_for_packed_arrays() {
     }
 }
 
+#[cfg(all(hotspot_jit, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+#[test]
+fn compiled_narrow_shifts_retain_sign_planes_and_short_last_words() {
+    for total in [4097usize, 4159, 4160] {
+        let src = format!(
+            "module Top(input logic signed [{top}:0] d, input logic [15:0] n,
+               output logic signed [53:0] q,output logic [63:0] r);
+               assign q=(d >>> n) >> (972+1);
+               assign r=d >> n;
+           endmodule",
+            top = total - 1
+        );
+        let make = || {
+            crate::Simulation::from_sv_sources(
+                vec![(src.as_str(), std::path::Path::new("narrow.sv"))],
+                "Top",
+            )
+            .four_state(true)
+        };
+        let mut sim = make().build_tiered().unwrap();
+        let mut plain = make().build_interpreter().unwrap();
+        let d = sim.signal("d");
+        let n = sim.signal("n");
+        let before_d = plain.signal("d");
+        let before_n = plain.signal("n");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        for amount in (0..=127u8).cycle() {
+            sim.simulator.set(n, amount);
+            sim.simulator.eval_comb().unwrap();
+            let stats = sim.hotspot_stats().unwrap();
+            if stats.compiled_calls != 0 {
+                assert_eq!(stats.failed_entries + stats.rejected_entries, 0);
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "{stats:?}");
+        }
+        assert!(
+            !sim.simulator
+                .backend
+                .interp_for_test()
+                .direct_needs_services(EntryKey::Comb),
+            "width={total}"
+        );
+        let top = BigUint::from(1u8) << (total - 1);
+        for (sign, unknown) in [(0u8, 0u8), (0, 1), (1, 1), (1, 0)] {
+            let v = (&top * sign) | BigUint::from(0xa5u8) | (&top >> 33usize) | (&top >> 64usize);
+            let m = (&top * unknown) | (&top >> 33usize) | (&top >> 65usize);
+            sim.simulator.set_four_state(d, v.clone(), m.clone());
+            plain.simulator.set_four_state(before_d, v, m);
+            for (amount, mask) in [
+                0,
+                1,
+                63,
+                64,
+                65,
+                total - 973 - 54,
+                total - 973 - 1,
+                total - 973,
+                total - 973 + 1,
+                total - 65,
+                total - 64,
+                total - 63,
+                total - 2,
+                total - 1,
+                total,
+                total + 1,
+                65535,
+            ]
+            .into_iter()
+            .map(|i| (i as u16, 0u16))
+            .chain([(0, 1), (0, 1 << 15), (63, 1 << 15), (1, 1)])
+            {
+                sim.simulator.set_four_state(n, amount.into(), mask.into());
+                plain
+                    .simulator
+                    .set_four_state(before_n, amount.into(), mask.into());
+                sim.simulator.eval_comb().unwrap();
+                plain.simulator.eval_comb().unwrap();
+                for name in ["q", "r"] {
+                    assert_eq!(
+                        sim.get_four_state(sim.signal(name)),
+                        plain.get_four_state(plain.signal(name)),
+                        "{name} total={total} sign={sign}/{unknown} shift={amount}/{mask}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn direct_sv_sorts_drivers_and_preserves_wide_four_state_planes() {
     let source = "module Top(input logic [129:0] a, output logic [129:0] y);
