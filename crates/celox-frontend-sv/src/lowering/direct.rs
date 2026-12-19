@@ -808,7 +808,8 @@ pub(super) fn lower_with(
             stmt = Stmt::Block(vec![Stmt::Emit(flush, Vec::new()), stmt]);
             context.calls.observable = true;
         }
-        let observable = context.comb_random && context.calls.observable;
+        let observable =
+            (context.comb_random || context.calls.continuous) && context.calls.observable;
         context.comb_random = false;
         context.calls.continuous = false;
         if driver == Driver::Comb {

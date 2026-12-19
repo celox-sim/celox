@@ -44,6 +44,20 @@ impl Ff<'_, '_> {
             }
         }
         self.scan(body, &mut HashSet::default());
+        // The scan follows calls, including recursive ones. Their blocking
+        // writes are process targets even when made by a function unit.
+        // Keep forced stores here for release handling, and always_comb
+        // stores for the latch check, which inspects the caller's unit.
+        if kind == sv::ir::CombProcessKind::ContinuousAssign {
+            for &(id, _) in &self.writes.targets {
+                if self.writes.working.contains(&id)
+                    && !self.writes.nonblocking.contains(&id)
+                    && !self.m.procedurally_forced.contains(&id)
+                {
+                    self.writes.continuous_targets.insert(id);
+                }
+            }
+        }
         for &id in explicit_targets {
             let width = self.m.var(id).width;
             self.writes.targets.push((id, BitAccess::new(0, width - 1)));
