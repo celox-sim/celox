@@ -2579,7 +2579,9 @@ impl Eval<'_> {
                 let mut count = 0;
                 updates::operands(std::slice::from_ref(stmt), &mut |expr| {
                     count += 1;
-                    (count <= limit && comb_cache::pure_with_indices(expr, false)).then_some(())
+                    (count <= limit
+                        && comb_cache::driver_operand(expr, self.functions, self.observer))
+                    .then_some(())
                 })?;
                 let mut compiler = Compiler {
                     functions: self.functions,
