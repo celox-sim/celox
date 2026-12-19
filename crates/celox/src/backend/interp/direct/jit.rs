@@ -1490,7 +1490,8 @@ impl Compiler<'_> {
                 let end = self.b.new_block();
                 let at = self.guard_offset(pos, raw, self.layout.widths[&dst] - 1, end)?;
                 let value = self.expr(rhs)?;
-                self.store_part(dst, celox_sir::SIROffset::Dynamic(at), 1, value)?;
+                let at = self.bit_offset(dst, at)?;
+                self.store_part(dst, at, 1, value)?;
                 self.b.seal_block(Term::Jump(end, vec![]));
                 self.b.switch_to_block(end);
             }

@@ -149,7 +149,9 @@ impl Compiler<'_> {
                             let end = self.b.new_block();
                             let (offset, stride, lane) =
                                 self.guard_element(pos, offset, total, *width, end)?;
-                            let at = if let Some(array) = self.layout.unpacked_arrays.get(&dst) {
+                            let at = if *width == 1 && stride == 1 {
+                                self.bit_offset(dst, offset)?
+                            } else if let Some(array) = self.layout.unpacked_arrays.get(&dst) {
                                 if array.element_width != stride {
                                     return None;
                                 }

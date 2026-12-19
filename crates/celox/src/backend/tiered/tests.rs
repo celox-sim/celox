@@ -2899,6 +2899,78 @@ fn direct_tier_reads_the_clock_copy_that_woke_a_process() {
 }
 
 #[test]
+fn direct_scheduler_splits_dynamic_memory_bits_at_the_physical_stride() {
+    for width in [7usize, 65, 184] {
+        let top = width - 1;
+        let src = format!(
+            r#"`timescale 1fs/1fs
+            module Top(output wire [{top}:0] a,b,c,d);
+                bit clk;
+                bit [4:0] phase;
+                logic [1:0] word_ix;
+                integer lane;
+                logic [{top}:0] mem[3:0];
+                always #1 clk = !clk;
+                always @(negedge clk) begin
+                    phase = phase + 1;
+                    word_ix = phase[1:0];
+                    case(phase[4:2])
+                        0: lane=0;
+                        1: lane={top};
+                        2: lane={width};
+                        3: lane=-1;
+                        4: lane='x;
+                        5: lane='z;
+                        6: begin lane=1; word_ix='x; end
+                        default: lane={top}/2;
+                    endcase
+                end
+                always @(posedge clk) begin
+                    mem[word_ix][lane] <= phase[4] ? 1'bz : phase[0];
+                end
+                assign a=mem[0];assign b=mem[1];assign c=mem[2];assign d=mem[3];
+            endmodule"#
+        );
+        let build = || {
+            crate::Simulation::from_sv_sources(
+                vec![(src.as_str(), std::path::Path::new("memory_bit.sv"))],
+                "Top",
+            )
+            .four_state(true)
+        };
+        let mut sim = build().build_tiered().unwrap();
+        let mut plain = build().build_interpreter().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        let mut time = 0;
+        while sim.scheduler_stats().compiled_slots < 128 {
+            time += 128;
+            sim.run_until(time).unwrap();
+            assert!(
+                std::time::Instant::now() < deadline,
+                "width={width} {:?}",
+                sim.scheduler_stats()
+            );
+        }
+        let before = sim.scheduler_stats();
+        for tick in 0..=32 {
+            sim.run_until(time + 2 * tick).unwrap();
+            plain.run_until(time + 2 * tick).unwrap();
+            for name in ["a", "b", "c", "d"] {
+                assert_eq!(
+                    sim.get_four_state(sim.signal(name)),
+                    plain.get_four_state(plain.signal(name)),
+                    "{name} width={width} tick={tick}"
+                );
+            }
+        }
+        assert_eq!(
+            sim.scheduler_stats().compiled_slots - before.compiled_slots,
+            64
+        );
+    }
+}
+
+#[test]
 fn direct_scheduler_samples_signed_subscripts_on_three_bit_elements() {
     let src = r#"`timescale 1fs/1fs
         module Top(output wire [2:0] q, output wire [2:0] reversed);
