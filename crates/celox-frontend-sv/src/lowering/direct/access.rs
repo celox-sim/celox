@@ -264,6 +264,18 @@ fn select(value: Expr, lsb: usize, width: usize) -> Expr {
 }
 
 impl Context<'_> {
+    // Reading a two-state element coerces missing bits to zero. Bind
+    // writable arguments to the place underneath that conversion so
+    // the callee can capture the index once for both read and write.
+    pub(super) fn place_operand(&mut self, actual: &SourceExpr) -> Option<Expr> {
+        let place = self.operand(actual)?;
+        if let Op::Unary(UnaryOp::ToTwoState, inner) = place.op {
+            Some(*inner)
+        } else {
+            Some(place)
+        }
+    }
+
     /// A dynamic packed position within a constant unpacked element has
     /// flattened coordinates. Recover its element before clipping the range.
     fn element_window(&self, var: &SvVariable, lsb: &ConstExpr) -> Option<BitAccess> {
@@ -525,7 +537,9 @@ impl Context<'_> {
             signed,
             op: Op::Slice(Box::new(input), Box::new(offset)),
         };
-        if self.four_state && var.is_some_and(|var| !var.is_4state) {
+        // A bit select must still convert missing lanes to zero when
+        // a case comparison keeps X bits in a two-state simulation.
+        if var.is_some_and(|var| !var.is_4state) {
             Some(Expr {
                 width,
                 signed,

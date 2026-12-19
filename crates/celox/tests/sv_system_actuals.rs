@@ -29,7 +29,7 @@ module Top(output logic ok);
 endmodule
 "#;
 macro_rules! actuals_backend {
-    ($name:ident,$backend:ident) => {
+    ($name:ident, $backend:ident $(, $four_state:literal)?) => {
         #[test]
         fn $name() {
             let mut sim = celox::Simulation::from_sv_sources(
@@ -37,6 +37,7 @@ macro_rules! actuals_backend {
                 "Top",
             )
             .plusargs(["+number=42"])
+            $(.four_state($four_state))?
             .$backend()
             .unwrap();
             sim.run_until(0).unwrap();
@@ -45,7 +46,14 @@ macro_rules! actuals_backend {
         }
     };
 }
-actuals_backend!(system_actuals_interpreter, build_interpreter);
+actuals_backend!(system_actuals_interpreter, build_interpreter, false);
+actuals_backend!(
+    system_actuals_interpreter_four_state,
+    build_interpreter,
+    true
+);
+actuals_backend!(system_actuals_tiered, build_tiered, false);
+actuals_backend!(system_actuals_tiered_four_state, build_tiered, true);
 actuals_backend!(system_actuals_cranelift, build);
 #[cfg(target_arch = "x86_64")]
 actuals_backend!(system_actuals_native, build_native);

@@ -228,6 +228,7 @@ impl Compiler<'_> {
 
     fn probe(&self) -> Compiler<'_> {
         Compiler {
+            keep_unknown: self.keep_unknown,
             schema: self.schema,
             functions: self.functions,
             active: Vec::new(),

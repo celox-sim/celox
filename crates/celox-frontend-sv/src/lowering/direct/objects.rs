@@ -128,7 +128,7 @@ impl Context<'_> {
                 if self.process_random.is_none() && !self.clocked {
                     return None;
                 }
-                let actual = self.operand(value)?;
+                let actual = self.place_operand(value)?;
                 let slot = match &actual.op {
                     Op::Read(i) => *i,
                     Op::Select(base, _) | Op::Slice(base, _) => {
@@ -233,7 +233,7 @@ impl Context<'_> {
         if let Some((seed, bounds)) = args.split_first() {
             let actual = seed.as_ref()?;
             if !procedural::tagged_actual_guards(actual).is_empty() {
-                let seed = self.operand(actual)?;
+                let seed = self.place_operand(actual)?;
                 let Op::Checked(_, _, inner) = &seed.op else {
                     return None;
                 };
@@ -254,7 +254,7 @@ impl Context<'_> {
                 && let SourceExpr::Ident(name) = expr.as_ref()
             {
                 let (slot, _) = self.target(name, Driver::Comb)?;
-                let seed = self.operand(actual)?;
+                let seed = self.place_operand(actual)?;
                 if !matches!(&seed.op,Op::Select(src,_)|Op::Slice(src,_) if matches!(src.op,Op::Read(id) if id==slot))
                 {
                     return None;

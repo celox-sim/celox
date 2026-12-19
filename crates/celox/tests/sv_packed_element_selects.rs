@@ -68,3 +68,75 @@ fn selects_elements_whose_width_calls_a_constant_function() {
         );
     }
 }
+
+// A case comparison sees the missing lanes of a logic expression before
+// conversion to two-state storage (IEEE 1800-2023 11.5.1, 11.4.5). A
+// selection of a bit vector has a two-state type even in that context.
+#[test]
+fn case_equality_observes_missing_lanes_before_storage() {
+    let source = r#"
+    module Top;
+      logic [3:3] a;
+      bit [3:3] b;
+      integer i, j;
+      bit [1:0] stored;
+      initial begin
+        a = 1;
+        b = 1;
+        i = 3;
+        j = 2;
+        stored = a[i -: 2];
+        $display("dynamic %b%b%b%b", a[i -: 2] === 2'b1x,
+                 a[j +: 2] !== 2'b10, a[i +: 2] === 2'bx1,
+                 3'b01x === {1'b0, a[j +: 2]});
+        $display("constant %b%b%b%b", a[3 -: 2] === 2'b1x,
+                 a[2 +: 2] !== 2'b10, a[3 +: 2] === 2'bx1,
+                 a[5 +: 2] === 2'bxx);
+        $display("bit %b%b%b%b", b[i -: 2] === 2'b10, b[3 -: 2] !== 2'b1x,
+                 stored === 2'b10, stored !== 2'b1x);
+        $display("single %b%b%b%b", a[j] === 1'bx, 1'b0 !== a[j],
+                 b[j] === 1'b0, a[i] === 1'b1);
+        $display("unknown %b%b%b%b", $isunknown(a[j]), $isunknown(a[2]),
+                 !$isunknown(b[j]), !$isunknown(b[2]));
+      end
+    endmodule
+    "#;
+    let expected = [
+        "dynamic 1111",
+        "constant 1111",
+        "bit 1111",
+        "single 1111",
+        "unknown 1111",
+    ];
+    for four_state in [false, true] {
+        let build = || {
+            Simulation::from_sv_sources(vec![(source, Path::new("exact_select.sv"))], "Top")
+                .four_state(four_state)
+        };
+        macro_rules! check {
+            ($method:ident) => {{
+                let mut sim = build().$method().unwrap();
+                sim.run_until(100).unwrap();
+                let actual = sim
+                    .drain_runtime_events()
+                    .into_iter()
+                    .filter_map(|event| match event {
+                        celox::RuntimeEvent::Display { message } => {
+                            Some(String::from_utf8(message).unwrap())
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    actual,
+                    expected,
+                    "{} four-state {four_state}",
+                    stringify!($method)
+                );
+            }};
+        }
+        check!(build_interpreter);
+        check!(build_tiered);
+        check!(build_native);
+    }
+}

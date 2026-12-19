@@ -635,6 +635,9 @@ fn copy_fits(used: usize, lanes: usize, convert: bool) -> bool {
 }
 
 struct Compiler<'a> {
+    // Operands of === and !== can carry a temporary mask even when the
+    // state image has no mask planes. Never change the storage layout.
+    keep_unknown: bool,
     schema: Option<&'a RuntimeSchema<AbsoluteAddr>>,
     functions: &'a HashMap<usize, Function>,
     active: Vec<usize>,
@@ -768,7 +771,7 @@ impl Job {
 
 impl Compiler<'_> {
     fn reg(&mut self, w: usize, logic: bool) -> RegisterId {
-        if logic && self.layout.four_state {
+        if logic && self.keep_unknown {
             self.b.alloc_logic(w)
         } else {
             self.b.alloc_bit(w, false)
@@ -843,7 +846,7 @@ impl Compiler<'_> {
         if self.b.register(&r).width() != w {
             return None;
         }
-        let r = if !self.layout.is_4states[&a]
+        let r = if !(self.layout.four_state && self.layout.is_4states[&a])
             && matches!(self.b.register(&r), celox_sir::RegisterType::Logic { .. })
         {
             let bits = self.b.alloc_bit(w, false);
@@ -1388,7 +1391,7 @@ impl Compiler<'_> {
         self.b.emit(I::Imm(zero, SIRValue::new(0u8)));
         self.b.emit(I::Imm(one, SIRValue::new(1u8)));
         self.b.emit(I::Imm(empty, SIRValue::new(0u8)));
-        let unknown = if self.layout.four_state {
+        let unknown = if self.keep_unknown {
             let x = self.reg(w, true);
             let mask = low_mask(w);
             self.b
@@ -1419,7 +1422,14 @@ impl Compiler<'_> {
                 value = self.reg(w, false);
                 self.b.emit(I::Mux(value, negative_one, parity, zero));
             }
-            for (base, result) in [(one, one), (zero, unknown)] {
+            // A known zero base with a negative exponent follows the
+            // arithmetic mode, even in an operand retaining temporary Xs.
+            let zero_power = if self.layout.four_state {
+                unknown
+            } else {
+                zero
+            };
+            for (base, result) in [(one, one), (zero, zero_power)] {
                 let test = self.reg(1, false);
                 let select = self.reg(w, true);
                 self.b.emit(I::Binary(test, a, BinaryOp::Eq, base));
@@ -1600,7 +1610,7 @@ impl Compiler<'_> {
         }
         let r = self.reg(w, !matches!(e.op, Op::Unary(UnaryOp::ToTwoState, _)));
         let inst = match &e.op {
-            Op::Const(v, m) if self.layout.four_state || m.bits() == 0 => {
+            Op::Const(v, m) if self.keep_unknown || m.bits() == 0 => {
                 I::Imm(r, SIRValue::new_four_state(v.clone(), m.clone()))
             }
             Op::Unary(UnaryOp::ToTwoState, a) if let Op::Const(v, m) = &a.op => {
@@ -1663,7 +1673,7 @@ impl Compiler<'_> {
                 let valid = self.reg(1, false);
                 self.b.emit(I::Unary(valid, UnaryOp::ToTwoState, fits));
                 let pad = self.reg(w, true);
-                let missing = if self.layout.four_state {
+                let missing = if self.keep_unknown {
                     low_mask(w)
                 } else {
                     BigUint::zero()
@@ -1716,13 +1726,20 @@ impl Compiler<'_> {
             }
             Op::Binary(op, a, b) if !a.signed || w <= a.width => {
                 let both = eager && !matches!(op, BinaryOp::LogicAnd | BinaryOp::LogicOr);
-                I::Binary(r, self.value(a, both)?, *op, self.value(b, both)?)
+                let outer = self.keep_unknown;
+                self.keep_unknown |= matches!(op, BinaryOp::EqCase | BinaryOp::NeCase);
+                let operands = self
+                    .value(a, both)
+                    .and_then(|left| self.value(b, both).map(|right| (left, right)));
+                self.keep_unknown = outer;
+                let (lhs, rhs) = operands?;
+                I::Binary(r, lhs, *op, rhs)
             }
             Op::Mux(c, a, b) if a.width == w && b.width == w => {
                 let cond = self.expr(c)?;
                 let yes = self.expr(a)?;
                 let no = self.expr(b)?;
-                if self.layout.four_state {
+                if self.keep_unknown {
                     // Preserve Z on a known selection. For an ambiguous
                     // condition normalize shared Z bits to X as in Eval.
                     let selected = self.reg(w, true);
@@ -2741,6 +2758,7 @@ impl Job {
 
     fn compiler<'a>(&'a self, layout: &'a MemoryLayout) -> Compiler<'a> {
         Compiler {
+            keep_unknown: layout.four_state,
             schema: Some(&self.runtime.runtime_schema),
             functions: &self.functions,
             active: Vec::new(),
@@ -3131,6 +3149,7 @@ impl Eval<'_> {
                 let limit = MAX_EXPR_INSTRUCTIONS / 8;
                 comb_cache::native_driver(stmt, self.functions, self.observer, limit)?;
                 let mut compiler = Compiler {
+                    keep_unknown: self.backend.layout.four_state,
                     schema: None,
                     functions: self.functions,
                     active: Vec::new(),
