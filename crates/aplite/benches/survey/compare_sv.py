@@ -14,15 +14,24 @@ CASES = [
     for kind in ("crossbar_active", "crossbar_joint", "banks_tight", "banks_over",
                  "grants_balanced", "grants_over")
     for n in ((4, 6, 8) if kind.startswith("grants") else (4, 8, 16))
-] + ["sv_swap_64", "sv_swap_bad_parity_64", "sv_ring_tight_32", "sv_ring_over_32"]
+] + ["sv_swap_64", "sv_swap_bad_parity_64", "sv_ring_tight_32", "sv_ring_over_32",
+     "sv_masked_joint_32", "sv_weighted_exact_8", "sv_weighted_limit_8",
+     "sv_weighted_bad_residue_8"]
 
 
 def negative_case(case):
-    return "_over_" in case or case == "sv_swap_bad_parity_64"
+    return "_over_" in case or case in ("sv_swap_bad_parity_64", "sv_weighted_bad_residue_8")
 
 
 def legal(case, enable, values):
     n = int(case.rsplit("_", 1)[1])
+    if case == "sv_masked_joint_32":
+        return (len(values) == 3 and all(0 <= v < 2**32 for v in values)
+                and (int(f"{values[0]:032b}"[::-1], 2) & values[1]) == values[2])
+    if case.startswith("sv_weighted_"):
+        total = sum(i * v for i, v in enumerate(values, 1))
+        return (len(values) == 8 and all(0 <= v < 4096 for v in values)
+                and (total == 65000 if "exact" in case else total <= 65000))
     if case == "sv_swap_64":
         return (len(values) == 2 and 0 <= values[0] < 2**64
                 and int.from_bytes(values[0].to_bytes(8, "little"), "big") == values[1])
@@ -89,7 +98,7 @@ def run(args, case, seed):
     models = []
     if status == "completed":
         status, models = check(case, draws, output.decode(errors="replace"))
-    idle = sum(m[0] == 0 for m in models) if "joint" in case else ""
+    idle = sum(m[0] == 0 for m in models) if case.startswith("sv_crossbar_joint_") else ""
     repeats = sum(x == y for x, y in zip(models, models[1:]))
     return case, status, seed, draws, len(models), len(set(models)), idle, repeats, round(elapsed, 4)
 

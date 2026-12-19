@@ -69,6 +69,8 @@ module sv_probe;
         int draws, ok;
         byte_swap swap;
         credits ring;
+        masked_reverse flip;
+        weighted_credits credits8;
         if (!$value$plusargs("DRAWS=%d", draws)) draws = 1;
         if ($value$plusargs("CASE=%s", test_name)) begin
             case (test_name)
@@ -97,6 +99,40 @@ module sv_probe;
                     ring = new;
                     ok = ring.randomize() with { q.sum() with (int'(item)) == 1048561; };
                     $display("SV_DRAW %0d 0", ok);
+                end
+                "sv_masked_joint_32": begin
+                    flip = new;
+                    repeat (draws) begin
+                        ok = flip.randomize();
+                        $display("SV_DRAW %0d 0 %0d %0d %0d", ok, flip.data, flip.mask, flip.result);
+                    end
+                end
+                "sv_weighted_exact_8": begin
+                    credits8 = new;
+                    repeat (draws) begin
+                        ok = credits8.randomize() with { q.sum() with (int'(item) * (item.index + 1)) == 65000; };
+                        $write("SV_DRAW %0d 0", ok);
+                        foreach (credits8.q[i]) $write(" %0d", credits8.q[i]);
+                        $display("");
+                    end
+                end
+                "sv_weighted_limit_8": begin
+                    credits8 = new;
+                    repeat (draws) begin
+                        ok = credits8.randomize() with { q.sum() with (int'(item) * (item.index + 1)) <= 65000; };
+                        $write("SV_DRAW %0d 0", ok);
+                        foreach (credits8.q[i]) $write(" %0d", credits8.q[i]);
+                        $display("");
+                    end
+                end
+                "sv_weighted_bad_residue_8": begin
+                    credits8 = new;
+                    repeat (draws) begin
+                        ok = credits8.randomize() with { 3 * (q.sum() with (int'(item) * (item.index + 1))) == 195001; };
+                        $write("SV_DRAW %0d 0", ok);
+                        foreach (credits8.q[i]) $write(" %0d", credits8.q[i]);
+                        $display("");
+                    end
                 end
                 default: ;
             endcase

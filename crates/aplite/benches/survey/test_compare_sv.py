@@ -10,9 +10,19 @@ from cvc5_verilator import normalize
 
 class ProbeTests(unittest.TestCase):
     def test_whole_objects_only(self):
-        self.assertEqual(len(set(CASES)), 22)
-        self.assertEqual(sum(negative_case(c) for c in CASES), 8)
+        self.assertEqual(len(set(CASES)), 26)
+        self.assertEqual(sum(negative_case(c) for c in CASES), 9)
         self.assertFalse(any("enable" in c or "first" in c for c in CASES))
+
+    def test_permuted_mask_and_weights(self):
+        row = "SV_DRAW 1 0 1 2147483648 "
+        self.assertEqual(check("sv_masked_joint_32", 1, row + "2147483648")[0], "ok")
+        self.assertEqual(check("sv_masked_joint_32", 1, row + "1")[0], "invalid")
+        row = "SV_DRAW 1 0 2000 1500 0 0 0 0 4000 "
+        self.assertEqual(check("sv_weighted_exact_8", 1, row + "4000")[0], "ok")
+        self.assertEqual(check("sv_weighted_limit_8", 1, row + "4001")[0], "invalid")
+        self.assertEqual(check("sv_weighted_limit_8", 1, row + "3999")[0], "ok")
+        self.assertTrue(negative_case("sv_weighted_bad_residue_8"))
 
     def test_legal_routes_and_idle(self):
         idle = "# SV_DRAW 1 0 0 1 2 3\n"

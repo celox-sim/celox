@@ -1,13 +1,13 @@
 # Comparing SystemVerilog constraint solvers
 
-Run [the same five SV classes](adversarial.sv) in different simulators
+Run [the same seven SV classes](adversarial.sv) in different simulators
 to measure whether they find valid assignments, reject contradictory
 constraints and vary the assignments they return. The
-[probe](sv_probe.sv) calls `randomize()` on the whole object. Its 22 cases
-correspond to the 14 satisfiable and eight infeasible whole-object queries
+[probe](sv_probe.sv) calls `randomize()` on the whole object. Its 26 cases
+correspond to the 17 satisfiable and nine infeasible whole-object queries
 in Aplite's [adversarial suite](../../README.md#adversarial-sv-constraints).
-The six Aplite queries that project onto just `enable` or one row of a
-matrix have no whole-object counterpart.
+The seven Aplite queries that project onto `enable`, one matrix row or
+the masked output have no whole-object counterpart.
 
 ## Running the probe
 
