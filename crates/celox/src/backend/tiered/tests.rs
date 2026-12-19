@@ -2971,6 +2971,93 @@ fn direct_scheduler_splits_dynamic_memory_bits_at_the_physical_stride() {
 }
 
 #[test]
+fn direct_clock_samples_associative_bytes_with_missing_and_unknown_keys() {
+    let source = r#"`timescale 1fs/1fs
+        module Top(input logic [7:0] base,
+                   output logic [127:0] data,output logic [15:0] present);
+            bit clk;
+            integer i;
+            logic [7:0] mem[logic [7:0]];
+            initial begin
+                mem[0]=8'hzz;
+                mem[1]=8'hx2;
+                mem[7]=8'h42;
+                mem[15]=8'hff;
+            end
+            always #1 clk=!clk;
+            always @(posedge clk) begin
+                for(i=0;i<128/8;i++) begin
+                    data[i*8+:8] <= mem.exists(base+i) ? mem[base+i] : 8'h55;
+                    present[i] <= mem.exists(base+i);
+                end
+            end
+        endmodule"#;
+    let make = || {
+        crate::Simulation::from_sv_sources(
+            vec![(source, std::path::Path::new("sample_mem.sv"))],
+            "Top",
+        )
+        .four_state(true)
+    };
+    let mut sim = make().build_tiered().unwrap();
+    let mut plain = make().build_interpreter().unwrap();
+    let base = sim.signal("base");
+    let input = plain.signal("base");
+    sim.simulator.set(base, 0u8);
+    plain.simulator.set(input, 0u8);
+    let mut time = 0;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while sim.scheduler_stats().compiled_slots < 64 {
+        time += 128;
+        sim.run_until(time).unwrap();
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?}",
+            sim.scheduler_stats()
+        );
+    }
+    plain.run_until(time).unwrap();
+    let before = sim.scheduler_stats();
+    for (key, invalid) in [
+        (0u8, 0u8),
+        (7, 0),
+        (1, 1),
+        (0, 128),
+        (250, 0),
+        (1, 0),
+        (0, 0),
+    ] {
+        sim.simulator
+            .set_four_state(base, key.into(), invalid.into());
+        plain
+            .simulator
+            .set_four_state(input, key.into(), invalid.into());
+        time += 2;
+        sim.run_until(time).unwrap();
+        plain.run_until(time).unwrap();
+        for name in ["data", "present"] {
+            assert_eq!(
+                sim.get_four_state(sim.signal(name)),
+                plain.get_four_state(plain.signal(name)),
+                "{name} key={key} mask={invalid}"
+            );
+        }
+        if invalid != 0 || key == 0 {
+            let valid = if invalid == 0 { 0x8083u16 } else { 0 };
+            assert_eq!(
+                sim.get_four_state(sim.signal("present")),
+                (valid.into(), 0u8.into())
+            );
+        }
+    }
+    assert_eq!(
+        sim.scheduler_stats().compiled_slots - before.compiled_slots,
+        14
+    );
+    assert_eq!(sim.hotspot_stats().unwrap().failed_entries, 0);
+}
+
+#[test]
 fn direct_scheduler_replays_counted_masked_writes_in_iteration_order() {
     for width in [7usize, 65, 184] {
         let top = width - 1;

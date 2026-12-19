@@ -1324,6 +1324,14 @@ impl Compiler<'_> {
         {
             return self.string_literal(bytes);
         }
+        if let Op::Container(
+            celox_frontend_core::direct::ContainerMethod::Call(celox_heap::containers::EXISTS),
+            layout,
+            args,
+        ) = &e.op
+        {
+            return self.exists(*layout, args, w);
+        }
         if let Op::Container(celox_frontend_core::direct::ContainerMethod::Element, layout, args) =
             &e.op
         {
