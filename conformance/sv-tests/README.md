@@ -114,8 +114,10 @@ the case verdict, including expected failures. There is no `no_top` verdict
 or preemptive skip. Without an explicit top, the driver infers a single root from
 parsed declarations and instantiations; multiple roots receive a diagnostic
 because Celox’s simulator requires one root. The adapter passes ordered file
-lists from the imported and cores generators as one compilation unit. Earlier
-files can supply macros and compilation-unit declarations to later files.
+lists from the imported and cores generators as one compilation unit. As in
+the Celox CLI, the driver reads each explicit source path once at its first
+position in the unit. Repeated `` `include `` directives still expand in place.
+Earlier files can supply macros and compilation-unit declarations to later files.
 Main cases use a separate compilation unit for each input file. Command-line
 defines apply to both.
 

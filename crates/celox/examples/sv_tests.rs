@@ -16,6 +16,9 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use std::{collections::BTreeSet, env, path::PathBuf, process::ExitCode};
 
+#[path = "../src/bin/celox/sv_files.rs"]
+mod sv_files;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
     Preprocessing,
@@ -201,19 +204,10 @@ fn run(options: &Options) -> Result<(), String> {
     };
     let mut texts = Vec::new();
     for paths in options.files.chunks(unit_size) {
-        let inputs = paths
-            .iter()
-            .map(|path| {
-                options
-                    .source_encoding
-                    .read(path)
-                    .map_err(|error| format!("{}: {error}", path.display()))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let inputs = sv_files::read_unit(paths, options.source_encoding)?;
         let expanded = if options.single_unit {
             let sources: Vec<_> = inputs
                 .iter()
-                .zip(paths)
                 .map(|(text, path)| (text.as_str(), path.as_path()))
                 .collect();
             celox_sv_analyzer::syntax::preprocess_sources_with_encoding(
@@ -223,9 +217,10 @@ fn run(options: &Options) -> Result<(), String> {
                 options.source_encoding,
             )
         } else {
+            let (text, path) = &inputs[0];
             celox_sv_analyzer::syntax::preprocess_source_with_encoding(
-                &inputs[0],
-                &paths[0],
+                text,
+                path,
                 &options.defines,
                 &includes,
                 options.source_encoding,
@@ -775,6 +770,28 @@ mod tests {
             source_encoding: Default::default(),
             max_time: None,
         }
+    }
+
+    #[test]
+    fn repeated_unit_inputs_keep_the_first_path_and_check_distinct_declarations() {
+        let dir = tempfile::tempdir().unwrap();
+        let code = "`define VALUE 7\npackage P; localparam int N = `VALUE; endpackage";
+        let package = fixture(dir.path(), "z.sv", code);
+        let top = fixture(
+            dir.path(),
+            "a.sv",
+            "module Top; initial if (P::N != `VALUE) $fatal; endmodule",
+        );
+        let mut options = fixture_options(vec![package.clone(), top, package], Mode::Elaboration);
+        options.single_unit = true;
+        run(&options).unwrap();
+
+        options.files[2] = fixture(dir.path(), "other.sv", code);
+        let error = run(&options).unwrap_err();
+        assert!(
+            error.contains("Duplicate package declaration: P"),
+            "{error}"
+        );
     }
 
     #[test]

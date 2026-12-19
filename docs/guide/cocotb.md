@@ -330,7 +330,9 @@ sources and `-f` expansions in command-line order. Each list retains its source 
 directories accumulate in the same layer order. Macro definitions are global
 to the invocation; later definitions win, with CLI `-D` definitions applied last.
 TOML macro values are strings. By default the ordered sources form one compilation
-unit. Source and header macros, `undef directives, compiler directives and
+unit. If the same source path appears more than once in that unit, only its first
+occurrence is read. Each `` `include `` directive still expands in place.
+Source and header macros, `undef directives, compiler directives and
 compilation-unit declarations carry forward to later files. Use `--separate-units`
 or `single_unit = false` at the root or in a target to isolate each source;
 configured macros then apply afresh to each file. `--single-unit` overrides that
