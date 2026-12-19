@@ -2276,6 +2276,11 @@ impl InterpBackend {
     }
 
     #[cfg(all(test, hotspot_jit, target_arch = "x86_64"))]
+    pub(super) fn linked_driver_calls(&self) -> usize {
+        self.hotspots.as_ref().unwrap().linked_calls
+    }
+
+    #[cfg(all(test, hotspot_jit, target_arch = "x86_64"))]
     pub(super) fn scheduled_passes(&self) -> (usize, usize) {
         self.direct
             .as_ref()

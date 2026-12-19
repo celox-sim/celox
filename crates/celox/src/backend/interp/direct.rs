@@ -3175,6 +3175,7 @@ impl Program {
             let next = if use_schedule
                 && let Some(progress) = self.cache.scheduled(eval.backend, cursor, end)
             {
+                let progress = progress?;
                 evaluated += progress.processed;
                 (progress.cursor < end).then_some(progress.cursor)
             } else {
@@ -3265,6 +3266,8 @@ impl Program {
                     && let Some(result) = eval.sparse_driver(index, stmt)
                 {
                     result?;
+                    #[cfg(target_arch = "x86_64")]
+                    self.cache.link_driver(index);
                     self.cache.completed(index, eval.backend);
                     evaluated += 1;
                     continue;

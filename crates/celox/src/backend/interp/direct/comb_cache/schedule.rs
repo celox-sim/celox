@@ -25,6 +25,9 @@ const VISITS: u8 = 6;
 // An in-flight page can be busy with other drivers or omit this one.
 // Bound the extra visits before the individual compiler may claim it.
 const MAX_WARMUP: u8 = 96;
+// A driver can become native after the page compiler has examined it.
+// Offer its existing code to the scheduler at most once.
+const LINKED: u8 = u8::MAX;
 const PAGE_ENTRIES: usize = 2048;
 const MAX_LISTENERS: usize = 192;
 
@@ -106,7 +109,7 @@ impl Cache {
         let Some(n) = self.native.visits.get_mut(index) else {
             return false;
         };
-        if *n == MAX_WARMUP {
+        if *n >= MAX_WARMUP {
             return false;
         }
         if *n >= VISITS && self.native.pending.is_none() && self.native.candidates.len() < BATCH {
@@ -122,27 +125,42 @@ impl Cache {
         true
     }
 
+    #[inline]
+    pub(in crate::backend::interp::direct) fn link_driver(&mut self, index: usize) {
+        if let Some(n) = self.native.visits.get_mut(index)
+            && *n != LINKED
+        {
+            *n = LINKED;
+            self.native.candidates.push(index);
+        }
+    }
+
     fn candidate(&self, i: usize, four_state: bool) -> Option<Candidate> {
+        let linked = self.native.visits.get(i) == Some(&LINKED);
         let entry = self.entries[i].as_ref()?;
         if entry.always
-            || entry.self_read
+            || (entry.self_read && !linked)
             || entry.outputs.is_empty()
             || entry.outputs.len() > 12
             || self.memory_reads.contains_key(&i)
         {
             return None;
         }
-        let wire = match &self.bindings[i] {
-            Binding::Wire(copy) => Some(copy.read.action(
-                copy.target,
-                copy.counters.as_deref(),
-                four_state,
-            )?),
-            Binding::Lane(lane) => match lane.wire() {
-                Some((read, target)) => Some(read.action(target, None, four_state)?),
-                None => None,
-            },
-            Binding::Other => None,
+        let wire = if linked {
+            Some(Action::linked(entry.self_read))
+        } else {
+            match &self.bindings[i] {
+                Binding::Wire(copy) => Some(copy.read.action(
+                    copy.target,
+                    copy.counters.as_deref(),
+                    four_state,
+                )?),
+                Binding::Lane(lane) => match lane.wire() {
+                    Some((read, target)) => Some(read.action(target, None, four_state)?),
+                    None => None,
+                },
+                Binding::Other => None,
+            }
         };
         let activity = self.waits.driver_blocks(i)?;
         let ids = &self.outputs[entry.outputs.clone()];
@@ -307,11 +325,16 @@ impl Cache {
         if self.native.code.is_none() {
             self.native.code = Schedule::to_end(self.entries.len(), layout);
         }
-        let target = self.native.code.as_ref()?.builder();
+        let code = self.native.code.as_ref()?;
+        let target = code.builder();
 
+        // A driver can finish individual compilation while its earlier
+        // candidate is queued or being compiled on another page.
         let batch: Vec<_> = self.native.candidates[base..]
-            .iter()
-            .filter_map(|&i| self.candidate(i, four_state))
+            .chunk_by(|a, b| a == b)
+            .map(|group| group[0])
+            .filter(|&i| !code.has(i))
+            .filter_map(|i| self.candidate(i, four_state))
             .collect();
         if batch.is_empty() {
             return None;
@@ -336,7 +359,7 @@ impl Cache {
         backend: &mut InterpBackend,
         cursor: usize,
         end: usize,
-    ) -> Option<Progress> {
+    ) -> Option<Exec<Progress>> {
         let code = self.native.code.as_ref()?;
         // Avoid a native round trip when this word starts with a
         // driver that still belongs to the interpreter. Leave its
@@ -345,28 +368,35 @@ impl Cache {
         if bits != 0 {
             let first = (cursor & !63) + bits.trailing_zeros() as usize;
             if first < end && !code.has(first) {
-                return Some(Progress {
+                return Some(Ok(Progress {
                     cursor: first,
                     calls: 0,
                     processed: 0,
-                });
+                }));
             }
         }
         let runtime = backend.hotspots.as_mut()?;
-        let progress = code.run(
+        let mut failure = None;
+        let progress = code.run_with(
             backend.memory.as_mut_slice(),
             &mut self.pending,
             &mut self.previous,
             self.waits.activity_words(),
-            cursor,
-            end,
+            cursor..end,
+            |id, memory| match runtime.linked_driver(id, memory) {
+                Ok(()) => true,
+                Err(e) => {
+                    failure = Some(e);
+                    false
+                }
+            },
         )?;
         runtime.record_driver_calls(progress.calls);
         #[cfg(test)]
         {
             self.native.runs += usize::from(progress.processed > 0);
         }
-        Some(progress)
+        Some(failure.map_or(Ok(progress), Err))
     }
 }
 
