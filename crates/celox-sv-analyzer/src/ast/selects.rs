@@ -99,17 +99,16 @@ pub(super) fn fixed_int_text(text: &str) -> Option<i32> {
     i32::try_from(value).ok()
 }
 
-/// Fold declaration bounds only. Each operand must have the same signed
-/// int type, so checked i32 arithmetic cannot lose a context-dependent
-/// extension or truncate an intermediate. Leave deeper trees to the general
-/// constant evaluator.
+/// For flat coordinates only the numeric value is consumed. A known
+/// unsigned literal promoted to 32 bits can participate in the bound.
+/// Symbolic defaults and context-dependent arithmetic must remain intact.
 fn fixed_dimension_bound(
     tree: &AnalysisContext<'_>,
     dims: &PackedDimensions,
     expr: &ConstExpr,
     depth: u8,
 ) -> Option<i32> {
-    checked_int(expr, depth, &|n| {
+    checked_int(expr, depth, true, &|n| {
         // Uninstantiated defaults remain symbolic. A selected generate
         // block in a specialization already substitutes the literal for
         // every occurrence, including parameters derived from overrides.
@@ -137,10 +136,26 @@ fn fixed_dimension_bound(
 
 /// A shape shared by all specializations cannot freeze a parameter default.
 pub(super) fn literal_bound(expr: &ConstExpr) -> Option<i32> {
-    checked_int(expr, 0, &|_| None)
+    checked_int(expr, 0, false, &|_| None)
 }
 
-fn checked_int(expr: &ConstExpr, depth: u8, binding: &impl Fn(&str) -> Option<i32>) -> Option<i32> {
+fn promoted_unsigned(expr: &ConstExpr) -> Option<i32> {
+    let ConstExpr::Literal(text) = expr else {
+        return None;
+    };
+    let (value, width, signed) = typecheck::parse_small_bits(text)?;
+    if signed || width > 32 {
+        return None;
+    }
+    i32::try_from(value).ok()
+}
+
+fn checked_int(
+    expr: &ConstExpr,
+    depth: u8,
+    coordinate: bool,
+    binding: &impl Fn(&str) -> Option<i32>,
+) -> Option<i32> {
     if depth == 8 {
         return None;
     }
@@ -151,10 +166,22 @@ fn checked_int(expr: &ConstExpr, depth: u8, binding: &impl Fn(&str) -> Option<i3
                 BinaryOp::Add => i32::checked_add,
                 BinaryOp::Sub => i32::checked_sub,
                 BinaryOp::Mul => i32::checked_mul,
+                BinaryOp::Div => i32::checked_div,
                 _ => return None,
             };
-            let a = checked_int(left, depth + 1, binding)?;
-            let b = checked_int(right, depth + 1, binding)?;
+            // Require a full-width operand at every operation. Neither
+            // widening nor switching to unsigned can change the result of
+            // these operations on nonnegative values that fit signed int.
+            // A stride also needs the signed type, so it never opts in.
+            let (a, b) = match (
+                checked_int(left, depth + 1, coordinate, binding),
+                checked_int(right, depth + 1, coordinate, binding),
+            ) {
+                (Some(a), Some(b)) => (a, b),
+                (Some(a), None) if coordinate => (a, promoted_unsigned(right)?),
+                (None, Some(b)) if coordinate => (promoted_unsigned(left)?, b),
+                _ => return None,
+            };
             operation(a, b).filter(|i| *i >= 0)
         }
         _ => fixed_int_literal(expr),
@@ -234,7 +261,7 @@ fn fixed_array_select(
         let axis = axis?;
         total = total.checked_mul(axis.width)?;
         if let Some(index) = coordinates.next() {
-            offset = axis.position(offset, fixed_int_literal(index)?)?;
+            offset = axis.position(offset, literal_bound(index)?)?;
         } else {
             offset = offset.checked_mul(axis.width)?;
             width = width.checked_mul(axis.width)?;
@@ -2030,6 +2057,61 @@ mod tests {
         };
         assert_eq!(parts, [Expr::Literal("2".into())]);
         assert_eq!(parts.as_ptr(), storage);
+    }
+
+    #[test]
+    fn selected_fixed_coordinates_accept_only_nonnegative_promoted_arithmetic() {
+        let lit = |text: &str| ConstExpr::Literal(text.into());
+        let op = |left, op, right| ConstExpr::Binary {
+            left: Box::new(left),
+            op,
+            right: Box::new(right),
+        };
+        let divide = |left, right| op(left, BinaryOp::Div, right);
+        let tree = crate::source_tree::parse_scope_fixture(
+            "module Top; endmodule",
+            std::path::Path::new("coordinates.sv"),
+        )
+        .unwrap();
+        let tree = AnalysisContext::unspecialized(&tree);
+        let axes = |bound| {
+            let mut ty = Type::new(TypeKind::Logic);
+            ty.packed_ranges.push(PackedRange::new(bound, lit("0")));
+            ty.packed_ranges.push(PackedRange::new(lit("0"), lit("7")));
+            let mut dims = PackedDimensions::default();
+            dims.insert("bus".into(), procedural::dimensions_from_type(&ty));
+            dims
+        };
+        for bound in [
+            op(divide(lit("17'd128"), lit("32")), BinaryOp::Sub, lit("1")),
+            op(divide(lit("128"), lit("32")), BinaryOp::Sub, lit("1")),
+            op(lit("15'd4"), BinaryOp::Sub, lit("1")),
+        ] {
+            let dims = axes(bound);
+            let slice = |i: &str| fixed_array_select(&tree, "bus", &[lit(i)], &dims, None);
+            assert_eq!(slice("32'sd2"), Some((23, 16, false)));
+            assert!(slice("4").is_none());
+            assert_eq!(
+                fixed_array_select(&tree, "bus", &[lit("2"), lit("1")], &dims, None),
+                Some((22, 22, false))
+            );
+        }
+        for bound in [
+            divide(lit("17'd128"), lit("0")),
+            divide(lit("17'd128"), lit("4'd2")),
+            op(lit("3'sb110"), BinaryOp::Add, lit("4")),
+            op(lit("2'd1"), BinaryOp::Sub, lit("2")),
+            op(lit("4'bxz01"), BinaryOp::Add, lit("3")),
+            op(lit("32'd2147483647"), BinaryOp::Add, lit("1")),
+            op(lit("64'd3"), BinaryOp::Add, lit("4")),
+            op(ConstExpr::Ident("P".into()), BinaryOp::Sub, lit("1")),
+        ] {
+            let dims = axes(bound);
+            assert!(fixed_array_select(&tree, "bus", &[lit("0")], &dims, None).is_none());
+        }
+        // The signed stride shortcut must still reject mixed arithmetic.
+        assert_eq!(literal_bound(&divide(lit("17'd128"), lit("32"))), None);
+        assert_eq!(literal_bound(&divide(lit("17"), lit("3"))), Some(5));
     }
 
     #[test]
