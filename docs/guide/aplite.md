@@ -110,9 +110,10 @@ uniform over the projection.
 ## Benchmarks {#benchmarks}
 
 Finding one solution can cost much less than counting all solutions for
-uniform sampling. For example, Aplite found a witness for all 61 selected
-[MC 2024](https://doi.org/10.5281/zenodo.14249068) problems at default
-limits. The table shows which workloads finished exact sampling at those limits.
+uniform sampling. Aplite found a witness for all 185 selected problems
+from the [2020–2026 Model Counting Competitions](https://mccompetition.org/past_iterations).
+At default limits it completed exact sampling on 120 of them. These
+figures describe the selected cases, which favor smaller inputs.
 
 | Workload | What it tests | Completed |
 | --- | --- | ---: |
@@ -121,13 +122,15 @@ limits. The table shows which workloads finished exact sampling at those limits.
 | Aggregate constraints | Credit limits, signed ranges and wrapping sums over 4–16 fields | 24/24 |
 | Veryl combinational loop examples | Whether branch conditions along a path can hold together | 13/13 |
 | [SATLIB](https://www.cs.ubc.ca/~hoos/SATLIB/benchm.html) | Random 3-SAT and infeasible formulas | 150/150 |
-| MC 2024 ordinary | Count assignments to all variables | 17/28 |
-| MC 2024 projected | Count distinct values of selected variables | 24/33 |
+| MC 2020–2026 ordinary | Count assignments to all variables | 59/97 |
+| MC 2022–2026 projected | Count distinct values of selected variables | 61/88 |
 
 Completion requires a matching reference count and, for satisfiable
 inputs, 32 draws checked against the original formula. Start with the
 default limits and retry cases marked `limit` with `--large-count`.
-The larger profile completed **48 of 61** competition problems, including
+The larger profile completed 26/27 problems from MC 2025 and all 26
+from the [MC 2026 public set](https://mccompetition.org/2026/mc_description).
+For MC 2024 it completed **48 of 61** problems, including
 all 40 in `--mc2024` and `--mc2024-extra`. On the 21 problems in
 `--mc2024-wide`, it completed eight compared with seven at default limits.
 The wide suite peaked at 4.5 GiB with a 120-second deadline per problem.

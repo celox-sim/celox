@@ -1,4 +1,4 @@
-"""Check external counters on the prepared MC 2024 inputs and time each case."""
+"""Check external counters on the prepared competition inputs and time each case."""
 
 import argparse
 import csv
@@ -71,6 +71,8 @@ def measure(args, path: Path, case: dict[str, str]) -> int:
 
 
 def main() -> None:
+    from prepare_mc import ARCHIVES, suites
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     solver = parser.add_mutually_exclusive_group(required=True)
@@ -80,8 +82,8 @@ def main() -> None:
     parser.add_argument("--timeout", type=float, default=10, help="seconds per process")
     parser.add_argument("--filter", default="", help="substring of the case name")
     parser.add_argument(
-        "--suite", choices=("mc2024", "mc2024-extra", "mc2024-wide"),
-        help="restrict comparison to one Aplite suite (default: all three)",
+        "--suite", choices=[suite for year in ARCHIVES for suite in suites(year)],
+        help="restrict comparison to one Aplite suite (default: all three MC 2024 suites)",
     )
     args = parser.parse_args()
     if args.runs < 1 or not math.isfinite(args.timeout) or args.timeout <= 0:
@@ -90,13 +92,12 @@ def main() -> None:
     writer = csv.writer(sys.stdout)
     writer.writerow(["case", "solver", "status", "verified_runs", "median_ns"])
     matched = False
-    for suite in ("mc2024", "mc2024-extra", "mc2024-wide"):
-        if args.suite and args.suite != suite:
-            continue
+    for suite in (args.suite,) if args.suite else suites(2024):
+        prefix = suite.split("-")[0]
         filename = suite.replace("-", "_") + ".csv"
         with Path(__file__).with_name(filename).open() as manifest:
             for case in csv.DictReader(manifest):
-                name = "mc2024_track{track}_{id}".format(**case)
+                name = f"{prefix}_track{case['track']}_{case['id']}"
                 if args.filter not in name:
                     continue
                 matched = True

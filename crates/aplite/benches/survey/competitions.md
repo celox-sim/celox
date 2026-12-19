@@ -2,19 +2,73 @@
 
 ## What the benchmark measures
 
-The benchmark covers 61 MC 2024 problems. To finish one, Aplite must
-match the reference count and produce 32 valid samples. Ordinary counting
-treats every assignment as distinct. Projected counting treats assignments that agree on the
-requested variables as one tuple. For example, track 3 problem 131 has
-48 full solutions and 34 projected tuples. Each of the 34 tuples gets
-the same probability, regardless of how many full solutions it has.
+Choose from 185 problems across seven editions of the
+[Model Counting Competition](https://mccompetition.org/past_iterations).
+Aplite found a witness for every selected problem with both CDCL and the
+hybrid solver. For exact sampling it matched the reference count and
+returned 32 checked samples on 120 problems at default limits.
 
-| Default limits | Find one witness | Count and sample |
-| --- | ---: | ---: |
-| Ordinary (track 1) | 28/28 | 17/28 |
-| Projected (track 3) | 33/33 | 24/33 |
+Track 1 counts assignments to all declared variables. Track 3 counts
+distinct tuples of the requested variables. For example, MC 2024 track 3
+problem 131 has 48 full solutions and 34 projected tuples. Each tuple
+gets the same probability regardless of how many full solutions it has.
 
-Choose a suite by the kind of counting problem you want to measure.
+| Suite | Track 1 completed | Track 3 completed | Total completed | Download |
+| --- | ---: | ---: | ---: | --- |
+| [MC 2020](mc2020.csv) | 7/12 | — | 7/12 | [Zenodo](https://zenodo.org/records/10031810) |
+| [MC 2021](mc2021.csv) | 4/6 | — | 4/6 | [Zenodo](https://zenodo.org/records/10012857) |
+| [MC 2022](mc2022.csv) | 10/12 | 3/11 | 13/23 | [Zenodo](https://zenodo.org/records/10012860) |
+| [MC 2023](mc2023.csv) | 1/15 | 6/15 | 7/30 | [Zenodo](https://zenodo.org/records/10012864) |
+| [MC 2024](#running-the-mc-2024-subset) | 17/28 | 24/33 | 41/61 | [Zenodo](https://zenodo.org/records/14249068) |
+| [MC 2025](mc2025.csv) | 9/11 | 15/16 | 24/27 | [Draft](https://nextcloud.liu.se/s/6t5t2r3CRJZzMCX) |
+| [MC 2026](mc2026.csv) | 11/13 | 13/13 | 24/26 | [Public instances](https://nextcloud.liu.se/s/STzdpXNgZDZaPRo) |
+| Total | 59/97 | 61/88 | 120/185 | |
+
+The selection favors compact CNFs with an independent reference count.
+It includes easy checks such as the tautology in MC 2020 track 1 problem
+000 and difficult cases such as MC 2023 track 1 problem 007 with 3,727
+variables. The six suites outside MC 2024 exclude repeats by comparing
+the declared variable count, projection and clauses after sorting literals
+and clauses. Renaming variables can still produce equivalent problems.
+Coverage describes this selection only. The 2025 draft and the
+[2026 public set](https://mccompetition.org/2026/mc_description) may change.
+
+## Running a yearly suite
+
+Download the TAR files for one year into a directory such as `work/mc`.
+The [Python 3.11+ helper](prepare_mc.py) checks the SHA-256 of each TAR
+and writes only the CNFs listed in that year's manifests. All solver runs
+work offline. Archive names use the following patterns.
+
+| Year | Files |
+| --- | --- |
+| 2020–2021 | `mcYEAR-track1-mc_competition.tar` |
+| 2022–2024 | `mcYEAR-track1-mc_competition.tar` and `mcYEAR-track3-pmc_competition.tar` |
+| 2025 | `mc2025_track1_all.tar` and `mc2025_track3_all.tar` |
+| 2026 | `mc2026_track1_public.tar` and `mc2026_track3_public.tar` |
+
+```sh
+year=2026
+dir="$PWD/work/mc"
+python3 crates/aplite/benches/survey/prepare_mc.py "$dir" --year "$year"
+cargo bench --locked -p aplite --bench constrained_random -- \
+  "--mc$year=$dir" --uniform --samples=32
+cargo bench --locked -p aplite --bench constrained_random -- \
+  "--mc$year=$dir" --samples=1
+```
+
+Use `--large-count` with `--uniform` for more time and memory. The larger
+profile completed 26/27 in MC 2025 and 26/26 in MC 2026. To isolate the
+remaining MC 2025 case, append `track1_160` to the sampling command.
+
+The MC 2020–2023 datasets are by Johannes Fichte and Markus Hecher,
+with Florim Hamiti for MC 2020, under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+Only the manifests and reference counts are distributed here.
+
+## Running the MC 2024 subset
+
+MC 2024 has three suites. The yearly command runs the first one.
 Each problem appears once across the three manifests.
 
 | Suite | Ordinary | Projected | Default | `--large-count` |
@@ -23,13 +77,10 @@ Each problem appears once across the three manifests.
 | [`--mc2024-extra`](mc2024_extra.csv) | 10 | 10 | 18/20 | 20/20 |
 | [`--mc2024-wide`](mc2024_wide.csv) | 8 | 13 | 7/21 | 8/21 |
 
-Selection used formula size, the availability of independent reference
-counts and the structures below. The wide suite includes dense clauses
+The wide suite includes dense clauses
 on as few as 101 variables and circuits with up to 3,637 variables.
 The sample covers public and formerly private instances from a corpus
 of 400. Its completion rates describe these workloads only.
-
-## Running the MC 2024 subset
 
 Download `mc2024-track1-mc_competition.tar` and
 `mc2024-track3-pmc_competition.tar` from
@@ -53,7 +104,7 @@ The first command in the loop counts and samples. The second measures
 seeded witness search and CDCL. A `limit` row means the solver ran out
 of resources. Include the completion rate when reporting timing results.
 
-## Choosing a test case
+## Choosing an MC 2024 test case
 
 | Track | IDs | What to check |
 | --- | --- | --- |
@@ -88,12 +139,14 @@ count, checks witnesses and visits every rank when the count is at most 256.
 Use [compare_counters.py](compare_counters.py) with either
 `pyganak==2.10.1` in your Python environment or the
 [d4v2 competition executable](https://github.com/crillab/d4v2/tree/main/demo/competition).
-The script reads all three manifests and the same prepared CNFs as Aplite.
-Use `--suite mc2024-wide` to time only the 21 problems in that suite.
-To try one case, append `--filter track3_131` to either command.
+The script reads the same prepared CNFs as Aplite. Select a suite with
+`--suite mc2026` or `--suite mc2024-wide`, for example. Omitting `--suite`
+selects the three MC 2024 manifests.
+To try one MC 2024 case, append `--filter track3_131` to either MC 2024 command.
 
 ```sh
 script=crates/aplite/benches/survey/compare_counters.py
+python3 "$script" work/mc --suite mc2026 --ganak > work/ganak-2026.csv
 python3 "$script" work/mc2024 --ganak > work/ganak.csv
 python3 "$script" work/mc2024 --d4 /path/to/d4 > work/d4.csv
 ```
