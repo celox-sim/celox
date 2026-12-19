@@ -66,16 +66,19 @@ pub(super) fn items(
     env: &ConstEnv,
     aliases: &TypeAliases,
     literal_use: LiteralUse,
-    elaborate: impl FnOnce(&mut Session) -> Result<ElaboratedItems, AnalyzerError>,
+    elaborate: impl FnOnce(
+        &mut Session,
+        Option<Arc<Vec<Parameter>>>,
+    ) -> Result<ElaboratedItems, AnalyzerError>,
 ) -> Result<ElaboratedItems, AnalyzerError> {
     #[cfg(test)]
-    let elaborate = |session: &mut Session| {
+    let elaborate = |session: &mut Session, bound| {
         tests::ELABORATIONS.with(|count| count.set(count.get() + 1));
-        elaborate(session)
+        elaborate(session, bound)
     };
     #[cfg(test)]
     if tests::DISABLED.with(std::cell::Cell::get) {
-        return elaborate(session);
+        return elaborate(session, None);
     }
     let applies = |window: &Window| window.tree == address(tree.syntax_tree);
     let Some(window) = session
@@ -84,30 +87,36 @@ pub(super) fn items(
         .as_ref()
         .filter(|window| applies(window))
     else {
-        return elaborate(session);
+        return elaborate(session, None);
     };
-    if let Some(entry) = window.entries.iter().find(|entry| {
+    let mut bound = None;
+    for entry in window.entries.iter().filter(|entry| {
         Arc::ptr_eq(&entry.imported, &tree.imported)
             && entry.package == tree.package
             && entry.functions.same_for_generate(&tree.functions)
             && Arc::ptr_eq(&entry.active_interfaces, &tree.active_interfaces)
             && Arc::ptr_eq(&entry.timescale, &tree.timescale)
             && entry.interface_instance == tree.interface_instance
-            && (entry.literal_use == literal_use
-                || (entry.literal_use == LiteralUse::All
-                    && literal_use == LiteralUse::Subroutines
-                    && entry.items.numeric_only
-                    && entry.sites == 0))
             && entry.overrides == *tree.parameter_overrides
             && entry.env.same_entries(env)
             && entry.aliases.same_entries(aliases)
     }) {
-        let items = entry.items.clone();
-        session.next_call_site += entry.sites;
-        return Ok(items);
+        if entry.literal_use == literal_use
+            || (entry.literal_use == LiteralUse::All
+                && literal_use == LiteralUse::Subroutines
+                && entry.items.numeric_only
+                && entry.sites == 0)
+        {
+            let items = entry.items.clone();
+            session.next_call_site += entry.sites;
+            return Ok(items);
+        }
+        // Different walkers need different retained literals. The binding
+        // of the declarations precedes that choice, and has the same key.
+        bound = bound.or(entry.items.bound.as_ref());
     }
     let first_site = session.next_call_site;
-    let items = elaborate(session)?;
+    let items = elaborate(session, bound.cloned())?;
     let sites = first_site..session.next_call_site;
     // Effectful calls the items retain must get new sites when they are
     // elaborated again.
@@ -282,6 +291,44 @@ mod tests {
         assert!(!Arc::ptr_eq(&first, &lookup(&constants(2), &aliases)));
         assert!(!Arc::ptr_eq(&first, &lookup(&env, &types(TypeKind::Logic))));
         restore(session, previous);
+    }
+
+    #[test]
+    fn parameter_declarations_are_shared_but_generated_bodies_are_distinct() {
+        let source = "module Top #(parameter logic [139:0] P = 140'h1x3, parameter W = 6)();
+                  if (W > 4) begin : has_q logic [W-1:0] q; end
+                endmodule";
+        let tree =
+            crate::source_tree::parse_scope_fixture(source, std::path::Path::new("share.sv"))
+                .unwrap();
+        let tree = AnalysisContext::unspecialized(&tree);
+        let session = &mut Session::default();
+        let window = memoize(&tree, session);
+        let env = ConstEnv::from_iter([("W".into(), 6)]);
+        let walk = |session: &mut Session, mode, env: &ConstEnv| {
+            items_with_literal_use(&tree, session, env, &TypeAliases::default(), mode, None)
+                .unwrap()
+        };
+        let part = walk(session, LiteralUse::Subroutines, &env);
+        let full = walk(session, LiteralUse::All, &env);
+        assert!(!Arc::ptr_eq(&part.items, &full.items));
+        assert!(Arc::ptr_eq(
+            part.bound.as_ref().unwrap(),
+            full.bound.as_ref().unwrap()
+        ));
+        let other = walk(
+            session,
+            LiteralUse::All,
+            &ConstEnv::from_iter([("W".into(), 2)]),
+        );
+        assert!(!Arc::ptr_eq(
+            part.bound.as_ref().unwrap(),
+            other.bound.as_ref().unwrap()
+        ));
+        restore(session, window);
+        let (direct, _) = analyze(source, false);
+        assert!(direct.is_ok(), "{direct:?}");
+        assert_eq!(direct, analyze(source, true).0);
     }
 
     #[test]
