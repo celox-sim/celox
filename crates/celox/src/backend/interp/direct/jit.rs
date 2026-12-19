@@ -597,6 +597,13 @@ pub(super) fn stable(a: AbsoluteAddr) -> RegionedAbsoluteAddr {
 
 const MAX_EXPR_INSTRUCTIONS: usize = 32768;
 
+// A feedback component is one unit, with no second batch of statements
+// after the body. Reserve a load, case comparison and OR per signal,
+// plus the zero, the decrement operand and the subtraction.
+fn feedback_fits(body: usize, signals: usize) -> bool {
+    MAX_EXPR_INSTRUCTIONS.saturating_sub(body) >= signals.saturating_mul(3).saturating_add(3)
+}
+
 /// Break and continue are scoped to the innermost loop. A return
 /// always reaches the block that restores this call's automatic locals.
 struct FunctionFlow {
@@ -2337,7 +2344,7 @@ impl Compiler<'_> {
         }
         for stmt in body {
             self.statement(stmt)?;
-            if self.b.built().instructions > MAX_EXPR_INSTRUCTIONS / 2 {
+            if !feedback_fits(self.b.built().instructions, group.signals.len()) {
                 return None;
             }
         }
@@ -3780,6 +3787,15 @@ mod tests {
 
     use super::{account_comb_pass, comb_warmup};
 
+    #[test]
+    fn feedback_budget_reserves_each_plane_comparison_and_the_loop_tail() {
+        use super::{MAX_EXPR_INSTRUCTIONS as LIMIT, feedback_fits};
+        assert!(feedback_fits(19_000, 276));
+        assert!(feedback_fits(LIMIT - 3 * 512 - 3, 512));
+        assert!(!feedback_fits(LIMIT - 3 * 512 - 2, 512));
+        assert!(!feedback_fits(LIMIT + 1, 1));
+        assert!(!feedback_fits(usize::MAX, 512));
+    }
     #[test]
     fn copy_probe_budget_accounts_for_earlier_drivers_and_conversions() {
         use super::{MAX_EXPR_INSTRUCTIONS as LIMIT, copy_fits};
