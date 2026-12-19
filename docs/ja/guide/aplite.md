@@ -110,18 +110,24 @@ Aplite は各組に一つずつ整数の順位を付け、範囲外の乱数を�
 
 一つの解を探すコストと、全解を数えて一様に抽選するコストは異なります。
 [2020〜2026 年の Model Counting Competition](https://mccompetition.org/past_iterations)
-から選んだ 185 問では、既定の上限で全問の解を一つずつ見つけ、127 問で厳密計数と
+から選んだ 185 問では、既定の上限で全問の解を一つずつ見つけ、128 問で厳密計数と
 一様抽選まで完了しました。比較的小規模な問題を中心に選んだ結果です。
 
 | 問題の種類 | 何を確かめるか | 完了数 |
 | --- | --- | ---: |
 | 同梱の制約 | OpenTitan、RISC-V DV 由来の制約や[研究用 CNF](https://zenodo.org/records/4514919) | 64/64 |
 | SV のトランザクションと命令列 | SPI、I²C、JTAG、AXI バースト、RISC-V 命令列 | 24/24 |
+| SV の難問 | 経路の割り当て、行と列の割当数、マスク付きビット反転、重み付き合計 | 33/33 |
 | 合計値の制約 | 4〜16 個の値の合計、符号付き範囲、桁あふれ | 24/24 |
 | Veryl の組み合わせループを模した条件 | 同じ経路上の分岐条件が同時に成立するか | 13/13 |
 | [SATLIB](https://www.cs.ubc.ca/~hoos/SATLIB/benchm.html) | ランダムな 3-SAT と解なしの判定 | 150/150 |
-| MC 2020〜2026 通常計数 | 全変数の組を数える | 64/97 |
+| MC 2020〜2026 通常計数 | 全変数の組を数える | 65/97 |
 | MC 2022〜2026 射影計数 | 指定した変数の組だけを数える | 63/88 |
+
+SV の難問には、同じ制約で抽選対象だけを変えた問題があります。
+たとえば、32 ビットのデータのビット順を逆にしてマスクを掛けると、
+データとマスクと出力の組は 2 の 64 乗通り、出力だけなら 2 の 32 乗通りです。
+出力だけを一様に抽選するときは、同じ出力を作る入力が何通りあっても一度だけ数えます。
 
 参照解数との一致を確認し、解がある場合は 32 回の抽選結果を元の式で検証します。
 まず標準設定で試し、`limit` になった問題だけ `--large-count` で再実行してください。
@@ -160,13 +166,14 @@ Aplite はリリースビルドで構築済みの式を使い、全変数の値�
 
 ### 手元で測定する
 
-Celox のワークスペース直下で実行します。最初の 3 コマンドはオフラインで実行できます。
+Celox のワークスペース直下で実行します。最初の 5 コマンドはオフラインで実行できます。
 最後のコマンドには SATLIB の `uf20-91.tar.gz`、`uf50-218.tar.gz`、`uuf50-218.tar.gz`
 を元のディレクトリ構成のまま `work/satlib` に展開してください。
 
 ```sh
 cargo bench --locked -p aplite --bench constrained_random -- --survey --uniform --samples=32
 cargo bench --locked -p aplite --bench constrained_random -- --sv-transactions --uniform --samples=32
+cargo bench --locked -p aplite --bench constrained_random -- --sv-adversarial --uniform --samples=32
 cargo bench --locked -p aplite --bench constrained_random -- --ranges --uniform --samples=32
 cargo bench --locked -p aplite --bench constrained_random -- --guards --uniform --samples=32
 cargo bench --locked -p aplite --bench constrained_random -- --satlib="$PWD/work/satlib" --uniform --samples=32

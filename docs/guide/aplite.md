@@ -112,18 +112,24 @@ uniform over the projection.
 Finding one solution can cost much less than counting all solutions for
 uniform sampling. Aplite found a witness for all 185 selected problems
 from the [2020–2026 Model Counting Competitions](https://mccompetition.org/past_iterations).
-At default limits it completed exact sampling on 127 of them. These
+At default limits it completed exact sampling on 128 of them. These
 figures describe the selected cases, which favor smaller inputs.
 
 | Workload | What it tests | Completed |
 | --- | --- | ---: |
 | Bundled constraints | OpenTitan, RISC-V DV and [research CNFs](https://zenodo.org/records/4514919) | 64/64 |
 | SV transactions and instructions | SPI, I²C, JTAG, AXI bursts and RISC-V instruction streams | 24/24 |
+| Adversarial SV constraints | Routing, row and column quotas, masked bit reversal and weighted totals | 33/33 |
 | Aggregate constraints | Credit limits, signed ranges and wrapping sums over 4–16 fields | 24/24 |
 | Veryl combinational loop examples | Whether branch conditions along a path can hold together | 13/13 |
 | [SATLIB](https://www.cs.ubc.ca/~hoos/SATLIB/benchm.html) | Random 3-SAT and infeasible formulas | 150/150 |
-| MC 2020–2026 ordinary | Count assignments to all variables | 64/97 |
+| MC 2020–2026 ordinary | Count assignments to all variables | 65/97 |
 | MC 2022–2026 projected | Count distinct values of selected variables | 63/88 |
+
+Some adversarial SV cases vary which fields are sampled. For example,
+reversing 32 data bits and applying a 32-bit mask gives 2⁶⁴ distinct
+(data, mask, output) tuples. Sampling the output alone gives 2³² choices.
+Each output counts once, even when many input pairs produce it.
 
 Completion requires a matching reference count and, for satisfiable
 inputs, 32 draws checked against the original formula. Start with the
@@ -165,13 +171,14 @@ SPUR and [Ganak](https://github.com/meelgroup/ganak) on all 30 instances.
 
 ### Run the benchmarks
 
-From the Celox workspace, run the first three commands offline. For the
+From the Celox workspace, run the first five commands offline. For the
 last command, extract `uf20-91.tar.gz`, `uf50-218.tar.gz` and `uuf50-218.tar.gz`
 from SATLIB under `work/satlib`, keeping the original directory structure.
 
 ```sh
 cargo bench --locked -p aplite --bench constrained_random -- --survey --uniform --samples=32
 cargo bench --locked -p aplite --bench constrained_random -- --sv-transactions --uniform --samples=32
+cargo bench --locked -p aplite --bench constrained_random -- --sv-adversarial --uniform --samples=32
 cargo bench --locked -p aplite --bench constrained_random -- --ranges --uniform --samples=32
 cargo bench --locked -p aplite --bench constrained_random -- --guards --uniform --samples=32
 cargo bench --locked -p aplite --bench constrained_random -- --satlib="$PWD/work/satlib" --uniform --samples=32
