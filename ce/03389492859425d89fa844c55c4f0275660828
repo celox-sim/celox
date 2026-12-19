@@ -1,0 +1,3 @@
+Preserve enum identity for type arguments shared by sibling children and for nested specializations of the same module.
+
+Handle hierarchical selections of enum fields inside unpacked struct containers and protect declaration-scope member widths after review.
