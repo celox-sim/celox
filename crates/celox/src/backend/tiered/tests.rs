@@ -6311,6 +6311,70 @@ fn direct_sparse_driver_keeps_block_order_and_conditional_slices() {
 }
 
 #[test]
+fn direct_sparse_driver_inlines_private_function_calls() {
+    let source = with_cold_drivers(String::from(
+        "module Top(input logic cold, input logic [7:0] d, output logic [7:0] y);
+         function automatic logic [7:0] rotate(input logic [7:0] x);
+            if (x[1]) return {x[6:0],x[7]};
+            return {x[0],x[7:1]};
+         endfunction
+         assign y = rotate(d); ",
+    ));
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(source.as_str(), std::path::Path::new("function_driver.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_tiered()
+    .unwrap();
+    let input = sim.signal("d");
+    let out = sim.signal("y");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    for i in (0..=u8::MAX).cycle() {
+        sim.simulator.set(input, i);
+        sim.simulator.eval_comb().unwrap();
+        assert_eq!(
+            sim.simulator.get_as::<u8>(out),
+            if i & 2 != 0 {
+                i.rotate_left(1)
+            } else {
+                i.rotate_right(1)
+            }
+        );
+        let stats = sim.hotspot_stats().unwrap();
+        if stats.compiled_calls >= 4 {
+            assert_eq!(stats.compiled_entries, 1, "{stats:?}");
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{stats:?}");
+    }
+    let before = sim.hotspot_stats().unwrap().compiled_calls;
+    for (bits, mask) in [
+        (0x83u8, 0x40u8),
+        (0x03, 2),
+        (1, 0xff),
+        (0xff, 0xff),
+        (0xf0, 0),
+    ] {
+        sim.simulator
+            .set_four_state(input, bits.into(), mask.into());
+        sim.simulator.eval_comb().unwrap();
+        let rotate = |n: u8| {
+            if bits & !mask & 2 != 0 {
+                n.rotate_left(1)
+            } else {
+                n.rotate_right(1)
+            }
+        };
+        assert_eq!(
+            sim.get_four_state(out),
+            (rotate(bits).into(), rotate(mask).into())
+        );
+    }
+    assert!(sim.hotspot_stats().unwrap().compiled_calls >= before + 4);
+}
+
+#[test]
 fn direct_sparse_driver_compiles_parallel_slices_as_one_assignment() {
     let source = with_cold_drivers(String::from(
         "module Top(input logic cold, input logic [7:0] d, output logic [7:0] hi, lo);
