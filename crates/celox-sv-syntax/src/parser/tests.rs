@@ -3508,10 +3508,37 @@ fn non_ansi_subroutine_ports_take_variable_declarations() {
 }
 
 #[test]
+fn non_ansi_subroutine_ports_take_packed_types_from_the_body() {
+    let syntax = parse(
+        "module M; task t; input a, b; reg signed [7:0] a, b; endtask
+         function [3:0] f; input p; logic [3:0] p; f = p; endfunction endmodule",
+    );
+    for (subroutine, count, signed) in [
+        (&syntax.subroutines[0], 2, Some(true)),
+        (&syntax.subroutines[1], 1, None),
+    ] {
+        let ports = &subroutine.port_declarations[0].ports;
+        assert_eq!(ports.len(), count);
+        for port in ports {
+            let ty = syntax.data_type(port.data_type);
+            assert_eq!(ty.packed_dimensions.len(), 1);
+            assert_eq!(ty.signed, signed);
+            assert!(port.declared_type.is_none());
+        }
+    }
+    // The module port rule in 23.2.2.1 still requires matching ranges.
+    assert!(
+        Declarations::parse(
+            "module M(l); output l; reg [4:0] l; endmodule",
+            Path::new("bad.sv")
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn non_ansi_subroutine_port_redeclarations_keep_their_rules() {
     for body in [
-        // A range on the variable declaration only (23.2.2.1).
-        "input l; reg [4:0] l;",
         // A range on the port declaration only.
         "input [7:0] l; integer l;",
         "input [7:0] l; reg l;",
