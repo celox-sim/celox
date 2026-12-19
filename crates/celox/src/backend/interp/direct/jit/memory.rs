@@ -2,6 +2,72 @@
 use super::*;
 use celox_sir::SIROffset;
 
+// Short subscripts often reach the direct backend as a guarded
+// multiplication. An aligned write either fits completely or misses.
+// A non-power-of-two stride needs a proof that the product cannot wrap.
+fn scaled_elements(index: &Expr, width: usize, total: usize) -> bool {
+    fn literal(e: &Expr) -> Option<u64> {
+        let Op::Const(v, m) = &e.op else {
+            return None;
+        };
+        (m.is_zero() && v.bits() <= e.width as u64)
+            .then(|| v.to_u64())
+            .flatten()
+    }
+    fn maximum(e: &Expr) -> Option<u64> {
+        let Op::Unary(UnaryOp::Ident, source) = &e.op else {
+            return literal(e);
+        };
+        (!e.signed && (1..=e.width).contains(&source.width) && source.width <= 64)
+            .then(|| u64::MAX >> (64 - source.width))
+    }
+    if width <= 1 || total == 0 || !total.is_multiple_of(width) || !(1..=64).contains(&index.width)
+    {
+        return false;
+    }
+    let limit = u64::MAX >> (64 - index.width);
+    let max = limit >> u32::from(index.signed);
+    let candidate = match &index.op {
+        Op::Mux(_, hit, miss)
+            if hit.width == index.width
+                && miss.width == index.width
+                && literal(miss).is_some_and(|n| n <= max && n.is_multiple_of(width as u64)) =>
+        {
+            hit.as_ref()
+        }
+        _ => index,
+    };
+    let Op::Binary(BinaryOp::Mul, value, stride) = &candidate.op else {
+        return false;
+    };
+    if value.width != index.width
+        || stride.width != index.width
+        || literal(stride) != Some(width as u64)
+    {
+        return false;
+    }
+    if width.is_power_of_two() {
+        return true;
+    }
+    // Positive products must fit the coordinate type. A negative
+    // difference has magnitude at least one element after scaling.
+    // In unsigned coordinates its wrapped value must miss the object.
+    let stride = width as u64;
+    let positive = |x: &Expr| maximum(x).is_some_and(|n| n <= max / stride);
+    if let Op::Binary(BinaryOp::Sub, a, b) = &value.op {
+        let negative = if index.signed {
+            max
+        } else {
+            limit.saturating_sub(total as u64 - 1)
+        };
+        return a.width == index.width
+            && b.width == index.width
+            && positive(a)
+            && maximum(b).is_some_and(|n| n <= negative / stride);
+    }
+    positive(value)
+}
+
 impl Compiler<'_> {
     fn imm64(&mut self, n: usize) -> RegisterId {
         let r = self.reg(64, false);
@@ -281,9 +347,10 @@ impl Compiler<'_> {
     }
 
     pub(super) fn whole_elements(&self, index: &Expr, width: usize, total: usize) -> bool {
-        super::super::position::whole_elements(index, width, total, |i| {
-            self.layout.widths[&self.source.addresses[i]] == 32
-        })
+        scaled_elements(index, width, total)
+            || super::super::position::whole_elements(index, width, total, |i| {
+                self.layout.widths[&self.source.addresses[i]] == 32
+            })
     }
 
     // A small window on a wide packed vector needs at most two adjacent
@@ -340,4 +407,26 @@ impl Compiler<'_> {
         self.b.emit(I::Slice(r, moved, 0, width));
         Some(r)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn scaled_offsets_cannot_wrap_into_partial_elements() {
+    let expr = |op| Expr {
+        width: 8,
+        signed: false,
+        op,
+    };
+    let literal = |n: u8| Box::new(expr(Op::Const(n.into(), BigUint::default())));
+    let product = |n| expr(Op::Binary(BinaryOp::Mul, Box::new(expr(n)), literal(3)));
+    let delta = |a, b| product(Op::Binary(BinaryOp::Sub, literal(a), literal(b)));
+    // At 86, multiplication by 3 wraps the eight-bit offset to 2.
+    assert!(scaled_elements(&delta(85, 0), 3, 18));
+    assert!(!scaled_elements(&delta(86, 0), 3, 18));
+    assert!(!scaled_elements(&delta(0, 80), 3, 18));
+    assert!(scaled_elements(&delta(0, 79), 3, 18));
+    assert!(!scaled_elements(&delta(42, 0), 3, 17));
+    let mut signed = delta(85, 0);
+    signed.signed = true;
+    assert!(!scaled_elements(&signed, 3, 18));
 }
