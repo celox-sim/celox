@@ -1205,7 +1205,9 @@ impl<'a> ParameterEnvironment<'a> {
         let name = parameter.name();
         let depth = parameter.packed_ranges.len();
         let share_values = parameter.members.is_empty() && self.bindings.ptr_eq(&self.values);
-        let share_constants = share_values && self.bindings.ptr_eq(&self.constants);
+        // Inherited names are absent from `values` but can be common
+        // to both evaluation and range lookup. Track that pair independently.
+        let share_constants = parameter.members.is_empty() && self.bindings.ptr_eq(&self.constants);
         if share_values {
             self.values.clear();
         }
