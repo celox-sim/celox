@@ -46,6 +46,48 @@ pub(super) fn formatted_file_write(
     (args, message)
 }
 
+// Read a fixed array at its logical bit offset. The input might be a
+// packed frame slot or a strided memory with a separately padded mask
+// plane. Keep the parent plane distance when narrowing the latter.
+fn memory_word<B: SimBackend>(
+    backend: &B,
+    mut signal: SignalRef,
+    bit: usize,
+    width: usize,
+    mask: &BigUint,
+) -> Option<(BigUint, BigUint)> {
+    let end = bit.checked_add(width)?;
+    if width == 0 || end > signal.width {
+        return None;
+    }
+    if let Some(mut array) = signal.array_layout {
+        let first = bit.checked_div(array.element_width)?;
+        let last = end.div_ceil(array.element_width);
+        if last > array.element_count {
+            return None;
+        }
+        array.element_count = last - first;
+        signal.offset += first * array.element_stride;
+        signal.width = array.element_count * array.element_width;
+        signal.array_layout = Some(array);
+        let (data, unknown) = backend.get_four_state(signal);
+        let shift = bit % array.element_width;
+        if shift == 0 && signal.width == width {
+            return Some((data, unknown));
+        }
+        return Some(((data >> shift) & mask, (unknown >> shift) & mask));
+    }
+    let planes = celox_runtime::timing::planes(backend, signal)?;
+    let (data, unknown) = planes.split_at(signal.width.div_ceil(8));
+    let lane = |plane: &[u8]| {
+        if plane.is_empty() {
+            return BigUint::default();
+        }
+        (BigUint::from_bytes_le(&plane[bit / 8..end.div_ceil(8)]) >> (bit % 8)) & mask
+    };
+    Some((lane(data), lane(unknown)))
+}
+
 impl<B: SimBackend> Simulator<B> {
     /// The hierarchical name of the instance that runs `process`, which a
     /// `%m` of its host requests prints.
@@ -124,7 +166,6 @@ impl<B: SimBackend> Simulator<B> {
     fn write_memory_file(
         &mut self,
         site: &HostRequestSite<SignalRef>,
-        values: &[(BigUint, BigUint)],
         path: String,
     ) -> Result<(), Halt> {
         let error = |message| {
@@ -134,12 +175,12 @@ impl<B: SimBackend> Simulator<B> {
             })
         };
         let address = |index: usize| -> Result<i128, Halt> {
-            let (value, mask) = &values[index];
-            if *mask != BigUint::default() {
+            let arg = &site.args[index];
+            let (value, mask) = self.backend.get_four_state(arg.id);
+            if mask != BigUint::default() {
                 return Err(error("$writemem address contains X or Z".into()));
             }
-            let mut value = num_bigint::BigInt::from(value.clone());
-            let arg = &site.args[index];
+            let mut value = num_bigint::BigInt::from(value);
             if arg.signed && arg.width > 0 && value.bit(arg.width as u64 - 1) {
                 value -= num_bigint::BigInt::from(1u8) << arg.width;
             }
@@ -150,7 +191,13 @@ impl<B: SimBackend> Simulator<B> {
         let given_start = (site.args.len() > 2).then(|| address(2)).transpose()?;
         let given_finish = (site.args.len() > 3).then(|| address(3)).transpose()?;
         let metadata = || error("invalid memory metadata".into());
-        let handle = || values[1].0.iter_u64_digits().next().unwrap_or(0) as celox_heap::Handle;
+        let handle = || {
+            self.backend
+                .get(site.args[1].id)
+                .iter_u64_digits()
+                .next()
+                .unwrap_or(0) as celox_heap::Handle
+        };
         let (left, right, word_width, sequence, key_mask) = match site.strings.as_slice() {
             [kind, width] if kind == "sequence" => (
                 0,
@@ -234,14 +281,14 @@ impl<B: SimBackend> Simulator<B> {
                     } else {
                         start - offset as i128
                     };
-                    let shift = index.abs_diff(left) as usize * width;
-                    (
-                        None,
-                        (&values[1].0 >> shift) & &mask,
-                        (&values[1].1 >> shift) & &mask,
-                    )
+                    let element = usize::try_from(index.abs_diff(left)).map_err(|_| metadata())?;
+                    let bit = element.checked_mul(width).ok_or_else(metadata)?;
+                    let (data, unknown) =
+                        memory_word(&self.backend, site.args[1].id, bit, width, &mask)
+                            .ok_or_else(metadata)?;
+                    Ok((None, data, unknown))
                 })
-                .collect()
+                .collect::<Result<_, Halt>>()?
         };
         self.files_mut()
             .write_memory_entries(
@@ -308,8 +355,14 @@ impl<B: SimBackend> Simulator<B> {
                 signals: Vec::new(),
             })
         };
-        let values: Vec<_> = site
-            .args
+        // For $writemem only the path is a scalar argument here. Read
+        // the bounds before visiting the requested part of the array.
+        let args = if matches!(site.operation, 4 | 5) {
+            &site.args[..1]
+        } else {
+            &site.args
+        };
+        let values: Vec<_> = args
             .iter()
             .map(|arg| {
                 if arg.id.is_4state {
@@ -472,7 +525,7 @@ impl<B: SimBackend> Simulator<B> {
             }
             4 | 5 => {
                 let path = string(0)?;
-                self.write_memory_file(site, &values, path)?;
+                self.write_memory_file(site, path)?;
             }
             _ => return Err(error("unknown file I/O request".into())),
         }
@@ -682,6 +735,55 @@ mod queue_tests {
                         .$backend()
                         .unwrap()
                     });
+                }
+                #[test]
+                fn writemem_snapshots_only_the_selected_words_of_fixed_arrays() {
+                    let dir = tempfile::tempdir().unwrap();
+                    let asc = dir.path().join("asc.bin");
+                    let desc = dir.path().join("desc.bin");
+                    let small = dir.path().join("small.bin");
+                    let source = format!(
+                        r#"module Top;
+                timeunit 1ps; timeprecision 1ps;
+                logic [12:0] up[-3:8192];
+                logic [68:0] down[8191:1];
+                logic [2:0] packed_words[4:0];
+                initial begin
+                    #1;
+                    up[8189]=13'b10101010101zx;
+                    up[8190]=13'b1111111111111;
+                    down[2]=69'bz;
+                    down[3]=69'h1;
+                    packed_words[2]=3'b1zx;
+                    packed_words[1]=3'b001;
+                    $writememb("{}", up, 8190,8189);
+                    $writememb("{}", down, 2,3);
+                    $writememb("{}", packed_words, 2,1);
+                    up[8189]='0;
+                end
+            endmodule"#,
+                        asc.display(),
+                        desc.display(),
+                        small.display()
+                    );
+
+                    let mut sim = crate::Simulation::from_sv_sources(
+                        vec![(&source, Path::new("dump.sv"))],
+                        "Top",
+                    )
+                    .four_state(true)
+                    .$backend()
+                    .unwrap();
+                    sim.run_until(1).unwrap();
+                    assert_eq!(
+                        std::fs::read_to_string(&asc).unwrap(),
+                        "1111111111111\n10101010101zx\n"
+                    );
+                    assert_eq!(
+                        std::fs::read_to_string(&desc).unwrap(),
+                        format!("{}\n{}1\n", "z".repeat(69), "0".repeat(68))
+                    );
+                    assert_eq!(std::fs::read_to_string(&small).unwrap(), "1zx\n001\n");
                 }
                 #[test]
                 fn stdout_and_normal_events_share_overwrite_capacity() {
