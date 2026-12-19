@@ -260,16 +260,17 @@ fn direct_scheduler_warmup(processes: u64, events: u64) -> u64 {
 }
 
 impl HotspotRuntime {
+    #[cfg(test)]
     pub(crate) fn new(
         layout: &crate::backend::MemoryLayout,
         options: &SimulatorOptions,
     ) -> std::io::Result<Self> {
-        Self::with_setup(layout, options, |_, _, _| {})
+        Self::with_setup(&Arc::new(layout.clone()), options, |_, _, _| {})
     }
 
     /// Prepare input on the same worker that will compile the entries.
     pub(crate) fn with_setup(
-        layout: &crate::backend::MemoryLayout,
+        layout: &Arc<crate::backend::MemoryLayout>,
         options: &SimulatorOptions,
         setup: impl FnOnce(&crate::backend::MemoryLayout, &CompileCancel, &SimulatorOptions)
         + Send
@@ -281,7 +282,9 @@ impl HotspotRuntime {
         let (sender, completed) = mpsc::channel();
         let cancel = CompileCancel::new();
         let worker_cancel = cancel.clone();
-        let layout = layout.clone();
+        // Binding has finalized the offsets and shapes. Keep those tables
+        // alive on the worker without copying them on the simulation thread.
+        let layout = Arc::clone(layout);
         let options = Arc::new(options.clone());
         let worker_options = Arc::clone(&options);
         let worker = std::thread::Builder::new()
@@ -1402,6 +1405,27 @@ mod tests {
         #[cfg(target_arch = "x86_64")]
         assert!(driver_warmup(0) > SCALAR_CALLS);
         assert_eq!(driver_warmup(usize::MAX), u16::MAX);
+    }
+
+    #[test]
+    fn compiler_borrows_the_same_immutable_layout_until_shutdown() {
+        let sim = crate::SimulatorBuilder::<Simulator>::new(WIDE, "Top")
+            .build_interpreter()
+            .unwrap();
+        let layout = Arc::new(sim.backend.layout().clone());
+        let (tx, rx) = mpsc::channel();
+        let runtime = HotspotRuntime::with_setup(
+            &layout,
+            &SimulatorOptions::default(),
+            move |layout, _, _| {
+                tx.send(std::ptr::from_ref(layout) as usize).unwrap();
+            },
+        )
+        .unwrap();
+        assert_eq!(rx.recv().unwrap(), Arc::as_ptr(&layout) as usize);
+        assert_eq!(Arc::strong_count(&layout), 2);
+        drop(runtime);
+        assert_eq!(Arc::strong_count(&layout), 1);
     }
 
     #[test]
