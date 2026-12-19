@@ -1,1 +1,6 @@
-Give each object an explicit slot in the two override tests. They assumed a particular ordering of simultaneous initial procedures. Keep the output assertions and wait for the constant port connections to settle.
+Revision history for #6456:
+
+rev 2 (content) 2026-12-19 17:56 UTC — Give each object an explicit slot in the two override tests. They assumed a particular ordering of simultaneous initial procedures. Keep the output assertions and wait for the constant port connections to settle.
+rev 1 (initial) 2026-12-19 17:56 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6456,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"d8163e030075566185a8b9b16a87481ad466fae2","timestamp_iso":"2026-12-19T17:56:31Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"d8163e030075566185a8b9b16a87481ad466fae2","new_sha":"6bcbd09755383c32e7add96d8a8fc157e2676a3b","timestamp_iso":"2026-12-19T17:56:31Z","reason":"Give each object an explicit slot in the two override tests. They assumed a particular ordering of simultaneous initial procedures. Keep the output assertions and wait for the constant port connections to settle.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/d8163e030075566185a8b9b16a87481ad466fae2...6bcbd09755383c32e7add96d8a8fc157e2676a3b"}]} -->
