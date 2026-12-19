@@ -6301,6 +6301,94 @@ fn direct_sparse_driver_compiles_parallel_slices_as_one_assignment() {
 }
 
 #[test]
+fn direct_sparse_driver_resolves_overlapping_wire_slices_in_both_planes() {
+    use num_bigint::BigUint;
+    let mut source = String::from(
+        "module Top(input logic cold, input wire [39:0] a, input wire [111:0] b,
+                    output wire [143:0] y, output wire [63:0] aligned, output wire [4:0] narrow);
+         assign y[143:32] = b;
+         assign y[39:0] = a;
+         assign aligned = {a[39:32], 56'hac};
+         assign aligned[63:56] = b[7:0];
+         assign narrow = a[36:32];
+         assign narrow = b[4:0];",
+    );
+    // Keep the sparse scheduler active with one hot driver.
+    for i in 0..4096 {
+        source.push_str(&format!("wire w{i} = ~cold;"));
+    }
+    for i in 0..64 {
+        source.push_str(&format!(
+            "bit r{i}; initial begin @(posedge cold); r{i}=1; end "
+        ));
+    }
+    source.push_str("endmodule");
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(source.as_str(), std::path::Path::new("parallel_driver.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_tiered()
+    .unwrap();
+    let aligned = sim.signal("aligned");
+    let narrow = sim.signal("narrow");
+    let (a, b, y) = (sim.signal("a"), sim.signal("b"), sim.signal("y"));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut compiled = None;
+    // Each overlapping lane sees all 16 pairs from Table 6-2. Both
+    // outer lanes must retain their data and masks across promotion.
+    let states = [(0u8, 0u8), (255, 0), (255, 255), (0, 255)];
+    for pass in 0usize.. {
+        let (av, am) = states[pass % 4];
+        let (bv, bm) = states[pass / 4 % 4];
+        sim.simulator.set_four_state(
+            a,
+            ((u64::from(av) << 32) | 0xa5).into(),
+            ((u64::from(am) << 32) | 0x0c).into(),
+        );
+        sim.simulator.set_four_state(
+            b,
+            ((0x5au128 << 104) | u128::from(bv)).into(),
+            ((0x81u128 << 104) | u128::from(bm)).into(),
+        );
+        sim.simulator.eval_comb().unwrap();
+        let (data, mask) = if av == 0 && am == 255 || (av, am) == (bv, bm) {
+            (bv, bm)
+        } else if bv == 0 && bm == 255 {
+            (av, am)
+        } else {
+            (255, 255)
+        };
+        let expected = |hi: u8, byte: u8, lo: u8| {
+            (BigUint::from(hi) << 136usize) | (BigUint::from(byte) << 32usize) | BigUint::from(lo)
+        };
+        assert_eq!(
+            sim.get_four_state(y),
+            (expected(0x5a, data, 0xa5), expected(0x81, mask, 0x0c)),
+            "pass {pass}"
+        );
+        let outer = |byte: u8, tail: u8| (BigUint::from(byte) << 56usize) | BigUint::from(tail);
+        assert_eq!(
+            sim.get_four_state(aligned),
+            (outer(data, 0xac), outer(mask, 0)),
+            "aligned pass {pass}"
+        );
+        assert_eq!(
+            sim.get_four_state(narrow),
+            ((data & 31).into(), (mask & 31).into()),
+            "narrow pass {pass}"
+        );
+        let stats = sim.hotspot_stats().unwrap();
+        assert_eq!(stats.failed_entries, 0, "{stats:?}");
+        if stats.compiled_entries == 3 && pass - *compiled.get_or_insert(pass) >= 16 {
+            assert!(stats.compiled_calls >= 48);
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{stats:?}");
+    }
+}
+
+#[test]
 #[cfg(target_arch = "x86_64")]
 fn direct_sparse_staged_nbas_preserve_site_order_and_rearm_after_restore() {
     check_sparse_staged_nbas(false, false);

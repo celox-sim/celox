@@ -1117,6 +1117,60 @@ impl Compiler<'_> {
         Some(fields)
     }
 
+    // Net resolution packs {mask, data} at the declared bit width.
+    // The native plane instructions move complete 64-bit words. Put
+    // padding above each plane, never between their logical lanes.
+    fn pack_planes(&mut self, src: RegisterId, width: usize) -> RegisterId {
+        let aligned = width.next_multiple_of(64);
+        let value = if width == aligned {
+            src
+        } else {
+            let zero = self.reg(aligned - width, false);
+            self.b.emit(I::Imm(zero, SIRValue::new(0u8)));
+            let padded = self.reg(aligned, true);
+            self.b.emit(I::Concat(padded, vec![zero, src]));
+            padded
+        };
+        let planes = self.reg(2 * aligned, false);
+        self.b.emit(I::Unary(planes, UnaryOp::ToPlanes, value));
+        if width == aligned {
+            return planes;
+        }
+        let [mask, bits] = [aligned, 0].map(|start| {
+            let part = self.reg(width, false);
+            self.b.emit(I::Slice(part, planes, start, width));
+            part
+        });
+        let packed = self.reg(2 * width, false);
+        self.b.emit(I::Concat(packed, vec![mask, bits]));
+        packed
+    }
+
+    fn unpack_planes(&mut self, src: RegisterId, width: usize) -> RegisterId {
+        let aligned = width.next_multiple_of(64);
+        let planes = self.reg(2 * aligned, false);
+        if width == aligned {
+            self.b.emit(I::Slice(planes, src, 0, 2 * width));
+        } else {
+            let [mask, bits] = [width, 0].map(|start| {
+                let part = self.reg(width, false);
+                self.b.emit(I::Slice(part, src, start, width));
+                part
+            });
+            let zero = self.reg(aligned - width, false);
+            self.b.emit(I::Imm(zero, SIRValue::new(0u8)));
+            self.b.emit(I::Concat(planes, vec![zero, mask, zero, bits]));
+        }
+        let value = self.reg(aligned, true);
+        self.b.emit(I::Unary(value, UnaryOp::FromPlanes, planes));
+        if width == aligned {
+            return value;
+        }
+        let result = self.reg(width, true);
+        self.b.emit(I::Slice(result, value, 0, width));
+        result
+    }
+
     fn expr(&mut self, e: &Expr) -> Option<RegisterId> {
         self.value(e, false)
     }
@@ -1166,6 +1220,14 @@ impl Compiler<'_> {
             && w == a.width
         {
             return self.value(a, eager);
+        }
+        if let Op::Unary(op @ (UnaryOp::ToPlanes | UnaryOp::FromPlanes), a) = &e.op {
+            let value = self.value(a, eager)?;
+            return match op {
+                UnaryOp::ToPlanes if w == 2 * a.width => Some(self.pack_planes(value, a.width)),
+                UnaryOp::FromPlanes if a.width == 2 * w => Some(self.unpack_planes(value, w)),
+                _ => None,
+            };
         }
         let r = self.reg(w, !matches!(e.op, Op::Unary(UnaryOp::ToTwoState, _)));
         let inst = match &e.op {
