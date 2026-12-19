@@ -39,10 +39,12 @@ impl MemoryAllocation {
         let allocation_words = capacity_words
             .checked_add(extra_words)
             .expect("simulation memory allocation size overflow");
-        let words = std::iter::repeat_with(|| UnsafeCell::new(0u64))
-            .take(allocation_words)
-            .collect::<Vec<_>>()
-            .into_boxed_slice();
+        // Let the allocator supply zero pages for untouched RAM instead
+        // of writing every word of a potentially multi-GiB image here.
+        let words = Box::<[UnsafeCell<u64>]>::new_zeroed_slice(allocation_words);
+        // SAFETY: UnsafeCell<u64> has the representation of u64, and
+        // every element was filled with its valid all-zero bit pattern.
+        let words = unsafe { words.assume_init() };
         // Offset alignment in MemoryLayout only isolates cache lines if the
         // exposed allocation base has the same alignment. Keep the original
         // Box as owner so allocation and deallocation layouts still match.
@@ -226,19 +228,93 @@ impl Default for MemoryImage {
     }
 }
 
+pub(crate) fn write_bits_to_memory(
+    mem: &mut [u8],
+    dst_bit_offset: usize,
+    bit_width: usize,
+    src: &[u8],
+) {
+    write_bits_to_memory_from(mem, dst_bit_offset, bit_width, src, 0);
+}
+
+fn write_bits_to_memory_from(
+    mem: &mut [u8],
+    dst_bit_offset: usize,
+    bit_width: usize,
+    src: &[u8],
+    src_bit_offset: usize,
+) {
+    if (src_bit_offset | dst_bit_offset | bit_width).is_multiple_of(8) {
+        let bytes = bit_width / 8;
+        let start = src_bit_offset / 8;
+        let dest = dst_bit_offset / 8;
+        mem[dest..dest + bytes].copy_from_slice(&src[start..start + bytes]);
+        return;
+    }
+    for bit in 0..bit_width {
+        let src_bit_index = src_bit_offset + bit;
+        let src_bit = (src[src_bit_index / 8] >> (src_bit_index % 8)) & 1;
+        let dst_idx = (dst_bit_offset + bit) / 8;
+        let dst_mask = 1u8 << ((dst_bit_offset + bit) % 8);
+        if src_bit == 0 {
+            mem[dst_idx] &= !dst_mask;
+        } else {
+            mem[dst_idx] |= dst_mask;
+        }
+    }
+}
+
+pub(crate) fn write_initial_run_to_plane(
+    mem: &mut [u8],
+    signal: crate::ir::SignalRef,
+    mask_plane: bool,
+    run: &celox_design::InitialStateWriteRun,
+    src: &[u8],
+) {
+    // A run of byte-packed elements has no intervening padding. A
+    // subarray can still retain the mask stride of the entire array.
+    let Some(array) = signal
+        .array_layout
+        .filter(|a| a.element_width != a.element_stride * 8)
+    else {
+        let plane_size = signal
+            .array_layout
+            .map_or_else(|| signal.width.div_ceil(8), |a| a.plane_size);
+        let plane_bit_offset =
+            (signal.offset + usize::from(mask_plane) * plane_size) * 8 + run.bit_offset;
+        write_bits_to_memory(mem, plane_bit_offset, run.bit_width, src);
+        return;
+    };
+
+    let plane_offset = signal.offset + usize::from(mask_plane) * array.plane_size;
+    let mut consumed = 0usize;
+    while consumed < run.bit_width {
+        let logical_offset = run.bit_offset + consumed;
+        let element = logical_offset / array.element_width;
+        let intra_element = logical_offset % array.element_width;
+        let part_width = (run.bit_width - consumed).min(array.element_width - intra_element);
+        let destination_bit_offset =
+            (plane_offset + element * array.element_stride) * 8 + intra_element;
+
+        write_bits_to_memory_from(mem, destination_bit_offset, part_width, src, consumed);
+        consumed += part_width;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn allocation_and_reserved_growth_preserve_coherence_alignment() {
-        for size in [0, 1, 2, 31, 32, 33, 129, 1025] {
+        for size in [0, 1, 2, 31, 32, 33, 129, 1025, (1 << 17) + 3] {
             let mut image = MemoryImage::zeroed(size);
             assert_eq!(
                 image.as_ptr() as usize % celox_state_layout::LANE_SEGMENT_ALIGN,
                 0
             );
             assert_eq!(image.capacity_words(), size);
+            assert!(image.as_slice().iter().all(|&word| word == 0));
             image.as_mut_slice().fill(17);
             image.reserve_total(size + 33);
             assert_eq!(
