@@ -1,4 +1,4 @@
-//! Bounded bit coverage for static results and scratch locals filled by constant loops.
+//! Bounded bit coverage for static results and scratch locals.
 use super::*;
 use crate::ast::Session;
 use num_bigint::BigUint;
@@ -272,13 +272,37 @@ impl Proof<'_> {
                     then_body,
                     else_body,
                 } => {
-                    let branch = if self.value(session, condition)? != 0 {
-                        then_body
+                    if let Some(value) = self.value(session, condition) {
+                        let branch = if value != 0 { then_body } else { else_body };
+                        if self.block(session, branch)? {
+                            return Some(true);
+                        }
                     } else {
-                        else_body
-                    };
-                    if self.block(session, branch)? {
-                        return Some(true);
+                        if !self.readable(condition) {
+                            return None;
+                        }
+                        // Both paths start with the same writes and index values.
+                        // Share the step limit, including through nested branches.
+                        let mut written = self.written.clone();
+                        let mut env = self.env.clone();
+                        let then_done = self.block(session, then_body)?;
+                        std::mem::swap(&mut written, &mut self.written);
+                        std::mem::swap(&mut env, &mut self.env);
+                        let else_done = self.block(session, else_body)?;
+                        // An arm that returns or overwrites all bits cannot
+                        // observe the entry value in the remaining statements.
+                        match (then_done, else_done) {
+                            (true, true) => return Some(true),
+                            (true, false) => (),
+                            (false, true) => {
+                                self.written = written;
+                                self.env = env;
+                            }
+                            (false, false) => {
+                                self.written &= written;
+                                self.env.retain(|name, value| env.get(name) == Some(value));
+                            }
+                        }
                     }
                 }
                 Stmt::Return(Some(value)) if self.readable(value) => return Some(true),
@@ -334,6 +358,64 @@ fn pure(expression: &Expr) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn data_dependent_branches_cover_scratch_bits_before_nested_calls() {
+        let source = r#"
+            module Top(input logic[3:0] a, output logic[3:0] y);
+                function [3:0] g(input logic[3:0] v); g=~v; endfunction
+                function [3:0] f(input logic[3:0] v);
+                    logic[4:0] scratch;
+                    if (v[0]) begin
+                        scratch[4:0]='0;
+                        f=v;
+                    end else begin
+                        scratch[4]=v[0];
+                        scratch[3:0]=v;
+                        f=g(scratch[4:1]);
+                    end
+                endfunction
+                assign y=f(a);
+            endmodule
+        "#;
+        let ir = crate::analyze_source(source, std::path::Path::new("scratch.sv")).unwrap();
+        let f = ir.modules()[0]
+            .subroutines()
+            .iter()
+            .find(|f| f.name == "f")
+            .unwrap();
+        assert!(f.persistent_locals.is_empty(), "{:?}", f.persistent_locals);
+    }
+
+    #[test]
+    fn data_dependent_branches_join_only_definite_writes() {
+        for (body, retained) in [
+            ("if (a[0]) f[3:2]=2; else f[3:2]=3; f[1:0]=0;", false),
+            ("if (a[0]) f[3:2]=2; else f[2:1]=3; f[1:0]=0;", true),
+            ("if (f[0]) f[3:2]=2; else f[3:2]=3; f[1:0]=0;", true),
+            ("if (a[0]) i=0; else i=1; f[3:1]='1; f[i]=1;", true),
+            ("if (a[0]) i=1; else i=0; f[3:1]='1; f[i]=1;", true),
+            ("if (a[0]) f[3:0]='1; else f[3:2]=2; f[1:0]=0;", false),
+            ("if (a[0]) f[3:2]=2; else f[3:0]='1; f[1:0]=0;", false),
+        ] {
+            let source = format!(
+                "module Top(input logic[3:0] a, output logic[3:0] y); \
+                function [3:0] f(input logic[3:0] a); integer i; {body} endfunction \
+                assign y=f(a); endmodule"
+            );
+            if retained {
+                assert_retained(&source, "f");
+            } else {
+                let ir = crate::analyze_source(&source, std::path::Path::new("branch.sv")).unwrap();
+                let f = &ir.modules()[0].subroutines()[0];
+                assert!(
+                    f.persistent_locals.is_empty(),
+                    "{body}: {:?}",
+                    f.persistent_locals
+                );
+            }
+        }
+    }
 
     #[test]
     fn incomplete_or_entry_dependent_scratch_arrays_retain_storage() {
