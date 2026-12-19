@@ -1,12 +1,7 @@
 Revision history for #6496:
 
+rev 3 (content) 2026-12-19 20:16 UTC
 rev 2 (content) 2026-12-19 19:59 UTC — Check only lexical names for disable shadowing. Preserve default actual resolution in the declaring scope per IEEE 1800-2023 16.8 and 16.12, including when a formal shares a module signal name.
 rev 1 (initial) 2026-12-19 19:59 UTC
 
-<!-- mergify-revision-data: {"schema_version":1,"pull_number":6496,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"acb94d06a6e6190c8c26607e572aa7a59ba281e0","timestamp_iso":"2026-12-19T19:59:15Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"acb94d06a6e6190c8c26607e572aa7a59ba281e0","new_sha":"e6cb1392e07ead3947cfdc206c3d08a11e48d0bf","timestamp_iso":"2026-12-19T19:59:15Z","reason":"Check only lexical names for disable shadowing. Preserve default actual resolution in the declaring scope per IEEE 1800-2023 16.8 and 16.12, including when a formal shares a module signal name.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/acb94d06a6e6190c8c26607e572aa7a59ba281e0...e6cb1392e07ead3947cfdc206c3d08a11e48d0bf"}]} -->
-
-Restrict loop-local genvar shadowing to the matching generate body, preserving the outer default disable condition in sibling assertions
-
-Compare clocking events after substituting actuals so the original formal's spelling cannot erase a change of clock
-
-Compare clock calls by their bound argument labels and values, independent of source location
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6496,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"acb94d06a6e6190c8c26607e572aa7a59ba281e0","timestamp_iso":"2026-12-19T19:59:15Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"acb94d06a6e6190c8c26607e572aa7a59ba281e0","new_sha":"e6cb1392e07ead3947cfdc206c3d08a11e48d0bf","timestamp_iso":"2026-12-19T19:59:15Z","reason":"Check only lexical names for disable shadowing. Preserve default actual resolution in the declaring scope per IEEE 1800-2023 16.8 and 16.12, including when a formal shares a module signal name.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/acb94d06a6e6190c8c26607e572aa7a59ba281e0...e6cb1392e07ead3947cfdc206c3d08a11e48d0bf"},{"number":3,"change_type":"content","old_sha":"e6cb1392e07ead3947cfdc206c3d08a11e48d0bf","new_sha":"f41f060430439185f5fae6777680617e357f30b6","timestamp_iso":"2026-12-19T20:16:46Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/e6cb1392e07ead3947cfdc206c3d08a11e48d0bf...f41f060430439185f5fae6777680617e357f30b6"}]} -->
