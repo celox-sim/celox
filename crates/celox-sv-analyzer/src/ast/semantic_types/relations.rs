@@ -61,6 +61,12 @@ pub(in crate::ast) enum Assignable {
     WhenSized(u128),
 }
 
+impl TyData {
+    pub(in crate::ast) fn is_numeric(&self) -> bool {
+        matches!(self, Self::Packed(_) | Self::Real | Self::Shortreal)
+    }
+}
+
 impl TyTable {
     /// Whether `id` is an integral type: a packed type, made of bits, of an
     /// enumeration or of a packed structure or union (IEEE 1800-2023 6.11.1).
@@ -348,8 +354,6 @@ impl TyTable {
         if self.matches(source, target) {
             return Ok(Assignable::Always);
         }
-        let numeric =
-            |data: &TyData| matches!(data, TyData::Packed(_) | TyData::Real | TyData::Shortreal);
         match (self.data(source), self.data(target)) {
             (TyData::Array { .. }, TyData::Array { .. }) => self.assignable_array(source, target),
             (
@@ -360,7 +364,9 @@ impl TyTable {
                 .assignable_handle(source, target)
                 .map(|()| Assignable::Always),
             (_, TyData::Packed(packed)) if scalar_enum(packed) => Err(Mismatch::Enum),
-            (source, target) if numeric(source) && numeric(target) => Ok(Assignable::Always),
+            (source, target) if source.is_numeric() && target.is_numeric() => {
+                Ok(Assignable::Always)
+            }
             (TyData::UnpackedStruct(_), TyData::UnpackedStruct(_))
                 if self.equivalent(source, target) =>
             {
