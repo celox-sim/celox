@@ -244,6 +244,10 @@ impl PackedMember {
         &self.name
     }
 
+    pub(in crate::ast) fn type_mut(&mut self) -> &mut Type {
+        &mut self.r#type
+    }
+
     pub(in crate::ast) fn r#type(&self) -> &Type {
         &self.r#type
     }
