@@ -1432,20 +1432,34 @@ impl Parser<'_> {
         if matches!(self.peek(), "posedge" | "negedge" | "edge") {
             return Err(self.unsupported("specify block with an edge-sensitive module path"));
         }
-        let source = self.name()?;
-        if !(self.eat("=>") || self.eat("*>")) {
-            return Err(self
-                .unsupported("module path with selected, multiple or polarized source terminals"));
+        let mut sources = vec![self.name()?];
+        while self.eat(",") {
+            sources.push(self.name()?);
+        }
+        // The lexer reads the start of +=> or -=> as += or -=.
+        if matches!(self.peek(), "[" | "." | "+" | "-" | "+=" | "-=") {
+            return Err(
+                self.unsupported("module path with a selected or polarized source terminal")
+            );
+        }
+        let parallel = self.eat("=>");
+        if !parallel {
+            self.expect("*>")?;
         }
         if self.peek() == "(" {
             return Err(self.unsupported("specify block with an edge-sensitive module path"));
         }
-        let destination = self.name()?;
-        if !self.eat(")") {
-            return Err(
-                self.unsupported("module path with selected or multiple destination terminals")
-            );
+        let mut destinations = vec![self.name()?];
+        while self.eat(",") {
+            destinations.push(self.name()?);
         }
+        if matches!(self.peek(), "[" | ".") {
+            return Err(self.unsupported("module path with a selected destination terminal"));
+        }
+        if parallel && (sources.len() != 1 || destinations.len() != 1) {
+            return Err(self.error("parallel module paths require one source and one destination"));
+        }
+        self.expect(")")?;
         self.expect("=")?;
         // Parentheses around one expression are ordinary expression syntax.
         // Strip the outer pair only for a list, so (A+B)*C still parses.
@@ -1486,8 +1500,8 @@ impl Parser<'_> {
         self.expect(";")?;
         Ok(ModulePath {
             condition,
-            source,
-            destination,
+            sources,
+            destinations,
             delays,
         })
     }
