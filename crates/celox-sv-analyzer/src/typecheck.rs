@@ -982,6 +982,13 @@ fn eval_literal_binary(
     op: BinaryOp,
     right_expr: &ConstExpr,
 ) -> Option<i128> {
+    // The exponent does not take the base's width or unsignedness.
+    // Extending both as for multiplication changes negative powers.
+    if op == BinaryOp::Pow {
+        let base = self_determined_integral_literal(left_expr)?;
+        let exponent = self_determined_integral_literal(right_expr)?;
+        return eval_four_state_binary(&base, op, &exponent, base.signed);
+    }
     if let Some((value, width, signed)) = small_binary(left_expr, op, right_expr) {
         return bits_as_i128(value, width, signed);
     }
@@ -998,7 +1005,6 @@ fn eval_literal_binary(
             | BinaryOp::Mul
             | BinaryOp::Div
             | BinaryOp::Mod
-            | BinaryOp::Pow
             | BinaryOp::BitAnd
             | BinaryOp::BitOr
             | BinaryOp::BitXor
@@ -1062,11 +1068,16 @@ fn eval_four_state_binary_literal(
         let width = left.width;
         let modulus = BigUint::from(1u8) << width;
         let width_mask = &modulus - BigUint::from(1u8);
+        let negative_power = op == BinaryOp::Pow
+            && right.signed
+            && right.width != 0
+            && right.value.bit((right.width - 1) as u64);
         // Arithmetic propagates any X/Z bit to the entire result, retaining
         // the common operand width and signedness. Division by zero does too.
         if left.mask != BigUint::default()
             || right.mask != BigUint::default()
             || (matches!(op, BinaryOp::Div | BinaryOp::Mod) && right.value == BigUint::default())
+            || (negative_power && left.value == BigUint::default())
         {
             return Some(IntegralLiteral {
                 width,
@@ -1079,6 +1090,21 @@ fn eval_four_state_binary_literal(
             BinaryOp::Add => (&left.value + &right.value) & &width_mask,
             BinaryOp::Sub => (&left.value + &modulus - &right.value) & &width_mask,
             BinaryOp::Mul => (&left.value * &right.value) & &width_mask,
+            // IEEE 1800-2023 Table 11-4. For a negative exponent
+            // only +1 and signed -1 yield a nonzero integral result.
+            BinaryOp::Pow if negative_power => {
+                if signed && left.value == width_mask {
+                    if right.value.bit(0) {
+                        width_mask
+                    } else {
+                        BigUint::from(1u8)
+                    }
+                } else if left.value == BigUint::from(1u8) {
+                    BigUint::from(1u8)
+                } else {
+                    BigUint::default()
+                }
+            }
             BinaryOp::Pow => left.value.modpow(&right.value, &modulus),
             BinaryOp::Div | BinaryOp::Mod => {
                 let negative = |literal: &IntegralLiteral| {
@@ -3022,6 +3048,53 @@ mod literal_tests {
                 parse_power_of_two_based_digits(&digits, bits_per_digit),
                 shifting(&digits, bits_per_digit),
                 "{digits} with {bits_per_digit} bits per digit"
+            );
+        }
+    }
+
+    #[test]
+    fn integral_powers_keep_the_signed_exponent_self_determined() {
+        for (base, exponent, value, mask) in [
+            ("8'hff", "4'shf", 0u8, 0u8),
+            ("8'shff", "4'shf", 255, 0),
+            ("8'shff", "4'she", 1, 0),
+            ("8'd2", "4'she", 0, 0),
+            ("8'd0", "4'shf", 255, 255),
+            ("8'd1", "4'shf", 1, 0),
+            ("8'd0", "4'd0", 1, 0),
+            ("8'd2", "4'shz", 255, 255),
+            ("8'hff", "16'd3", 255, 0),
+            ("8'shff", "16'd3", 255, 0),
+            ("8'd3", "4'hf", 107, 0),
+        ] {
+            let expr = ConstExpr::Binary {
+                left: Box::new(ConstExpr::Literal(base.into())),
+                op: BinaryOp::Pow,
+                right: Box::new(ConstExpr::Literal(exponent.into())),
+            };
+            let expected = IntegralLiteral {
+                width: 8,
+                signed: base.contains('s'),
+                value: BigUint::from(value),
+                mask: BigUint::from(mask),
+            };
+            assert_eq!(
+                integral_literal_from_const_expr(&expr),
+                Some(expected.clone()),
+                "{expr:?}"
+            );
+            assert_eq!(
+                eval_integral_in_context(&expr, 8, expected.signed),
+                Some(expected.clone()),
+                "{expr:?}"
+            );
+            let ConstExpr::Binary { left, right, .. } = &expr else {
+                unreachable!()
+            };
+            assert_eq!(
+                eval_literal_binary(left, BinaryOp::Pow, right),
+                integral_literal_as_i128(&expected, expected.signed),
+                "{expr:?}"
             );
         }
     }
