@@ -1202,9 +1202,7 @@ impl TieredBackend {
         // Reserve before the host can obtain a pointer. The logical image
         // grows only when the worker starts.
         if !disabled {
-            interp.reserve_image_capacity(
-                interp.image_word_len() + super::hotspot::SCRATCH_BYTES / 8,
-            );
+            interp.reserve_image_capacity(interp.direct_hotspot_words());
         }
         // On a large sparse plan the worker can build the first clock
         // and process entries from immutable data while the simulator

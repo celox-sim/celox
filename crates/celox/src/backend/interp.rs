@@ -2261,6 +2261,16 @@ impl InterpBackend {
     }
 
     #[cfg(hotspot_jit)]
+    pub(crate) fn direct_hotspot_words(&self) -> usize {
+        self.memory.len_words()
+            + if self.layout.embedded_scratch().is_some() {
+                0
+            } else {
+                super::hotspot::SCRATCH_BYTES / 8
+            }
+    }
+
+    #[cfg(hotspot_jit)]
     pub(crate) fn enable_hotspots(
         &mut self,
         options: &SimulatorOptions,
