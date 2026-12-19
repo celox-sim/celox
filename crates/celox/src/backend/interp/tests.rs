@@ -1221,6 +1221,128 @@ fn compiled_wide_literal_writes_preserve_the_short_final_limb() {
     }
 }
 
+#[cfg(all(hotspot_jit, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+#[test]
+fn native_process_time_rounds_at_the_call_site_before_stime_wraps() {
+    let source = r#"module Top(input logic clk,input logic [7:0] a,output logic [31:0] y);
+        timeunit 1ns; timeprecision 1ps;
+        always_ff @(posedge clk) $display("%0d %0d",$time,$stime);
+        always_comb y=a+$stime;
+    endmodule"#;
+    let mut sim =
+        crate::Simulation::from_sv_sources(vec![(source, std::path::Path::new("clock.sv"))], "Top")
+            .four_state(true)
+            .build_tiered()
+            .unwrap();
+    let [clk, a, y] = ["clk", "a", "y"].map(|name| sim.signal(name));
+    sim.modify(|io| {
+        io.set(clk, 0u8);
+        io.set(a, 0u8);
+    })
+    .unwrap();
+    sim.run_until(0).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut step = |ticks: u64| {
+        sim.run_until(ticks).unwrap();
+        sim.modify(|io| io.set(clk, 1u8)).unwrap();
+        sim.run_until(ticks).unwrap();
+        sim.modify(|io| io.set(clk, 0u8)).unwrap();
+        sim.run_until(ticks).unwrap();
+        let rounded = ((u128::from(ticks) + 500) / 1000) as u64;
+        let expected = format!("{rounded} {}", rounded as u32);
+        let events = sim.drain_runtime_events();
+        assert!(
+            matches!(events.as_slice(), [crate::RuntimeEvent::Display{message}] if *message==expected.as_bytes()),
+            "{ticks}: {events:?}"
+        );
+        let stats = sim.hotspot_stats().unwrap();
+        assert_eq!(stats.failed_entries + stats.rejected_entries, 0);
+        stats.compiled_calls
+    };
+    for t in 1.. {
+        if step(t) > 64 {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline);
+    }
+    let high = 1u64 << 32;
+    for t in [
+        high * 1000 - 501,
+        high * 1000 - 500,
+        high * 1000 + 499,
+        high * 1000 + 500,
+        u64::MAX - 340,
+    ] {
+        step(t);
+    }
+    assert!(
+        !sim.simulator
+            .backend
+            .interp_for_test()
+            .direct_needs_services(EntryKey::Process(0))
+    );
+    assert!(
+        !sim.simulator
+            .backend
+            .interp_for_test()
+            .direct_needs_services(EntryKey::Comb)
+    );
+    let rounded = ((u128::from(u64::MAX) + 160) / 1000) as u32;
+    assert_eq!(sim.get(y), rounded.into());
+    sim.modify(|io| io.set(a, 1u8)).unwrap();
+    sim.run_until(u64::MAX - 340).unwrap();
+    assert_eq!(sim.get(y), rounded.wrapping_add(1).into());
+}
+
+#[cfg(all(hotspot_jit, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+#[test]
+fn compiled_clock_reads_raw_ticks_and_rounded_time_in_one_entry() {
+    let src = r#"package P;
+        timeunit 1ps / 1ps;
+        function automatic longint now();
+            return $time;
+        endfunction
+    endpackage
+    module Top;
+        timeunit 1ns / 1ps;
+        always #125ps $display("%0d %0d %0d",$time,$stime,P::now());
+    endmodule"#;
+    let mut sim =
+        crate::Simulation::from_sv_sources(vec![(src, std::path::Path::new("ticks.sv"))], "Top")
+            .four_state(true)
+            .build_tiered()
+            .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    for n in 1u64.. {
+        let ticks = n * 125;
+        sim.run_until(ticks).unwrap();
+        let rounded = (ticks + 500) / 1000;
+        let expected = format!("{rounded} {rounded} {ticks}");
+        let events = sim.drain_runtime_events();
+        assert!(
+            matches!(events.as_slice(), [crate::RuntimeEvent::Display{message}] if *message==expected.as_bytes()),
+            "{ticks}: {events:?}"
+        );
+        if sim.scheduler_stats().compiled_slots >= 128 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?} {:?}",
+            sim.scheduler_stats(),
+            sim.hotspot_stats()
+        );
+    }
+    assert!(
+        !sim.simulator
+            .backend
+            .interp_for_test()
+            .direct_needs_services(EntryKey::Process(0))
+    );
+    let stats = sim.hotspot_stats().unwrap();
+    assert_eq!(stats.failed_entries + stats.rejected_entries, 0);
+}
+
 #[test]
 fn direct_sv_sorts_drivers_and_preserves_wide_four_state_planes() {
     let source = "module Top(input logic [129:0] a, output logic [129:0] y);
