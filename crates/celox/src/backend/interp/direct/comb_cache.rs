@@ -1416,16 +1416,18 @@ pub(super) fn pure(e: &Expr) -> bool {
 // index. A call with a watched slot cannot hide its intermediate
 // writes. Keep shared index evaluation on the host.
 #[cfg(hotspot_jit)]
-pub(super) fn driver_operand(
-    e: &Expr,
+pub(super) fn native_driver(
+    stmt: &Stmt,
     functions: &HashMap<usize, Function>,
     observer: &Observer,
-) -> bool {
+    remaining: usize,
+) -> Option<()> {
     Scan::Native {
         functions,
         observer,
+        remaining,
     }
-    .expression(e)
+    .statement(stmt, &mut |_, _| {})
 }
 
 pub(super) fn pure_with_indices(e: &Expr, indices: bool) -> bool {
@@ -1518,6 +1520,7 @@ fn local_step(step: &FunctionStep) -> bool {
 enum Scan<'a> {
     #[cfg(hotspot_jit)]
     Native {
+        remaining: usize,
         functions: &'a HashMap<usize, Function>,
         observer: &'a Observer,
     },
@@ -1557,6 +1560,7 @@ impl Scan<'_> {
                     Self::Native {
                         functions,
                         observer,
+                        ..
                     } => {
                         let mut slots = Vec::new();
                         local_call(functions, call, &mut slots)
@@ -1586,6 +1590,10 @@ impl Scan<'_> {
         writes: &mut impl FnMut(usize, &Stmt),
         repeated: bool,
     ) -> Option<()> {
+        #[cfg(hotspot_jit)]
+        if let Self::Native { remaining, .. } = self {
+            *remaining = remaining.checked_sub(1)?;
+        }
         let mut store = |i, s: &Stmt| {
             writes(i, s);
             // A single store site in a loop can pulse a watched output.
@@ -1621,6 +1629,10 @@ impl Scan<'_> {
                             slots.push(id);
                         }
                     }
+                    // The statement compiler must also prove that the
+                    // induction step cannot trigger the stall diagnostic.
+                    #[cfg(hotspot_jit)]
+                    Self::Native { .. } if progress.is_some() => {}
                     Self::Outputs => {}
                     _ => return None,
                 }
@@ -1639,6 +1651,12 @@ impl Scan<'_> {
                 for part in parts {
                     self.visit(part, writes, repeated)?;
                 }
+            }
+            // In a combinational driver, an unrolled induction update is
+            // immediate. Validate its RHS and keep it in statement order.
+            #[cfg(hotspot_jit)]
+            Stmt::Blocking(inner) if matches!(self, Self::Native { .. }) => {
+                self.visit(inner, writes, repeated)?
             }
             Stmt::Blocking(inner)
                 if matches!(self, Self::Comb | Self::Outputs | Self::Driver { .. }) =>
