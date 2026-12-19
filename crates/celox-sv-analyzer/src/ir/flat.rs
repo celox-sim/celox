@@ -140,7 +140,7 @@ pub(crate) fn bind(tree: &SourceTree, name: &str, ticks: u64) -> Option<Module> 
         }
     }
     module.signals.sort_unstable_by(|a, b| a.name.cmp(&b.name));
-    Some(module)
+    Some(module.number_processes())
 }
 
 impl<'a> Scope<'a> {
@@ -473,6 +473,44 @@ mod tests {
         source
             .flat_module("top", &crate::AnalysisOptions::default())
             .map(|(module, _)| module)
+    }
+
+    #[test]
+    fn process_ids_survive_conversion_and_distinguish_sibling_drivers() {
+        let source = "module top;
+            logic clk, q;
+            wire a = clk, b = clk;
+            always_ff @(posedge clk) q <= b;
+            initial begin clk = 0; #1; clk = 1; end
+        endmodule";
+        let flat = bind_top(source).unwrap();
+        assert_eq!(
+            flat.comb_processes()[0].creation_order(),
+            flat.comb_processes()[1].creation_order()
+        );
+        let analyzed = crate::analyze_source(source, Path::new("full.sv")).unwrap();
+        for module in [flat, analyzed.modules()[0].clone()] {
+            let mut ids = vec![
+                module.comb_processes()[0].process_id(),
+                module.comb_processes()[1].process_id(),
+                module.ff_processes()[0].process_id(),
+                module.initial_processes()[0].process_id(),
+            ];
+            ids.sort_by_key(|id| id.0);
+            ids.dedup();
+            assert_eq!(ids.len(), 4);
+            let expected = module.ff_processes()[0].process_id();
+            let timed = module.run_edge_processes_as_processes(|_| true);
+            assert!(timed.ff_processes().is_empty());
+            assert_eq!(
+                timed
+                    .initial_processes()
+                    .iter()
+                    .filter(|p| p.process_id() == expected)
+                    .count(),
+                1
+            );
+        }
     }
 
     #[test]
