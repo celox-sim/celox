@@ -6,7 +6,7 @@ Choose from 185 problems across seven editions of the
 [Model Counting Competition](https://mccompetition.org/past_iterations).
 Aplite found a witness for every selected problem with both CDCL and the
 hybrid solver. For exact sampling it matched the reference count and
-returned 32 checked samples on 120 problems at default limits.
+returned 32 checked samples on 127 problems at default limits.
 
 Track 1 counts assignments to all declared variables. Track 3 counts
 distinct tuples of the requested variables. For example, MC 2024 track 3
@@ -15,14 +15,14 @@ gets the same probability regardless of how many full solutions it has.
 
 | Suite | Track 1 completed | Track 3 completed | Total completed | Download |
 | --- | ---: | ---: | ---: | --- |
-| [MC 2020](mc2020.csv) | 7/12 | — | 7/12 | [Zenodo](https://zenodo.org/records/10031810) |
+| [MC 2020](mc2020.csv) | 9/12 | — | 9/12 | [Zenodo](https://zenodo.org/records/10031810) |
 | [MC 2021](mc2021.csv) | 4/6 | — | 4/6 | [Zenodo](https://zenodo.org/records/10012857) |
 | [MC 2022](mc2022.csv) | 10/12 | 3/11 | 13/23 | [Zenodo](https://zenodo.org/records/10012860) |
-| [MC 2023](mc2023.csv) | 1/15 | 6/15 | 7/30 | [Zenodo](https://zenodo.org/records/10012864) |
-| [MC 2024](#running-the-mc-2024-subset) | 17/28 | 24/33 | 41/61 | [Zenodo](https://zenodo.org/records/14249068) |
+| [MC 2023](mc2023.csv) | 2/15 | 6/15 | 8/30 | [Zenodo](https://zenodo.org/records/10012864) |
+| [MC 2024](#running-the-mc-2024-subset) | 19/28 | 26/33 | 45/61 | [Zenodo](https://zenodo.org/records/14249068) |
 | [MC 2025](mc2025.csv) | 9/11 | 15/16 | 24/27 | [Draft](https://nextcloud.liu.se/s/6t5t2r3CRJZzMCX) |
 | [MC 2026](mc2026.csv) | 11/13 | 13/13 | 24/26 | [Public instances](https://nextcloud.liu.se/s/STzdpXNgZDZaPRo) |
-| Total | 59/97 | 61/88 | 120/185 | |
+| Total | 64/97 | 63/88 | 127/185 | |
 
 The selection favors compact CNFs with an independent reference count.
 It includes easy checks such as the tautology in MC 2020 track 1 problem
@@ -92,7 +92,7 @@ Each problem appears once across the three manifests.
 | --- | ---: | ---: | ---: | ---: |
 | [`--mc2024`](mc2024.csv) | 10 | 10 | 16/20 | 20/20 |
 | [`--mc2024-extra`](mc2024_extra.csv) | 10 | 10 | 18/20 | 20/20 |
-| [`--mc2024-wide`](mc2024_wide.csv) | 8 | 13 | 7/21 | 8/21 |
+| [`--mc2024-wide`](mc2024_wide.csv) | 8 | 13 | 11/21 | 15/21 |
 
 The wide suite includes dense clauses
 on as few as 101 variables and circuits with up to 3,637 variables.
@@ -214,12 +214,13 @@ The CSV labels these rows `uniform_large` to keep the two budgets separate.
 
 With this profile, all 40 cases in `--mc2024` and `--mc2024-extra` matched
 their reference integers and validated 32 samples each. In a single
-Linux run with concurrent builds, preparation took 13.3 seconds for
-projected 026 and 11.4 seconds for 037. The `--mc2024-extra` process peaked
-at 620 MiB of resident memory.
+Linux run with concurrent builds, preparation took 4.3 seconds for
+projected 026 and 4.6 seconds for 037. The `--mc2024-extra` process peaked
+at 629 MiB of resident memory.
 
-The wide suite peaked at 4.5 GiB. Ordinary problem 190 finished with the
-larger budget, bringing the total to 48 of 61. The 13 remaining cases
+The wide suite peaked at 4.2 GiB. The larger budget also completed
+ordinary problems 013, 185 and 190 and projected problem 191, bringing
+the total to 55 of 61. The six remaining cases
 reached the decision diagram node limit. To retry 190 alone, run
 
 ```sh
@@ -321,6 +322,11 @@ asserted circuit output can be false. A contradiction proves that all
 gate tables reconstruct its hidden values. If the circuit has a
 counterexample or the proof runs out of work, the solver must still
 determine which projected inputs are valid.
+
+Cases 114 and 120 have 432 and 512 visible bits respectively. Every
+pattern has a witness. Aplite checks that hidden literals block every
+clause in a deletion sequence, then reconstructs witnesses in reverse
+order. It can therefore sample from 2⁴³² and 2⁵¹² tuples directly.
 
 In 026 and 037 a small fraction of input patterns have no witness.
 Use `--large-count` to give the solver more room to reorder projected bits.
