@@ -13,6 +13,7 @@ mod functional;
 mod matching;
 mod modular;
 mod probe;
+mod quotas;
 mod replay;
 mod sum;
 use diagram::Diagram;
@@ -34,6 +35,7 @@ enum Plan {
     Matching(Box<matching::Matching>),
     Modular(modular::Product),
     Sum(sum::Sum),
+    Quotas(Box<quotas::Quotas>),
     Product {
         plans: Vec<Plan>,
         total: BigUint,
@@ -240,6 +242,7 @@ impl Plan {
             Self::Matching(m) => &m.total,
             Self::Modular(product) => &product.total,
             Self::Sum(sum) => &sum.total,
+            Self::Quotas(table) => &table.total,
             Self::Dpll(tree) => tree.count(),
             Self::Buckets(tree) => tree.count(),
             Self::Product { total, .. } => total,
@@ -320,6 +323,9 @@ impl Plan {
             {
                 return Ok(Self::Modular(product));
             }
+            if let Some(table) = quotas::Quotas::new(formula, &inputs, selected, budget)? {
+                return Ok(Self::Quotas(Box::new(table)));
+            }
             if let Some(sum) = sum::Sum::new(formula, &inputs, selected, budget)? {
                 return Ok(Self::Sum(sum));
             }
@@ -369,6 +375,7 @@ impl Plan {
             Self::Matching(m) => return m.unrank(rank),
             Self::Modular(product) => return product.unrank(rank),
             Self::Sum(sum) => return sum.unrank(rank),
+            Self::Quotas(table) => return table.unrank(rank),
             Self::Dpll(tree) => return tree.unrank(rank),
             Self::Buckets(tree) => return tree.unrank(rank),
             Self::Bits { diagram, inputs } => (diagram, inputs),
