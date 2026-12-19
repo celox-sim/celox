@@ -107,6 +107,20 @@ impl<'a> Grid<'a> {
     }
 }
 
+pub(in crate::finite) fn inconsistent_quotas(
+    formula: &Term,
+    variables: &HashMap<String, Sort>,
+    b: &mut Budget,
+) -> Res<bool> {
+    if formula.0.op != "and"
+        || !(4..=SIDE * SIDE).contains(&variables.len())
+        || variables.values().any(|sort| *sort != Sort::Bv(1))
+    {
+        return Ok(false);
+    }
+    Ok(Grid::parse(formula, variables.len(), b)?.is_some_and(|g| g.inconsistent()))
+}
+
 struct Row {
     names: Vec<String>,
     masks: Vec<u8>,
@@ -358,6 +372,20 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn seeded_hybrid_closes_inconsistent_quotas_before_search() {
+        let (formula, _) = grid(&[4; 8], &[4, 4, 4, 4, 4, 4, 4, 5], 32);
+        let outcome = solve_seeded(&formula, &Env::new(), Limits::default(), 42);
+        assert_eq!(outcome.verdict, Verdict::Unsat);
+        assert_eq!(outcome.stats.decisions, 0);
+        assert_eq!(outcome.stats.base_clauses, 2);
+
+        let (wrapped, _) = grid(&[0, 0, 0], &[1, 1, 1, 1], 2);
+        let result = solve_seeded(&wrapped, &Env::new(), Limits::default(), 42);
+        assert_eq!(result.verdict, Verdict::Sat);
+        assert!(result.original_formula_validated);
     }
 
     #[test]
