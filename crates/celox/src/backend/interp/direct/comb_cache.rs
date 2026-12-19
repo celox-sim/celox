@@ -893,13 +893,13 @@ impl Cache {
         // plans reuse the same dependency index before the first native
         // edge and when running entirely in the interpreter.
         if backend.emit_triggers
-            && four_state
             && body.len() >= 4096
             && !partitioned
             && backend.layout.trace.is_none()
         {
             for domain in domains {
-                let clock = cache.bind_clock(domain, signals, observer, &mut subscriptions);
+                let clock =
+                    cache.bind_clock(domain, signals, observer, &mut subscriptions, four_state);
                 cache.clocks.push(clock);
             }
             #[cfg(all(hotspot_jit, target_arch = "x86_64"))]

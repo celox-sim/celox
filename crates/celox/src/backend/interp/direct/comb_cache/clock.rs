@@ -173,6 +173,7 @@ impl Cache {
         signals: &[SignalRef],
         observer: &Observer,
         subscriptions: &mut Vec<(usize, usize, u64, usize)>,
+        four_state: bool,
     ) -> Option<Clock> {
         if domain.body.is_empty() {
             return None;
@@ -308,7 +309,7 @@ impl Cache {
                     }
                     !subscribe_words(
                         signals[i],
-                        true,
+                        four_state,
                         selection,
                         (GROUP_BUDGET - (subscriptions.len() - before)).min(SIGNAL_BUDGET),
                         |word, mask| subscriptions.push((word, start * 64 + bit, mask, 0)),
