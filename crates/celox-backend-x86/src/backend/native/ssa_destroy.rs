@@ -166,14 +166,14 @@ impl SsaDestructionPlan {
         assignment: &AssignmentMap,
     ) -> Result<Self, SsaDestructionError> {
         let predecessors = cfg_predecessors(func)?;
-        let exit_values = exit_register_values(func, assignment);
+        let mut exits = ExitValues::new(&predecessors);
         let mut edges = BTreeMap::<(BlockId, BlockId), EdgeCopyPlan>::new();
 
         for successor in &func.blocks {
             if successor.phis.is_empty() {
                 continue;
             }
-            let incoming = &predecessors[&successor.id];
+            let incoming = &predecessors[&successor.id].incoming;
             if incoming.is_empty() {
                 return Err(SsaDestructionError::new(
                     "SSA_DEST.PHI_WITHOUT_PREDECESSOR",
@@ -200,7 +200,7 @@ impl SsaDestructionPlan {
                         )?,
                         source: source_location(
                             assignment,
-                            exit_values.get(&predecessor),
+                            &mut exits,
                             predecessor,
                             successor.id,
                             phi.dst,
@@ -246,14 +246,14 @@ impl SsaDestructionPlan {
         spill_frame_size: u32,
     ) -> Result<(), SsaDestructionError> {
         let predecessors = cfg_predecessors(func)?;
-        let exit_values = exit_register_values(func, assignment);
+        let mut exits = ExitValues::new(&predecessors);
         let mut expected_edges = BTreeSet::<(BlockId, BlockId)>::new();
 
         for successor in &func.blocks {
             if successor.phis.is_empty() {
                 continue;
             }
-            let incoming = &predecessors[&successor.id];
+            let incoming = &predecessors[&successor.id].incoming;
             if incoming.is_empty() {
                 return Err(SsaDestructionError::new(
                     "SSA_DEST.PHI_WITHOUT_PREDECESSOR",
@@ -360,7 +360,7 @@ impl SsaDestructionPlan {
                         destination_location(assignment, predecessor, successor.id, phi.dst)?;
                     let expected_source = source_location(
                         assignment,
-                        exit_values.get(&predecessor),
+                        &mut exits,
                         predecessor,
                         successor.id,
                         phi.dst,
@@ -441,12 +441,27 @@ impl SsaDestructionPlan {
     }
 }
 
+struct CfgBlock<'a> {
+    incoming: BTreeSet<BlockId>,
+    insts: &'a [MInst],
+}
+
 fn cfg_predecessors(
     func: &MFunction,
-) -> Result<BTreeMap<BlockId, BTreeSet<BlockId>>, SsaDestructionError> {
-    let mut predecessors = BTreeMap::<BlockId, BTreeSet<BlockId>>::new();
+) -> Result<crate::HashMap<BlockId, CfgBlock<'_>>, SsaDestructionError> {
+    let mut predecessors = crate::HashMap::default();
+    predecessors.reserve(func.blocks.len());
     for block in &func.blocks {
-        if predecessors.insert(block.id, BTreeSet::new()).is_some() {
+        if predecessors
+            .insert(
+                block.id,
+                CfgBlock {
+                    incoming: BTreeSet::new(),
+                    insts: &block.insts,
+                },
+            )
+            .is_some()
+        {
             return Err(SsaDestructionError::new(
                 "SSA_DEST.DUPLICATE_BLOCK",
                 format!("block {} occurs more than once", block.id),
@@ -455,14 +470,14 @@ fn cfg_predecessors(
     }
     for block in &func.blocks {
         for successor in block.successors() {
-            let Some(incoming) = predecessors.get_mut(&successor) else {
+            let Some(target) = predecessors.get_mut(&successor) else {
                 return Err(SsaDestructionError::new(
                     "SSA_DEST.MISSING_CFG_TARGET",
                     format!("{} targets missing block {successor}", block.id),
                 )
                 .edge(block.id, successor));
             };
-            incoming.insert(block.id);
+            target.incoming.insert(block.id);
         }
     }
     Ok(predecessors)
@@ -519,7 +534,7 @@ fn destination_location(
 
 fn source_location(
     assignment: &AssignmentMap,
-    exit_values: Option<&BTreeMap<PhysReg, VReg>>,
+    exits: &mut ExitValues<'_>,
     predecessor: BlockId,
     successor: BlockId,
     destination: VReg,
@@ -530,12 +545,13 @@ fn source_location(
     {
         if let EdgeLocation::Register(source_register) = location
             && let Some(destination_register) = assignment.get(destination)
-            && exit_values
-                .and_then(|values| values.get(&source_register))
-                .is_some_and(|source_value| {
-                    exit_values.and_then(|values| values.get(&destination_register))
-                        == Some(source_value)
-                })
+            && source_register != destination_register
+            && exits.aliases(
+                predecessor,
+                source_register,
+                destination_register,
+                assignment,
+            )
         {
             return Ok(ParallelCopySource::Register(destination_register));
         }
@@ -553,48 +569,65 @@ fn source_location(
     .values(destination, Some(source)))
 }
 
-/// Track exact register-value aliases at each predecessor exit.
-///
-/// Register allocation gives every SSA value one canonical register, but an
-/// explicit copy leaves the same value available in both its source and
-/// destination registers until either register is overwritten. Phi lowering
-/// may use either occurrence. Retaining this small physical state prevents a
-/// parallel-copy cycle from exchanging registers which already contain equal
-/// values. The scan is linear in MIR size and stores at most one VReg token per
-/// physical register and block.
-fn exit_register_values(
-    func: &MFunction,
-    assignment: &AssignmentMap,
-) -> BTreeMap<BlockId, BTreeMap<PhysReg, VReg>> {
-    let mut result = BTreeMap::new();
-    for block in &func.blocks {
-        let mut values = BTreeMap::<PhysReg, VReg>::new();
-        for inst in &block.insts {
-            for used in inst.uses() {
-                if let Some(register) = assignment.get(used) {
-                    values.entry(register).or_insert(used);
-                }
-            }
+// Nothing needs the physical exit state of a block until two
+// distinct registers meet on one phi edge. Build and verify have
+// separate caches so each checks the assignment independently.
+struct ExitValues<'a> {
+    blocks: &'a crate::HashMap<BlockId, CfgBlock<'a>>,
+    known: crate::HashMap<BlockId, BTreeMap<PhysReg, VReg>>,
+}
+impl<'a> ExitValues<'a> {
+    fn new(blocks: &'a crate::HashMap<BlockId, CfgBlock<'a>>) -> Self {
+        Self {
+            blocks,
+            known: crate::HashMap::default(),
+        }
+    }
+    fn aliases(
+        &mut self,
+        id: BlockId,
+        src: PhysReg,
+        dst: PhysReg,
+        assignment: &AssignmentMap,
+    ) -> bool {
+        let values = self
+            .known
+            .entry(id)
+            .or_insert_with(|| exit_register_values(self.blocks[&id].insts, assignment));
+        values
+            .get(&src)
+            .is_some_and(|v| values.get(&dst) == Some(v))
+    }
+}
 
-            let copied_value = match inst {
-                MInst::Mov { src, .. } => assignment
-                    .get(*src)
-                    .and_then(|register| values.get(&register).copied())
-                    .or(Some(*src)),
-                _ => None,
-            };
-            for &register in clobbers(inst) {
-                values.remove(&register);
-            }
-            if let Some(definition) = inst.def()
-                && let Some(register) = assignment.get(definition)
-            {
-                values.insert(register, copied_value.unwrap_or(definition));
+/// A copy leaves the old value in both registers until one is
+/// overwritten. Recognizing it can avoid a parallel-copy cycle.
+fn exit_register_values(insts: &[MInst], assignment: &AssignmentMap) -> BTreeMap<PhysReg, VReg> {
+    let mut values = BTreeMap::<PhysReg, VReg>::new();
+    for inst in insts {
+        for used in inst.uses() {
+            if let Some(register) = assignment.get(used) {
+                values.entry(register).or_insert(used);
             }
         }
-        result.insert(block.id, values);
+
+        let copied_value = match inst {
+            MInst::Mov { src, .. } => assignment
+                .get(*src)
+                .and_then(|register| values.get(&register).copied())
+                .or(Some(*src)),
+            _ => None,
+        };
+        for &register in clobbers(inst) {
+            values.remove(&register);
+        }
+        if let Some(definition) = inst.def()
+            && let Some(register) = assignment.get(definition)
+        {
+            values.insert(register, copied_value.unwrap_or(definition));
+        }
     }
-    result
+    values
 }
 
 /// Schedule one parallel assignment without snapshotting acyclic rows.
