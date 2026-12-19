@@ -2,7 +2,7 @@
 //! and gated events.
 use super::*;
 
-impl Plan {
+impl Plan<'_> {
     /// Whether a ready process runs before the domains an NBA
     /// publication triggered evaluate: one that waited on a domain
     /// event, or whose wait is reactive (IEEE 1800-2023 4.4-4.5, 9.4.2).

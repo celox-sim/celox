@@ -106,7 +106,7 @@ pub(crate) fn hotspot_scheduler<'a>(
         .as_ref()
         .ok_or("no scheduler schema")?;
     schema.unit.ok_or("no scheduler unit")?;
-    let mut plan = Plan::new(program, &schema.slots, true)?;
+    let mut plan = Plan::for_hotspot(program, &schema.slots, true)?;
     if let Some(lazy) = &mut plan.lazy {
         for domain in &mut lazy.domains {
             if matches!(domain, DomainSettle::Fused(_)) {
@@ -469,7 +469,7 @@ pub(crate) fn outlines_callees(native_image: bool) -> bool {
     native_image && cfg!(all(target_arch = "x86_64", not(feature = "arm64-codegen")))
 }
 
-impl Plan {
+impl Plan<'_> {
     fn event_bindings(&self) -> (Vec<AbsoluteAddr>, Vec<AbsoluteAddr>, Vec<Vec<usize>>) {
         let tracked = self.tracked();
         let kernel_events = self
@@ -510,7 +510,7 @@ pub(crate) fn bind_direct_scheduler(program: &mut LaidOutProgram) -> bool {
     };
     // Bindings only need event identities. The worker extracts host clock
     // wiring when it emits slot_start, if the scheduler gets hot.
-    let plan = match Plan::new(program, &schema.slots, false) {
+    let plan = match Plan::for_hotspot(program, &schema.slots, false) {
         Ok(plan) => plan,
         Err(reason) => {
             tracing::debug!(%reason, "direct scheduler not bound");
@@ -520,12 +520,14 @@ pub(crate) fn bind_direct_scheduler(program: &mut LaidOutProgram) -> bool {
     if plan.kernels.iter().all(Option::is_none) && plan.clocks.is_empty() {
         return false;
     }
+    let bindings = plan.event_bindings();
+    let fallback = plan.fallback;
     let waits = domain_waits(program);
     let scheduler = program.runtime.runtime_schema.scheduler.as_mut().unwrap();
-    (scheduler.events, scheduler.clocks, scheduler.kernel_events) = plan.event_bindings();
+    (scheduler.events, scheduler.clocks, scheduler.kernel_events) = bindings;
     scheduler.domain_waits = waits;
     scheduler.refreshes_sample_shadows = !program.runtime.runtime_schema.sample_shadows.is_empty();
-    scheduler.fallback = plan.fallback;
+    scheduler.fallback = fallback;
     scheduler.unit = Some(program.sir.processes.len());
     true
 }
@@ -783,7 +785,7 @@ pub(crate) fn with_settled_plan(
 pub(crate) struct SettledPlan {
     unit: usize,
     schema: celox_design::SchedulerSchema<AbsoluteAddr>,
-    plan: Plan,
+    plan: Plan<'static>,
 }
 
 /// [`SettledPlan`] of `program`, if its compiled scheduler fuses domains,
@@ -805,7 +807,7 @@ pub(crate) fn settled_plan(program: &LaidOutProgram, wiring_clocks: bool) -> Opt
 }
 
 /// An event the scheduler records edges of.
-struct Event {
+struct Event<'units> {
     /// The canonical event address, which is also its signal.
     signal: AbsoluteAddr,
     width: usize,
@@ -815,7 +817,7 @@ struct Event {
     any_settled: bool,
     /// A clock edge rather than an asynchronous reset.
     clock: bool,
-    eval_apply: Vec<Unit>,
+    eval_apply: Cow<'units, [Unit]>,
     /// Blocking results make the reference evaluate before NBA publication.
     active_commit: bool,
     /// Wiring-only clock changes do not invalidate the datapath.
@@ -823,8 +825,8 @@ struct Event {
     /// The units of the path of several triggered domains, which a design
     /// without kernels lacks; required when more than one event can have an
     /// edge in a slot.
-    eval_only: Option<Vec<Unit>>,
-    apply: Option<Vec<Unit>>,
+    eval_only: Option<Cow<'units, [Unit]>>,
+    apply: Option<Cow<'units, [Unit]>>,
 }
 
 /// A kernel the scheduler runs.
@@ -915,7 +917,7 @@ struct CountedEvent {
     events: Vec<usize>,
 }
 
-struct Plan {
+struct Plan<'units> {
     /// Direct host event writes, including asynchronous resets with no clock.
     host_edges: Vec<usize>,
     /// Zero or computed delays require an Inactive pass before NBA publication.
@@ -924,7 +926,7 @@ struct Plan {
     counted: Vec<CountedEvent>,
     /// In event-id order, which the reference loop visits several triggered
     /// domains in.
-    events: Vec<Event>,
+    events: Vec<Event<'units>>,
     /// Per process kernel, `Some` when the scheduler runs it.
     kernels: Vec<Option<Kernel>>,
     /// The events a host periodic clock may drive in the scheduler's slots,

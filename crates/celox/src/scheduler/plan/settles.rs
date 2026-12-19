@@ -2,7 +2,7 @@
 //! something observes it, or by the cone a clock write invalidates.
 use super::*;
 
-impl<'a> PlanBuilder<'a> {
+impl<'a> PlanBuilder<'a, '_> {
     /// Whether a settle is a function of the state it reads, and that state.
     pub(super) fn settle_inputs(&mut self) {
         let program = self.program;
@@ -277,7 +277,7 @@ impl<'a> PlanBuilder<'a> {
                     .eval_only
                     .iter()
                     .chain(&event.apply)
-                    .flatten()
+                    .flat_map(|units| units.iter())
                     .any(observes)
             });
             Lazy {
@@ -497,8 +497,8 @@ impl<'a> PlanBuilder<'a> {
             let precise = event
                 .eval_apply
                 .iter()
-                .chain(event.eval_only.iter().flatten())
-                .chain(event.apply.iter().flatten())
+                .chain(event.eval_only.iter().flat_map(|units| units.iter()))
+                .chain(event.apply.iter().flat_map(|units| units.iter()))
                 .flat_map(instructions)
                 .all(|inst| {
                     if makes_opaque_calls(inst, &schema.extern_functions)

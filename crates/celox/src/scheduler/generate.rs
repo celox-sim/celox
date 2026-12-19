@@ -42,7 +42,7 @@ struct Slot<'a> {
     header: celox_sir::BlockId,
 }
 
-impl Plan {
+impl Plan<'_> {
     /// Each settle unit with the record counts the generated unit
     /// instruments into its copy of it (`Generator::inline_with_exit`), or
     /// `None` for one it runs as it is or one that may `$finish`. Only a

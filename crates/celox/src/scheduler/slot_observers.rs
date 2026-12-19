@@ -4,7 +4,7 @@ use super::*;
 use crate::simulator::native_io::{self, ArenaHeader};
 use std::mem::offset_of;
 
-impl Plan {
+impl Plan<'_> {
     pub(super) fn observe_slot(
         &self,
         g: &mut Generator<'_>,

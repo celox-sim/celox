@@ -14,7 +14,7 @@ struct KernelExit {
     full_scan: bool,
 }
 
-impl Plan {
+impl Plan<'_> {
     /// The head of a pass of the process phase: dispatch to the lowest ready
     /// kernel. Returns the block the pass ends at with no kernel ready, and the
     /// block each kernel runs in.

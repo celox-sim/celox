@@ -2,10 +2,10 @@
 //! and whether their domains need ordered waves.
 use super::*;
 
-impl<'a> PlanBuilder<'a> {
+impl<'a, 'units> PlanBuilder<'a, 'units> {
     /// The plan of what the phases found so far, without its derived clocks
     /// and ordered waves.
-    pub(super) fn plan(&mut self) -> Result<Plan, String> {
+    pub(super) fn plan(&mut self) -> Result<Plan<'units>, String> {
         let program = self.program;
         let slots = self.slots;
         let model = self.model;
@@ -162,7 +162,7 @@ impl<'a> PlanBuilder<'a> {
                 if !model.active_commits.contains(&event.signal) {
                     continue;
                 }
-                for unit in event.eval_only.iter().flatten() {
+                for unit in event.eval_only.iter().flat_map(|units| units.iter()) {
                     for target in instructions(unit).flat_map(written_storage) {
                         if target.region == STABLE_REGION {
                             active_stores
@@ -650,7 +650,7 @@ impl<'a> PlanBuilder<'a> {
             let apply = || {
                 tracked
                     .iter()
-                    .flat_map(|&i| plan.events[i].apply.iter().flatten())
+                    .flat_map(|&i| plan.events[i].apply.iter().flat_map(|units| units.iter()))
             };
             plan.published_events = if apply().any(|unit| opaque(unit, &schema.extern_functions)) {
                 tracked
