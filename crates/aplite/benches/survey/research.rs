@@ -157,16 +157,16 @@ pub(super) fn satlib(dir: &std::path::Path) -> Vec<Counted> {
 
 // Track 1 counts every declared variable. Track 3 counts exactly the
 // variables on the show line, even when a tuple has many completions.
-pub(super) fn mc2024(dir: &std::path::Path, manifest: &str) -> Vec<Counted> {
+pub(super) fn mc(year: u16, dir: &std::path::Path, manifest: &str) -> Vec<Counted> {
     manifest
         .lines()
         .skip(1)
         .map(|row| {
             let fields: Vec<_> = row.split(',').collect();
             let &[track, id, n, shown, count] = fields.as_slice() else {
-                panic!("bad MC 2024 reference row {row}");
+                panic!("bad MC {year} reference row {row}");
             };
-            let name = format!("mc2024_track{track}_{id}");
+            let name = format!("mc{year}_track{track}_{id}");
             let path = dir.join(format!("{name}.cnf"));
             let input = std::fs::read_to_string(&path)
                 .unwrap_or_else(|e| panic!("{}: {e}", path.display()));

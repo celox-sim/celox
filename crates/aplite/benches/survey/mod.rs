@@ -306,7 +306,7 @@ pub(super) enum Corpus {
     Guards,
     Ranges,
     Satlib(std::path::PathBuf),
-    Mc2024(std::path::PathBuf, &'static str),
+    Mc(u16, std::path::PathBuf, &'static str),
 }
 
 pub(super) fn run(samples: usize, filter: &str, exact: bool, suite: Corpus, large: bool) {
@@ -320,7 +320,7 @@ pub(super) fn run(samples: usize, filter: &str, exact: bool, suite: Corpus, larg
         Corpus::Guards => guards::cases(),
         Corpus::Satlib(dir) => research::satlib(&dir),
         Corpus::Ranges => ranges::cases(),
-        Corpus::Mc2024(dir, manifest) => research::mc2024(&dir, manifest),
+        Corpus::Mc(year, dir, manifest) => research::mc(year, &dir, manifest),
     };
     for (case, count) in inputs {
         if !case.name.contains(filter) {
