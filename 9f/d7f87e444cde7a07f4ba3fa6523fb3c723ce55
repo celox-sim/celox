@@ -1,0 +1,6 @@
+Revision history for #6505:
+
+rev 2 (content) 2026-12-19 21:18 UTC — Preserve the selected element window for packed writes beyond an unpacked column and add a regression
+rev 1 (initial) 2026-12-19 21:18 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6505,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"09f0aa0ee0ff564aa8396e3e05c98a40764fa9f7","timestamp_iso":"2026-12-19T21:18:33Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"09f0aa0ee0ff564aa8396e3e05c98a40764fa9f7","new_sha":"420935e7774e50538223c081047fd97ca5805ffd","timestamp_iso":"2026-12-19T21:18:33Z","reason":"Preserve the selected element window for packed writes beyond an unpacked column and add a regression","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/09f0aa0ee0ff564aa8396e3e05c98a40764fa9f7...420935e7774e50538223c081047fd97ca5805ffd"}]} -->
