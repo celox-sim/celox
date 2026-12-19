@@ -1412,6 +1412,22 @@ pub(super) fn pure(e: &Expr) -> bool {
     pure_with_indices(e, true)
 }
 
+// The worker uses the same local-storage proof as the dependency
+// index. A call with a watched slot cannot hide its intermediate
+// writes. Keep shared index evaluation on the host.
+#[cfg(hotspot_jit)]
+pub(super) fn driver_operand(
+    e: &Expr,
+    functions: &HashMap<usize, Function>,
+    observer: &Observer,
+) -> bool {
+    Scan::Native {
+        functions,
+        observer,
+    }
+    .expression(e)
+}
+
 pub(super) fn pure_with_indices(e: &Expr, indices: bool) -> bool {
     Scan::Pure { indices }.expression(e)
 }
@@ -1500,6 +1516,11 @@ fn local_step(step: &FunctionStep) -> bool {
 }
 
 enum Scan<'a> {
+    #[cfg(hotspot_jit)]
+    Native {
+        functions: &'a HashMap<usize, Function>,
+        observer: &'a Observer,
+    },
     Driver {
         functions: &'a HashMap<usize, Function>,
         stops: &'a dyn Fn(usize) -> bool,
@@ -1521,18 +1542,29 @@ impl Scan<'_> {
             Op::Unary(_, a) | Op::Select(a, _) | Op::ElementOffset(a, ..) | Op::Window(a, ..) => {
                 self.expression(a)
             }
+            #[cfg(hotspot_jit)]
+            Op::Index(..) if matches!(self, Self::Native { .. }) => false,
             Op::Index(_, a) => !matches!(self, Self::Pure { indices: false }) && self.expression(a),
             Op::Binary(_, a, b) | Op::Slice(a, b) => self.expression(a) && self.expression(b),
             Op::Mux(a, b, c) => self.expression(a) && self.expression(b) && self.expression(c),
             Op::Concat(parts) | Op::Lookup(parts) => parts.iter().all(|e| self.expression(e)),
             Op::Invoke(call) => {
-                let Self::Driver {
-                    functions, slots, ..
-                } = self
-                else {
-                    return false;
+                let private = match self {
+                    Self::Driver {
+                        functions, slots, ..
+                    } => local_call(functions, call, slots),
+                    #[cfg(hotspot_jit)]
+                    Self::Native {
+                        functions,
+                        observer,
+                    } => {
+                        let mut slots = Vec::new();
+                        local_call(functions, call, &mut slots)
+                            && !slots.into_iter().any(|i| observer.observed(i))
+                    }
+                    _ => false,
                 };
-                local_call(functions, call, slots) && call.inputs().all(|e| self.expression(e))
+                private && call.inputs().all(|e| self.expression(e))
             }
             Op::Power(a, b) if matches!(self, Self::Outputs) => {
                 self.expression(a) && self.expression(b)
