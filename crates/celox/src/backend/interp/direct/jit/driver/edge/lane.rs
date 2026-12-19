@@ -94,17 +94,18 @@ impl Pair<'_> {
             let n = (e.width - start).min(56);
             let data = shadow.checked_add(start / 8)?;
             let mut value = Expression {
-                four_state: true,
+                four_state: self.layout.four_state,
                 signals: self.signals,
                 ops: Vec::new(),
             };
             value.part(e, start, n, 0)?;
-            self.steps[0].push(Step::WritePlanes {
-                ops: value.ops,
+            self.steps[0].push(write_lane(
+                value.ops,
                 data,
-                mask: data.checked_add(stride)?,
-                width: n as u8,
-            });
+                stride,
+                n,
+                self.layout.four_state,
+            )?);
         }
         Some(())
     }
@@ -114,6 +115,7 @@ impl Pair<'_> {
         let whole = bit == 0
             && e.width == signal.width
             && signal.array_layout.is_none()
+            && self.layout.four_state
             && signal.is_4state
             && signal.width.is_multiple_of(64);
         if self.observer.needs_service(i)
@@ -162,7 +164,7 @@ impl Pair<'_> {
             let total = (low + n).next_multiple_of(8).min(lane.width - within + low);
             let high = total - low - n;
             let mut write = Expression {
-                four_state: true,
+                four_state: self.layout.four_state,
                 signals: self.signals,
                 ops: Vec::with_capacity(10),
             };
@@ -172,7 +174,11 @@ impl Pair<'_> {
             }
             write.ops.push(Emit::Read(
                 data.try_into().ok()?,
-                stride.try_into().ok()?,
+                if self.layout.four_state {
+                    stride.try_into().ok()?
+                } else {
+                    0
+                },
                 0,
             ));
             write.ops.push(Emit::Truncate(n as u8));
@@ -184,27 +190,46 @@ impl Pair<'_> {
                 write.read(i, low, at - low)?;
                 write.ops.push(Emit::Concat(low as u8));
             }
-            self.steps[1].push(if signal.is_4state {
-                Step::WritePlanes {
-                    ops: write.ops,
-                    data: offset,
-                    mask: offset.checked_add(plane)?,
-                    width: total as u8,
-                }
-            } else {
-                Step::Write(
-                    write.ops,
-                    Output {
-                        offset,
-                        width: total as u8,
-                        four_state: false,
-                        changes: None,
-                        rises: None,
-                        falls: None,
-                    },
-                )
-            });
+            self.steps[1].push(write_lane(
+                write.ops,
+                offset,
+                plane,
+                total,
+                self.layout.four_state && signal.is_4state,
+            )?);
         }
         Some(())
     }
+}
+
+// A payload-only lane must touch exactly its own bytes. In particular
+// the next private sample starts where a mask would have been stored.
+fn write_lane(
+    ops: Vec<Emit>,
+    data: usize,
+    plane: usize,
+    width: usize,
+    four_state: bool,
+) -> Option<Step> {
+    let width = width.try_into().ok()?;
+    Some(if four_state {
+        Step::WritePlanes {
+            ops,
+            data,
+            mask: data.checked_add(plane)?,
+            width,
+        }
+    } else {
+        Step::Write(
+            ops,
+            Output {
+                offset: data,
+                width,
+                four_state: false,
+                changes: None,
+                rises: None,
+                falls: None,
+            },
+        )
+    })
 }
