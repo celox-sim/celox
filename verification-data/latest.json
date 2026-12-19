@@ -1,21 +1,21 @@
 {
   "schema_version": 2,
   "classification_version": 1,
-  "revision": "675d15ea69c931be9fdcd7220b44ce92715c8108",
+  "revision": "f0c58e94b3ff0091b16d5941c4c6c06f295e136b",
   "complete": true,
-  "collected": 6894,
+  "collected": 6898,
   "meta_tags_expanded": true,
-  "requested": 6894,
+  "requested": 6898,
   "collection_errors": [],
   "groups": {
     "imported": {
       "2state": {
-        "passed": 3316,
-        "failed": 131,
+        "passed": 3317,
+        "failed": 132,
         "skipped": 0,
-        "executed": 3447,
+        "executed": 3449,
         "upstream_input_issues": 0,
-        "pass_percent": 96.2,
+        "pass_percent": 96.17,
         "tags_passed": 4,
         "tags_tested": 8,
         "skipped_by_tag": {},
@@ -37,8 +37,8 @@
             "executed": 138
           },
           "ivtest": {
-            "passed": 2444,
-            "executed": 2557
+            "passed": 2445,
+            "executed": 2559
           },
           "projf-explore": {
             "passed": 10,
@@ -63,23 +63,23 @@
             "fail": 5
           },
           "simulation": {
-            "pass": 2444,
-            "fail": 113
+            "pass": 2445,
+            "fail": 114
           }
         },
         "by_failure_category": {
           "compile_error": 15,
-          "runtime_error": 1,
+          "runtime_error": 2,
           "unclassified": 11,
           "unexpected_success": 13,
           "unsupported": 91
         }
       },
       "4state": {
-        "passed": 3316,
+        "passed": 3318,
         "failed": 131,
         "skipped": 0,
-        "executed": 3447,
+        "executed": 3449,
         "upstream_input_issues": 0,
         "pass_percent": 96.2,
         "tags_passed": 4,
@@ -103,8 +103,8 @@
             "executed": 138
           },
           "ivtest": {
-            "passed": 2444,
-            "executed": 2557
+            "passed": 2446,
+            "executed": 2559
           },
           "projf-explore": {
             "passed": 10,
@@ -129,7 +129,7 @@
             "fail": 5
           },
           "simulation": {
-            "pass": 2444,
+            "pass": 2446,
             "fail": 113
           }
         },
@@ -145,7 +145,7 @@
   },
   "cases": [],
   "driver_profile": "release",
-  "measured_at": "2026-12-16T02:39:36.556323+00:00",
-  "celox_revision": "a797499b41909ca6ddf64f83611f2bc703ea9503",
-  "run_url": "https://github.com/celox-sim/celox/actions/runs/49700075763"
+  "measured_at": "2026-12-19T10:54:07.203528+00:00",
+  "celox_revision": "be3e3ca0e1c6d476a1b8367ba6ccf764a76faa9c",
+  "run_url": "https://github.com/celox-sim/celox/actions/runs/50474741851"
 }
