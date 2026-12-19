@@ -655,6 +655,12 @@ impl DefLookup for HashMap<VReg, &MInst> {
     }
 }
 
+impl DefLookup for Vec<Option<&MInst>> {
+    fn def_inst(&self, reg: VReg) -> Option<&MInst> {
+        self[reg.0 as usize]
+    }
+}
+
 fn unsigned_upper_bound<L: DefLookup>(
     reg: VReg,
     defs: &L,
@@ -1254,16 +1260,20 @@ fn resolve_alias(mut reg: VReg, aliases: &HashMap<VReg, VReg>) -> VReg {
 /// source throughout the function. A `Mov32` from an arbitrary 64-bit source
 /// remains a real truncating definition.
 fn copy_propagate(func: &mut MFunction) {
-    // Build alias map: dst → src (transitively resolved)
-    let mut aliases: HashMap<VReg, VReg> = HashMap::default();
-    // Borrowed views of defining instructions suffice for the Mov32
-    // zero-extension proof below; no need to clone every definition.
-    let definitions = func
-        .blocks
-        .iter()
-        .flat_map(|block| &block.insts)
-        .filter_map(|inst| inst.def().map(|dst| (dst, inst)))
-        .collect::<HashMap<_, _>>();
+    // Registers are dense. Most blocks do not need a proof for Mov32,
+    // so index their definitions only on the first such instruction.
+    let count = func.vregs.count() as usize;
+    let mut aliases: Vec<Option<VReg>> = Vec::new();
+    let mut definitions = None;
+    let index = || {
+        let mut defs = vec![None; count];
+        for inst in func.blocks.iter().flat_map(|block| &block.insts) {
+            if let Some(dst) = inst.def() {
+                defs[dst.0 as usize] = Some(inst);
+            }
+        }
+        defs
+    };
     let mut upper_bounds = HashMap::default();
 
     for block in &func.blocks {
@@ -1273,7 +1283,7 @@ fn copy_propagate(func: &mut MFunction) {
                 MInst::Mov32 { dst, src }
                     if unsigned_upper_bound(
                         *src,
-                        &definitions,
+                        definitions.get_or_insert_with(index),
                         &mut upper_bounds,
                         &mut HashSet::default(),
                     )
@@ -1285,11 +1295,16 @@ fn copy_propagate(func: &mut MFunction) {
             };
             if let Some((dst, src)) = copy {
                 // Resolve transitively: if src is itself an alias, follow the chain
+                if aliases.is_empty() {
+                    aliases.resize(count, None);
+                }
                 let mut target = src;
-                while let Some(&next) = aliases.get(&target) {
+                while let Some(next) = aliases[target.0 as usize] {
                     target = next;
                 }
-                aliases.insert(dst, target);
+                if dst != target {
+                    aliases[dst.0 as usize] = Some(target);
+                }
             }
         }
     }
@@ -1298,36 +1313,25 @@ fn copy_propagate(func: &mut MFunction) {
         return;
     }
 
-    // Apply aliases to all instructions
+    // Rewrite surviving uses and drop the copies in one traversal.
+    let lookup = |v: VReg| aliases[v.0 as usize];
     for block in &mut func.blocks {
-        for inst in &mut block.insts {
-            rewrite_uses(inst, &aliases);
-        }
-        // Also rewrite phi sources
+        block.insts.retain_mut(|inst| {
+            if let MInst::Mov { dst, src } | MInst::Mov32 { dst, src } = inst
+                && (lookup(*dst).is_some() || dst == src)
+            {
+                return false;
+            }
+            rewrite_uses_with(inst, lookup);
+            true
+        });
         for phi in &mut block.phis {
-            for (_pred, src) in &mut phi.sources {
-                if let Some(&a) = aliases.get(src) {
+            for (_, src) in &mut phi.sources {
+                if let Some(a) = lookup(*src) {
                     *src = a;
                 }
             }
         }
-    }
-
-    // Remove Mov instructions that are now identity (dst == src after alias resolution)
-    // or whose dst is aliased away
-    for block in &mut func.blocks {
-        block.insts.retain(|inst| {
-            if let MInst::Mov { dst, src } | MInst::Mov32 { dst, src } = inst {
-                // Keep only if dst is not aliased (it's still needed)
-                if aliases.contains_key(dst) {
-                    return false; // Remove: dst was aliased to src
-                }
-                if dst == src {
-                    return false; // Remove: identity mov
-                }
-            }
-            true
-        });
     }
 }
 
@@ -1344,10 +1348,12 @@ fn dead_code_eliminate_preserving_phis(func: &mut MFunction) {
 
 /// Rewrite all use operands in an instruction according to the alias map.
 fn rewrite_uses(inst: &mut MInst, aliases: &HashMap<VReg, VReg>) {
-    // Iterate over uses and rewrite any that appear in aliases
-    let current_uses = inst.uses();
-    for u in current_uses {
-        if let Some(&target) = aliases.get(&u) {
+    rewrite_uses_with(inst, |v| aliases.get(&v).copied());
+}
+
+fn rewrite_uses_with(inst: &mut MInst, lookup: impl Fn(VReg) -> Option<VReg>) {
+    for u in inst.uses() {
+        if let Some(target) = lookup(u) {
             inst.rewrite_use(u, target);
         }
     }
