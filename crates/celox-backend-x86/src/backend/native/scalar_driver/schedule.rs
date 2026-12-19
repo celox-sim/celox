@@ -41,7 +41,7 @@ impl Driver<'_> {
     /// Check every access before adding this driver to a batch. A single
     /// ineligible lane need not prevent the other drivers from compiling.
     pub fn valid(&self, l: Layout) -> bool {
-        l.state <= i32::MAX as usize / 8
+        l.state <= isize::MAX as usize / 8
             && self.action.valid(l.state * 8)
             && self.writes.iter().all(|w| {
                 w.word < l.state
@@ -92,6 +92,7 @@ impl<'a> Action<'a> {
         Some(Self(Body::Wire(ops, target)))
     }
     fn valid(&self, size: usize) -> bool {
+        let size = size.min(i32::MAX as usize);
         match &self.0 {
             Body::Linked { .. } => true,
             Body::Scalar(_, extent) => *extent <= size,
@@ -182,19 +183,17 @@ pub struct Schedule {
 
 impl Schedule {
     pub fn new(len: usize, layout: Layout) -> Option<Self> {
-        // Cursor arithmetic uses 32-bit instructions. All memory
-        // displacements are nonnegative signed 32-bit byte offsets.
+        // Cursor arithmetic uses 32-bit instructions. The work lists must
+        // fit signed displacements. The state itself can include large RAMs:
+        // validate scalar operands per driver and address distant watches
+        // through a register.
         if len == 0
             || len > 1_000_000
             || len.div_ceil(64) > layout.pending
-            || [
-                layout.state,
-                layout.pending,
-                layout.previous,
-                layout.activity,
-            ]
-            .into_iter()
-            .any(|n| n > i32::MAX as usize / 8)
+            || layout.state > isize::MAX as usize / 8
+            || [layout.pending, layout.previous, layout.activity]
+                .into_iter()
+                .any(|n| n > i32::MAX as usize / 8)
         {
             return None;
         }
@@ -706,7 +705,13 @@ fn observe(
     } else {
         let prior = qword_ptr(base);
         if packed.is_none() {
-            a.mov(rax, qword_ptr(r12 + (w.word * 8) as i32))?;
+            let offset = w.word * 8;
+            if let Ok(disp) = i32::try_from(offset) {
+                a.mov(rax, qword_ptr(r12 + disp))?;
+            } else {
+                a.mov(rax, offset as u64)?;
+                a.mov(rax, qword_ptr(r12 + rax))?;
+            }
         }
         a.mov(rdx, rax)?;
         a.xor(rax, prior)?;
@@ -802,6 +807,68 @@ mod tests {
             }],
             activity: &[(0, 1 << 63)],
         }
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn sparse_pass_observes_distant_writes_and_keeps_local_drivers_native() {
+        let layout = Layout {
+            state: (1usize << 29) + 17,
+            ..image(2)
+        };
+        let far = layout.state - 1;
+        let bytes = layout.state * 8;
+        let mut memory = memmap2::MmapOptions::new()
+            .len(bytes)
+            .no_reserve_swap()
+            .map_anon()
+            .unwrap();
+        // SAFETY: All bit patterns of these exclusively borrowed bytes
+        // are valid u64s. The mapping starts at a page boundary.
+        let (before, state, after) = unsafe { memory.align_to_mut::<u64>() };
+        assert!(before.is_empty() && after.is_empty());
+        let mut pass = Schedule::to_end(2, layout).unwrap();
+        let mut a = driver(0, Action::linked(false), 1, 0, 2);
+        a.writes[0].word = far;
+        let local = scalar_driver::compile_to(&[Constant(1, 0)], bit(16), bytes).unwrap();
+        let b = driver(1, Action::scalar(&local).unwrap(), 1, 0, 0);
+        assert!(Action::wire(8, 0, 0, bit(16)).unwrap().valid(bytes));
+        assert!(!Action::wire(8, 0, 0, bit(far * 8)).unwrap().valid(bytes));
+        assert!(!Action::expression(vec![Read(i32::MAX - 1, 8, 0)], bit(16)).valid(bytes));
+        assert!(scalar_driver::compile_to(&[Constant(1, 0)], bit(far * 8), bytes).is_none());
+        assert!(pass.extend_sparse(&[(0, a), (1, b)], usize::MAX).is_some());
+        let mut previous = [0; 2];
+        let mut pending = [1];
+        let mut activity = [0];
+        assert!(
+            pass.run(
+                &mut state[..far],
+                &mut pending,
+                &mut previous,
+                &mut activity,
+                0,
+                2
+            )
+            .is_none()
+        );
+        let progress = pass
+            .run_with(
+                state,
+                &mut pending,
+                &mut previous,
+                &mut activity,
+                0..2,
+                |i, state| {
+                    assert_eq!(i, 0);
+                    state[far] = 1;
+                    true
+                },
+            )
+            .unwrap();
+        assert_eq!(progress.processed, 2);
+        assert_eq!(previous, [1, 1]);
+        assert_eq!(state[2], 1);
+        assert_eq!(pending, [0]);
     }
 
     #[test]
