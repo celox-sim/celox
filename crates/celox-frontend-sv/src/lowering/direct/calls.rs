@@ -251,11 +251,9 @@ impl<'a> Context<'a> {
     }
 
     pub(in crate::lowering) fn function_decl(&self, name: &str) -> Option<&'a Subroutine> {
-        self.module
-            .subroutines()
-            .iter()
-            .find(|sub| sub.name == name && !sub.is_task)
-            .map(AsRef::as_ref)
+        self.declaration(name)
+            .map(|(_, sub)| sub)
+            .filter(|sub| !sub.is_task)
     }
 
     // A combinational block can evaluate a function repeatedly while
@@ -632,7 +630,7 @@ impl<'a> Context<'a> {
             }
             return self.heap_builtin(import, args, order);
         }
-        let sub = self.function_decl(name)?;
+        let (declaration, sub) = self.declaration(name).filter(|(_, sub)| !sub.is_task)?;
         // A clock edge evaluates each call once, so static locals may
         // retain their values between calls and between edges.
         let combinational = self.process_random.is_none() && !self.clocked;
@@ -737,7 +735,7 @@ impl<'a> Context<'a> {
                 return None;
             }
             let (width, signed) = self.result_shape(name)?;
-            self.detached.insert(id, sub);
+            self.detached.insert(id, declaration);
             self.pending_forks += 1;
             return Some(Expr {
                 width,

@@ -1020,7 +1020,7 @@ pub(super) struct Context<'a> {
     pub(super) signed_random: bool,
     pub(super) process_random: Option<bool>,
     calls: calls::Calls,
-    pub(super) detached: HashMap<usize, &'a sv::ir::Subroutine>,
+    pub(super) detached: HashMap<usize, procedural::SubroutineId>,
     pub(super) pending_forks: usize,
     pub(super) expanding: Vec<usize>,
     pub(super) active_tasks: Vec<&'a str>,
@@ -1038,11 +1038,7 @@ pub(super) struct Context<'a> {
 
 impl CallDefinitions for Context<'_> {
     fn subroutine(&self, name: &str) -> Option<&sv::ir::Subroutine> {
-        self.module
-            .subroutines()
-            .iter()
-            .find(|sub| sub.name == name)
-            .map(AsRef::as_ref)
+        self.declaration(name).map(|(_, sub)| sub)
     }
 
     fn dpi_import(&self, name: &str) -> Option<&sv::ir::DpiImport> {
@@ -1211,12 +1207,19 @@ impl<'module> Context<'module> {
         Some(body)
     }
 
+    pub(super) fn declaration(
+        &self,
+        name: &str,
+    ) -> Option<(procedural::SubroutineId, &'module sv::ir::Subroutine)> {
+        procedural::declarations(self.module)
+            .find(|(_, sub)| sub.name == name)
+            .map(|(id, sub)| (id, sub.as_ref()))
+    }
+
     pub(super) fn task(&self, name: &str) -> Option<&'module sv::ir::Subroutine> {
-        self.module
-            .subroutines()
-            .iter()
-            .find(|s| s.name == name && s.is_task)
-            .map(AsRef::as_ref)
+        self.declaration(name)
+            .map(|(_, sub)| sub)
+            .filter(|sub| sub.is_task)
     }
 
     pub(super) fn observes_write(&self, stmt: &SourceStmt) -> bool {
