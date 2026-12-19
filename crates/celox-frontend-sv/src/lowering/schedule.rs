@@ -791,7 +791,7 @@ fn schedule_sources_collecting(
                     .collect();
                 let subroutines = callees
                     .iter()
-                    .map(|callee| callee.signature(&hierarchy))
+                    .map(|callee| callee.signature(&hierarchy, module_id))
                     .collect::<Result<Vec<_>, _>>()?;
                 match analyze_specialization(
                     &analyzed[&key.name],

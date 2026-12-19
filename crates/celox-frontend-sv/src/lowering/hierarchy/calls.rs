@@ -70,6 +70,7 @@ impl CallTarget<'_> {
     pub(in crate::lowering) fn signature(
         &self,
         hierarchy: &Hierarchy<'_>,
+        caller: ModuleId,
     ) -> Result<sv::ast::HierarchicalSubroutine, sv::AnalyzerError> {
         let elaborated = &hierarchy.elaborated[&self.id];
         let subroutine = self.target()?;
@@ -79,12 +80,20 @@ impl CallTarget<'_> {
             if let Some(rejection) = sv::interface_covergroup_type_reference(r#type) {
                 return Err(rejection);
             }
-            resolved_type(elaborated, r#type).ok_or_else(|| {
+            let mut ty = resolved_type(elaborated, r#type).ok_or_else(|| {
                 unsupported(format!(
                     "hierarchical call `{}` of a subroutine with a formal or result of this type",
                     self.call.written
                 ))
-            })
+            })?;
+            hierarchy.qualify_enumerations(
+                &mut ty,
+                self.id,
+                caller,
+                self.call.start,
+                &self.call.path,
+            );
+            Ok(ty)
         };
         Ok(sv::ast::HierarchicalSubroutine {
             paths: vec![self.call.written.clone()],

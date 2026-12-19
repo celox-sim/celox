@@ -146,6 +146,11 @@ impl UnpackedStruct {
         &self.members
     }
 
+    /// Rebind field types without changing the structure layout.
+    pub(in crate::ast) fn member_types_mut(&mut self) -> impl Iterator<Item = &mut Type> {
+        self.members.iter_mut().map(|member| &mut member.r#type)
+    }
+
     pub(in crate::ast) fn member(&self, name: &str) -> Option<&Member> {
         self.members.iter().find(|member| member.name == name)
     }

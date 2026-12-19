@@ -354,6 +354,83 @@ impl Type {
         self
     }
 
+    /// Whether a type argument carries an enumeration from this exact
+    /// specialization, including through a member, element or index.
+    pub fn contains_enumeration_from(&self, scope: &str) -> bool {
+        let mut pending = vec![self];
+        while let Some(ty) = pending.pop() {
+            if let Some(declaration) = ty.enumeration() {
+                if declaration.scope.as_deref() == Some(scope) {
+                    return true;
+                }
+            } else if let Some(container) = ty.container() {
+                pending.push(&container.element);
+                pending.extend(container.key.iter());
+            } else if let Some(structure) = ty.unpacked_struct() {
+                pending.extend(structure.members().iter().map(|member| &member.r#type));
+            } else {
+                pending.extend(
+                    ty.shape
+                        .members
+                        .iter()
+                        .map(packed_structs::PackedMember::r#type),
+                );
+            }
+        }
+        false
+    }
+
+    /// Resolve the instance of each locally declared enumeration (IEEE
+    /// 1800-2023 6.22). The callback receives its declaring specialization
+    /// scope and supplies no suffix for the local instance. Enumerations
+    /// declared in a package or compilation unit retain their shared type.
+    pub fn qualify_instance_enumerations(&mut self, instance: impl Fn(&str) -> Option<String>) {
+        if self.enumeration().is_none()
+            && self.members.is_empty()
+            && !self.is_container()
+            && self.unpacked_struct().is_none()
+        {
+            return;
+        }
+        let mut pending = vec![self];
+        while let Some(ty) = pending.pop() {
+            if let Some(declaration) = ty.enumeration() {
+                let Some(scope) = &declaration.scope else {
+                    continue;
+                };
+                let Some(suffix) = instance(scope) else {
+                    continue;
+                };
+                let mut declaration = declaration.clone();
+                declaration.scope = Some(format!("{scope}.{suffix}").into());
+                ty.keep_enumeration(semantic_types::EnumBinding::new(declaration));
+                ty.binding.forget();
+                ty.element.forget();
+            } else if let Some(container) = ty.kept_container.declaration_mut() {
+                ty.binding.forget();
+                ty.element.forget();
+                container.binding.forget();
+                pending.push(&mut container.element);
+                pending.extend(container.key.iter_mut());
+            } else if let Some(structure) = ty.structure.declaration_mut() {
+                ty.binding.forget();
+                ty.element.forget();
+                pending.extend(structure.member_types_mut());
+            } else if !ty.shape.members.is_empty() {
+                // A nested member can already be interned in the declaring
+                // module. Rebind the composite type with its new member.
+                ty.binding.forget();
+                ty.element.forget();
+                pending.extend(
+                    Arc::make_mut(&mut ty.shape)
+                        .members
+                        .iter_mut()
+                        .map(packed_structs::PackedMember::type_mut),
+                );
+            }
+        }
+    }
+
     pub fn with_chandle(mut self, chandle: bool) -> Self {
         if chandle {
             self.kind = TypeKind::Chandle;

@@ -655,13 +655,44 @@ fn local_interface_scopes_block_upward_fallback_even_when_empty() {
     );
 }
 
-// Each instance of a module declares its own types (IEEE 1800-2023 6.22),
-// so an enum variable of one instance takes the value of another's only by
-// a cast (6.19.3). Instances of one module with the same parameters share
-// one analysis and so, here, one type: the assignment is accepted. This is
-// a known deviation, which the test pins until types tell instances apart.
+// Each instance declares its own enumeration (IEEE 1800-2023 6.22).
+// An assignment from another instance's enumeration requires a cast
+// (6.19.3), even when both are instances of the same specialization.
 #[test]
-fn enum_assignments_between_instances_of_one_module_are_accepted() {
+fn enum_assignments_distinguish_instances_of_one_module() {
+    for assignment in [
+        "b.v = a.v;",
+        "b.v = a.Y;",
+        "b.i = a.i;",
+        "b.p.e = a.v;",
+        "u[0].v = u[1].v;",
+        "u[1].v = $root.Top.u[0].Y;",
+    ] {
+        let source = format!(
+            r#"
+            module Leaf;
+                typedef enum logic [1:0] {{X, Y, Z}} e_t;
+                e_t v;
+                enum integer {{ A }} i;
+                struct packed {{ e_t e; }} p;
+            endmodule
+            module Top;
+                Leaf a(), b(), u[1:0]();
+                initial {assignment}
+            endmodule
+            "#
+        );
+        let error = build_error(&source);
+        assert!(
+            error.contains("distinct enum types") && error.contains("is not assignment compatible"),
+            "{assignment}: {error}"
+        );
+    }
+}
+
+// A packed structure remains assignment compatible as a whole (6.22.3).
+#[test]
+fn enum_assignments_keep_same_instance_and_packed_structure_values() {
     let source = r#"
         `timescale 1ns/1ns
         module Leaf(input logic set);
@@ -682,7 +713,7 @@ fn enum_assignments_between_instances_of_one_module_are_accepted() {
             Leaf b(1'b0);
             initial begin
                 #2;
-                b.v = a.v;
+                b.v = $root.Top.b.Y;
                 b.p = a.p;
                 #1;
                 $display("v=%0d p.a=%0d p.e=%0d", b.v, b.p.a, b.p.e);
@@ -690,6 +721,213 @@ fn enum_assignments_between_instances_of_one_module_are_accepted() {
         endmodule
     "#;
     assert_eq!(displayed(source), ["v=1 p.a=5 p.e=2"]);
+}
+
+#[test]
+fn hierarchical_signatures_use_the_callee_instance_enumeration() {
+    let source = r#"
+        module Leaf;
+            typedef enum { A, B } e_t;
+            e_t v;
+            function automatic e_t echo(input e_t arg); return arg; endfunction
+        endmodule
+        module Top;
+            Leaf a(), b();
+            initial begin
+                a.v = a.echo(a.B);
+                $display("%0d", a.v);
+            end
+        endmodule
+    "#;
+    assert_eq!(displayed(source), ["1"]);
+    let error = build_error(&source.replace("a.v =", "b.v ="));
+    assert!(error.contains("is not assignment compatible"), "{error}");
+}
+
+#[test]
+fn upward_enumerators_can_return_through_different_parent_specializations() {
+    let source = r#"
+        module Leaf;
+            enum { A, B } v;
+            initial begin
+                v = u.B;
+                $display("%0d", v);
+            end
+        endmodule
+        module Parent #(parameter int P = 0);
+            Leaf u();
+        endmodule
+        module Top;
+            Parent #(.P(1)) a();
+            Parent #(.P(2)) b();
+        endmodule
+    "#;
+    assert_eq!(displayed(source), ["1", "1"]);
+    let error = build_error(&source.replace("Leaf u();", "Leaf u(), other();"));
+    assert!(error.contains("is not assignment compatible"), "{error}");
+}
+
+#[test]
+fn hierarchical_type_arguments_keep_the_declaring_instance() {
+    let source = r#"
+        module Leaf #(parameter type T = bit);
+            T v;
+        endmodule
+        module Parent;
+            typedef enum { A, B } E;
+            Leaf #(.T(E)) u();
+        endmodule
+        module Top;
+            Parent a(), b();
+            initial begin
+                a.u.v = a.B;
+                $display("%0d", a.u.v);
+            end
+        endmodule
+    "#;
+    assert_eq!(displayed(source), ["1"]);
+    let error = build_error(&source.replace("a.u.v =", "b.u.v ="));
+    assert!(error.contains("is not assignment compatible"), "{error}");
+}
+
+#[test]
+fn sibling_instances_share_the_parent_enumeration_through_root_names() {
+    let source = r#"
+        module Child #(parameter type T = bit);
+            T v;
+            initial begin
+                v = $root.Top.p.B;
+                $display("%0d", v);
+            end
+        endmodule
+        module Parent;
+            typedef enum { A, B } E;
+            Child #(.T(E)) x(), y();
+        endmodule
+        module Top;
+            Parent p();
+        endmodule
+    "#;
+    assert_eq!(displayed(source), ["1", "1"]);
+    let error = build_error(&source.replace("Parent p();", "Parent p(), q();"));
+    assert!(error.contains("is not assignment compatible"), "{error}");
+}
+
+#[test]
+fn recursive_module_type_arguments_keep_the_outer_enumeration() {
+    let source = r#"
+        module M #(parameter bit LEAF = 0, parameter type T = bit);
+            typedef enum { A, B } E;
+            T v;
+            if (!LEAF) begin : g
+                M #(.LEAF(1), .T(E)) u();
+            end
+        endmodule
+        module Top;
+            M p();
+            initial begin
+                p.g.u.v = p.B;
+                $display("%0d", p.g.u.v);
+            end
+        endmodule
+    "#;
+    assert_eq!(displayed(source), ["1"]);
+    let error = build_error(&source.replace("= p.B;", "= p.g.u.B;"));
+    assert!(error.contains("is not assignment compatible"), "{error}");
+}
+
+#[test]
+fn hierarchical_unpacked_struct_elements_keep_the_instance_enumeration() {
+    let source = r#"
+        `timescale 1ns/1ns
+        module Leaf;
+            typedef enum { A, B } E;
+            typedef struct { E e; } S;
+            S q[$];
+            E v;
+            initial q.push_back('{e:B});
+        endmodule
+        module Top;
+            Leaf u(), other();
+            initial begin
+                #1 u.v = u.q[0].e;
+                $display("%0d", u.v);
+            end
+        endmodule
+    "#;
+    assert_eq!(displayed(source), ["1"]);
+    let error = build_error(&source.replace("u.v =", "other.v ="));
+    assert!(error.contains("is not assignment compatible"), "{error}");
+}
+
+#[test]
+fn hierarchical_packed_enum_fields_keep_the_declaring_width() {
+    let source = r#"
+        module Leaf #(parameter W = 3);
+            typedef enum logic [W-1:0] { A, B = 5 } E;
+            struct packed { E e; } p;
+            E v;
+        endmodule
+        module Top;
+            localparam W = 1;
+            Leaf u();
+            initial begin
+                u.p.e = u.B;
+                u.v = u.p.e;
+                $display("%0d %0d", $bits(u.p.e), u.v);
+            end
+        endmodule
+    "#;
+    assert_eq!(displayed(source), ["3 5"]);
+    assert_eq!(displayed(&source.replace("localparam W = 1;", "")), ["3 5"]);
+}
+
+#[test]
+fn hierarchical_queue_elements_keep_the_instance_enumeration() {
+    let source = r#"
+        `timescale 1ns/1ns
+        module Leaf;
+            typedef enum { A, B } E;
+            E v, q[$];
+            initial q.push_back(B);
+        endmodule
+        module Top;
+            Leaf a(), b();
+            initial begin
+                #1 a.v = a.q[0];
+                $display("%0d", a.v);
+            end
+        endmodule
+    "#;
+    assert_eq!(displayed(source), ["1"]);
+    let error = build_error(&source.replace("a.v =", "b.v ="));
+    assert!(error.contains("is not assignment compatible"), "{error}");
+}
+
+#[test]
+fn hierarchical_enums_keep_shared_declarations_and_instance_aliases() {
+    let source = r#"
+        package P; typedef enum { Off, On } flag_t; endpackage
+        typedef enum { First, Second } index_t;
+        module Child;
+            P::flag_t flag;
+            index_t idx;
+            enum { A, B } x, y;
+        endmodule
+        module Top;
+            Child u[1:0]();
+            initial begin
+                u[0].flag = P::On;
+                u[1].flag = u[0].flag;
+                u[0].idx = Second;
+                u[1].idx = u[0].idx;
+                u[1].x = Top.u[1].B;
+                u[1].y = $root.Top.u[1].x;
+                $display("%0d %0d %0d", u[1].flag, u[1].idx, u[1].y);
+            end
+        endmodule
+    "#;
+    assert_eq!(displayed(source), ["1 1 1"]);
 }
 
 #[test]
