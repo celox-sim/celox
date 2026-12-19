@@ -1,0 +1,1 @@
+Address review on #6514 by tracking class-local enumeration members from typedefs and property declarations when resolving wildcard imports.
