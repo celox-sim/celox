@@ -60,9 +60,17 @@ enum Body<'a> {
     Scalar(&'a [u8], usize),
     Wire([Operation; 2], Output),
     Expression(Vec<Operation>, Output),
+    Linked { self_read: bool },
 }
 
 impl<'a> Action<'a> {
+    /// Execute the driver's existing entry through the binding supplied
+    /// to [`Schedule::run_with`]. The page retains no entry point or state
+    /// pointer. A self-read can set this driver's bit for the next pass.
+    pub fn linked(self_read: bool) -> Self {
+        Self(Body::Linked { self_read })
+    }
+
     pub fn scalar(code: &'a JitCode) -> Option<Self> {
         let size = code.scalar_extent?;
         // The scalar emitter ends each standalone driver in ret. All
@@ -85,14 +93,29 @@ impl<'a> Action<'a> {
     }
     fn valid(&self, size: usize) -> bool {
         match &self.0 {
+            Body::Linked { .. } => true,
             Body::Scalar(_, extent) => *extent <= size,
             Body::Wire(ops, out) => super::valid(ops, size) && out.within(size),
             Body::Expression(ops, out) => super::valid(ops, size) && out.within(size),
         }
     }
-    fn emit(&self, a: &mut CodeAssembler) -> Result<(), IcedError> {
+    fn emit(&self, a: &mut CodeAssembler, leave_word: CodeLabel) -> Result<(), IcedError> {
         a.mov(rdi, r12)?;
         match &self.0 {
+            Body::Linked { .. } => {
+                // System V keeps rbp, rbx and r12..r15 across calls.
+                // The six prologue pushes leave rsp at 8 mod 16. Saving
+                // the live pending word also aligns the stack for call.
+                a.push(r11)?;
+                a.mov(rdi, rbp)?;
+                a.mov(esi, ebx)?;
+                a.mov(rax, invoke as *const () as u64)?;
+                a.call(rax)?;
+                a.pop(r11)?;
+                a.test(eax, eax)?;
+                a.jz(leave_word)?;
+                a.inc(qword_ptr(rbp + offset_of!(Frame, calls) as i32))?;
+            }
             Body::Scalar(bytes, _) => {
                 a.db(bytes)?;
                 a.inc(qword_ptr(rbp + offset_of!(Frame, calls) as i32))?;
@@ -110,7 +133,7 @@ impl<'a> Action<'a> {
 }
 
 #[repr(C)]
-struct Frame {
+struct Frame<'a> {
     state: *mut u64,
     pending: *mut u64,
     previous: *mut u64,
@@ -121,6 +144,27 @@ struct Frame {
     words: usize,
     calls: usize,
     processed: usize,
+    state_len: usize,
+    driver: &'a mut dyn FnMut(usize, &mut [u64]) -> bool,
+    panic: Option<Box<dyn std::any::Any + Send>>,
+}
+
+// SAFETY: only emitted by Action::linked. The frame and its driver are
+// exclusively borrowed for this call. No page accesses state until return.
+unsafe extern "sysv64" fn invoke(frame: *mut (), index: usize) -> u32 {
+    // SAFETY: run_with keeps this frame and the entire exclusive image
+    // alive until the native call returns. The wrapper never retains them.
+    let f = unsafe { &mut *frame.cast::<Frame<'_>>() };
+    let memory = unsafe { std::slice::from_raw_parts_mut(f.state, f.state_len) };
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (f.driver)(index, memory))) {
+        Ok(complete) => u32::from(complete),
+        Err(payload) => {
+            // The generated stack has no unwind metadata. Commit the
+            // pending word before resuming the unwind in Rust.
+            f.panic = Some(payload);
+            0
+        }
+    }
 }
 
 pub struct Progress {
@@ -186,6 +230,24 @@ impl Schedule {
         cursor: usize,
         end: usize,
     ) -> Option<Progress> {
+        self.run_with(state, pending, previous, activity, cursor..end, |_, _| {
+            false
+        })
+    }
+
+    /// Resume an ordered pass. Return false from `driver` to stop before
+    /// retiring that entry. Completed drivers publish their writes before
+    /// the next pending bit is chosen, including across installed pages.
+    pub fn run_with(
+        &self,
+        state: &mut [u64],
+        pending: &mut [u64],
+        previous: &mut [u64],
+        activity: &mut [u64],
+        range: std::ops::Range<usize>,
+        mut driver: impl FnMut(usize, &mut [u64]) -> bool,
+    ) -> Option<Progress> {
+        let std::ops::Range { start: cursor, end } = range;
         let entry = self.pages.first()?;
         let l = self.target.layout;
         if cursor > end
@@ -209,14 +271,21 @@ impl Schedule {
             words: end.div_ceil(64),
             calls: 0,
             processed: 0,
+            state_len: state.len(),
+            driver: &mut driver,
+            panic: None,
         };
         // SAFETY: only checked code can enter pages. All four exclusive
         // arrays cover the offsets checked at publication. The pending
         // scan checks the dynamic end or uses a bound proven at assembly.
         // Installation checks the same target, including the fixed end.
-        // Entries cannot call out, and the pages and table stay live.
+        // Linked entries call only invoke with this live frame and their
+        // ordinal. Pages and the dispatch table stay live throughout.
         unsafe {
             (entry.fn_ptr)((&mut f as *mut Frame).cast());
+        }
+        if let Some(payload) = f.panic {
+            std::panic::resume_unwind(payload);
         }
         Some(Progress {
             cursor: f.cursor,
@@ -484,7 +553,7 @@ fn assemble<'a, 'b: 'a>(
     while let Some((i, d)) = drivers.next() {
         indices.push(i);
         entries.push(a.instructions().len());
-        d.action.emit(&mut a)?;
+        d.action.emit(&mut a, leave_word)?;
         a.inc(qword_ptr(rbp + offset_of!(Frame, processed) as i32))?;
         a.btr(r11, (i % 64) as u32)?;
         for &(block, bits) in d.activity {
@@ -494,7 +563,8 @@ fn assemble<'a, 'b: 'a>(
         // uses rdx as scratch.
         let packed = if assignments { Packed::bind(d) } else { None };
         for w in &d.writes {
-            observe(&mut a, w, i, packed, &mut listeners)?;
+            let self_read = matches!(d.action.0, Body::Linked { self_read: true });
+            observe(&mut a, w, i, self_read, packed, &mut listeners)?;
         }
         if i % 64 == 63 {
             // Publish the old word before testing the next one. The
@@ -571,7 +641,7 @@ impl Packed {
             return None;
         };
         let out = match &driver.action.0 {
-            Body::Scalar(..) => return None,
+            Body::Scalar(..) | Body::Linked { .. } => return None,
             Body::Expression(_, out) | Body::Wire(_, out) => out,
         };
         let bytes = usize::from(out.width.div_ceil(8)) * (1 + usize::from(out.four_state));
@@ -597,6 +667,7 @@ fn observe(
     a: &mut CodeAssembler,
     w: &Watch,
     index: usize,
+    self_read: bool,
     packed: Option<Packed>,
     listeners: &mut Vec<Listener>,
 ) -> Result<(), IcedError> {
@@ -647,10 +718,10 @@ fn observe(
     // to the stored field, without changing the order of driver execution.
     listeners.clear();
     for s in &w.listeners {
-        // A driver which reads its own output is never admitted by the
-        // scheduler. Preserve other producers of the same destination.
+        // Only a read of this destination can wake the producer
+        // itself. Other producers still observe the change.
         let mut bits = s.bits;
-        if s.block == index / 64 {
+        if !self_read && s.block == index / 64 {
             bits &= !(1u64 << (index % 64));
         }
         let mask = (s.mask >> shift) & cover;
@@ -731,6 +802,121 @@ mod tests {
             }],
             activity: &[(0, 1 << 63)],
         }
+    }
+
+    #[test]
+    fn linked_drivers_reschedule_reads_and_stop_before_unpublished_writes() {
+        let mut pass = Schedule::to_end(66, image(66)).unwrap();
+        // Cross both a page and a pending-word boundary. The second
+        // driver wakes a predecessor and also reads its own destination.
+        let a = driver(63, Action::linked(false), 1, 1, 1);
+        let mut b = driver(64, Action::linked(true), 1, 0, 1);
+        b.writes[0].listeners.push(Listener {
+            mask: 1,
+            block: 1,
+            bits: 3,
+        });
+        let c = driver(65, Action::linked(false), 1, 1, 2);
+        pass.extend_sparse(&[(63, a)], usize::MAX).unwrap();
+        pass.extend_sparse(&[(64, b), (65, c)], usize::MAX).unwrap();
+        let mut pending = [1 << 63, 0];
+        let mut state = [0; 67];
+        let mut previous = [0; 66];
+        let mut activity = [0; 1];
+        let mut trace = Vec::new();
+        let progress = pass
+            .run_with(
+                &mut state,
+                &mut pending,
+                &mut previous,
+                &mut activity,
+                0..66,
+                |id, memory| {
+                    trace.push(id);
+                    if id == 65 {
+                        return false;
+                    }
+                    memory[id + 1] = 1;
+                    true
+                },
+            )
+            .unwrap();
+        assert_eq!(trace, [63, 64, 65]);
+        assert_eq!(
+            (progress.cursor, progress.processed, progress.calls),
+            (65, 2, 2)
+        );
+        assert_eq!(pending, [1, 3]);
+        assert_eq!(&previous[63..], &[1, 1, 0]);
+        assert_eq!(activity, [1 << 63]);
+        // A missing binding leaves the bit and the snapshots untouched.
+        assert_eq!(
+            pass.run(
+                &mut state,
+                &mut pending,
+                &mut previous,
+                &mut activity,
+                65,
+                66
+            )
+            .unwrap()
+            .cursor,
+            65
+        );
+        assert_eq!(pending, [1, 3]);
+        let progress = pass
+            .run_with(
+                &mut state,
+                &mut pending,
+                &mut previous,
+                &mut activity,
+                64..66,
+                |i, m| {
+                    m[i + 1] = 1;
+                    true
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            (progress.cursor, progress.processed, progress.calls),
+            (66, 2, 2)
+        );
+        assert_eq!(pending, [1, 0]);
+        assert_eq!(&previous[63..], &[1, 1, 1]);
+    }
+
+    #[test]
+    fn linked_drivers_resume_unwinding_after_leaving_the_native_pass() {
+        let mut pass = Schedule::new(2, image(2)).unwrap();
+        pass.extend_sparse(
+            &[
+                (0, driver(0, Action::linked(false), 1, 0, 2)),
+                (1, driver(1, Action::linked(false), 1, 0, 0)),
+            ],
+            usize::MAX,
+        )
+        .unwrap();
+        let mut pending = [1];
+        let mut state = [0; 3];
+        let mut previous = [0; 2];
+        let mut activity = [0];
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pass.run_with(
+                &mut state,
+                &mut pending,
+                &mut previous,
+                &mut activity,
+                0..2,
+                |i, m| {
+                    assert_eq!(i, 0, "second driver");
+                    m[1] = 1;
+                    true
+                },
+            )
+        }));
+        assert!(failed.is_err());
+        assert_eq!(pending, [2]);
+        assert_eq!(previous, [1, 0]);
     }
 
     #[test]
