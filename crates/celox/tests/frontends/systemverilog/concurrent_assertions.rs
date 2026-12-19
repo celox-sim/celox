@@ -1,5 +1,52 @@
 use super::*;
 
+/// The procedural branch uses the current enable, the property reads
+/// the Preponed value of d, and its action sees the NBA update of cycle
+/// (IEEE 1800-2023 16.14.6 and 16.14.6.1). History advances on skipped
+/// edges too, and each statement reports only on edges that queued it.
+#[test]
+fn procedural_concurrent_assertions_sample_on_the_enclosing_clock() {
+    let source = "`timescale 1ns/1ns
+        module Top(output int explicit_at, inferred_at, changed_at);
+            bit clk, d, en = 1;
+            int cycle;
+            always @(posedge clk) begin
+                en = cycle != 0;
+                d = !d;
+                if (en);
+                else assume property (@(posedge clk) !d)
+                    explicit_at = cycle; else explicit_at = 0;
+                case (cycle)
+                    2: begin
+                        assert property ($fell(d) && !$rose(d) && !$stable(d))
+                            inferred_at = cycle; else inferred_at = 0;
+                        assert property ($stable(en))
+                            changed_at = 0; else changed_at = cycle;
+                    end
+                endcase
+                cycle <= cycle + 1;
+            end
+            initial repeat (8) #5 clk = !clk;
+        endmodule";
+    for four_state in [false, true] {
+        let mut sim = celox::Simulation::from_sv_sources(
+            vec![(source, std::path::Path::new("embedded.sv"))],
+            "Top",
+        )
+        .four_state(four_state)
+        .build()
+        .unwrap();
+        sim.run_until(50).unwrap();
+        for (name, value) in [("explicit_at", 1u32), ("inferred_at", 3), ("changed_at", 3)] {
+            assert_eq!(
+                sim.get(sim.signal(name)),
+                value.into(),
+                "{name}, four_state={four_state}"
+            );
+        }
+    }
+}
+
 /// A name in an `expect` resolves in the expect's scope (IEEE 1800-2023
 /// 16.17): a task formal `p` is the formal, not the module's property `p`,
 /// which an `expect (p)` outside the task instantiates. The body of `p`

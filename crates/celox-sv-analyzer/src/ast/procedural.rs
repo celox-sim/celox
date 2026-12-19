@@ -17,6 +17,7 @@ pub(super) mod covergroup_subroutines;
 mod disable_target;
 mod display_formats;
 mod effects;
+mod embedded;
 pub(super) mod external_disables;
 mod final_procedures;
 mod foreach;
@@ -392,6 +393,8 @@ pub(super) struct BodyBuilder<'s, 't, 'a> {
     /// process runs the assertion's actions; an `expect` is a statement of
     /// the procedure that holds it (16.17).
     pub(super) concurrent_assertion: bool,
+    /// Procedural concurrent assertions queued by this always procedure.
+    embedded: Option<embedded::EmbeddedAssertions>,
     pub(super) sensitivity_body: Vec<Stmt>,
     /// The name of the subroutine whose body this is, which the names of
     /// its variables carry (see [`Self::declare_static`], [`Self::declare`]).
@@ -872,6 +875,7 @@ impl<'s, 't, 'a> BodyBuilder<'s, 't, 'a> {
             disable_watchers: Vec::new(),
             assertion_finals: Vec::new(),
             concurrent_assertion: false,
+            embedded: None,
             owner: None,
             owned_locals: 0,
             named_blocks: Vec::new(),
