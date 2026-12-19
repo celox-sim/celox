@@ -850,24 +850,33 @@ fn items_with_literal_use(
 /// These root items are all emitted directly by `item_job`: none can
 /// introduce a nested scope, select another item, or declare a parameter.
 pub(super) fn flat_without_parameters(tree: &AnalysisContext<'_>) -> bool {
+    flat_items(tree, false)
+}
+
+// The root parameter bindings are already installed when elaborating
+// items. An item_job at this level only pushes the declaration. Callers
+// that would skip binding array parameters must still exclude it.
+fn flat_items(tree: &AnalysisContext<'_>, allow_parameters: bool) -> bool {
     use celox_sv_syntax::BodyItemKind;
     tree.scope_handle()
         .unit(tree.declarations())
         .is_some_and(|unit| {
-            unit.parameters.as_ref().is_none_or(Vec::is_empty)
+            (allow_parameters || unit.parameters.as_ref().is_none_or(Vec::is_empty))
                 && unit.items.iter().all(|&id| {
-                    matches!(
-                        tree.declarations().body_item(id).kind,
-                        BodyItemKind::Data(_)
-                            | BodyItemKind::Net(_)
-                            | BodyItemKind::Instance(_)
-                            | BodyItemKind::Assign(_)
-                            | BodyItemKind::LogicGate(_)
-                            | BodyItemKind::Procedure(_)
-                            | BodyItemKind::Subroutine(_)
-                            | BodyItemKind::TypeAlias(_)
-                            | BodyItemKind::Time(_)
-                    )
+                    let kind = &tree.declarations().body_item(id).kind;
+                    (allow_parameters && matches!(kind, BodyItemKind::Parameter(_)))
+                        || matches!(
+                            kind,
+                            BodyItemKind::Data(_)
+                                | BodyItemKind::Net(_)
+                                | BodyItemKind::Instance(_)
+                                | BodyItemKind::Assign(_)
+                                | BodyItemKind::LogicGate(_)
+                                | BodyItemKind::Procedure(_)
+                                | BodyItemKind::Subroutine(_)
+                                | BodyItemKind::TypeAlias(_)
+                                | BodyItemKind::Time(_)
+                        )
                 })
         })
 }
@@ -894,7 +903,7 @@ fn elaborate(
     };
     let bound =
         (site == session.next_call_site && !parameters.is_empty()).then(|| parameters.clone());
-    let flat = flat_without_parameters(tree);
+    let flat = flat_items(tree, true);
     let needs_functions = !flat && elaboration::needs_functions(tree)?;
     // Literal bindings for numeric parameters are dropped below. When no
     // generate control needs a function, nothing reads them before that.

@@ -323,7 +323,7 @@ impl ScopeElaboration<'_> {
             preliminary
         };
         let syntax_tree = &parameterized;
-        // No calls occur in a fixed list. Installing the parameterized
+        // No user calls occur in a fixed list. Installing the parameterized
         // functions therefore leaves all its values unchanged.
         if !fixed {
             parameters::extend_const_env_with_imported_parameters(
@@ -694,7 +694,7 @@ impl ScopeElaboration<'_> {
 }
 
 /// Check the original syntax before reusing a successful numeric binding.
-/// Casts, calls and unresolved names can disappear during lowering. Every
+/// Casts, user calls and unresolved names can disappear during lowering. Every
 /// reference must name an earlier declaration, including references in
 /// packed bounds. Check the header and body in the same order as the binder.
 fn fixed_parameters(
@@ -720,6 +720,18 @@ fn fixed_parameters(
                 then_expression,
                 else_expression,
             } => child(*condition) && child(*then_expression) && child(*else_expression),
+            // These builtins bind directly to a side-effect-free system
+            // function. They do not consult subroutine or type declarations.
+            ExprKind::Call {
+                expression,
+                arguments,
+            } if let [argument] = arguments.as_slice()
+                && argument.name.is_none()
+                && matches!(&tree.declarations().expression(*expression).kind,ExprKind::Name(name)
+                   if matches!(name.spelling.as_str(),"$clog2"|"$signed"|"$unsigned")) =>
+            {
+                argument.value.is_some_and(child)
+            }
             _ => false,
         }
     }
@@ -922,12 +934,35 @@ mod tests {
         assert_eq!(compare(text, &[]), 0);
         assert_eq!(
             compare(
-                "module Top #(parameter W=8, parameter N=$clog2(W))(output wire [N-1:0] q);
-                          assign q=N; endmodule",
+                "module Top #(parameter W=8) (output wire [3:0] q);
+                     function automatic int bits_for(int w); return $clog2(w); endfunction
+                     localparam N=bits_for(W);
+                     assign q=N; endmodule",
                 &[]
             ),
             0
         );
+    }
+
+    #[test]
+    fn closed_parameter_builtins_only_read_the_bound_prefix() {
+        let source = "module Top #(parameter W=8, parameter N=$clog2(W))(output wire [N-1:0] q);
+                        localparam int LOW=$signed(8'hfe);
+                        localparam int HIGH=$unsigned(LOW[7:0]);
+                        assign q=HIGH+LOW;
+                     endmodule";
+        // The selection is still outside the proof.
+        assert_eq!(compare(source, &[]), 0);
+        let closed = source.replace("LOW[7:0]", "LOW");
+        assert!(compare(&closed, &[]) > 0);
+        assert!(compare(&closed, &[("W", 257)]) > 0);
+        let nested = "module Top #(parameter W=16, parameter B=$clog2((W+1)*2))
+                     (output logic [B-1:0] q);
+                       localparam int SIZE=$clog2($unsigned(W));
+                       assign q=SIZE;
+                   endmodule";
+        assert!(compare(nested, &[]) > 0);
+        assert!(compare(nested, &[("W", 63)]) > 0);
     }
 
     #[test]
