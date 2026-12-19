@@ -788,7 +788,8 @@ impl Cache {
         cache.indexed_feedback = feedback
             .iter()
             .map(|group| {
-                group.range.clone().all(|index| {
+                hidden.clear();
+                let reusable = group.range.clone().all(|index| {
                     if observer.sensitive(index)
                         || cache.entries[index]
                             .as_ref()
@@ -797,9 +798,21 @@ impl Cache {
                         return false;
                     }
                     writes.clear();
-                    comb_statement(&body[index], &mut writes).is_some()
-                        && writes.iter().all(|&slot| !observer.observed(slot))
-                })
+                    let stmt = &body[index];
+                    let simple = comb_statement(stmt, &mut writes).is_some();
+                    if !simple {
+                        writes.clear();
+                        let mut scan = Scan::Feedback {
+                            functions: drivers.functions,
+                            hidden: &mut hidden,
+                        };
+                        if scan.statement(stmt, &mut |i, _| writes.push(i)).is_none() {
+                            return false;
+                        }
+                    }
+                    writes.iter().all(|&slot| !observer.observed(slot))
+                });
+                reusable && hidden_disjoint(&body[group.range.clone()], &hidden)
             })
             .collect();
         #[cfg(target_endian = "little")]
@@ -1597,7 +1610,65 @@ fn kernel_call(
     true
 }
 
+// The dependency index already watches a local call's private slots
+// and excludes observed slots. A component can retire the pending bits
+// of those calls only if each invocation overwrites its result before
+// using it, and no other statement uses the slots as ordinary signals.
+fn hidden_disjoint(stmts: &[Stmt], slots: &[usize]) -> bool {
+    slots.is_empty()
+        || stmts.iter().all(|s| {
+            let mut reads = false;
+            let mut writes = false;
+            s.visit(&mut |i| reads |= slots.contains(&i), &mut |i| {
+                writes |= slots.contains(&i)
+            });
+            !reads && !writes
+        })
+}
+
+fn feedback_call(
+    functions: &HashMap<usize, Function>,
+    call: &Invocation,
+    hidden: &mut Vec<usize>,
+) -> bool {
+    let Some(f) = functions.get(&call.function) else {
+        return false;
+    };
+    let Some(result) = f.result else {
+        return false;
+    };
+    if !call.references.is_empty()
+        || !call.outputs.is_empty()
+        || call.arguments.len() != call.parameters.len()
+        || call.parameters.contains(&result)
+        || !matches!(f.body.first(),Some(FunctionStep::Execute(Stmt::Assign(i,_))) if *i==result)
+    {
+        return false;
+    }
+    for step in &f.body {
+        if !local_step(step) {
+            return false;
+        }
+        let mut inputs = true;
+        let mut outputs = true;
+        step.accesses(
+            &mut |x| inputs &= matches!(x,Input::Signal(i) if call.parameters.contains(&i)),
+            &mut |i| outputs &= i == result,
+        );
+        if !inputs || !outputs {
+            return false;
+        }
+    }
+    hidden.extend_from_slice(&call.parameters);
+    hidden.push(result);
+    true
+}
+
 enum Scan<'a> {
+    Feedback {
+        functions: &'a HashMap<usize, Function>,
+        hidden: &'a mut Vec<usize>,
+    },
     Kernel {
         functions: Option<&'a HashMap<usize, Function>>,
         implicit: &'a mut Vec<usize>,
@@ -1675,6 +1746,7 @@ impl Scan<'_> {
             }
             Op::Invoke(call) => {
                 let private = match self {
+                    Self::Feedback { functions, hidden } => feedback_call(functions, call, hidden),
                     Self::Kernel {
                         functions: Some(functions),
                         implicit,
@@ -1785,7 +1857,10 @@ impl Scan<'_> {
                 self.visit(inner, writes, repeated)?
             }
             Stmt::Blocking(inner)
-                if matches!(self, Self::Comb | Self::Outputs | Self::Driver { .. }) =>
+                if matches!(
+                    self,
+                    Self::Comb | Self::Feedback { .. } | Self::Outputs | Self::Driver { .. }
+                ) =>
             {
                 self.visit(inner, writes, repeated)?
             }
@@ -2328,6 +2403,88 @@ mod tests {
             assert_eq!(sim.get(q), value.into());
             sim.restore(&saved).unwrap();
         }
+    }
+
+    #[test]
+    fn cached_feedback_calls_cannot_carry_static_state_between_activations() {
+        let read = |i| Expr {
+            width: 2,
+            signed: false,
+            op: Op::Read(i),
+        };
+        let call = Invocation {
+            function: 7,
+            parameters: vec![8],
+            arguments: vec![read(2)],
+            references: vec![],
+            outputs: vec![],
+            dependencies: vec![],
+        };
+        let stmt = Stmt::Assign(
+            3,
+            Expr {
+                width: 2,
+                signed: false,
+                op: Op::Invoke(Box::new(call.clone())),
+            },
+        );
+        let assign = |i, j| FunctionStep::Execute(Stmt::Assign(i, read(j)));
+        let store = |i| {
+            FunctionStep::Execute(Stmt::Store(
+                7,
+                Expr {
+                    width: 32,
+                    signed: false,
+                    op: Op::Const(0u8.into(), 0u8.into()),
+                },
+                1,
+                Expr {
+                    width: 1,
+                    signed: false,
+                    op: Op::Select(Box::new(read(i)), 0),
+                },
+            ))
+        };
+        let scan = |body| {
+            let mut functions = HashMap::default();
+            functions.insert(
+                7,
+                Function {
+                    locals: vec![],
+                    result: Some(7),
+                    body,
+                },
+            );
+            let mut hidden = Vec::new();
+            let mut outputs = Vec::new();
+            Scan::Feedback {
+                functions: &functions,
+                hidden: &mut hidden,
+            }
+            .statement(&stmt, &mut |i, _| outputs.push(i))?;
+            Some((outputs, hidden))
+        };
+        assert_eq!(
+            scan(vec![assign(7, 8), store(8)]),
+            Some((vec![3], vec![8, 7]))
+        );
+        // A partial write alone can retain a previous result. Reads of
+        // static data and writes outside the result are not reusable.
+        for body in [
+            vec![store(8)],
+            vec![assign(7, 7)],
+            vec![assign(7, 9)],
+            vec![assign(7, 8), assign(9, 8)],
+            vec![assign(7, 8), store(7)],
+        ] {
+            assert!(scan(body).is_none());
+        }
+        assert!(hidden_disjoint(std::slice::from_ref(&stmt), &[8, 7]));
+        assert!(!hidden_disjoint(
+            &[stmt.clone(), Stmt::Assign(4, read(7))],
+            &[8, 7]
+        ));
+        assert!(!hidden_disjoint(&[stmt, Stmt::Assign(8, read(4))], &[8, 7]));
     }
 
     #[test]
