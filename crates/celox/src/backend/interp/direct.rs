@@ -23,7 +23,7 @@ mod vector;
 use loops::Flow;
 
 use super::*;
-use crate::ir::{FrontendLookup, InstancePath, RuntimeDesign, RuntimeProgram, SourceAddr};
+use crate::ir::{FrontendLookup, InstancePath, RuntimeDesign, RuntimeProgram};
 use celox_design::{
     BinaryOp, ElaboratedDesign, InitialStateValue, InstanceId, ModuleId, ProcessSlots,
     ProcessStatus, RuntimeEventKind, RuntimeSchema, StateObjectId, UnaryOp, VarAtomBase,
@@ -614,8 +614,6 @@ impl InterpBackend {
                 .insert(InstancePath(instance.path), owner);
             lookup.instance_module.insert(owner, module);
             lookup.module_names.insert(module, instance.name);
-            lookup.module_var_path_index.entry(module).or_default();
-            lookup.module_variables.entry(module).or_default();
             addresses.extend((instance.first..end).map(|index| AbsoluteAddr {
                 instance_id: owner,
                 var_id: StateObjectId((index - instance.first) as u32),
@@ -623,32 +621,7 @@ impl InterpBackend {
         }
         let addr = |index: usize| addresses[index];
         plan.populate_edges(&mut design.events, addr);
-        for (i, info) in plan.variables.into_iter().enumerate() {
-            let address = addr(i);
-            let instance_id = address.instance_id;
-            let module = lookup.instance_module[&instance_id];
-            let paths = lookup.module_var_path_index.get_mut(&module).unwrap();
-            let vars = lookup.module_variables.get_mut(&module).unwrap();
-            // An import is an analyzer placeholder. The owning instance
-            // supplies the sole state object and its public source path.
-            if plan.bindings.contains_key(&i) {
-                continue;
-            }
-            design.state_objects.insert(address, info.metadata.clone());
-            lookup.source_to_state.insert(
-                SourceAddr {
-                    instance_id,
-                    var_id: info.id,
-                },
-                address,
-            );
-            paths
-                .entry(info.path.clone())
-                .and_modify(|id| *id = None)
-                .or_insert(Some(info.id));
-            vars.insert(info.id, info);
-        }
-        for (alias, owner) in plan.bindings {
+        for (&alias, &owner) in &plan.bindings {
             addresses[alias] = addresses[owner];
         }
         let addr = |index: usize| addresses[index];
@@ -685,6 +658,17 @@ impl InterpBackend {
             .into_iter()
             .map(|(r, c)| (addr(r), addr(c)))
             .collect();
+        // An import is a placeholder. Only its owning instance has a
+        // state object and publishes a source path.
+        let variables = plan
+            .variables
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| !plan.bindings.contains_key(i))
+            .map(|(i, info)| (addr(i), info));
+        let mut design = RuntimeDesign::from_direct(design, lookup, variables)
+            .map_err(|err| crate::CodegenError::message(err.to_string()))?;
+        drop(plan.bindings);
         let mut handles = HashMap::default();
         let mut domains = Vec::new();
         let mut schema = RuntimeSchema {
@@ -810,8 +794,6 @@ impl InterpBackend {
                 }
             }
         }
-        let mut design = RuntimeDesign::from_projection(design, lookup)
-            .map_err(|err| crate::CodegenError::message(err.to_string()))?;
         rtl_accesses.extend(schema.rtl_writes.iter().map(|atom| atom.id));
 
         for (process, p) in plan.processes.iter().enumerate() {
