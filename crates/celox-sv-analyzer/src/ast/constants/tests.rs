@@ -37,6 +37,68 @@ fn environment(count: usize) -> ConstEnv {
 }
 
 #[test]
+fn substitution_keeps_operand_storage_and_updates_constant_bounds() {
+    let source = crate::source_tree::SourceTree::empty();
+    let tree = AnalysisContext::unspecialized(&source);
+    let mut session = Session::default();
+    let env = environment(8);
+    let values = HashMap::from_iter([
+        ("W".into(), Expr::Literal("4'd2".into())),
+        ("N".into(), Expr::Ident("Q".into())),
+    ]);
+    let base = Box::new(Expr::Ident("N".into()));
+    let original_base = std::ptr::from_ref(&*base);
+    let mut parts = Vec::with_capacity(32);
+    parts.push(Expr::Select {
+        expr: base,
+        msb: ConstExpr::Ident("W".into()),
+        lsb: ConstExpr::Ident("Q".into()),
+        signed: true,
+    });
+    parts.push(Expr::Call {
+        callee: Callee::Subroutine("f".into()),
+        args: vec![None, Some(Expr::Ident("W".into()))],
+        arg_order: vec![1, 0],
+    });
+    let buffer = parts.as_ptr();
+    let capacity = parts.capacity();
+    let expr = Expr::RepeatConcat {
+        count: ConstExpr::Ident("W".into()),
+        parts,
+    };
+    let result =
+        substitute_expr_constants_with_parameter_literals(&tree, &mut session, expr, &env, &values);
+    let Expr::RepeatConcat { count, parts } = result else {
+        panic!()
+    };
+    assert_eq!(count, ConstExpr::Literal("4'd2".into()));
+    let Expr::Select {
+        expr,
+        msb,
+        lsb,
+        signed: true,
+    } = &parts[0]
+    else {
+        panic!()
+    };
+    // A replacement is not recursively expanded in this pass.
+    assert_eq!(**expr, Expr::Ident("Q".into()));
+    assert_eq!(*msb, ConstExpr::Literal("4'd2".into()));
+    assert_eq!(*lsb, ConstExpr::Literal("9".into()));
+    let Expr::Call {
+        args, arg_order, ..
+    } = &parts[1]
+    else {
+        panic!()
+    };
+    assert_eq!(args, &[None, Some(Expr::Literal("4'd2".into()))]);
+    assert_eq!(arg_order, &[1, 0]);
+    assert_eq!(original_base, std::ptr::from_ref(&**expr));
+    assert_eq!(buffer, parts.as_ptr());
+    assert_eq!(parts.capacity(), capacity);
+}
+
+#[test]
 fn casts_read_only_the_types_their_operands_use() {
     let source = crate::source_tree::SourceTree::empty();
     let tree = AnalysisContext::unspecialized(&source);
