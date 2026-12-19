@@ -186,6 +186,7 @@ impl<'a> TokenSlice<'a> {
         self.len() == 0
     }
 
+    #[inline]
     pub fn get(self, index: usize) -> Option<TokenView<'a>> {
         match self.0 {
             Storage::Owned(tokens) => tokens.get(index).map(Token::view),
@@ -213,6 +214,7 @@ impl<'a> TokenSlice<'a> {
         self.get(self.len().checked_sub(1)?)
     }
 
+    #[inline]
     pub fn at(self, index: usize) -> TokenView<'a> {
         self.get(index).expect("token index in syntax node")
     }
