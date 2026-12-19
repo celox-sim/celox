@@ -351,7 +351,15 @@ half the remaining work and the common deadline.
 
 The general path builds a reduced ordered binary decision diagram from the
 bit-blasted circuit. It groups independent operands and reclaims
-intermediate nodes after their last use. Eliminating a hidden decision takes the union of its
+intermediate nodes after their last use. If the node or cache limit is reached
+on a circuit with 16 to 256 input bits and a node budget of at least 8,192,
+Aplite retries within the remaining work and time. As the live diagram
+grows it moves bits through adjacent levels and keeps the smallest order
+found during each sweep. For example, a mask applied to a reversed bus couples
+bits at opposite ends of the two words. Keeping each group together
+reduces the number of partial decisions the diagram must remember.
+
+Eliminating a hidden decision takes the union of its
 two branches, so overlapping witnesses count once. Each remaining decision
 splits the projected tuples into disjoint low and high sets. Each skipped
 free bit doubles their count. Arbitrary-precision counts assign exactly one
