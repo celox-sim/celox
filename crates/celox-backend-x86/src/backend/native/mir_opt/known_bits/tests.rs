@@ -535,6 +535,37 @@ fn demanded_bits_reach_a_fixed_point_through_loop_phis() {
 }
 
 #[test]
+fn descending_index_retains_its_address_width() {
+    for width in [1, 10, 16, 31, 32, 63] {
+        let count = 1u64 << width;
+        let last = KnownBits::constant(count - 1);
+        let index = KnownBits::default().truncate(count - 1);
+        let facts = [last, index];
+        let dst = VReg(2);
+        let lhs = VReg(0);
+        let rhs = VReg(1);
+        for (inst, mask) in [
+            (MInst::Sub { dst, lhs, rhs }, u64::MAX),
+            (MInst::Sub32 { dst, lhs, rhs }, u64::from(u32::MAX)),
+        ] {
+            let offset = instruction_bits(&inst, &facts);
+            assert_eq!(offset, index.truncate(mask));
+            let in_range = |offset: KnownBits| {
+                offset
+                    .compare(KnownBits::constant(count), CmpKind::LtU)
+                    .truth()
+            };
+            assert_eq!(in_range(offset), Some(true));
+            if count <= mask {
+                // The next index would wrap. The guard must stay in this case.
+                let wider = index.join(KnownBits::constant(count));
+                assert_eq!(in_range(instruction_bits(&inst, &[last, wider])), None);
+            }
+        }
+    }
+}
+
+#[test]
 fn arithmetic_facts_cover_all_concrete_inputs_including_wrapping() {
     // Exhaust every four-bit abstract input (zero, one, or unknown per
     // bit). Move it across the 32/64-bit boundaries and exercise carries
@@ -566,7 +597,7 @@ fn arithmetic_facts_cover_all_concrete_inputs_including_wrapping() {
             for (left, left_values) in &inputs {
                 for (right, right_values) in &inputs {
                     let sum = left.add(*right);
-                    let difference = left.add(right.not()).add(KnownBits::constant(1));
+                    let difference = left.sub(*right);
                     let product = left.mul(*right);
                     for &a in left_values {
                         for &b in right_values {
