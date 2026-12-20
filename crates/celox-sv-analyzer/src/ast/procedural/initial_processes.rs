@@ -481,7 +481,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
                     processes.push(InitialProcess {
                         creation_order,
                         site: process_site(
-                            "user-defined primitive",
+                            primitives::SEQUENTIAL_PROCESS,
                             tree.declarations().body_item(item.id).tokens,
                             tree,
                         ),
