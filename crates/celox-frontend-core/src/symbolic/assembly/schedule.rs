@@ -222,7 +222,9 @@ pub fn schedule_symbolic_rtl_reporting_loops(
 
     flattening::refine_cyclic_logic_paths(
         &mut logic.comb_blocks,
-        &design.global_boundaries,
+        // Relocation is complete. Refinement consumes the boundary index
+        // so it can extend the intervals in place and release them here.
+        std::mem::take(&mut design.global_boundaries),
         &design.unpacked_element_widths,
         &mut logic.global_arena,
     )?;

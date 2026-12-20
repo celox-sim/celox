@@ -21,14 +21,13 @@ pub struct FlattenedModule {
 /// on those cycles before refining recovered loop groups and scheduling.
 pub(super) fn refine_cyclic_logic_paths(
     paths: &mut Vec<LogicPath<AbsoluteAddr>>,
-    boundaries: &HashMap<AbsoluteAddr, BTreeSet<usize>>,
+    mut boundaries: HashMap<AbsoluteAddr, BTreeSet<usize>>,
     unpacked_element_widths: &HashMap<AbsoluteAddr, usize>,
     arena: &mut SLTNodeArena<AbsoluteAddr>,
 ) -> Result<(), SLTNodeFactsError> {
-    let mut boundaries = std::borrow::Cow::Borrowed(boundaries);
     loop {
         // Leave other graph errors to the scheduler's normal diagnostics.
-        let Ok(cyclic) = celox_slt::scheduler::cyclic_logic_paths(paths) else {
+        let Ok(mut cyclic) = celox_slt::scheduler::cyclic_logic_paths(paths) else {
             return Ok(());
         };
         if cyclic.is_empty() {
@@ -37,7 +36,6 @@ pub(super) fn refine_cyclic_logic_paths(
         // A projected copy can expose a narrower read of another cyclic
         // writer. Propagate those endpoints before splitting that writer,
         // repeating until the cycle disappears or no path changes.
-        let boundaries = boundaries.to_mut();
         for &index in &cyclic {
             for source in &paths[index].sources {
                 let points = boundaries.entry(source.id).or_default();
@@ -45,24 +43,39 @@ pub(super) fn refine_cyclic_logic_paths(
                 points.insert(source.access.msb + 1);
             }
         }
-        let cyclic: BTreeSet<_> = cyclic.into_iter().collect();
-        let mut refined = Vec::with_capacity(paths.len());
-        for (index, path) in paths.iter().enumerate() {
-            if cyclic.contains(&index) {
-                refined.extend(atomize_logic_paths(
-                    std::slice::from_ref(path),
-                    boundaries,
-                    unpacked_element_widths,
-                    arena,
-                    SourceCoalescing::ExactRanges,
-                )?);
-            } else {
-                refined.push(path.clone());
+        // A few paths may form a cycle in a very large graph. Project
+        // those paths first, then move untouched paths in source order.
+        // At a fixed point we need no second copy of the graph at all.
+        let mut splits = Vec::new();
+        let mut size = paths.len();
+        cyclic.sort_unstable();
+        for index in cyclic {
+            let old = std::slice::from_ref(&paths[index]);
+            let parts = atomize_logic_paths(
+                old,
+                &boundaries,
+                unpacked_element_widths,
+                arena,
+                SourceCoalescing::ExactRanges,
+            )?;
+            if parts != old {
+                size = size - 1 + parts.len();
+                splits.push((index, parts));
             }
         }
-        if refined == *paths {
+        if splits.is_empty() {
             break;
         }
+        let mut refined = Vec::with_capacity(size);
+        let mut previous = std::mem::take(paths).into_iter();
+        let mut cursor = 0;
+        for (index, parts) in splits {
+            refined.extend(previous.by_ref().take(index - cursor));
+            previous.next();
+            refined.extend(parts);
+            cursor = index + 1;
+        }
+        refined.extend(previous);
         *paths = refined;
     }
     refine_cyclic_fold_groups(paths, arena)
@@ -310,12 +323,15 @@ fn atomize_logic_paths(
             continue;
         };
         let element_width = unpacked_element_widths.get(&target_var.id).copied();
-        let mut effective_boundaries = boundaries.get(&target_var.id).cloned().unwrap_or_default();
+        let mut effective_boundaries = boundaries
+            .get(&target_var.id)
+            .map(std::borrow::Cow::Borrowed)
+            .unwrap_or_default();
         if let Some(element_width) = element_width {
             let mut boundary =
                 (target_var.access.lsb / element_width + 1).saturating_mul(element_width);
             while boundary <= target_var.access.msb {
-                effective_boundaries.insert(boundary);
+                effective_boundaries.to_mut().insert(boundary);
                 let Some(next) = boundary.checked_add(element_width) else {
                     break;
                 };
@@ -1180,8 +1196,20 @@ mod tests {
                 SourceCoalescing::SameVariable,
             )
             .unwrap();
-            refine_cyclic_logic_paths(&mut atomized, &boundaries, &element_widths, &mut arena)
-                .unwrap();
+            let mut independent = path(3, input(4, &mut arena), &arena);
+            independent.pre_lower_nodes.push(independent.expr);
+            let allocation = independent.pre_lower_nodes.as_ptr();
+            atomized.push(independent);
+            refine_cyclic_logic_paths(
+                &mut atomized,
+                boundaries.clone(),
+                &element_widths,
+                &mut arena,
+            )
+            .unwrap();
+            let last = atomized.last().unwrap();
+            assert_eq!(last.target.var().unwrap().id, addr(3));
+            assert_eq!(last.pre_lower_nodes.as_ptr(), allocation);
             assert!(
                 celox_slt::scheduler::cyclic_logic_paths(&atomized)
                     .unwrap()
@@ -1213,7 +1241,7 @@ mod tests {
                 SourceCoalescing::SameVariable,
             )
             .unwrap();
-            refine_cyclic_logic_paths(&mut atomized, &boundaries, &element_widths, &mut arena)
+            refine_cyclic_logic_paths(&mut atomized, boundaries, &element_widths, &mut arena)
                 .unwrap();
             assert!(
                 !celox_slt::scheduler::cyclic_logic_paths(&atomized)
@@ -1265,7 +1293,7 @@ mod tests {
             );
             refine_cyclic_logic_paths(
                 &mut paths,
-                &HashMap::default(),
+                HashMap::default(),
                 &HashMap::default(),
                 &mut arena,
             )
@@ -1308,8 +1336,7 @@ mod tests {
             assert_eq!(paths, vec![copy]);
             let before = paths.clone();
             let nodes = arena.len();
-            refine_cyclic_logic_paths(&mut paths, &boundaries, &element_widths, &mut arena)
-                .unwrap();
+            refine_cyclic_logic_paths(&mut paths, boundaries, &element_widths, &mut arena).unwrap();
             assert_eq!(paths, before);
             assert_eq!(arena.len(), nodes);
         }
