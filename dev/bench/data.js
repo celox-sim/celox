@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797799240567,
+  "lastUpdate": 1797800737968,
   "repoUrl": "https://github.com/celox-sim/celox",
   "entries": {
     "Rust Benchmarks": [
@@ -490405,6 +490405,37 @@ window.BENCHMARK_DATA = {
             "name": "heliodor-native-aarch64/heliodor_suite_66_smp_linux_boot_4hart_execution",
             "unit": "ms",
             "value": 9731141.872236
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "mergify[bot]",
+            "email": "37929162+mergify[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "email": "noreply@github.com"
+          },
+          "id": "7052de50fc947a3b963e581db022bce61109d26a",
+          "message": "perf(jit): link compiled combinational drivers into sparse passes (#6376)",
+          "timestamp": "2026-12-19T07:51:12Z",
+          "url": "https://github.com/celox-sim/celox/commit/7052de50fc947a3b963e581db022bce61109d26a"
+        },
+        "date": 1797800737968,
+        "cpu": "Neoverse-V3",
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "heliodor-veryl-cc-aarch64/heliodor_suite_71_linux_boot_compilation",
+            "unit": "ms",
+            "value": 31199.598829
+          },
+          {
+            "name": "heliodor-veryl-cc-aarch64/heliodor_suite_71_linux_boot_execution",
+            "unit": "ms",
+            "value": 83043.62092
           }
         ]
       }
