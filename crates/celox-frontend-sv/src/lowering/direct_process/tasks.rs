@@ -43,8 +43,21 @@ pub(super) fn analyze(
                     features.framed = true
                 }
                 Stmt::SystemTask {
-                    assertion, args, ..
+                    task,
+                    assertion,
+                    args,
+                    ..
                 } => {
+                    // A memory load through a property needs a private owner
+                    // even when the process has no other host calls.
+                    if let Some(position) = task.memory_destination()
+                        && matches!(
+                            args.get(position),
+                            Some(SystemTaskArg::Expr(SourceExpr::Call { .. }))
+                        )
+                    {
+                        features.framed = true;
+                    }
                     features.framed |= args.iter().any(|arg| requests::needs_stage(context, arg));
                     features.deferred |= assertion
                         .as_ref()

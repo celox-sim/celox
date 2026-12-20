@@ -368,6 +368,42 @@ pub(super) fn execute(
     Some(())
 }
 
+/// Commit a load to the same place that supplied its existing contents.
+/// The filename and bounds may change the property or even its owner.
+pub(super) fn load_memory(plan: &mut Plan, process: &mut Process, mut value: Expr) -> Option<()> {
+    use celox_frontend_core::direct::ObjectMethod;
+    let (receiver, operands) = match &mut value.op {
+        Op::ReadSequence(_, args) | Op::ReadMemory(_, args) => args.split_first_mut()?,
+        _ => return None,
+    };
+    match &mut receiver.op {
+        Op::Read(dest) => process.actions.push(Action::Assign(*dest, value)),
+        Op::Object(method, args) => {
+            let ObjectMethod::Load(field) = **method else {
+                return None;
+            };
+            for operand in operands {
+                detached::capture(plan, process, operand)?;
+            }
+            let owner = args.first_mut()?;
+            let (param, read) =
+                host::cell(plan, process, "memory_owner", owner, ValueKind::ObjRef)?;
+            process
+                .actions
+                .push(Action::Assign(param.id, std::mem::replace(owner, read)));
+            let mut store = args.clone();
+            store.insert(1, value);
+            process.actions.push(Action::Execute(DirectStmt::Eval(Expr {
+                width: 32,
+                signed: false,
+                op: Op::Object(Box::new(ObjectMethod::Store(field)), store),
+            })));
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
 pub(super) fn function(
     plan: &mut Plan,
     context: &mut Context<'_>,
