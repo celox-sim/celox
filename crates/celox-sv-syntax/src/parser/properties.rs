@@ -1,6 +1,8 @@
 //! Property specifications and named sequence and property declarations in
 //! the Boolean subset (IEEE 1800-2023 16.8, 16.12), and the substitution of
 //! their instances in the concurrent assertions of a design element.
+mod arguments;
+
 use super::*;
 use fxhash::FxHashMap as HashMap;
 
@@ -953,6 +955,7 @@ impl Parser<'_> {
                 ));
             }
         }
+        let context = self.property_context(items, &names)?;
         if assertions.is_empty() {
             return Ok(());
         }
@@ -967,6 +970,7 @@ impl Parser<'_> {
             else {
                 continue;
             };
+            let property = self.property_arguments(property, &context)?;
             self.resolve_declarations(property, &names, &mut resolved)?;
             let expanded = self.expand_declaration(property, &names, &resolved)?;
             let mut substituted = expanded.body;
@@ -1568,15 +1572,113 @@ impl Parser<'_> {
         }
     }
 
-    /// Clocking events written alike, `@(posedge clk)` twice.
+    /// A property instance can bind different expressions to identically
+    /// written clocks, or the same expression to different names (16.13.1).
     fn same_clock(&self, left: TimingControlId, right: TimingControlId) -> bool {
-        let words = |id: TimingControlId| {
-            self.tokens
-                .range(self.timing_controls[id.0].tokens.range())
-                .filter(|token| !token.is_trivia())
-                .map(|token| token.text)
+        use TimingControlKind::Event;
+        let a = &self.timing_controls[left.0].kind;
+        let b = &self.timing_controls[right.0].kind;
+        match (a, b) {
+            (Event(EventControl::Named(a)), Event(EventControl::Named(b))) => {
+                self.same_clock_expr(*a, *b)
+            }
+            (Event(EventControl::Items(a)), Event(EventControl::Items(b))) => {
+                a.len() == b.len()
+                    && a.iter().zip(b).all(|(a, b)| {
+                        a.edge == b.edge
+                            && self.same_clock_expr(a.expression, b.expression)
+                            && match (a.iff, b.iff) {
+                                (Some(a), Some(b)) => self.same_clock_expr(a, b),
+                                (None, None) => true,
+                                _ => false,
+                            }
+                    })
+            }
+            _ => a == b,
+        }
+    }
+
+    /// Compare the bound trees, including substitutions below an operator
+    /// such as the index in clk[i]. Child IDs and name locations belong to
+    /// separate parses. Walk pairs iteratively like the expression parser.
+    fn same_clock_expr(&self, left: ExprId, right: ExprId) -> bool {
+        let operand = |mut id: ExprId| loop {
+            match self.expressions[id.0].kind {
+                ExprKind::Group(inner) => id = inner,
+                // The self-determined type wrapper inserted for a non-lvalue
+                // property actual is transparent at a clock operand.
+                ExprKind::Cast { target, expression }
+                    if matches!(self.expressions[target.0].kind, ExprKind::Type(ty)
+                        if matches!(self.types[ty.0].kind, DataTypeKind::TypeOf(value)
+                            if value == expression)) =>
+                {
+                    id = expression
+                }
+                _ => break id,
+            }
         };
-        words(left).eq(words(right))
+        let mut pending = vec![(left, right)];
+        let mut children = Vec::new();
+        while let Some((left, right)) = pending.pop() {
+            let (left, right) = (operand(left), operand(right));
+            if left == right {
+                continue;
+            }
+            let a = self.expressions[left.0].kind.map_expressions(|id| {
+                children.push(id);
+                id
+            });
+            let mut ids = children.iter().copied();
+            let b = self.expressions[right.0].kind.map_expressions(|id| {
+                let other = ids.next().unwrap_or(id);
+                pending.push((other, id));
+                other
+            });
+            children.clear();
+            let same = match (&a, &b) {
+                (ExprKind::Name(a), ExprKind::Name(b)) => a.value() == b.value(),
+                (
+                    ExprKind::Member {
+                        name: a,
+                        separator: x,
+                        ..
+                    },
+                    ExprKind::Member {
+                        name: b,
+                        separator: y,
+                        ..
+                    },
+                ) => a.value() == b.value() && x == y,
+                (ExprKind::Select { dimension: a, .. }, ExprKind::Select { dimension: b, .. }) => {
+                    a.kind == b.kind
+                }
+                (ExprKind::Call { arguments: a, .. }, ExprKind::Call { arguments: b, .. })
+                | (
+                    ExprKind::Parameterized { arguments: a, .. },
+                    ExprKind::Parameterized { arguments: b, .. },
+                ) => {
+                    a.len() == b.len()
+                        && a.iter().zip(b).all(|(a, b)| {
+                            a.name.as_ref().map(Name::value) == b.name.as_ref().map(Name::value)
+                                && a.value == b.value
+                        })
+                }
+                (ExprKind::Type(a), ExprKind::Type(b)) => {
+                    let words = |id: TypeId| {
+                        self.tokens
+                            .range(self.types[id.0].tokens.range())
+                            .filter(|token| !token.is_trivia())
+                            .map(|token| token.text)
+                    };
+                    words(*a).eq(words(*b))
+                }
+                _ => a == b,
+            };
+            if !same {
+                return false;
+            }
+        }
+        true
     }
 
     /// A clocked concurrent assertion module item waits for its leading

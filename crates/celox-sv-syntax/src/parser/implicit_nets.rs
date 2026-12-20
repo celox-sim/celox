@@ -16,6 +16,12 @@ const WILDCARD: &str = "*";
 /// The implicit nets of one scope: the unit (`None`) or a generate block.
 type ScopeNets = (Option<BodyItemId>, Vec<(Name, TokenRange)>);
 
+#[derive(Clone, Copy)]
+enum ScopeUse {
+    ImplicitNets,
+    DefaultDisable,
+}
+
 /// What one scope declares and holds, borrowed from the parser.
 #[derive(Default)]
 struct ScopeItems<'p> {
@@ -71,9 +77,7 @@ impl Parser<'_> {
         Ok(())
     }
 
-    /// The undeclared continuous assignment targets of `unit`, by the scope
-    /// (`None` for the unit, or a generate block) that declares them.
-    fn implicit_nets(&self, unit: &Unit) -> Vec<ScopeNets> {
+    fn header_items<'a>(&self, unit: &'a Unit) -> ScopeItems<'a> {
         let mut header = ScopeItems::default();
         for &imports in &unit.imports {
             if self
@@ -98,6 +102,31 @@ impl Parser<'_> {
                 PortKind::NonAnsi(None) | PortKind::Wildcard => {}
             }
         }
+        header
+    }
+
+    /// A default disable condition binds names at its declaration (16.15).
+    /// Reject an inherited expression if moving it would rebind a name.
+    pub(super) fn shadows_disable(
+        &self,
+        items: &[BodyItemId],
+        unit: Option<UnitId>,
+        names: &HashSet<String>,
+    ) -> bool {
+        let body = self.scope_items(items, ScopeUse::DefaultDisable);
+        let header = unit.map(|id| self.header_items(&self.nested_units[id.0]));
+        names.iter().any(|name| {
+            let hides = |scope: &ScopeItems<'_>| {
+                scope.declared.contains(WILDCARD) || self.declares(scope, name)
+            };
+            hides(&body) || header.as_ref().is_some_and(hides)
+        })
+    }
+
+    /// The undeclared continuous assignment targets of `unit`, by the scope
+    /// (`None` for the unit, or a generate block) that declares them.
+    fn implicit_nets(&self, unit: &Unit) -> Vec<ScopeNets> {
+        let header = self.header_items(unit);
         // The names each enclosing scope declares, outermost first, and
         // whether a wildcard import reaches it; a generate block at depth `d`
         // sees `chain[..d]`. Nested scopes are visited depth first from an
@@ -115,7 +144,7 @@ impl Parser<'_> {
                     _ => continue,
                 },
             };
-            let mut scope = self.scope_items(items);
+            let mut scope = self.scope_items(items, ScopeUse::ImplicitNets);
             let wildcard =
                 scope.declared.contains(WILDCARD) || chain.last().is_some_and(|(_, wild)| *wild);
             let mut nets: Vec<(&Name, TokenRange)> = Vec::new();
@@ -153,7 +182,7 @@ impl Parser<'_> {
 
     /// The names the items of one scope declare, its continuous assignments
     /// and its generate blocks.
-    fn scope_items(&self, items: &[BodyItemId]) -> ScopeItems<'_> {
+    fn scope_items(&self, items: &[BodyItemId], purpose: ScopeUse) -> ScopeItems<'_> {
         let mut scope = ScopeItems::default();
         // Items of the scope, and whether each is the body of a generate
         // construct without `begin`/`end`.
@@ -184,17 +213,33 @@ impl Parser<'_> {
                 BodyItemKind::Case { arms, .. } => {
                     work.extend(arms.iter().rev().map(|arm| (arm.body, true)));
                 }
-                BodyItemKind::Loop { variable, body, .. } => {
-                    insert(declared, variable);
-                    work.push((*body, true));
-                }
+                BodyItemKind::Loop { variable, body, .. } => match purpose {
+                    ScopeUse::ImplicitNets => {
+                        insert(declared, variable);
+                        work.push((*body, true));
+                    }
+                    ScopeUse::DefaultDisable => {
+                        // Only the block label belongs to this scope. The
+                        // loop index is checked on entering its body (27.4).
+                        // Direct nesting only joins conditionals (27.5).
+                        if !generate_body
+                            && matches!(self.body_items[body.0].kind, BodyItemKind::Block { .. })
+                        {
+                            work.push((*body, true));
+                        }
+                    }
+                },
                 BodyItemKind::Region(items) => {
                     work.extend(items.iter().rev().map(|&item| (item, generate_body)));
                 }
-                // A generate item without `begin`/`end` is a scope of its
-                // own that this pass does not extend; its names count as
-                // declared, so that it declares no nets elsewhere.
-                _ if generate_body => opaque.push(self.body_items[item.0].tokens),
+                // Even a single generated item has its own scope. Its
+                // names conservatively suppress implicit nets, but cannot
+                // shadow an inherited disable in a sibling item.
+                _ if generate_body => {
+                    if matches!(purpose, ScopeUse::ImplicitNets) {
+                        opaque.push(self.body_items[item.0].tokens);
+                    }
+                }
                 BodyItemKind::Data(id) => match &self.data_declarations[id.0] {
                     DataDeclaration::Variables(variables)
                     | DataDeclaration::Constructed(variables) => {
