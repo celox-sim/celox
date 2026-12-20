@@ -118,13 +118,22 @@ figures describe the selected cases, which favor smaller inputs.
 | Workload | What it tests | Completed |
 | --- | --- | ---: |
 | Bundled constraints | OpenTitan, RISC-V DV and [research CNFs](https://zenodo.org/records/4514919) | 64/64 |
-| SV transactions and instructions | SPI, I²C, JTAG, AXI bursts and RISC-V instruction streams | 24/24 |
+| SV transactions and instructions | SPI, I²C, JTAG, AXI bursts, DMA copies and RISC-V instruction streams | 34/34 |
 | Adversarial SV constraints | Routing, row and column quotas, masked bit reversal and weighted totals | 33/33 |
 | Aggregate constraints | Credit limits, signed ranges and wrapping sums over 4–16 fields | 24/24 |
 | Veryl combinational loop examples | Whether branch conditions along a path can hold together | 13/13 |
 | [SATLIB](https://www.cs.ubc.ca/~hoos/SATLIB/benchm.html) | Random 3-SAT and infeasible formulas | 150/150 |
 | MC 2020–2026 ordinary | Count assignments to all variables | 65/97 |
 | MC 2022–2026 projected | Count distinct values of selected variables | 63/88 |
+
+The DMA cases model [OpenTitan buffer placement](https://github.com/lowRISC/opentitan/blob/b40178a90b2d36a46e62ee21d3e4729b7ee06b67/hw/ip/dma/dv/env/dma_seq_item.sv#L142-L331).
+In `sv_dma_soc`, each 64-bit address lies in a 4 GiB window. The two
+windows have separate random bases. The buffers must stay apart after
+subtracting those bases. Aplite can sample each base and its 32-bit
+offset together, then reconstruct the absolute addresses. Use
+`sv_dma_soc_sizes` to give each of the 130,560 legal length pairs one
+rank regardless of how many addresses work. These queries model the
+hard constraints and omit the sequence's `solve before` ordering.
 
 Some adversarial SV cases vary which fields are sampled. For example,
 reversing 32 data bits and applying a 32-bit mask gives 2⁶⁴ distinct
