@@ -94,10 +94,16 @@ impl Type {
         self.kept_container.declaration()
     }
 
-    /// Whether the container can hold queue element references.
-    pub fn contains_queue(&self) -> bool {
+    /// Whether the container can hold element references.
+    pub fn contains_element_references(&self) -> bool {
         self.container()
-            .is_some_and(|container| container.contains_queue())
+            .is_some_and(|container| container.contains_element_references())
+    }
+
+    /// Whether this type includes a queue.
+    pub fn contains_queue(&self) -> bool {
+        std::iter::successors(Some(self), |ty| ty.container().map(|c| &c.element))
+            .any(|ty| ty.queue_layout().is_some())
     }
 
     /// Layout of a queue variable.

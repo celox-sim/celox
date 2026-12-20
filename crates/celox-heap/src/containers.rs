@@ -22,8 +22,13 @@ use crate::{Fault, Handle, Heap, Root};
 /// stores (the module documentation). `SET_MASK` completes the container
 /// the `SET` before it made.
 pub fn is_container_value_op(code: u64) -> bool {
+    let op = code & 0xff;
+    // Reordering a dynamic array can also update live reference cells.
+    if reorders_dynamic_array(op, Layout(code >> 8)) {
+        return false;
+    }
     matches!(
-        code & 0xff,
+        op,
         NEW..=RSORT
             | PATTERN
             | HANDLE_PATTERN
@@ -40,6 +45,10 @@ pub fn is_container_value_op(code: u64) -> bool {
             | SWAP_NEXT
             | FILL_NULL
     )
+}
+
+fn reorders_dynamic_array(op: u64, layout: Layout) -> bool {
+    layout.kind() == 0 && matches!(op, REVERSE | SORT | RSORT | SHUFFLE | SWAP_NEXT)
 }
 
 pub const NEW: u64 = 80;
@@ -132,15 +141,15 @@ pub const SIZED: u64 = 140;
 pub const BIT_SIZE: u64 = 177;
 /// Capture the element at index b in a live reference cell, returning its handle.
 pub const REF_CELL: u64 = 180;
-/// Attach reference cell c to index b of queue a.
+/// Attach reference cell c to index b of sequence a.
 pub const REF_ATTACH: u64 = 181;
-/// The position of cell b in queue a, or all ones for a detached reference.
+/// The position of cell b in sequence a, or all ones for a detached reference.
 pub const REF_INDEX: u64 = 182;
 /// Copy the updated element at b to its live cell, if any.
 pub const REF_REFRESH: u64 = 183;
-/// Project a queue with reference bookkeeping onto its ordinary value.
+/// Project a sequence with reference bookkeeping onto its ordinary value.
 pub const REF_VALUE: u64 = 184;
-/// Exchange the elements at index b and b + 1, carrying their references.
+/// Exchange the elements at index b and b + 1, carrying references in queues.
 pub const SWAP_NEXT: u64 = 185;
 pub const STRING_BITS: u64 = u64::MAX;
 
@@ -430,7 +439,7 @@ pub(crate) struct Container {
     #[serde(default)]
     default: Option<Element>,
     pub(crate) contents: Contents,
-    /// Allocated only for queues whose element has been passed by reference.
+    /// Allocated only for queues and dynamic arrays with element references.
     #[serde(default)]
     references: Option<Arc<std::collections::BTreeMap<usize, Handle>>>,
 }
@@ -1404,6 +1413,16 @@ impl Heap {
         }
     }
 
+    /// Update the live cell of an element after a write or reordering.
+    fn refresh_reference(&mut self, layout: Layout, cell: Handle, element: Element) {
+        let element = layout.cell_planes(element);
+        let bytes = layout.width().div_ceil(8) as usize;
+        let mut planes = [0; 16];
+        planes[..bytes].copy_from_slice(&element.value.to_le_bytes()[..bytes]);
+        planes[bytes..2 * bytes].copy_from_slice(&element.mask.to_le_bytes()[..bytes]);
+        self.write(cell, 0, &planes[..2 * bytes]);
+    }
+
     /// Execute a container helper. Indices have already undergone language
     /// conversion; invalid four-state indices use an out-of-range sentinel.
     pub(crate) fn container_call(
@@ -1564,12 +1583,7 @@ impl Heap {
                     .and_then(|refs| refs.get(&(b as usize)))
                     .copied()
                 {
-                    let element = layout.cell_planes(get());
-                    let bytes = layout.width().div_ceil(8) as usize;
-                    let mut planes = [0; 16];
-                    planes[..bytes].copy_from_slice(&element.value.to_le_bytes()[..bytes]);
-                    planes[bytes..2 * bytes].copy_from_slice(&element.mask.to_le_bytes()[..bytes]);
-                    self.write(cell, 0, &planes[..2 * bytes]);
+                    self.refresh_reference(layout, cell, get());
                 }
                 return a;
             }
@@ -1841,6 +1855,14 @@ impl Heap {
                 let Ok(index) = usize::try_from(b) else {
                     return a;
                 };
+                // Ordering methods do not resize the array (IEEE 1800-2023
+                // 7.5.1, 7.12.2, 13.5.2). Keep references to dynamic array
+                // positions out of the remapping of queue elements (7.10.3).
+                let positions = if reorders_dynamic_array(op, layout) {
+                    result.references.take()
+                } else {
+                    None
+                };
                 match op {
                     SWAP_NEXT => {
                         if index >= v.len().saturating_sub(1) {
@@ -2005,6 +2027,18 @@ impl Heap {
                     }
                     _ => return a,
                 }
+                if let Some(cells) = positions {
+                    // A projected sort issues one swap at a time.
+                    let changed = if op == SWAP_NEXT {
+                        index..index + 2
+                    } else {
+                        0..v.len()
+                    };
+                    for (&i, &cell) in cells.range(changed) {
+                        self.refresh_reference(layout, cell, v[i]);
+                    }
+                    result.references = Some(cells);
+                }
             }
             Contents::Associative(v) => match op {
                 SET => {
@@ -2040,6 +2074,26 @@ mod tests {
     fn call(heap: &mut Heap, op: u64, p: u64, a: u64, b: u64, c: u64) -> u64 {
         heap.call(encode(op, p), a, b, c)
     }
+    #[test]
+    fn dynamic_array_reordering_refreshes_both_planes_at_the_captured_index() {
+        let mut heap = Heap::new();
+        let p = parameter(8, false, 0, 0, 0, false, false, false);
+        let queue = parameter(8, false, 0, 1, 0, false, false, false);
+        for op in [REVERSE, SORT, RSORT, SHUFFLE, SWAP_NEXT] {
+            assert!(!is_container_value_op(encode(op, p)));
+            assert!(is_container_value_op(encode(op, queue)));
+        }
+        let array = call(&mut heap, NEW, p, 2, 0, 0);
+        let array = call(&mut heap, SET, p, array, 1, 0xaa);
+        let array = call(&mut heap, SET_MASK, p, array, 1, 0xc3);
+        let cell = call(&mut heap, REF_CELL, p, array, 0, 0);
+        let array = call(&mut heap, REF_ATTACH, p, array, 0, cell);
+        let reversed = call(&mut heap, REVERSE, p, array, 0, 0);
+        assert_eq!(call(&mut heap, REF_INDEX, p, reversed, cell, 0), 0);
+        // Four-state fields hold the complements of the value and mask.
+        assert_eq!(heap.load(cell as Handle, 0, 2), 0x3c55);
+    }
+
     #[test]
     fn captured_cells_follow_sort_shuffle_and_bounded_queue_operations() {
         let mut heap = Heap::new();
