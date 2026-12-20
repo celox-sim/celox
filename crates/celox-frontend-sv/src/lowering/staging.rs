@@ -134,7 +134,6 @@ pub(super) struct ScheduledModule {
     guards: Vec<CombGuard>,
     edge_streams: Vec<(ProcessId, Streams)>,
     histories: HashMap<HistoryId, SourceVarId>,
-    end: SourceVarId,
     kernels: Vec<KernelOrigin>,
     drivers: HashSet<ProcessId>,
 }
@@ -150,7 +149,6 @@ impl ScheduledModule {
             .collect();
         Self {
             guards,
-            end: module.declaration_end,
             histories: histories(&module.variables),
             edge_streams: std::mem::take(&mut module.edge_streams),
             kernels: std::mem::take(&mut module.kernels),
@@ -171,11 +169,48 @@ struct ModuleLayout {
 pub(super) struct Identities {
     instances: Vec<ModuleId>,
     modules: HashMap<ModuleId, ModuleLayout>,
+    sources: HashMap<ModuleId, Declarations>,
     pub procedures: Vec<Option<ProcedureId>>,
 }
 
+/// A resolved interconnect can give one module body several sets of
+/// port types. They share declaration IDs, but each has its own kernels.
+pub(super) struct Recording<'a> {
+    identities: &'a mut Identities,
+    body: ModuleId,
+    module: ModuleId,
+}
+
+impl<'a> Recording<'a> {
+    pub fn declare(
+        &mut self,
+        create: impl FnOnce() -> Option<Declarations>,
+    ) -> Option<Declarations> {
+        use std::collections::hash_map::Entry;
+        let source = match self.identities.sources.entry(self.body) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => e.insert(create()?),
+        };
+        Some(source.clone())
+    }
+
+    pub fn finish(self, context: &mut direct::Context<'_>, plan: &Plan) -> &'a mut Identities {
+        let end = self.identities.sources[&self.body].next_id;
+        self.identities.record(self.module, end, context, plan);
+        self.identities
+    }
+}
+
 impl Identities {
-    pub fn record(
+    pub fn recording(&mut self, body: ModuleId, module: ModuleId) -> Recording<'_> {
+        Recording {
+            identities: self,
+            body,
+            module,
+        }
+    }
+
+    fn record(
         &mut self,
         id: ModuleId,
         end: SourceVarId,
@@ -206,6 +241,12 @@ impl Identities {
             }
         });
         self.instance(id);
+    }
+
+    pub fn declarations(&self, body: ModuleId) -> Result<&Declarations, sv::AnalyzerError> {
+        self.sources.get(&body).ok_or_else(|| {
+            sv::AnalyzerError::Unsupported(format!("missing source declarations for {body:?}"))
+        })
     }
 
     pub fn instance(&mut self, id: ModuleId) {
@@ -247,15 +288,13 @@ impl Identities {
                 sv::AnalyzerError::Unsupported(format!("missing scheduled module {id:?}"))
             })?;
             let direct = &self.modules[id];
-            if lookup.instance_module.get(&instance) != Some(id) || direct.end != scheduled.end {
+            if lookup.instance_module.get(&instance) != Some(id) {
                 return Err(sv::AnalyzerError::Unsupported(format!(
-                    "different declaration scopes at {instance:?}: {id:?} vs {:?}, {:?} vs {:?}",
-                    lookup.instance_module.get(&instance),
-                    direct.end,
-                    scheduled.end
+                    "different modules at {instance:?}: {id:?} vs {:?}",
+                    lookup.instance_module.get(&instance)
                 )));
             }
-            declarations.push(scheduled.end);
+            declarations.push(direct.end);
             let address = |var_id| celox_frontend_core::SourceAddr {
                 instance_id: instance,
                 var_id,
@@ -414,9 +453,9 @@ mod tests {
     }
 
     fn compile(stages: &mut Stages) -> Result<Option<Lowered<ScheduledRtlOutput>>, FrontendError> {
-        elaborate_sources_with_tiering(
-            &[(
-                r#"
+        compile_source(
+            stages,
+            r#"
                 `timescale 1ns/1ps
                 module Tick;
                     logic clk, flag;
@@ -431,8 +470,15 @@ mod tests {
                     Tick a();
                     initial #100 $finish;
                 endmodule"#,
-                Path::new("tick.sv"),
-            )],
+        )
+    }
+
+    fn compile_source(
+        stages: &mut Stages,
+        source: &str,
+    ) -> Result<Option<Lowered<ScheduledRtlOutput>>, FrontendError> {
+        elaborate_sources_with_tiering(
+            &[(source, Path::new("tick.sv"))],
             "Top",
             &[],
             &[],
@@ -472,6 +518,104 @@ mod tests {
             assert!(link.entries.iter().any(Option::is_some), "{link:?}");
             assert!(link.entries.iter().flatten().all(|s| s.pc != 0));
         }
+    }
+
+    #[test]
+    fn interconnect_clones_use_one_declaration_table_per_body() {
+        let mut ids = Identities::default();
+        let body = ModuleId(2);
+        let mut original = ids
+            .recording(body, body)
+            .declare(|| {
+                Some(Declarations {
+                    package_variables: Vec::new(),
+                    next_id: SourceVarId(7),
+                    variables: HashMap::default(),
+                    name_to_id: Default::default(),
+                    port_order: vec![SourceVarId(5), SourceVarId(0)],
+                    initial_memory_values: Vec::new(),
+                })
+            })
+            .unwrap();
+        // Private slots and port fixups must not leak into another
+        // specialization or into the scheduled lowering of the same body.
+        original.next_id.0 += 1;
+        original.port_order.clear();
+        let other = ids
+            .recording(body, ModuleId(8))
+            .declare(|| panic!("redeclared"))
+            .unwrap();
+        let source = ids.declarations(body).unwrap();
+        assert_eq!(source.next_id, SourceVarId(7));
+        assert_eq!(source.port_order, [SourceVarId(5), SourceVarId(0)]);
+        assert_eq!(other.port_order, source.port_order);
+        assert_eq!(other.next_id, source.next_id);
+    }
+
+    #[test]
+    fn nested_modules_and_package_storage_keep_their_source_ids() {
+        let mut stages = Stages::default();
+        let scheduled = compile_source(
+            &mut stages,
+            r#"
+            package P;
+                int count = 3;
+            endpackage
+            module Leaf;
+                logic [7:0] count;
+                initial begin
+                    int extra;
+                    extra = P::count;
+                    #1 count = extra + P::count;
+                end
+            endmodule
+            module Pair;
+                Leaf a();
+                Leaf b();
+            endmodule
+            module Top;
+                Pair a();
+                Pair b();
+                initial #5 $finish;
+            endmodule
+        "#,
+        )
+        .unwrap()
+        .unwrap()
+        .scheduled();
+        let lookup = scheduled.scheduled.frontend_lookup;
+        let (plan, _) = stages.direct.unwrap();
+        let binding = stages.scheduled.unwrap();
+        assert_eq!(lookup.package_instances.len(), 1);
+        assert_eq!(binding.declarations.len(), 8);
+        let mut imports = 0;
+        let mut compared = 0;
+        for (i, &end) in binding.declarations.iter().enumerate() {
+            let first = if i == 0 {
+                0
+            } else {
+                plan.instances[i - 1].first
+            };
+            let module = lookup.instance_module[&InstanceId(i)];
+            let native = &lookup.module_variables[&module];
+            for id in 0..end.0 {
+                let direct = &plan.variables[first + id as usize];
+                assert_eq!(direct.id, SourceVarId(id));
+                // Imported aliases point at the one package instance.
+                // Only its owning module has storage in the native lookup.
+                if direct.path == ["P::count"] {
+                    assert!(!native.contains_key(&direct.id));
+                    imports += 1;
+                    continue;
+                }
+                let var = &native[&direct.id];
+                assert_eq!(direct.path, var.path);
+                assert_eq!(direct.width, var.width);
+                compared += 1;
+            }
+        }
+        assert_eq!(imports, 4);
+        assert_eq!(compared, 9);
     }
 
     #[test]
