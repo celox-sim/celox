@@ -1,0 +1,1 @@
+Integrate #6498 before landing. The new clocked continuous history must use its declared identity and retain its initial sampled source. Test simultaneous procedural and continuous histories through a forced native switch.
