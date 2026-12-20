@@ -381,6 +381,7 @@ fn sort_impl<Addr: Clone + Eq + Ord + Hash + Debug + Copy + Display, E>(
     mut ff: Option<&mut dyn ClockFfLowering<Addr, Error = E>>,
     grouping: CombGrouping<Addr>,
     unit_limits: UnitLimits,
+    loop_members: Option<&mut Vec<VarAtomBase<Addr>>>,
 ) -> Result<ScheduleResult<Addr>, ClockSortError<Addr, E>> {
     let mut prepared = prepare_schedule(
         input,
@@ -534,12 +535,19 @@ fn sort_impl<Addr: Clone + Eq + Ord + Hash + Debug + Copy + Display, E>(
                 lowering.begin_partition(*flags, partition, &plan.partitions[partition]);
             }
         }
-        lowering.lower(
+        if let Err(error) = lowering.lower(
             work,
             ff.as_deref_mut(),
             &mut runtime_errors,
             &mut next_runtime_error_code,
-        )?;
+        ) {
+            if let ClockSortError::Scheduler(SchedulerError::CombinationalLoop { .. }) = &error
+                && let Some(members) = loop_members
+            {
+                context.collect_loop_members(&prepared.scheduled_work[index..], members);
+            }
+            return Err(error);
+        }
     }
     if let Some((plan, flags)) = &plan
         && let Some(last) = plan.partitions.last()
@@ -642,6 +650,38 @@ pub fn sort_with_unpacked_element_widths<Addr: Clone + Eq + Ord + Hash + Debug +
         first_runtime_error_code,
         grouping,
         UnitLimits::DEFAULT,
+        None,
+    )
+}
+
+/// Like [`sort_with_unpacked_element_widths`]. On a combinational loop
+/// error, append the targets of every rejected component in scheduling
+/// order. The diagnostic still describes only the first one. Frontends
+/// can then reclassify participating processes in a single retry.
+pub fn sort_with_loop_members<Addr: Clone + Eq + Ord + Hash + Debug + Copy + Display>(
+    input: Vec<LogicPath<Addr>>,
+    arena: &SLTNodeArena<Addr>,
+    ignored_loops: &HashSet<(Addr, Addr)>,
+    true_loops: &HashMap<(Addr, Addr), usize>,
+    four_state: bool,
+    var_widths: &HashMap<Addr, usize>,
+    unpacked_element_widths: &HashMap<Addr, usize>,
+    first_runtime_error_code: i64,
+    grouping: impl Into<CombGrouping<Addr>>,
+    loop_members: &mut Vec<VarAtomBase<Addr>>,
+) -> Result<ScheduleResult<Addr>, SchedulerError<Addr>> {
+    sort_with_unit_limits(
+        input,
+        arena,
+        ignored_loops,
+        true_loops,
+        four_state,
+        var_widths,
+        unpacked_element_widths,
+        first_runtime_error_code,
+        grouping,
+        UnitLimits::DEFAULT,
+        Some(loop_members),
     )
 }
 
@@ -657,6 +697,7 @@ fn sort_with_unit_limits<Addr: Clone + Eq + Ord + Hash + Debug + Copy + Display>
     first_runtime_error_code: i64,
     grouping: impl Into<CombGrouping<Addr>>,
     unit_limits: UnitLimits,
+    loop_members: Option<&mut Vec<VarAtomBase<Addr>>>,
 ) -> Result<ScheduleResult<Addr>, SchedulerError<Addr>> {
     match sort_impl::<Addr, std::convert::Infallible>(
         input,
@@ -670,6 +711,7 @@ fn sort_with_unit_limits<Addr: Clone + Eq + Ord + Hash + Debug + Copy + Display>
         None,
         grouping.into(),
         unit_limits,
+        loop_members,
     ) {
         Ok(result) => Ok(result),
         Err(ClockSortError::Scheduler(error)) => Err(error),
@@ -702,6 +744,7 @@ pub fn sort_clock<Addr: Clone + Eq + Ord + Hash + Debug + Copy + Display, E>(
         Some(ff),
         CombGrouping::Whole,
         UnitLimits::DEFAULT,
+        None,
     )
 }
 

@@ -15,6 +15,82 @@ use celox_design::{BinaryOp, BitAccess, VarAtomBase};
 use celox_sir::{SIRBuilder, SIRInstruction, SIROffset, SIRTerminator};
 
 #[test]
+fn rejected_loop_members_include_disjoint_components_and_preserve_the_first_error() {
+    use super::{
+        CombGrouping, SchedulerError, sort_with_loop_members, sort_with_unpacked_element_widths,
+    };
+
+    let mut arena = SLTNodeArena::new();
+    let paths: Vec<_> = [
+        (1, 2),
+        (2, 1),
+        (3, 3),
+        (4, 5),
+        (5, 4),
+        (6, 7),
+        (7, 6),
+        (8, 1),
+        (9, 10),
+        (10, 9),
+    ]
+    .into_iter()
+    .map(|(dst, src)| simple_path(&mut arena, dst, Some(src)))
+    .collect();
+    let widths = (1..=10).map(|i| (i, 8)).collect();
+    let ignored = [(4, 5)].into_iter().collect();
+    let bounded = [((6, 7), 4)].into_iter().collect();
+    for four_state in [false, true] {
+        let diagnostic = |error| {
+            let SchedulerError::CombinationalLoop { blocks } = error else {
+                panic!("expected a loop diagnostic");
+            };
+            blocks
+                .into_iter()
+                .map(|block: LogicPath<u32>| block.target.var().unwrap().id)
+                .collect::<Vec<_>>()
+        };
+        let first = diagnostic(
+            sort_with_unpacked_element_widths(
+                paths.clone(),
+                &arena,
+                &ignored,
+                &bounded,
+                four_state,
+                &widths,
+                &HashMap::default(),
+                0,
+                CombGrouping::Whole,
+            )
+            .err()
+            .unwrap(),
+        );
+        let mut members = Vec::new();
+        let error = sort_with_loop_members(
+            paths.clone(),
+            &arena,
+            &ignored,
+            &bounded,
+            four_state,
+            &widths,
+            &HashMap::default(),
+            0,
+            CombGrouping::Whole,
+            &mut members,
+        )
+        .err()
+        .unwrap();
+        assert_eq!(diagnostic(error), first);
+        let mut ids = members
+            .into_iter()
+            .map(|target| target.id)
+            .collect::<Vec<_>>();
+        assert!(ids.starts_with(&first));
+        ids.sort_unstable();
+        assert_eq!(ids, [1, 2, 3, 9, 10]);
+    }
+}
+
+#[test]
 fn deep_input_dependencies_use_heap_and_preserve_inverse_index() {
     std::thread::Builder::new()
         .stack_size(128 * 1024)

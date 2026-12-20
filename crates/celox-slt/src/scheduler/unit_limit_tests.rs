@@ -168,6 +168,7 @@ fn chain_settle(length: u32, limits: Option<UnitLimits>) -> Vec<ExecutionUnit<u3
             profile: None,
         }),
         limits.unwrap_or(UnitLimits::DEFAULT),
+        None,
     )
     .unwrap();
     assert_eq!(result.partitions.len(), length as usize - 1);
@@ -286,6 +287,7 @@ fn guarded_settle(regions: u32, limits: Option<UnitLimits>) -> Vec<ExecutionUnit
         1,
         None,
         limits.unwrap_or(UnitLimits::DEFAULT),
+        None,
     )
     .unwrap();
     result.execution_units
@@ -459,6 +461,7 @@ fn fold_group_settle(roots: u32, limits: Option<UnitLimits>) -> Vec<ExecutionUni
         1,
         None,
         limits.unwrap_or(UnitLimits::DEFAULT),
+        None,
     )
     .unwrap();
     result.execution_units
@@ -585,6 +588,7 @@ fn clocked_and_combinational_writes_share_nested_selectors() {
         1,
         None,
         UnitLimits::DEFAULT,
+        None,
     )
     .unwrap()
     .execution_units;

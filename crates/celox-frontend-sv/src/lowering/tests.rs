@@ -751,6 +751,28 @@ fn level_lists_in_a_combinational_loop_stay_processes() {
 }
 
 #[test]
+fn disjoint_level_list_cycles_require_only_one_retry() {
+    let source = "module Top(output bit [7:0] a, b, c, d, e);
+        bit start;
+        initial begin #1; start = 1; end
+        always @(start, b) a = b + start;
+        assign b = (a < 4) ? a : 8'd3;
+        always @(start, d) c = d + start;
+        assign d = (c < 6) ? c : 8'd5;
+        always @(a, c) e = a + c;
+    endmodule";
+    SPECIALIZATIONS.set(Some(Vec::new()));
+    let kernels = procedure_kernels(source);
+    let observations = SPECIALIZATIONS.take().unwrap();
+    assert_eq!(kernels, 3, "the acyclic list must stay combinational");
+    let lowerings = observations
+        .iter()
+        .filter(|(_, final_lowering)| *final_lowering)
+        .count();
+    assert_eq!(lowerings, 2, "one initial schedule and one retry");
+}
+
+#[test]
 fn level_list_retry_lowers_every_specialization_again() {
     let source = "module Leaf #(parameter N = 8)
                         (input bit [N-1:0] d, output wire [N-1:0] q);
