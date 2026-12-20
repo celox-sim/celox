@@ -405,3 +405,37 @@ endmodule"#)
  (top Top)
  (run_until 10)
  (assert_eq q 13570))
+
+(case ref_dynamic_array_property_element
+ (source "ref_dynamic_array_property_element.sv" #"module Top(output int errors, output bit done);
+    class Item;
+        int delay[];
+    endclass
+    Item item, orig;
+    int copy[], i;
+    function automatic void update(ref int n, input int v);
+        copy = item.delay;
+        copy[1] = 7;
+        if (n != 9 || item.delay[1] != 9) errors++;
+        item.delay[1] = 22;
+        if (n != 22) errors++;
+        item = new;
+        item.delay = new[2];
+        n = v;
+        if (n != 42 || item.delay[1] != 0 || orig.delay[1] != 42) errors++;
+        orig.delay = new[2];
+        n = 55;
+    endfunction
+    initial begin
+        item = new;
+        item.delay = new[2];
+        orig = item;
+        item.delay[1] = 9;
+        i = 1;
+        update(item.delay[i++], 42);
+        if (orig.delay[1] != 0 || item.delay[1] != 0 || i != 2) errors++;
+        done = 1;
+    end
+endmodule
+"#)
+ (top Top) (run_until 0) (assert_eq done 1) (assert_eq errors 0))

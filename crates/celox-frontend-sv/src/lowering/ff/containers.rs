@@ -737,9 +737,19 @@ impl Ff<'_, '_> {
                                 updated =
                                     this.heap_call(code(heap::SET_MASK), &[updated, index, mask]);
                             }
-                            if op == Set && matches!(layout.kind, ContainerKind::Queue { .. }) {
+                            if op == Set
+                                && matches!(
+                                    layout.kind,
+                                    ContainerKind::Queue { .. } | ContainerKind::Dynamic
+                                )
+                            {
                                 updated =
                                     this.heap_call(code(heap::REF_REFRESH), &[updated, index]);
+                                this.property_stored(&cell_field(&layout));
+                            } else if layout.kind == ContainerKind::Dynamic
+                                && matches!(op, Reverse | Sort | Rsort | Shuffle | SwapNext)
+                            {
+                                // Reordering can change a live element reference.
                                 this.property_stored(&cell_field(&layout));
                             }
                             if let Some((field, owner)) = property {
@@ -974,6 +984,20 @@ impl Ff<'_, '_> {
         match receiver {
             sv::ir::Expr::Ident(name) => {
                 self.assign(&sv::ir::LValue::Ident(name.clone()), &updated)
+            }
+            sv::ir::Expr::Call {
+                callee: sv::ir::Callee::Object(op),
+                args,
+                ..
+            } if let sv::ir::ObjectOp::Load(field) = **op => {
+                let [Some(owner)] = args.as_slice() else {
+                    return Err(unsupported("array property receiver"));
+                };
+                self.object_call(
+                    &sv::ir::ObjectOp::Store(field),
+                    &[Some(owner.clone()), Some(updated)],
+                )?;
+                Ok(())
             }
             sv::ir::Expr::Call {
                 callee: sv::ir::Callee::Object(op),

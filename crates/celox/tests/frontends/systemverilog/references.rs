@@ -395,6 +395,38 @@ fn nested_queue_value_copy_keeps_captured_elements_independent() {
 }
 
 #[test]
+fn a_dynamic_array_queue_ref_keeps_the_original_object() {
+    let source = r#"module Top(output int original, output int rebound);
+        class Item;
+            int rows[][$];
+        endclass
+        Item item, saved;
+        task automatic append(ref int q[$]);
+            item = new;
+            item.rows = new[1];
+            q.push_back(17);
+        endtask
+        initial begin
+            item = new;
+            item.rows = new[1];
+            saved = item;
+            append(item.rows[0]);
+            original = saved.rows[0][0];
+            rebound = item.rows[0].size();
+        end
+    endmodule"#;
+    let mut sim = celox::Simulation::from_sv_sources(
+        vec![(source, Path::new("queue-row-property-ref.sv"))],
+        "Top",
+    )
+    .build()
+    .unwrap();
+    sim.run_until(1).unwrap();
+    assert_eq!(sim.get(sim.signal("original")), 17u8.into());
+    assert_eq!(sim.get(sim.signal("rebound")), 0u8.into());
+}
+
+#[test]
 fn a_fixed_array_row_binds_to_a_whole_queue_ref() {
     let source = r#"module Top(output int observed);
         typedef int queue_t[$];
@@ -408,9 +440,10 @@ fn a_fixed_array_row_binds_to_a_whole_queue_ref() {
             q = '{5};
             set_element(q[0]);
         endtask
+        task automatic forward(ref queue_t row); append(row); endtask
         initial begin
             replacement[1].push_back(3);
-            fork append(rows[i]); join
+            fork forward(rows[i]); join
             observed = rows[1][0] + rows[0].size();
         end
     endmodule"#;
@@ -487,6 +520,45 @@ fn omitted_ref_actual_wakes_on_a_queue_write() {
             .build()
             .unwrap();
     sim.run_until(4).unwrap();
+    assert_eq!(sim.get(sim.signal("done")), 1u8.into());
+}
+
+#[test]
+fn dynamic_array_element_refs_keep_their_indices_during_ordering() {
+    let source = r#"module Top(output bit done);
+        class Item;
+            int a[];
+        endclass
+        Item item;
+        task automatic edit(ref int first, ref int last);
+            item.a.reverse();
+            if (first != 22 || last != 31) $fatal;
+            item.a.sort();
+            if (first != 14 || last != 31) $fatal;
+            item.a.rsort();
+            if (first != 31 || last != 14) $fatal;
+            item.a.rsort with (item % 10);
+            if (first != 14 || last != 31) $fatal;
+            item.a.shuffle();
+            if (first != item.a[0] || last != item.a[2]) $fatal;
+            first = 5;
+            last = 9;
+            if (item.a[0] != 5 || item.a[2] != 9) $fatal;
+        endtask
+        initial begin
+            item = new;
+            item.a = '{31, 14, 22};
+            edit(item.a[0], item.a[2]);
+            done = 1;
+        end
+    endmodule"#;
+    let mut sim = celox::Simulation::from_sv_sources(
+        vec![(source, Path::new("dynamic-array-ordered-refs.sv"))],
+        "Top",
+    )
+    .build()
+    .unwrap();
+    sim.run_until(1).unwrap();
     assert_eq!(sim.get(sim.signal("done")), 1u8.into());
 }
 
