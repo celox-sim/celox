@@ -124,7 +124,7 @@ pub fn check_symbolic_rtl(
     mut trace: Option<&mut FrontendTrace>,
 ) -> Result<(), ParserError> {
     let timing = trace_opts.phase_timing;
-    let (design, _) = expand_design(symbolic, timing, four_state, trace_opts, &mut trace)?;
+    let (design, _) = expand_design(symbolic, None, timing, four_state, trace_opts, &mut trace)?;
     let (mut logic, ..) = relocate_design(
         &design, parallel, four_state, timing, trace_opts, &mut trace,
     )?;
@@ -167,6 +167,41 @@ pub fn schedule_symbolic_rtl_reporting_loops(
     four_state: bool,
     parallel: &ParallelScheduleOptions,
     trace_opts: &FrontendTraceOptions,
+    trace: Option<&mut FrontendTrace>,
+    loop_members: &mut Vec<LoopMember>,
+) -> Result<ScheduledRtlOutput, ParserError> {
+    schedule_with_hierarchy(
+        symbolic,
+        None,
+        event_factory,
+        ignored_loops,
+        true_loops,
+        four_state,
+        parallel,
+        trace_opts,
+        trace,
+        loop_members,
+    )
+}
+
+/// Schedule the hierarchy that the direct binder has already expanded.
+/// A standalone compilation expands its symbolic modules here instead.
+pub fn schedule_with_hierarchy(
+    symbolic: SymbolicRtl,
+    hierarchy: Option<BoundHierarchy>,
+    event_factory: Option<&dyn EventLoweringFactory>,
+    ignored_loops: &[(
+        (Vec<(String, usize)>, Vec<String>),
+        (Vec<(String, usize)>, Vec<String>),
+    )],
+    true_loops: &[(
+        (Vec<(String, usize)>, Vec<String>),
+        (Vec<(String, usize)>, Vec<String>),
+        usize,
+    )],
+    four_state: bool,
+    parallel: &ParallelScheduleOptions,
+    trace_opts: &FrontendTraceOptions,
     mut trace: Option<&mut FrontendTrace>,
     loop_members: &mut Vec<LoopMember>,
 ) -> Result<ScheduledRtlOutput, ParserError> {
@@ -187,8 +222,14 @@ pub fn schedule_symbolic_rtl_reporting_loops(
             .expect("source program identity exhausted").to_string())
     .entered();
     let flatten_timing = trace_opts.phase_timing;
-    let (mut design, instance_values) =
-        expand_design(symbolic, flatten_timing, four_state, trace_opts, &mut trace)?;
+    let (mut design, instance_values) = expand_design(
+        symbolic,
+        hierarchy,
+        flatten_timing,
+        four_state,
+        trace_opts,
+        &mut trace,
+    )?;
     let (mut logic, mut units, mut parallel_ff_units, mut split_commits) = relocate_design(
         &design,
         parallel,

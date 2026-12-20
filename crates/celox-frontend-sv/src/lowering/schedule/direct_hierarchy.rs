@@ -369,7 +369,7 @@ impl Hierarchy<'_> {
                 diagnostic,
                 identities.as_mut().map(|ids| {
                     let id = ModuleId(self.ids.len().max(shared.nets.len()) + index);
-                    ids.recording(id, id)
+                    ids.package(id)
                 }),
                 |_, _, _| Some(()),
             )?;

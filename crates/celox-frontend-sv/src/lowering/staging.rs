@@ -167,7 +167,8 @@ struct ModuleLayout {
 
 #[derive(Default)]
 pub(super) struct Identities {
-    instances: Vec<ModuleId>,
+    instances: Vec<(InstanceId, ModuleId)>,
+    pub packages: Vec<(ModuleId, InstanceId)>,
     modules: HashMap<ModuleId, ModuleLayout>,
     sources: HashMap<ModuleId, Declarations>,
     pub procedures: Vec<Option<ProcedureId>>,
@@ -179,6 +180,7 @@ pub(super) struct Recording<'a> {
     identities: &'a mut Identities,
     body: ModuleId,
     module: ModuleId,
+    package: bool,
 }
 
 impl<'a> Recording<'a> {
@@ -196,7 +198,10 @@ impl<'a> Recording<'a> {
 
     pub fn finish(self, context: &mut direct::Context<'_>, plan: &Plan) -> &'a mut Identities {
         let end = self.identities.sources[&self.body].next_id;
-        self.identities.record(self.module, end, context, plan);
+        let instance = self.identities.record(self.module, end, context, plan);
+        if self.package {
+            self.identities.packages.push((self.module, instance));
+        }
         self.identities
     }
 }
@@ -207,6 +212,14 @@ impl Identities {
             identities: self,
             body,
             module,
+            package: false,
+        }
+    }
+
+    pub fn package(&mut self, module: ModuleId) -> Recording<'_> {
+        Recording {
+            package: true,
+            ..self.recording(module, module)
         }
     }
 
@@ -216,7 +229,7 @@ impl Identities {
         end: SourceVarId,
         context: &mut direct::Context<'_>,
         plan: &Plan,
-    ) {
+    ) -> InstanceId {
         let module = context.module;
         let mut points = std::mem::take(&mut context.points);
         self.modules.entry(id).or_insert_with(|| {
@@ -240,7 +253,19 @@ impl Identities {
                 points,
             }
         });
-        self.instance(id);
+        self.instance(id)
+    }
+
+    pub fn hierarchy(
+        &self,
+        plan: &Plan,
+    ) -> Result<celox_frontend_core::symbolic::assembly::BoundHierarchy, sv::AnalyzerError> {
+        celox_frontend_core::symbolic::assembly::BoundHierarchy::from_plan(
+            plan,
+            &self.instances,
+            &self.packages,
+        )
+        .ok_or_else(|| sv::AnalyzerError::Unsupported("inconsistent direct instance table".into()))
     }
 
     pub fn declarations(&self, body: ModuleId) -> Result<&Declarations, sv::AnalyzerError> {
@@ -249,15 +274,16 @@ impl Identities {
         })
     }
 
-    pub fn instance(&mut self, id: ModuleId) {
+    pub fn instance(&mut self, id: ModuleId) -> InstanceId {
         let instance = InstanceId(self.instances.len());
-        self.instances.push(id);
+        self.instances.push((instance, id));
         self.procedures.extend(
             self.modules[&id]
                 .processes
                 .iter()
                 .map(|id| id.map(|process| ProcedureId { instance, process })),
         );
+        instance
     }
 
     pub fn bind(
@@ -282,13 +308,12 @@ impl Identities {
         let mut continuations = HashMap::default();
         let mut drivers = HashMap::default();
         let mut publications = HashSet::default();
-        for (index, id) in self.instances.iter().enumerate() {
-            let instance = InstanceId(index);
-            let scheduled = modules.get(id).ok_or_else(|| {
+        for &(instance, id) in &self.instances {
+            let scheduled = modules.get(&id).ok_or_else(|| {
                 sv::AnalyzerError::Unsupported(format!("missing scheduled module {id:?}"))
             })?;
-            let direct = &self.modules[id];
-            if lookup.instance_module.get(&instance) != Some(id) {
+            let direct = &self.modules[&id];
+            if lookup.instance_module.get(&instance) != Some(&id) {
                 return Err(sv::AnalyzerError::Unsupported(format!(
                     "different modules at {instance:?}: {id:?} vs {:?}",
                     lookup.instance_module.get(&instance)
@@ -392,10 +417,7 @@ impl Identities {
                             })
                             .collect(),
                         entries: locations::link(
-                            self.modules[id]
-                                .points
-                                .get(&process)
-                                .map_or(&[], Vec::as_slice),
+                            direct.points.get(&process).map_or(&[], Vec::as_slice),
                             &kernel.suspensions,
                             |from, to| {
                                 if let Some(target) = lookup.state_address(&address(to)) {
@@ -517,6 +539,53 @@ mod tests {
             assert_eq!(kernel.resume.instance_id, link.procedure.instance);
             assert!(link.entries.iter().any(Option::is_some), "{link:?}");
             assert!(link.entries.iter().flatten().all(|s| s.pc != 0));
+        }
+    }
+
+    #[test]
+    fn the_scheduler_uses_the_instances_of_the_published_plan() {
+        let mut stages = Stages::default();
+        let scheduled = compile_source(
+            &mut stages,
+            r#"
+            package P; int count = 2; endpackage
+            package Q; int count = 1; endpackage
+            module Leaf;
+                int count;
+                initial #1 count = P::count + Q::count;
+            endmodule
+            module Pair;
+                Leaf row [4:3] ();
+                Leaf a();
+            endmodule
+            module Top;
+                Pair z();
+                Pair b();
+                initial #3 $finish;
+            endmodule
+        "#,
+        )
+        .unwrap()
+        .unwrap()
+        .scheduled();
+        let lookup = scheduled.scheduled.frontend_lookup;
+        let (plan, procedures) = stages.direct.unwrap();
+        assert_eq!(plan.instances.len(), 10);
+        assert_eq!(lookup.instance_ids.len(), 11);
+        assert_eq!(lookup.indexed_instances.len(), 4);
+        for (i, child) in plan.instances.iter().enumerate() {
+            let id = InstanceId(i + 1);
+            let path = celox_frontend_core::InstancePath(child.path.clone());
+            assert_eq!(lookup.instance_ids[&path], id, "{path:?}");
+            assert_eq!(lookup.indexed_instances.contains(&id), child.indexed);
+            if child.name == "Leaf" {
+                assert!(
+                    procedures
+                        .iter()
+                        .flatten()
+                        .any(|procedure| procedure.instance == id)
+                );
+            }
         }
     }
 
