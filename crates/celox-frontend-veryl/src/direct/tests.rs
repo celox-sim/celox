@@ -177,3 +177,36 @@ fn timed_final_is_kept_separate_from_startup() {
         assert!(!process.actions.is_empty());
     }
 }
+
+#[test]
+fn unrolled_branches_do_not_bind_an_index_past_the_last_element() {
+    direct_plan(
+        "module Top (data: input logic<8> [4], result: output logic [4]) {
+             always_comb {
+                 for i in 0..4 {
+                     if i == 3 {
+                         result[i] = data[i][7];
+                     } else {
+                         result[i] = data[i + 1][7];
+                     }
+                 }
+             }
+         }",
+    );
+}
+
+#[test]
+fn unrolled_branches_skip_unreachable_ternary_and_logical_operands() {
+    direct_plan(
+        "module Top (data: input logic [4], sel: output logic [4],
+                     either: output logic [4], both: output logic [4]) {
+             always_comb {
+                 for i in 0..4 {
+                     sel[i] = if i == 3 ? data[i] : data[i + 1];
+                     either[i] = (i == 3) || data[i + 1];
+                     both[i] = (i != 3) && data[i + 1];
+                 }
+             }
+         }",
+    );
+}
