@@ -5,7 +5,10 @@ use super::*;
 use crate::procedural::LoopKind;
 
 mod module_path;
-pub(super) use module_path::{PathChoices, PathDelay, Paths};
+pub(super) use module_path::{PathChoices, PathDelay, PathInput, Paths};
+
+/// One slot per driven bit in increasing order, empty for undelayed bits.
+pub(super) type DriverPaths = Vec<Option<Paths>>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum DelayValue {
@@ -174,7 +177,7 @@ pub(super) fn ticks(
 }
 
 pub(super) fn lower(
-    paths: &HashMap<usize, Paths>,
+    paths: &HashMap<usize, DriverPaths>,
     tree: &AnalysisContext<'_>,
     table: &semantic_types::TyTable,
     dimensions: &PackedDimensions,
@@ -191,7 +194,9 @@ pub(super) fn lower(
     for (index, process) in processes.iter_mut().enumerate() {
         let delay = process.delay.take();
         let ticks = match (paths.get(&index), delay.as_ref()) {
-            (Some(path), None) if path.uniform() != Some(0) => DriverDelay::Path(path),
+            (Some(bits), None) if bits.iter().flatten().any(|p| p.uniform() != Some(0)) => {
+                DriverDelay::Path(bits)
+            }
             (None, Some(gate)) if !gate.is_zero() => DriverDelay::Gate(gate),
             (Some(_), Some(_)) => {
                 return Err(unsupported(
@@ -268,7 +273,8 @@ pub(super) fn lower(
             serial: &mut serial,
         };
         let value = driver.convert_concat(value, ty.width, &part_types, &mut intermediates);
-        let delayed = if matches!(ticks, DriverDelay::Gate(gate) if gate.per_bit) && ty.width > 1 {
+        let delayed = if ty.width > 1 && !matches!(ticks, DriverDelay::Gate(gate) if !gate.per_bit)
+        {
             // Bind the vector once. Each scalar instance observes its bit
             // independently and can cancel only its own pending transition.
             let input = driver.bind_input(value, ty.width, &mut intermediates);
@@ -277,13 +283,20 @@ pub(super) fn lower(
                 .rev()
                 .map(|bit| {
                     let index = ConstExpr::Literal(bit.to_string());
-                    let bit = Expr::Select {
+                    let value = Expr::Select {
                         expr: Box::new(Expr::Ident(input.clone())),
                         msb: index.clone(),
                         lsb: index,
                         signed: false,
                     };
-                    driver.schedule(bit, 1, false, initial_value.clone())
+                    if let DriverDelay::Path(bits) = ticks
+                        && bits[bit]
+                            .as_ref()
+                            .is_none_or(|path| path.uniform() == Some(0))
+                    {
+                        return value;
+                    }
+                    driver.schedule(value, 1, false, initial_value.clone(), bit)
                 })
                 .collect();
             Expr::Concat(bits)
@@ -296,7 +309,7 @@ pub(super) fn lower(
                 Expr::Ident(_) => value,
                 _ => Expr::Ident(driver.bind_input(value, ty.width, &mut intermediates)),
             };
-            driver.schedule(value, ty.width, ty.signed, initial_value)
+            driver.schedule(value, ty.width, ty.signed, initial_value, 0)
         };
         match &mut process.body[0] {
             Stmt::Assign { lhs, rhs, .. } => {
@@ -356,7 +369,7 @@ fn target_type(
 #[derive(Clone, Copy)]
 enum DriverDelay<'a> {
     Gate(&'a PropagationDelay),
-    Path(&'a Paths),
+    Path(&'a [Option<Paths>]),
 }
 
 /// Each distinct driver has its own pending transition and cancellable wait.
@@ -456,6 +469,7 @@ impl DelayedDriver<'_> {
         width: usize,
         signed: bool,
         initial_value: Option<Expr>,
+        bit: usize,
     ) -> Expr {
         // Module storage preserves the pending transition across checkpoints.
         let driven = self.signal("driven", width, signed);
@@ -518,30 +532,33 @@ impl DelayedDriver<'_> {
                 });
                 Expr::Ident(name)
             }),
-            DriverDelay::Path(path) => match path.uniform() {
-                Some(ticks) => Expr::Literal(format!("64'd{ticks}")),
-                None => {
-                    // Use consecutive undelayed output samples (30.7). The
-                    // leading edge may still be awaiting delivery or cancellation.
-                    let previous = self.signal("previous", width, signed);
-                    changed_body.push(Stmt::Assign {
-                        lhs: LValue::Ident(previous.clone()),
-                        rhs: Expr::Ident(sample.clone()),
-                        nonblocking: false,
-                    });
-                    match path {
-                        Paths::Shared(path) => path.amount(&previous, &sample),
-                        Paths::Individual(paths_by_input) => paths.select(
-                            self,
-                            paths_by_input,
-                            &previous,
-                            &sample,
-                            &now,
-                            &mut schedule,
-                        ),
+            DriverDelay::Path(bits) => {
+                let path = bits[bit].as_ref().expect("only delayed bits are scheduled");
+                match path.uniform() {
+                    Some(ticks) => Expr::Literal(format!("64'd{ticks}")),
+                    None => {
+                        // Use consecutive undelayed output samples (30.7). The
+                        // leading edge may still be awaiting delivery or cancellation.
+                        let previous = self.signal("previous", width, signed);
+                        changed_body.push(Stmt::Assign {
+                            lhs: LValue::Ident(previous.clone()),
+                            rhs: Expr::Ident(sample.clone()),
+                            nonblocking: false,
+                        });
+                        match path {
+                            Paths::Shared(path) => path.amount(&previous, &sample),
+                            Paths::Individual(paths_by_input) => paths.select(
+                                self,
+                                paths_by_input,
+                                &previous,
+                                &sample,
+                                &now,
+                                &mut schedule,
+                            ),
+                        }
                     }
                 }
-            },
+            }
         };
         let process = &self.process;
         // A value the target has before the first delay ends, such as the
@@ -612,8 +629,10 @@ impl DelayedDriver<'_> {
             BinaryOp::LogicOr,
             binary(ident(&due), BinaryOp::Eq, armed(now.clone())),
         );
-        for change in paths.changes {
-            wake = binary(wake, BinaryOp::LogicOr, change);
+        // A full path can monitor every bit of an annotated input bus.
+        if !paths.changes.is_empty() {
+            let changed = array_reductions::balanced_fold(BinaryOp::LogicOr, paths.changes);
+            wake = binary(wake, BinaryOp::LogicOr, changed);
         }
         let mut cycle = vec![Stmt::Wait(wake)];
         cycle.extend(paths.capture);

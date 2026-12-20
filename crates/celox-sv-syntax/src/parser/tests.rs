@@ -3445,17 +3445,51 @@ fn full_module_path_keeps_the_authored_terminal_lists() {
     };
     assert!(matches!(path.condition, ModulePathCondition::If(_)));
     assert_eq!(
-        path.sources.iter().map(Name::value).collect::<Vec<_>>(),
+        path.sources
+            .iter()
+            .map(|terminal| terminal.name.value())
+            .collect::<Vec<_>>(),
         ["a", "b", "c"]
     );
     assert_eq!(
         path.destinations
             .iter()
-            .map(Name::value)
+            .map(|terminal| terminal.name.value())
             .collect::<Vec<_>>(),
         ["y", "z"]
     );
     assert_eq!(path.delays.len(), 2);
+}
+
+#[test]
+fn path_terminal_selections_preserve_the_connection_operator() {
+    let native = parse(
+        "module M; specify
+         (a[3:2] => y[0:1])=1;
+         (a[0], b *> y[1], z[1 +: 2])=2;
+         endspecify endmodule",
+    );
+    let BodyItemKind::Specify(block) = &native.body_item(native.units[0].items[0]).kind else {
+        panic!("expected a specify block");
+    };
+    let [parallel, full] = block.paths.as_slice() else {
+        panic!()
+    };
+    assert!(parallel.parallel);
+    assert!(!full.parallel);
+    assert!(matches!(
+        parallel.sources[0].select.as_ref().unwrap().kind,
+        DimensionKind::Range { .. }
+    ));
+    assert!(matches!(
+        full.sources[0].select.as_ref().unwrap().kind,
+        DimensionKind::Index(_)
+    ));
+    assert!(full.sources[1].select.is_none());
+    assert!(matches!(
+        full.destinations[1].select.as_ref().unwrap().kind,
+        DimensionKind::Indexed { .. }
+    ));
 }
 
 #[test]
@@ -3539,7 +3573,7 @@ fn simple_path_polarity_preserves_terminal_lists() {
 
 #[test]
 fn module_path_lists_retain_unsupported_terminal_diagnostics() {
-    for path in ["a,b[0] *> y", "a *> y,z[0]"] {
+    for path in ["a,b.p *> y", "a *> y,z.p"] {
         let native = parse(&format!(
             "module M; specify ({path})=3; endspecify endmodule"
         ));

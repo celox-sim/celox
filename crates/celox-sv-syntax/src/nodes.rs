@@ -828,6 +828,13 @@ pub struct GenerateCaseArm {
     pub body: BodyItemId,
 }
 
+/// A port identifier with an optional constant bit- or part-select (30.4).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ModulePathTerminal {
+    pub name: Name,
+    pub select: Option<Dimension>,
+}
+
 /// A simple or edge-sensitive module path and its transition delays (30.4, 30.5).
 /// Both lists are nonempty. A parallel connection has one terminal on each
 /// side. Multiple terminals specify every source/destination pair (30.4.6).
@@ -835,8 +842,10 @@ pub struct GenerateCaseArm {
 pub struct ModulePath {
     pub condition: ModulePathCondition,
     pub edge: TimingEdge,
-    pub sources: Vec<Name>,
-    pub destinations: Vec<Name>,
+    /// Parallel (`=>`) connects corresponding bits, full (`*>`) all pairs.
+    pub parallel: bool,
+    pub sources: Vec<ModulePathTerminal>,
+    pub destinations: Vec<ModulePathTerminal>,
     /// Describes the data flow, without driving the destination (30.4.3).
     pub data_source: Option<ExprId>,
     pub delays: Vec<ExprId>,

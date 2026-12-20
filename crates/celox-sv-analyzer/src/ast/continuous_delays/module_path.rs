@@ -123,22 +123,50 @@ fn select_transition(
     )
 }
 
+/// A contiguous part of an input port. Parallel paths and inputs that
+/// can be annotated independently by SDF watch one bit at a time.
+#[derive(PartialEq, Eq)]
+pub(in crate::ast) struct PathInput {
+    pub(in crate::ast) name: String,
+    pub(in crate::ast) width: usize,
+    pub(in crate::ast) bounds: (i128, i128),
+    pub(in crate::ast) whole: bool,
+    pub(in crate::ast) indexed: bool,
+}
+
+impl PathInput {
+    fn value(&self) -> Expr {
+        let port = Expr::Ident(self.name.clone());
+        if self.whole {
+            return port;
+        }
+        Expr::Select {
+            expr: Box::new(port),
+            msb: parameters::const_expr_from_i128(self.bounds.0),
+            lsb: parameters::const_expr_from_i128(self.bounds.1),
+            signed: false,
+        }
+    }
+}
+
 pub(in crate::ast) enum Paths {
     Shared(Box<PathChoices>),
     Individual(IndividualPaths),
 }
 
 pub(in crate::ast) struct IndividualPaths {
-    inputs: Vec<(String, PathChoices)>,
+    inputs: Vec<(PathInput, PathChoices)>,
     destination: String,
+    destination_bit: Option<i128>,
     sdf_scale: Option<(u64, u64)>,
     watch_inputs: bool,
 }
 
 impl Paths {
     pub(in crate::ast) fn new(
-        mut inputs: Vec<(String, PathChoices)>,
+        mut inputs: Vec<(PathInput, PathChoices)>,
         destination: &str,
+        destination_bit: Option<i128>,
         sdf_scale: Option<(u64, u64)>,
         covered: bool,
     ) -> Self {
@@ -166,6 +194,7 @@ impl Paths {
                 watch_inputs: !covered || inputs.len() != 1 || first.edge.is_some(),
                 inputs,
                 destination: destination.into(),
+                destination_bit,
                 sdf_scale,
             })
         }
@@ -210,12 +239,19 @@ impl Sampling {
     fn active(
         &mut self,
         driver: &mut DelayedDriver<'_>,
-        input: &str,
+        input: &PathInput,
         edge: TimingEdge,
         now: &Expr,
     ) -> Expr {
         self.watch_inputs = true;
-        let saved = driver.storage_signal("source", Type::new(TypeKind::Logic));
+        let mut storage = Type::new(TypeKind::Logic);
+        if input.width > 1 {
+            storage.packed_ranges.push(PackedRange::new(
+                ConstExpr::Literal((input.width - 1).to_string()),
+                ConstExpr::Literal("0".into()),
+            ));
+        }
+        let saved = driver.storage_signal("source", storage);
         let last = driver.storage_signal(
             "changed",
             classes::unsigned_type(celox_design::PROCESS_DEADLINE_WIDTH),
@@ -223,11 +259,7 @@ impl Sampling {
         // A separate validity bit distinguishes a time-zero transition
         // from an input that has never changed.
         let stamp = Expr::Concat(vec![Expr::Literal("1'b1".into()), now.clone()]);
-        let change = binary(
-            Expr::Ident(input.into()),
-            BinaryOp::NeCase,
-            Expr::Ident(saved.clone()),
-        );
+        let change = binary(input.value(), BinaryOp::NeCase, Expr::Ident(saved.clone()));
         // A posedge starts at 0 or ends at 1, and a negedge starts
         // at 1 or ends at 0. A change between X and Z is neither.
         let transition = |from: &str, to: &str| {
@@ -238,11 +270,7 @@ impl Sampling {
                     Expr::Literal(from.into()),
                 ),
                 BinaryOp::LogicOr,
-                binary(
-                    Expr::Ident(input.into()),
-                    BinaryOp::EqCase,
-                    Expr::Literal(to.into()),
-                ),
+                binary(input.value(), BinaryOp::EqCase, Expr::Literal(to.into())),
             )
         };
         let mut capture = Vec::new();
@@ -263,7 +291,7 @@ impl Sampling {
                 else_body: vec![assign(&last, Expr::Literal("1'b0".into()))],
             },
         });
-        capture.push(assign(&saved, Expr::Ident(input.into())));
+        capture.push(assign(&saved, input.value()));
         self.changes.push(change.clone());
         self.capture.push(Stmt::If {
             condition: change,
@@ -331,14 +359,7 @@ impl Sampling {
                         None => active.clone(),
                     };
                     let ticks = if let Some(scale) = paths.sdf_scale {
-                        let table = self.table(
-                            driver,
-                            input,
-                            &paths.destination,
-                            choices.edge,
-                            scale,
-                            delay,
-                        );
+                        let table = self.table(driver, input, paths, choices.edge, scale, delay);
                         select_transition(previous, sample, |old, new| {
                             table_entry(&table, old, new)
                         })
@@ -384,8 +405,8 @@ impl Sampling {
     fn table(
         &mut self,
         driver: &mut DelayedDriver<'_>,
-        input: &str,
-        output: &str,
+        input: &PathInput,
+        paths: &IndividualPaths,
         edge: Option<TimingEdge>,
         (precision, tick): (u64, u64),
         delay: &PathDelay,
@@ -413,8 +434,8 @@ impl Sampling {
             task: SystemTask::SdfPath,
             args: vec![
                 Value(Expr::Ident(name.clone())),
-                Str(input.into()),
-                Str(output.into()),
+                Str(input.name.clone()),
+                Str(paths.destination.clone()),
                 Str(precision.to_string()),
                 Str(tick.to_string()),
                 Str(match edge {
@@ -424,6 +445,18 @@ impl Sampling {
                     _ => "",
                 }
                 .into()),
+                // Keep indices separate from spellings. Brackets can be
+                // literal characters of escaped SystemVerilog identifiers.
+                Str(if input.indexed {
+                    debug_assert_eq!(input.width, 1);
+                    input.bounds.0.to_string()
+                } else {
+                    String::new()
+                }),
+                Str(paths
+                    .destination_bit
+                    .map(|i| i.to_string())
+                    .unwrap_or_default()),
             ],
             site: None,
             assertion: None,
