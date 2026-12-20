@@ -397,7 +397,7 @@ impl Ff<'_, '_> {
                     && param
                         .r#type
                         .container()
-                        .is_some_and(|ty| ty.contains_queue())
+                        .is_some_and(|ty| ty.contains_element_references())
                 {
                     value.container_value()
                 } else {
@@ -785,59 +785,82 @@ impl Ff<'_, '_> {
                 callee: sv::ir::Callee::Object(ref object),
                 args,
                 ..
-            }) if let sv::ir::ObjectOp::Container {
-                op: sv::ir::ContainerOp::Get,
-                layout,
-            } = &**object
-                && matches!(layout.kind, sv::ir::ContainerKind::Dynamic)
-                && param
-                    .r#type
-                    .container()
-                    .and_then(|ty| ty.queue_layout())
-                    .is_some() =>
-            {
-                let [Some(array), Some(index)] = args.as_slice() else {
-                    return Err(unsupported("fixed array row reference"));
-                };
-                let (id, captured_index) = self.request_temp(
-                    "ref_row_index",
-                    64,
-                    true,
-                    false,
-                    celox_design::ValueKind::Bits,
-                )?;
-                let position = self.integer_of_width(index, 64, true)?;
-                self.store(id, SIROffset::Static(0), 64, position);
-                Ok(Reference::Alias(Box::new(references::Alias {
-                    formal: param.name.clone(),
-                    source_name: param.source_name.clone(),
-                    target: references::Target::QueueRow {
-                        array: Box::new(array.clone()),
-                        index: captured_index,
-                        layout: Box::new(layout.clone()),
-                    },
-                })))
-            }
-            Some(sv::ir::Expr::Call {
-                callee: sv::ir::Callee::Object(ref object),
-                args,
-                ..
             }) if let sv::ir::ObjectOp::Container { op, layout } = &**object
                 && matches!(op, sv::ir::ContainerOp::Get | sv::ir::ContainerOp::RefValue)
-                && matches!(layout.kind, sv::ir::ContainerKind::Queue { .. }) =>
+                && matches!(
+                    layout.kind,
+                    sv::ir::ContainerKind::Queue { .. } | sv::ir::ContainerKind::Dynamic
+                ) =>
             {
                 let [Some(queue), Some(index)] = args.as_slice() else {
                     return Err(unsupported("queue element reference receiver"));
                 };
-                // Forwarded receivers retain their captured element or fixed row
-                // position so updating the queue reaches its owner.
-                if !matches!(queue, sv::ir::Expr::Ident(_))
-                    && !matches!(queue, sv::ir::Expr::Call {callee: sv::ir::Callee::Object(op), ..} if matches!(op.as_ref(), sv::ir::ObjectOp::Container {op: sv::ir::ContainerOp::RefValue | sv::ir::ContainerOp::Get, ..}))
+                // Capture the object before evaluating the index. Ref writes
+                // follow the original property even if the caller rebinds it.
+                let queue = match queue {
+                    sv::ir::Expr::Call {
+                        callee: sv::ir::Callee::Object(op),
+                        args,
+                        ..
+                    } if matches!(op.as_ref(), sv::ir::ObjectOp::Load(_)) => {
+                        let [Some(owner)] = args.as_slice() else {
+                            return Err(unsupported("array property reference receiver"));
+                        };
+                        sv::ir::Expr::Call {
+                            callee: sv::ir::Callee::Object(op.clone()),
+                            args: vec![Some(self.capture_handle(owner)?)],
+                            arg_order: Vec::new(),
+                        }
+                    }
+                    sv::ir::Expr::Ident(_) => queue.clone(),
+                    sv::ir::Expr::Call {
+                        callee: sv::ir::Callee::Object(op),
+                        ..
+                    } if matches!(
+                        op.as_ref(),
+                        sv::ir::ObjectOp::Container {
+                            op: sv::ir::ContainerOp::RefValue | sv::ir::ContainerOp::Get,
+                            ..
+                        }
+                    ) =>
+                    {
+                        queue.clone()
+                    }
+                    _ => return Err(unsupported("array element reference receiver")),
+                };
+                // Both fixed and dynamic arrays use Dynamic storage. Only
+                // a fixed row stays at its position on whole-array assignment.
+                // A dynamic row needs a reference cell like any other element.
+                if *op == sv::ir::ContainerOp::Get
+                    && matches!(layout.kind, sv::ir::ContainerKind::Dynamic)
+                    && param
+                        .r#type
+                        .container()
+                        .and_then(|ty| ty.queue_layout())
+                        .is_some()
+                    && fixed_row_position(index)
                 {
-                    return Err(unsupported("queue element reference receiver"));
+                    let (id, captured_index) = self.request_temp(
+                        ROW_INDEX_TEMP,
+                        64,
+                        true,
+                        false,
+                        celox_design::ValueKind::Bits,
+                    )?;
+                    let position = self.integer_of_width(index, 64, true)?;
+                    self.store(id, SIROffset::Static(0), 64, position);
+                    return Ok(Reference::Alias(Box::new(references::Alias {
+                        formal: param.name.clone(),
+                        source_name: param.source_name.clone(),
+                        target: references::Target::QueueRow {
+                            array: Box::new(queue),
+                            index: captured_index,
+                            layout: Box::new(layout.clone()),
+                        },
+                    })));
                 }
                 let handle = if *op == sv::ir::ContainerOp::Get {
-                    self.capture_queue_cell(queue, index, layout)?
+                    self.capture_queue_cell(&queue, index, layout)?
                 } else if let sv::ir::Expr::Ident(cell) = index {
                     cell.clone()
                 } else {
@@ -849,7 +872,7 @@ impl Ff<'_, '_> {
                     target: references::Target::Property {
                         handle,
                         field: super::containers::cell_field(layout),
-                        queue: Some((Box::new(queue.clone()), Box::new(layout.clone()))),
+                        queue: Some((Box::new(queue), Box::new(layout.clone()))),
                     },
                 })))
             }
@@ -953,6 +976,30 @@ impl Ff<'_, '_> {
                 param.source_name
             ))),
         }
+    }
+}
+
+const ROW_INDEX_TEMP: &str = "ref_row_index";
+
+/// Fixed array subscripts carry the declared range in `Position`. A
+/// forwarded row already has its position in the first call's temporary.
+fn fixed_row_position(index: &sv::ir::Expr) -> bool {
+    use sv::ir::{Callee, ContainerOp, Expr, ObjectOp};
+    match index {
+        Expr::Call {
+            callee: Callee::Object(op),
+            ..
+        } => matches!(
+            op.as_ref(),
+            ObjectOp::Container {
+                op: ContainerOp::Position { .. },
+                ..
+            }
+        ),
+        Expr::Ident(name) => name
+            .strip_prefix(ROW_INDEX_TEMP)
+            .is_some_and(|rest| rest.starts_with('@')),
+        _ => false,
     }
 }
 
