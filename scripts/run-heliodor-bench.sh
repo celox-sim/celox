@@ -120,7 +120,7 @@ Environment:
   HELIODOR_TESTS       space-separated test modules
   HELIODOR_RUNNERS     space-separated runners (default: veryl-cc-sync celox)
                        Celox runners: celox, celox-cranelift, celox-interpreter,
-                       celox-tiered (single-threaded hotspot JIT),
+                       celox-tiered (single-threaded auto JIT),
                        celox-parallel (native with HELIODOR_CELOX_THREADS threads)
                        Split-timing runners: veryl-cc-sync, veryl-cc-tiered
   HELIODOR_TIMEOUT_SEC absolute timeout for every runner/test
@@ -561,9 +561,8 @@ validate_gate_celox_config() {
 validate_gate_tiered_stats() {
     local log="$1"
     local expected_test="$2"
-    local line marker_count=0 valid_count=0 mixed_count=0 hotspot_count=0 hotspot_valid=0
+    local line marker_count=0 valid_count=0 hotspot_count=0 hotspot_valid=0
     local pattern="^CELOX_TIERED_STATS test=${expected_test} tier=compiled promotion=promoted interpreted_evaluations=([0-9]+) compiled_evaluations=([0-9]+) promoted_after_interpreted_evaluations=([0-9]+) promotion_elapsed_ns=([0-9]+) safe_point_polls=([0-9]+) split_apply_deferrals=([0-9]+) threshold_deferrals=([0-9]+)$"
-    local mixed_pattern="^CELOX_TIERED_STATS test=${expected_test} tier=interpreter promotion=disabled interpreted_evaluations=([0-9]+) compiled_evaluations=0 promoted_after_interpreted_evaluations=NA promotion_elapsed_ns=NA safe_point_polls=([0-9]+) split_apply_deferrals=([0-9]+) threshold_deferrals=([0-9]+)$"
     local hotspot_pattern="^CELOX_HOTSPOT_STATS test=${expected_test} interpreted_calls=([0-9]+) compiled_calls=([0-9]+) compiled_block_calls=([0-9]+) compiled_entries=([0-9]+) rejected_entries=([0-9]+) failed_entries=([0-9]+) code_bytes=([0-9]+) compile_ns=([0-9]+) frame_bytes_transferred=([0-9]+)$"
 
     if [[ ! -f "$log" ]]; then
@@ -589,19 +588,14 @@ validate_gate_tiered_stats() {
             ((10#${BASH_REMATCH[2]} > 0)) &&
             ((10#${BASH_REMATCH[4]} > 0)); then
             valid_count=$((valid_count + 1))
-        elif [[ "$line" =~ $mixed_pattern ]]; then
-            mixed_count=$((mixed_count + 1))
         fi
     done <"$log"
-    # Hotspot statistics survive whole-image promotion (they snapshot the
-    # interpreting phase), so a valid hotspot record may accompany either a
-    # mixed-mode record or a promoted record, not only the former.
-    if ((marker_count != 1 ||
-        (hotspot_count == 0 && valid_count != 1) ||
-        (hotspot_count != 0 && (hotspot_count != 1 || hotspot_valid != 1 ||
-            (valid_count != 1 && mixed_count != 1))))); then
-        echo "error: tiered Celox gate requires one whole-image promotion or hotspot record with generated-code execution" >&2
-        echo "records=$marker_count promoted=$valid_count mixed=$mixed_count hotspot=$hotspot_count valid_hotspot=$hotspot_valid" >&2
+    # The startup phase may report hotspot calls. Linux must also run
+    # on the compiled scheduler before its completion marker.
+    if ((marker_count != 1 || valid_count != 1 ||
+        hotspot_count > 1 || hotspot_count != hotspot_valid)); then
+        echo "error: tiered Celox gate requires execution on the compiled scheduler" >&2
+        echo "records=$marker_count promoted=$valid_count hotspot=$hotspot_count valid_hotspot=$hotspot_valid" >&2
         return 1
     fi
 }
@@ -1608,7 +1602,7 @@ run_one() {
             run_in_heliodor "$timeout_sec" "$log" \
                 "${celox_execution_command[@]}" \
                 --project "$HELIODOR_DIR" --top "$test" \
-                "${celox_args[@]}" --require-compiled --backend tiered --jit hotspot \
+                "${celox_args[@]}" --require-compiled --backend tiered \
                 --opt-level "${CELOX_OPT_LEVEL,,}" --threads 1
             process_status="$?"
             ;;

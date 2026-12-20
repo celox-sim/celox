@@ -3,9 +3,8 @@
 Heliodor is Celox's large external Veryl workload. It boots a pinned Linux image
 and compares Celox's native and tiered JIT backends with synchronous and tiered
 Veryl-CC using the same design revision and input workload on each architecture.
-Celox tiered uses the hotspot JIT: it starts on the interpreter and compiles
-frequently executed groups in the background, switching each one to native code
-as soon as it is ready while the rest keeps running interpreted.
+Celox starts the testbench in the direct interpreter while compiling the native
+scheduler. At a time-slot boundary it resumes the same boot on that scheduler.
 Veryl-CC tiered starts on Cranelift and switches to C code as its
 background compilation completes, matching `veryl test --backend cc`'s default
 `aot_c_async=true` setting. The synchronous Veryl-CC runner explicitly sets
@@ -44,7 +43,7 @@ A run is accepted only when it:
 - records total completion time, retaining timing details for diagnosis;
 - compares runners built from the intended Celox and Veryl revisions;
 - preserves the logs needed to diagnose a timeout or semantic mismatch;
-- proves that Celox tiered executed generated code before Linux completed;
+- checks that Celox executed the native scheduler before Linux completed;
 - confirms that Veryl-CC tiered enabled asynchronous C compilation and executed
   at least one compiled or fallback dispatch.
 
@@ -161,11 +160,12 @@ host vCPU (`HELIODOR_CELOX_THREADS`, default `nproc` clamped to 2–64). Its own
 comparison groups' time budgets unchanged. The dashboard shows it as
 "multi-threaded" next to single-threaded native execution.
 
-`celox-tiered` runs `celox run --backend tiered --jit hotspot --threads 1` on
-both AArch64 and x86-64; the hotspot JIT is single-threaded, so
-`HELIODOR_CELOX_THREADS` does not apply. Earlier tiered measurements used
-whole-image promotion, most recently with parallel kernels; account for this
-when comparing historical timings.
+`celox-tiered` runs `celox run --backend tiered --threads 1` on AArch64 and
+x86-64. It uses the default JIT policy and ignores `HELIODOR_CELOX_THREADS`.
+The gate checks `promotion=promoted` and a positive number of compiled
+evaluations. A run with only individual hotspots cannot pass. When comparing
+historical timings, check the revision. Earlier runners selected
+`--jit hotspot` or compiled parallel kernels.
 
 Recent complete eight-hart runs total 10–13 hours on x86-64 and 17–18 hours on
 AArch64. AArch64 four-hart runs total 5–7 hours, so splitting them into equivalent
