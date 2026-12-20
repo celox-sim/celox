@@ -28,6 +28,10 @@ impl KnownBits {
         (self.zero | self.one == u64::MAX).then_some(self.one)
     }
 
+    fn power_of_two(self) -> Option<u64> {
+        self.value().filter(|n| n.is_power_of_two())
+    }
+
     fn truth(self) -> Option<bool> {
         if self.one != 0 {
             Some(true)
@@ -276,6 +280,14 @@ fn instruction_bits(inst: &MInst, facts: &[KnownBits]) -> KnownBits {
         MInst::MulImm32 { src, imm, .. } => bits(*src)
             .mul(KnownBits::constant(*imm as u64))
             .truncate(low32),
+        MInst::UDiv { lhs, rhs, .. } => bits(*rhs)
+            .power_of_two()
+            .map(|d| bits(*lhs).shr(d.trailing_zeros() as u8))
+            .unwrap_or_default(),
+        MInst::URem { lhs, rhs, .. } => bits(*rhs)
+            .power_of_two()
+            .map(|d| bits(*lhs).truncate(d - 1))
+            .unwrap_or_default(),
         MInst::ShrImm { src, imm, .. } => bits(*src).shr(*imm),
         MInst::ShlImm { src, imm, .. } => bits(*src).shl(*imm),
         MInst::Cmp { lhs, rhs, kind, .. } => bits(*lhs).compare(bits(*rhs), *kind),
@@ -500,6 +512,37 @@ pub(super) fn fold(func: &mut MFunction) {
                 && let Some(value) = facts[dst.0 as usize].value()
             {
                 *inst = MInst::LoadImm { dst, value };
+            } else if let MInst::UDiv { dst, lhs, rhs } | MInst::URem { dst, lhs, rhs } = *inst
+                && let Some(divisor) = facts[rhs.0 as usize].power_of_two()
+            {
+                // Normalizing an array offset by its element width often
+                // leaves a power-of-two divisor, including one for bit arrays.
+                let mask = divisor - 1;
+                *inst = if matches!(inst, MInst::UDiv { .. }) {
+                    if divisor == 1 {
+                        MInst::Mov { dst, src: lhs }
+                    } else {
+                        MInst::ShrImm {
+                            dst,
+                            src: lhs,
+                            imm: divisor.trailing_zeros() as u8,
+                        }
+                    }
+                } else if mask <= u64::from(u32::MAX) {
+                    MInst::AndImm {
+                        dst,
+                        src: lhs,
+                        imm: mask,
+                    }
+                } else {
+                    let rhs = func.vregs.alloc();
+                    func.spill_descs.push(SpillDesc::remat(mask));
+                    before(MInst::LoadImm {
+                        dst: rhs,
+                        value: mask,
+                    });
+                    MInst::And { dst, lhs, rhs }
+                };
             } else if let Some(src) = comparison_selection(inst, |value| facts[value.0 as usize]) {
                 *inst = MInst::Mov {
                     dst: inst.def().unwrap(),
