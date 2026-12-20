@@ -1,7 +1,1 @@
-Revision history for #6675:
-
-rev 3 (rebase) 2026-12-20 19:37 UTC — Bind the full receiver path of a timed element reference, including nested positions, before writes through the formal.
-rev 2 (content) 2026-12-20 19:15 UTC — Address review on signed mailbox copy-out, captured nested selectors and tagged destination guards.
-rev 1 (initial) 2026-12-20 19:15 UTC
-
-<!-- mergify-revision-data: {"schema_version":1,"pull_number":6675,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"a781c0ecb4ad82ca9c684a38d80c2e6327061fd6","timestamp_iso":"2026-12-20T19:15:27Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"a781c0ecb4ad82ca9c684a38d80c2e6327061fd6","new_sha":"3fa7b260f7a138d0c9aff5049890adca72835b15","timestamp_iso":"2026-12-20T19:15:27Z","reason":"Address review on signed mailbox copy-out, captured nested selectors and tagged destination guards.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/a781c0ecb4ad82ca9c684a38d80c2e6327061fd6...3fa7b260f7a138d0c9aff5049890adca72835b15"},{"number":3,"change_type":"rebase","old_sha":"3fa7b260f7a138d0c9aff5049890adca72835b15","new_sha":"4f5fd871d121ae8b4d917cea4897cad0ee029c4e","timestamp_iso":"2026-12-20T19:37:08Z","reason":"Bind the full receiver path of a timed element reference, including nested positions, before writes through the formal.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/3fa7b260f7a138d0c9aff5049890adca72835b15...4f5fd871d121ae8b4d917cea4897cad0ee029c4e"}]} -->
+Resize narrow mailbox messages before splitting explicit property outputs and preserve each receiver evaluation as requested in review.
