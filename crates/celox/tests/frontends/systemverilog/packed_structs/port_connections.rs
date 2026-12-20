@@ -1,6 +1,7 @@
 use super::*;
 
 sv_backends! {
+    @direct
     fn bit_member_output_connections(sim) {
         @setup {
             let source = r#"
@@ -103,12 +104,14 @@ fn rejects_overlapping_bit_member_output_drivers() {
                 endmodule
             "#,
         );
-        let error = match Simulator::from_sv_sources(
-            vec![(source.as_str(), Path::new("struct_output_drivers.sv"))],
-            "Top",
-        )
-        .build_cranelift()
-        {
+        let build = || {
+            Simulator::from_sv_sources(
+                vec![(source.as_str(), Path::new("struct_output_drivers.sv"))],
+                "Top",
+            )
+        };
+        assert!(build().build_interpreter().is_err(), "{source}");
+        let error = match build().build_cranelift() {
             Ok(_) => panic!("overlapping member drivers were accepted"),
             Err(error) => error.to_string(),
         };
