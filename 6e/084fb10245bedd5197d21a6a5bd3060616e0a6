@@ -1,0 +1,1 @@
+Capture the receiver once for structure properties and copy the unboxed leaves on successful mailbox reads.
