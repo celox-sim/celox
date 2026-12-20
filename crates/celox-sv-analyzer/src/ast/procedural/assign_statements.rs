@@ -1103,6 +1103,7 @@ impl BodyBuilder<'_, '_, '_> {
                 None => return Ok(None),
             },
         };
+        clocking::reject_write(left, native, &self.tree, self.session, &self.dims)?;
         let (found, _) = virtual_interfaces::member(self.session, &ty, &member)?;
         let found = found.clone();
         virtual_interfaces::check_write(self.session, &ty, &member)?;

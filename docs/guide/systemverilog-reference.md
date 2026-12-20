@@ -77,7 +77,7 @@ For static-variable storage of interface tasks and functions called across modul
 
 | Aspect | Not supported |
 | --- | --- |
-| **Declarations, parameters, and access** | Virtual interfaces of interfaces with type parameters or non-integral-constant parameter values; clocking blocks and nested interface instances reached through a virtual interface; writes to nets through a virtual interface; `$bits` of an interface function call through a virtual interface in a package or class (works in a module; [#4056](https://github.com/celox-sim/celox/issues/4056)) |
+| **Declarations, parameters, and access** | Virtual interfaces of interfaces with type parameters or non-integral-constant parameter values; nested interface instances reached through a virtual interface; writes to nets through a virtual interface; `$bits` of an interface function call through a virtual interface in a package or class (works in a module; [#4056](https://github.com/celox-sim/celox/issues/4056)) |
 | **Event controls and `wait`** | `wait` through a virtual interface held by an automatic variable, subroutine argument, or class property of an automatically held object |
 
 ### Programs {#programs}
@@ -140,8 +140,8 @@ Forcing an instance's input port forces that port rather than the connected net;
 | Aspect | Not supported |
 | --- | --- |
 | **Declarations (14.3, 14.4)** | `##` cycle delays and the default clocking they use (14.11, 14.12); `$global_clock` (14.14); edge skews; clockvars of unpacked structures, unpacked arrays and containers; clockvars of hierarchical expressions (14.5); property, sequence and `let` declarations in a clocking block; clocking blocks in generate blocks; clocking modports |
-| **Events and sampling (14.10, 14.13, 14.15)** | Reading a clockvar through an interface instance or a virtual interface (`bus.cb.x`, `vif.cb.x`); clocking blocks that tasks and functions use which a module calls through an interface port (modport imports included) |
-| **Synchronous drives (14.16)** | Drives of selects with run-time indices; `##` in a drive; drives of nets; drives through an interface instance or a virtual interface (`vif.cb.x <= e`); drives in a procedure whose own variable hides the clockvar's signal, or whose own declaration hides a name of the output skew |
+| **Events and sampling (14.10, 14.13, 14.15)** | Reading a clockvar through an interface instance (`bus.cb.x`); clocking blocks that tasks and functions use which a module calls through an interface port (modport imports included) |
+| **Synchronous drives (14.16)** | Drives of selects with run-time indices; `##` in a drive; drives of nets; drives through an interface instance (`bus.cb.x <= e`); drives in a procedure whose own variable hides the clockvar's signal, or whose own declaration hides a name of the output skew |
 
 ### Named events and mailboxes {#named-events}
 
@@ -217,7 +217,7 @@ See [Random numbers](#random-numbers) for the solver policy, `soft`, `dist`, `so
 | Aspect | Not supported |
 | --- | --- |
 | **Declarations (19.3, 19.4)** | No `covergroup extends`, declarations in checkers or loop generate blocks, or construction/sampling through module type parameters. Interface covergroups cannot be used from outside the interface, through class properties, or by subroutines called through virtual interfaces. Classes declared in an interface cannot embed or use its covergroups. An interface instantiated in or bound into another interface cannot construct or sample its own covergroups. |
-| **Coverpoints (19.5)** | Real coverpoints, enums with X/Z enumerators, and clockvars read through an interface instance or virtual interface. |
+| **Coverpoints (19.5)** | Real coverpoints, enums with X/Z enumerators, and clockvars read through an interface instance. |
 | **Bins (19.5)** | Transition counts of zero or constant counts above 65,535. Transition bins ignore `option.detect_overlap`. Ignored or illegal transitions cannot coexist with wildcard transitions spanning more than 65,536 ranges. Bin arrays and filtered bins have the same wildcard range limit. A `with` filter on bin arrays, `ignore_bins`, or `illegal_bins` cannot enumerate more than 1,048,576 constant values. No sized default bin arrays, nonintegral values or tolerance operands, or set expressions other than integral array parameters and integral dynamic arrays, queues, or constant arrays of the enclosing class. |
 | **Crosses (19.6)** | `with` and `matches` in a select expression (19.6.1.2); cross set expressions and functions declared in a cross body (19.6.1.3, 19.6.1.4); `!` before a parenthesized selection (`!(binsof(a) && binsof(b))`) and a conditional cross set expression, both rejected where the covergroup is declared; a cross that lists one item twice; `binsof` of a coverpoint that the cross does not cross; `&&` and `\|\|` that alternate through more than 32 levels of parentheses; an `intersect` list that meets values only a sample sorts into bins (see [Coverage](#coverage)) |
 | **Options (19.7, 19.7.1)** | `type_option.real_interval` (real coverpoints are not supported); `type_option.strobe` read in a procedure; a `type_option.comment` that is no string literal, such as a string parameter; a member assigned with another operator (`+=`, `++`) or with `<=`; a member read in the select of a place that an increment or a compound assignment writes (`arr[c.cp.option.weight]++`); `option` or `type_option` used as a whole structure; `type_option.strobe = 1` of a covergroup with a clocking event (`covergroup strobe sampling`), as no sample is taken in the Postponed region |

@@ -873,7 +873,8 @@ impl<E, L> StmtBase<E, L> {
         self.walk_scoped(f, true);
     }
 
-    /// Visit every statement except detached fork children.
+    /// Visit statements of the caller, excluding detached fork children
+    /// and synthesized timing controls of synchronous drives.
     pub(crate) fn walk_without_detached_children<'a>(
         &'a self,
         f: &mut impl FnMut(&'a StmtBase<E, L>),
@@ -892,9 +893,14 @@ impl<E, L> StmtBase<E, L> {
             StmtBase::DelayedNonblocking {
                 control,
                 assignment,
-                ..
+                re_nba,
             } => {
-                control.walk_scoped(f, detached);
+                // A synchronous drive schedules its update without blocking
+                // (14.16). Its output skew is not a time control in the
+                // caller's source, even inside a function (13.4).
+                if detached || !*re_nba {
+                    control.walk_scoped(f, detached);
+                }
                 assignment.walk_scoped(f, detached);
             }
             StmtBase::If {
