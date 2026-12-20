@@ -76,7 +76,7 @@ Celox は IEEE Std 1800™-2023 が規定する SystemVerilog を実装します
 
 | 観点 | 未対応 |
 | --- | --- |
-| **宣言・パラメータ・アクセス** | 型パラメータや整数定数以外の値パラメータを持つ interface の virtual interface。virtual interface 越しに到達する clocking ブロックや入れ子インスタンス。virtual interface 越しのネットへの書き込み。package やクラス内での virtual interface 越し interface 関数呼び出しの `$bits`（モジュール内では対応、[#4056](https://github.com/celox-sim/celox/issues/4056)） |
+| **宣言・パラメータ・アクセス** | 型パラメータや整数定数以外の値パラメータを持つ interface の virtual interface。virtual interface 越しに到達する入れ子インスタンス。virtual interface 越しのネットへの書き込み。package やクラス内での virtual interface 越し interface 関数呼び出しの `$bits`（モジュール内では対応、[#4056](https://github.com/celox-sim/celox/issues/4056)） |
 | **イベント制御と `wait`** | 自動変数・サブルーチン引数・自動変数に保持されたオブジェクトのプロパティが持つ virtual interface 越しの `wait` |
 
 ### program {#programs}
@@ -139,8 +139,8 @@ bind 指令を含むモジュールのインスタンスが設計に複数あっ
 | 項目 | 未対応 |
 | --- | --- |
 | **宣言（14.3、14.4）** | `##` サイクル遅延とそれが使う default clocking（14.11、14.12）。`$global_clock`（14.14）。エッジ指定のスキュー。unpacked 構造体、unpacked 配列、コンテナの clockvar。階層式の clockvar（14.5）。clocking ブロック内の property、sequence、`let` 宣言。generate ブロック内の clocking ブロック。clocking modport |
-| **イベントとサンプリング（14.10、14.13、14.15）** | interface インスタンスや virtual interface 越しの clockvar の読み出し（`bus.cb.x`、`vif.cb.x`）。モジュールが interface ポート越しに呼ぶ task・関数（modport の import を含む）が使う clocking ブロック |
-| **同期ドライブ（14.16）** | 実行時インデックスの選択へのドライブ。ドライブ内の `##`。ネットへのドライブ。interface インスタンスや virtual interface 越しのドライブ（`vif.cb.x <= e`）。手続き自身の変数が clockvar の信号を隠す場合や、手続き自身の宣言が出力スキューの名前を隠す場合のドライブ |
+| **イベントとサンプリング（14.10、14.13、14.15）** | interface インスタンス越しの clockvar の読み出し（`bus.cb.x`）。モジュールが interface ポート越しに呼ぶ task・関数（modport の import を含む）が使う clocking ブロック |
+| **同期ドライブ（14.16）** | 実行時インデックスの選択へのドライブ。ドライブ内の `##`。ネットへのドライブ。interface インスタンス越しのドライブ（`bus.cb.x <= e`）。手続き自身の変数が clockvar の信号を隠す場合や、手続き自身の宣言が出力スキューの名前を隠す場合のドライブ |
 
 ### named event と mailbox {#named-events}
 
@@ -216,7 +216,7 @@ bind 指令を含むモジュールのインスタンスが設計に複数あっ
 | 観点 | 未対応 |
 | --- | --- |
 | **宣言（19.3、19.4）** | `covergroup extends`、checker・ループ generate 内の宣言、モジュール型パラメータ経由の構築・サンプリング。interface の covergroup は外部、クラスプロパティ、virtual interface 経由のサブルーチンから使用できません。interface 内のクラスでの埋め込み・使用、別の interface 内にインスタンス化または bind された interface での自身の covergroup の構築・サンプリングにも未対応です。 |
-| **カバーポイント（19.5）** | 実数、列挙値に X/Z を含む enum、interface インスタンスまたは virtual interface 経由の clockvar。 |
+| **カバーポイント（19.5）** | 実数、列挙値に X/Z を含む enum、interface インスタンス経由の clockvar。 |
 | **ビン（19.5）** | 遷移反復数の 0 と 65,535 を超える定数。遷移 bin は `option.detect_overlap` の対象外です。65,536 範囲を超えるワイルドカード遷移は無視・違反遷移と併用できず、bin 配列とフィルタ付き bin のワイルドカードにも同じ上限があります。bin 配列・`ignore_bins`・`illegal_bins` の `with` は 1,048,576 個を超える定数値を列挙できません。サイズ指定の default bin 配列、非整数の値・許容範囲オペランドには未対応です。集合式は整数要素の配列パラメータ、または所属クラスの整数要素の動的配列・キュー・定数配列に限られます。 |
 | **クロス（19.6）** | 選択式の `with` と `matches`（19.6.1.2）。クロスの集合式と、クロス本体で宣言した関数（19.6.1.3、19.6.1.4）。括弧で囲んだ選択の前の `!`（`!(binsof(a) && binsof(b))`）と条件演算子を使うクロスの集合式（どちらも covergroup の宣言位置でエラーになります）。同じ項目を 2 度挙げるクロス。クロスがクロスしないカバーポイントの `binsof`。括弧を通して 32 段を超えて交互に入れ子になる `&&` と `\|\|`。サンプル時にしかビンに振り分けられない値と交わる `intersect` のリスト（[カバレッジ](#coverage)を参照） |
 | **オプション（19.7、19.7.1）** | `type_option.real_interval`（real のカバーポイントは未対応）。手続きからの `type_option.strobe` の読み出し。文字列パラメータなど、文字列リテラルでない `type_option.comment`。他の演算子（`+=`、`++`）や `<=` によるメンバへの代入。インクリメントや複合代入が書き込む場所の選択でのメンバの読み出し（`arr[c.cp.option.weight]++`）。構造体全体としての `option` と `type_option`。クロッキングイベントを持つ covergroup の `type_option.strobe = 1`（`covergroup strobe sampling`。Postponed リージョンでのサンプルは行いません） |

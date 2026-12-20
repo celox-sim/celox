@@ -238,6 +238,12 @@ fn resolve(
     {
         return of_shape(session, shape);
     }
+    // The clockvar has the signal's declared type, including its enumeration
+    // type, in the specialization named by the virtual interface (25.9.1).
+    if let Some(clockvar) = clocking::virtual_clockvar(id, native, tree, session, dims) {
+        let base = clockvar.interface.type_id(&mut session.types);
+        return member_of(tree, session, base, &clockvar.var, dims);
+    }
     // A member of an element of an array of interface instances or ports,
     // such as `bus[0].data` (25.3).
     if let Ok(Some(name)) =

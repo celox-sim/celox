@@ -6,6 +6,36 @@ fn simulation(source: &str) -> celox::SimulatorBuilder<'_, celox::Simulation> {
     celox::Simulation::from_sv_sources(vec![(source, Path::new("clocking.sv"))], "Top")
 }
 
+#[test]
+fn virtual_clockvars_check_directions_and_block_event_uses() {
+    for (statement, issue) in [
+        ("v.cb.d <= 1;", "no output clockvar"),
+        ("v.cb.q = 1;", "other than by a synchronous drive"),
+        ("v.cb.q <= #1 1;", "intra-assignment delay"),
+        ("$display(v.cb.q);", "no input clockvar"),
+        ("->v.cb;", "it can only be waited for"),
+    ] {
+        let source = format!(
+            "interface bus(input bit clk);
+                bit d, q;
+                clocking cb @(posedge clk); input d; output q; endclocking
+            endinterface
+            module Top;
+                bit clk;
+                bus b(clk);
+                virtual bus v = b;
+                initial {statement}
+            endmodule"
+        );
+        let Err(error) = simulation(&source).build_interpreter() else {
+            panic!("accepted {statement}");
+        };
+        let error = error.to_string().replace('│', " ");
+        let error = error.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(error.contains(issue), "{statement}: {error}");
+    }
+}
+
 sv_backends! {
     fn future_and_ordinary_sampled_calls_use_their_own_ticks(sim) {
         @setup {
