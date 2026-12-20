@@ -84,8 +84,24 @@ pub fn check_output_connections(ir: &ir::Ir) -> Result<(), crate::ParserError> {
     ir.components.iter().try_for_each(check)
 }
 
+/// State still live when a Veryl initial block suspends on a clock or reset.
+/// These are dense, instance-local declaration IDs, before layout or aliasing.
+#[derive(Clone, Copy, Debug)]
+pub struct LoopFrame {
+    pub current: SourceVarId,
+    pub limit: SourceVarId,
+    pub singleton: Option<SourceVarId>,
+}
+
+mod testbench;
+pub use testbench::{
+    BoundInstance, Dispatch, Entry, InitialId, InstanceBindings, NativeBlock, ResumeId,
+};
+pub(crate) use testbench::{InitialBlock, StatementBinding};
+
 #[derive(Default)]
 struct Binding {
+    instances: Option<Vec<InstanceBindings>>,
     warnings: Vec<crate::FrontendDiagnostic>,
     module: Option<StrId>,
     stage: &'static str,
@@ -108,10 +124,35 @@ pub fn interpret(
     config: &BuildConfig,
     timed: bool,
 ) -> Result<(Plan, Vec<crate::FrontendDiagnostic>), crate::ParserError> {
-    let mut diagnostics = Binding::default();
+    interpret_inner(ir, top, config, timed, &mut Binding::default())
+}
+
+/// Bind one direct testbench and retain the state needed by its native compiler.
+/// Ordinary interpretation does not build continuation tables.
+pub fn interpret_testbench(
+    ir: &ir::Ir,
+    top: &StrId,
+    config: &BuildConfig,
+    instances: &mut Vec<InstanceBindings>,
+) -> Result<(Plan, Vec<crate::FrontendDiagnostic>), crate::ParserError> {
+    let mut diagnostics = Binding {
+        instances: Some(Vec::new()),
+        ..Default::default()
+    };
+    let result = interpret_inner(ir, top, config, false, &mut diagnostics)?;
+    *instances = diagnostics.instances.unwrap();
+    Ok(result)
+}
+
+fn interpret_inner(
+    ir: &ir::Ir,
+    top: &StrId,
+    config: &BuildConfig,
+    timed: bool,
+    diagnostics: &mut Binding,
+) -> Result<(Plan, Vec<crate::FrontendDiagnostic>), crate::ParserError> {
     let mode = if timed { Mode::Timed } else { Mode::Rtl };
-    let Some(plan) = lower_design(ir, top, config, config.four_state, mode, &mut diagnostics)
-    else {
+    let Some(plan) = lower_design(ir, top, config, config.four_state, mode, diagnostics) else {
         check_output_connections(ir)?;
         let Some(module) = diagnostics.module else {
             return Err(crate::ParserError::TopNotFound {
@@ -136,7 +177,7 @@ pub fn interpret(
     let plan = plan.try_schedule_observed().map_err(|reason| {
         crate::ParserError::illegal_context("signal dependencies", reason, None)
     })?;
-    Ok((plan, diagnostics.warnings))
+    Ok((plan, std::mem::take(&mut diagnostics.warnings)))
 }
 
 fn lower_design(
@@ -358,7 +399,19 @@ fn lower_module(
     } else {
         0..0
     };
-    instance::append_children(
+    let instance = diagnostics.instances.as_mut().map(|instances| {
+        let id = instances.len();
+        instances.push(InstanceBindings {
+            declarations: ids
+                .iter()
+                .map(|(&id, &slot)| (id, plan.variables[slot].id))
+                .collect(),
+            children: Vec::new(),
+            blocks: Vec::new(),
+        });
+        id
+    });
+    let children = instance::append_children(
         &mut plan,
         module,
         &ids,
@@ -367,6 +420,9 @@ fn lower_module(
         mode,
         diagnostics,
     )?;
+    if let Some(id) = instance {
+        diagnostics.instances.as_mut().unwrap()[id].children = children;
+    }
     if has_initial {
         diagnostics.enter(module.name, "initial or final block");
         let adapter = Adapter {
@@ -389,6 +445,7 @@ fn lower_module(
                 comb: &plan.comb,
                 ff: &plan.ff,
                 diagnostics: &mut diagnostics.warnings,
+                blocks: instance.map(|id| &mut diagnostics.instances.as_mut().unwrap()[id].blocks),
             },
         )?;
         plan.variables.extend(slots);

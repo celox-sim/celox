@@ -4,6 +4,19 @@ use super::*;
 
 // ── Builder ────────────────────────────────────────────────────────────
 
+type ConvertedBlock = (
+    Vec<SemanticStatement<StateAddr>>,
+    Option<crate::direct::NativeBlock>,
+);
+
+#[derive(Default)]
+struct Sites<'a> {
+    dispatch: Option<&'a crate::direct::Dispatch>,
+    next: usize,
+    waits: HashMap<usize, crate::direct::ResumeId>,
+    loops: HashMap<usize, crate::direct::LoopFrame>,
+}
+
 pub(super) struct SemanticTestbenchBuilder<'a> {
     pub(super) lookup: &'a FrontendLookup,
     pub(super) testbench_source: &'a VerylTestbenchSource,
@@ -180,9 +193,10 @@ impl<'a> SemanticTestbenchBuilder<'a> {
     }
 
     pub(super) fn convert(
-        &mut self,
+        &self,
         stmts: &[Statement],
-    ) -> Vec<Vec<SemanticStatement<StateAddr>>> {
+        control: Option<&crate::direct::BoundInstance>,
+    ) -> Vec<ConvertedBlock> {
         let base_instance = self.testbench_source.base_instance(self.lookup);
         let ec = ExprCompiler {
             reset_type: self.testbench_source.reset_type,
@@ -196,16 +210,93 @@ impl<'a> SemanticTestbenchBuilder<'a> {
         let mut next_assert_site_id = self
             .runtime_event_site_count
             .saturating_sub(site_count as usize) as u32;
-        self.testbench_source
-            .initial_blocks()
+        let blocks = self.testbench_source.initial_blocks();
+        if let Some(control) = control {
+            return control
+                .blocks
+                .iter()
+                .map(|bound| {
+                    let initial = &bound.initial;
+                    let mut sites = Sites {
+                        dispatch: Some(&bound.dispatch),
+                        ..Default::default()
+                    };
+                    let block = self.block(
+                        blocks[initial.source],
+                        &ec,
+                        &mut next_assert_site_id,
+                        Some(&initial.statements),
+                        &mut sites,
+                    );
+                    (
+                        block,
+                        Some(crate::direct::NativeBlock {
+                            entry: crate::direct::Entry {
+                                owner: base_instance,
+                                id: bound.dispatch.id,
+                            },
+                            waits: sites.waits,
+                            loops: sites.loops,
+                        }),
+                    )
+                })
+                .collect();
+        }
+        blocks
             .into_iter()
             .map(|block| {
-                block
-                    .iter()
-                    .filter_map(|s| self.convert_stmt(s, &ec, &mut next_assert_site_id))
-                    .collect()
+                (
+                    self.block(
+                        block,
+                        &ec,
+                        &mut next_assert_site_id,
+                        None,
+                        &mut Sites::default(),
+                    ),
+                    None,
+                )
             })
             .collect()
+    }
+
+    fn block(
+        &self,
+        body: &[Statement],
+        ec: &ExprCompiler<'_>,
+        next_assert_site_id: &mut u32,
+        nodes: Option<&[crate::direct::StatementBinding]>,
+        sites: &mut Sites<'_>,
+    ) -> Vec<SemanticStatement<StateAddr>> {
+        let Some(nodes) = nodes else {
+            return body
+                .iter()
+                .filter_map(|stmt| self.convert_stmt(stmt, ec, next_assert_site_id, None, sites))
+                .collect();
+        };
+        let mut statements = Vec::with_capacity(nodes.len());
+        for node in nodes {
+            let site = sites.next;
+            sites.next += 1;
+            if let Some(stmt) = self.convert_stmt(
+                &body[node.source],
+                ec,
+                next_assert_site_id,
+                Some(node),
+                sites,
+            ) {
+                if let Some(frame) = node.frame {
+                    sites.loops.insert(site, frame);
+                }
+                if let Some(pc) = node.resume_pc {
+                    let label = sites.dispatch.expect("bound block").resume[&pc];
+                    sites.waits.insert(site, label);
+                }
+                statements.push(stmt);
+            } else {
+                sites.next = site;
+            }
+        }
+        statements
     }
 
     pub(super) fn convert_component_bindings(
@@ -319,11 +410,13 @@ impl<'a> SemanticTestbenchBuilder<'a> {
             .collect()
     }
 
-    pub(super) fn convert_stmt(
+    fn convert_stmt(
         &self,
         stmt: &Statement,
         ec: &ExprCompiler<'_>,
         next_assert_site_id: &mut u32,
+        node: Option<&crate::direct::StatementBinding>,
+        sites: &mut Sites<'_>,
     ) -> Option<SemanticStatement<StateAddr>> {
         fn convert_for_bound(
             bound: &ForBound,
@@ -374,23 +467,52 @@ impl<'a> SemanticTestbenchBuilder<'a> {
             },
             Statement::If(s) => Some(GenericTestbenchStatement::If {
                 expr: ec.compile(&s.cond),
-                then_block: s
-                    .true_side
-                    .iter()
-                    .filter_map(|s| self.convert_stmt(s, ec, next_assert_site_id))
-                    .collect(),
-                else_block: s
-                    .false_side
-                    .iter()
-                    .filter_map(|s| self.convert_stmt(s, ec, next_assert_site_id))
-                    .collect(),
+                then_block: self.block(
+                    &s.true_side,
+                    ec,
+                    next_assert_site_id,
+                    node.map(|n| n.children[0].as_slice()),
+                    sites,
+                ),
+                else_block: self.block(
+                    &s.false_side,
+                    ec,
+                    next_assert_site_id,
+                    node.map(|n| n.children[1].as_slice()),
+                    sites,
+                ),
             }),
             Statement::For(s) => {
-                let body: Vec<_> = s
-                    .body
-                    .iter()
-                    .filter_map(|s| self.convert_stmt(s, ec, next_assert_site_id))
-                    .collect();
+                if let Some(node) = node {
+                    if let Some(cycles) = node.folded {
+                        if cycles == 0 {
+                            return None;
+                        }
+                        let [Statement::TbMethodCall(call)] = s.body.as_slice() else {
+                            unreachable!()
+                        };
+                        let mut wait = self.convert_tb_method(call, ec)?;
+                        let GenericTestbenchStatement::ClockNext { count, .. } = &mut wait else {
+                            unreachable!()
+                        };
+                        *count = GenericClockCount::Static(cycles);
+                        return Some(wait);
+                    }
+                    if node.children.is_empty() {
+                        // A statically empty loop owns no live continuations.
+                        *next_assert_site_id +=
+                            count_assert_statements(&s.body, &self.testbench_source.functions)
+                                as u32;
+                        return None;
+                    }
+                }
+                let body = self.block(
+                    &s.body,
+                    ec,
+                    next_assert_site_id,
+                    node.map(|n| n.children[0].as_slice()),
+                    sites,
+                );
                 let lv = self
                     .resolve_loop_var(&s.var_id)
                     .map(|(sig, width)| (sig, width, s.var_type.signed));
@@ -465,18 +587,22 @@ impl<'a> SemanticTestbenchBuilder<'a> {
                 })
             }
             Statement::Break => Some(GenericTestbenchStatement::Break),
-            Statement::FunctionCall(fc) => self.convert_function_call(fc, ec, next_assert_site_id),
+            Statement::FunctionCall(fc) => {
+                self.convert_function_call(fc, ec, next_assert_site_id, node, sites)
+            }
             _ => None,
         }
     }
 
     /// Inline-expand a function call by binding arguments and converting
     /// the function body's statements.
-    pub(super) fn convert_function_call(
+    fn convert_function_call(
         &self,
         fc: &veryl_analyzer::ir::FunctionCall,
         ec: &ExprCompiler<'_>,
         next_assert_site_id: &mut u32,
+        node: Option<&crate::direct::StatementBinding>,
+        sites: &mut Sites<'_>,
     ) -> Option<SemanticStatement<StateAddr>> {
         let func = self.testbench_source.functions.get(&fc.id)?;
         let func_body = if let Some(idx) = &fc.index {
@@ -513,14 +639,19 @@ impl<'a> SemanticTestbenchBuilder<'a> {
             }
         }
 
-        // Inline body statements
-        for stmt in &func_body.statements {
-            if let Some(ts) = self.convert_stmt(stmt, ec, next_assert_site_id) {
-                stmts.push(ts);
-            }
+        // A call in the direct program owns its own expansion. Its synthetic
+        // argument stores are semantic sites but never suspension points.
+        if node.is_some() {
+            sites.next += stmts.len();
         }
-
-        if stmts.len() == 1 {
+        stmts.extend(self.block(
+            &func_body.statements,
+            ec,
+            next_assert_site_id,
+            node.map(|n| n.children[0].as_slice()),
+            sites,
+        ));
+        if node.is_none() && stmts.len() == 1 {
             Some(stmts.into_iter().next().unwrap())
         } else {
             // Wrap multiple statements into an If(true) block as a sequence container
