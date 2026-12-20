@@ -111,20 +111,30 @@ celox run tb.sv --top tb --coverage-report coverage.json
 指定した場合は `native` が既定になります。
 
 既定の `--jit auto` では、x86-64 と AArch64 の対象となるシングルスレッド実行で、
-フロントエンドの実行計画を直接解釈します。16 回の評価後にバックグラウンドで
-スケジューラー全体のコンパイルを優先し、待機中のイベントを保ったまま生成コードへ移行します。
-設計によっては、頻繁に実行する処理を個別にコンパイルします。生成コードから
-ヒープ操作や書き込み予約などでランタイムを呼び出し、そこで式を評価する場合もあります。
-短い実行はコンパイル前に終わることがあります。時刻付き SV の実行では、
-`--report` の最終 `CELOX_SCHEDULER` レコードの `compiled_slots` から、
-コンパイル済みのスケジューラーで実行したスロット数を確認できます。
+フロントエンドの実行計画を直接解釈します。短いテストはこの段階で完了することがあります。
+SystemVerilog や Veryl の単独実行が続くと、CLI は設計とスケジューラー全体を
+バックグラウンドでネイティブコードにコンパイルします。タイムスロットの終了時に
+信号値、中断中のプロセス、保留中のイベントを引き継ぎ、同じシミュレーション時刻から再開します。
 
 直接実行の計画を構築できない場合はエラーを返します。混合言語のリンク、外部 DPI、
 ネイティブの強制駆動、プロファイリング、並列実行などの設定では、最初からコンパイラーを使います。
-`--jit direct` で直接実行、`--jit hotspot` でスケジュール済みの処理の個別コンパイル、
-`--jit whole-image` で設計全体のコンパイルを選択できます。
-Rust の `build_tiered()` も既定で自動選択します。`hotspot_jit(true)` は `--jit hotspot`、
-`hotspot_jit(false)` は `--jit whole-image` に対応します。
+
+`--report` で、実際にどのコードが動いたかを確認できます。
+
+- 時刻付き SystemVerilog では、`CELOX_SCHEDULER_JIT` の `status=Promoted` が
+  移行完了を示します。`after_slots` が切り替え時点です。最終 `CELOX_SCHEDULER` の
+  `compiled_slots` には移行前にコンパイル済みコードで実行したスロットも含まれます。
+- Veryl では、`CELOX_TIERED_STATS` の `tier=compiled promotion=promoted` が
+  移行完了を示します。`CELOX_TIERED_TIMELINE` の `promoted_tick` が切り替え時点です。
+- `CELOX_HOTSPOT_STATS` の `compiled_calls` は、移行前に個別にコンパイルした
+  カーネルを呼び出した場合にも増えます。
+
+`--jit direct` は直接実行時のメモリ配置を維持したまま、頻繁に使う処理をコンパイルします。
+Rust の `build_tiered()` で取得した信号ハンドルは有効なままです。
+単独実行では CLI が全ハンドルを所有するため、メモリ配置も切り替えられます。
+`--jit hotspot`（別名 `--hotspot-jit`）はスケジュール済みの処理を個別に、
+`--jit whole-image` は設計全体をコンパイルします。Rust ではそれぞれ
+`hotspot_jit(true)` と `hotspot_jit(false)` に対応します。
 
 両言語とも`--threads N`（1〜64、既定1）で並列度を指定できます。
 `--unlimited`で実行ステップ・tick数の上限を解除します。

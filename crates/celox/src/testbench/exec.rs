@@ -105,12 +105,36 @@ pub(super) fn exec_testbench<B: SimBackend>(
     testbench: &CompiledTestbench<B>,
     ctx: &mut DetailedExecContext,
 ) -> ExecResult {
+    exec_with(sim, testbench, ctx, |_, _, _| None)
+}
+
+/// At the end of a slot every live process is suspended, no host service
+/// is executing, and edges at the next timestamp have not been consumed.
+#[cfg_attr(not(hotspot_jit), allow(dead_code))]
+pub(super) struct Slot<'a, E> {
+    pub now: u64,
+    pub waits: &'a [Option<ProcessWait<E>>],
+    pub clocks: &'a [ProcessClock<E>],
+    pub locals: &'a [Vec<(BigUint, BigUint)>],
+}
+
+pub(super) fn exec_with<B: SimBackend>(
+    sim: &mut Simulator<B>,
+    testbench: &CompiledTestbench<B>,
+    ctx: &mut DetailedExecContext,
+    transition: impl FnMut(
+        &mut Simulator<B>,
+        &mut DetailedExecContext,
+        Slot<'_, B::Event>,
+    ) -> Option<ExecResult>,
+) -> ExecResult {
     let blocks: Vec<_> = testbench.processes().collect();
     let (clocks, free_running) = initialize_process_clocks(sim, testbench);
     let report_cycles = !free_running && blocks.len() == 1 && clocks <= 1;
     // A finished kernel returns without passing a collection point, so
     // collect its temporaries here; no process is suspended anymore.
-    if let Some(result) = compiled::run(sim, testbench, ctx, report_cycles) {
+    if let Some(result) = compiled::run(sim, testbench, ctx, report_cycles, compiled::Entry::Start)
+    {
         sim.heap_safepoint();
         return result;
     }
@@ -135,17 +159,22 @@ pub(super) fn exec_testbench<B: SimBackend>(
     // Suspended processes keep their temporaries outside state memory, so
     // only the scheduler loop collects, with those temporaries as roots.
     let blocked = std::mem::replace(&mut sim.heap.safepoints_blocked, true);
-    let result = exec_processes(sim, testbench, ctx, &blocks, report_cycles);
+    let result = exec_processes(sim, testbench, ctx, &blocks, report_cycles, transition);
     sim.heap.safepoints_blocked = blocked;
     result
 }
 
-pub(super) fn exec_processes<B: SimBackend>(
+fn exec_processes<B: SimBackend>(
     sim: &mut Simulator<B>,
     testbench: &CompiledTestbench<B>,
     ctx: &mut DetailedExecContext,
     blocks: &[&[TestbenchStatement<B>]],
     report_cycles: bool,
+    mut transition: impl FnMut(
+        &mut Simulator<B>,
+        &mut DetailedExecContext,
+        Slot<'_, B::Event>,
+    ) -> Option<ExecResult>,
 ) -> ExecResult {
     // The compiler's function slots are shared by inline call sites. Keep
     // only these temporaries private; design variables remain shared between
@@ -393,6 +422,20 @@ pub(super) fn exec_processes<B: SimBackend>(
             .min()
         {
             now = next;
+            if !ctx.at_tick_limit()
+                && let Some(result) = transition(
+                    sim,
+                    ctx,
+                    Slot {
+                        now,
+                        waits: &waits,
+                        clocks: &clocks,
+                        locals: &locals,
+                    },
+                )
+            {
+                return result;
+            }
         } else if ctx.at_tick_limit() {
             ctx.tick_limit_reached = true;
             return ExecResult::Finished;

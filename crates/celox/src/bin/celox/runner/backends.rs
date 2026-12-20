@@ -226,26 +226,18 @@ pub(super) fn run_tiered(
     compile_start: Instant,
     generated_code_exercised: &mut bool,
 ) -> Result<Outcome, RunError> {
-    let mut sim = builder.build_tiered()?;
-    super::super::report_warnings(sim.warnings())
+    let runner = builder
+        .build_tiered_testbench(opts.automatic_jit)?
+        .ok_or(RunError::MissingInitialBlock)?;
+    super::super::report_warnings(runner.warnings())
         .map_err(|message| RunError::TestFailed { message })?;
-    let testbench = compile_initial_testbench(&sim).ok_or(RunError::MissingInitialBlock)?;
-    // `build_tiered` returns after constructing the interpreter and
-    // starting code generation. The execution interval therefore
-    // includes the background compile and promotion, which is the
-    // end-to-end latency tiered execution is intended to improve.
+    // Background compilation and promotion are part of execution time.
     let compile_elapsed = compile_start.elapsed();
-    if opts.report {
-        sim.start_tiered_execution_timing();
-    }
     let execute_cpu_start = process_cpu_time();
     let execute_start = Instant::now();
-    let (result, ticks, tick_limit_reached) = if let Some(limit) = opts.tick_limit {
-        let limited = run_compiled_testbench_with_tick_limit(&mut sim, &testbench, limit);
-        (limited.result, limited.ticks, limited.tick_limit_reached)
-    } else {
-        (run_compiled_testbench(&mut sim, &testbench), 0, false)
-    };
+    let (mut sim, limited) = runner.run(opts.tick_limit, opts.report);
+    let (result, ticks, tick_limit_reached) =
+        (limited.result, limited.ticks, limited.tick_limit_reached);
     let execute_elapsed = execute_start.elapsed();
     sim.flush_vcd()?;
     write_settle_profile(
@@ -266,7 +258,7 @@ pub(super) fn run_tiered(
         all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
     ))]
     if let Some(hotspot) = sim.hotspot_stats() {
-        *generated_code_exercised = hotspot.compiled_calls > 0 || hotspot.compiled_block_calls > 0;
+        *generated_code_exercised |= hotspot.compiled_calls > 0 || hotspot.compiled_block_calls > 0;
         if opts.report {
             print_hotspot_stats(&opts.test, &hotspot);
         }

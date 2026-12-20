@@ -1,7 +1,7 @@
 //! Tiered execution and promotion at scheduler boundaries.
 //!
-//! A standalone SystemVerilog run can replace the whole simulation. It
-//! starts on a direct plan, then compiles the same specialized instances
+//! A standalone Veryl or SystemVerilog run can replace the whole simulation.
+//! It starts on a direct plan, then compiles the same specialized instances
 //! with the native scheduler in the background. The compiler links the
 //! two layouts by declaration and continuation IDs. Once the current time
 //! slot and its output are drained, the runner installs the native image
@@ -139,6 +139,8 @@ enum Promotion {
     /// can only install its result between time slots.
     #[cfg(hotspot_jit)]
     Staging(Box<promotion::Worker>),
+    #[cfg(hotspot_jit)]
+    Testbench(Box<promotion::Worker<promotion::veryl::Transfer>>),
     #[cfg(hotspot_jit)]
     NativeRun {
         after_slots: u64,
@@ -1307,7 +1309,7 @@ impl TieredBackend {
             promotion: match &self.promotion {
                 Promotion::Pending(_) => TieredPromotionStatus::Pending,
                 #[cfg(hotspot_jit)]
-                Promotion::Staging(_) => TieredPromotionStatus::Pending,
+                Promotion::Staging(_) | Promotion::Testbench(_) => TieredPromotionStatus::Pending,
                 #[cfg(hotspot_jit)]
                 Promotion::NativeRun { .. } => TieredPromotionStatus::Promoted,
                 Promotion::Failed(_) => TieredPromotionStatus::Failed,

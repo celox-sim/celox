@@ -333,7 +333,7 @@ impl<'a> SimulatorBuilder<'a, crate::Simulation> {
                 true,
                 true,
                 Interpretation::Timed,
-                Some(compiler),
+                Some(Staged::SystemVerilog(compiler)),
             )?;
             Ok((program, warnings, options))
         })

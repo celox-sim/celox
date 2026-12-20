@@ -367,9 +367,9 @@ fn generate_request(
                 resume_after_events(g, m, i, run[i], capacity);
             }
             SemanticStatement::Finish => {
-                // A lone process on one clock ends the run; any
-                // other process stops every process at this time.
-                if m.processes.len() == 1 && m.clocks.len() <= 1 && m.generators.is_empty() {
+                // Finish a clocked slot even for one process. It may have
+                // written observable values since the last falling edge.
+                if m.processes.len() == 1 && m.clocks.is_empty() {
                     jump(g, finished);
                 } else {
                     put(g, m.control[TB_STOPPED], 1);
