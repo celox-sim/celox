@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod traversal;
+
 /// A write to a packed vector whose selected position is a runtime value.
 pub(super) struct DynamicPackedWrite {
     /// Number of bits written.
@@ -2033,288 +2035,183 @@ pub(super) fn out_of_range_constant_selects(
     enumerate: bool,
 ) -> Option<sv::ir::Expr> {
     use sv::ir::Expr;
-    // Missing lanes of a logic select behave like literal X bits. Keep
-    // them through case equality and $isunknown until masks are compared,
-    // even when the destination is two-state (11.5.1, 11.4.5).
-    let four_state = four_state
-        || matches!(
-            expr,
-            Expr::Binary {
-                op: sv::ir::BinaryOp::EqCase | sv::ir::BinaryOp::NeCase,
-                ..
-            } | Expr::Call {
-                callee: sv::ir::Callee::System(sv::ir::SystemFunction::Isunknown),
-                ..
-            }
-        );
-    let rewrite = |expr: &Expr| {
-        out_of_range_constant_selects(
-            expr,
-            variables,
-            name_to_id,
-            constants,
-            parameter_types,
-            four_state,
-            enumerate,
-        )
-    };
-    // The operands, rewritten where any of them is.
-    let rewrite_all = |exprs: &[&Expr]| -> Option<Vec<Expr>> {
-        let rewritten: Vec<_> = exprs.iter().map(|expr| rewrite(expr)).collect();
-        rewritten.iter().any(Option::is_some).then(|| {
-            rewritten
-                .into_iter()
-                .zip(exprs)
-                .map(|(rewritten, expr)| rewritten.unwrap_or_else(|| (*expr).clone()))
-                .collect()
-        })
-    };
-    match expr {
-        Expr::Ident(_) | Expr::Literal(_) => None,
-        // The calls left in an expression when it is lowered are pure, such
-        // as `$countones`; their arguments are read as any operand.
-        Expr::Call {
-            callee,
-            args,
-            arg_order,
-        } => {
-            let present: Vec<&Expr> = args.iter().flatten().collect();
-            rewrite_all(&present).map(|rewritten| {
-                let mut rewritten = rewritten.into_iter();
-                Expr::Call {
-                    callee: callee.clone(),
-                    args: args
-                        .iter()
-                        .map(|arg| arg.as_ref().map(|_| rewritten.next().expect("an argument")))
-                        .collect(),
-                    arg_order: arg_order.clone(),
-                }
-            })
-        }
-        Expr::Inside { expr, items } => {
-            let mut operands = vec![&**expr];
-            for item in items {
-                operands.extend(item.exprs());
-            }
-            rewrite_all(&operands).map(|operands| {
-                let mut operands = operands.into_iter();
-                let expr = operands.next().expect("the operand");
-                let items = items
-                    .iter()
-                    .map(|item| item.map(&mut |_| operands.next().expect("an item operand")))
-                    .collect();
-                Expr::Inside {
-                    expr: Box::new(expr),
-                    items,
-                }
-            })
-        }
-        Expr::Select {
+    traversal::rewrite(expr, four_state, |expr, four_state, replacement| {
+        let Expr::Select {
             expr: expr_of_select,
             msb,
             lsb,
             signed,
-        } => {
-            let inner = expr_of_select;
-            if enumerate
-                && let Expr::Ident(name) = &**inner
-                && let Some(variable) = name_to_id.get(name).and_then(|id| variables.get(id))
-                && let Some(choice) = enumerated_select(
-                    variable,
-                    msb,
-                    lsb,
-                    None,
-                    variables,
-                    name_to_id,
-                    constants,
-                    parameter_types,
-                    four_state,
-                )
-                && enumeration_pays(
-                    choice.cases.len(),
-                    usize::try_from(choice.cases[0].msb.abs_diff(choice.cases[0].lsb)).ok()? + 1,
-                    variable.width,
-                )
-            {
-                let literal = |value: i128| sv::ir::ConstExpr::Literal(value.to_string());
-                let select = |case: &EnumeratedCase| Expr::Select {
-                    expr: inner.clone(),
-                    msb: literal(case.msb),
-                    lsb: literal(case.lsb),
-                    signed: *signed,
-                };
-                let (last, rest) = choice.cases.split_last()?;
-                let mut chosen = select(last);
-                for case in rest.iter().rev() {
-                    chosen = Expr::Mux {
-                        condition: Box::new(Expr::Binary {
-                            left: Box::new(choice.selector.clone()),
-                            op: sv::ir::BinaryOp::Eq,
-                            right: Box::new(Expr::Literal(format!(
-                                "{}'d{}",
-                                choice.selector_width, case.value
-                            ))),
-                        }),
-                        then_expr: Box::new(select(case)),
-                        else_expr: Box::new(chosen),
-                    };
-                }
-                // The constant selects past the vector read as the rest does.
-                return Some(rewrite(&chosen).unwrap_or(chosen));
-            }
-            if let Expr::Ident(name) = &**inner
-                && let Some(variable) = name_to_id.get(name).and_then(|id| variables.get(id))
-                && let Some(msb) =
-                    sv::typecheck::eval_const_expr_with_types(msb, constants, parameter_types)
-                && let Some(lsb) =
-                    sv::typecheck::eval_const_expr_with_types(lsb, constants, parameter_types)
-                && let (Some(left), Some(right)) = (
-                    packed_index_position(variable, msb),
-                    packed_index_position(variable, lsb),
-                )
-            {
-                let (low, high) = (left.min(right), left.max(right));
-                let width = i128::try_from(variable.width).ok()?;
-                if low >= 0 && high < width {
-                    return None;
-                }
-                let fill = if four_state && variable.is_4state {
-                    'x'
-                } else {
-                    '0'
-                };
-                let fill = |bits: i128| Expr::Literal(format!("{bits}'b{fill}"));
-                // Unpacked arrays already use flat bit positions here.
-                let index = |position: i128| match (
-                    variable.array_dims.as_slice(),
-                    variable.packed_ranges.as_slice(),
-                ) {
-                    ([], [(left, right)]) if left >= right => position + right,
-                    ([], [(_, right)]) => right - position,
-                    _ => position,
-                };
-                let literal = |value: i128| sv::ir::ConstExpr::Literal(value.to_string());
-                // Most significant part first.
-                let mut parts = Vec::new();
-                if high >= width {
-                    parts.push(fill(high - width.max(low) + 1));
-                }
-                if high >= 0 && low < width {
-                    parts.push(Expr::Select {
-                        expr: inner.clone(),
-                        msb: literal(index(high.min(width - 1))),
-                        lsb: literal(index(low.max(0))),
-                        signed: *signed,
-                    });
-                }
-                if low < 0 {
-                    parts.push(fill(high.min(-1) - low + 1));
-                }
-                return Some(assembled(parts, high - low + 1, *signed));
-            }
-            let inner = rewrite(expr_of_select);
-            let base = inner.as_ref().unwrap_or(&**expr_of_select);
-            // A select of a subexpression, such as `a[1][i + 4]` once `a[1]`
-            // is a part of `a`, counts from bit 0 of the subexpression.
-            if !matches!(base, Expr::Ident(_))
-                && let Some(msb) =
-                    sv::typecheck::eval_const_expr_with_types(msb, constants, parameter_types)
-                && let Some(lsb) =
-                    sv::typecheck::eval_const_expr_with_types(lsb, constants, parameter_types)
-                && let Some(width) =
-                    sv_expr_natural_width(base, variables, name_to_id, constants, parameter_types)
-                && let Ok(width) = i128::try_from(width)
-                && (msb.min(lsb) < 0 || msb.max(lsb) >= width)
-            {
-                let (low, high) = (msb.min(lsb), msb.max(lsb));
-                let unknown = four_state && base_is_four_state(base, variables, name_to_id);
-                let fill = if unknown { 'x' } else { '0' };
-                let fill = |bits: i128| Expr::Literal(format!("{bits}'b{fill}"));
-                let literal = |value: i128| sv::ir::ConstExpr::Literal(value.to_string());
-                let mut parts = Vec::new();
-                if high >= width {
-                    parts.push(fill(high - width.max(low) + 1));
-                }
-                if high >= 0 && low < width {
-                    parts.push(Expr::Select {
-                        expr: Box::new(base.clone()),
-                        msb: literal(high.min(width - 1)),
-                        lsb: literal(low.max(0)),
-                        signed: *signed,
-                    });
-                }
-                if low < 0 {
-                    parts.push(fill(high.min(-1) - low + 1));
-                }
-                return Some(assembled(parts, high - low + 1, *signed));
-            }
-            // A run-time index may read past a vector too, as in
-            // `data[addr[i + 1]]`.
-            let bound = |bound: &sv::ir::ConstExpr| {
-                out_of_range_index_selects(
-                    bound,
-                    variables,
-                    name_to_id,
-                    constants,
-                    parameter_types,
-                    four_state,
-                )
+        } = expr
+        else {
+            unreachable!("select callback")
+        };
+        let inner = expr_of_select;
+        if enumerate
+            && let Expr::Ident(name) = &**inner
+            && let Some(variable) = name_to_id.get(name).and_then(|id| variables.get(id))
+            && let Some(choice) = enumerated_select(
+                variable,
+                msb,
+                lsb,
+                None,
+                variables,
+                name_to_id,
+                constants,
+                parameter_types,
+                four_state,
+            )
+            && enumeration_pays(
+                choice.cases.len(),
+                usize::try_from(choice.cases[0].msb.abs_diff(choice.cases[0].lsb)).ok()? + 1,
+                variable.width,
+            )
+        {
+            let literal = |value: i128| sv::ir::ConstExpr::Literal(value.to_string());
+            let select = |case: &EnumeratedCase| Expr::Select {
+                expr: inner.clone(),
+                msb: literal(case.msb),
+                lsb: literal(case.lsb),
+                signed: *signed,
             };
-            let (new_msb, new_lsb) = (bound(msb), bound(lsb));
-            if inner.is_none() && new_msb.is_none() && new_lsb.is_none() {
+            let (last, rest) = choice.cases.split_last()?;
+            let mut chosen = select(last);
+            for case in rest.iter().rev() {
+                chosen = Expr::Mux {
+                    condition: Box::new(Expr::Binary {
+                        left: Box::new(choice.selector.clone()),
+                        op: sv::ir::BinaryOp::Eq,
+                        right: Box::new(Expr::Literal(format!(
+                            "{}'d{}",
+                            choice.selector_width, case.value
+                        ))),
+                    }),
+                    then_expr: Box::new(select(case)),
+                    else_expr: Box::new(chosen),
+                };
+            }
+            // The constant selects past the vector read as the rest does.
+            return Some(
+                out_of_range_constant_selects(
+                    &chosen,
+                    variables,
+                    name_to_id,
+                    constants,
+                    parameter_types,
+                    four_state,
+                    false,
+                )
+                .unwrap_or(chosen),
+            );
+        }
+        if let Expr::Ident(name) = &**inner
+            && let Some(variable) = name_to_id.get(name).and_then(|id| variables.get(id))
+            && let Some(msb) =
+                sv::typecheck::eval_const_expr_with_types(msb, constants, parameter_types)
+            && let Some(lsb) =
+                sv::typecheck::eval_const_expr_with_types(lsb, constants, parameter_types)
+            && let (Some(left), Some(right)) = (
+                packed_index_position(variable, msb),
+                packed_index_position(variable, lsb),
+            )
+        {
+            let (low, high) = (left.min(right), left.max(right));
+            let width = i128::try_from(variable.width).ok()?;
+            if low >= 0 && high < width {
                 return None;
             }
-            Some(Expr::Select {
-                expr: Box::new(inner.unwrap_or_else(|| (**expr_of_select).clone())),
-                msb: new_msb.unwrap_or_else(|| msb.clone()),
-                lsb: new_lsb.unwrap_or_else(|| lsb.clone()),
-                signed: *signed,
-            })
+            let fill = if four_state && variable.is_4state {
+                'x'
+            } else {
+                '0'
+            };
+            let fill = |bits: i128| Expr::Literal(format!("{bits}'b{fill}"));
+            // Unpacked arrays already use flat bit positions here.
+            let index = |position: i128| match (
+                variable.array_dims.as_slice(),
+                variable.packed_ranges.as_slice(),
+            ) {
+                ([], [(left, right)]) if left >= right => position + right,
+                ([], [(_, right)]) => right - position,
+                _ => position,
+            };
+            let literal = |value: i128| sv::ir::ConstExpr::Literal(value.to_string());
+            // Most significant part first.
+            let mut parts = Vec::new();
+            if high >= width {
+                parts.push(fill(high - width.max(low) + 1));
+            }
+            if high >= 0 && low < width {
+                parts.push(Expr::Select {
+                    expr: inner.clone(),
+                    msb: literal(index(high.min(width - 1))),
+                    lsb: literal(index(low.max(0))),
+                    signed: *signed,
+                });
+            }
+            if low < 0 {
+                parts.push(fill(high.min(-1) - low + 1));
+            }
+            return Some(assembled(parts, high - low + 1, *signed));
         }
-        Expr::Concat(parts) => rewrite_all(&parts.iter().collect::<Vec<_>>()).map(Expr::Concat),
-        Expr::RepeatConcat { count, parts } => {
-            rewrite_all(&parts.iter().collect::<Vec<_>>()).map(|parts| Expr::RepeatConcat {
-                count: count.clone(),
-                parts,
-            })
+        let inner = replacement;
+        let base = inner.as_ref().unwrap_or(&**expr_of_select);
+        // A select of a subexpression, such as `a[1][i + 4]` once `a[1]`
+        // is a part of `a`, counts from bit 0 of the subexpression.
+        if !matches!(base, Expr::Ident(_))
+            && let Some(msb) =
+                sv::typecheck::eval_const_expr_with_types(msb, constants, parameter_types)
+            && let Some(lsb) =
+                sv::typecheck::eval_const_expr_with_types(lsb, constants, parameter_types)
+            && let Some(width) =
+                sv_expr_natural_width(base, variables, name_to_id, constants, parameter_types)
+            && let Ok(width) = i128::try_from(width)
+            && (msb.min(lsb) < 0 || msb.max(lsb) >= width)
+        {
+            let (low, high) = (msb.min(lsb), msb.max(lsb));
+            let unknown = four_state && base_is_four_state(base, variables, name_to_id);
+            let fill = if unknown { 'x' } else { '0' };
+            let fill = |bits: i128| Expr::Literal(format!("{bits}'b{fill}"));
+            let literal = |value: i128| sv::ir::ConstExpr::Literal(value.to_string());
+            let mut parts = Vec::new();
+            if high >= width {
+                parts.push(fill(high - width.max(low) + 1));
+            }
+            if high >= 0 && low < width {
+                parts.push(Expr::Select {
+                    expr: Box::new(base.clone()),
+                    msb: literal(high.min(width - 1)),
+                    lsb: literal(low.max(0)),
+                    signed: *signed,
+                });
+            }
+            if low < 0 {
+                parts.push(fill(high.min(-1) - low + 1));
+            }
+            return Some(assembled(parts, high - low + 1, *signed));
         }
-        Expr::Resize {
-            expr,
-            width,
-            signed,
-        } => rewrite(expr).map(|expr| Expr::Resize {
-            expr: Box::new(expr),
-            width: *width,
+        // A run-time index may read past a vector too, as in
+        // `data[addr[i + 1]]`.
+        let bound = |bound: &sv::ir::ConstExpr| {
+            out_of_range_index_selects(
+                bound,
+                variables,
+                name_to_id,
+                constants,
+                parameter_types,
+                four_state,
+            )
+        };
+        let (new_msb, new_lsb) = (bound(msb), bound(lsb));
+        if inner.is_none() && new_msb.is_none() && new_lsb.is_none() {
+            return None;
+        }
+        Some(Expr::Select {
+            expr: Box::new(inner.unwrap_or_else(|| (**expr_of_select).clone())),
+            msb: new_msb.unwrap_or_else(|| msb.clone()),
+            lsb: new_lsb.unwrap_or_else(|| lsb.clone()),
             signed: *signed,
-        }),
-        Expr::Unary { op, expr } => rewrite(expr).map(|expr| Expr::Unary {
-            op: *op,
-            expr: Box::new(expr),
-        }),
-        Expr::Binary { left, op, right } => rewrite_all(&[left, right]).map(|mut operands| {
-            let right = operands.pop().expect("two operands");
-            let left = operands.pop().expect("two operands");
-            Expr::Binary {
-                left: Box::new(left),
-                op: *op,
-                right: Box::new(right),
-            }
-        }),
-        Expr::Mux {
-            condition,
-            then_expr,
-            else_expr,
-        } => rewrite_all(&[condition, then_expr, else_expr]).map(|mut operands| {
-            let else_expr = operands.pop().expect("three operands");
-            let then_expr = operands.pop().expect("three operands");
-            let condition = operands.pop().expect("three operands");
-            Expr::Mux {
-                condition: Box::new(condition),
-                then_expr: Box::new(then_expr),
-                else_expr: Box::new(else_expr),
-            }
-        }),
-    }
+        })
+    })
 }
 
 /// The concatenation of `parts`, `width` bits, with the signedness of the
