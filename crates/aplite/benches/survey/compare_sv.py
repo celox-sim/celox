@@ -14,11 +14,22 @@ CASES = [
     for kind in ("crossbar_active", "crossbar_joint", "banks_tight", "banks_over",
                  "grants_balanced", "grants_over")
     for n in ((4, 6, 8) if kind.startswith("grants") else (4, 8, 16))
-]
+] + ["sv_swap_64", "sv_swap_bad_parity_64", "sv_ring_tight_32", "sv_ring_over_32"]
+
+
+def negative_case(case):
+    return "_over_" in case or case == "sv_swap_bad_parity_64"
 
 
 def legal(case, enable, values):
     n = int(case.rsplit("_", 1)[1])
+    if case == "sv_swap_64":
+        return (len(values) == 2 and 0 <= values[0] < 2**64
+                and int.from_bytes(values[0].to_bytes(8, "little"), "big") == values[1])
+    if case == "sv_ring_tight_32":
+        return (len(values) == n and all(0 <= v <= 65535 for v in values)
+                and sum(values) == 1048560
+                and all(v + values[(i + 1) % n] <= 65535 for i, v in enumerate(values)))
     if len(values) != n or enable not in (0, 1):
         return False
     if "grants" in case:
@@ -33,7 +44,7 @@ def legal(case, enable, values):
 
 
 def check(case, draws, output):
-    negative = "_over_" in case
+    negative = negative_case(case)
     status = "rejected" if negative else "ok"
     models = []
     for line in output.splitlines():
@@ -58,7 +69,7 @@ def check(case, draws, output):
 
 
 def run(args, case, seed):
-    draws = 1 if "_over_" in case else args.draws
+    draws = 1 if negative_case(case) else args.draws
     cmd = [arg.replace("{case}", case).replace("{seed}", str(seed)) for arg in args.command]
     cmd += [f"+CASE={case}", f"+DRAWS={draws}"]
     start = time.monotonic()

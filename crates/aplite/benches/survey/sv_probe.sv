@@ -64,6 +64,44 @@ module grants_probe #(int N = 4);
 endmodule
 
 module sv_probe;
+    initial begin
+        string test_name;
+        int draws, ok;
+        byte_swap swap;
+        credits ring;
+        if (!$value$plusargs("DRAWS=%d", draws)) draws = 1;
+        if ($value$plusargs("CASE=%s", test_name)) begin
+            case (test_name)
+                "sv_swap_64": begin
+                    swap = new;
+                    repeat (draws) begin
+                        ok = swap.randomize();
+                        $display("SV_DRAW %0d 0 %0d %0d", ok, swap.x, swap.y);
+                    end
+                end
+                "sv_swap_bad_parity_64": begin
+                    swap = new;
+                    ok = swap.randomize() with { (^x) != (^y); };
+                    $display("SV_DRAW %0d 0", ok);
+                end
+                "sv_ring_tight_32": begin
+                    ring = new;
+                    repeat (draws) begin
+                        ok = ring.randomize() with { q.sum() with (int'(item)) == 1048560; };
+                        $write("SV_DRAW %0d 0", ok);
+                        foreach (ring.q[i]) $write(" %0d", ring.q[i]);
+                        $display("");
+                    end
+                end
+                "sv_ring_over_32": begin
+                    ring = new;
+                    ok = ring.randomize() with { q.sum() with (int'(item)) == 1048561; };
+                    $display("SV_DRAW %0d 0", ok);
+                end
+                default: ;
+            endcase
+        end
+    end
     routing_probe #(4) r4();
     routing_probe #(8) r8();
     routing_probe #(16) r16();
