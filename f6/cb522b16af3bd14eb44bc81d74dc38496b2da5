@@ -1,7 +1,1 @@
-Revision history for #6618:
-
-rev 3 (rebase) 2026-12-20 11:31 UTC
-rev 2 (rebase) 2026-12-20 11:07 UTC
-rev 1 (initial) 2026-12-20 11:07 UTC
-
-<!-- mergify-revision-data: {"schema_version":1,"pull_number":6618,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"7d9ef19fa9f34482c1884c240fda08e3357f002d","timestamp_iso":"2026-12-20T11:07:44Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"7d9ef19fa9f34482c1884c240fda08e3357f002d","new_sha":"6c6e048b942749d56385eab9005a019f9eaec765","timestamp_iso":"2026-12-20T11:07:44Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/7d9ef19fa9f34482c1884c240fda08e3357f002d...6c6e048b942749d56385eab9005a019f9eaec765"},{"number":3,"change_type":"rebase","old_sha":"6c6e048b942749d56385eab9005a019f9eaec765","new_sha":"f6cb522b16af3bd14eb44bc81d74dc38496b2da5","timestamp_iso":"2026-12-20T11:31:02Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/6c6e048b942749d56385eab9005a019f9eaec765...f6cb522b16af3bd14eb44bc81d74dc38496b2da5"}]} -->
+Rebase the dependent change after the first four PRs landed and the native image version conflict on master was resolved.
