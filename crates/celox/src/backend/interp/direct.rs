@@ -580,6 +580,96 @@ pub(super) struct Program {
     time: Option<SignalRef>,
 }
 
+/// Projection from physical process indices after direct optimization to
+/// the plan that was published. A shared wait owns several suspensions.
+#[derive(Default)]
+pub(crate) struct Projection {
+    pub origins: Vec<usize>,
+    pub wait_owner: Vec<usize>,
+    /// Random state survives even when a private frame is bound statically.
+    #[cfg(hotspot_jit)]
+    pub random: HashMap<usize, (AbsoluteAddr, Option<AbsoluteAddr>)>,
+    /// Stable cross-slot stops of the optimized kernels, by physical owner.
+    #[cfg(hotspot_jit)]
+    pub suspensions: Vec<Vec<Suspension>>,
+    pub aliases: HashMap<celox_frontend_core::SourceAddr, AbsoluteAddr>,
+}
+
+#[cfg(hotspot_jit)]
+pub(crate) struct Suspension {
+    pub entry: usize,
+    pub kind: celox_frontend_core::direct::SuspensionKind,
+}
+
+#[cfg(hotspot_jit)]
+impl Suspension {
+    /// Walk the direct CFG before binding entry points. Inlined returns,
+    /// disables and loop exits can jump over whole calls. Their actions
+    /// still reserve PCs, but cannot suspend and need no native entry.
+    fn reachable(actions: &[Action]) -> Vec<bool> {
+        let mut live = vec![false; actions.len()];
+        let mut work = vec![0];
+        while let Some(pc) = work.pop() {
+            let Some(action) = actions.get(pc) else {
+                continue;
+            };
+            if std::mem::replace(&mut live[pc], true) {
+                continue;
+            }
+            match action {
+                Action::Jump(target) => work.push(*target),
+                Action::IfFalse(_, target) | Action::Postponed(target) => {
+                    work.extend([pc + 1, *target]);
+                }
+                Action::Fork { count, .. } => work.extend(pc + 1..=pc + 1 + usize::from(*count)),
+                Action::EndChild | Action::EndPostponed | Action::Exit | Action::Finish => {}
+                _ => work.push(pc + 1),
+            }
+        }
+        live
+    }
+
+    fn collect(process: &Process) -> Vec<Self> {
+        use celox_frontend_core::direct::SuspensionKind::*;
+        // Include the slots reserved for NBAs and fork children.
+        let entries: Vec<_> = process.continuations().collect();
+        let reachable = Self::reachable(&process.actions);
+        process
+            .actions
+            .iter()
+            .enumerate()
+            .filter(|(pc, _)| reachable[*pc])
+            .filter_map(|(pc, action)| {
+                let mut extra = 0;
+                let kind = match action {
+                    Action::Fork {
+                        count,
+                        join: celox_design::ForkJoin::All | celox_design::ForkJoin::Any,
+                        ..
+                    } => {
+                        extra = usize::from(*count);
+                        Join
+                    }
+                    Action::WaitFork => Join,
+                    Action::Delay(1..) | Action::Pause(..) => Timer,
+                    Action::Wait(site) | Action::LevelWait(site) | Action::Pending(site) => {
+                        Event(*site)
+                    }
+                    Action::Host(word) => {
+                        let (op, site) = process.blocking_request(*word)?;
+                        Request(op, site)
+                    }
+                    _ => return None,
+                };
+                Some(Self {
+                    entry: entries.partition_point(|&e| e <= pc) + extra,
+                    kind,
+                })
+            })
+            .collect()
+    }
+}
+
 impl InterpBackend {
     pub(crate) fn initialize_direct(&mut self) -> Exec {
         self.run_direct(|program, backend| {
@@ -606,13 +696,43 @@ impl InterpBackend {
     }
 
     pub(crate) fn direct(
+        plan: Plan,
+        options: &SimulatorOptions,
+        record_waveforms: bool,
+        tiered: bool,
+    ) -> Result<(Self, RuntimeProgram), SimulatorError> {
+        Self::bind_direct(plan, options, record_waveforms, tiered, None)
+    }
+
+    pub(crate) fn bind_direct(
         mut plan: Plan,
         options: &SimulatorOptions,
         record_waveforms: bool,
         _tiered: bool,
+        mut projection: Option<&mut Projection>,
     ) -> Result<(Self, RuntimeProgram), SimulatorError> {
-        frame::fold_initializers(&mut plan);
+        if let Some(map) = &mut projection {
+            map.origins = (0..plan.processes.len()).collect();
+            frame::fold_initializers(&mut plan, &mut map.origins);
+            map.origins.truncate(plan.processes.len());
+            map.wait_owner = (0..plan.processes.len()).collect();
+        } else {
+            frame::fold_initializers(&mut plan, &mut []);
+        }
         let direct_comb_deferrals = _tiered && direct_comb_deferrals(&plan);
+        // Trace readers need dense array storage and every private signal
+        // even when the trace is opened after time zero by a source task.
+        let record_waveforms = record_waveforms
+            || plan
+                .processes
+                .iter()
+                .filter_map(|p| p.frame.as_ref())
+                .any(|frame| {
+                    frame
+                        .requests
+                        .iter()
+                        .any(|site| site.kind == celox_design::HostRequestKind::Vcd)
+                });
         let forwarded = if plan.comb.len() >= 64
             && !record_waveforms
             && options.dead_store_policy == crate::DeadStorePolicy::PreserveTopPorts
@@ -620,12 +740,12 @@ impl InterpBackend {
             && options.signal_access.force_signals.is_empty()
             && !options.native_force_support
             && !options.observable_updates
-            // A source $dumpvars or $dumpports can select a private
-            // signal at run time, even without a host trace path.
-            && !plan.processes.iter().filter_map(|p| p.frame.as_ref()).any(|frame| {
-                frame.requests.iter().any(|site| site.kind == celox_design::HostRequestKind::Vcd)
-            }) {
-            plan.simplify_for_storage(options.four_state)
+        {
+            plan.simplify_with_shared_waits(options.four_state, |member, owner| {
+                if let Some(map) = &mut projection {
+                    map.wait_owner[member] = owner;
+                }
+            })
         } else {
             Vec::new()
         };
@@ -679,6 +799,15 @@ impl InterpBackend {
         let addr = |index: usize| addresses[index];
         plan.populate_edges(&mut design.events, addr);
         for (&alias, &owner) in &plan.bindings {
+            if let Some(map) = &mut projection {
+                map.aliases.insert(
+                    celox_frontend_core::SourceAddr {
+                        instance_id: addresses[alias].instance_id,
+                        var_id: plan.variables[alias].id,
+                    },
+                    addresses[owner],
+                );
+            }
             addresses[alias] = addresses[owner];
         }
         let addr = |index: usize| addresses[index];
@@ -872,6 +1001,10 @@ impl InterpBackend {
         rtl_accesses.extend(schema.rtl_writes.iter().map(|atom| atom.id));
 
         for (process, p) in plan.processes.iter().enumerate() {
+            #[cfg(hotspot_jit)]
+            if let Some(map) = &mut projection {
+                map.suspensions.push(Suspension::collect(p));
+            }
             for (site, terms) in p.waits.iter().enumerate() {
                 let mut named = Vec::new();
                 let mut gates = Vec::new();
@@ -993,6 +1126,11 @@ impl InterpBackend {
                     }
                 }
                 let random = slot("random", 33);
+                #[cfg(hotspot_jit)]
+                if let Some(map) = &mut projection {
+                    map.random
+                        .insert(process, (random, frame.signed_random.map(addr)));
+                }
                 let slots = &schema.processes[process];
                 let private = frame
                     .private
