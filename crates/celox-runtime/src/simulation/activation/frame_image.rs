@@ -110,6 +110,13 @@ pub struct FrameImage {
     bytes: Vec<u8>,
 }
 
+fn state_memory<B: SimBackend>(backend: &B) -> &[u8] {
+    let (ptr, size) = backend.memory_as_ptr();
+    // Safety: the backend exposes `size` readable bytes at `ptr` for as
+    // long as it is borrowed.
+    unsafe { std::slice::from_raw_parts(ptr, size) }
+}
+
 impl FrameImage {
     /// The bytes the image holds.
     pub fn bytes(&self) -> usize {
@@ -147,10 +154,7 @@ impl FrameImage {
         let Some(layout) = &self.layout else {
             return;
         };
-        let (ptr, size) = backend.memory_as_ptr();
-        // Safety: the backend exposes `size` readable bytes at `ptr` for as
-        // long as it is borrowed.
-        let memory = unsafe { std::slice::from_raw_parts(ptr, size) };
+        let memory = state_memory(backend);
         for &(offset, at, len) in &layout.runs {
             self.bytes[at..at + len].copy_from_slice(&memory[offset..offset + len]);
         }
@@ -162,7 +166,19 @@ impl FrameImage {
         let Some(layout) = &self.layout else {
             return;
         };
-        for &(offset, at, len) in &layout.runs {
+        // An immediate continuation normally still owns its image. A
+        // blind write of every run also looks up the combinational and
+        // event subscriptions of thousands of unchanged temporaries.
+        // Compare both planes and borrow the memory again after each write:
+        // a backend may move it and another run may alias this one.
+        let mut runs = layout.runs.iter().copied();
+        loop {
+            let memory = state_memory(backend);
+            let Some((offset, at, len)) = runs.find(|&(offset, at, len)| {
+                memory[offset..offset + len] != self.bytes[at..at + len]
+            }) else {
+                break;
+            };
             backend.write_memory(offset, &self.bytes[at..at + len]);
             backend.mark_vcd_range(offset, len);
         }
