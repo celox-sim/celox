@@ -70,6 +70,8 @@ mod procedural;
 mod recursion;
 mod ref_ports;
 mod schedule;
+mod staging;
+pub use staging::{Continuation, ProcedureId, Resume, StreamKind, TierBindings, TieredCompilation};
 mod select;
 mod shared_variables;
 mod sources;
@@ -92,9 +94,10 @@ pub use interfaces::{
     interface_signatures_for_with_options,
 };
 pub use schedule::{
-    elaborate_sources, lower_sources, schedule_sources, schedule_sources_with_force_signals,
-    schedule_sources_with_force_signals_and_latch_policy, schedule_sources_with_latch_policy,
-    schedule_sources_with_options, schedule_sources_with_parameter_expressions,
+    elaborate_sources, elaborate_sources_with_tiering, lower_sources, schedule_sources,
+    schedule_sources_with_force_signals, schedule_sources_with_force_signals_and_latch_policy,
+    schedule_sources_with_latch_policy, schedule_sources_with_options,
+    schedule_sources_with_parameter_expressions,
     schedule_sources_with_parameter_expressions_and_latch_policy,
 };
 
@@ -260,7 +263,7 @@ struct SvVariable {
     sampled_from: Option<SourceVarId>,
     /// The variable whose past sampled values this hidden register holds;
     /// it starts with the variable's value (`SimModule::initial_copies`).
-    history_of: Option<SourceVarId>,
+    history_of: Option<Box<staging::HistoryId>>,
     /// A variable a process's lowering made to hold a value of one
     /// activation, such as an operand kept across a suspension. In a process
     /// with a frame (`celox_design::ProcessFrame::private`) each activation
@@ -355,6 +358,9 @@ impl SvVariable {
 
 #[derive(Clone)]
 pub(crate) struct LoweredSvModule {
+    declaration_end: SourceVarId,
+    kernels: Vec<staging::KernelOrigin>,
+    edge_streams: Vec<(sv::ir::ProcessId, staging::Streams)>,
     edge_schedule: ff_graph::EdgeSchedule,
     source: std::sync::Arc<sv::ir::Module>,
     implicit_nets_allowed: bool,
@@ -555,6 +561,8 @@ pub struct SvModuleRequest {
 /// How `always @*` blocks that write a common variable run.
 #[derive(Clone, Copy)]
 struct SharedAlways<'a> {
+    /// Each suspension must retain a kernel entry in a running procedure.
+    retain_continuations: bool,
     /// Make a variable a temporary of each block when that is unobservable
     /// within the module (the `shared_always_temporary` compatibility opt-in; see
     /// [`share_always_variables`]).
@@ -576,6 +584,7 @@ impl Default for SharedAlways<'_> {
         static EMPTY: std::sync::LazyLock<HashSet<String>> =
             std::sync::LazyLock::new(HashSet::default);
         Self {
+            retain_continuations: false,
             temporaries: false,
             foreign_references: &EMPTY,
             armed_event_ports: false,

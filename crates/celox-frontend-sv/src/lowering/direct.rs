@@ -27,6 +27,7 @@ mod strings;
 
 #[derive(Default)]
 pub(super) struct Diagnostics {
+    pub staged: bool,
     pub error: Option<sv::AnalyzerError>,
     pub failure: Option<String>,
     pub warnings: Vec<crate::warning::PendingWarning>,
@@ -80,8 +81,9 @@ pub(super) fn lower_flat(
         &[],
         ff::shared_tasks(module).dump_ports,
         None,
+        &HashMap::default(),
         diagnostic,
-        |_, _| Some(()),
+        |_, _, _| Some(()),
     )?;
     if !plan.report_homes.is_empty() {
         plan.bind_host_scopes(&Default::default())?;
@@ -100,8 +102,9 @@ pub(super) fn lower_with(
     shared_properties: &[u32],
     dump_ports: bool,
     nets: Option<&NetModule<ModuleId>>,
+    reflected: &HashMap<String, sv::InterfaceMemberPath>,
     diagnostic: &mut Diagnostics,
-    connections: impl FnOnce(&mut Context<'_>, &mut Plan) -> Option<()>,
+    connections: impl FnOnce(&mut Context<'_>, &mut Plan, SourceVarId) -> Option<()>,
 ) -> Option<Plan> {
     if module
         .locals()
@@ -177,8 +180,8 @@ pub(super) fn lower_with(
         module,
         &constants,
         &parameters,
-        &HashMap::default(),
-        true,
+        reflected,
+        DeclarationMode::Direct,
         &mut warnings,
     )
     .ok()?;
@@ -201,20 +204,11 @@ pub(super) fn lower_with(
         &parameters,
     )
     .ok()?;
+    let declaration_end = declarations.next_id;
     // Locals can shadow module declarations. Keep the unique name chosen
     // during analysis so the host still resolves the module signal.
     for local in module.locals() {
         let id = declarations.name_to_id.get(&local.name)?;
-        if local.r#type.container().is_some()
-            && let Some(var) = declarations.variables.get_mut(id)
-            && var.value_kind == celox_design::ValueKind::ObjRef
-            && var.array_dims.is_empty()
-        {
-            // A local sequence holds a heap handle even when its element
-            // declaration supplies different packed bounds.
-            var.width = celox_design::HANDLE_WIDTH;
-            var.packed_ranges = vec![(var.width as i128 - 1, 0)];
-        }
         if declarations.name_to_id.contains_key(&local.source_name) {
             declarations.variables.get_mut(id)?.path = vec![local.name.clone()];
         }
@@ -297,11 +291,9 @@ pub(super) fn lower_with(
     } else {
         module
     };
-    let select_list = |p: &sv::ir::InitialProcess| {
-        rtl && p.level_sensitive().is_some()
-            || p.level_sensitive()
-                .is_some_and(|(_, body)| stateful::has_draw(body))
-    };
+    // Timed level lists use the ordinary event wait, even when the
+    // body draws a random value. Only RTL needs a settle-time observer.
+    let select_list = |p: &sv::ir::InitialProcess| rtl && p.level_sensitive().is_some();
     let has_lists = module.initial_processes().iter().any(select_list);
     // A guarded wildcard may retain a value or share its destination
     // with an initial block. In timed mode it needs its own activation.
@@ -345,10 +337,11 @@ pub(super) fn lower_with(
     let has_star = module.comb_processes().iter().any(star);
     let inferred =
         |p: &sv::ir::CombProcess| allow_inferred_latches && p.kind() == CombProcessKind::AlwaysComb;
+    let latch = |p: &sv::ir::CombProcess| p.kind() == CombProcessKind::AlwaysLatch;
     let has_stateful = module
         .comb_processes()
         .iter()
-        .any(|p| stateful::observed(p) || inferred(p));
+        .any(|p| latch(p) || inferred(p));
     let converted;
     let with_stars;
     let mut wildcard_waits = HashMap::default();
@@ -386,7 +379,7 @@ pub(super) fn lower_with(
         for p in controls.comb_processes().iter().filter(|p| {
             star(p)
                 || p.explicit_sensitivity().is_some() && p.kind() == CombProcessKind::AlwaysStar
-                || stateful::observed(p)
+                || latch(p)
                 || inferred(p)
         }) {
             let mut reads: Vec<_> = pm
@@ -664,6 +657,9 @@ pub(super) fn lower_with(
         ..Plan::default()
     };
     let mut context = Context {
+        locations: Default::default(),
+        points: Default::default(),
+        streams: Default::default(),
         forces,
         diagnostic,
         interconnects: nets.map(|m| &m.interconnect_names),
@@ -694,7 +690,6 @@ pub(super) fn lower_with(
         expanding: Vec::new(),
         active_tasks: Vec::new(),
         disable_epochs: HashMap::default(),
-        array_positions: HashSet::default(),
         host_functions: HashSet::default(),
         module,
         variables: &mut declarations.variables,
@@ -813,28 +808,42 @@ pub(super) fn lower_with(
             nets::check_strength(&mut context, process)?;
             strengths.insert(plan.comb.len(), process.drive_strength()?);
         }
-        if (has_stateful || has_lists) && stateful::observed(process) {
-            let inputs = sensitivity.get_mut(&process.creation_order())?.pop()?;
-            let stmt = stateful::lower(&mut context, &mut plan, process, inputs, feedback, || {
-                seeds
-                    .get_or_insert_with(|| process_random_seeds(module))
-                    .get(&(2, index))
-                    .copied()
-            })?;
+        let seed = || seeds.get_or_insert_with(|| process_random_seeds(module))[&(2, index)];
+        if latch(process) || rtl && process.kind() == CombProcessKind::AlwaysStar {
+            let mut inputs = sensitivity.get_mut(&process.creation_order())?.pop()?;
+            context.comb_random = true;
+            let body = if latch(process) {
+                context.ordered_body(process.body(), driver)?
+            } else {
+                context.body(process.body(), driver)?
+            };
+            context.comb_random = false;
+            let body =
+                stateful::streams(&mut context, &mut plan, process.process_id(), body, seed)?;
+            let stmt = if latch(process) {
+                // The implicit event expression excludes variables written
+                // here. All stores share one activation, including per-bit
+                // conditional stores in a charge-storage net.
+                let mut self_read = false;
+                for stmt in &body {
+                    stmt.visit(&mut |_| {}, &mut |v| {
+                        let before = inputs.len();
+                        inputs.retain(|&(i, _, _)| i != v);
+                        self_read |= before != inputs.len();
+                    });
+                }
+                if self_read && !feedback {
+                    return None;
+                }
+                stateful::observer(&mut plan, inputs, body)?
+            } else {
+                Stmt::OnChange(inputs, body, None)
+            };
             plan.comb.push(stmt);
             continue;
         }
         if !rtl && process.explicit_sensitivity().is_some() {
             return None;
-        }
-        if rtl && process.kind() == CombProcessKind::AlwaysStar {
-            let inputs = sensitivity.get_mut(&process.creation_order())?.pop()?;
-            plan.comb.push(Stmt::OnChange(
-                inputs,
-                context.body(process.body(), driver)?,
-                None,
-            ));
-            continue;
         }
         // Keep blocking assignments within a procedure in source order.
         // A single fixed part, like a whole variable, evaluates one
@@ -882,23 +891,21 @@ pub(super) fn lower_with(
             stateful::mark_locals(&mut stmt, context.variables);
             stmt.visit(&mut |_| {}, &mut |i| plan.procedural_outputs.push(i));
         }
-        let draws = std::mem::take(&mut context.rtl_random);
+        let draws = context.rtl_random || context.signed_random;
         if draws || observable {
             // Run calls with externally visible effects once per activation.
             // A diagnostic site for a stalled loop has no such effect.
             if stmt.retains(&plan.variables) {
                 return None;
             }
-            let seed = if draws {
-                Some(
-                    *seeds
-                        .get_or_insert_with(|| process_random_seeds(module))
-                        .get(&(2, index))?,
-                )
-            } else {
-                None
-            };
-            stmt = stateful::observed_comb(&mut context, &mut plan, process, stmt, seed)?;
+            let body = stateful::streams(
+                &mut context,
+                &mut plan,
+                process.process_id(),
+                vec![stmt],
+                seed,
+            )?;
+            stmt = stateful::observed_comb(&mut context, &mut plan, process, body)?;
         }
         if inferred(process) && stmt.retains(&plan.variables) {
             warnings.push((
@@ -921,12 +928,12 @@ pub(super) fn lower_with(
                         .filter(|(i, _, _)| reads.contains(i))
                         .copied()
                         .collect();
-                    let observer = stateful::observer(&mut plan, sensitivity, part)?;
+                    let observer = stateful::observer(&mut plan, sensitivity, vec![part])?;
                     plan.comb.push(observer);
                 }
                 continue;
             }
-            stmt = stateful::observer(&mut plan, inputs, stmt)?;
+            stmt = stateful::observer(&mut plan, inputs, vec![stmt])?;
         }
         if driver == Driver::Continuous
             && !process.has_drive_strength()
@@ -944,29 +951,13 @@ pub(super) fn lower_with(
         let clock_id = context.event(&mut plan, clock, false)?;
         context.sampling.select(true, index);
         let body = context.ordered_body(process.body(), Driver::Ff)?;
-        let body = if std::mem::take(&mut context.rtl_random) {
-            let seed = seeds
+        let body = stateful::streams(&mut context, &mut plan, process.process_id(), body, || {
+            seeds
                 .get_or_insert_with(|| process_random_seeds(module))
                 .get(&(0, index))
                 .copied()
-                .unwrap_or(UNSEEDED_PROCESS);
-            vec![Stmt::RandomStream {
-                state: stateful::slot(&mut plan, "urandom_state", 33, false)?,
-                seed: Some(seed),
-                body,
-            }]
-        } else {
-            body
-        };
-        let body = if std::mem::take(&mut context.signed_random) {
-            vec![Stmt::RandomStream {
-                state: stateful::slot(&mut plan, "random_seed", 32, false)?,
-                seed: None,
-                body,
-            }]
-        } else {
-            body
-        };
+                .unwrap_or(UNSEEDED_PROCESS)
+        })?;
         if process.events().len() > 1 {
             let [first, second] = process.events() else {
                 return None;
@@ -1011,7 +1002,7 @@ pub(super) fn lower_with(
     plan.sites = std::mem::take(&mut context.sites);
     plan.report_homes.append(&mut context.report_homes);
     let first_connection = plan.comb.len();
-    connections(&mut context, &mut plan)?;
+    connections(&mut context, &mut plan, declaration_end)?;
     plan.extern_functions.append(&mut context.externs.functions);
     if let Some(nets) = nets
         && !nets.interconnect_names.is_empty()
@@ -1064,6 +1055,9 @@ pub(super) enum Driver {
 }
 
 pub(super) struct Context<'a> {
+    pub(super) locations: staging::Locations,
+    pub(super) points: HashMap<usize, Vec<staging::Point>>,
+    pub(super) streams: HashMap<(sv::ir::ProcessId, staging::StreamKind), SourceVarId>,
     forces: HashMap<usize, Force>,
     pub(super) diagnostic: &'a mut Diagnostics,
     pub(super) interconnects: Option<&'a HashSet<String>>,
@@ -1092,14 +1086,13 @@ pub(super) struct Context<'a> {
     pub(super) expanding: Vec<usize>,
     pub(super) active_tasks: Vec<&'a str>,
     pub(super) disable_epochs: HashMap<u64, usize>,
-    pub(super) array_positions: HashSet<String>,
     pub(super) host_functions: HashSet<&'a str>,
     pub(super) property_changes: HashMap<u32, Expr>,
     pub(super) module: &'a sv::ir::Module,
-    variables: &'a mut HashMap<SourceVarId, SvVariable>,
+    pub(super) variables: &'a mut HashMap<SourceVarId, SvVariable>,
     names: &'a mut VariableNames,
-    constants: &'a HashMap<String, i128>,
-    parameters: &'a HashMap<String, (usize, bool)>,
+    pub(super) constants: &'a HashMap<String, i128>,
+    pub(super) parameters: &'a HashMap<String, (usize, bool)>,
     pub(super) four_state: bool,
 }
 

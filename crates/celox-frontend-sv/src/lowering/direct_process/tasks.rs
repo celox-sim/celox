@@ -158,7 +158,7 @@ pub(super) fn call(
     args: &[Option<SourceExpr>],
     order: &[usize],
 ) -> Option<()> {
-    let task = context.task(name).or_else(|| context.function_decl(name))?;
+    let (declaration, task) = context.declaration(name)?;
     if !task.result_leaves.is_empty() {
         return None;
     }
@@ -296,7 +296,9 @@ pub(super) fn call(
     }
     scope.returns = Some(Vec::new());
     scope.result = task.return_var.clone();
+    let parent = context.locations.enter(&body);
     block(plan, context, &body, process, &mut scope)?;
+    context.locations.leave(parent, declaration);
     // Early returns resume at copy-out, including after a suspension.
     let copy_out = process.actions.len();
     for i in scope.returns.take()? {
@@ -317,8 +319,10 @@ fn capture_alias(
     actual: SourceExpr,
 ) -> Option<ff::references::Alias> {
     use ff::references::{Alias, Target};
-    use sv::ir::{Callee, ConstExpr, ObjectOp};
-    let width = plan.variables.get(context.lookup(&formal)?)?.width;
+    use sv::ir::{Callee, ObjectOp};
+    let formal_slot = plan.variables.get(context.lookup(&formal)?)?;
+    let width = formal_slot.width;
+    let declaration = formal_slot.id;
     let mut capture = |plan: &mut Plan, context: &mut Context<'_>, value: Expr, object: bool| {
         let (id, read) = control::slot(
             plan,
@@ -328,6 +332,9 @@ fn capture_alias(
         if let Some(frame) = &mut process.frame {
             frame.private.push(id);
         }
+        context
+            .locations
+            .reference(declaration, plan.variables[id].id);
         if object {
             plan.variables[id].metadata.value_kind = celox_design::ValueKind::ObjRef;
             plan.variables[id].metadata.is_4state = false;
@@ -346,24 +353,12 @@ fn capture_alias(
                 return None;
             };
             let total = plan.variables.get(context.lookup(&name)?)?.width;
-            let value = context.expr(&expr_from_const_expr_with_calls(&lsb, true)?, None)?;
+            let index =
+                ff::references::element_index(&lsb, width, context.constants, context.parameters);
+            let value = context.expr(&expr_from_const_expr_with_calls(&index, true)?, None)?;
             let position = capture(plan, context, value, false)?;
-            context.array_positions.insert(position.clone());
-            let lsb = ConstExpr::Ident(position);
-            let msb = ConstExpr::Binary {
-                left: Box::new(lsb.clone()),
-                op: sv::ir::BinaryOp::Add,
-                right: Box::new(ConstExpr::Literal(width.checked_sub(1)?.to_string())),
-            };
             Target::Element {
-                element: Box::new(LValue::Select {
-                    name,
-                    msb,
-                    lsb,
-                    array_slice_width: None,
-                    array_slice_reversed: false,
-                    window: None,
-                }),
+                element: Box::new(ff::references::frozen_element(name, position, width)),
                 signed,
                 width,
                 total,

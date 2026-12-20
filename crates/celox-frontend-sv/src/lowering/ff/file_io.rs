@@ -104,6 +104,9 @@ impl Ff<'_, '_> {
             // The home of the statement making the request.
             home: self.m.site_home.clone(),
         });
+        if matches!(operation, 17 | 18) {
+            self.sites.locations.monitor(site);
+        }
         self.request_host(HostRequestKind::FileIo, site)
     }
 

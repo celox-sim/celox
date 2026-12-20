@@ -19,10 +19,10 @@ use celox_frontend_core::direct::{Action, Expr, Op, Plan, Process, Stmt as Direc
 use control::Scope;
 use sv::ir::{LoopKind, Stmt, SystemTaskArg};
 
-pub(super) fn lower(
-    module: &sv::ir::Module,
+pub(super) fn lower<'a>(
+    module: &'a sv::ir::Module,
     plan: &mut Plan,
-    context: &mut Context<'_>,
+    context: &mut Context<'a>,
     mut wildcard_waits: HashMap<usize, Vec<usize>>,
     rtl: bool,
 ) -> Option<()> {
@@ -74,8 +74,14 @@ pub(super) fn lower(
         {
             continue;
         }
+        let Some(timed) = initial_processes::timed_body(source, context.four_state) else {
+            continue;
+        };
+        let mut body = timed.as_ref();
+        if context.diagnostic.staged {
+            context.locations = staging::Locations::of(body);
+        }
         context.sampling.select(false, index);
-        let mut body = source.body();
         let mut prefix = &[][..];
         if source.repeats() {
             // The analyzer wraps an always procedure in a forever loop.
@@ -163,14 +169,6 @@ pub(super) fn lower(
         // once, before entering the repeating evaluation and event wait.
         block(plan, context, prefix, &mut process, &mut Scope::default())?;
         let restart = process.actions.len();
-        let startup = source.level_sensitive().filter(|_| !context.four_state);
-        if let Some((_, statements)) = startup {
-            // As in lower_initial_processes, two-state level lists run
-            // once after the initial blocks. Only the body and wait repeat.
-            process.actions.push(Action::Delay(0));
-            process.repeats = false;
-            body = statements;
-        }
         let mut trailing_wait = None;
         if source.repeats()
             && let Some(reads) = wildcard_waits.remove(&source.creation_order())
@@ -192,6 +190,7 @@ pub(super) fn lower(
                 return None;
             }
             body = rest;
+            context.locations.event(wait, 0, process.waits.len(), false);
             if context.four_state {
                 control::implicit_wait(reads, &mut process, context.flush_site);
             } else {
@@ -212,6 +211,9 @@ pub(super) fn lower(
             sequence.extend(context.sampling.updates(&context.sampled)?);
             sampled_body = sequence;
             body = &sampled_body;
+            if context.diagnostic.staged {
+                context.locations = staging::Locations::of(body);
+            }
         }
         let mut scope = Scope::default();
         for (index, statement) in body.iter().enumerate() {
@@ -235,10 +237,6 @@ pub(super) fn lower(
         if restart > 0 && process.repeats {
             process.actions.push(Action::Jump(restart));
             process.repeats = false;
-        }
-        if let Some((items, _)) = startup {
-            control::event_wait(plan, context, items, &mut process)?;
-            process.actions.push(Action::Jump(1));
         }
         if context.process_random.take().unwrap_or(false) {
             process.frame.get_or_insert_with(&mut make_frame);
@@ -297,6 +295,10 @@ pub(super) fn lower(
             })
         {
             process.kind = ProcessKind::Initializer;
+        }
+        if context.diagnostic.staged {
+            let points = std::mem::take(&mut context.locations).direct(&process);
+            context.points.insert(index, points);
         }
         plan.processes.push(process);
     }
@@ -398,7 +400,9 @@ fn block(
     process: &mut Process,
     scope: &mut Scope,
 ) -> Option<()> {
+    let enclosing = context.locations.statement();
     for statement in body {
+        context.locations.select(statement);
         scope.check_disabled(&mut process.actions);
         match statement {
             Stmt::Assign {
@@ -502,7 +506,9 @@ fn block(
                 name,
                 args,
                 arg_order,
-            } => tasks::call(plan, context, process, name, args, arg_order)?,
+            } => {
+                tasks::call(plan, context, process, name, args, arg_order)?;
+            }
             Stmt::Eval(sv::ir::Expr::Literal(_)) => {}
             Stmt::Eval(expr) => {
                 let mut expr = std::borrow::Cow::Borrowed(expr);
@@ -547,6 +553,7 @@ fn block(
                     unseeded: *unseeded,
                 });
                 let entries = process.actions.len();
+                context.locations.join(statement, entries + branches.len());
                 process
                     .actions
                     .resize_with(entries + branches.len() + 1, || Action::Jump(0));
@@ -557,7 +564,10 @@ fn block(
                 }
                 process.actions[entries + branches.len()] = Action::Jump(process.actions.len());
             }
-            Stmt::WaitFork => process.actions.push(Action::WaitFork),
+            Stmt::WaitFork => {
+                process.actions.push(Action::WaitFork);
+                context.locations.join(statement, process.actions.len());
+            }
             Stmt::DisableFork => process.actions.push(Action::DisableFork),
             Stmt::ForceStore { lhs, rhs } => {
                 // The explicit store has no procedural driver. In particular
@@ -675,9 +685,18 @@ fn block(
                     *ticks_per_precision,
                     *precision_steps_per_tick,
                 )?);
+                context.locations.timer(statement, process.actions.len());
             }
-            Stmt::WaitEvent(items) => control::event_wait(plan, context, items, process)?,
+            Stmt::WaitEvent(items) => {
+                context
+                    .locations
+                    .event(statement, 0, process.waits.len(), false);
+                control::event_wait(plan, context, items, process)?;
+            }
             Stmt::WaitImplicit { reads, always_comb } => {
+                context
+                    .locations
+                    .event(statement, 0, process.waits.len(), false);
                 let events = context.implicit_sensitivity(reads, *always_comb)?;
                 let terms = events
                     .terms
@@ -693,7 +712,7 @@ fn block(
                     )),
                 args,
                 ..
-            }) => {
+            }) if !context.locations.enabled() => {
                 synchronization::request(
                     plan,
                     context,
@@ -703,13 +722,21 @@ fn block(
                 )?;
             }
             Stmt::Wait(condition) if requests::host_expression(context, condition) => {
+                context
+                    .locations
+                    .event(statement, 0, process.waits.len(), true);
                 control::wait_request(plan, context, process, condition)?;
             }
-            Stmt::Wait(condition) => control::level_wait(
-                context.wait_condition(condition)?,
-                process,
-                context.flush_site,
-            ),
+            Stmt::Wait(condition) => {
+                context
+                    .locations
+                    .event(statement, 0, process.waits.len(), true);
+                control::level_wait(
+                    context.wait_condition(condition)?,
+                    process,
+                    context.flush_site,
+                );
+            }
             Stmt::Loop {
                 kind,
                 init,
@@ -933,6 +960,7 @@ fn block(
             _ => return None,
         }
     }
+    context.locations.restore(enclosing);
     Some(())
 }
 

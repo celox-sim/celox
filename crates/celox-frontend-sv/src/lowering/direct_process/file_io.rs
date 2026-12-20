@@ -330,7 +330,15 @@ pub(super) fn execute(
         values,
         vec![],
         strings,
-    )
+    )?;
+    if matches!(task, T::Monitor(_) | T::Fmonitor(_)) && context.locations.enabled() {
+        let Action::Host(word) = process.actions.last()? else {
+            return None;
+        };
+        let (_, site) = HostRequestKind::decode(*word)?;
+        context.locations.monitor(site);
+    }
+    Some(())
 }
 
 pub(super) fn function(

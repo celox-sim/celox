@@ -100,6 +100,7 @@ fn shared_always_temporaries_exclude_queued_writes() {
             &module_parameter_types(&module),
             false,
             SharedAlways {
+                retain_continuations: false,
                 temporaries: true,
                 foreign_references: &HashSet::default(),
                 no_covergroups: false,

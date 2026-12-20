@@ -137,12 +137,13 @@ impl ProcModule<'_> {
 
     /// A new hidden register of `$past` history for variable `id`, which
     /// starts with the variable's value.
-    pub fn history_copy(&mut self, id: SourceVarId) -> String {
+    pub fn history_copy(&mut self, key: staging::HistoryId) -> String {
+        let id = key.variable;
         let (copy, name) = self.shadow(id, "past", false);
         self.variables
             .get_mut(&copy)
             .expect("a new copy")
-            .history_of = Some(id);
+            .history_of = Some(Box::new(key));
         name
     }
 
@@ -276,7 +277,16 @@ pub(in crate::lowering) fn register_locals(
     parameter_types: &HashMap<String, (usize, bool)>,
 ) -> Result<(), sv::AnalyzerError> {
     for local in module.locals() {
-        let type_info = signal_type_from_sv(&local.r#type, constants, parameter_types)?;
+        let mut type_info = signal_type_from_sv(&local.r#type, constants, parameter_types)?;
+        // A local sequence holds a heap handle. Its element bounds
+        // describe the elements, not the slot holding that handle.
+        if local.r#type.container().is_some()
+            && type_info.value_kind == celox_design::ValueKind::ObjRef
+            && type_info.array_dims.is_empty()
+        {
+            type_info.width = celox_design::HANDLE_WIDTH;
+            type_info.packed_ranges = vec![(type_info.width as i128 - 1, 0)];
+        }
         let id = next_var_id(next_id);
         variables.insert(
             id,

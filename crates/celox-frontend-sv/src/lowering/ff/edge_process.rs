@@ -7,9 +7,10 @@ impl Ff<'_, '_> {
     /// Lower one `always_ff` body into its evaluation and commit units.
     pub fn lower_process(
         mut self,
+        process: sv::ir::ProcessId,
         body: &[sv::ir::Stmt],
     ) -> Result<FfProcessUnits, sv::AnalyzerError> {
-        self.declare_history(body)?;
+        self.declare_history(process, body)?;
         let mut visited = HashSet::default();
         self.scan(body, &mut visited);
         let direct_blocking = self.writes.working.clone();
@@ -549,6 +550,7 @@ impl Ff<'_, '_> {
             Vec::new()
         };
         Ok(FfProcessUnits {
+            streams: self.rng.streams(),
             eval,
             apply: seal_builder(apply),
             active: seal_builder(active),
@@ -623,6 +625,7 @@ pub(in crate::lowering) fn emit_sparse_memory_commits(
 /// all its results, and that commit split into the blocking results (the
 /// active region) and the nonblocking ones (the NBA region).
 pub(in crate::lowering) struct FfProcessUnits {
+    pub streams: staging::Streams,
     pub eval: ExecutionUnit<Addr>,
     pub apply: ExecutionUnit<Addr>,
     pub active: ExecutionUnit<Addr>,

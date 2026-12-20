@@ -30,7 +30,10 @@ impl Binding {
         let history = id(&self.history)?;
         let prior = id(&self.prior)?;
         variables.get_mut(&current).unwrap().sampled_from = Some(source);
-        variables.get_mut(&history).unwrap().history_of = Some(source);
+        variables.get_mut(&history).unwrap().history_of = Some(Box::new(staging::HistoryId {
+            variable: source,
+            site: staging::HistorySite::Declaration(history),
+        }));
         variables.get_mut(&prior).unwrap().sampled_from = Some(history);
         for id in [current, history, prior] {
             variables.get_mut(&id).unwrap().hidden = true;

@@ -366,6 +366,54 @@ pub fn elaborate_sources(
     force_signals: &[String],
     execution: Option<Interpretation>,
 ) -> Result<Option<Lowered<ScheduledRtlOutput>>, FrontendError> {
+    elaborate_sources_with_tiering(
+        sources,
+        top,
+        parameter_overrides,
+        ignored_loops,
+        true_loops,
+        four_state,
+        parallel,
+        trace_options,
+        trace,
+        allow_inferred_latches,
+        warnings,
+        analysis_options,
+        force_signals,
+        execution,
+        None,
+    )
+}
+
+/// Like [`elaborate_sources`], optionally publishing a direct plan before
+/// scheduling the same elaboration. A receiver that finishes before
+/// scheduling releases the elaboration and this call returns `Ok(None)`.
+#[allow(clippy::too_many_arguments)]
+pub fn elaborate_sources_with_tiering(
+    sources: &[(&str, &Path)],
+    top: &str,
+    parameter_overrides: &[(String, sv::ir::ConstExpr)],
+    ignored_loops: &[(
+        (Vec<(String, usize)>, Vec<String>),
+        (Vec<(String, usize)>, Vec<String>),
+    )],
+    true_loops: &[(
+        (Vec<(String, usize)>, Vec<String>),
+        (Vec<(String, usize)>, Vec<String>),
+        usize,
+    )],
+    four_state: bool,
+    parallel: impl Fn() -> celox_frontend_core::ParallelScheduleOptions,
+    trace_options: &FrontendTraceOptions,
+    trace: Option<&mut FrontendTrace>,
+    allow_inferred_latches: bool,
+    warnings: &mut Vec<crate::FrontendWarning>,
+    analysis_options: sv::AnalysisOptions,
+    force_signals: &[String],
+    execution: Option<Interpretation>,
+    mut tier: Option<&mut dyn TieredCompilation>,
+) -> Result<Option<Lowered<ScheduledRtlOutput>>, FrontendError> {
+    let mut published = false;
     let mut found = Vec::new();
     let mut trace = trace;
     // The scan of the constant calls of the sources does not see the
@@ -398,13 +446,15 @@ pub fn elaborate_sources(
         analysis_options,
         force_signals,
         execution,
+        &mut tier,
+        &mut published,
     );
     // The analysis lowers for constant evaluation only the functions the
     // scan of the sources finds constant expressions may call. Were a
     // failure caused by a function it missed, the design is analyzed again
     // with every function lowered, which costs time but gives the result
     // without the scan, and the miss is reported.
-    if let (Err(error), Some(retry_options)) = (&scheduled, retry_options) {
+    if !published && let (Err(error), Some(retry_options)) = (&scheduled, retry_options) {
         let error = error.to_string();
         let mut retried = Vec::new();
         if let Some(trace) = trace.as_deref_mut() {
@@ -425,6 +475,8 @@ pub fn elaborate_sources(
             retry_options,
             force_signals,
             execution,
+            &mut tier,
+            &mut published,
         );
         if scheduled.is_ok() {
             retried.push((
@@ -462,8 +514,10 @@ fn schedule_sources_collecting(
     analysis_options: sv::AnalysisOptions,
     force_signals: &[String],
     execution: Option<Interpretation>,
+    tier: &mut Option<&mut dyn TieredCompilation>,
+    published: &mut bool,
 ) -> Result<Option<Lowered<ScheduledRtlOutput>>, FrontendError> {
-    let interpretation = execution.unwrap_or(Interpretation::Disabled);
+    let mut interpretation = execution.unwrap_or(Interpretation::Disabled);
     let frontend_timing = trace_options.phase_timing;
     let mut checkpoint = std::time::Instant::now();
     macro_rules! checkpoint {
@@ -486,9 +540,9 @@ fn schedule_sources_collecting(
     let roots: Vec<&str> = std::iter::once(top)
         .chain(tops.iter().map(String::as_str))
         .collect();
-    // A closed fixed-width module needs neither a package environment
-    // nor a hierarchy index. Keep the parsed arenas if binding requires
-    // further analysis, so every source is parsed once.
+    // Both timed paths can keep trivia as spans in one private parse.
+    // A staged run still needs the full elaboration for the shared
+    // instance and procedure identities, even for a standalone module.
     let parsed = if interpretation == Interpretation::Timed
         && !hidden_root
         && !analysis_options.shared_always_temporaries
@@ -504,7 +558,8 @@ fn schedule_sources_collecting(
             analysis_options.first_duplicate_module,
         )?];
         let mut found = direct::Diagnostics::default();
-        if let [source] = parsed.as_slice()
+        if tier.is_none()
+            && let [source] = parsed.as_slice()
             && let Some((module, scale)) = source.flat_module(top, &analysis_options)
             && let Some(mut plan) = direct::lower_flat(
                 &module,
@@ -1213,6 +1268,7 @@ fn schedule_sources_collecting(
     // the hierarchy and materializing the initial state.
     let direct = interpretation != Interpretation::Disabled && force_signals.is_empty();
     if direct
+        && tier.is_none()
         && module_ids
             .values()
             .all(|id| analyses.contains_key(id) || discovery_analyses.contains_key(id))
@@ -1224,6 +1280,8 @@ fn schedule_sources_collecting(
     // Virtual member references and module-class dispatch use the same
     // concrete instance numbers on both execution paths.
     let mut binding_failure = None;
+    let mut identities = (tier.is_some() && interpretation == Interpretation::Timed)
+        .then(staging::Identities::default);
     if direct
         && let base = &analyzed[&top]
         && let Some(mut plan) = (direct_hierarchy::Hierarchy {
@@ -1249,6 +1307,7 @@ fn schedule_sources_collecting(
             &mut design,
             warnings,
             &mut binding_failure,
+            &mut identities,
         )?
     {
         // Discovery can stop at an unresolved hierarchical reference.
@@ -1295,7 +1354,19 @@ fn schedule_sources_collecting(
         plan.precision =
             celox_design::TimePrecision::try_from(base.packages.global_time_precision())
                 .map_err(|e| sv::AnalyzerError::Unsupported(e.to_string()))?;
-        return Ok(Some(Lowered::Direct(Box::new(plan))));
+        let (Some(compiler), Some(ids)) = (tier.as_deref_mut(), identities.as_mut()) else {
+            return Ok(Some(Lowered::Direct(Box::new(plan))));
+        };
+        let procedures = std::mem::take(&mut ids.procedures);
+        let mut diagnostics = Vec::new();
+        crate::warning::append_unique_warnings(sources, &mut diagnostics, warnings.clone());
+        *published = true;
+        if !compiler.start(Box::new(plan), procedures, diagnostics) {
+            return Ok(None);
+        }
+        // Only a successfully published plan can enter native scheduling.
+        // No second analysis, and no second execution of initial statements.
+        interpretation = Interpretation::Disabled;
     }
     // A failed direct binding still needs the port and driver diagnostics.
     // In containers, discovering the CPU quota can require walking cgroups.
@@ -1455,6 +1526,7 @@ fn schedule_sources_collecting(
                         time_format,
                         instances: Instances::Known(&expansion),
                         shared: SharedAlways {
+                            retain_continuations: *published,
                             temporaries: analysis_options.shared_always_temporaries,
                             foreign_references: foreign_references
                                 .get(&module_id)
@@ -1596,6 +1668,7 @@ fn schedule_sources_collecting(
         let design_waits = DesignWaits::of(&lowered_modules);
         let mut home = None;
         let mut assignment_origins = HashMap::default();
+        let mut guards = HashMap::default();
         for (key, &module_id) in &module_ids {
             // The elaborated modules take the lowered modules' symbolic
             // modules and calls instead of copies.
@@ -1647,6 +1720,7 @@ fn schedule_sources_collecting(
                     .map_or(&[][..], Vec::as_slice),
                 warnings,
                 calls.as_mut(),
+                published.then(|| guards.entry(module_id).or_default()),
                 &mut design,
             );
             if let (Some(graph), Some(path)) =
@@ -1762,7 +1836,7 @@ fn schedule_sources_collecting(
             drop(std::mem::take(&mut design));
             drop(std::mem::take(&mut analyzed));
         }
-        let package_states = lower_package_states(
+        let mut package_states = lower_package_states(
             package_states,
             parallel.compile_workers,
             module_ids.len(),
@@ -1805,6 +1879,28 @@ fn schedule_sources_collecting(
                             &module.parameter_types,
                             &module.variables,
                             &module.port_order,
+                        ),
+                    )
+                })
+                .collect()
+        } else {
+            HashMap::default()
+        };
+        let kernels: HashMap<_, _> = if *published {
+            lowered_modules
+                .iter_mut()
+                .map(|(&id, module)| (id, module))
+                .chain(
+                    package_states
+                        .iter_mut()
+                        .map(|(_, id, module)| (*id, module)),
+                )
+                .map(|(id, module)| {
+                    (
+                        id,
+                        staging::ScheduledModule::take(
+                            module,
+                            guards.remove(&id).unwrap_or_default(),
                         ),
                     )
                 })
@@ -1881,6 +1977,11 @@ fn schedule_sources_collecting(
                                 .insert(instance_id, resolved);
                         }
                     }
+                }
+                if *published
+                    && let (Some(compiler), Some(ids)) = (tier.as_deref_mut(), &identities)
+                {
+                    compiler.bind(ids.bind(&kernels, &scheduled)?);
                 }
                 return Ok(Some(Lowered::Scheduled(scheduled)));
             }

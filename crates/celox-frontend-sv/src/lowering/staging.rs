@@ -1,0 +1,487 @@
+//! Numeric identities shared by a direct execution plan and the kernels
+//! built from the same specialized modules. Nothing here enters a saved
+//! design or changes the address space of an existing runtime.
+use super::*;
+use celox_design::{InstanceId, StateAddr};
+use celox_frontend_core::direct::Plan;
+use sv::ir::ProcessId;
+mod locations;
+pub use locations::Resume;
+pub(super) use locations::{Locations, Point};
+
+/// A procedure has a fixed position in its source instance even when an
+/// edge process is lowered as a wait loop, folded, or moved into a clock.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct ProcedureId {
+    pub instance: InstanceId,
+    pub process: ProcessId,
+}
+
+/// The two independent random sequences owned by a SystemVerilog process.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum StreamKind {
+    /// The 32-bit seed of `$random` without an argument.
+    Signed,
+    /// The 32-bit generator state and its initialized bit.
+    Unsigned,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Streams {
+    pub signed: Option<SourceVarId>,
+    pub unsigned: Option<SourceVarId>,
+}
+
+/// The point at which a running direct procedure can enter a compiled kernel.
+#[derive(Clone, Debug)]
+pub struct Continuation {
+    pub procedure: ProcedureId,
+    pub entries: Vec<Option<Resume>>,
+    /// File I/O site numbers of the same source monitor registration.
+    pub monitors: Vec<(u32, u32)>,
+    /// Storage for an automatic variable or a sampled operand that
+    /// belongs to a single, statically allocated activation.
+    pub captures: Vec<(celox_frontend_core::SourceAddr, StateAddr)>,
+}
+
+/// Layout-independent information for the owner of both executions.
+#[derive(Debug)]
+pub struct TierBindings {
+    /// First private variable in each instance. The declaration prefix
+    /// is identical. Neither backend's scratch slots are source variables.
+    pub declarations: Vec<SourceVarId>,
+    /// Procedure state which is live across a timing control, such as
+    /// the remaining count of a repeat loop.
+    pub locals: Vec<(celox_frontend_core::SourceAddr, StateAddr)>,
+    /// Sampled registers must retain their clock history, including when
+    /// their declaration is also an input of a synthetic event copy.
+    pub histories: Vec<(celox_frontend_core::SourceAddr, StateAddr)>,
+    /// Streams held by a direct activation, including those whose entire
+    /// wait loop becomes a clocked or combinational driver.
+    pub frame_streams: Vec<(ProcedureId, StreamKind, StateAddr)>,
+    /// Guards for procedures already past their time-zero evaluation.
+    pub comb_initialized: Vec<StateAddr>,
+    /// The precise input ranges compared by these guards on the next activation.
+    pub comb_inputs: Vec<(VarAtomBase<StateAddr>, StateAddr)>,
+    /// Compiled continuations indexed by the address of the resume slot.
+    pub continuations: HashMap<StateAddr, Continuation>,
+    /// Direct (PC, wait site) replaced by an actual clocked or combinational
+    /// driver in the scheduled module, indexed by the source procedure.
+    pub drivers: HashMap<ProcedureId, (u16, usize)>,
+    /// Kernels that hold NBA sites and do not run as processes.
+    pub publications: HashSet<StateAddr>,
+}
+
+/// Publish the direct plan once, before scheduling. Continue compiling
+/// while its owner runs it. The owner may decline further compilation
+/// (for example, if the run has already finished).
+pub trait TieredCompilation {
+    fn start(
+        &mut self,
+        plan: Box<Plan>,
+        procedures: Vec<Option<ProcedureId>>,
+        warnings: Vec<crate::FrontendWarning>,
+    ) -> bool;
+    fn bind(&mut self, bindings: TierBindings);
+}
+
+#[derive(Clone)]
+pub(super) struct KernelOrigin {
+    pub resume: SourceVarId,
+    pub streams: Streams,
+    pub process: Option<ProcessId>,
+    pub captures: Vec<(SourceVarId, SourceVarId)>,
+    pub suspensions: Vec<Point>,
+}
+
+/// A history is initialized from its source at startup. Each sampler
+/// retains its own value when the native image takes over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct HistoryId {
+    pub variable: SourceVarId,
+    pub site: HistorySite,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum HistorySite {
+    /// Explicitly clocked expressions declare a register for each edge.
+    Declaration(SourceVarId),
+    /// Each process numbers its gated chains in lexical order.
+    Procedure {
+        process: ProcessId,
+        chain: usize,
+        depth: usize,
+    },
+}
+
+fn histories(variables: &HashMap<SourceVarId, SvVariable>) -> HashMap<HistoryId, SourceVarId> {
+    variables
+        .iter()
+        .filter_map(|(&id, v)| Some((**v.history_of.as_ref()?, id)))
+        .collect()
+}
+
+/// One record per lowered procedure, independent of its output paths and
+/// of whether it also has time-zero initialization or write exclusions.
+pub(crate) struct CombGuard {
+    pub process: ProcessId,
+    pub streams: Streams,
+    pub initialized: SourceVarId,
+    pub inputs: Vec<(VarAtomBase<SourceVarId>, SourceVarId)>,
+}
+
+pub(super) struct ScheduledModule {
+    guards: Vec<CombGuard>,
+    edge_streams: Vec<(ProcessId, Streams)>,
+    histories: HashMap<HistoryId, SourceVarId>,
+    end: SourceVarId,
+    kernels: Vec<KernelOrigin>,
+    drivers: HashSet<ProcessId>,
+}
+
+impl ScheduledModule {
+    pub fn take(module: &mut LoweredSvModule, guards: Vec<CombGuard>) -> Self {
+        let drivers = module
+            .source
+            .comb_processes()
+            .iter()
+            .map(|p| p.process_id())
+            .chain(module.source.ff_processes().iter().map(|p| p.process_id()))
+            .collect();
+        Self {
+            guards,
+            end: module.declaration_end,
+            histories: histories(&module.variables),
+            edge_streams: std::mem::take(&mut module.edge_streams),
+            kernels: std::mem::take(&mut module.kernels),
+            drivers,
+        }
+    }
+}
+
+struct ModuleLayout {
+    streams: HashMap<(ProcessId, StreamKind), SourceVarId>,
+    histories: HashMap<HistoryId, SourceVarId>,
+    end: SourceVarId,
+    processes: Vec<Option<ProcessId>>,
+    points: HashMap<ProcessId, Vec<Point>>,
+}
+
+#[derive(Default)]
+pub(super) struct Identities {
+    instances: Vec<ModuleId>,
+    modules: HashMap<ModuleId, ModuleLayout>,
+    pub procedures: Vec<Option<ProcedureId>>,
+}
+
+impl Identities {
+    pub fn record(
+        &mut self,
+        id: ModuleId,
+        end: SourceVarId,
+        context: &mut direct::Context<'_>,
+        plan: &Plan,
+    ) {
+        let module = context.module;
+        let mut points = std::mem::take(&mut context.points);
+        self.modules.entry(id).or_insert_with(|| {
+            let processes = plan
+                .processes
+                .iter()
+                .map(|p| {
+                    p.sv_index
+                        .map(|i| module.initial_processes()[i].process_id())
+                })
+                .collect();
+            let points = points
+                .drain()
+                .map(|(index, entries)| (module.initial_processes()[index].process_id(), entries))
+                .collect();
+            ModuleLayout {
+                streams: std::mem::take(&mut context.streams),
+                histories: histories(context.variables),
+                end,
+                processes,
+                points,
+            }
+        });
+        self.instance(id);
+    }
+
+    pub fn instance(&mut self, id: ModuleId) {
+        let instance = InstanceId(self.instances.len());
+        self.instances.push(id);
+        self.procedures.extend(
+            self.modules[&id]
+                .processes
+                .iter()
+                .map(|id| id.map(|process| ProcedureId { instance, process })),
+        );
+    }
+
+    pub fn bind(
+        &self,
+        modules: &HashMap<ModuleId, ScheduledModule>,
+        output: &ScheduledRtlOutput,
+    ) -> Result<TierBindings, sv::AnalyzerError> {
+        let lookup = &output.scheduled.frontend_lookup;
+        if self.instances.len() != lookup.instance_module.len() {
+            return Err(sv::AnalyzerError::Unsupported(format!(
+                "different number of specialized instances: {} vs {}",
+                self.instances.len(),
+                lookup.instance_module.len()
+            )));
+        }
+        let mut comb_initialized = Vec::new();
+        let mut comb_inputs = Vec::new();
+        let mut histories = Vec::new();
+        let mut frame_streams = Vec::new();
+        let mut locals = Vec::new();
+        let mut declarations = Vec::with_capacity(self.instances.len());
+        let mut continuations = HashMap::default();
+        let mut drivers = HashMap::default();
+        let mut publications = HashSet::default();
+        for (index, id) in self.instances.iter().enumerate() {
+            let instance = InstanceId(index);
+            let scheduled = modules.get(id).ok_or_else(|| {
+                sv::AnalyzerError::Unsupported(format!("missing scheduled module {id:?}"))
+            })?;
+            let direct = &self.modules[id];
+            if lookup.instance_module.get(&instance) != Some(id) || direct.end != scheduled.end {
+                return Err(sv::AnalyzerError::Unsupported(format!(
+                    "different declaration scopes at {instance:?}: {id:?} vs {:?}, {:?} vs {:?}",
+                    lookup.instance_module.get(&instance),
+                    direct.end,
+                    scheduled.end
+                )));
+            }
+            declarations.push(scheduled.end);
+            let address = |var_id| celox_frontend_core::SourceAddr {
+                instance_id: instance,
+                var_id,
+            };
+            // Lowering can replace a direct waiter with a driver. Bind the
+            // stream by its original process in either representation.
+            let streams = scheduled
+                .edge_streams
+                .iter()
+                .copied()
+                .chain(scheduled.guards.iter().map(|g| (g.process, g.streams)))
+                .chain(
+                    scheduled
+                        .kernels
+                        .iter()
+                        .filter_map(|k| Some((k.process?, k.streams))),
+                );
+            for (process, slots) in streams {
+                for (kind, slot) in [
+                    (StreamKind::Signed, slots.signed),
+                    (StreamKind::Unsigned, slots.unsigned),
+                ] {
+                    let Some(target) = slot.and_then(|id| lookup.state_address(&address(id)))
+                    else {
+                        continue;
+                    };
+                    if let Some(&from) = direct.streams.get(&(process, kind)) {
+                        locals.push((address(from), target));
+                    } else {
+                        frame_streams.push((ProcedureId { instance, process }, kind, target));
+                    }
+                }
+            }
+            for guard in &scheduled.guards {
+                let Some(init) = lookup.state_address(&address(guard.initialized)) else {
+                    continue;
+                };
+                comb_initialized.push(init);
+                for &(source, saved) in &guard.inputs {
+                    let Some(to) = lookup.state_address(&address(saved)) else {
+                        continue;
+                    };
+                    let id = lookup.state_address(&address(source.id)).ok_or_else(|| {
+                        sv::AnalyzerError::Unsupported(format!(
+                            "missing sensitivity source {source:?}"
+                        ))
+                    })?;
+                    comb_inputs.push((
+                        VarAtomBase {
+                            id,
+                            access: source.access,
+                        },
+                        to,
+                    ));
+                }
+            }
+            for (key, &to) in &scheduled.histories {
+                if let Some(target) = lookup.state_address(&address(to)) {
+                    let from = direct.histories.get(key).ok_or_else(|| {
+                        sv::AnalyzerError::Unsupported(format!("missing history {key:?}"))
+                    })?;
+                    histories.push((address(*from), target));
+                }
+            }
+            for (&process, points) in &direct.points {
+                if scheduled.drivers.contains(&process)
+                    && let Some(wait) = locations::driver(points)
+                {
+                    drivers.insert(ProcedureId { instance, process }, wait);
+                }
+            }
+            for kernel in &scheduled.kernels {
+                let Some(resume) = lookup.state_address(&celox_frontend_core::SourceAddr {
+                    instance_id: instance,
+                    var_id: kernel.resume,
+                }) else {
+                    continue;
+                };
+                let Some(process) = kernel.process else {
+                    publications.insert(resume);
+                    continue;
+                };
+                let mut monitors = Vec::new();
+                continuations.insert(
+                    resume,
+                    Continuation {
+                        procedure: ProcedureId { instance, process },
+                        captures: kernel
+                            .captures
+                            .iter()
+                            .filter_map(|&(from, to)| {
+                                lookup
+                                    .state_address(&address(to))
+                                    .map(|slot| (address(from), slot))
+                            })
+                            .collect(),
+                        entries: locations::link(
+                            self.modules[id]
+                                .points
+                                .get(&process)
+                                .map_or(&[], Vec::as_slice),
+                            &kernel.suspensions,
+                            |from, to| {
+                                if let Some(target) = lookup.state_address(&address(to)) {
+                                    locals.push((address(from), target));
+                                }
+                            },
+                            &mut monitors,
+                        ),
+                        monitors,
+                    },
+                );
+            }
+        }
+        Ok(TierBindings {
+            comb_initialized,
+            comb_inputs,
+            histories,
+            frame_streams,
+            locals,
+            declarations,
+            publications,
+            continuations,
+            drivers,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use celox_frontend_core::direct::{Interpretation, Lowered};
+
+    #[derive(Default)]
+    struct Stages {
+        direct: Option<(Box<Plan>, Vec<Option<ProcedureId>>)>,
+        scheduled: Option<TierBindings>,
+        cancel: bool,
+    }
+
+    impl TieredCompilation for Stages {
+        fn start(
+            &mut self,
+            plan: Box<Plan>,
+            procedures: Vec<Option<ProcedureId>>,
+            _: Vec<crate::FrontendWarning>,
+        ) -> bool {
+            assert!(self.scheduled.is_none());
+            assert!(self.direct.replace((plan, procedures)).is_none());
+            !self.cancel
+        }
+        fn bind(&mut self, bindings: TierBindings) {
+            assert!(self.direct.is_some());
+            assert!(self.scheduled.replace(bindings).is_none());
+        }
+    }
+
+    fn compile(stages: &mut Stages) -> Result<Option<Lowered<ScheduledRtlOutput>>, FrontendError> {
+        elaborate_sources_with_tiering(
+            &[(
+                r#"
+                `timescale 1ns/1ps
+                module Tick;
+                    logic clk, flag;
+                    initial clk = 0;
+                    always #5 clk = ~clk;
+                    always @(posedge /* sample */ clk) #3 flag = ~flag;
+                endmodule
+                module Top;
+                    Tick z();
+                    Tick x();
+                    Tick y();
+                    Tick a();
+                    initial #100 $finish;
+                endmodule"#,
+                Path::new("tick.sv"),
+            )],
+            "Top",
+            &[],
+            &[],
+            &[],
+            true,
+            Default::default,
+            &Default::default(),
+            None,
+            false,
+            &mut Vec::new(),
+            Default::default(),
+            &[],
+            Some(Interpretation::Timed),
+            Some(stages),
+        )
+    }
+
+    #[test]
+    fn shared_instance_and_process_ids_survive_kernel_folding_and_reused_leaves() {
+        let mut stages = Stages::default();
+        let scheduled = compile(&mut stages).unwrap().unwrap().scheduled();
+        let (plan, procedures) = stages.direct.unwrap();
+        let binding = stages.scheduled.unwrap();
+        assert_eq!(plan.processes.len(), procedures.len());
+        assert_eq!(plan.scale.unit.exponent(), -9);
+        assert_eq!(plan.precision.exponent(), -12);
+        assert_eq!(plan.instances.len(), 4);
+        assert_eq!(binding.declarations.len(), 5);
+        let kernels = &scheduled.scheduled.runtime_schema.processes;
+        assert_eq!(kernels.len(), 9);
+        let mut seen = HashSet::default();
+        for kernel in kernels {
+            let link = &binding.continuations[&kernel.resume];
+            assert!(seen.insert(link.procedure));
+            assert!(procedures.contains(&Some(link.procedure)));
+            assert_eq!(kernel.resume.instance_id, link.procedure.instance);
+            assert!(link.entries.iter().any(Option::is_some), "{link:?}");
+            assert!(link.entries.iter().flatten().all(|s| s.pc != 0));
+        }
+    }
+
+    #[test]
+    fn stopping_after_publication_does_not_restart_the_frontend() {
+        let mut stages = Stages {
+            cancel: true,
+            ..Default::default()
+        };
+        assert!(compile(&mut stages).unwrap().is_none());
+        assert!(stages.direct.is_some());
+        assert!(stages.scheduled.is_none());
+    }
+}
