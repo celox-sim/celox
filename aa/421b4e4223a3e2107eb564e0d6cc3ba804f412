@@ -1,0 +1,6 @@
+Revision history for #6564:
+
+rev 2 (content) 2026-12-20 05:29 UTC — Preserve host waveforms during checkpoint restore and verify random stream, force, and array state continuity across native installation.  Share the immutable direct memory layout with the compiler and exercise hierarchical force and release across installation in both state modes.
+rev 1 (initial) 2026-12-20 05:29 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6564,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"e93484213dbee5c07ebb10294d6c9e5c0fd64125","timestamp_iso":"2026-12-20T05:29:24Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"e93484213dbee5c07ebb10294d6c9e5c0fd64125","new_sha":"f21d8d2b2a3a9f92e369ff8293db8009a841695c","timestamp_iso":"2026-12-20T05:29:24Z","reason":"Preserve host waveforms during checkpoint restore and verify random stream, force, and array state continuity across native installation.\n\nShare the immutable direct memory layout with the compiler and exercise hierarchical force and release across installation in both state modes.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/e93484213dbee5c07ebb10294d6c9e5c0fd64125...f21d8d2b2a3a9f92e369ff8293db8009a841695c"}]} -->
