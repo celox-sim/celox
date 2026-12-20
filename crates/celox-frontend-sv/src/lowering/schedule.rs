@@ -1279,6 +1279,7 @@ fn schedule_sources_collecting(
     }
     // Virtual member references and module-class dispatch use the same
     // concrete instance numbers on both execution paths.
+    let mut hierarchy = None;
     let mut binding_failure = None;
     let mut identities = (tier.is_some() && interpretation == Interpretation::Timed)
         .then(staging::Identities::default);
@@ -1357,6 +1358,7 @@ fn schedule_sources_collecting(
         let (Some(compiler), Some(ids)) = (tier.as_deref_mut(), identities.as_mut()) else {
             return Ok(Some(Lowered::Direct(Box::new(plan))));
         };
+        hierarchy = Some(ids.hierarchy(&plan)?);
         let procedures = std::mem::take(&mut ids.procedures);
         let mut diagnostics = Vec::new();
         crate::warning::append_unique_warnings(sources, &mut diagnostics, warnings.clone());
@@ -1938,18 +1940,22 @@ fn schedule_sources_collecting(
             return Ok(None);
         }
         let mut loop_members = Vec::new();
-        let scheduled =
-            celox_frontend_core::symbolic::assembly::schedule_symbolic_rtl_reporting_loops(
-                symbolic,
-                None,
-                ignored_loops,
-                true_loops,
-                four_state,
-                parallel,
-                trace_options,
-                trace.as_deref_mut(),
-                &mut loop_members,
-            );
+        let scheduled = celox_frontend_core::symbolic::assembly::schedule_with_hierarchy(
+            symbolic,
+            if last_attempt {
+                hierarchy.take()
+            } else {
+                hierarchy.clone()
+            },
+            None,
+            ignored_loops,
+            true_loops,
+            four_state,
+            parallel,
+            trace_options,
+            trace.as_deref_mut(),
+            &mut loop_members,
+        );
         checkpoint!("schedule_symbolic_rtl");
         let error = match scheduled {
             Ok(mut scheduled) => {

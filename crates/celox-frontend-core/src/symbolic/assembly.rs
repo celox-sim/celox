@@ -66,8 +66,11 @@ use startup::*;
 use timing::*;
 use waited_inputs::*;
 
+pub use hierarchy::BoundHierarchy;
 pub(crate) use package_bindings::PackageBindings;
-pub use schedule::{check_symbolic_rtl, schedule_symbolic_rtl_reporting_loops};
+pub use schedule::{
+    check_symbolic_rtl, schedule_symbolic_rtl_reporting_loops, schedule_with_hierarchy,
+};
 
 type AbsoluteAddr = SourceAddr;
 type RegionedAbsoluteAddr = RegionedAbsoluteAddrBase<SourceVarId>;

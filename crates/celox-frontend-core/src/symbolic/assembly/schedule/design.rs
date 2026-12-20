@@ -7,6 +7,7 @@ use super::*;
 /// hierarchy. Returns the design and the per-instance initial values.
 pub(super) fn expand_design(
     symbolic: SymbolicRtl,
+    hierarchy: Option<BoundHierarchy>,
     flatten_timing: bool,
     four_state: bool,
     trace_opts: &FrontendTraceOptions,
@@ -33,20 +34,33 @@ pub(super) fn expand_design(
         t.sim_modules = Some(modules.clone());
     }
 
-    let (mut expanded, mut instance_modules, indexed_instances) = timed_sub!(
-        flatten_timing,
-        "expand_hierarchy",
-        expand_hierarchy(&root_id, &modules)
-    );
-    // Each package with variables is one instance outside the hierarchy,
-    // named by a path segment no instance name can take.
-    let mut package_instances = HashMap::default();
-    for (name, module_id) in &packages {
-        let id = InstanceId(instance_modules.len());
-        expanded.insert(InstancePath(vec![(format!("{name}::"), 0)]), id);
-        instance_modules.insert(id, *module_id);
-        package_instances.insert(*module_id, id);
-    }
+    let BoundHierarchy {
+        expanded,
+        instance_modules,
+        indexed_instances,
+        package_instances,
+    } = hierarchy.unwrap_or_else(|| {
+        let (mut expanded, mut instance_modules, indexed_instances) = timed_sub!(
+            flatten_timing,
+            "expand_hierarchy",
+            expand_hierarchy(&root_id, &modules)
+        );
+        // Each package with variables is one instance outside the hierarchy,
+        // named by a path segment no instance name can take.
+        let mut package_instances = HashMap::default();
+        for (name, module_id) in &packages {
+            let id = InstanceId(instance_modules.len());
+            expanded.insert(InstancePath(vec![(format!("{name}::"), 0)]), id);
+            instance_modules.insert(id, *module_id);
+            package_instances.insert(*module_id, id);
+        }
+        BoundHierarchy {
+            expanded,
+            instance_modules,
+            indexed_instances,
+            package_instances,
+        }
+    });
     // Count processes only after the package instances above exist: a
     // package's declaration-initializer processes relocate like any other
     // instance's, so the scheduler slots sized from this count (wake,

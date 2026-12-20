@@ -2,6 +2,64 @@
 
 use super::*;
 
+/// The instances already bound for direct execution. Module lowering
+/// can be retried, but each procedure and its storage keep this identity.
+#[derive(Clone)]
+pub struct BoundHierarchy {
+    pub(super) expanded: HashMap<InstancePath, InstanceId>,
+    pub(super) instance_modules: HashMap<InstanceId, ModuleId>,
+    pub(super) indexed_instances: HashSet<InstanceId>,
+    pub(super) package_instances: HashMap<ModuleId, InstanceId>,
+}
+
+impl BoundHierarchy {
+    /// Each instance, including the root and packages, has an ID before
+    /// the direct plan is published. Paths are only for HDL name resolution.
+    pub fn from_plan(
+        plan: &crate::direct::Plan,
+        instances: &[(InstanceId, ModuleId)],
+        packages: &[(ModuleId, InstanceId)],
+    ) -> Option<Self> {
+        let (root, children) = instances.split_first()?;
+        if children.len() != plan.instances.len() {
+            return None;
+        }
+        let mut expanded = HashMap::default();
+        let mut indexed_instances = HashSet::default();
+        expanded.insert(InstancePath(Vec::new()), root.0);
+        for (&(id, _), child) in children.iter().zip(&plan.instances) {
+            if expanded
+                .insert(InstancePath(child.path.clone()), id)
+                .is_some()
+            {
+                return None;
+            }
+            if child.indexed {
+                indexed_instances.insert(id);
+            }
+        }
+        let instance_modules: HashMap<_, _> = instances.iter().copied().collect();
+        if instance_modules.len() != instances.len()
+            || instances.iter().any(|(id, _)| id.0 >= instances.len())
+            || packages
+                .iter()
+                .any(|(module, id)| instance_modules.get(id) != Some(module))
+        {
+            return None;
+        }
+        let package_instances: HashMap<_, _> = packages.iter().copied().collect();
+        if package_instances.len() != packages.len() {
+            return None;
+        }
+        Some(Self {
+            expanded,
+            instance_modules,
+            indexed_instances,
+            package_instances,
+        })
+    }
+}
+
 pub(super) fn module_variables(
     modules: &HashMap<ModuleId, SimModule>,
 ) -> (
