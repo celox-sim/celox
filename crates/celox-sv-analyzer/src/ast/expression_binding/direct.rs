@@ -124,8 +124,11 @@ pub(in crate::ast) fn hierarchical_function_name(
         return Some(member.clone());
     }
     let path = parts.join(".");
-    // A function in an elaborated generate block is declared by this
-    // design element under the block's hierarchical name (27.3).
+    // A task or function of a generated block is declared under the
+    // block's hierarchical name (27.3), subject to its visibility (27.6).
+    if !dimensions.generated_subroutines.visible(&path, tree) {
+        return None;
+    }
     if dimensions.subroutine_param_names.contains_key(&path)
         || dimensions.function_return_types.contains_key(&path)
         || dimensions.functions.contains_key(&path)
