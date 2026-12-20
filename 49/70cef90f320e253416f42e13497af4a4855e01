@@ -1,6 +1,1 @@
-Revision history for #6604:
-
-rev 2 (content) 2026-12-20 17:04 UTC — Carry declared bit selections into SDF descriptors and test separate path annotations as part of the selected-terminal change.
-rev 1 (initial) 2026-12-20 17:04 UTC
-
-<!-- mergify-revision-data: {"schema_version":1,"pull_number":6604,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"4e7068ab2adec216ab0268c98fedd198e9627a1c","timestamp_iso":"2026-12-20T17:04:50Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"4e7068ab2adec216ab0268c98fedd198e9627a1c","new_sha":"4970cef90f320e253416f42e13497af4a4855e01","timestamp_iso":"2026-12-20T17:04:50Z","reason":"Carry declared bit selections into SDF descriptors and test separate path annotations as part of the selected-terminal change.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/4e7068ab2adec216ab0268c98fedd198e9627a1c...4970cef90f320e253416f42e13497af4a4855e01"}]} -->
+Match SDF part-selects to the bit tables within their range, with a regression for a vector parallel path.
