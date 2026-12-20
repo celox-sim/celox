@@ -1317,10 +1317,14 @@ impl Packages {
             analyzed.packages.insert(name.clone(), package);
         }
         session.foreign_batch = false;
+        if session.foreign.has_templates() {
+            analyzed.build_design_subroutines();
+        }
         // A package can request a specialization and then fail before
         // handing over its argument classes. If that prevents completion,
         // report the original error. Otherwise retry failed packages below.
-        classes::foreign::finish_kept(session).map_err(|error| first_error.unwrap_or(error))?;
+        classes::foreign::finish_kept(session, &analyzed.design_subroutines)
+            .map_err(|error| first_error.unwrap_or(error))?;
         let mut packages = Self {
             timescales,
             ..Self::default()
