@@ -3704,3 +3704,54 @@ module Top(output bit [3:0] hits);
 endmodule
 "#)
   (top Top) (run_until 0) (assert_eq hits 7))
+
+(case foreach_fixed_array_of_queues
+  (source "foreach_fixed_array_of_queues.sv" #"
+module Top(output int empty_count, result, visited);
+    class Item;
+        int value;
+        function new(int x); value = x; endfunction
+    endclass
+    class Monitor;
+        Item pending[3:2][$];
+        int visits;
+        function int scan();
+            int n = 0;
+            foreach (pending[i,j]) begin
+                n = n * 10 + pending[i][j].value;
+                visits++;
+            end
+            return n;
+        endfunction
+    endclass
+    Monitor m;
+    Item a, b, c;
+    initial begin
+        m = new;
+        void'(m.scan());
+        empty_count = m.visits;
+        a = new(3); b = new(4); c = new(2);
+        m.pending[3].push_back(a);
+        m.pending[3].push_back(b);
+        m.pending[2].push_back(c);
+        result = m.scan();
+        visited = m.visits;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq empty_count 0) (assert_eq result 342) (assert_eq visited 3))
+
+(case foreach_fixed_array_of_queues_dimensions
+  (source "foreach_fixed_array_of_queues_dimensions.sv" #"
+module Top(output int skipped, packed_order);
+    bit [3:1] pending[2][3][$];
+    initial begin
+        foreach (pending[,j]) skipped = skipped * 10 + j + 1;
+        pending[1][2].push_back(3'b101);
+        foreach (pending[i,j,k,b]) packed_order = packed_order * 10 + b;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq skipped 123) (assert_eq packed_order 321))
