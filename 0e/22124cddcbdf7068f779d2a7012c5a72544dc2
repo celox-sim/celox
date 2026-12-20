@@ -1,0 +1,1 @@
+Limit the one-plane byte calculation to the host scheduler that uses it. The WASI build denies unused helpers after the four-state extent change.
