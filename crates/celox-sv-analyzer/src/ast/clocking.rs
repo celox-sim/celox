@@ -18,11 +18,9 @@
 //!   them that matured, which keep their order (14.16.2).
 //!
 //! The process of the block waits for the clocking event, records its time,
-//! waits for the Observed region, samples the inputs of `#1step` skew (their
-//! values in the Preponed region of the slot, the steady-state values of
-//! the previous one, 14.4), those of `#0` skew and the delayed signals of
-//! the inputs of a delay skew, and triggers `cb`: the sampled values are
-//! all updated together, before the clocking block event (14.13).
+//! publishes its inputs together once all samples are available, and
+//! triggers `cb` in the Observed region (14.10, 14.13). A block with only
+//! `#1step` inputs already has all its samples at the clocking event.
 //!
 //! An unnamed clocking block has no clockvars to bind. Its event can still
 //! identify the global clock for sampled-value functions (16.9.4).
@@ -502,12 +500,18 @@ pub(super) fn process(block: &Block<'_>, wait: Stmt) -> Vec<Stmt> {
             .filter(move |var| var.input == Some(skew))
             .map(|var| (sampled(&block.name, &var.name), var.name.clone()))
     };
-    // Every clockvar takes its sample in the Observed region, where it is
-    // published together with the others before the clocking block event
-    // (14.13). The value at the end of the previous time slot, of a
-    // `#1step` input, is the one in the Preponed region of this one (14.4,
-    // 4.4.2.1), which `$sampled` gives all through the time slot.
-    body.push(Stmt::AssertionRegion { reactive: false });
+    // A #1step sample is the previous slot's final value (14.4, 4.4.2.1).
+    // Publish it at the clocking event so a process woken by its change
+    // can wait for the block event in Observed (14.10, 14.13). If any
+    // input needs a #0 sample or a delayed NBA, wait for those too before
+    // publishing the block's inputs together.
+    let wait_for_samples = block
+        .vars
+        .iter()
+        .any(|var| matches!(var.input, Some(InputSkew::Zero | InputSkew::Delay(_))));
+    if wait_for_samples {
+        body.push(Stmt::AssertionRegion { reactive: false });
+    }
     body.extend(inputs(InputSkew::Step).map(|(target, signal)| {
         assign(
             target,
@@ -533,6 +537,9 @@ pub(super) fn process(block: &Block<'_>, wait: Stmt) -> Vec<Stmt> {
                 )
             }),
     );
+    if !wait_for_samples {
+        body.push(Stmt::AssertionRegion { reactive: false });
+    }
     body.push(Stmt::Eval(events::call(
         celox_design::ProcessOp::Trigger,
         vec![Expr::Ident(block.name.clone())],
