@@ -2256,3 +2256,84 @@ fn acyclic_process_unit_runs_at_its_first_projection_only() {
         }
     }
 }
+
+/// A process sensitive to one bus lane does not wake up for all the
+/// other lanes. Its guard, its input snapshots and its body all count.
+#[test]
+fn process_partition_keeps_guard_and_unit_read_ranges() {
+    let mut arena = SLTNodeArena::new();
+    let mut path = simple_path(&mut arena, 11, Some(10));
+    let mut builder = SIRBuilder::<u32>::new();
+    let lane = VarAtomBase::new(10, 3, 3);
+    path.sources = [lane].into_iter().collect();
+    let value = builder.alloc_bit(1, false);
+    builder.emit(SIRInstruction::Load(value, 10, SIROffset::Static(3), 1));
+    builder.emit(SIRInstruction::Store(
+        11,
+        SIROffset::Static(0),
+        1,
+        value,
+        Vec::new(),
+        Vec::new(),
+    ));
+    let packed = builder.alloc_bit(4, false);
+    builder.emit(SIRInstruction::Load(
+        packed,
+        1,
+        SIROffset::PackedElements {
+            bit_offset: 4,
+            element_width: 2,
+        },
+        4,
+    ));
+    let indexed = builder.alloc_bit(1, false);
+    builder.emit(SIRInstruction::Load(
+        indexed,
+        2,
+        SIROffset::Dynamic(packed),
+        1,
+    ));
+    path.target = LogicPathTarget::Process {
+        process: 20,
+        after_initials: false,
+        sensitivity_counters: vec![(lane, 21)],
+        written_excluded_inputs: Vec::new(),
+        startup: Some(crate::CombStartup {
+            initialized: 22,
+            inputs: vec![(lane, 23)],
+            counters: vec![(21, 24)],
+        }),
+        target: VarAtomBase::new(11, 0, 0),
+        unit: Box::new(builder.flush_eu().unwrap()),
+    };
+    let result = partitioned_sort(vec![simple_path(&mut arena, 10, Some(0)), path], &arena);
+    let plan = &result
+        .partitions
+        .iter()
+        .find(|p| p.writes.contains(&11))
+        .unwrap()
+        .plan;
+    for (address, expected) in [
+        (10, Some((3, 3))),
+        (1, Some((4, 7))),
+        (2, None),
+        (21, None),
+        (22, None),
+        (23, None),
+        (24, None),
+    ] {
+        let (_, bits) = plan
+            .read_bits
+            .iter()
+            .find(|(id, _)| *id == address)
+            .unwrap();
+        match expected {
+            Some(range) => assert!(
+                bits.as_ref()
+                    .is_some_and(|ranges| !ranges.is_empty() && ranges.iter().all(|&r| r == range)),
+                "{address}: {bits:?}"
+            ),
+            None => assert_eq!(bits, &None, "{address}"),
+        }
+    }
+}
