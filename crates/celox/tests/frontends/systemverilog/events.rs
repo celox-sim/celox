@@ -401,7 +401,7 @@ endmodule
     }
 }
 
-sv_backends! {
+sv_backends! { @direct
     /// An event declared through a typedef is an event too; an event control
     /// on a conditional waits for the event it selects; and a process waiting
     /// for a null event stays blocked when it is suspended and resumed
