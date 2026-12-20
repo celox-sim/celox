@@ -835,9 +835,20 @@ pub(super) fn activation_value<'a>(
         .map(std::borrow::Cow::Owned)
 }
 
+/// Reusable backup for pure probe dispatch. Activations, including recycled
+/// child IDs, always use the layout of their static kernel. Only the ranges
+/// are cached. Every invocation snapshots the current state into one shared
+/// buffer before installing the waiting activation.
+#[derive(Default)]
+pub(super) struct ProbeStorage {
+    kernels: fxhash::FxHashMap<usize, frame_image::ImageRuns>,
+    bytes: Vec<u8>,
+}
+
 /// Evaluate one pure dispatch entry without exposing another activation's
 /// frame or committing any probe temporary back into its persistent state.
 pub(super) fn event_probe<B: SimBackend>(
+    storage: &mut ProbeStorage,
     backend: &mut B,
     refs: &crate::timing::ProcessRefs,
     activation: &Activation,
@@ -848,27 +859,17 @@ pub(super) fn event_probe<B: SimBackend>(
         .frame
         .as_ref()
         .ok_or(SimulatorErrorCode::InternalError)?;
-    // What the probe may overwrite: the private slots of the frame, as one
-    // image, and its other slots.
-    let layout = activation.private.layout().cloned().unwrap_or_else(|| {
-        Arc::new(ImageLayout::new(
-            &frame.private,
-            backend.layout().four_state,
-        ))
-    });
-    let saved_private = FrameImage::capture(&layout, backend);
-    let mut seen = fxhash::FxHashSet::default();
-    let mut saved = Vec::new();
-    for &slot in frame.locals.iter().chain(&probe.scratch).chain(&[
-        refs.resume,
-        refs.status,
-        refs.delay,
-        probe.result,
-    ]) {
-        if layout.index_of(slot).is_none() && seen.insert(slot) {
-            saved.push((slot, read(backend, slot)));
+    let backup = storage.kernels.entry(activation.kernel).or_insert_with(|| {
+        let mut slots = frame.private.clone();
+        slots.extend_from_slice(&frame.locals);
+        slots.extend([refs.resume, refs.status, refs.delay]);
+        for site in &frame.event_probes {
+            slots.push(site.result);
+            slots.extend_from_slice(&site.scratch);
         }
-    }
+        frame_image::ImageRuns::for_probe(slots, backend.layout().four_state)
+    });
+    backup.save(backend, &mut storage.bytes);
     activation.private.restore(backend);
     for (&slot, cell) in frame.locals.iter().zip(&activation.locals) {
         if let Some(cell) = cell {
@@ -890,10 +891,7 @@ pub(super) fn event_probe<B: SimBackend>(
             }
             Ok(read(backend, probe.result))
         });
-    saved_private.restore(backend);
-    for (slot, value) in saved {
-        write(backend, slot, &value);
-    }
+    backup.restore(backend, &storage.bytes);
     result
 }
 

@@ -181,6 +181,7 @@ pub struct SimulationState<B: SimBackend> {
     /// activations follow the static range and can change kernels on reuse.
     frame_kernels: Vec<usize>,
     wait_scan: wait::WaitScan,
+    probe_storage: activation::ProbeStorage,
     process_wakeups: BinaryHeap<ProcessWakeup>,
     process_state: ProcessState,
     queues: ready::Queues,
@@ -321,6 +322,7 @@ impl<B: SimBackend> SimulationState<B> {
                 .enumerate()
                 .filter_map(|(i, process)| process.frame.as_ref().map(|_| i))
                 .collect(),
+            probe_storage: activation::ProbeStorage::default(),
             wait_scan: if model.waits_by_offset.is_some() {
                 wait::WaitScan::new(&model.processes, &crate::timing::StateView::new(backend))
             } else {
