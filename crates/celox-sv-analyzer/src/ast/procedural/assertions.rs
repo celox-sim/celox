@@ -1462,6 +1462,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn procedural_concurrent_assertions_require_a_matching_single_edge() {
+        for body in [
+            "always @(posedge clk) assert property (@(negedge clk) a);",
+            "always @(posedge clk) assert property (@(posedge other) a);",
+            "always @(posedge clk or posedge other) assert property (a);",
+            "always @(posedge clk) if (clk) assert property (a);",
+            "always @(posedge clk) begin #1; assert property (a); end",
+            "always @(posedge clk) repeat (2) assert property (a);",
+            "always @(posedge clk) begin automatic bit b = a; assert property (b); end",
+            "always @(posedge clk) assert property (a ##1 a);",
+        ] {
+            let source = format!("module Top(input bit clk, other, a); {body} endmodule");
+            let error = crate::analyze_source(&source, std::path::Path::new("embedded.sv"))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("procedural concurrent assertion"),
+                "{body}: {error}"
+            );
+        }
+    }
+
     /// Actions are found in every body, also a subroutine's; a concurrent
     /// assertion there is procedural, which is rejected before.
     #[test]
