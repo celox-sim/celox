@@ -276,16 +276,16 @@ pub(super) fn finish_value(
                 None => Err(unsupported("replication count"))?,
             }
         }
-        Finish::Inside(members, comparison) => {
-            let integral = match comparison {
-                InsideComparison::String { integral } => Some(integral),
-                InsideComparison::Numeric { fill_width } => {
-                    if let Some(width) = fill_width {
+        Finish::Inside(left, members, comparison) => {
+            let (integral, context) = match comparison {
+                InsideComparison::String { integral } => (Some(integral), None),
+                InsideComparison::Numeric { context } => {
+                    if let Some(ty) = context {
                         for operand in &mut operands {
-                            size_inside_fill(operand, width);
+                            size_inside_fill(operand, ty.width);
                         }
                     }
-                    None
+                    (None, context)
                 }
             };
             let mut operands = operands.into_iter().enumerate();
@@ -299,6 +299,7 @@ pub(super) fn finish_value(
             let (idx, operand) = operands.next().ok_or_else(disagreement)?;
             let operand = convert(operand, idx);
             let mut items = Vec::new();
+            let mut arrays = Vec::new();
             for member in members {
                 match member {
                     InsideMember::Value => {
@@ -324,6 +325,14 @@ pub(super) fn finish_value(
                             high: bound(upper_open)?,
                         });
                     }
+                    InsideMember::Container(container) => {
+                        let (idx, receiver) = operands.next().ok_or_else(disagreement)?;
+                        arrays.push(array_reductions::SetArray {
+                            container,
+                            receiver,
+                            to_string: integral.as_ref().is_some_and(|flags| flags[idx]),
+                        });
+                    }
                     InsideMember::Array(layout) => {
                         let (idx, value) = operands.next().ok_or_else(disagreement)?;
                         items.extend(
@@ -334,9 +343,23 @@ pub(super) fn finish_value(
                     }
                 }
             }
-            Expr::Inside {
-                expr: Box::new(operand),
-                items,
+            if arrays.is_empty() {
+                Expr::Inside {
+                    expr: Box::new(operand),
+                    items,
+                }
+            } else {
+                array_reductions::membership(
+                    left,
+                    operand,
+                    integral.is_some(),
+                    context,
+                    items,
+                    arrays,
+                    tree,
+                    session,
+                    dimensions,
+                )?
             }
         }
         Finish::Call {

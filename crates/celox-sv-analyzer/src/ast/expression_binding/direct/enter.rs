@@ -1036,7 +1036,12 @@ fn enter_inside(
         match item.kind {
             DimensionKind::Index(id) => {
                 ranges.push(if array(session, id) {
-                    InsideMember::Array(InsideArray::of(id, tree, session, dimensions)?)
+                    match containers::native_type(id, native, tree, session, dimensions)? {
+                        Some(container) => InsideMember::Container(container),
+                        None => {
+                            InsideMember::Array(InsideArray::of(id, tree, session, dimensions)?)
+                        }
+                    }
                 } else {
                     InsideMember::Value
                 });
@@ -1071,11 +1076,25 @@ fn enter_inside(
             integral: types.map(|ty| !is_string(ty)).collect(),
         }
     } else {
-        // An array contributes its element width. An open bound contributes no operand.
-        let fill_width = types.try_fold(1, |width, ty| Some(width.max(inside_packed_width(ty?)?)));
-        InsideComparison::Numeric { fill_width }
+        // An array contributes its element type. An open bound contributes no operand.
+        let context = types.try_fold(
+            ExprType {
+                width: 1,
+                signed: true,
+            },
+            |context, ty| {
+                let semantic_types::TyData::Packed(packed) = ty? else {
+                    return None;
+                };
+                Some(ExprType {
+                    width: context.width.max(usize::try_from(packed.bits()).ok()?),
+                    signed: context.signed && packed.signed,
+                })
+            },
+        );
+        InsideComparison::Numeric { context }
     };
-    Ok((Finish::Inside(ranges, comparison), children))
+    Ok((Finish::Inside(*left, ranges, comparison), children))
 }
 
 /// The typed literal of the value of the parameter of another instance that
