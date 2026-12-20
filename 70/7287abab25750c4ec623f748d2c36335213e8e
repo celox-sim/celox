@@ -1,0 +1,3 @@
+Publish procedural force targets and key persistent random state by procedure when constructing the direct and native plans.
+
+Reuse the indexed single-unit parse in a staged run, keep both projections on one elaboration and declare force aliases for each execution mode.
