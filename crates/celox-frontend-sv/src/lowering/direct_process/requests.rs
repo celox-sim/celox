@@ -492,7 +492,12 @@ pub(super) fn stage(
                                     op: ContainerOp::Get,
                                     ..
                                 } => snapshot(plan, context, process, arg)?,
-                                ObjectOp::Store(_) if i == 0 => {
+                                // A formatted option value can suspend. Keep the
+                                // receiver alive and evaluate it only once.
+                                ObjectOp::Store(_)
+                                | ObjectOp::Coverage(sv::ir::CoverageOp::SetOption { .. })
+                                    if i == 0 =>
+                                {
                                     let owner = context.expr(arg, Some(32))?;
                                     let (cell, read) = host::cell(
                                         plan,

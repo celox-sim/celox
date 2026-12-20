@@ -5,6 +5,66 @@ use celox_frontend_core::direct::{Coverage, ObjectMethod};
 use celox_heap::coverage::{OptionKind, code, op};
 use sv::ir::{CoverageOp, CoverageQuery};
 
+/// A procedure can construct a new instance on the sampling edge.
+/// Run the sampler with the ordered event controls when they write its
+/// inputs. The sampler then sees only instances registered at that edge.
+/// Keep independent sampling in the clock domain, before NBA publication.
+pub(super) fn ordered_samplers(
+    module: &sv::ir::Module,
+    id: impl Fn(&str) -> Option<SourceVarId>,
+    waits: impl Fn(&sv::ir::FfProcess) -> bool,
+) -> HashSet<sv::ir::ProcessId> {
+    let key =
+        |event: &sv::ir::FfEvent| Some((id(event.signal())?, event.edge() == sv::ir::FfEdge::Pos));
+    let mut samplers = HashMap::default();
+    for sampler in module.ff_processes().iter().filter(|p| p.is_synthetic()) {
+        let [event] = sampler.events() else { continue };
+        let Some(edge) = key(event) else { continue };
+        let mut reads = HashSet::default();
+        for stmt in sampler.body() {
+            stmt.visit(
+                &mut |expr| procedural::expr_idents(expr, &mut reads),
+                &mut |_| {},
+                &mut |_| {},
+            );
+        }
+        let inputs: HashSet<_> = reads.iter().filter_map(|name| id(name)).collect();
+        samplers
+            .entry(edge)
+            .or_insert_with(Vec::new)
+            .push((sampler.process_id(), inputs));
+    }
+    let mut ordered = HashSet::default();
+    if samplers.is_empty() {
+        return ordered;
+    }
+    for process in module.ff_processes().iter().filter(|p| !p.is_synthetic()) {
+        let mut writes = None;
+        for event in process.events() {
+            let Some(observers) = key(event).and_then(|edge| samplers.get(&edge)) else {
+                continue;
+            };
+            if !waits(process) {
+                break;
+            }
+            let outputs = writes.get_or_insert_with(|| {
+                let mut names = HashSet::default();
+                procedural::written_names_with_calls(module, process.body(), &mut names);
+                names
+                    .iter()
+                    .filter_map(|name| id(name))
+                    .collect::<HashSet<_>>()
+            });
+            for (process_id, inputs) in observers {
+                if !inputs.is_disjoint(outputs) {
+                    ordered.insert(*process_id);
+                }
+            }
+        }
+    }
+    ordered
+}
+
 impl Context<'_> {
     pub(super) fn coverage(
         &mut self,
