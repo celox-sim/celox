@@ -1,0 +1,6 @@
+Revision history for #6687:
+
+rev 2 (content) 2026-12-20 20:24 UTC — Keep the sampler in event order with an edge process that changes its instance list. Cover construction during the sampling edge.
+rev 1 (initial) 2026-12-20 20:24 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6687,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"eee6332575305bef4a2e60923db46419063f406c","timestamp_iso":"2026-12-20T20:24:05Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"eee6332575305bef4a2e60923db46419063f406c","new_sha":"534e77e5b00b70b98e90640a378845ba30645462","timestamp_iso":"2026-12-20T20:24:05Z","reason":"Keep the sampler in event order with an edge process that changes its instance list. Cover construction during the sampling edge.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/eee6332575305bef4a2e60923db46419063f406c...534e77e5b00b70b98e90640a378845ba30645462"}]} -->
