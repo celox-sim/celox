@@ -1,11 +1,11 @@
 use num_bigint::{BigInt, BigUint};
 
 use super::{
-    ExactFoldGroup, ExactIndexedLoadKey, FfAccessSummary, FoldGroupReadFacts, NormalizedIndexExpr,
-    add_acyclic_ff_write_order_edges, best_weighted_fold_family, build_fold_group_schedule_index,
-    build_logic_path_memory_ssa, collect_node_input_deps, direct_ff_write_ranges, index_accesses,
-    indexed_overlaps, plan_ff_comb_schedule, prepare_atomic_fold_group_results, sort,
-    stable_topological_sccs,
+    ExactFoldGroup, ExactIndexedLoadKey, FfAccessSummary, FoldGroupReadFacts, InputDependencies,
+    NormalizedIndexExpr, add_acyclic_ff_write_order_edges, best_weighted_fold_family,
+    build_fold_group_schedule_index, build_logic_path_memory_ssa, direct_ff_write_ranges,
+    index_accesses, indexed_overlaps, plan_ff_comb_schedule, prepare_atomic_fold_group_results,
+    sort, stable_topological_sccs,
 };
 use crate::{HashMap, HashSet};
 use crate::{
@@ -38,21 +38,57 @@ fn deep_input_dependencies_use_heap_and_preserve_inverse_index() {
                     })
                     .unwrap();
             }
-            let mut memo = HashMap::default();
-            let mut inverse = HashMap::default();
-            let deps = collect_node_input_deps(root, &arena, &mut memo, &mut inverse);
-            assert_eq!(deps, HashSet::from_iter([0, 1]));
-            assert!(inverse[&0].contains(&root));
-            assert!(inverse[&1].contains(&root));
-            assert_eq!(memo.len(), 8194);
-            assert_eq!(
-                collect_node_input_deps(root, &arena, &mut memo, &mut inverse),
-                deps
-            );
+            let mut deps = InputDependencies::default();
+            deps.record(root, &arena);
+            deps.record(root, &arena);
+            assert_eq!(deps.inputs([root], &arena), HashSet::from_iter([0, 1]));
+            for addr in [0, 1] {
+                let mut cache = HashMap::default();
+                cache.insert(root, celox_sir::RegisterId(0));
+                deps.invalidate(addr, &[], &mut cache);
+                assert!(cache.is_empty());
+            }
         })
         .unwrap()
         .join()
         .unwrap();
+}
+
+#[test]
+fn wide_reduction_invalidates_only_the_dependent_suffix() {
+    let mut arena = SLTNodeArena::<usize>::new();
+    let mut terms = Vec::new();
+    let mut deps = InputDependencies::default();
+    let mut cache = HashMap::default();
+    for addr in 0..8192 {
+        let input = arena
+            .alloc(SLTNode::Input {
+                variable: addr,
+                index: Vec::new(),
+                access: BitAccess::new(0, 0),
+                signed: false,
+            })
+            .unwrap();
+        let term = match terms.last() {
+            None => input,
+            Some(&prev) => arena
+                .alloc(SLTNode::Binary(prev, BinaryOp::Or, input))
+                .unwrap(),
+        };
+        terms.push(term);
+        if addr == 2047 {
+            deps.record(term, &arena);
+        }
+        cache.insert(term, celox_sir::RegisterId(addr));
+    }
+    let root = *terms.last().unwrap();
+    deps.record(root, &arena);
+    assert_eq!(deps.inputs([root], &arena).len(), terms.len());
+    // The captured term must survive without shielding its users.
+    deps.invalidate(4096, &[terms[4100]], &mut cache);
+    for (i, term) in terms.iter().enumerate() {
+        assert_eq!(cache.contains_key(term), i < 4096 || i == 4100);
+    }
 }
 
 #[test]
@@ -1680,8 +1716,7 @@ fn joint_fold_preparation_does_not_mutate_logic_path_metadata() {
     let snapshot = paths.clone();
     let mut builder = SIRBuilder::new();
     let mut cache = crate::HashMap::default();
-    let mut dependencies = crate::HashMap::default();
-    let mut inverse_dependencies = crate::HashMap::default();
+    let mut dependencies = InputDependencies::default();
     let schedule_index = build_fold_group_schedule_index(&paths, &arena);
 
     let prepared = prepare_atomic_fold_group_results(
@@ -1693,7 +1728,6 @@ fn joint_fold_preparation_does_not_mutate_logic_path_metadata() {
         &arena,
         &mut cache,
         &mut dependencies,
-        &mut inverse_dependencies,
         false,
     );
 
@@ -1748,10 +1782,9 @@ fn for_fold_group_dependencies_keep_initial_but_hide_loop_scoped_updates() {
             }],
         })
         .unwrap();
-    let mut memo = crate::HashMap::default();
-    let mut inverse_memo = crate::HashMap::default();
-
-    let dependencies = collect_node_input_deps(group, &arena, &mut memo, &mut inverse_memo);
+    let mut deps = InputDependencies::default();
+    deps.record(group, &arena);
+    let dependencies = deps.inputs([group], &arena);
 
     assert!(
         dependencies.contains(&2),
@@ -1821,10 +1854,9 @@ fn partial_for_fold_group_state_keeps_uncovered_variable_dependency() {
             }],
         })
         .unwrap();
-    let mut memo = crate::HashMap::default();
-    let mut inverse_memo = crate::HashMap::default();
-
-    let dependencies = collect_node_input_deps(group, &arena, &mut memo, &mut inverse_memo);
+    let mut deps = InputDependencies::default();
+    deps.record(group, &arena);
+    let dependencies = deps.inputs([group], &arena);
     assert!(
         dependencies.contains(&2),
         "the uncovered high byte remains an external dependency"

@@ -60,8 +60,7 @@ pub(super) struct WorkLowering<'a, Addr: Clone + Eq + Hash> {
     pub(super) lowerer: &'a mut crate::SLTToSIRLowerer,
     pub(super) builder: SIRBuilder<Addr>,
     pub(super) lower_cache: HashMap<NodeId, RegisterId>,
-    pub(super) dep_memo: HashMap<NodeId, HashSet<Addr>>,
-    pub(super) inverse_dep_memo: HashMap<Addr, HashSet<NodeId>>,
+    pub(super) dependencies: InputDependencies<Addr>,
     pub(super) execution_units: Vec<ExecutionUnit<Addr>>,
     pub(super) pending_fold_indices: Vec<usize>,
     pub(super) pending_fold_roots: HashSet<NodeId>,
@@ -99,8 +98,7 @@ impl<'a, Addr: Clone + Eq + Ord + Hash + Debug + Copy + Display> WorkLowering<'a
             lowerer,
             builder: SIRBuilder::new(),
             lower_cache: HashMap::default(),
-            dep_memo: HashMap::default(),
-            inverse_dep_memo: HashMap::default(),
+            dependencies: InputDependencies::default(),
             execution_units: Vec::new(),
             pending_fold_indices: Vec::new(),
             pending_fold_roots: HashSet::default(),
@@ -565,8 +563,7 @@ impl<'a, Addr: Clone + Eq + Ord + Hash + Debug + Copy + Display> WorkLowering<'a
                 &mut self.builder,
                 context.arena,
                 &mut self.lower_cache,
-                &mut self.dep_memo,
-                &mut self.inverse_dep_memo,
+                &mut self.dependencies,
                 context.unpacked_element_widths,
                 context.four_state,
             );
@@ -623,8 +620,7 @@ impl<'a, Addr: Clone + Eq + Ord + Hash + Debug + Copy + Display> WorkLowering<'a
                         &mut self.builder,
                         context.arena,
                         &mut self.lower_cache,
-                        &mut self.dep_memo,
-                        &mut self.inverse_dep_memo,
+                        &mut self.dependencies,
                         context.unpacked_element_widths,
                     );
                     emitted_roots.extend(family_roots);
@@ -663,8 +659,7 @@ impl<'a, Addr: Clone + Eq + Ord + Hash + Debug + Copy + Display> WorkLowering<'a
                 &mut self.builder,
                 context.arena,
                 &mut self.lower_cache,
-                &mut self.dep_memo,
-                &mut self.inverse_dep_memo,
+                &mut self.dependencies,
                 context.unpacked_element_widths,
             );
         }
@@ -678,8 +673,7 @@ impl<'a, Addr: Clone + Eq + Ord + Hash + Debug + Copy + Display> WorkLowering<'a
                 &mut self.builder,
                 context.arena,
                 &mut self.lower_cache,
-                &mut self.dep_memo,
-                &mut self.inverse_dep_memo,
+                &mut self.dependencies,
                 context.unpacked_element_widths,
             );
         }
@@ -689,12 +683,7 @@ impl<'a, Addr: Clone + Eq + Ord + Hash + Debug + Copy + Display> WorkLowering<'a
     pub(super) fn emit_node(&mut self, idx: usize) {
         let context = self.context;
         let path = &context.input[idx];
-        collect_logic_path_input_deps(
-            path,
-            context.arena,
-            &mut self.dep_memo,
-            &mut self.inverse_dep_memo,
-        );
+        self.dependencies.record_path(path, context.arena);
         emit_logic_path_store(
             self.lowerer,
             &mut self.builder,
@@ -703,7 +692,7 @@ impl<'a, Addr: Clone + Eq + Ord + Hash + Debug + Copy + Display> WorkLowering<'a
             &mut self.lower_cache,
             context.unpacked_element_widths,
         );
-        invalidate_logic_path_target(path, &self.inverse_dep_memo, &mut self.lower_cache);
+        invalidate_logic_path_target(path, &self.dependencies, &mut self.lower_cache);
     }
 
     /// Lower one scheduled component, selecting static unrolling or dynamic
@@ -744,8 +733,7 @@ impl<'a, Addr: Clone + Eq + Ord + Hash + Debug + Copy + Display> WorkLowering<'a
                     input,
                     context.arena,
                     &mut self.lower_cache,
-                    &mut self.dep_memo,
-                    &mut self.inverse_dep_memo,
+                    &mut self.dependencies,
                     context.unpacked_element_widths,
                 );
                 return Ok(());
@@ -932,12 +920,7 @@ impl<'a, Addr: Clone + Eq + Ord + Hash + Debug + Copy + Display> WorkLowering<'a
                         offset.clone(),
                         width,
                     ));
-                    collect_logic_path_input_deps(
-                        path,
-                        context.arena,
-                        &mut self.dep_memo,
-                        &mut self.inverse_dep_memo,
-                    );
+                    self.dependencies.record_path(path, context.arena);
                     // b. Compute the new value
                     let new_val_reg = lower_logic_path_expr(
                         self.lowerer,
@@ -994,11 +977,8 @@ impl<'a, Addr: Clone + Eq + Ord + Hash + Debug + Copy + Display> WorkLowering<'a
                                 sites: path.comb_capture_enable_sites.clone(),
                             });
                     }
-                    if let Some(to_remove) = self.inverse_dep_memo.get(&addr) {
-                        for node in to_remove {
-                            self.lower_cache.remove(node);
-                        }
-                    }
+                    self.dependencies
+                        .invalidate(addr, &[], &mut self.lower_cache);
                     // -------------------------------
                 }
 
