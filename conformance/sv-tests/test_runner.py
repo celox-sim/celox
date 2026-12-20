@@ -224,6 +224,52 @@ Path('log/results').touch()
             self.assertEqual(row["result"], "pass", Path(row["log"]).read_text())
         self.assertEqual(source.read_text(), "a5")
 
+    def test_ivtest_sdf_corner_comes_only_from_matching_list_options(self):
+        ivtest = self.root / "third_party/tools/icarus/ivtest"
+        (ivtest / "ivltests").mkdir(parents=True)
+        (ivtest / "contrib").mkdir()
+        source = ivtest / "ivltests/test.max-case.v"
+        source.write_text("module test; endmodule")
+        name = "example_list_testmaxcase_iv"
+        metadata = (f":name: {name}\n:files: {source}\n:tags: ivtest\n"
+                    ":results_group: imported\n:type: simulation\n")
+        listing = ivtest / "example_list.list"
+        (ivtest / "other.list").write_text("test.max-case normal,-Tmax ivltests\n")
+        for corner in ("min", "typ", "max", None):
+            with self.subTest(corner=corner):
+                option = f",-T{corner}" if corner else ""
+                listing.write_text(
+                    "test.max-case NI,-Tmax ivltests\n"
+                    "test.max-case normal,-Tmax contrib\n"
+                    "testmaxcase normal,-Tmax ivltests\n"
+                    "test.max-case normal,-Tmax ivltests \\\n continued\n"
+                    f"test.max-case normal,-gspecify{option} ivltests # -Tmin\n"
+                    f"test.max-case normal{option} ivltests gold=golden\n")
+                row = self.case(metadata, path=f"generated/ivtest/{name}.sv")
+                log = Path(row["log"]).read_text()
+                args = json.loads(next(line[6:] for line in log.splitlines() if line.startswith("ARGS: ")))
+                corners = [args[i + 1] for i, arg in enumerate(args) if arg == "--sdf-corner"]
+                self.assertEqual(corners, [corner] if corner else [])
+                self.assertEqual(args[-2:], ["--", str(source)])
+
+    def test_ivtest_missing_or_conflicting_records_are_infrastructure_errors(self):
+        ivtest = self.root / "third_party/tools/icarus/ivtest"
+        (ivtest / "ivltests").mkdir(parents=True)
+        (ivtest / "contrib").mkdir()
+        source = ivtest / "ivltests/sample.v"
+        source.write_text("// EXIT: 1")
+        metadata = (f":name: cases_sample_iv\n:files: {source}\n:tags: ivtest\n"
+                    ":results_group: imported\n:type: simulation\n:should_fail_because: negative\n")
+        for rows in [
+            "sample normal,-Tmax contrib\n",
+            "sample normal,-Tmax,-Tmin ivltests\n",
+            "sample normal,-Ttyp ivltests\nsample normal ivltests\n",
+        ]:
+            with self.subTest(rows=rows):
+                (ivtest / "cases.list").write_text(rows)
+                with self.assertRaisesRegex(ValueError, "infrastructure"):
+                    self.case(metadata, path="generated/ivtest/cases_sample_iv.sv")
+
     def test_extended_file_lists_use_one_ordered_compilation_unit(self):
         first = self.tests / "first.sv"
         first.write_text("`define FEATURE\n")

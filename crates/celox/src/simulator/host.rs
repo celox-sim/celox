@@ -122,6 +122,7 @@ pub struct Simulator<B: SimBackend = crate::DefaultBackend> {
     pub(super) state_schema: Option<Arc<state_file::StateSchema>>,
     pub(crate) diagnostics: crate::RuntimeDiagnostics,
     pub(crate) stochastic_queues: StochasticQueues,
+    pub(crate) sdf_corner: crate::SdfCorner,
     pub(crate) plusargs: celox_runtime::plusargs::Plusargs,
     tick_timing: TickTiming,
     /// The derived clock domains and what running them needs.
@@ -277,6 +278,7 @@ impl<B: SimBackend> Simulator<B> {
             checkpoint_fingerprint: None,
             state_schema: None,
             diagnostics: crate::RuntimeDiagnostics::default(),
+            sdf_corner: crate::SdfCorner::default(),
             plusargs: celox_runtime::plusargs::Plusargs::default(),
             tick_timing: TickTiming::default(),
             derived,
