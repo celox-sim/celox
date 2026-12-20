@@ -372,7 +372,12 @@ impl ModuleTables {
         !self.armed_inputs.is_disjoint(&written)
     }
 
-    pub fn new(module: &sv::ir::Module, shared: SharedAlways<'_>) -> Self {
+    /// Include writers in other instances when an independent control may
+    /// rearm between consecutive updates of the same port or shared value.
+    pub(super) fn shared_armed_inputs(
+        module: &sv::ir::Module,
+        shared: SharedAlways<'_>,
+    ) -> HashSet<String> {
         let mut inputs = Self::armed_inputs(module);
         if shared.armed_event_ports {
             inputs.extend(module.ports().iter().map(|port| port.name().to_owned()));
@@ -396,6 +401,11 @@ impl ModuleTables {
                 }
             }
         }
+        inputs
+    }
+
+    pub fn new(module: &sv::ir::Module, shared: SharedAlways<'_>) -> Self {
+        let mut inputs = Self::shared_armed_inputs(module, shared);
         let subroutines = Subroutines::of(module);
         // The names the subroutines write, found as a lowering finds the
         // callees: by these tables.
