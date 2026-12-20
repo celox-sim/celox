@@ -369,6 +369,29 @@ const MIXED_STATUSES: [ProcessStatus; 12] = [
     ProcessStatus::Yield,
 ];
 
+/// Whether an activation must share its scratch or locals with any
+/// other kernel. Include callers that cannot run in the scheduler. In
+/// particular, inlined automatic tasks can have several such callers.
+pub(crate) fn shared_process_frames(
+    frames: &[Option<celox_design::ProcessFrame<AbsoluteAddr>>],
+    storage: impl Fn(AbsoluteAddr) -> AbsoluteAddr,
+) -> Vec<bool> {
+    let mut owners = HashMap::default();
+    let mut shared = vec![false; frames.len()];
+    for (index, frame) in frames.iter().enumerate() {
+        let Some(frame) = frame else { continue };
+        for &slot in frame.locals.iter().chain(&frame.private) {
+            if let Some(other) = owners.insert(storage(slot), index)
+                && other != index
+            {
+                shared[other] = true;
+                shared[index] = true;
+            }
+        }
+    }
+    shared
+}
+
 /// The normal C ABI supplies native file writes without suspending into the
 /// host scheduler. Register the symbol only for native-target compilation.
 pub(crate) fn enable_native_services(program: &mut LaidOutProgram) {

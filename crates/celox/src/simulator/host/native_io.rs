@@ -91,6 +91,10 @@ pub(crate) fn supported<A>(site: &HostRequestSite<A>) -> bool {
         (HostRequestKind::FileIo, 0) => site.results.len() == 1 && !site.args.is_empty(),
         // `$fclose`.
         (HostRequestKind::FileIo, 1) => site.results.is_empty() && site.args.len() == 1,
+        // `$writememh` and `$writememb` capture the path and optional bounds.
+        (HostRequestKind::FileIo, 4 | 5) => {
+            site.results.is_empty() && (2..=4).contains(&site.args.len())
+        }
         // `$fflush`, of one file or of all.
         (HostRequestKind::FileIo, 6) => site.results.is_empty() && site.args.len() <= 1,
         // `$fread` into an integral variable; a memory keeps the reference
@@ -924,25 +928,54 @@ impl Scope<'_> {
         }
     }
 
+    fn state_bytes(&self, offset: usize, len: usize) -> Option<&[u8]> {
+        if offset.checked_add(len)? > self.state_size {
+            return None;
+        }
+        // SAFETY: The caller keeps the state alive and native code is paused
+        // for this synchronous service. The range above is inside the image.
+        Some(unsafe { std::slice::from_raw_parts(self.state.add(offset), len) })
+    }
+
+    fn packed(&self, signal: SignalRef) -> Option<&[u8]> {
+        let count = if self.metadata.layout.four_state && signal.is_4state {
+            2
+        } else {
+            1
+        };
+        self.state_bytes(signal.offset, signal.width.div_ceil(8).checked_mul(count)?)
+    }
+
     fn value(&self, signal: SignalRef) -> Result<(BigUint, BigUint), RuntimeErrorCode> {
-        if signal.array_layout.is_some() {
-            return Err(Self::fault(
-                "native file-write argument is an unpacked array",
-            ));
+        let bounds = || Self::fault("native file-write argument is outside simulation state");
+        let unknowns = self.metadata.layout.four_state && signal.is_4state;
+        if let Some(array) = signal.array_layout {
+            // A dump reads a narrowed view. Its mask remains one full
+            // plane after its value, even for a single element.
+            let size = array
+                .element_count
+                .checked_mul(array.element_stride)
+                .ok_or_else(bounds)?;
+            let read = |offset| {
+                self.state_bytes(offset, size)
+                    .map(|bytes| array.gather(bytes))
+                    .ok_or_else(bounds)
+            };
+            let value = read(signal.offset)?;
+            let mask = if unknowns {
+                read(
+                    signal
+                        .offset
+                        .checked_add(array.plane_size)
+                        .ok_or_else(bounds)?,
+                )?
+            } else {
+                BigUint::default()
+            };
+            return Ok((value, mask));
         }
         let plane = celox_state_layout::get_byte_size(signal.width);
-        let unknowns = self.metadata.layout.four_state && signal.is_4state;
-        let size = plane
-            .checked_mul(if unknowns { 2 } else { 1 })
-            .and_then(|size| signal.offset.checked_add(size))
-            .filter(|&end| end <= self.state_size)
-            .ok_or_else(|| Self::fault("native file-write argument is outside simulation state"))?;
-        // SAFETY: the caller keeps native state live throughout this synchronous
-        // scope, and the bounds above cover both planes. Native execution is
-        // paused at this synchronous call while the callback reads its state.
-        let bytes = unsafe {
-            std::slice::from_raw_parts(self.state.add(signal.offset), size - signal.offset)
-        };
+        let bytes = self.packed(signal).ok_or_else(bounds)?;
         let bits = (BigUint::from(1u8) << signal.width) - 1u8;
         let value = BigUint::from_bytes_le(&bytes[..plane]) & &bits;
         let mask = if unknowns {
@@ -1200,8 +1233,14 @@ impl Scope<'_> {
             .filter(|site| supported(site))
             .cloned()
             .ok_or_else(|| Self::fault("native host request is not registered"))?;
-        let values = site
-            .args
+        // The array can be much larger than the range to write. Only the
+        // path is a scalar file argument, the dump reader handles the rest.
+        let args = if matches!((kind, site.operation), (HostRequestKind::FileIo, 4 | 5)) {
+            &site.args[..1]
+        } else {
+            &site.args
+        };
+        let values = args
             .iter()
             .map(|arg| self.value(arg.id))
             .collect::<Result<Vec<_>, _>>()?;
@@ -1262,6 +1301,16 @@ impl Scope<'_> {
                     .files
                     .retain_mut(|monitor| monitor.call.cancel_file(descriptor));
                 Ok(())
+            }
+            (HostRequestKind::FileIo, 4 | 5) => {
+                let path = text(self, 0)?;
+                let dump = super::file_io::MemoryDump::read(
+                    &site,
+                    self.heap()?,
+                    |signal| self.value(signal),
+                    |signal| self.packed(signal),
+                )?;
+                dump.write(self.files()?, path)
             }
             (HostRequestKind::FileIo, 6) => {
                 let descriptor = if site.args.is_empty() {

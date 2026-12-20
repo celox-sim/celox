@@ -131,6 +131,112 @@ endmodule"#,
     }
 }
 
+/// A service call in one waiting process must not require the host to
+/// scan all the other waiters at every clock edge.
+#[test]
+fn clocked_memory_dumps_keep_running_in_the_compiled_scheduler() {
+    for four in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("words.hex");
+        let second = dir.path().join("words.bin");
+        let source = format!(
+            r#"`timescale 1ns/1ns
+            module Top(output int ticks);
+                bit clk;
+                logic [12:0] words [1024:-1];
+                int pos;
+                initial begin
+                    ticks = 0;
+                    pos = 1;
+                    words[1] = 13'h1234;
+                    words[0] = 13'b00110000110xz;
+                end
+                always #1 clk = !clk;
+                always @(posedge clk) ticks <= ticks + 1;
+                always @(posedge clk) begin
+                    if (ticks == 2)
+                        $writememh("{}", words, pos, pos);
+                    if (ticks == 5)
+                        $writememb("{}", words, pos - 1, pos);
+                end
+            endmodule"#,
+            first.to_string_lossy().replace('\\', "/"),
+            second.to_string_lossy().replace('\\', "/"),
+        );
+        let build = || {
+            Simulation::from_sv_sources(vec![(&source[..], Path::new("clocked.sv"))], "Top")
+                .four_state(four)
+        };
+        let mut reference = build().build_interpreter().unwrap();
+        reference.run_until(16).unwrap();
+        let a = std::fs::read(&first).unwrap();
+        let b = std::fs::read(&second).unwrap();
+        assert_eq!(a, b"1234\n");
+        if four {
+            assert_eq!(b, b"00110000110xz\n1001000110100\n");
+        }
+        std::fs::remove_file(&first).unwrap();
+        std::fs::remove_file(&second).unwrap();
+
+        let mut native = build().build_native().unwrap();
+        native.run_until(7).unwrap();
+        assert_eq!(std::fs::read(&first).unwrap(), a);
+        assert!(!second.exists());
+        std::fs::remove_file(&first).unwrap();
+        let checkpoint = native.checkpoint().unwrap();
+        for attempt in 0..2 {
+            if attempt != 0 {
+                native.restore(&checkpoint).unwrap();
+            }
+            let before = native.scheduler_stats().compiled_slots;
+            native.run_until(16).unwrap();
+            let stats = native.scheduler_stats();
+            assert_eq!(stats.compiled_slots - before, 9, "{stats:?}");
+            assert!(stats.native_service_calls > 0);
+            assert_eq!(native.get(native.signal("ticks")), 8u32.into());
+            assert!(!first.exists());
+            assert_eq!(std::fs::read(&second).unwrap(), b);
+            std::fs::remove_file(&second).unwrap();
+        }
+    }
+}
+
+#[test]
+fn forked_memory_dumps_have_private_arguments() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("a.hex");
+    let second = dir.path().join("b.hex");
+    let source = format!(
+        r#"`timescale 1ns/1ns
+        module Top;
+            logic [7:0] mem[1:0];
+            initial begin
+                mem[0] = 8'h12; mem[1] = 8'h34;
+                #1;
+                fork
+                    begin #2; $writememh("{}",mem,0,0); end
+                    begin #3; $writememh("{}",mem,1,1); end
+                join
+            end
+        endmodule"#,
+        first.to_string_lossy().replace('\\', "/"),
+        second.to_string_lossy().replace('\\', "/"),
+    );
+    let mut native = Simulation::from_sv_sources(vec![(&source[..], Path::new("fork.sv"))], "Top")
+        .build_native()
+        .unwrap();
+    native.run_until(5).unwrap();
+    assert_eq!(std::fs::read(first).unwrap(), b"12\n");
+    assert_eq!(std::fs::read(second).unwrap(), b"34\n");
+    assert!(
+        native
+            .scheduler_stats()
+            .kernels
+            .iter()
+            .any(|k| matches!(k, celox::KernelSchedule::Reference(_)))
+    );
+}
+
 #[test]
 fn live_children_cross_backend() {
     let file = saved();
