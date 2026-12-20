@@ -499,12 +499,12 @@ pub fn compile_sv_to_sir_with_diagnostic_policy(
         &[],
         &[],
         &[],
-        Interpretation::Disabled,
+        Some(Interpretation::Disabled),
     );
     let (program, mut warnings) =
         result.map_err(|error| error.apply_diagnostic_policy(diagnostic_policy))?;
     diagnostic_policy.apply(&mut warnings)?;
-    Ok((program.scheduled(), warnings))
+    Ok((program.expect("execution requested").scheduled(), warnings))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -537,8 +537,8 @@ pub(super) fn lower_sv(
     force_signals: &[String],
     sv_param_literals: &[(String, String)],
     tops: &[String],
-    interpretation: Interpretation,
-) -> Result<(Lowered<OptimizedSir>, Vec<CompilationWarning>), SimulatorError> {
+    execution: Option<Interpretation>,
+) -> Result<(Option<Lowered<OptimizedSir>>, Vec<CompilationWarning>), SimulatorError> {
     let mut parameters = param_overrides
         .iter()
         .map(|(name, value)| {
@@ -595,7 +595,7 @@ pub(super) fn lower_sv(
         &mut sv_warnings,
         force_signals,
         tops,
-        interpretation,
+        execution,
     );
     let warnings = sv_warnings
         .into_iter()
@@ -920,8 +920,9 @@ pub(super) fn lower_hdl(
             force_signals,
             sv_param_literals,
             tops,
-            interpretation,
-        ),
+            Some(interpretation),
+        )
+        .map(|(program, warnings)| (program.expect("execution requested"), warnings)),
         (false, false) => compile_mixed_to_sir_with_layout_mode(
             sources,
             sv_sources,

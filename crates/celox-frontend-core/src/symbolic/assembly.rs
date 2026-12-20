@@ -67,7 +67,7 @@ use timing::*;
 use waited_inputs::*;
 
 pub(crate) use package_bindings::PackageBindings;
-pub use schedule::schedule_symbolic_rtl_reporting_loops;
+pub use schedule::{check_symbolic_rtl, schedule_symbolic_rtl_reporting_loops};
 
 type AbsoluteAddr = SourceAddr;
 type RegionedAbsoluteAddr = RegionedAbsoluteAddrBase<SourceVarId>;

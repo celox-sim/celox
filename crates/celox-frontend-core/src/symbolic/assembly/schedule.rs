@@ -113,6 +113,45 @@ struct Units {
     timing: TimingMetadata,
 }
 
+/// Bind every instance before checking the writers of shared state.
+/// Elaboration needs the same canonical addresses as simulation, but does
+/// not require the combinational network to have a static evaluation order.
+pub fn check_symbolic_rtl(
+    symbolic: SymbolicRtl,
+    four_state: bool,
+    parallel: &ParallelScheduleOptions,
+    trace_opts: &FrontendTraceOptions,
+    mut trace: Option<&mut FrontendTrace>,
+) -> Result<(), ParserError> {
+    let timing = trace_opts.phase_timing;
+    let (design, _) = expand_design(symbolic, timing, four_state, trace_opts, &mut trace)?;
+    let (mut logic, ..) = relocate_design(
+        &design, parallel, four_state, timing, trace_opts, &mut trace,
+    )?;
+    // A process can have both symbolic and imperative paths until
+    // occurrence instrumentation picks one. Elaboration needs no event
+    // counters or gated waits, so keep its symbolic definitions alone.
+    choose_comb_alternatives(
+        &design.bindings,
+        &design.instance_modules,
+        &design.modules,
+        &BTreeMap::new(),
+        &HashSet::default(),
+        &mut logic.comb_blocks,
+    );
+    check_package_variable_drivers(
+        &design.bindings,
+        &design.instance_modules,
+        &design.modules,
+        &design.package_instances,
+        &logic.comb_blocks,
+    )?;
+    if let Err(error) = scheduler::validate_logic_path_drivers(&logic.comb_blocks) {
+        return Err(scheduler_error(error, &design, &logic.global_arena)?);
+    }
+    Ok(())
+}
+
 pub fn schedule_symbolic_rtl_reporting_loops(
     symbolic: SymbolicRtl,
     event_factory: Option<&dyn EventLoweringFactory>,

@@ -292,17 +292,13 @@ fn run(options: &Options) -> Result<(), String> {
         }
         Mode::Elaboration => {
             let start = std::time::Instant::now();
-            // Elaboration links no C code, as the other runners' does not:
-            // an import whose C function the test does not provide is not an
-            // elaboration error. It runs nothing, static initializers
-            // included, which may call such an import.
+            // Elaborate all roots without requiring an execution order
+            // for the design or a C implementation of its DPI imports.
             celox::Simulation::from_sv_sources(sources, &tops[0])
                 .tops(tops.clone())
                 .four_state(options.four_state)
                 .diagnostics_from_env()
-                .allow_unlinked_dpi_for_elaboration()
-                .defer_initialization(true)
-                .build()
+                .check_sv_elaboration()
                 .map_err(|error| error.to_string())?;
             tracing::debug!("[elaboration] total: {:?}", start.elapsed());
             Ok(())
@@ -1368,6 +1364,106 @@ void illegal(void) { delay(); }"#;
                 .unwrap_err()
                 .contains("include directory is unavailable")
         );
+    }
+
+    #[test]
+    fn elaboration_checks_feedback_and_shared_procedural_variables_without_scheduling() {
+        let dir = tempfile::tempdir().unwrap();
+        let latch = r#"
+            module Latch(input wire s, r, output wire q, qbar);
+                nand (q, s, qbar);
+                nand (qbar, r, q);
+            endmodule
+        "#;
+        // Plain always procedures may write the same variable (6.5).
+        let shared = r#"
+            module Shared(input wire [1:0] e, output reg [1:0] state);
+                always @(e) state = e;
+                always @(e) state = ~e;
+            endmodule
+        "#;
+        for four_state in [false, true] {
+            for source in [
+                latch.to_owned(),
+                shared.to_owned(),
+                format!("{latch}{shared}"),
+            ] {
+                let path = fixture(dir.path(), "valid.sv", &source);
+                let mut options = fixture_options(vec![path], Mode::Elaboration);
+                options.four_state = four_state;
+                run(&options).unwrap_or_else(|error| panic!("{source}: {error}"));
+            }
+            // The execution planner still checks that it can schedule the design.
+            let path = fixture(dir.path(), "feedback.sv", latch);
+            let mut options = fixture_options(vec![path], Mode::Plan);
+            options.four_state = four_state;
+            let error = run(&options).unwrap_err();
+            assert!(error.contains("Combinational loop detected"), "{error}");
+        }
+    }
+
+    #[test]
+    fn elaboration_counts_alternative_forms_of_a_comb_process_once() {
+        let dir = tempfile::tempdir().unwrap();
+        // A watched multi-store process can have symbolic definitions for
+        // individual bits and an imperative alternative for the whole vector.
+        let source = r#"
+            module Top(input wire [3:0] d, output reg [3:0] q);
+                integer k;
+                always @* begin
+                    for (k = 0; k < 4; k = k + 1) q[k] = d[k];
+                end
+                initial forever @(q);
+            endmodule
+        "#;
+        let path = fixture(dir.path(), "alternatives.sv", source);
+        let mut options = fixture_options(vec![path], Mode::Elaboration);
+        for four_state in [false, true] {
+            options.four_state = four_state;
+            run(&options).unwrap();
+        }
+    }
+
+    #[test]
+    fn elaboration_rejects_invalid_writers_and_connections_across_all_roots() {
+        let dir = tempfile::tempdir().unwrap();
+        for (source, message) in [
+            (
+                "module M(input bit a, b, output logic y); always_comb y = a; always_comb y = b; endmodule",
+                "multiple variable drivers",
+            ),
+            (
+                "module M(input wire clk, a, b, output logic y); always_ff @(posedge clk) y <= a; always_ff @(posedge clk) y <= b; endmodule",
+                "multiple variable drivers",
+            ),
+            (
+                "module M(input bit a, b, output logic y); assign y = a; assign y = b; endmodule",
+                "multiple variable drivers",
+            ),
+            (
+                "package p; logic y; endpackage
+              module Writer(input wire a); assign p::y = a; endmodule
+              module M(input wire a, b); Writer u(a); Writer v(b); endmodule",
+                "multiple drivers of package variable",
+            ),
+            (
+                "module Child(input wire a); endmodule module M; Child u(.missing()); endmodule",
+                "child port connection",
+            ),
+            (
+                "module A; wire q, qb; nand(q, qb, 1'b1); nand(qb, q, 1'b1); endmodule
+              module B; Missing child(); endmodule",
+                "Missing",
+            ),
+        ] {
+            let path = fixture(dir.path(), "invalid.sv", source);
+            let mut options = fixture_options(vec![path], Mode::Elaboration);
+            for four_state in [false, true] {
+                options.four_state = four_state;
+                let error = run(&options).unwrap_err();
+                assert!(error.contains(message), "{source}: {error}");
+            }
+        }
     }
 
     /// Elaboration builds a design whose import no C function provides, and
