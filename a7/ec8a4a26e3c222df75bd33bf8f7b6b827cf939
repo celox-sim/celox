@@ -1,1 +1,6 @@
-Handle a concatenated assignment that writes a block local and a module output together. Add coverage for both destination orders.
+Revision history for #6634:
+
+rev 2 (content) 2026-12-20 12:38 UTC — Handle a concatenated assignment that writes a block local and a module output together. Add coverage for both destination orders.
+rev 1 (initial) 2026-12-20 12:38 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6634,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"3bf04c2409b2fcd8817b5c7621dae39abda5bea7","timestamp_iso":"2026-12-20T12:38:39Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"3bf04c2409b2fcd8817b5c7621dae39abda5bea7","new_sha":"a7ec8a4a26e3c222df75bd33bf8f7b6b827cf939","timestamp_iso":"2026-12-20T12:38:39Z","reason":"Handle a concatenated assignment that writes a block local and a module output together. Add coverage for both destination orders.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/3bf04c2409b2fcd8817b5c7621dae39abda5bea7...a7ec8a4a26e3c222df75bd33bf8f7b6b827cf939"}]} -->
