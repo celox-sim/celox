@@ -1252,7 +1252,7 @@ impl InterpBackend {
             &staging,
         );
         let initial_waits = if options.four_state {
-            observer::initial_waits(&plan.processes, &addresses, &mut design, &schema)
+            observer::initial_waits(&plan.processes, &addresses, &mut design, &mut schema)
         } else {
             None
         };
@@ -4161,6 +4161,12 @@ impl Program {
 
     pub(super) fn process(&mut self, backend: &mut InterpBackend, index: usize) -> Exec {
         self.cache.process(index);
+        if let Some(waits) = &self.initial_waits
+            && let Some(kernel) = self.kernels.get(index)
+            && backend.get_as::<u16>(kernel.resume) == 0
+        {
+            waits.enter(backend, index, kernel.resume);
+        }
         #[cfg(hotspot_jit)]
         if let Some(result) = backend.dispatch_direct(self, EntryKey::Process(index)) {
             return result;
