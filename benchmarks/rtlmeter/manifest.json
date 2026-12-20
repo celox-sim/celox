@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "contract": "rtlmeter-cold-process-v1",
+  "contract": "rtlmeter-cold-process-v2",
   "repository": "https://github.com/verilator/rtlmeter.git",
   "revision": "4fdd6c3fd154e9b99d3a9d713cf3f4977e284f94",
   "samples": 3,
