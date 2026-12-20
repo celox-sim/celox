@@ -649,11 +649,9 @@ fn compile_scheduler_callees(
         .collect::<Vec<_>>();
     let max_blocks = sizes.iter().map(|size| size.0).max().unwrap_or(0);
     let max_instructions = sizes.iter().map(|size| size.1).max().unwrap_or(0);
-    let workers = super::super::compile_resources::workers_with_state(
+    let workers = super::super::compile_resources::workers(
         options.optimize_options.compile_threads(),
-        max_blocks,
-        max_instructions,
-        callees.len(),
+        &sizes,
         0,
     );
     if options.x86_options.diagnostics.phase_timing {
@@ -806,11 +804,9 @@ fn compile_function_units(
     let max_blocks = sizes.iter().map(|size| size.0).max().unwrap_or(0);
     let max_instructions = sizes.iter().map(|size| size.1).max().unwrap_or(0);
     // Each worker compiles with a copy of the layout (below).
-    let workers = super::super::compile_resources::workers_with_state(
+    let workers = super::super::compile_resources::workers(
         options.optimize_options.compile_threads(),
-        max_blocks,
-        max_instructions,
-        functions.len(),
+        &sizes,
         super::super::compile_resources::layout_bytes(layout),
     );
     if options.x86_options.diagnostics.phase_timing {
@@ -1083,9 +1079,8 @@ fn compile_split_comb(
     order.sort_by_key(|&index| std::cmp::Reverse(sizes[index]));
     let workers = super::super::compile_resources::workers(
         options.optimize_options.compile_threads(),
-        sizes.iter().map(|s| s.0).max().unwrap_or(0),
-        sizes.iter().map(|s| s.1).max().unwrap_or(0),
-        sizes.len(),
+        &sizes,
+        0,
     );
     if options.x86_options.diagnostics.phase_timing {
         tracing::debug!(
@@ -1373,9 +1368,8 @@ fn compile_remaining_processes(
     }
     let process_workers = super::super::compile_resources::workers(
         options.optimize_options.compile_threads(),
-        max_process_blocks,
-        max_process_instructions,
-        process_sizes.len(),
+        process_sizes,
+        0,
     );
     if options.x86_options.diagnostics.phase_timing {
         tracing::debug!(
