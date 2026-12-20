@@ -1881,47 +1881,48 @@ pub(super) fn output_lvalue_accesses(
     constants: &HashMap<String, i128>,
     parameter_types: &HashMap<String, (usize, bool)>,
 ) -> Option<Vec<OutputLvalueAccess>> {
-    match expr {
-        sv::ir::Expr::Concat(parts) if !parts.is_empty() => {
-            let mut accesses = Vec::new();
-            for part in parts {
-                accesses.extend(output_lvalue_accesses(
-                    part,
-                    variables,
-                    name_to_id,
-                    constants,
-                    parameter_types,
-                )?);
+    map_output_lvalues(expr, |part, is_2state| {
+        let (signal, access) =
+            output_lvalue_access(part, variables, name_to_id, constants, parameter_types)?;
+        Some(OutputLvalueAccess {
+            signal,
+            access,
+            is_2state,
+        })
+    })
+}
+
+/// Split the output actual in declaration order. A bit member carries a
+/// read conversion in the analyzed expression. Apply that conversion to
+/// the incoming value of just this part, even in a four-state structure.
+pub(super) fn map_output_lvalues<T>(
+    expr: &sv::ir::Expr,
+    mut part: impl FnMut(&sv::ir::Expr, bool) -> Option<T>,
+) -> Option<Vec<T>> {
+    fn collect<T>(
+        expr: &sv::ir::Expr,
+        two_state: bool,
+        part: &mut impl FnMut(&sv::ir::Expr, bool) -> Option<T>,
+        out: &mut Vec<T>,
+    ) -> Option<()> {
+        match expr {
+            sv::ir::Expr::Concat(parts) if !parts.is_empty() => {
+                for member in parts {
+                    collect(member, two_state, part, out)?;
+                }
             }
-            Some(accesses)
+            sv::ir::Expr::Resize { expr, .. } => collect(expr, two_state, part, out)?,
+            sv::ir::Expr::Unary {
+                op: sv::ir::UnaryOp::ToTwoState,
+                expr,
+            } => collect(expr, true, part, out)?,
+            _ => out.push(part(expr, two_state)?),
         }
-        sv::ir::Expr::Resize { expr, .. } => {
-            output_lvalue_accesses(expr, variables, name_to_id, constants, parameter_types)
-        }
-        sv::ir::Expr::Unary {
-            op: sv::ir::UnaryOp::ToTwoState,
-            expr,
-        } => {
-            // A bit member carries a read conversion in the analyzed expression.
-            // For an output connection, retain its target and apply that conversion
-            // to the incoming value, even when the enclosing struct is four-state.
-            let mut accesses =
-                output_lvalue_accesses(expr, variables, name_to_id, constants, parameter_types)?;
-            for access in &mut accesses {
-                access.is_2state = true;
-            }
-            Some(accesses)
-        }
-        _ => output_lvalue_access(expr, variables, name_to_id, constants, parameter_types).map(
-            |(signal, access)| {
-                vec![OutputLvalueAccess {
-                    signal,
-                    access,
-                    is_2state: false,
-                }]
-            },
-        ),
+        Some(())
     }
+    let mut out = Vec::new();
+    collect(expr, false, &mut part, &mut out)?;
+    Some(out)
 }
 
 fn alias_group_multi_store_candidates<A>(
