@@ -3,6 +3,7 @@ use super::*;
 use num_bigint::BigUint;
 use std::sync::Arc;
 
+mod affine;
 mod cache;
 pub use cache::UniformCache;
 mod components;
@@ -27,6 +28,7 @@ struct Input {
 }
 
 enum Plan {
+    Affine(Box<affine::Affine>),
     Bits {
         diagram: Diagram,
         inputs: Vec<Input>,
@@ -217,28 +219,86 @@ impl UniformSampler {
         if *count == BigUint::ZERO {
             return Self::outcome(Verdict::Unsat, None);
         }
-        let width = (count - 1u8).bits() as usize;
-        let mut bytes = Vec::with_capacity(width.div_ceil(64) * 8);
-        for _ in 0..128 {
-            bytes.clear();
-            for offset in (0..width).step_by(64) {
-                let word = next() & mask((width - offset).min(64) as u32);
-                bytes.extend_from_slice(&word.to_le_bytes());
-            }
-            let rank = BigUint::from_bytes_le(&bytes);
-            if rank < *count {
-                return self
-                    .model_at(&rank)
-                    .unwrap_or_else(|reason| Self::outcome(Verdict::Unknown, Some(reason)));
-            }
+        match draw_rank(count, &mut next) {
+            Some(rank) => self
+                .model_at(&rank)
+                .unwrap_or_else(|reason| Self::outcome(Verdict::Unknown, Some(reason))),
+            None => Self::outcome(Verdict::Unknown, Some("uniform rank draw exhausted".into())),
         }
-        Self::outcome(Verdict::Unknown, Some("uniform rank draw exhausted".into()))
     }
 }
 
+// Used only after proving a positive count.
+fn draw_rank(count: &BigUint, mut next: impl FnMut() -> u64) -> Option<BigUint> {
+    let width = (count - 1u8).bits() as usize;
+    let mut bytes = Vec::with_capacity(width.div_ceil(64) * 8);
+    for _ in 0..128 {
+        bytes.clear();
+        for offset in (0..width).step_by(64) {
+            let word = next() & mask((width - offset).min(64) as u32);
+            bytes.extend_from_slice(&word.to_le_bytes());
+        }
+        let rank = BigUint::from_bytes_le(&bytes);
+        if rank < *count {
+            return Some(rank);
+        }
+    }
+    None
+}
+
+pub(super) enum WordProbe {
+    Miss,
+    Conflict,
+    Model(BTreeMap<String, Scalar>),
+}
+
+pub(super) fn probe_words(
+    formula: &Term,
+    vars: &HashMap<String, Sort>,
+    mut seed: u64,
+    b: &mut Budget,
+) -> Res<WordProbe> {
+    let Some((plan, _)) = Plan::direct(formula, vars, None, b)? else {
+        return Ok(WordProbe::Miss);
+    };
+    if plan.count() == &BigUint::ZERO {
+        return Ok(WordProbe::Conflict);
+    }
+    let Some(rank) = draw_rank(plan.count(), || splitmix64(&mut seed)) else {
+        return Ok(WordProbe::Miss);
+    };
+    Ok(WordProbe::Model(plan.unrank(&rank)))
+}
+
 impl Plan {
+    fn direct(
+        formula: &Term,
+        vars: &HashMap<String, Sort>,
+        selected: Option<&HashSet<&str>>,
+        b: &mut Budget,
+    ) -> Res<Option<(Self, usize)>> {
+        if formula.0.op != "and" || vars.is_empty() || vars.len() > 256 {
+            return Ok(None);
+        }
+        let mut n = 0usize;
+        for sort in vars.values() {
+            let Sort::Bv(width) = sort else {
+                return Ok(None);
+            };
+            n += *width as usize;
+        }
+        if n >= b.limits.max_variables {
+            return Ok(None);
+        }
+        if let Some(plan) = affine::Affine::new(formula, vars, selected, n, b)? {
+            return Ok(Some((Self::Affine(Box::new(plan)), n)));
+        }
+        Ok(None)
+    }
+
     fn count(&self) -> &BigUint {
         match self {
+            Self::Affine(a) => &a.total,
             Self::Bits { diagram, .. } => &diagram.total,
             Self::Distinct(distinct) => &distinct.total,
             Self::Matching(m) => &m.total,
@@ -276,6 +336,10 @@ impl Plan {
             && let Some(plan) =
                 components::compile(blast, formula, &variables, selected, derived, budget)?
         {
+            return Ok(plan);
+        }
+        if let Some((plan, bits)) = Self::direct(formula, &variables, Some(selected), budget)? {
+            blast.vars += bits;
             return Ok(plan);
         }
         if fits {
@@ -373,6 +437,7 @@ impl Plan {
                 }
                 return model;
             }
+            Self::Affine(a) => return a.unrank(rank),
             Self::Distinct(distinct) => return distinct.unrank(rank),
             Self::Matching(m) => return m.unrank(rank),
             Self::Modular(product) => return product.unrank(rank),
