@@ -7,8 +7,9 @@ pub(in crate::backend::native) struct CompiledNativeFunction {
     pub(super) symbols: Vec<jit_mem::JitSymbol>,
     pub(super) trace: Option<emit::NativeFunctionTrace>,
     pub(in crate::backend::native) required_state_size: usize,
-    #[cfg(hotspot_jit)]
-    pub(super) arena_end: usize,
+    /// End of the private workspace, including nested generated calls.
+    /// The backing allocation may extend much further to hold indexed RAMs.
+    pub(in crate::backend::native) arena_end: usize,
     pub(in crate::backend::native) required_native_features: u8,
 }
 
@@ -336,7 +337,6 @@ pub(in crate::backend::native) fn compile_unit_refs_inspected(
             required_state_size: layout
                 .merged_total_size
                 .max(empty_result.required_state_size as usize),
-            #[cfg(hotspot_jit)]
             arena_end: empty_result.required_state_size as usize,
             #[cfg(any(
                 feature = "x86_64-codegen",
@@ -469,7 +469,6 @@ pub(in crate::backend::native) fn compile_unit_refs_inspected(
         symbols,
         trace,
         required_state_size,
-        #[cfg(hotspot_jit)]
         arena_end: emit_result.required_state_size as usize,
         #[cfg(any(
             feature = "x86_64-codegen",

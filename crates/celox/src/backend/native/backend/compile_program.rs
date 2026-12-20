@@ -237,10 +237,7 @@ pub(super) fn compile_program_with_outlining_threshold(
             .map(|(index, _)| index)
             .collect()
     };
-    let callee_sizes: Vec<usize> = callee_jits
-        .iter()
-        .map(|code| code.required_state_size)
-        .collect();
+    let callee_sizes: Vec<usize> = callee_jits.iter().map(|code| code.arena_end).collect();
     let task_sizes = compile_tasks
         .iter()
         .map(|task| size(&task.units))
@@ -725,7 +722,7 @@ fn compile_scheduler_callees(
                                 compiled_before[callee]
                                     .as_ref()
                                     .expect("a callee compiles before its callers")
-                                    .required_state_size
+                                    .arena_end
                             }),
                         );
                         (&caller_options, Some(calls))
@@ -1020,7 +1017,7 @@ fn compile_ff_task(
     };
     let caller_options = x86_options
         .clone()
-        .with_native_callees(compiled.iter().map(|code| code.required_state_size));
+        .with_native_callees(compiled.iter().map(|code| code.arena_end));
     let code = compile_unit_refs(
         &[&caller],
         layout,
@@ -1178,7 +1175,7 @@ fn compile_split_comb(
     let caller_options = options
         .x86_options
         .clone()
-        .with_native_callees(comb_chunk_jits.iter().map(|code| code.required_state_size));
+        .with_native_callees(comb_chunk_jits.iter().map(|code| code.arena_end));
     let (blocks, register_map, _) = builder.drain();
     let comb = ExecutionUnit {
         entry_block_id: BlockId(0),
@@ -1396,8 +1393,8 @@ fn compile_remaining_processes(
         // Nested functions must not overwrite the caller's spills, saved
         // registers, scratch values, or extern call area.
         process_options = process_options.with_native_callees(
-            std::iter::once(comb_jit.required_state_size)
-                .chain(comb_chunk_jits.iter().map(|code| code.required_state_size)),
+            std::iter::once(comb_jit.arena_end)
+                .chain(comb_chunk_jits.iter().map(|code| code.arena_end)),
         );
     }
     let process_workers = super::super::compile_resources::workers(

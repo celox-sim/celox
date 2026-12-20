@@ -657,7 +657,11 @@ impl NativeProgramImage {
             if !trace.validate(
                 self.layout.total_size,
                 metadata_start,
-                self.layout.scratch_base_offset,
+                if self.layout.embedded_scratch().is_some() {
+                    self.layout.stable_data_range().start
+                } else {
+                    self.layout.scratch_base_offset
+                },
             ) {
                 return Err("invalid waveform activity layout".into());
             }

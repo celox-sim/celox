@@ -265,11 +265,12 @@ fn live_heap<B: SimBackend>(sim: &Simulator<B>) -> celox_heap::Heap {
     let mut heap = sim.backend.heap().clone();
     let slots = sim.handle_slots();
     let roots = sim.handle_roots();
+    let stable = sim.backend.layout().stable_data_range();
     heap.collect(
         slots
             .iter()
             .zip(roots)
-            .filter(|((offset, _), _)| *offset < sim.backend.layout().total_size)
+            .filter(|((offset, _), _)| stable.contains(offset))
             .map(|(_, root)| root)
             .chain(sim.heap.process_roots.iter().copied()),
     );
@@ -283,7 +284,7 @@ fn first_difference<B: SimBackend>(
     shadow: &B,
     excluded: &[std::ops::Range<usize>],
 ) -> Option<usize> {
-    let range = celox_state_layout::STATE_HEADER_SIZE..primary.layout().total_size;
+    let range = primary.layout().stable_data_range();
     let bytes = |backend: &B| {
         let (ptr, len) = backend.memory_as_ptr();
         assert!(range.end <= len, "state exceeds the memory image");
