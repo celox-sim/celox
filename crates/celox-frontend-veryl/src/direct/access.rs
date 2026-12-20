@@ -347,7 +347,7 @@ impl Adapter<'_> {
         }
         if assign.dst.len() > 1
             && let Some(effects) = effects.as_mut()
-            && self.ordered_selects(&assign.dst)
+            && self.needs_individual_stores(&assign.dst)
         {
             return self.drive_ordered(&assign.dst, effects.active, |width, active| {
                 let mut rhs = Effects {
@@ -375,11 +375,16 @@ impl Adapter<'_> {
         })
     }
 
-    pub(super) fn ordered_selects(&self, dst: &[AssignDestination]) -> bool {
+    pub(super) fn needs_individual_stores(&self, dst: &[AssignDestination]) -> bool {
+        // Locals commit immediately, even when the same concatenation
+        // also updates a module output. Sample the RHS before either write.
+        let local = self.local(dst[0].id);
         dst.iter().any(|d| {
-            self.local_target(d.id)
-                .and_then(|t| self.selection(&t, &d.index, &d.select, None))
-                .is_none()
+            self.local(d.id) != local
+                || self
+                    .local_target(d.id)
+                    .and_then(|t| self.selection(&t, &d.index, &d.select, None))
+                    .is_none()
         })
     }
 
@@ -402,7 +407,7 @@ impl Adapter<'_> {
             let access = self.selection(&target, &d.index, &d.select, Some(&mut effects))?;
             let start = width;
             width = width.checked_add(access.width)?;
-            parts.push((effects.before, target.slot, access, start));
+            parts.push((effects.before, d, target.slot, access, start));
         }
         let (mut body, value) = rhs(width, active)?;
         let slot = latch::temporary(self, active.locals.as_mut()?, width, self.four_state);
@@ -412,10 +417,11 @@ impl Adapter<'_> {
             signed: false,
             op: Op::Read(slot),
         };
-        for (before, target, access, start) in parts {
+        for (before, d, target, access, start) in parts {
             let w = access.width;
             body.extend(before);
-            body.push(self.writes(vec![(target, access)], w, select(saved.clone(), start, w))?);
+            let stmt = self.writes(vec![(target, access)], w, select(saved.clone(), start, w))?;
+            body.push(self.store(std::slice::from_ref(d), stmt)?);
         }
         Some(Stmt::Call(body))
     }
