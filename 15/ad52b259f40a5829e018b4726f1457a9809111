@@ -1,1 +1,3 @@
 Address review of persistent random streams, procedural force and native checkpoint waveform output. Keep the direct startup path and add regression tests.
+
+Exercise scheduler installation on the same indexed parse and force-aware layout as the updated compiler commits.
