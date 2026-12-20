@@ -50,15 +50,18 @@ pub(super) struct Observer {
 pub(super) struct InitialWaits<A> {
     pub(super) settled: A,
     terms: Vec<(usize, usize)>,
+    inputs: HashMap<usize, Vec<(A, A)>>,
 }
 
 pub(super) fn initial_waits(
     processes: &[Process],
     addresses: &[AbsoluteAddr],
     design: &mut RuntimeDesign,
-    schema: &RuntimeSchema<AbsoluteAddr>,
+    schema: &mut RuntimeSchema<AbsoluteAddr>,
 ) -> Option<InitialWaits<AbsoluteAddr>> {
     let mut terms = Vec::new();
+    let mut copies = HashMap::default();
+    let mut inputs = HashMap::<_, Vec<_>>::default();
     for (id, p) in processes.iter().enumerate() {
         if !p.repeats
             || p.program.is_some()
@@ -79,14 +82,37 @@ pub(super) fn initial_waits(
             continue;
         }
         for &(input, kind) in &p.waits[0] {
-            if kind == CounterKind::Changes && schema.comb_writes.contains(&addresses[input]) {
+            if kind != CounterKind::Changes {
+                continue;
+            }
+            let signal = addresses[input];
+            if schema.comb_writes.contains(&signal) {
                 terms.push((id, input));
+            } else if signal.instance_id == InstanceId(0)
+                && let Some(var) = design.variable(&signal)
+                && var.var_kind == celox_frontend_core::VariableKind::Input
+            {
+                // Snapshot only watched host inputs, once per source signal.
+                // The normal initial copy pass runs after static declarations
+                // and before the first external drive, even on a timed build.
+                let width = design.state_objects[&signal].width;
+                let copy = *copies.entry(signal).or_insert_with(|| {
+                    let copy = if design.state_objects[&signal].is_4state {
+                        design.allocate_testbench_logic_slot(width)
+                    } else {
+                        design.allocate_testbench_slot(width, false)
+                    };
+                    schema.initial_copies.push((signal, copy));
+                    copy
+                });
+                inputs.entry(id).or_default().push((signal, copy));
             }
         }
     }
-    (!terms.is_empty()).then(|| InitialWaits {
+    (!terms.is_empty() || !inputs.is_empty()).then(|| InitialWaits {
         settled: design.allocate_testbench_slot(1, false),
         terms,
+        inputs,
     })
 }
 
@@ -95,6 +121,39 @@ impl InitialWaits<AbsoluteAddr> {
         InitialWaits {
             settled: backend.resolve_signal(&self.settled),
             terms: self.terms,
+            inputs: self
+                .inputs
+                .into_iter()
+                .map(|(id, pairs)| {
+                    let pairs = pairs
+                        .into_iter()
+                        .map(|(input, copy)| {
+                            (
+                                backend.resolve_signal(&input),
+                                backend.resolve_signal(&copy),
+                            )
+                        })
+                        .collect();
+                    (id, pairs)
+                })
+                .collect(),
+        }
+    }
+}
+
+impl InitialWaits<SignalRef> {
+    // The initial active queue can run before the first settle. A drive
+    // after construction must also wake a control that has not run yet.
+    #[cold]
+    pub(super) fn enter(&self, backend: &mut InterpBackend, index: usize, resume: SignalRef) {
+        if let Some(inputs) = self.inputs.get(&index)
+            && inputs.iter().any(|&(input, copy)| {
+                !Observer::input_matches(backend, input, 0, copy).unwrap_or_else(|| {
+                    backend.get_four_state(input) == backend.get_four_state(copy)
+                })
+            })
+        {
+            backend.set(resume, 1u16);
         }
     }
 }

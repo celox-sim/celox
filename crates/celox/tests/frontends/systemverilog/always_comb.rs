@@ -77,6 +77,32 @@ sv_backends! {
 }
 
 sv_backends! {
+    @direct
+    fn initial_host_input_wakes_a_wildcard_once_across_restore(sim) {
+        @setup {
+            let source = r#"module Top(input logic [72:0] data, output logic ran, high);
+                always @(*) begin
+                    ran = 1;
+                    high = data[72];
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("first_input.sv"))], "Top").four_state(true);
+        let (data, ran, high) = (sim.signal("data"), sim.signal("ran"), sim.signal("high"));
+        let saved = sim.checkpoint().unwrap();
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get_four_state(ran).1, BigUint::from(1u8));
+        sim.restore(&saved).unwrap();
+        let one = BigUint::from(1u8);
+        sim.modify(|io| io.set_four_state(data, &one << 72, (&one << 72) - &one)).unwrap();
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get_four_state(ran), (one.clone(), 0u8.into()));
+        assert_eq!(sim.get_four_state(high), (one, 0u8.into()));
+        sim.modify(|io| io.set(data, 0u8)).unwrap();
+        sim.run_until(1).unwrap();
+        assert_eq!(sim.get_four_state(high), (0u8.into(), 0u8.into()));
+    }
+
     // Also when the vector may be forced, which wraps its reads.
     fn unrolled_selects_past_a_forceable_vector_read_x(sim) {
         @setup { let source = OUT_OF_RANGE_SELECTS; }
