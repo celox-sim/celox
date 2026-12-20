@@ -162,6 +162,8 @@ mod sdf;
 mod specify_inout;
 #[path = "frontends/systemverilog/specify_internal.rs"]
 mod specify_internal;
+#[path = "frontends/systemverilog/specify_setup.rs"]
+mod specify_setup;
 #[path = "frontends/systemverilog/specify_vectors.rs"]
 mod specify_vectors;
 #[path = "frontends/systemverilog/streaming.rs"]
