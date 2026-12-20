@@ -73,6 +73,70 @@ pub(super) struct Message {
     pub four_state: bool,
 }
 
+fn capture_owner(plan: &mut Plan, process: &mut Process, args: &mut [Expr]) -> Option<()> {
+    let owner = args.first_mut()?;
+    let (param, read) = cell(plan, process, "host_owner", owner, ValueKind::ObjRef)?;
+    process
+        .actions
+        .push(Action::Assign(param.id, std::mem::replace(owner, read)));
+    Some(())
+}
+
+/// Capture the owner and keys from the inside out, keeping the receiver
+/// itself writable. On return the update walks the live container path.
+fn capture_element(
+    plan: &mut Plan,
+    process: &mut Process,
+    source: &sv::ir::ContainerLayout,
+    source_args: &[Option<SourceExpr>],
+    layout: u64,
+    args: &mut [Expr],
+) -> Option<()> {
+    let [receiver, key, ..] = args else {
+        return None;
+    };
+    match &mut receiver.op {
+        Op::Read(slot) if plan.variables[*slot].var_kind != VariableKind::Input => {}
+        Op::Object(method, fields) if matches!(**method, ObjectMethod::Load(_)) => {
+            capture_owner(plan, process, fields)?;
+        }
+        Op::Container(_, parent_layout, parts) => {
+            let SourceExpr::Call {
+                callee: Callee::Object(op),
+                args: parent_args,
+                ..
+            } = source_args.first()?.as_ref()?
+            else {
+                return None;
+            };
+            let ObjectOp::Container {
+                op: sv::ir::ContainerOp::Get,
+                layout: parent,
+            } = op.as_ref()
+            else {
+                return None;
+            };
+            capture_element(plan, process, parent, parent_args, *parent_layout, parts)?;
+        }
+        _ => return None,
+    }
+    detached::capture(plan, process, key)?;
+    // Keep a computed handle live across a blocking request. Encoded
+    // integral keys also carry a mask when their index is unknown.
+    if let Op::Read(id) = key.op {
+        use sv::ir::ContainerKind::Associative;
+        let meta = &mut plan.variables[id].metadata;
+        if layout & celox_heap::containers::WIDE_KEY != 0
+            || matches!(source.kind, Associative { string: true, .. })
+        {
+            meta.value_kind = ValueKind::StrRef;
+        } else if matches!(source.kind, Associative { object: true, .. }) {
+            meta.value_kind = ValueKind::ObjRef;
+        }
+    }
+    Some(())
+}
+
 /// Resolve the writable receiver and its indices before a host call
 /// that may block. Commit the write only if the operation succeeds.
 pub(super) fn destination(
@@ -122,11 +186,7 @@ pub(super) fn destination(
         let ObjectMethod::Load(field) = *method else {
             return None;
         };
-        let owner = args.first_mut()?;
-        let (param, read) = cell(plan, process, "host_owner", owner, ValueKind::ObjRef)?;
-        process
-            .actions
-            .push(Action::Assign(param.id, std::mem::replace(owner, read)));
+        capture_owner(plan, process, &mut args)?;
         property = Some((field, args));
         slice.map_or(value.width, |(_, n)| n)
     } else if let SourceExpr::Call {
@@ -139,34 +199,13 @@ pub(super) fn destination(
             layout: source,
         } = op.as_ref()
     {
+        let source_args = args;
         let place = context.object(op, args)?;
         let Op::Container(ContainerMethod::Element, layout, mut args) = place.op else {
             return None;
         };
         args.truncate(2);
-        let [receiver, key] = args.as_mut_slice() else {
-            return None;
-        };
-        let Op::Read(slot) = receiver.op else {
-            return None;
-        };
-        if plan.variables[slot].var_kind == VariableKind::Input {
-            return None;
-        }
-        detached::capture(plan, process, key)?;
-        // Keep a computed handle live across a blocking request. Encoded
-        // integral keys also carry a mask when their index is unknown.
-        if let Op::Read(id) = key.op {
-            use sv::ir::ContainerKind::Associative;
-            let meta = &mut plan.variables[id].metadata;
-            if layout & celox_heap::containers::WIDE_KEY != 0
-                || matches!(source.kind, Associative { string: true, .. })
-            {
-                meta.value_kind = ValueKind::StrRef;
-            } else if matches!(source.kind, Associative { object: true, .. }) {
-                meta.value_kind = ValueKind::ObjRef;
-            }
-        }
+        capture_element(plan, process, source, source_args, layout, &mut args)?;
         element = Some((layout, args));
         place.width
     } else {
