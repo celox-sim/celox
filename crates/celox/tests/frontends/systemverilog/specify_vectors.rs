@@ -3,7 +3,6 @@ use celox::Simulation;
 use std::path::Path;
 
 sv_backends! {
-    @direct
     fn parallel_paths_preserve_bit_order_and_independent_pending_changes(sim) {
         @setup {
             let source = r#"

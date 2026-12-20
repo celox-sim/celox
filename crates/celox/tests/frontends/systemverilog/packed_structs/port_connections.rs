@@ -1,7 +1,6 @@
 use super::*;
 
 sv_backends! {
-    @direct
     fn bit_member_output_connections(sim) {
         @setup {
             let source = r#"

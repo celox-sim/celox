@@ -4,7 +4,6 @@ use celox::{RuntimeEvent, Severity, Simulation};
 use std::{fs, path::Path};
 
 sv_backends! {
-    @direct
     fn runtime_annotations_preserve_pending_events_and_update_each_instance(sim) {
         @setup {
             let dir = tempfile::tempdir().unwrap();

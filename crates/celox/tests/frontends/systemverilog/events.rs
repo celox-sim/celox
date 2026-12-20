@@ -7,7 +7,6 @@ fn simulation(source: &str) -> celox::SimulatorBuilder<'_, celox::Simulation> {
 }
 
 sv_backends! {
-    @direct
     // All initial and always procedures start before the first always_comb
     // run. Subsequent triggers follow each block's own reads (9.2.2.2).
     fn always_comb_triggers_named_events_after_waiters_start(sim) {

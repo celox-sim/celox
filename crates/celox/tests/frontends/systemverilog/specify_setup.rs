@@ -16,7 +16,6 @@ fn warnings(events: Vec<RuntimeEvent>) -> Vec<String> {
 }
 
 sv_backends! {
-    @direct
     fn open_window_uses_rounded_module_time_and_excludes_its_endpoints(sim) {
         @setup {
             let source = r#"
