@@ -167,6 +167,69 @@ fn sparse_mark_active_shares_a_fallthrough_block_label() {
 }
 
 #[test]
+fn sparse_commits_fall_through_clean_words_and_resume_after_each_write() {
+    // Two summary words. The last chunk is only three bytes per plane.
+    const BYTES: usize = 64 * 64 * 8 + 3;
+    const SOURCE: usize = BYTES * 2;
+    const DIRTY: usize = (BYTES * 4).next_multiple_of(8);
+    const SUMMARY: usize = DIRTY + 65 * 8;
+    let mut func = MFunction::new(VRegAllocator::new(), Vec::new());
+    let mut entry = MBlock::new(BlockId(0));
+    entry.push(MInst::SparseCommit {
+        src_offset: SOURCE as i32,
+        dst_offset: 0,
+        byte_size: BYTES,
+        dirty_words_offset: DIRTY as i32,
+        dirty_word_count: 65,
+        summary_words_offset: SUMMARY as i32,
+        summary_word_count: 2,
+        four_state: true,
+    });
+    entry.push(MInst::Jump { target: BlockId(1) });
+    let mut exit = MBlock::new(BlockId(1));
+    exit.push(MInst::Return);
+    func.push_block(entry);
+    func.push_block(exit);
+    mir_legalize::legalize(&mut func);
+    mir_opt::optimize(&mut func);
+    let allocation = regalloc::run_regalloc(&mut func).unwrap();
+    let emitted = emit(&func, &allocation.assignment, allocation.spill_frame_size).unwrap();
+
+    let mut decoder = Decoder::new(64, &emitted.code, DecoderOptions::NONE);
+    let mut writes = 0;
+    let mut returned = false;
+    while decoder.can_decode() {
+        match decoder.decode().mnemonic() {
+            Mnemonic::Ret => returned = true,
+            Mnemonic::Bsf => {
+                assert!(returned, "the clean scan must not cross a write loop");
+                writes += 1;
+            }
+            _ => {}
+        }
+    }
+    assert!(writes >= 2);
+
+    let jit = JitCode::new(&emitted.code).unwrap();
+    for mask in 0u8..4 {
+        let mut state = vec![0u8; SUMMARY + 16];
+        state[SOURCE..SOURCE + BYTES].fill(0xd1);
+        state[SOURCE + BYTES..SOURCE + 2 * BYTES].fill(0xbe);
+        let mut expected = state.clone();
+        for (i, start, len) in [(0, 0, 8), (1, BYTES - 3, 3)] {
+            if mask & (1 << i) != 0 {
+                state[SUMMARY + i * 8] = 1;
+                state[DIRTY + i * 64 * 8] = 1;
+                expected[start..start + len].fill(0xd1);
+                expected[BYTES + start..BYTES + start + len].fill(0xbe);
+            }
+        }
+        assert_eq!(unsafe { jit.call(&mut state) }, 0);
+        assert!(state == expected, "dirty summaries {mask:02b}");
+    }
+}
+
+#[test]
 fn sparse_commit_clobbers_preserve_live_values_without_hidden_pushes() {
     const STABLE: usize = 0;
     const SPARSE: usize = 16;

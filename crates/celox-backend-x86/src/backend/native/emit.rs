@@ -470,6 +470,7 @@ fn select_spill_register_cache(
 struct EmitAssembler {
     label_start: usize,
     assembler: iced_x86::code_asm::CodeAssembler,
+    sparse_writes: Vec<memory::SparseWrite>,
     context: EmissionContext,
 }
 
@@ -527,6 +528,7 @@ impl EmitAssembler {
         Ok(Self {
             label_start: 0,
             assembler: iced_x86::code_asm::CodeAssembler::new(bitness)?,
+            sparse_writes: Vec::new(),
             context: EmissionContext {
                 spill_base: 0,
                 scratch_base: 0,
@@ -1718,6 +1720,10 @@ fn emit_planned_with_callees(
         asm.set_label(&mut call_trap)?;
         asm.ud2()?;
     }
+
+    // The clean path of a bank of sparse memories is just a sequence
+    // of summary tests. Its write loops return to those same tests.
+    memory::emit_sparse_writes(&mut asm)?;
 
     // Keep immutable lookup and dispatch data out of every control-flow path.
     // Jump tables contain signed offsets from their own table base, preserving
