@@ -1,0 +1,1 @@
+Build the heap fault converter only with its host runtime callers. Verify the WASI addon build and playground tests.
