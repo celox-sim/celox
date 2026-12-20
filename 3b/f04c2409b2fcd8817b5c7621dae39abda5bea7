@@ -1,0 +1,1 @@
+Handle a concatenated assignment that writes a block local and a module output together. Add coverage for both destination orders.
