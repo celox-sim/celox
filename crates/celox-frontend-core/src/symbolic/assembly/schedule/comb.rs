@@ -212,6 +212,52 @@ pub(super) fn event_nets(
         .collect()
 }
 
+fn startup_source(
+    mut source: VarAtomBase<AbsoluteAddr>,
+    copies: &TransparentCopies<'_>,
+    global_arena: &SLTNodeArena<AbsoluteAddr>,
+    variables: &HashMap<AbsoluteAddr, (usize, bool)>,
+    four_state: bool,
+) -> VarAtomBase<AbsoluteAddr> {
+    let mut seen = HashSet::default();
+    while seen.insert(source) {
+        let upstream = copies
+            .get(&source.id)
+            .into_iter()
+            .flatten()
+            .find_map(|&(target, expr)| {
+                if target.access.lsb > source.access.lsb || target.access.msb < source.access.msb {
+                    return None;
+                }
+                let celox_slt::SLTNode::Input {
+                    variable,
+                    access,
+                    index,
+                    ..
+                } = global_arena.get(expr)
+                else {
+                    return None;
+                };
+                if !index.is_empty()
+                    || access.msb - access.lsb != target.access.msb - target.access.lsb
+                    || (four_state && variables[variable].1 != variables[&target.id].1)
+                {
+                    return None;
+                }
+                Some(VarAtomBase::new(
+                    *variable,
+                    access.lsb + source.access.lsb - target.access.lsb,
+                    access.lsb + source.access.msb - target.access.lsb,
+                ))
+            });
+        let Some(upstream) = upstream else {
+            break;
+        };
+        source = upstream;
+    }
+    source
+}
+
 /// The state combinational processes keep from one settle to the next, and
 /// the startup of every wildcard process by the object that marks it
 /// initialized.
@@ -230,6 +276,7 @@ pub(super) fn comb_process_state(
     } = logic;
 
     let mut persistent_comb_state = HashSet::default();
+    let mut copies = None;
     let mut comb_startups = BTreeMap::new();
     for path in comb_blocks {
         if let LogicPathTarget::Process { unit, startup, .. } = &path.target {
@@ -243,49 +290,9 @@ pub(super) fn comb_process_state(
                     // constant/expression continuous drivers still run at
                     // time zero and can wake the process.
                     for (source, _) in &mut startup.inputs {
-                        let mut seen = HashSet::default();
-                        while seen.insert(*source) {
-                            let upstream = comb_blocks.iter().find_map(|path| {
-                                if !path.transparent_copy {
-                                    return None;
-                                }
-                                let LogicPathTarget::Var(target) = &path.target else {
-                                    return None;
-                                };
-                                if target.id != source.id
-                                    || target.access.lsb > source.access.lsb
-                                    || target.access.msb < source.access.msb
-                                {
-                                    return None;
-                                }
-                                let celox_slt::SLTNode::Input {
-                                    variable,
-                                    access,
-                                    index,
-                                    ..
-                                } = global_arena.get(path.expr)
-                                else {
-                                    return None;
-                                };
-                                if !index.is_empty()
-                                    || access.msb - access.lsb
-                                        != target.access.msb - target.access.lsb
-                                    || (four_state
-                                        && variables[variable].1 != variables[&target.id].1)
-                                {
-                                    return None;
-                                }
-                                Some(VarAtomBase::new(
-                                    *variable,
-                                    access.lsb + source.access.lsb - target.access.lsb,
-                                    access.lsb + source.access.msb - target.access.lsb,
-                                ))
-                            });
-                            let Some(upstream) = upstream else {
-                                break;
-                            };
-                            *source = upstream;
-                        }
+                        let paths = copies.get_or_insert_with(|| transparent_copies(comb_blocks));
+                        *source =
+                            startup_source(*source, paths, global_arena, variables, four_state);
                     }
                     startup
                 });
@@ -815,4 +822,66 @@ pub(super) fn stable_comb_units(
         })
         .unwrap_or_default();
     (eval_comb_stateful, eval_comb, parallel_eval_comb)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wildcard_inputs_follow_the_first_covering_same_kind_copy() {
+        let addr = |n| AbsoluteAddr {
+            instance_id: InstanceId(3),
+            var_id: SourceVarId(n),
+        };
+        let range = |n, lo, hi| VarAtomBase::new(addr(n), lo, hi);
+        let mut arena = SLTNodeArena::new();
+        let mut input = |n, lo, hi| {
+            arena
+                .alloc(celox_slt::SLTNode::Input {
+                    variable: addr(n),
+                    signed: false,
+                    index: vec![],
+                    access: BitAccess::new(lo, hi),
+                })
+                .unwrap()
+        };
+        let back = input(0, 2, 5);
+        let variables = (0..5).map(|n| (addr(n), (16, n != 1))).collect();
+        let mut copies = TransparentCopies::default();
+        let first = range(0, 2, 5);
+        let second = range(2, 8, 11);
+        let partial = range(0, 2, 3);
+        copies.insert(
+            addr(0),
+            vec![
+                (&partial, input(4, 0, 1)),
+                (&first, input(4, 0, 4)), // Different widths
+                (&first, input(1, 4, 7)), // Different state kinds
+                (&first, input(2, 8, 11)),
+                (&first, input(4, 8, 11)),
+            ],
+        );
+        copies.insert(addr(2), vec![(&second, input(3, 0, 3))]);
+        let source = range(0, 3, 4);
+        assert_eq!(
+            startup_source(source, &copies, &arena, &variables, false),
+            range(1, 5, 6)
+        );
+        assert_eq!(
+            startup_source(source, &copies, &arena, &variables, true),
+            range(3, 1, 2)
+        );
+        let outside = range(0, 1, 4);
+        assert_eq!(
+            startup_source(outside, &copies, &arena, &variables, true),
+            outside
+        );
+        let cycle = range(3, 0, 3);
+        copies.insert(addr(3), vec![(&cycle, back)]);
+        assert_eq!(
+            startup_source(source, &copies, &arena, &variables, true),
+            source
+        );
+    }
 }
