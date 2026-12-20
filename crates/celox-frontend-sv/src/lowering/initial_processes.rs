@@ -138,6 +138,48 @@ pub(super) fn delayed_publication_process(
     }
 }
 
+/// The timed procedure seen by both compilers. Apply the startup policy
+/// before assigning any continuation IDs. In particular a level-sensitive
+/// procedure can contain *other* event controls and delays.
+pub(super) fn timed_body(
+    process: &sv::ir::InitialProcess,
+    four_state: bool,
+) -> Option<std::borrow::Cow<'_, [sv::ir::Stmt]>> {
+    use std::borrow::Cow;
+    use sv::ir::{Expr, LoopKind, Stmt};
+    let body = process.body();
+    if four_state {
+        return Some(Cow::Borrowed(body));
+    }
+    // A monitor with a provably true predicate and no pass action
+    // owns no live state or observable work in either execution.
+    if ff::vacuous_two_state_monitor(body) {
+        return None;
+    }
+    let Some((items, statements)) = process.level_sensitive() else {
+        return Some(Cow::Borrowed(body));
+    };
+    // Two-state level lists settle once following the time-zero
+    // statements of initial blocks, then wait for the next change.
+    let mut looped = statements.to_vec();
+    looped.push(Stmt::WaitEvent(items.to_vec()));
+    Some(Cow::Owned(vec![
+        Stmt::Delay {
+            amount: Expr::Literal("0".to_string()),
+            ticks_per_unit: 1,
+            ticks_per_precision: 1,
+            precision_steps_per_tick: 1,
+        },
+        Stmt::Loop {
+            kind: LoopKind::Forever,
+            init: Vec::new(),
+            condition: None,
+            step: Vec::new(),
+            body: looped,
+        },
+    ]))
+}
+
 fn waits_after_startup(body: &[sv::ir::Stmt], module: &sv::ir::Module) -> bool {
     use sv::ir::{Expr, LoopKind, Stmt};
     let [
@@ -207,12 +249,14 @@ pub(super) fn lower_initial_processes(
     extern_functions: &mut Vec<ExternFunction>,
     warnings: &mut Vec<crate::warning::PendingWarning>,
     mut calls: Option<&mut recursion::CallGraph>,
+    retain_continuations: bool,
 ) -> Result<
     (
         Vec<InitialStateValue<SourceVarId>>,
         Vec<InitialStateValue<SourceVarId>>,
         Vec<InitialStateValue<SourceVarId>>,
         Vec<SymbolicProcess>,
+        Vec<staging::KernelOrigin>,
         Vec<WaitSite<SourceVarId>>,
         Vec<NbaSite<SourceVarId>>,
         Vec<NbaSwitch<SourceVarId>>,
@@ -256,11 +300,9 @@ pub(super) fn lower_initial_processes(
                 continue;
             }
         }
-        // Each live reader advances its own sampled history. A monitor that
-        // cannot fire needs neither a kernel nor a slot in the ready mask.
-        if !four_state && ff::vacuous_two_state_monitor(process.body()) {
+        let Some(body) = timed_body(process, four_state) else {
             continue;
-        }
+        };
         let random_seed = random_seeds
             .get(&(1, index))
             .copied()
@@ -273,8 +315,11 @@ pub(super) fn lower_initial_processes(
         if process.is_final()
             || process.repeats()
             || (module.is_program() && !process.is_initializer())
+            // Keep the control graph for a live caller even when a
+            // constant declaration currently makes a loop zero-trip.
+            || (retain_continuations && process.body().iter().any(|stmt| drivers::stmt_may_suspend(module,stmt)))
         {
-            runtime.push((process, random_seed));
+            runtime.push((process, random_seed, body));
             runtime_units.push(unit);
             continue;
         }
@@ -294,7 +339,7 @@ pub(super) fn lower_initial_processes(
                 values.extend(written);
             }
             Err(_) => {
-                runtime.push((process, random_seed));
+                runtime.push((process, random_seed, body));
                 runtime_units.push(unit);
             }
         }
@@ -316,6 +361,7 @@ pub(super) fn lower_initial_processes(
             Vec::new(),
             Vec::new(),
             Vec::new(),
+            Vec::new(),
             procedural::FunctionSites::default(),
         ));
     }
@@ -330,7 +376,7 @@ pub(super) fn lower_initial_processes(
     // The variable each process's waits end at the time of, if any.
     let deadlines = runtime
         .iter()
-        .map(|(process, _)| {
+        .map(|(process, ..)| {
             process
                 .deadline()
                 .map(|name| {
@@ -345,7 +391,7 @@ pub(super) fn lower_initial_processes(
         .iter()
         .zip(&deadlines)
         .enumerate()
-        .map(|(index, ((process, _), &deadline))| {
+        .map(|(index, ((process, ..), &deadline))| {
             let mut declare = |slot: &str, width: usize| {
                 let id = next_var_id(&mut next_id);
                 variables.insert(
@@ -404,9 +450,9 @@ pub(super) fn lower_initial_processes(
         let program = slots
             .iter()
             .zip(&runtime)
-            .find(|(_, (process, _))| initial(process))
+            .find(|(_, (process, ..))| initial(process))
             .map(|(slots, _)| slots.status);
-        for (slots, (process, _)) in slots.iter_mut().zip(&runtime) {
+        for (slots, (process, ..)) in slots.iter_mut().zip(&runtime) {
             if initial(process) {
                 slots.program = program;
             }
@@ -437,41 +483,14 @@ pub(super) fn lower_initial_processes(
     let mut nba_sites = Vec::new();
     let mut nba_switches = Vec::new();
     let mut host_request_sites = Vec::new();
+    let mut origins = Vec::with_capacity(runtime.len());
     let processes = runtime
         .into_iter()
         .zip(slots)
         .enumerate()
-        .map(|(index, ((process, random_seed), slots))| {
+        .map(|(index, ((process, random_seed, body), slots))| {
             pm.resume_call_unit(runtime_units[index]);
-            // `always @(list) statement` waits for a change (IEEE 1800-2023
-            // 9.4.2). In two-state mode its outputs would then start as a
-            // real 0, so it runs once at time zero, after the time-zero
-            // statements of the initial blocks, before it waits, as
-            // Verilator settles it: `#0; forever begin statement; @(list); end`.
-            let settled;
-            let body = match process.level_sensitive().filter(|_| !four_state) {
-                Some((items, statements)) => {
-                    let mut looped = statements.to_vec();
-                    looped.push(sv::ir::Stmt::WaitEvent(items.to_vec()));
-                    settled = [
-                        sv::ir::Stmt::Delay {
-                            amount: sv::ir::Expr::Literal("0".to_string()),
-                            ticks_per_unit: 1,
-                            ticks_per_precision: 1,
-                            precision_steps_per_tick: 1,
-                        },
-                        sv::ir::Stmt::Loop {
-                            kind: sv::ir::LoopKind::Forever,
-                            init: Vec::new(),
-                            condition: None,
-                            step: Vec::new(),
-                            body: looped,
-                        },
-                    ];
-                    &settled[..]
-                }
-                None => process.body(),
-            };
+            let body = body.as_ref();
             let startup_inactive = !four_state
                 && process.repeats()
                 && !module.is_program()
@@ -480,7 +499,8 @@ pub(super) fn lower_initial_processes(
                 body,
                 slots,
                 index,
-                process.is_final(),
+                process,
+                retain_continuations,
             )?;
             if startup_inactive {
                 // This level-sensitive body contains no timing controls. Its
@@ -488,6 +508,21 @@ pub(super) fn lower_initial_processes(
                 // loop, before any compiled slot can start. Every subsequent
                 // suspension is an event wait.
                 kernel.slots.const_delays = true;
+            }
+            if retain_continuations {
+                origins.push(staging::KernelOrigin {
+                    resume: kernel.slots.resume,
+                    process: Some(process.process_id()),
+                    // Final procedures share a stream at shutdown. Their
+                    // reserved frames have no live draws at a slot boundary.
+                    streams: if process.is_final() {
+                        staging::Streams::default()
+                    } else {
+                        kernel.streams
+                    },
+                    captures: kernel.captures,
+                    suspensions: kernel.suspensions,
+                });
             }
             wait_sites.extend(kernel.wait_sites);
             nba_sites.extend(kernel.nba_sites);
@@ -543,6 +578,7 @@ pub(super) fn lower_initial_processes(
         declaration_values,
         folded_values,
         processes?,
+        origins,
         wait_sites,
         nba_sites,
         nba_switches,

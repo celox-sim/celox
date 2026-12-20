@@ -29,6 +29,13 @@ pub(super) struct Rng {
 }
 
 impl Rng {
+    pub(super) fn streams(&self) -> staging::Streams {
+        staging::Streams {
+            signed: self.dist_seed.as_ref().map(|s| s.0),
+            unsigned: self.random.as_ref().map(|s| s.0),
+        }
+    }
+
     /// The streams of a process whose `$urandom` stream starts from
     /// `random_seed`, before any call draws from them.
     pub(super) fn new(random_seed: u32) -> Self {

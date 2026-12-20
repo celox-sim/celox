@@ -48,7 +48,9 @@ pub(super) fn expand(
                     .actions
                     .push(Action::Assign(context.lookup(&param.name)?, arg));
             }
+            let parent = context.locations.enter(body);
             block(plan, context, body, process, &mut Scope::default())?;
+            context.locations.leave(parent, declaration);
             let (_, mut value) =
                 context.assignment(sub.return_var.as_deref()?, result, Driver::Comb)?;
             if context.pending_forks != 0 {
