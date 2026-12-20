@@ -21,10 +21,40 @@ struct Kernel {
     resume: Vec<Option<Resume>>,
 }
 
+/// Every declaration needs a binding for live handles, waits and waves.
+/// Only the owner of each native home may initialize its contents. In the
+/// direct layout an elided identity wire still has an unused slot.
+#[derive(Default)]
+pub(super) struct Variables {
+    pub(super) bindings: Vec<(SignalRef, SignalRef)>,
+    owners: usize,
+}
+
+impl Variables {
+    pub(super) fn bind(
+        &mut self,
+        aliases: &HashMap<AbsoluteAddr, AbsoluteAddr>,
+        address: &AbsoluteAddr,
+        pair: (SignalRef, SignalRef),
+    ) {
+        let index = self.bindings.len();
+        self.bindings.push(pair);
+        if !aliases.contains_key(address) {
+            // Keep the physical copies together without another copy list.
+            self.bindings.swap(self.owners, index);
+            self.owners += 1;
+        }
+    }
+
+    pub(super) fn copy(&self, from: &TieredBackend, to: &mut TieredBackend) {
+        Transfer::copy(&self.bindings[..self.owners], from, to);
+    }
+}
+
 pub(super) struct Transfer {
     comb_initialized: Vec<SignalRef>,
     comb_inputs: Vec<(SignalRef, usize, SignalRef)>,
-    pub(super) variables: Vec<(SignalRef, SignalRef)>,
+    pub(super) variables: Variables,
     pub(super) histories: Vec<(SignalRef, SignalRef)>,
     pub(super) captures: Vec<(usize, SignalRef, SignalRef)>,
     pub(super) monitors: HashMap<usize, usize>,
@@ -102,7 +132,7 @@ impl Transfer {
         let from_waits = waits(source);
         let to_waits = waits(compiled);
         let target_layout = target.layout();
-        let mut variables = Vec::new();
+        let mut variables = Variables::default();
         let mut bind_operands =
             |src: &AbsoluteAddr, dst: &AbsoluteAddr| -> Result<(), SimulatorError> {
                 let from = signal(&direct.layout, src)?;
@@ -110,7 +140,7 @@ impl Transfer {
                 if from.width != to.width {
                     return Err(failure("incompatible captured operand widths"));
                 }
-                variables.push((from, to));
+                variables.bind(&target.storage_aliases, dst, (from, to));
                 Ok(())
             };
         let mut streams = Vec::new();
@@ -291,12 +321,12 @@ impl Transfer {
                     instance_id: instance.id,
                     var_id: id,
                 };
-                variables.push(bind(key, address)?);
+                variables.bind(&target.storage_aliases, address, bind(key, address)?);
             }
         }
         for (key, address) in bindings.locals {
             if target_layout.offsets.contains_key(&address) {
-                variables.push(bind(key, &address)?);
+                variables.bind(&target.storage_aliases, &address, bind(key, &address)?);
             }
         }
         let mut histories = Vec::new();

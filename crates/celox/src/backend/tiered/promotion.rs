@@ -280,7 +280,7 @@ impl Simulation<TieredBackend> {
         let image = worker.take_image()?;
         let compile = image.compile;
         let (mut next, transfer) = image.instantiate(self)?;
-        next.adopt_waveforms(self, &transfer.variables)
+        next.adopt_waveforms(self, &transfer.variables.bindings)
             .ok_or_else(|| failure("inconsistent waveform layout"))?;
         next.simulator.backend.promotion = Promotion::NativeRun {
             after_slots: 0,
@@ -411,6 +411,7 @@ impl Image {
             .map(|handle| {
                 transfer
                     .variables
+                    .bindings
                     .iter()
                     .find_map(|(src, dst)| (src == handle).then_some(*dst))
                     .ok_or_else(|| failure("unknown live signal handle"))
@@ -418,7 +419,7 @@ impl Image {
             .collect::<Result<Vec<_>, _>>()?;
         let from = &old.simulator.backend;
         let to = &mut next.simulator.backend;
-        Transfer::copy(&transfer.variables, from, to);
+        transfer.variables.copy(from, to);
         for &(owner, src, dst) in &transfer.captures {
             let (value, mask) = old
                 .state
@@ -438,14 +439,14 @@ impl Image {
             &mut next.simulator.backend,
             &roots,
             &old.state,
-            &transfer.variables,
+            &transfer.variables.bindings,
         ) {
             return Err(failure("cannot install native waits"));
         }
         next.simulator
             .adopt_monitors(old.simulator.monitor_state(), &transfer.monitors)
             .ok_or_else(|| failure("invalid monitor registration"))?;
-        next.adopt_waveforms(old, &transfer.variables)
+        next.adopt_waveforms(old, &transfer.variables.bindings)
             .ok_or_else(|| failure("inconsistent waveform layout"))?;
         // All fallible work precedes the ownership transfer.
         handles.copy_from_slice(&relocated);
@@ -492,6 +493,45 @@ mod tests {
             sim.simulator.program,
             crate::ir::SharedRuntime::Owned(_)
         ));
+    }
+
+    #[test]
+    fn an_elided_wire_cannot_overwrite_the_register_it_shares() {
+        use celox_design::{InstanceId, StateObjectId};
+        let addr = |index| AbsoluteAddr {
+            instance_id: InstanceId(1),
+            var_id: StateObjectId(index),
+        };
+        // Model a direct register and its dead copy as separate slots.
+        // Both declarations still bind to the same live native signal.
+        let source = "module Top(output int count, output int unused);
+                          initial begin count = 13762; unused = 0; #20 $finish; end
+                      endmodule";
+        let mut direct = run(source, false);
+        direct.run_until(1).unwrap();
+        let count = direct.signal("count");
+        let unused = direct.signal("unused");
+        assert_eq!(direct.get(count), 13762u32.into());
+        assert_eq!(direct.get(unused), 0u32.into());
+        let mut next = run(source, false);
+        let home = next.signal("count");
+        for (alias, owner) in [(addr(0), addr(1)), (addr(1), addr(0))] {
+            let aliases = HashMap::from_iter([(alias, owner)]);
+            let mut entries = [(alias, unused), (owner, count)];
+            for _ in 0..2 {
+                let mut variables = transfer::Variables::default();
+                for (address, from) in entries {
+                    variables.bind(&aliases, &address, (from, home));
+                }
+                assert_eq!(variables.bindings.len(), 2);
+                assert!(variables.bindings.contains(&(unused, home)));
+                assert!(variables.bindings.contains(&(count, home)));
+                next.simulator.backend.set(home, 0u32);
+                variables.copy(&direct.simulator.backend, &mut next.simulator.backend);
+                assert_eq!(next.get(home), 13762u32.into());
+                entries.reverse();
+            }
+        }
     }
 
     #[test]
