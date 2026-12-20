@@ -2,6 +2,75 @@
 
 use super::*;
 
+pub(super) enum LoopPolicy {
+    Ignored,
+    Bounded(usize),
+    Reject,
+}
+
+impl<Addr: Clone + Eq + Hash + Copy> WorkLoweringContext<'_, Addr> {
+    /// The policy is a property of the entire strongly connected component.
+    /// A user limit takes precedence over an ignored edge in the same cycle.
+    pub(super) fn loop_policy(&self, scc: &[usize]) -> Option<LoopPolicy> {
+        if let [path] = scc
+            && !self.adj[*path].contains(path)
+        {
+            return None;
+        }
+        if self.true_loops.is_empty() && self.ignored_loops.is_empty() {
+            return Some(LoopPolicy::Reject);
+        }
+        let component = self.component_by_path[scc[0]];
+        let mut policy = LoopPolicy::Reject;
+        for &i in scc {
+            for &j in &self.adj[i] {
+                if self.component_by_path[j] != component {
+                    continue;
+                }
+                let (Some(source), Some(target)) =
+                    (self.input[i].target.var(), self.input[j].target.var())
+                else {
+                    continue;
+                };
+                let edge = (source.id, target.id);
+                if let Some(&limit) = self.true_loops.get(&edge) {
+                    policy = LoopPolicy::Bounded(match policy {
+                        LoopPolicy::Bounded(previous) => previous.max(limit),
+                        _ => limit,
+                    });
+                } else if matches!(policy, LoopPolicy::Reject) && self.ignored_loops.contains(&edge)
+                {
+                    policy = LoopPolicy::Ignored;
+                }
+            }
+        }
+        Some(policy)
+    }
+
+    /// After a rejected component, the rest of the schedule still describes
+    /// independent cycles. Report their writes without lowering any more work.
+    pub(super) fn collect_loop_members(
+        &self,
+        work: &[ScheduledWork],
+        members: &mut Vec<VarAtomBase<Addr>>,
+    ) {
+        for item in work {
+            let paths = match item {
+                ScheduledWork::CombPath(path) => std::slice::from_ref(path),
+                ScheduledWork::CombScc(paths) => paths.as_slice(),
+                ScheduledWork::Ff(_) | ScheduledWork::GuardedComb { .. } => continue,
+            };
+            if matches!(self.loop_policy(paths), Some(LoopPolicy::Reject)) {
+                members.extend(
+                    paths
+                        .iter()
+                        .filter_map(|&index| self.input[index].target.var().copied()),
+                );
+            }
+        }
+    }
+}
+
 /// Read-only facts shared by every lowering of one prepared schedule.
 pub(super) struct WorkLoweringContext<'a, Addr: Clone + Eq + Hash> {
     pub(super) input: &'a [LogicPath<Addr>],
@@ -707,7 +776,6 @@ impl<'a, Addr: Clone + Eq + Ord + Hash + Debug + Copy + Display> WorkLowering<'a
         let context = self.context;
         let input = context.input;
         let adj = context.adj;
-        let component_by_path = context.component_by_path;
         // A full unit ends before the next piece of combinational work: a
         // path, a cycle or a guarded region, each kept whole. Within a
         // partition, only its boundary ends a unit.
@@ -757,53 +825,21 @@ impl<'a, Addr: Clone + Eq + Ord + Hash + Debug + Copy + Display> WorkLowering<'a
                 return Ok(());
             }
         };
-        let component = component_by_path[scc[0]];
-        let mut user_safety_limit = None;
-        for &v_idx in scc {
-            for &u_idx in &adj[v_idx] {
-                if component_by_path[u_idx] == component {
-                    if let (Some(v_target), Some(u_target)) =
-                        (input[v_idx].target.var(), input[u_idx].target.var())
-                    {
-                        let edge = (v_target.id, u_target.id);
-                        if let Some(&limit) = context.true_loops.get(&edge) {
-                            user_safety_limit =
-                                Some(user_safety_limit.map_or(limit, |l: usize| l.max(limit)));
-                        }
-                    }
-                }
-            }
-        }
-        let is_loop = scc.len() > 1 || (scc.len() == 1 && adj[scc[0]].contains(&scc[0]));
-
-        if is_loop {
+        if let Some(policy) = context.loop_policy(scc) {
             // Exact grouped folds are atomic with respect to a loop SCC.
             self.flush_pending_folds();
             self.maybe_flush_unit();
-            let mut authorized = user_safety_limit.is_some();
-            'check_scc: for &v_idx in scc {
-                for &u_idx in &adj[v_idx] {
-                    if component_by_path[u_idx] == component
-                        && input[v_idx]
-                            .target
-                            .var()
-                            .zip(input[u_idx].target.var())
-                            .is_some_and(|(v, u)| context.ignored_loops.contains(&(v.id, u.id)))
-                    {
-                        // Some loops are explicitly allowed by the user (e.g., false loops).
-                        authorized = true;
-                        break 'check_scc;
-                    }
+            let user_safety_limit = match policy {
+                LoopPolicy::Ignored => None,
+                LoopPolicy::Bounded(limit) => Some(limit),
+                LoopPolicy::Reject => {
+                    return Err(ClockSortError::Scheduler(
+                        SchedulerError::CombinationalLoop {
+                            blocks: scc.iter().map(|&idx| input[idx].clone()).collect(),
+                        },
+                    ));
                 }
-            }
-
-            if !authorized {
-                return Err(ClockSortError::Scheduler(
-                    SchedulerError::CombinationalLoop {
-                        blocks: scc.iter().map(|idx| input[*idx].clone()).collect(),
-                    },
-                ));
-            }
+            };
 
             // FAS Sort
             let optimized_scc_order = greedy_fas_sort(scc, adj);
