@@ -1,0 +1,1 @@
+Defer nested completion until the owner is visible and verify independent static storage after reanalysis.
