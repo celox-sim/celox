@@ -263,14 +263,13 @@ impl<'a> SimulatorBuilder<'a, crate::Simulation> {
         )
     }
 
-    /// The CLI owns every handle for this run. Only this entry point
-    /// allows replacing the storage layout at a time-slot boundary.
+    /// Whether the standalone runner will create a native compiler.
+    /// The test executor uses this same decision to request a deterministic
+    /// switch only in runs that own a compiler.
     #[doc(hidden)]
-    pub fn build_tiered_run(
-        self,
-    ) -> Result<crate::Simulation<crate::backend::TieredBackend>, SimulatorError> {
-        #[cfg(hotspot_jit)]
-        if self.sources.is_empty()
+    #[cfg(hotspot_jit)]
+    pub fn stages_native_run(&self) -> bool {
+        self.sources.is_empty()
             && !self.sv_sources.is_empty()
             && self.frontend_artifact.is_none()
             && self.direct_execution(true)
@@ -278,7 +277,16 @@ impl<'a> SimulatorBuilder<'a, crate::Simulation> {
             && self.metadata.is_none()
             && self.clock_type.is_none()
             && self.reset_type.is_none()
-        {
+    }
+
+    /// The CLI owns every handle for this run. Only this entry point
+    /// allows replacing the storage layout at a time-slot boundary.
+    #[doc(hidden)]
+    pub fn build_tiered_run(
+        self,
+    ) -> Result<crate::Simulation<crate::backend::TieredBackend>, SimulatorError> {
+        #[cfg(hotspot_jit)]
+        if self.stages_native_run() {
             return self.start_tiered_run();
         }
         self.build_tiered()
