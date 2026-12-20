@@ -314,46 +314,21 @@ impl Ff<'_, '_> {
                     let (id, name) = self.m.temp("mailbox_message", width, signed, four_state);
                     self.m.variables.get_mut(&id).unwrap().value_kind = kind;
                     results.push(value(id, width, kind));
-                    let message_value = Expr::Ident(name);
-                    destination = Some(match message {
-                        // A class property; its object is the one of the call.
-                        Expr::Call {
-                            callee: sv::ir::Callee::Object(object),
-                            args: receiver,
-                            ..
-                        } if matches!(**object, sv::ir::ObjectOp::Load(_)) => {
-                            let sv::ir::ObjectOp::Load(field) = **object else {
-                                unreachable!()
-                            };
-                            let [Some(receiver)] = receiver.as_slice() else {
-                                return Err(unsupported("class property receiver"));
-                            };
-                            let (handle, handle_name) =
-                                self.m.temp("mailbox_object", 32, false, false);
-                            self.m.variables.get_mut(&handle).unwrap().value_kind =
-                                ValueKind::ObjRef;
-                            // A forked activation keeps its own object.
-                            if self.activation.forked {
-                                let slot = self.activation.frame_locals.len();
-                                self.activation.frame_locals.push(handle);
-                                self.with_kernel(|kernel| kernel.local(slot))
-                                    .map_err(kernel_error)?;
+                    let (message, message_value) = mailbox_target(message, Expr::Ident(name));
+                    destination = Some(
+                        if let Some((object, fields)) = mailbox_properties(message) {
+                            // The receiver belongs to this call, even if the process
+                            // waits and the handle variable changes before it wakes.
+                            Destination::Properties {
+                                object: self.capture_handle(object)?,
+                                fields,
+                                message: message_value,
                             }
-                            let object = self.handle(receiver)?;
-                            self.store(handle, SIROffset::Static(0), 32, object);
-                            Destination::Property(Expr::Call {
-                                callee: sv::ir::Callee::Object(Box::new(sv::ir::ObjectOp::Store(
-                                    field,
-                                ))),
-                                args: vec![Some(Expr::Ident(handle_name)), Some(message_value)],
-                                arg_order: Vec::new(),
-                            })
-                        }
-                        message => {
+                        } else {
                             let (lvalues, _, guards) = self.capture_system_actual(message)?;
                             Destination::Variable(Box::new(lvalues), message_value, guards)
-                        }
-                    });
+                        },
+                    );
                 }
             }
         }
@@ -416,8 +391,43 @@ impl Ff<'_, '_> {
                     self.check_tagged_guards(&guards)?;
                     self.write_system_actual(&lvalues, &message)?;
                 }
-                Destination::Property(store) => {
-                    self.eval(&store, None)?;
+                Destination::Properties {
+                    object,
+                    fields,
+                    message,
+                } => {
+                    // Unbox once. The first leaf of an unpacked structure
+                    // occupies the most significant bits of its flat value.
+                    let message = self.hoist(&message)?;
+                    let mut lsb = fields
+                        .iter()
+                        .map(|field| field.width as usize)
+                        .sum::<usize>();
+                    let single = fields.len() == 1;
+                    for field in fields {
+                        let width = field.width as usize;
+                        lsb -= width;
+                        let value = if single {
+                            message.clone()
+                        } else {
+                            Expr::Select {
+                                expr: Box::new(message.clone()),
+                                msb: sv::ir::ConstExpr::Literal((lsb + width - 1).to_string()),
+                                lsb: sv::ir::ConstExpr::Literal(lsb.to_string()),
+                                signed: false,
+                            }
+                        };
+                        self.eval(
+                            &Expr::Call {
+                                callee: sv::ir::Callee::Object(Box::new(sv::ir::ObjectOp::Store(
+                                    field,
+                                ))),
+                                args: vec![Some(object.clone()), Some(value)],
+                                arg_order: Vec::new(),
+                            },
+                            None,
+                        )?;
+                    }
                 }
             }
             self.jump(join);
@@ -432,8 +442,78 @@ enum Destination {
     /// Variables, as an output actual of a system function: the parts, the
     /// message and the guards of tagged members.
     Variable(Box<SystemActual>, sv::ir::Expr, Vec<sv::ir::Expr>),
-    /// The store of the message into a class property.
-    Property(sv::ir::Expr),
+    /// A class property or the leaf properties of an unpacked structure.
+    Properties {
+        object: sv::ir::Expr,
+        fields: Vec<sv::ir::ObjectField>,
+        message: sv::ir::Expr,
+    },
+}
+
+fn unary_object(expr: &sv::ir::Expr) -> Option<(&sv::ir::ObjectOp, &sv::ir::Expr)> {
+    let sv::ir::Expr::Call {
+        callee: sv::ir::Callee::Object(op),
+        args,
+        ..
+    } = expr
+    else {
+        return None;
+    };
+    let [Some(arg)] = args.as_slice() else {
+        return None;
+    };
+    Some((op, arg))
+}
+
+/// The destination to capture before a mailbox request and the value to
+/// assign only when it succeeds.
+fn mailbox_target(message: &sv::ir::Expr, value: sv::ir::Expr) -> (&sv::ir::Expr, sv::ir::Expr) {
+    use sv::ir::{Callee, Expr, ObjectOp};
+    let Some((ObjectOp::Box(record), target)) = unary_object(message) else {
+        return (message, value);
+    };
+    // A container element holds the same immutable record as the mailbox.
+    // Capture the underlying element and copy the record handle directly.
+    if let Some((ObjectOp::Unbox(element_record), element)) = unary_object(target)
+        && record == element_record
+    {
+        return (element, value);
+    }
+    (
+        target,
+        Expr::Call {
+            callee: Callee::Object(Box::new(ObjectOp::Unbox(record.clone()))),
+            args: vec![Some(value)],
+            arg_order: Vec::new(),
+        },
+    )
+}
+
+/// The analyzer represents an unpacked structure property as a concatenation
+/// of reads of its leaves, all through the same receiver.
+fn mailbox_properties(message: &sv::ir::Expr) -> Option<(&sv::ir::Expr, Vec<sv::ir::ObjectField>)> {
+    use sv::ir::{Expr, ObjectOp};
+    fn property(expr: &Expr) -> Option<(&Expr, sv::ir::ObjectField)> {
+        let (ObjectOp::Load(field), object) = unary_object(expr)? else {
+            return None;
+        };
+        Some((object, *field))
+    }
+    let parts = match message {
+        Expr::Concat(parts) => parts.as_slice(),
+        _ => std::slice::from_ref(message),
+    };
+    let (first, rest) = parts.split_first()?;
+    let (object, first) = property(first)?;
+    let mut fields = vec![first];
+    for part in rest {
+        let (receiver, field) = property(part)?;
+        if receiver != object {
+            return None;
+        }
+        fields.push(field);
+    }
+    Some((object, fields))
 }
 
 /// Whether `op` is a method of a process handle, its first argument (IEEE
