@@ -300,7 +300,6 @@ pub(super) struct PredicatedLiveOutPlan {
     pub(super) source: BlockId,
     pub(super) candidate: BlockId,
     pub(super) merge: BlockId,
-    pub(super) facts: Vec<(RegisterId, bool)>,
 }
 
 /// Repair SSA for a value which is available under the same predicate facts
@@ -319,7 +318,7 @@ pub(super) fn repair_predicated_live_outs(eu: &mut ExecutionUnit<RegionedAbsolut
     // chains for every definition/use pair and rejecting the same blocks.
     let mut repair_merges = vec![None; cfg.block_ids.len()];
     for (candidate, merge_slot) in repair_merges.iter_mut().enumerate() {
-        if facts[candidate].is_empty() || cfg.sccs[cfg.scc_for_block[candidate]].cyclic {
+        if facts.len(candidate) == 0 || cfg.sccs[cfg.scc_for_block[candidate]].cyclic {
             continue;
         }
         let Some(merge) = cfg.immediate_postdominator(candidate) else {
@@ -373,17 +372,6 @@ pub(super) fn repair_predicated_live_outs(eu: &mut ExecutionUnit<RegionedAbsolut
         if use_blocks.len() < 2 {
             continue;
         }
-        let mut common_facts = facts[cfg.block_index(use_blocks[0]).unwrap()].clone();
-        common_facts.retain(|fact| {
-            use_blocks
-                .iter()
-                .skip(1)
-                .all(|block| facts[cfg.block_index(*block).unwrap()].contains(fact))
-        });
-        if common_facts.is_empty() {
-            continue;
-        }
-
         let mut candidates = HashSet::default();
         for &use_block in &use_blocks {
             let mut next = nearest_candidate[cfg.block_index(use_block).unwrap()];
@@ -402,11 +390,13 @@ pub(super) fn repair_predicated_live_outs(eu: &mut ExecutionUnit<RegionedAbsolut
         let mut best = None;
         for candidate_index in candidates {
             let candidate = cfg.block_ids[candidate_index];
-            let candidate_facts = &facts[candidate_index];
-            if candidate_facts.is_empty()
-                || candidate_facts
-                    .iter()
-                    .any(|fact| !common_facts.contains(fact) || fact.0 == value)
+            if facts.len(candidate_index) == 0
+                || facts.iter(candidate_index).any(|fact| {
+                    fact.0 == value
+                        || !use_blocks
+                            .iter()
+                            .all(|block| facts.contains(cfg.block_index(*block).unwrap(), fact))
+                })
                 || !cfg.dominates(source, candidate)
                 || cfg.sccs[cfg.scc_for_block[candidate_index]].cyclic
             {
@@ -431,8 +421,8 @@ pub(super) fn repair_predicated_live_outs(eu: &mut ExecutionUnit<RegionedAbsolut
                     return false;
                 }
                 let contradicts = |edge_fact: Option<(RegisterId, bool)>| {
-                    candidate_facts.iter().any(|&(condition, required)| {
-                        facts[predecessor].contains(&(condition, !required))
+                    facts.iter(candidate_index).any(|&(condition, required)| {
+                        facts.contains(predecessor, &(condition, !required))
                             || edge_fact == Some((condition, !required))
                     })
                 };
@@ -451,17 +441,14 @@ pub(super) fn repair_predicated_live_outs(eu: &mut ExecutionUnit<RegionedAbsolut
             }) {
                 continue;
             }
-            if use_blocks.iter().any(|&block| {
-                !cfg.dominates(candidate, block)
-                    && (!cfg.dominates(merge, block)
-                        || candidate_facts
-                            .iter()
-                            .any(|fact| !facts[cfg.block_index(block).unwrap()].contains(fact)))
-            }) {
+            if use_blocks
+                .iter()
+                .any(|&block| !cfg.dominates(candidate, block) && !cfg.dominates(merge, block))
+            {
                 continue;
             }
             let score = (
-                candidate_facts.len(),
+                facts.len(candidate_index),
                 dominator_depth(&cfg, candidate_index),
             );
             if best.as_ref().is_none_or(
@@ -479,7 +466,6 @@ pub(super) fn repair_predicated_live_outs(eu: &mut ExecutionUnit<RegionedAbsolut
                 source,
                 candidate,
                 merge,
-                facts: facts[cfg.block_index(candidate).unwrap()].clone(),
             });
         }
     }
@@ -516,10 +502,9 @@ pub(super) fn repair_predicated_live_outs(eu: &mut ExecutionUnit<RegionedAbsolut
         for &block_id in &cfg.block_ids {
             if cfg.dominates(plan.merge, block_id)
                 && !cfg.dominates(plan.candidate, block_id)
-                && plan
-                    .facts
-                    .iter()
-                    .all(|fact| facts[cfg.block_index(block_id).unwrap()].contains(fact))
+                && facts
+                    .iter(cfg.block_index(plan.candidate).unwrap())
+                    .all(|fact| facts.contains(cfg.block_index(block_id).unwrap(), fact))
             {
                 let block = eu.blocks.get_mut(&block_id).unwrap();
                 for instruction in &mut block.instructions {

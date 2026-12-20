@@ -14,7 +14,7 @@ pub(super) struct IncomingPhiEdge {
     pub(super) predecessor: BlockId,
     pub(super) kind: IncomingEdgeKind,
     pub(super) arguments: Vec<RegisterId>,
-    pub(super) facts: Vec<(RegisterId, bool)>,
+    pub(super) outcome: Option<(RegisterId, bool)>,
 }
 
 /// Remove phi operands which cannot reach any use of that phi result.
@@ -62,7 +62,7 @@ pub(super) fn prune_control_dead_phi_operands(
                         predecessor: predecessor_id,
                         kind: IncomingEdgeKind::Jump,
                         arguments: arguments.clone(),
-                        facts: block_facts[predecessor_index].clone(),
+                        outcome: None,
                     });
                 }
                 SIRTerminator::Branch {
@@ -71,23 +71,19 @@ pub(super) fn prune_control_dead_phi_operands(
                     false_block,
                 } => {
                     if true_block.0 == merge_id {
-                        let mut facts = block_facts[predecessor_index].clone();
-                        facts.push((*cond, true));
                         incoming.push(IncomingPhiEdge {
                             predecessor: predecessor_id,
                             kind: IncomingEdgeKind::True,
                             arguments: true_block.1.clone(),
-                            facts,
+                            outcome: Some((*cond, true)),
                         });
                     }
                     if false_block.0 == merge_id {
-                        let mut facts = block_facts[predecessor_index].clone();
-                        facts.push((*cond, false));
                         incoming.push(IncomingPhiEdge {
                             predecessor: predecessor_id,
                             kind: IncomingEdgeKind::False,
                             arguments: false_block.1.clone(),
-                            facts,
+                            outcome: Some((*cond, false)),
                         });
                     }
                 }
@@ -101,21 +97,21 @@ pub(super) fn prune_control_dead_phi_operands(
         {
             continue;
         }
-        let parameter_indices = merge
-            .params
-            .iter()
-            .enumerate()
-            .map(|(index, &parameter)| (parameter, index))
-            .collect::<HashMap<_, _>>();
-
         for edge in incoming {
-            let known_on_edge = |register: RegisterId| {
-                edge.facts
-                    .iter()
-                    .rev()
-                    .find_map(|&(condition, value)| (condition == register).then_some(value))
-                    .or_else(|| constants.get(&register).copied())
-            };
+            // Intersect the incoming constants with the tests dominating
+            // each use. Either set can be large in a generated scheduler.
+            let known: HashMap<_, _> = merge
+                .params
+                .iter()
+                .copied()
+                .zip(&edge.arguments)
+                .filter_map(|(parameter, &argument)| {
+                    let value = block_facts
+                        .on_edge(edge.predecessor, edge.outcome, argument)
+                        .or_else(|| constants.get(&argument).copied())?;
+                    Some((parameter, value))
+                })
+                .collect();
             for (parameter_index, &parameter) in merge.params.iter().enumerate() {
                 if constants.contains_key(&edge.arguments[parameter_index]) {
                     continue;
@@ -128,15 +124,16 @@ pub(super) fn prune_control_dead_phi_operands(
                     if use_block == merge_id || !cfg.dominates(merge_id, use_block) {
                         return false;
                     }
-                    block_facts[cfg.block_index(use_block).unwrap()].iter().any(
-                        |&(condition, required)| {
-                            let Some(&condition_index) = parameter_indices.get(&condition) else {
-                                return false;
-                            };
-                            known_on_edge(edge.arguments[condition_index])
-                                .is_some_and(|actual| actual != required)
-                        },
-                    )
+                    let at = cfg.block_index(use_block).unwrap();
+                    if block_facts.len(at) < known.len() {
+                        block_facts
+                            .iter(at)
+                            .any(|&(condition, required)| known.get(&condition) == Some(&!required))
+                    } else {
+                        known.iter().any(|(&condition, &value)| {
+                            block_facts.contains(at, &(condition, !value))
+                        })
+                    }
                 });
                 if all_uses_unreachable {
                     replacements.push((edge.predecessor, edge.kind, parameter_index, parameter));
