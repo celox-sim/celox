@@ -572,6 +572,9 @@ impl Ff<'_, '_> {
         items: &[sv::ir::CaseItem],
         default: Option<&[sv::ir::Stmt]>,
     ) -> Result<bool, sv::AnalyzerError> {
+        if let Some(body) = procedural::literal_case(kind, selector, items, default) {
+            return self.exec_block(body);
+        }
         // A label can call a function that assigns to the selector. Keep
         // the original string handle for every comparison in this case.
         let capture_string = kind == sv::ir::CaseKind::Inside
