@@ -14,6 +14,9 @@ use super::*;
 use crate::procedural::{EventEdge, EventItemBase, LoopKind};
 use celox_sv_syntax::{LogicGate, LogicGateInstance, Primitive};
 
+/// Process site for each sequential UDP instance.
+pub(super) const SEQUENTIAL_PROCESS: &str = "user-defined primitive";
+
 /// The UDP that the gate kind `kind` names, if any.
 pub(super) fn primitive<'a>(
     native: &'a celox_sv_syntax::Declarations,

@@ -1,6 +1,7 @@
 //! Scalar module paths with an immediate combinational or edge-triggered driver.
 //! Each input can have its own delay. With default error/reject limits
 //! these drivers have full inertial behavior (30.7).
+mod driver;
 mod edge;
 use super::*;
 use celox_sv_syntax::{DimensionKind, ExprKind, ModulePathCondition, TimingEdge};
@@ -118,7 +119,6 @@ pub(super) fn collect(
                 Ok((source.to_owned(), choices(source, destination, groups)?))
             })
             .collect::<Converted<Vec<_>>>()?;
-        let ticks = Paths::new(paths, destination, sdf_scale);
         let edge_driven = !edges.is_empty()
             && !processes
                 .iter()
@@ -150,23 +150,7 @@ pub(super) fn collect(
         }
         // Hierarchy link directions are established later. A connected port
         // could act as an additional driver of the path destination.
-        if instances
-            .iter()
-            .flat_map(|instance| &instance.port_connections)
-            .any(|c| {
-                let mut connected = false;
-                let mut consider = |expr: &Expr| {
-                    procedural_assigns::reads(expr, &mut |name| connected |= name == destination);
-                };
-                if let Some(actual) = c.actual_expr() {
-                    consider(actual);
-                }
-                if let Some(pattern) = c.bound_pattern() {
-                    pattern.expressions(&mut consider);
-                }
-                connected
-            })
-        {
+        if driver::connected(instances, destination) {
             return Err(unsupported(
                 "module path destination in an instance connection",
             ));
@@ -230,23 +214,21 @@ pub(super) fn collect(
         }
         if edge_driven {
             // prepare checked the events that drive the intermediate.
-            by_driver.insert(index, ticks);
+            by_driver.insert(index, Paths::new(paths, destination, sdf_scale, true));
             continue;
         }
-        let mut dependencies = HashSet::default();
-        procedural_assigns::reads(rhs, &mut |name| {
-            dependencies.insert(name.to_owned());
-        });
-        let mut uncovered = dependencies.is_empty()
-            || dependencies
-                .iter()
-                .any(|name| !sources.contains(name.as_str()));
-        lifetimes::visit_calls(rhs, &mut |_, _| uncovered = true);
-        if uncovered {
-            return Err(unsupported(
-                "module path output driver with inputs outside its declared paths or a function call",
-            ));
-        }
+        let covered = driver::validate(
+            rhs,
+            &sources,
+            &edges,
+            ports,
+            subroutines,
+            initial,
+            ff,
+            processes,
+            instances,
+        )?;
+        let ticks = Paths::new(paths, destination, sdf_scale, covered);
         by_driver.insert(index, ticks);
     }
     Ok(by_driver)
