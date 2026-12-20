@@ -443,6 +443,13 @@ fn unary(op: UnaryOp, value: Expr, signed: bool) -> Expr {
     }
 }
 
+fn known_condition(expr: &Expr) -> Option<bool> {
+    match &expr.op {
+        Op::Const(value, mask) if mask.bits() == 0 => Some(value.bits() != 0),
+        _ => None,
+    }
+}
+
 fn width(expr: &Expression) -> Option<usize> {
     get_expr_width(expr).or_else(|| expr.comptime().r#type.total_width())
 }
@@ -556,6 +563,23 @@ impl Adapter<'_> {
                 }
                 Statement::If(branch) => {
                     let cond = self.condition(&branch.cond, &mut result, active_calls)?;
+                    // Unrolling can make a guarded neighbor access out of
+                    // bounds on the last iteration. Only bind the live arm.
+                    if let Some(take) = known_condition(&cond) {
+                        let body = if take {
+                            &branch.true_side
+                        } else {
+                            &branch.false_side
+                        };
+                        result.extend(self.statements_in(
+                            body,
+                            reset,
+                            active_calls,
+                            in_loop,
+                            completed_case.as_deref_mut(),
+                        )?);
+                        continue;
+                    }
                     Stmt::If(
                         cond,
                         self.statements_in(
@@ -763,7 +787,7 @@ impl Adapter<'_> {
                 {
                     self.numeric_binary(left, *op, right, effects)?
                 }
-                Expression::Binary(left, op, right, _) => {
+                Expression::Binary(left, op, right, _) => 'binary: {
                     let semantics = binary_semantics(
                         *op,
                         width(left)?,
@@ -780,6 +804,16 @@ impl Adapter<'_> {
                     };
                     let mut left =
                         self.value(left, semantics.lhs_context, effects.as_deref_mut())?;
+                    if matches!(base_op, V::LogicAnd | V::LogicOr)
+                        && let Some(truth) = known_condition(&left)
+                        && truth == (base_op == V::LogicOr)
+                    {
+                        break 'binary Expr {
+                            width: 1,
+                            signed: false,
+                            op: Op::Const(u8::from(truth).into(), Default::default()),
+                        };
+                    }
                     let from = effects.as_ref().map_or(0, |e| e.before.len());
                     let right = self.value(right, semantics.rhs_context, effects.as_deref_mut())?;
                     let operation = if matches!(base_op, V::Pow) {
@@ -848,14 +882,22 @@ impl Adapter<'_> {
                         value
                     }
                 }
-                Expression::Ternary(cond, yes, no, _) => {
+                Expression::Ternary(cond, yes, no, _) => 'ternary: {
                     let branches = ValueContext {
                         width: width(yes)?.max(width(no)?).max(context_width.unwrap_or(0)),
                         signed: context.map_or(signed, |c| c.signed),
                     };
                     let cond = self.value(cond, None, effects.as_deref_mut())?;
-                    let from = effects.as_ref().map_or(0, |e| e.before.len());
                     let target = crate::float::type_of(expr);
+                    // Both arms contribute to the type, but only one needs a value.
+                    if let Some(take) = known_condition(&cond) {
+                        let arm = if take { yes } else { no };
+                        break 'ternary Expr {
+                            signed: branches.signed,
+                            ..self.coerce(arm, target, branches, effects)?
+                        };
+                    }
+                    let from = effects.as_ref().map_or(0, |e| e.before.len());
                     let yes = self.coerce(yes, target, branches, effects.as_deref_mut())?;
                     if let Some(effects) = effects.as_deref_mut() {
                         effects.guard(from, &cond, false)?;

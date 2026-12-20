@@ -42,11 +42,9 @@ impl Effects<'_> {
     }
 
     pub fn guard(&mut self, from: usize, cond: &Expr, skip_when: bool) -> Option<()> {
-        if let Op::Const(value, mask) = &cond.op
-            && mask.bits() == 0
-        {
+        if let Some(take) = known_condition(cond) {
             // An unreachable call cannot introduce an output driver.
-            if (value.bits() != 0) == skip_when {
+            if take == skip_when {
                 self.before.truncate(from);
             }
             return Some(());
