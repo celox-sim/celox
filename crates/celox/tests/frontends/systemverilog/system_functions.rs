@@ -221,7 +221,6 @@ fn urandom_initial_extends_signed_seed_values() {
 }
 
 sv_backends! {
-    @direct
     fn urandom_sibling_default_streams_have_independent_state(sim) {
         @setup { let source = r#"
             module Child(input logic clk, output int unsigned value);

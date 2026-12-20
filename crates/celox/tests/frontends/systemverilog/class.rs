@@ -2091,7 +2091,6 @@ sv_backends! {
 }
 
 sv_backends! {
-    @direct
     // Ordinary UNSAT returns zero. A solver error cannot be consumed as
     // zero, including when the masked data alone would give UNSAT (18.3).
     fn randomize_fault_stops_before_the_result_is_used(sim) {

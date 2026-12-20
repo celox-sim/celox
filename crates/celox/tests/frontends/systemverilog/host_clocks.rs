@@ -24,6 +24,25 @@ macro_rules! edge_counts {
     };
 }
 
+fn check_scheduler(stats: celox::SchedulerStats, compiled: Option<bool>) {
+    if let Some(expected) = compiled {
+        assert_eq!(stats.compiled_slots > 0, expected, "{stats:?}");
+    }
+    assert!(
+        stats.compiled_slots > 0 || stats.reference_steps > 0,
+        "{stats:?}"
+    );
+    assert!(stats.checked_steps > 0, "{stats:?}");
+    assert!(stats.unchecked.is_none(), "{stats:?}");
+    assert!(
+        stats
+            .kernels
+            .iter()
+            .all(|kernel| *kernel == celox::KernelSchedule::Compiled),
+        "{stats:?}"
+    );
+}
+
 sv_backends! {
     fn host_clock_wakes_processes_waiting_on_an_input_without_flip_flops(sim) {
         @setup { let source = edge_counters("bit"); }
@@ -71,7 +90,7 @@ sv_backends! {
         assert_eq!(edge_counts!(sim), [3u32, 3, 6].map(BigUint::from));
     }
 
-    fn waited_host_clock_runs_in_the_compiled_scheduler(sim) {
+    fn waited_host_clock_runs_in_the_compiled_scheduler(sim, compiled) {
         @setup { let source = edge_counters("bit"); }
         @build celox::Simulation::from_sv_sources(vec![(source.as_str(), Path::new("waited_compiled.sv"))], "Top")
             .scheduler_mode(celox::SchedulerMode::DifferentialRuns);
@@ -81,14 +100,7 @@ sv_backends! {
         }
         // Rising edges at 1, 5, ..., 37, falling edges at 3, 7, ..., 39.
         assert_eq!(edge_counts!(sim), [10u32, 10, 20].map(BigUint::from));
-        let stats = sim.scheduler_stats();
-        assert!(stats.compiled_slots > 0, "{stats:?}");
-        assert!(stats.checked_steps > 0, "{stats:?}");
-        assert!(stats.unchecked.is_none(), "{stats:?}");
-        assert!(
-            stats.kernels.iter().all(|kernel| *kernel == celox::KernelSchedule::Compiled),
-            "{stats:?}"
-        );
+        check_scheduler(sim.scheduler_stats(), compiled);
     }
 
     fn host_clock_reaches_a_wait_through_port_connections(sim) {
@@ -205,7 +217,7 @@ sv_backends! {
         assert_eq!(sim.get(sim.signal("q")), BigUint::from(2u32));
     }
 
-    fn waited_input_drives_the_reset_computed_from_it(sim) {
+    fn waited_input_drives_the_reset_computed_from_it(sim, compiled) {
         @setup {
             let source = r#"`timescale 1ns/1ns
             module Top(input bit clk, input bit rst_n, output bit [7:0] q, output int released);
@@ -230,14 +242,7 @@ sv_backends! {
             assert_eq!(sim.get(sim.signal("q")), BigUint::from(q), "time {time}");
             assert_eq!(sim.get(sim.signal("released")), BigUint::from(released), "time {time}");
         }
-        let stats = sim.scheduler_stats();
-        assert!(stats.compiled_slots > 0, "{stats:?}");
-        assert!(stats.checked_steps > 0, "{stats:?}");
-        assert!(stats.unchecked.is_none(), "{stats:?}");
-        assert!(
-            stats.kernels.iter().all(|kernel| *kernel == celox::KernelSchedule::Compiled),
-            "{stats:?}"
-        );
+        check_scheduler(sim.scheduler_stats(), compiled);
     }
 
     fn waited_input_clocking_flip_flops_below_keeps_their_edge(sim) {

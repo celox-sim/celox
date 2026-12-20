@@ -5,48 +5,39 @@ use num_bigint::BigUint;
 
 // Each entry is a test written against the Celox API with `@setup` and
 // `@build`; it runs on every backend. scripts/run-vtest.py runs the suite
-// cases.
+// cases. Tests that inspect scheduling may request the expected presence
+// of compiled slots. A tiered run can promote at any scheduler safe point.
 macro_rules! sv_backends {
-    // Exercise the same stimulus and assertions on the direct plan, too.
-    (@direct ($group:ident) $($cases:tt)*) => {
-        sv_backends! { $($cases)* }
-        mod $group {
-            use super::*;
-            sv_backends! { @interpreter $($cases)* }
-        }
-    };
-    (@direct $($cases:tt)*) => {
-        sv_backends! { @direct (interpreter) $($cases)* }
-    };
-    (@interpreter $(
+    ($(
         $(#[$attr:meta])*
-        fn $name:ident($sim:ident) {
+        fn $name:ident($sim:ident $(, $compiled:ident)?) {
             @setup { $($setup:tt)* }
             @build $builder:expr;
             $($body:tt)*
         }
     )*) => {$(
-        $(#[$attr])*
-        #[test]
-        #[allow(unused_mut, unused_variables)]
-        fn $name() {
-            $($setup)*
-            let mut $sim = { $builder }.build_interpreter().unwrap();
-            $($body)*
-        }
-    )*};
-    () => {};
-    (
-        $(#[$attr:meta])*
-        fn $name:ident($sim:ident) {
-            @setup { $($setup:tt)* }
-            @build $builder:expr;
-            $($body:tt)*
-        }
-        $($rest:tt)*
-    ) => {
         mod $name {
             use super::*;
+
+            #[test]
+            $(#[$attr])*
+            #[allow(unused_mut, unused_variables)]
+            fn interpreter() {
+                $($setup)*
+                let mut $sim = { $builder }.build_interpreter().unwrap();
+                $(let $compiled = Some(false);)?
+                $($body)*
+            }
+
+            #[test]
+            $(#[$attr])*
+            #[allow(unused_mut, unused_variables)]
+            fn tiered() {
+                $($setup)*
+                let mut $sim = { $builder }.build_tiered().unwrap();
+                $(let $compiled = None;)?
+                $($body)*
+            }
 
             #[test]
             $(#[$attr])*
@@ -54,6 +45,7 @@ macro_rules! sv_backends {
             fn native() {
                 $($setup)*
                 let mut $sim = { $builder }.build_native().unwrap();
+                $(let $compiled = Some(true);)?
                 $($body)*
             }
 
@@ -63,6 +55,7 @@ macro_rules! sv_backends {
             fn cranelift() {
                 $($setup)*
                 let mut $sim = { $builder }.build_cranelift().unwrap();
+                $(let $compiled = Some(true);)?
                 $($body)*
             }
 
@@ -77,6 +70,7 @@ macro_rules! sv_backends {
                     .parallel_partition(celox::ParallelPartition::Always)
                     .build_native()
                     .unwrap();
+                $(let $compiled = Some(true);)?
                 $($body)*
             }
 
@@ -86,11 +80,11 @@ macro_rules! sv_backends {
             fn wasm() {
                 $($setup)*
                 let mut $sim = { $builder }.build_wasm().unwrap();
+                $(let $compiled = Some(true);)?
                 $($body)*
             }
         }
-        sv_backends! { $($rest)* }
-    };
+    )*};
 }
 
 #[path = "frontends/systemverilog/always_comb.rs"]

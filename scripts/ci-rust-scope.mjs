@@ -25,6 +25,8 @@ export const VARIANTS = Object.freeze([
   "cranelift_parallel",
   "wasm",
   "interp",
+  "interpreter",
+  "tiered",
   "veryl",
   "sv",
 ]);
@@ -37,6 +39,8 @@ export const VTEST_VARIANTS = Object.freeze({
   cranelift_parallel: ["cranelift-parallel"],
   wasm: ["wasm"],
   interp: ["interp"],
+  interpreter: ["interpreter"],
+  tiered: ["tiered"],
   veryl: ["veryl"],
   sv: ["sv"],
 });
@@ -44,7 +48,8 @@ export const VTEST_VARIANTS = Object.freeze({
 // not generated per variant: they run whenever the suite runs on Celox.
 export const VTEST_UNNARROWED = Object.freeze(["native-baseline", "native-image", "interpreter", "hotspot"]);
 
-const NATIVE = Object.freeze({ variants: ["native", "native_parallel"] });
+// A tiered run can adopt code produced by either host compiler.
+const NATIVE = Object.freeze({ variants: ["native", "native_parallel", "tiered"] });
 const SV = Object.freeze({ variants: ["sv"], binaries: ["systemverilog"] });
 
 // A crate that only one backend or frontend of celox uses: a change to it
@@ -56,7 +61,7 @@ export const VARIANT_CRATES = new Map([
   ["celox-backend-arm64", NATIVE],
   [
     "celox-backend-cranelift",
-    { variants: ["cranelift", "cranelift_parallel"] },
+    { variants: ["cranelift", "cranelift_parallel", "tiered"] },
   ],
   ["celox-backend-wasm", { variants: ["wasm"] }],
   ["celox-frontend-sv", SV],
