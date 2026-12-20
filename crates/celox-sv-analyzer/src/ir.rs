@@ -3781,6 +3781,7 @@ pub struct DpiArgument {
     name: String,
     r#type: DpiType,
     pub(crate) has_default: bool,
+    pub(crate) packed_bounds: Vec<(i128, i128)>,
     /// The SV element type, before conversion to the C representation.
     pub(crate) element: Option<Box<ast::Type>>,
     pub(crate) structure: Option<std::sync::Arc<DpiStructure>>,
@@ -3794,15 +3795,12 @@ impl DpiArgument {
         Self::with_direction(name, r#type, DpiDirection::Input)
     }
 
-    pub(crate) fn output(name: String, r#type: DpiType) -> Self {
-        Self::with_direction(name, r#type, DpiDirection::Output)
-    }
-
     pub(crate) fn with_direction(name: String, r#type: DpiType, direction: DpiDirection) -> Self {
         Self {
             name,
             r#type,
             has_default: false,
+            packed_bounds: Vec::new(),
             element: None,
             structure: None,
             direction,
@@ -3951,6 +3949,27 @@ impl DpiImport {
 
     pub fn arguments(&self) -> &[DpiArgument] {
         &self.arguments
+    }
+
+    /// Linkage compares SV types before the C ABI erases array bounds,
+    /// signedness and context. Formal names and defaults are local (35.5.4).
+    pub fn same_prototype(&self, other: &Self) -> bool {
+        self.pure == other.pure
+            && self.context == other.context
+            && self.return_type == other.return_type
+            && self.arguments.len() == other.arguments.len()
+            && self.arguments.iter().zip(&other.arguments).all(|(a, b)| {
+                a.r#type == b.r#type
+                    && a.direction == b.direction
+                    && a.open_packed == b.open_packed
+                    && a.dimensions == b.dimensions
+                    && a.packed_bounds == b.packed_bounds
+                    && a.structure == b.structure
+            })
+    }
+
+    pub fn packed_bounds(&self) -> impl Iterator<Item = &[(i128, i128)]> {
+        self.arguments.iter().map(|a| a.packed_bounds.as_slice())
     }
 
     /// Whether a call passes a pointer: an `output` or `inout` argument, a
