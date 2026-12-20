@@ -163,6 +163,12 @@ pub fn parse_source(
     Ok(crate::source_tree::parse_source(code, path)?.into_declarations())
 }
 
+/// Check the grammar of a compilation unit before binding names, applying
+/// bind directives or expanding let declarations and checker instances.
+pub fn check_syntax(code: &str, path: &Path) -> Result<(), AnalyzerError> {
+    celox_sv_syntax::Declarations::parse_syntax(code, path).map_err(crate::source_tree::parse_error)
+}
+
 /// Parse compilation units of one design including cross-file bind targets,
 /// without elaborating module interfaces or package bodies.
 pub fn parse_units(

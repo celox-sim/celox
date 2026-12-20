@@ -269,8 +269,8 @@ fn one_unit(
     source_tree(declarations, path)
 }
 
-/// The validated tree of a parsed source.
-fn parse_error(error: celox_sv_syntax::ParseError) -> AnalyzerError {
+/// Preserve the distinction between malformed and unsupported syntax.
+pub(crate) fn parse_error(error: celox_sv_syntax::ParseError) -> AnalyzerError {
     match error.kind {
         celox_sv_syntax::ParseErrorKind::MalformedHeader => AnalyzerError::Parse(error.to_string()),
         celox_sv_syntax::ParseErrorKind::UnsupportedSyntax => {
