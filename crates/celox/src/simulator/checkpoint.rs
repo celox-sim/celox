@@ -5,10 +5,9 @@
 //! stable region, and the sparse, triggered-bit and scratch regions are
 //! cleared before control returns to the host. A checkpoint therefore copies
 //! only the stable region, which is laid out identically in every tier of a
-//! tiered simulation, together with the heap its handle slots refer to. The
-//! state header in front of it holds host pointers and is never copied.
-
-use celox_state_layout::STATE_HEADER_SIZE;
+//! tiered simulation, together with the heap its handle slots refer to. Neither
+//! the header with host pointers nor any private workspace before the
+//! stable objects is part of a checkpoint.
 
 use super::host::Simulator;
 use crate::backend::SimBackend;
@@ -93,7 +92,7 @@ impl std::fmt::Debug for StateImage {
 }
 
 fn state_range<B: SimBackend>(backend: &B) -> std::ops::Range<usize> {
-    STATE_HEADER_SIZE..backend.layout().total_size
+    backend.layout().stable_data_range()
 }
 
 /// Saved state of a [`Simulator`], created by [`Simulator::checkpoint`].

@@ -121,8 +121,8 @@ pub(crate) fn runtime_layout(
 
 /// Run a settle through `run` and cross-check it ([`SettleLayout::check`]):
 /// run it again from the same state with every partition flagged, and panic
-/// at the first byte of design state (below `state_end`) the two runs leave
-/// differently. The state continues from the first run.
+/// at the first stable byte the two runs leave differently. The state
+/// continues from the first run, including its trace notifications.
 // The backends that cross-check: native and Cranelift.
 #[cfg(any(
     feature = "cranelift",
@@ -138,11 +138,11 @@ pub(crate) fn runtime_layout(
 #[cold]
 pub(crate) fn run_checked<B, E>(
     backend: &mut B,
-    settle: &SettleLayout,
-    state_end: usize,
+    layout: &crate::backend::MemoryLayout,
     memory: impl Fn(&mut B) -> &mut [u8],
     mut run: impl FnMut(&mut B) -> Result<(), E>,
 ) -> Result<(), E> {
+    let settle = layout.settle.as_ref().expect("checked settle");
     let flags = settle.flags();
     let before = memory(backend).to_vec();
     run(backend)?;
@@ -152,7 +152,8 @@ pub(crate) fn run_checked<B, E>(
     state[flags.start..flags.start + settle.partitions].fill(1);
     run(backend)?;
     let full = memory(backend);
-    if let Some(offset) = (celox_state_layout::STATE_HEADER_SIZE..state_end)
+    if let Some(offset) = layout
+        .stable_data_range()
         .find(|offset| full[*offset] != partial[*offset] && !flags.contains(offset))
     {
         let object = settle

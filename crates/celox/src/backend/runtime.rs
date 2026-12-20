@@ -907,8 +907,7 @@ impl JitBackend {
             let shared = Arc::clone(&self.shared);
             return crate::settle::run_checked(
                 self,
-                shared.layout.settle.as_ref().expect("checked settle"),
-                shared.layout.total_size,
+                &shared.layout,
                 |backend| backend.memory.as_mut_bytes(),
                 |backend| backend.run_sim_func(comb_func),
             );

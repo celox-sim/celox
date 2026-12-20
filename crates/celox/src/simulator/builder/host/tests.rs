@@ -3476,6 +3476,83 @@ fn waited_inputs_other_events_derive_from_take_no_clock_slot() {
     assert_eq!(derived, [""; 0]);
 }
 
+#[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
+#[test]
+fn native_scheduler_locates_workspace_before_large_memories() {
+    let source = r#"
+        module Top;
+            bit clk = 0;
+            logic [31:0] ram1 [0:15];
+            logic [31:0] ram2 [0:15];
+            logic [3:0] index = 9;
+            logic [31:0] value = 1;
+            always #1 clk = !clk;
+            always_ff @(posedge clk) begin
+                index <= index + 1;
+                value <= ram1[index] + ram2[index];
+            end
+            initial begin
+                $dumpvars(0, Top.value);
+                #3 $display("%h", value);
+                $finish;
+            end
+        endmodule
+    "#;
+    let mut builder =
+        crate::Simulation::from_sv_sources(vec![(source, std::path::Path::new("large.sv"))], "Top")
+            .four_state(true)
+            .emit_triggers();
+    builder.native_file_calls = true;
+    let (program, _, options, ..) = builder
+        .into_laid_out_program(crate::MemoryLayoutMode::ElementStrided, true, true)
+        .unwrap();
+    // Use the production planner with a small displacement window.
+    // The payload alone fits, the payload plus scratch does not.
+    let inputs = crate::ir::OptimizedSir::new(program.sir, program.runtime, Default::default());
+    let mut layout = crate::backend::MemoryLayout::build_with_bounded_scratch(
+        &inputs,
+        true,
+        crate::MemoryLayoutMode::Packed,
+        4096,
+        4096 + celox_state_layout::STATE_HEADER_SIZE,
+        true,
+    );
+    layout.settle = crate::settle::layout(&inputs, &layout);
+    let mut bounded = crate::ir::LaidOutProgram::from_layout(inputs.sir, inputs.runtime, layout);
+    bounded.scheduler_callees = program.scheduler_callees;
+    bounded.scheduler_callee_roles = program.scheduler_callee_roles;
+    bounded.settle_instrumented = program.settle_instrumented;
+    let program = bounded;
+    let layout = program.layout();
+    assert!(!layout.working_offsets.is_empty());
+    assert!(layout.trace.is_some());
+    assert!(layout.embedded_scratch().is_some());
+    let image = crate::backend::native::NativeBackend::compile_image(&program, &options).unwrap();
+    let bytes = image.to_container_bytes().unwrap();
+    let loaded = crate::NativeProgramImage::from_container_bytes(&bytes).unwrap();
+    assert_eq!(loaded.layout().total_size, layout.total_size);
+    assert_eq!(
+        loaded.layout().embedded_scratch(),
+        layout.embedded_scratch()
+    );
+
+    // Replaying a skipped partition can touch a trace flag in the prefix
+    // without changing a single signal. Only the partial run's notifications
+    // should survive the cross-check.
+    let mut checked = layout.clone();
+    let flag = checked.stable_data_range().start;
+    let trace = checked.trace.as_ref().unwrap().flags_offset;
+    assert!(trace < flag);
+    checked.settle = Some(celox_state_layout::SettleLayout::new(flag, 1, Vec::new()));
+    let mut memory = vec![0u8; checked.merged_total_size];
+    crate::settle::run_checked(&mut memory, &checked, Vec::as_mut_slice, |bytes| {
+        bytes[trace] = bytes[flag];
+        Ok::<_, ()>(())
+    })
+    .unwrap();
+    assert_eq!(memory[trace], 0);
+}
+
 /// A native image's compiled scheduler calls its larger bodies as callees
 /// (`SirPass::SchedulerCallees`), so its own unit holds less than the
 /// bodies; without the pass it inlines them all.

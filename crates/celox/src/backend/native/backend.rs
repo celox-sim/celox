@@ -1411,8 +1411,7 @@ impl NativeBackend {
             let compiled = Arc::clone(&self.compiled);
             return crate::settle::run_checked(
                 self,
-                compiled.layout.settle.as_ref().expect("checked settle"),
-                compiled.layout.total_size,
+                &compiled.layout,
                 |backend| backend.memory.as_mut_bytes(),
                 |backend| backend.call_func_measured(func),
             );

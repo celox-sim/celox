@@ -219,7 +219,7 @@ pub(super) fn compile_lane_kernels(
         .collect::<Vec<_>>();
     // Lane 0 shares the ordinary arena. Every later lane starts after the
     // largest arena used by any lower lane.
-    let mut arena_floor = semantic_size;
+    let mut arena_floor = layout.embedded_scratch().map_or(semantic_size, |r| r.start);
     for lane in 0..lanes {
         let jobs = planned
             .iter()
@@ -271,7 +271,7 @@ pub(super) fn compile_lane_kernels(
         )?;
         let lane_end = compiled
             .iter()
-            .map(|(function, _)| function.required_state_size)
+            .map(|(function, _)| function.arena_end)
             .max()
             .unwrap_or(arena_floor);
         arena_floor = arena_floor

@@ -248,7 +248,7 @@ pub struct MemoryLayout<A> {
     /// Whether each state object has a four-state source type.
     pub is_4states: LayeredMap<A, bool>,
     pub unpacked_arrays: HashMap<A, UnpackedArrayLayout>,
-    /// Stable region size in bytes.
+    /// Exclusive end of the stable objects, including any prefix.
     pub total_size: usize,
 
     /// Working region offsets. Includes only actually-used state objects.
@@ -412,12 +412,13 @@ where
     where
         S: LayoutSource<A>,
     {
-        Self::build_regions(source.layout_input(mode), mode, four_state, |_| None)
+        Self::build_regions(source.layout_input(mode), mode, four_state, false, |_| None)
     }
 
-    /// Reserve scratch after the header only when appending it to the
-    /// image would put it outside the backend's addressable range. Small
-    /// layouts keep the usual deferred allocation and unchanged offsets.
+    /// Keep the backend's scratch and all fixed-address working regions
+    /// close to the header when placing them after the stable objects
+    /// would put them out of range. Large indexed RAMs can then extend
+    /// beyond the displacement window. Small layouts keep their offsets.
     pub fn build_with_bounded_scratch<S: LayoutSource<A>>(
         source: &S,
         four_state: bool,
@@ -427,10 +428,11 @@ where
         record_waveforms: bool,
     ) -> Self {
         let assemble = |reserve: bool| {
-            let mut layout = Self::build_regions(
+            Self::build_regions(
                 source.layout_input(mode),
                 mode,
                 four_state,
+                record_waveforms,
                 |stable_bytes| {
                     // Avoid building twice when the stable objects already
                     // exceed the reach of a native memory operand.
@@ -445,11 +447,7 @@ where
                     );
                     Some(start..end)
                 },
-            );
-            if record_waveforms {
-                layout.enable_trace();
-            }
-            layout
+            )
         };
         let layout = assemble(false);
         if bytes == 0
@@ -468,6 +466,7 @@ where
         input: LayoutInput<A>,
         mode: MemoryLayoutMode,
         four_state: bool,
+        record_waveforms: bool,
         reservation: impl FnOnce(usize) -> Option<std::ops::Range<usize>>,
     ) -> Self {
         let LayoutInput {
@@ -508,7 +507,8 @@ where
             })
             .collect::<Vec<_>>();
         sort_layout_objects(&mut stable_objects, &access_rank);
-        if stable_bytes > i32::MAX as usize {
+        let prefix = reservation(stable_bytes);
+        if stable_bytes > i32::MAX as usize || prefix.is_some() {
             // A single RAM can otherwise push even one-bit controls out
             // of reach of signed machine displacements. Keep access order
             // among small homes and move the largest planes to the end.
@@ -540,7 +540,6 @@ where
                 .unwrap_or(0)
                 * 8;
 
-        let prefix = reservation(stable_bytes);
         let current_offset = place_region(
             stable_objects,
             &lane_writers.stable,
@@ -623,7 +622,14 @@ where
         } else {
             LANE_SEGMENT_ALIGN
         };
-        let working_base_offset = align_up(current_offset, region_alignment);
+        // Ordinarily the stable region precedes the working regions.
+        // With a prefix reservation, put the working regions right after
+        // scratch. Once their exact sizes are known, shift the stable
+        // region as a whole to preserve placement and lane alignment.
+        let working_base_offset = align_up(
+            prefix.as_ref().map_or(current_offset, |r| r.end),
+            region_alignment,
+        );
         let sparse_base_offset = align_up(working_base_offset + working_size, region_alignment);
         let mut sparse_metadata_offset = align_up(sparse_base_offset + sparse_size, 8);
         let mut sparse_layouts = HashMap::default();
@@ -692,7 +698,29 @@ where
         };
         let runtime_event_buffer_size =
             RUNTIME_EVENT_HEADER_SIZE + RUNTIME_EVENT_CAPACITY * runtime_event_slot_size;
-        let merged_total_size = scratch_base_offset;
+        let mut stable_end = current_offset;
+        let mut merged_total_size = scratch_base_offset;
+        if let Some(reserved) = &prefix {
+            let metadata_len = scratch_base_offset - reserved.end;
+            let mut shift = align_up(metadata_len, region_alignment);
+            if record_waveforms {
+                // Activity is indexed by physical home. Including the table
+                // before the stable region can add groups at its far end.
+                loop {
+                    let trace_bytes = TraceLayout::size(current_offset + shift);
+                    let next = align_up(metadata_len + trace_bytes, region_alignment);
+                    if next == shift {
+                        break;
+                    }
+                    shift = next;
+                }
+            }
+            for offset in offsets.values_mut() {
+                *offset += shift;
+            }
+            stable_end += shift;
+            merged_total_size = align_up(stable_end, 8);
+        }
 
         let mut address_aliases = requirements.state_aliases.into_iter().collect::<Vec<_>>();
         address_aliases.sort_unstable();
@@ -713,7 +741,7 @@ where
             }
         }
 
-        Self {
+        let mut layout = Self {
             trace: None,
             settle: None,
             four_state,
@@ -722,7 +750,7 @@ where
             widths: widths.into(),
             is_4states: is_4states.into(),
             unpacked_arrays,
-            total_size: current_offset,
+            total_size: stable_end,
             working_offsets,
             working_base_offset,
             sparse_offsets,
@@ -740,7 +768,11 @@ where
             runtime_event_buffer_size,
             runtime_event_site_layouts,
             call_stack,
+        };
+        if record_waveforms {
+            layout.install_trace(scratch_base_offset);
         }
+        layout
     }
 
     /// A bounded reservation before stable objects, if requested at layout
@@ -748,6 +780,21 @@ where
     pub fn embedded_scratch(&self) -> Option<std::ops::Range<usize>> {
         (self.scratch_size != 0 && self.scratch_base_offset < self.total_size)
             .then(|| self.scratch_base_offset..self.scratch_base_offset + self.scratch_size)
+    }
+
+    /// Contiguous range containing stable state only. A large image
+    /// can have a prefix of private working storage before those objects.
+    pub fn stable_data_range(&self) -> std::ops::Range<usize> {
+        let start = if self.embedded_scratch().is_some() {
+            self.offsets
+                .iter()
+                .map(|(_, &offset)| offset)
+                .min()
+                .unwrap_or(self.total_size)
+        } else {
+            STATE_HEADER_SIZE
+        };
+        start..self.total_size
     }
 
     /// Set the backend's scratch budget without moving semantic addresses.
@@ -775,6 +822,10 @@ where
             embedded || self.scratch_size == 0,
             "trace must be enabled before backend planning"
         );
+        self.install_trace(self.merged_total_size);
+    }
+
+    fn install_trace(&mut self, start: usize) {
         let homes = self
             .offsets
             .iter()
@@ -783,9 +834,9 @@ where
                 (offset, offset + self.plane_size(address) * planes)
             })
             .collect();
-        let trace = TraceLayout::new(self.merged_total_size, self.total_size, homes);
-        self.merged_total_size = align_up(trace.end_offset(), 8);
-        if !embedded {
+        let trace = TraceLayout::new(start, self.total_size, homes);
+        self.merged_total_size = self.merged_total_size.max(align_up(trace.end_offset(), 8));
+        if self.embedded_scratch().is_none() {
             self.scratch_base_offset = self.merged_total_size;
         }
         self.trace = Some(trace);
@@ -1208,6 +1259,76 @@ mod tests {
         assert!(small.embedded_scratch().is_none());
         assert_eq!(small.scratch_size, 0);
         assert_eq!(small.total_size, compact.total_size);
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn bounded_scratch_keeps_fixed_regions_before_large_indexed_storage() {
+        struct Source;
+        impl LayoutSource<u32> for Source {
+            fn layout_input(&self, _mode: MemoryLayoutMode) -> LayoutInput<u32> {
+                let mut lane_writers = LaneWriters::default();
+                lane_writers.working.insert(3, 1);
+                lane_writers.sparse.insert(4, 2);
+                LayoutInput {
+                    state_objects: [(1, 8usize << 29), (2, 8usize << 29), (3, 32), (4, 1024)]
+                        .into_iter()
+                        .map(|(address, width)| StateObjectLayout {
+                            address,
+                            width,
+                            is_4state: true,
+                        })
+                        .collect(),
+                    working_addresses: vec![3],
+                    sparse_addresses: vec![4],
+                    unpacked_arrays: HashMap::default(),
+                    requirements: LayoutRequirements::default(),
+                    ff_referenced_addresses: HashSet::default(),
+                    num_events: 77,
+                    runtime_event_sites: Vec::new(),
+                    lane_writers,
+                    access_rank: Default::default(),
+                    call_stack: Some(4096),
+                }
+            }
+        }
+        for trace in [false, true] {
+            let l = MemoryLayout::build_with_bounded_scratch(
+                &Source,
+                true,
+                MemoryLayoutMode::ElementStrided,
+                1 << 20,
+                i32::MAX as usize,
+                trace,
+            );
+            let stable = l.stable_data_range();
+            let scratch = l.embedded_scratch().unwrap();
+            let stack = l.call_stack.unwrap();
+            let sparse = &l.sparse_layouts[&4];
+            assert!(stable.end > i32::MAX as usize && stable.end <= l.merged_total_size);
+            assert!(scratch.end <= l.working_base_offset);
+            assert_eq!(l.working_base_offset % LANE_SEGMENT_ALIGN, 0);
+            assert_eq!(l.sparse_base_offset % LANE_SEGMENT_ALIGN, 0);
+            assert!(l.working_base_offset + l.working_offsets[&3] + 8 <= l.sparse_base_offset);
+            assert!(l.sparse_base_offset + l.sparse_offsets[&4] + 256 <= sparse.dirty_words_offset);
+            assert!(sparse.summary_words_offset + 8 <= l.sparse_active_bits_offset);
+            assert!(l.sparse_active_bits_offset + 8 <= l.triggered_bits_offset);
+            assert!(l.triggered_bits_offset + l.triggered_bits_total_size <= stack.depth_offset);
+            let metadata_end = stack.base_offset + stack.size + CALL_STACK_GUARD;
+            assert!(metadata_end <= stable.start);
+            assert!(stable.start < i32::MAX as usize);
+            assert_eq!(l.trace.is_some(), trace);
+            if let Some(activity) = &l.trace {
+                assert!(activity.validate(l.total_size, metadata_end, stable.start));
+                assert!(activity.end_offset() <= stable.start);
+            }
+            for (&addr, &home) in l.offsets.iter() {
+                let plane = l.plane_size(&addr);
+                assert!(stable.contains(&home));
+                assert!(home + plane <= i32::MAX as usize);
+                assert!(home + 2 * plane <= stable.end);
+            }
+        }
     }
 
     #[test]
