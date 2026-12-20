@@ -8,3 +8,5 @@ rev 1 (initial) 2026-12-20 05:29 UTC
 Handle the declared clocked histories from #6498 separately from procedure-allocated histories.
 
 Transfer clocked and combinational random sequences through their original process identities, keep timed level lists as event waits, and compare advancing outputs on both sides of the switch. Refresh the base for the merged SV analyzer fixes.
+
+Refresh the native scheduler stack on the merged activation guards and Aplite 0.2.1 release.
