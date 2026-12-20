@@ -1,0 +1,1 @@
+Match SDF part-selects to the bit tables within their range, with a regression for a vector parallel path.
