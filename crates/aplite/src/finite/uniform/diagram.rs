@@ -32,10 +32,11 @@ pub(super) struct Wire {
 
 pub(super) struct Circuit {
     gates: Vec<Option<[Lit; 3]>>,
+    fixed: Vec<i8>,
 }
 
 impl Circuit {
-    pub(super) fn new(blast: &Blast, b: &mut Budget) -> Res<Self> {
+    pub(super) fn new(blast: &mut Blast, root: Lit, b: &mut Budget) -> Res<Self> {
         b.tick(blast.vars as u64)?;
         let mut gates = vec![None; blast.vars + 1];
         for (&(op, x, y), &z) in &blast.gates {
@@ -50,7 +51,8 @@ impl Circuit {
             b.tick(1)?;
             gates[z as usize] = Some([g, x, y]);
         }
-        Ok(Self { gates })
+        let fixed = probe::fixed_inputs(blast, root, b)?;
+        Ok(Self { gates, fixed })
     }
 
     // Interleaving independent operands multiplies the states needed to
@@ -274,7 +276,11 @@ impl Builder {
         ids[TRUE as usize] = Some(YES);
         for (level, &Wire { lit, .. }) in order.iter().enumerate() {
             if uses[lit as usize] > 0 {
-                ids[lit as usize] = Some(self.branch(level, NO, YES, b)?);
+                ids[lit as usize] = Some(match circuit.fixed.get(lit as usize) {
+                    Some(1) => YES,
+                    Some(-1) => NO,
+                    _ => self.branch(level, NO, YES, b)?,
+                });
             }
         }
         let limit = b.limits.max_terms;
@@ -312,7 +318,22 @@ impl Builder {
                     .min(self.unique.len().saturating_add(sift_at));
             }
         }
-        self.literal(&ids, root, b)
+        let root = self.literal(&ids, root, b)?;
+        if circuit.fixed.is_empty() {
+            return Ok(root);
+        }
+        // Reassert the substituted literals in the final variable order.
+        // Both counted inputs and hidden witnesses must keep these values.
+        let mut units = YES;
+        for (level, wire) in order.iter().enumerate().rev() {
+            b.tick(1)?;
+            units = match circuit.fixed[wire.lit as usize] {
+                1 => self.branch(level, NO, units, b)?,
+                -1 => self.branch(level, units, NO, b)?,
+                _ => units,
+            };
+        }
+        self.ite([root, units, NO], b)
     }
 
     // Reclaim intermediate functions, e.g. the partial sums used in
