@@ -276,6 +276,9 @@ pub(crate) fn instrument_ff_units(program: &mut LaidOutProgram, wide_commits: bo
         {
             merge_straight_units(units);
             merge_guarded_publications(units);
+            for block in units.iter_mut().flat_map(|unit| unit.blocks.values_mut()) {
+                order_publications(layout, &mut block.instructions);
+            }
         }
     }
     let mut stats = WideStats::default();
@@ -524,6 +527,30 @@ pub(crate) struct CommitRange {
     pub(crate) width: usize,
 }
 
+/// A whole sparse commit drains one array's dirty elements. Its stable
+/// storage may use strides, so use the layout's physical extent.
+pub(crate) fn sparse_destination(
+    layout: &crate::backend::MemoryLayout,
+    instruction: &SIRInstruction<RegionedAbsoluteAddr>,
+) -> Option<std::ops::Range<usize>> {
+    let SIRInstruction::Commit(src, dst, SIROffset::Static(0), width, triggers) = instruction
+    else {
+        return None;
+    };
+    let addr = dst.absolute_addr();
+    if src.region != celox_design::SPARSE_WORKING_REGION
+        || dst.region != STABLE_REGION
+        || src.absolute_addr() != addr
+        || !triggers.is_empty()
+        || !layout.sparse_offsets.contains_key(&addr)
+        || layout.widths.get(&addr) != Some(width)
+    {
+        return None;
+    }
+    let start = layout.offsets[&addr];
+    Some(start..start + layout.plane_size(&addr))
+}
+
 impl CommitRange {
     pub(crate) fn of(
         layout: &crate::backend::MemoryLayout,
@@ -556,6 +583,39 @@ impl CommitRange {
 
     pub(crate) fn bytes(&self) -> usize {
         celox_state_layout::get_byte_size(self.width)
+    }
+}
+
+/// An uninterrupted sequence of full, triggerless copies reads the working
+/// region and writes the stable region. Reorder only disjoint destinations.
+/// Leave sparse arrays together after the dense registers so an array
+/// publication cannot break an otherwise contiguous word.
+fn order_publications(
+    layout: &crate::backend::MemoryLayout,
+    instructions: &mut [SIRInstruction<RegionedAbsoluteAddr>],
+) {
+    let extent = |inst: &SIRInstruction<RegionedAbsoluteAddr>| {
+        if let Some(copy) = CommitRange::of(layout, inst) {
+            Some((false, copy.stable..copy.stable + copy.bytes()))
+        } else {
+            sparse_destination(layout, inst).map(|range| (true, range))
+        }
+    };
+    for run in instructions.chunk_by_mut(|a, b| extent(a).is_some() && extent(b).is_some()) {
+        if run.len() < 2 {
+            continue;
+        }
+        let mut destinations: Vec<_> = run
+            .iter()
+            .filter_map(extent)
+            .map(|(_, range)| range)
+            .collect();
+        destinations.sort_unstable_by_key(|r| r.start);
+        if destinations.windows(2).all(|p| p[0].end <= p[1].start) {
+            run.sort_by_cached_key(|inst| {
+                extent(inst).map(|(sparse, range)| (sparse, range.start))
+            });
+        }
     }
 }
 
@@ -2150,12 +2210,8 @@ mod tests {
         assert_eq!(marked(SIROffset::Dynamic(RegisterId(1)), 1), [0, 1, 2]);
     }
 
-    /// A commit that follows a wide run is not one of the run's shadows:
-    /// the compiled scheduler keeps it, also when no partition reads the
-    /// run's registers, so that nothing but the shadows separates the two.
     #[cfg(feature = "host-runtime")]
-    #[test]
-    fn a_commit_after_a_wide_run_is_not_a_shadow() {
+    fn register_bank() -> (LaidOutProgram, [AbsoluteAddr; 3], AbsoluteAddr) {
         let source = "module Top (clk: input clock, rst: input reset, d: input logic<8>, y: output logic<8>) {
             var a: logic<8>;
             var b: logic<8>;
@@ -2191,6 +2247,59 @@ mod tests {
         let registers = ["a", "b", "c"].map(|name| program.get_addr(&[], &[name]).unwrap());
         let flags = program.get_addr(&[], &["d"]).unwrap();
         let program = program.into_laid_out(false);
+        (program, registers, flags)
+    }
+
+    #[cfg(feature = "host-runtime")]
+    fn commit(address: AbsoluteAddr, width: usize) -> SIRInstruction<RegionedAbsoluteAddr> {
+        SIRInstruction::Commit(
+            RegionedAbsoluteAddr::from_absolute_addr(WORKING_REGION, address),
+            RegionedAbsoluteAddr::from_absolute_addr(STABLE_REGION, address),
+            SIROffset::Static(0),
+            width,
+            Vec::new(),
+        )
+    }
+
+    #[cfg(feature = "host-runtime")]
+    #[test]
+    fn only_disjoint_whole_publications_reorder() {
+        let (program, mut registers, _) = register_bank();
+        let layout = program.layout();
+        registers.sort_by_key(|addr| layout.offsets[addr]);
+        let [a, b, c] = registers;
+        let mut independent = [
+            commit(b, 8),
+            commit(a, 8),
+            commit(b, 4),
+            commit(c, 8),
+            commit(a, 8),
+        ];
+        order_publications(layout, &mut independent);
+        assert_eq!(
+            independent,
+            [
+                commit(a, 8),
+                commit(b, 8),
+                commit(b, 4),
+                commit(a, 8),
+                commit(c, 8)
+            ]
+        );
+
+        let mut overlapping = [commit(b, 8), commit(a, 8), commit(b, 8)];
+        let original = overlapping.clone();
+        order_publications(layout, &mut overlapping);
+        assert_eq!(overlapping, original);
+    }
+
+    /// A commit that follows a wide run is not one of the run's shadows:
+    /// the compiled scheduler keeps it, also when no partition reads the
+    /// run's registers, so that nothing but the shadows separates the two.
+    #[cfg(feature = "host-runtime")]
+    #[test]
+    fn a_commit_after_a_wide_run_is_not_a_shadow() {
+        let (program, registers, flags) = register_bank();
         let layout = program.layout();
         // No partition reads anything: the run's words have no test.
         let settle = SettleLayout::new(layout.offsets[&flags], 1, Vec::new());
@@ -2205,15 +2314,6 @@ mod tests {
             homes: Vec::new(),
         };
         marker.collect_homes();
-        let commit = |address: AbsoluteAddr, width: usize| {
-            SIRInstruction::Commit(
-                RegionedAbsoluteAddr::from_absolute_addr(WORKING_REGION, address),
-                RegionedAbsoluteAddr::from_absolute_addr(STABLE_REGION, address),
-                SIROffset::Static(0),
-                width,
-                Vec::new(),
-            )
-        };
         let is_commit = |instruction: &&SIRInstruction<RegionedAbsoluteAddr>| {
             matches!(instruction, SIRInstruction::Commit(..))
         };

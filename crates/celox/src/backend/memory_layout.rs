@@ -44,9 +44,11 @@ impl LayoutSource<AbsoluteAddr> for OptimizedSir {
             })
             .collect();
 
+        let working = self.collect_working_region_addrs();
+        let access_rank = self.access_rank(&working);
         LayoutInput {
             state_objects,
-            working_addresses: self.collect_working_region_addrs().into_iter().collect(),
+            working_addresses: working.into_iter().collect(),
             sparse_addresses: self
                 .collect_sparse_working_region_addrs()
                 .into_iter()
@@ -57,7 +59,7 @@ impl LayoutSource<AbsoluteAddr> for OptimizedSir {
             num_events: self.num_events(),
             runtime_event_sites: self.runtime_schema.runtime_event_sites.clone(),
             lane_writers: self.lane_writers(),
-            access_rank: self.access_rank(),
+            access_rank,
             // Only a program that calls functions gets a stack: any other
             // keeps the layout, and so the generated code, it had before
             // calls existed.

@@ -2149,7 +2149,10 @@ impl OptimizedSir {
     /// follow, which ranks homes only they touch and orders single-threaded
     /// programs. Shared scalar read banks take precedence so a bounded indexed
     /// load can address their stable homes directly.
-    pub(crate) fn access_rank(&self) -> HashMap<AbsoluteAddr, u32> {
+    pub(crate) fn access_rank(
+        &self,
+        working: &HashSet<AbsoluteAddr>,
+    ) -> HashMap<AbsoluteAddr, u32> {
         fn ordered_blocks(
             unit: &ExecutionUnit<RegionedAbsoluteAddr>,
         ) -> Vec<&celox_sir::BasicBlock<RegionedAbsoluteAddr>> {
@@ -2260,6 +2263,9 @@ impl OptimizedSir {
             )
         {
             visit(unit, &mut rank);
+        }
+        if self.sir.parallel.is_none() && self.runtime_schema.settle_partitions.is_some() {
+            rank_working_pairs(&mut rank, working);
         }
         bank_layout::rank_shared_banks(self, &mut rank);
         rank
@@ -2408,9 +2414,41 @@ fn working_region_addrs<'u>(
     addrs
 }
 
+/// Keep the stable and working copies of an FF bank in the same relative
+/// order and alignment. A stable-only clock or sparse array inserted in a
+/// bank changes the distance between the two copies for every later word.
+/// Leave the access order within each group and the final shared-bank
+/// ordering intact.
+fn rank_working_pairs(rank: &mut HashMap<AbsoluteAddr, u32>, working: &HashSet<AbsoluteAddr>) {
+    if working.is_empty() {
+        return;
+    }
+    let count = u32::try_from(rank.len()).unwrap_or(u32::MAX);
+    for (addr, slot) in rank {
+        if !working.contains(addr) {
+            *slot = slot.saturating_add(count);
+        }
+    }
+}
+
 #[cfg(test)]
 mod working_region_tests {
     use super::*;
+
+    #[test]
+    fn working_pairs_stay_together_in_access_order() {
+        let objects = [5, 2, 1, 3, 0, 4].map(|id| AbsoluteAddr {
+            instance_id: InstanceId(0),
+            var_id: celox_design::StateObjectId(id),
+        });
+        let mut rank = objects.iter().copied().zip(0u32..).collect();
+        let paired = [objects[1], objects[3], objects[4]];
+        rank_working_pairs(&mut rank, &HashSet::from_iter(paired));
+        let mut ordered = objects;
+        ordered.sort_by_key(|id| rank[id]);
+        assert_eq!(ordered[..3], paired);
+        assert_eq!(ordered[3..], [objects[0], objects[2], objects[5]]);
+    }
 
     #[test]
     fn allocates_working_objects_read_directly_or_written_by_called_functions() {
