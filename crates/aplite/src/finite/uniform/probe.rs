@@ -12,7 +12,7 @@ pub(super) struct Reduced {
 
 // Index 1 is the SAT solver's reserved constant. Representatives have
 // smaller indices and projected variables always precede hidden ones.
-fn representatives(sat: &mut Sat, b: &mut Budget) -> Res<Option<Vec<Lit>>> {
+fn representatives(sat: &mut Sat, last: usize, b: &mut Budget) -> Res<Option<Vec<Lit>>> {
     for i in 0..sat.clauses.len() {
         b.tick(1)?;
         if sat.clauses[i].len() == 1 && !sat.enqueue(sat.clauses[i][0], Some(i)) {
@@ -25,7 +25,7 @@ fn representatives(sat: &mut Sat, b: &mut Budget) -> Res<Option<Vec<Lit>>> {
     }
     let mut rep = (0..sat.values.len() as Lit).collect::<Vec<_>>();
     let stop = b.work + (b.limits.max_work - b.work) / 32;
-    for i in 2..rep.len() {
+    for i in 2..=last {
         if b.work >= stop {
             break;
         }
@@ -83,6 +83,41 @@ fn representatives(sat: &mut Sat, b: &mut Budget) -> Res<Option<Vec<Lit>>> {
     Ok(Some(rep))
 }
 
+// A multiplier can have exponentially large intermediate diagrams even
+// when the input bounds force most of its bits. Probe only the original
+// inputs, allocated before the gates. The unit facts at decision level
+// zero hold in every model of the asserted circuit.
+pub(super) fn fixed_inputs(blast: &mut Blast, root: Lit, b: &mut Budget) -> Res<Vec<i8>> {
+    b.tick(blast.memo.len() as u64)?;
+    if !blast.memo.keys().any(|term| {
+        term.0.op == "bvmul"
+            && term
+                .0
+                .args
+                .iter()
+                .all(|arg| !arg.0.args.is_empty() || arg.0.op.starts_with('@'))
+    }) {
+        return Ok(Vec::new());
+    }
+    b.tick(blast.vars as u64)?;
+    let last = blast
+        .inputs
+        .values()
+        .flat_map(|word| &word.bits)
+        .max()
+        .copied()
+        .unwrap_or(TRUE) as usize;
+    let mut sat = Sat::new(blast.vars, std::mem::take(&mut blast.clauses));
+    sat.enqueue(root, None);
+    let result = representatives(&mut sat, last, b);
+    blast.clauses = sat.clauses;
+    if result?.is_none() {
+        return Ok(Vec::new());
+    }
+    sat.values.truncate(last + 1);
+    Ok(sat.values)
+}
+
 fn join(terms: &[Term], op: &str) -> Term {
     match terms {
         [] => crate::boolv(op == "and"),
@@ -133,7 +168,7 @@ pub(super) fn reduce(
         );
     }
     let mut sat = Sat::new(n + 1, clauses);
-    let Some(rep) = representatives(&mut sat, b)? else {
+    let Some(rep) = representatives(&mut sat, n + 1, b)? else {
         return Ok(None);
     };
     // Avoid rebuilding a large DAG for a handful of constants.
