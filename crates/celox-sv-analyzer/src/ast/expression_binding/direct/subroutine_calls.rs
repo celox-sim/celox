@@ -505,7 +505,34 @@ fn enter_system_call(
     return Err(unsupported(format!("integral argument of `{name}`")));
 }
     let actuals = args.iter().map(|arg| arg.value).collect::<Vec<_>>();
-    for (position, id) in actuals.iter().enumerate() {
+    // Bind the clock's signal as a normal expression. Keep the event node
+    // for finish_system_call to recover the edge.
+    let mut operands = actuals.clone();
+    if matches!(
+        function,
+        SystemFunction::Rose
+            | SystemFunction::Fell
+            | SystemFunction::Stable
+            | SystemFunction::Changed
+    ) && let Some(Some(event)) = actuals.get(1)
+    {
+        let clock = match &native.expression(*event).kind {
+            ExprKind::Unary {
+                operator,
+                expression,
+                postfix: false,
+            } if matches!(operator.as_str(), "posedge" | "negedge") => *expression,
+            _ => {
+                return Err(AnalyzerError::InvalidSystemTfCall {
+                    name,
+                    detail: "second argument must be a clocking event (IEEE 1800-2023 16.9.3)"
+                        .into(),
+                });
+            }
+        };
+        operands[1] = Some(clock);
+    }
+    for (position, id) in operands.iter().enumerate() {
         let Some(id) = id else { continue };
         if function == SystemFunction::QFull {
             check_queue_argument(
@@ -553,11 +580,15 @@ fn enter_system_call(
     Ok(Some((
         Finish::Call {
             name,
-            args: actuals.clone(),
+            args: actuals,
             order: Vec::new(),
             system: Some((function, id)),
         },
-        actuals.into_iter().flatten().map(|id| (id, None)).collect(),
+        operands
+            .into_iter()
+            .flatten()
+            .map(|id| (id, None))
+            .collect(),
     )))
 }
 
@@ -1029,6 +1060,23 @@ pub(super) fn finish_system_call(
         }
     } else {
         let mut operands = operands;
+        // Normalize the explicit clock to a positive edge. The negative
+        // edge of a signal is the positive edge of its complement (9.4.2).
+        if matches!(
+            function,
+            SystemFunction::Rose
+                | SystemFunction::Fell
+                | SystemFunction::Stable
+                | SystemFunction::Changed
+        ) && let Some(Some(event)) = args.get(1)
+            && matches!(&native.expression(*event).kind, ExprKind::Unary { operator, .. } if operator == "negedge")
+        {
+            let signal = operands.pop().ok_or_else(disagreement)?;
+            operands.push(Expr::Unary {
+                op: UnaryOp::BitNot,
+                expr: Box::new(signal),
+            });
+        }
         // An omitted number of ticks of `$past` is
         // one (IEEE 1800-2023 16.9.3); the gate stays
         // the third argument.

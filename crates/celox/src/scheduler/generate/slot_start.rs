@@ -409,6 +409,15 @@ impl Plan<'_> {
                 let value = g.load_state(source, 0, width);
                 g.store_state(copy, 0, width, value);
             }
+            // A continuous assignment can read the sampled values. Advancing
+            // time can then change its result without a write in this slot.
+            if schema
+                .sample_shadows
+                .iter()
+                .any(|&(_, copy)| g.settle_reads(copy))
+            {
+                g.mark_dirty();
+            }
             g.b.seal_block(SIRTerminator::Jump(kept, Vec::new()));
             g.b.switch_to_block(kept);
         }

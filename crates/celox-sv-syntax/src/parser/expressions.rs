@@ -651,6 +651,46 @@ impl Parser<'_> {
         true
     }
 
+    /// The optional second argument of a value change function is a
+    /// clocking event (16.9.3). Preserve its edge separately from the signal.
+    fn sampled_event_argument(&mut self, caller: Option<&Job>) -> Result<Option<ExprId>> {
+        let Some(Job::Call {
+            left,
+            kind: CallKind::Ordinary,
+            ..
+        }) = caller
+        else {
+            return Ok(None);
+        };
+        if !matches!(&self.expressions[left.0].kind, ExprKind::Name(name)
+            if matches!(name.spelling.as_str(), "$rose" | "$fell" | "$stable" | "$changed"))
+        {
+            return Ok(None);
+        }
+        let start = self.at;
+        self.expect("@")?;
+        if !self.eat("(") || !matches!(self.peek(), "posedge" | "negedge") {
+            return Err(self.unsupported("sampled value clock other than a single signal edge"));
+        }
+        let operator = self.peek().to_string();
+        self.at += 1;
+        let signal = self.at;
+        let name = self.name()?;
+        let expression = self.node(signal, ExprKind::Name(name))?;
+        if !self.eat(")") {
+            return Err(self.unsupported("sampled value clock other than a single signal edge"));
+        }
+        self.node(
+            start,
+            ExprKind::Unary {
+                operator,
+                expression,
+                postfix: false,
+            },
+        )
+        .map(Some)
+    }
+
     pub(super) fn expression_machine(&mut self, initial: Job) -> Result<Value> {
         const MAX_JOBS: usize = 1_000_000;
         // Taking the buffers leaves nested parses independent. On an
@@ -1532,6 +1572,17 @@ impl Parser<'_> {
                     if empty {
                         arguments.push(Argument { name, value: None });
                         jobs.push(Job::ArgumentsNext { arguments });
+                    } else if self.peek() == "@"
+                        && name.is_none()
+                        && arguments.len() == 1
+                        && let Some(event) = self.sampled_event_argument(jobs.last())?
+                    {
+                        arguments.push(Argument {
+                            name,
+                            value: Some(event),
+                        });
+                        self.expect(")")?;
+                        values.push(Value::Arguments(arguments));
                     } else {
                         let event = self.begin_event_argument(jobs.last_mut());
                         let named = name.is_some();
