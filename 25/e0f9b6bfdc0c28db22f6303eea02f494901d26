@@ -1,1 +1,6 @@
-Teach the CI scope classifier the interpreter and tiered test suffixes and run tiered tests for both native and Cranelift backend edits, as caught by the scope contract test.
+Revision history for #6702:
+
+rev 2 (content) 2026-12-20 22:39 UTC — Teach the CI scope classifier the interpreter and tiered test suffixes and run tiered tests for both native and Cranelift backend edits, as caught by the scope contract test.
+rev 1 (initial) 2026-12-20 22:39 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6702,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"3bdc732585fbc10010107d6ee30b440a9b099228","timestamp_iso":"2026-12-20T22:39:31Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"3bdc732585fbc10010107d6ee30b440a9b099228","new_sha":"25e0f9b6bfdc0c28db22f6303eea02f494901d26","timestamp_iso":"2026-12-20T22:39:31Z","reason":"Teach the CI scope classifier the interpreter and tiered test suffixes and run tiered tests for both native and Cranelift backend edits, as caught by the scope contract test.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/3bdc732585fbc10010107d6ee30b440a9b099228...25e0f9b6bfdc0c28db22f6303eea02f494901d26"}]} -->
