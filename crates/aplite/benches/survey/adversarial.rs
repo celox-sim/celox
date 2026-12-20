@@ -13,6 +13,8 @@ pub(super) fn cases() -> Vec<Counted> {
     }
     byte_swap(&mut cases);
     credit_ring(&mut cases);
+    masked_reverse(&mut cases);
+    weighted(&mut cases);
     cases
 }
 
@@ -214,4 +216,83 @@ fn credit_ring(cases: &mut Vec<Counted>) {
         terms.push(sv(eq(word_sum(&wide), bv(32, total))));
         cases.push(counted(format!("sv_ring_{kind}_32"), &vars, terms, count));
     }
+}
+
+fn masked_reverse(cases: &mut Vec<Counted>) {
+    let vars = ["data", "mask", "result"].map(|s| word(s, 32));
+    let bit = |x: &Term, i: u32| node(Sort::Bv(1), format!("(_ extract {i} {i})"), vec![x.clone()]);
+    let terms: Vec<_> = (0..32)
+        .map(|i| {
+            sv(eq(
+                bit(&vars[2], i),
+                binary("bvand", &bit(&vars[0], 31 - i), bit(&vars[1], i)),
+            ))
+        })
+        .collect();
+    // Every pair of operands fixes one result. Every result is possible
+    // with an all-ones mask, regardless of its other witnesses.
+    cases.push(counted(
+        "sv_masked_joint_32",
+        &vars,
+        terms.clone(),
+        1u128 << 64,
+    ));
+    cases.push(counted(
+        "sv_masked_output_32",
+        &vars[2..],
+        terms,
+        1u64 << 32,
+    ));
+}
+
+fn weighted(cases: &mut Vec<Counted>) {
+    const TARGET: usize = 65000;
+    let vars: Vec<_> = (0..8).map(|i| word(&format!("q{i}"), 12)).collect();
+    let products: Vec<_> = vars
+        .iter()
+        .enumerate()
+        .map(|(i, x)| {
+            let wide = node(Sort::Bv(32), "(_ zero_extend 20)", vec![x.clone()]);
+            binary("bvmul", &wide, bv(32, i as u64 + 1))
+        })
+        .collect();
+    // Independent convolution with a sliding window per residue.
+    // The whole domain has 96 bits, so each count fits u128.
+    let mut ways = vec![0u128; TARGET + 1];
+    ways[0] = 1;
+    for weight in 1..=8 {
+        let mut next = vec![0u128; TARGET + 1];
+        for j in 0..=TARGET {
+            next[j] = ways[j];
+            if j >= weight {
+                next[j] += next[j - weight];
+            }
+            if j >= 4096 * weight {
+                next[j] -= ways[j - 4096 * weight];
+            }
+        }
+        ways = next;
+    }
+    let sum = word_sum(&products);
+    let target = bv(32, TARGET as u64);
+    cases.push(counted(
+        "sv_weighted_exact_8",
+        &vars,
+        vec![sv(eq(sum.clone(), target.clone()))],
+        ways[TARGET],
+    ));
+    cases.push(counted(
+        "sv_weighted_limit_8",
+        &vars,
+        vec![sv(compare("bvsle", sum.clone(), target))],
+        ways.iter().sum::<u128>(),
+    ));
+    // The largest possible product is 442260. No wrap can supply
+    // the missing residue modulo three.
+    cases.push(counted(
+        "sv_weighted_bad_residue_8",
+        &vars,
+        vec![sv(eq(binary("bvmul", &sum, bv(32, 3)), bv(32, 195001)))],
+        0u64,
+    ));
 }
