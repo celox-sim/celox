@@ -152,6 +152,17 @@ clauses and can reconstruct hidden gate outputs from hidden inputs.
 A projected output is eliminated only when projected operands uniquely
 determine it.
 
+A single linear equality or a linear expression compared with a constant
+can use a decision diagram built directly from carries. For example,
+`3 * a + 5 * b <= 1000` starts at the low bits of both inputs. At each
+bit position the sampler keeps the carry and the comparison so far.
+A more significant difference decides the order. Tuples with the same
+state share the remaining decisions. The calculation preserves the
+expression width, including wraparound, signed comparisons and direct
+sign or zero extension of input words. The direct path handles up to
+128 input bits and small integer coefficients. Other expressions can
+use the general circuit path.
+
 For a sum of distinct words with independent interval bounds, the sampler
 accepts a fixed result or an interval of results. Each bound may be signed
 or unsigned, using one ordering per expression. After subtracting each

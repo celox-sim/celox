@@ -4,6 +4,7 @@
 use super::*;
 
 mod buckets;
+mod linear;
 mod sift;
 pub(super) use buckets::Buckets;
 
@@ -489,6 +490,20 @@ impl Diagram {
             {
                 Self::attempt(&circuit, root, order, inputs, true, b)
             }
+            result => result,
+        }
+    }
+
+    pub(super) fn linear(
+        formula: &Term,
+        inputs: &mut [Input],
+        selected: &HashSet<&str>,
+        b: &mut Budget,
+    ) -> Res<Option<Self>> {
+        // A direct carry table may exceed a storage limit when the
+        // bit-blaster can simplify the same expression further.
+        match linear::compile(formula, inputs, selected, b) {
+            Err(e) if matches!(e.as_str(), NODE_LIMIT | CACHE_LIMIT) => Ok(None),
             result => result,
         }
     }
