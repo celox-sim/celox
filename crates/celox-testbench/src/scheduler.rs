@@ -1,6 +1,17 @@
 //! Persistent state of the generated Veryl testbench scheduler.
 use serde::{Deserialize, Serialize};
 
+/// A started clock keeps its enable after the last waiter resumes.
+/// Only clocks with a start method allocate these slots.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClockGenerator<A> {
+    pub clock: usize,
+    pub name: String,
+    pub enabled: A,
+    pub cycles: A,
+    pub limit: A,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TestbenchScheduler<A> {
     pub entry: Option<usize>,
@@ -25,6 +36,7 @@ pub struct TestbenchScheduler<A> {
     /// recorded before it, since the previous one, the simulation time its
     /// argument holds.
     pub marker_site: Option<u32>,
+    pub generators: Vec<ClockGenerator<A>>,
 }
 
 impl<A: Clone> TestbenchScheduler<A> {
@@ -37,6 +49,17 @@ impl<A: Clone> TestbenchScheduler<A> {
             events: self.events.into_iter().map(&mut f).collect(),
             periods: self.periods,
             marker_site: self.marker_site,
+            generators: self
+                .generators
+                .into_iter()
+                .map(|g| ClockGenerator {
+                    clock: g.clock,
+                    name: g.name,
+                    enabled: f(g.enabled),
+                    cycles: f(g.cycles),
+                    limit: f(g.limit),
+                })
+                .collect(),
             baselines: self
                 .baselines
                 .into_iter()
@@ -68,6 +91,7 @@ pub const TB_OVERFLOW: u64 = 6;
 pub const TB_RESET: u64 = 7;
 /// A time step ended; the host records it in the waveform.
 pub const TB_PUBLISH: u64 = 11;
+pub const TB_CLOCK_LIMIT: u64 = 12;
 /// `control[TB_NATIVE_EDGES]`: 0 when edges run in the host, 1 when in the
 /// unit, [`TB_EDGES_PUBLISHED`] when in the unit with each time step published.
 pub const TB_NATIVE_EDGES: usize = 7;

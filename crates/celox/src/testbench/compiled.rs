@@ -11,12 +11,32 @@ pub(super) fn take_counters<B: SimBackend>(sim: &mut Simulator<B>) -> (usize, us
     std::mem::take(&mut sim.tb_counters)
 }
 
+pub(super) fn clear<B: SimBackend>(backend: &mut B, m: &TestbenchScheduler<SignalRef>) {
+    for &a in &m.control {
+        backend.set(a, 0u64);
+    }
+    for p in &m.processes {
+        for &a in p {
+            backend.set(a, 0u64);
+        }
+    }
+    for generator in &m.generators {
+        backend.set(generator.enabled, 0u64);
+        backend.set(generator.cycles, 0u64);
+        backend.set(generator.limit, 0u64);
+    }
+    for c in &m.clocks {
+        for &a in c {
+            backend.set(a, 0u64);
+        }
+    }
+}
+
 pub(super) fn run<B: SimBackend>(
     sim: &mut Simulator<B>,
     tb: &CompiledTestbench<B>,
     ctx: &mut DetailedExecContext,
-    // Distinct clocks of the testbench, declared or waited on.
-    testbench_clocks: usize,
+    untimed: bool,
 ) -> Option<ExecResult> {
     let m = tb.scheduler()?;
     let entry = m.entry?;
@@ -110,33 +130,18 @@ pub(super) fn run<B: SimBackend>(
             }),
         )
     };
-    for &a in &m.control {
-        sim.backend.set(a, 0u64);
-    }
-    sim.backend
-        .set(m.control[TB_RECORD], u64::from(ctx.record_passes));
+    clear(&mut sim.backend, m);
     sim.backend.set(m.control[TB_PHASE], u64::MAX);
-    sim.backend
-        .set(m.control[TB_LIMIT], ctx.tick_limit.unwrap_or(u64::MAX));
-    for p in &m.processes {
-        for &a in p {
-            sim.backend.set(a, 0u64);
-        }
-    }
-    for c in &m.clocks {
-        for &a in c {
-            sim.backend.set(a, 0u64);
-        }
-    }
     for k in tb.kernels() {
         sim.backend.set(k.resume, 0u16);
     }
+    sim.backend
+        .set(m.control[TB_RECORD], u64::from(ctx.record_passes));
+    sim.backend
+        .set(m.control[TB_LIMIT], ctx.tick_limit.unwrap_or(u64::MAX));
     let dirty = sim
         .backend
         .resolve_signal(&sim.program.runtime_schema.scheduler.as_ref()?.slots.dirty);
-    // One process on at most one clock reports time in cycles, as the
-    // synchronous path does.
-    let untimed = m.processes.len() == 1 && testbench_clocks <= 1;
     let mut reset_edges = vec![];
     let mut moves = vec![];
     let batch = clock_batch::ClockBatch::new(sim);
@@ -258,6 +263,15 @@ pub(super) fn run<B: SimBackend>(
                 ctx.tick_limit_reached = true;
                 return Some(ExecResult::Finished);
             }
+            TB_CLOCK_LIMIT => {
+                let index = sim.backend.get_as::<u64>(m.control[TB_CURRENT]) as usize;
+                let generator = &m.generators[index];
+                let limit = sim.backend.get_as::<u64>(generator.limit);
+                return Some(ExecResult::Fail(format!(
+                    "clock `{}` exceeded the cycle limit of {limit} set by `start`",
+                    generator.name
+                )));
+            }
             TB_OVERFLOW => {
                 return Some(ExecResult::Fail(
                     "testbench clock time overflow or invalid scheduler continuation".into(),
@@ -294,8 +308,30 @@ pub(super) fn run<B: SimBackend>(
                 match &kernel.requests[request] {
                     KernelRequest::Statement(site) => {
                         let statement = sites[index][*site];
-                        if let GenericTestbenchStatement::ClockNext {
-                            clock_event, count, ..
+                        if let GenericTestbenchStatement::ClockStart {
+                            clock_event,
+                            max_cycles,
+                            ..
+                        } = statement
+                        {
+                            let generator = m
+                                .generators
+                                .iter()
+                                .find(|g| clocks[g.clock].id() == clock_event.id())
+                                .unwrap();
+                            let limit = max_cycles
+                                .as_ref()
+                                .map(|expr| eval_expr(sim, expr).to_u64())
+                                .unwrap_or(u64::MAX);
+                            if sim.backend.get_as::<u64>(generator.enabled) == 0 {
+                                sim.backend.set(generator.enabled, 1u64);
+                                sim.backend.set(generator.limit, limit);
+                                wait_on_clock(sim, m.clocks[generator.clock], now);
+                            }
+                        } else if let GenericTestbenchStatement::ClockNext {
+                            clock_event,
+                            count,
+                            ..
                         } = statement
                         {
                             let count = match eval_clock_count(sim, count) {

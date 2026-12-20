@@ -107,9 +107,10 @@ pub(super) fn exec_testbench<B: SimBackend>(
 ) -> ExecResult {
     let blocks: Vec<_> = testbench.processes().collect();
     let (clocks, free_running) = initialize_process_clocks(sim, testbench);
+    let report_cycles = !free_running && blocks.len() == 1 && clocks <= 1;
     // A finished kernel returns without passing a collection point, so
     // collect its temporaries here; no process is suspended anymore.
-    if !free_running && let Some(result) = compiled::run(sim, testbench, ctx, clocks) {
+    if let Some(result) = compiled::run(sim, testbench, ctx, report_cycles) {
         sim.heap_safepoint();
         return result;
     }
@@ -119,7 +120,6 @@ pub(super) fn exec_testbench<B: SimBackend>(
     // A single process on one clock reports time in cycles. In compiled
     // mode a direct kernel still needs the queue's previous signal levels
     // to detect asynchronous edges such as a reset moving from 1 to X.
-    let report_cycles = !free_running && blocks.len() == 1 && clocks <= 1;
     if report_cycles && (clocks == 0 || !sim.scheduled_tb_edges) {
         let mut process = match native::Process::<B>::compile(blocks[0], &testbench.kernels()[0]) {
             Ok(process) => process,

@@ -332,20 +332,21 @@ pub enum Request {
     NonProgressingLoop,
     Settle,
     Written(usize),
-    DynamicNext {
+    Start {
+        name: String,
         clock: usize,
-        count: Expr,
+        limit: Option<Expr>,
         period: u64,
     },
     Next {
         clock: usize,
-        cycles: u64,
+        cycles: celox_testbench::ClockCount<Expr>,
         period: u64,
     },
     Reset {
         signal: usize,
         clock: usize,
-        cycles: u64,
+        cycles: celox_testbench::ClockCount<Expr>,
         period: u64,
         low: bool,
     },

@@ -112,7 +112,7 @@ pub(super) fn generate_process(
     put(g, p[0], 2);
     // A lone process on one clock ends the run when it completes, as the
     // synchronous runner does, without dispatching another edge.
-    if m.processes.len() == 1 && m.clocks.len() <= 1 {
+    if m.processes.len() == 1 && m.clocks.len() <= 1 && m.generators.is_empty() {
         jump(g, end);
     } else {
         jump(g, save[i]);
@@ -369,7 +369,7 @@ fn generate_request(
             SemanticStatement::Finish => {
                 // A lone process on one clock ends the run; any
                 // other process stops every process at this time.
-                if m.processes.len() == 1 && m.clocks.len() <= 1 {
+                if m.processes.len() == 1 && m.clocks.len() <= 1 && m.generators.is_empty() {
                     jump(g, finished);
                 } else {
                     put(g, m.control[TB_STOPPED], 1);
