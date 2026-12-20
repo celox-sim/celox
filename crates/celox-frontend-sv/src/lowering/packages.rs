@@ -77,6 +77,7 @@ pub(super) fn lower_package_states(
     force_out_of_line: bool,
     recursion_report: Option<&Path>,
     home: Option<std::sync::Arc<out_of_line::Home>>,
+    identities: Option<&staging::Identities>,
 ) -> Result<Vec<(String, ModuleId, LoweredSvModule)>, sv::AnalyzerError> {
     let PackageStates {
         states,
@@ -106,6 +107,7 @@ pub(super) fn lower_package_states(
                 force_out_of_line,
                 recursion_report.is_some().then_some(&mut report),
                 home.as_ref(),
+                identities,
             );
             Ok(PackageLowering {
                 warnings,
@@ -142,7 +144,9 @@ fn lower_package_state(
     force_out_of_line: bool,
     report: Option<&mut Option<Vec<String>>>,
     home: Option<&std::sync::Arc<out_of_line::Home>>,
+    identities: Option<&staging::Identities>,
 ) -> Result<(String, ModuleId, LoweredSvModule), sv::AnalyzerError> {
+    let continuation = identities.map(|ids| ids.declarations(id)).transpose()?;
     let name = module.name().to_string();
     // The subroutines that the package's initializers call go out of
     // line as a module's do, recursive ones included.
@@ -176,7 +180,10 @@ fn lower_package_state(
         LevelLists::Processes,
         &HashMap::default(),
         &HashMap::default(),
-        SharedAlways::default(),
+        SharedAlways {
+            continuation,
+            ..Default::default()
+        },
         &HashSet::default(),
         &[],
         calls.as_mut(),

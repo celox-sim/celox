@@ -249,7 +249,6 @@ fn prepare_external_hierarchy_collecting(
             })
             .collect();
         LoweredSvModule {
-            declaration_end: SourceVarId::default(),
             kernels: Vec::new(),
             edge_streams: Vec::new(),
             edge_schedule: Default::default(),
@@ -675,6 +674,7 @@ fn prepare_external_hierarchy_collecting(
         false,
         warnings,
         force_out_of_line,
+        None,
         None,
         None,
     )?;
