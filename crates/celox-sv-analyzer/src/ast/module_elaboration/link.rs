@@ -1331,7 +1331,7 @@ pub(in crate::ast) fn difference(
             window(other)
         ));
     }
-    // The locals no code of the module names.
+    // The locals the module's code names.
     let named = |module: &crate::ir::Module| {
         let mut text = String::new();
         for subroutine in module.subroutines() {
@@ -1348,12 +1348,20 @@ pub(in crate::ast) fn difference(
     };
     let used_locals = |module: &crate::ir::Module| {
         let text = named(module);
-        sorted(
-            module
-                .locals()
-                .iter()
-                .filter(|local| text.contains(&format!("\"{}\"", local.name))),
-        )
+        // Index every substring bounded by quotes once. Scanning all of
+        // the formatted method bodies for each local is quadratic on
+        // packages with many class specializations.
+        let mut fields = text.split('"');
+        fields.next();
+        fields.next_back();
+        let quoted: HashSet<&str> = fields.collect();
+        sorted(module.locals().iter().filter(|local| {
+            if local.name.contains('"') {
+                text.contains(&format!("\"{}\"", local.name))
+            } else {
+                quoted.contains(local.name.as_str())
+            }
+        }))
     };
     let checks = [
         ("locals", used_locals(linked), used_locals(analyzed)),
