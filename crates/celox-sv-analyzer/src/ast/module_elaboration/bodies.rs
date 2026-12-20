@@ -262,12 +262,7 @@ impl ScopeElaboration<'_> {
                 &mut session.types,
             ));
         }
-        net_drives::lower(
-            &self.ports,
-            &self.instances,
-            &mut self.signals,
-            &mut self.comb_processes,
-        );
+        net_drives::lower(&self.ports, &mut self.signals, &mut self.comb_processes);
         let switch_nets = pass_switches::lower(
             switches,
             syntax_tree,
