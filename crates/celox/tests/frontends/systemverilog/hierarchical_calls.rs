@@ -30,6 +30,32 @@ fn build_error(source: &str) -> String {
         .join(" ")
 }
 
+#[test]
+fn hierarchical_tasks_without_parentheses_resolve_on_the_callee() {
+    let source = r#"
+        module Child;
+            int count;
+            task bump; count++; endtask
+        endmodule
+        module Top;
+            Child a(), b();
+            task step; a.bump; endtask
+            initial begin
+                Top.step;
+                a.bump();
+                b.bump;
+                $display("%0d %0d", a.count, b.count);
+            end
+        endmodule
+    "#;
+    for four_state in [false, true] {
+        assert_eq!(displays(source, four_state, 0), ["2 1"]);
+    }
+    let error =
+        build_error("module Child; endmodule module Top; Child c(); initial c.missing; endmodule");
+    assert!(error.contains("c.missing"), "{error}");
+}
+
 // A task or function of another instance runs on that instance's objects,
 // called by a name upward from an instance below it, as OpenPiton's checkers
 // call `cmp_top.monitor.fail(...)`, or downward from above it. The body
