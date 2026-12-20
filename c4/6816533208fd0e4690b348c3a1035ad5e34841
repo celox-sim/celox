@@ -1,1 +1,6 @@
-Address the review on #6663 by retaining a fixed row's position even if the entire array is assigned inside a function.
+Revision history for #6663:
+
+rev 2 (content) 2026-12-20 18:49 UTC — Address the review on #6663 by retaining a fixed row's position even if the entire array is assigned inside a function.
+rev 1 (initial) 2026-12-20 18:49 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6663,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"4548d644d21cc8c0651f2aafac940c4b70fd256b","timestamp_iso":"2026-12-20T18:49:58Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"4548d644d21cc8c0651f2aafac940c4b70fd256b","new_sha":"c46816533208fd0e4690b348c3a1035ad5e34841","timestamp_iso":"2026-12-20T18:49:58Z","reason":"Address the review on #6663 by retaining a fixed row's position even if the entire array is assigned inside a function.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/4548d644d21cc8c0651f2aafac940c4b70fd256b...c46816533208fd0e4690b348c3a1035ad5e34841"}]} -->
