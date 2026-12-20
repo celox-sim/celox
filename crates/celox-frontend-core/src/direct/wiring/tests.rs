@@ -192,6 +192,29 @@ fn ordered_prefix_stores_keep_their_continuous_driver_coverage() {
 }
 
 #[test]
+fn partial_prefix_can_start_from_a_lane_outside_its_writes() {
+    let schedule = |source, partial| {
+        let mut p = plan(
+            &[1, 3],
+            vec![
+                store(1, 0, field(1, 3, 1)),
+                store(1, 1, field(1, 3, source)),
+            ],
+        );
+        p.allow_undriven_parts = partial;
+        p.schedule()
+    };
+    let ordered = schedule(2, true).unwrap();
+    let [Stmt::Block(stores)] = &ordered.comb[..] else {
+        panic!("expected an ordered chain")
+    };
+    assert!(matches!(&stores[0], Stmt::Store(1, pos, 1, _) if pos.store_range(1) == Some((1, 1))));
+    assert!(schedule(2, false).is_none());
+    assert!(schedule(0, true).is_none());
+    assert!(schedule(1, true).is_none());
+}
+
+#[test]
 fn feedback_uses_the_final_write_in_a_procedure() {
     let feedback = |offset| {
         plan(

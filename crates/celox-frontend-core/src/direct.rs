@@ -1520,7 +1520,7 @@ impl Plan {
         })?;
         // A statement with observable effects can run on an intermediate
         // value of a chain of continuous assignments. Keep those delta cycles.
-        if let Err(reason) = self.order(!observed, &crate::HashSet::default()) {
+        if let Err(reason) = self.order(!observed, &HashMap::default()) {
             if !observed {
                 return Err(reason);
             }
@@ -1546,14 +1546,14 @@ impl Plan {
     fn order(
         &mut self,
         resolve_wiring: bool,
-        ordered_parts: &crate::HashSet<usize>,
+        ordered_parts: &HashMap<usize, usize>,
     ) -> Result<(), String> {
         // Prefix rewrites order independent continuous drivers by their
         // lane dependencies. Keep their original coverage rules on the
         // second pass without relaxing checks on authored procedures.
         let parts = |i: usize| match &self.comb[i] {
             Stmt::Parallel(body) => Some(body),
-            Stmt::Block(body) if ordered_parts.contains(&i) => Some(body),
+            Stmt::Block(body) if ordered_parts.contains_key(&i) => Some(body),
             _ => None,
         };
         let name = |slot: usize| self.variables[slot].path.join(".");
@@ -1576,6 +1576,11 @@ impl Plan {
             });
             let mut reads = Vec::new();
             stmt.coverage(&self.variables, &mut coverage, &mut reads);
+            // resolve_wiring proved every read of this destination
+            // sees a preceding store or an independently driven lane.
+            if let Some(dest) = ordered_parts.get(&i) {
+                reads.retain(|v| v != dest);
+            }
             reads.retain(|v| !locals.contains(v));
             block_reads.insert(i, reads);
             let mut conflict = None;
@@ -1785,7 +1790,7 @@ impl Plan {
         }
         if order.len() != self.comb.len() {
             if resolve_wiring {
-                let mut ordered = crate::HashSet::default();
+                let mut ordered = HashMap::default();
                 if self.resolve_wiring(&driver, &degree, &mut ordered) {
                     return self.order(false, &ordered);
                 }
