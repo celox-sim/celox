@@ -1683,6 +1683,168 @@ endmodule
 "#)
   (top Top) (run_until 0) (assert_eq done 1) (assert_eq errors 0))
 
+; Array elements are handles to objects, including aliases. The parent
+; constrains the child's fields and arrays in the same solve (18.4).
+(case randomization_object_array_members
+  (source "randomization_object_array_members.sv" #"
+module Top(output bit done, output int errors);
+    class Delay;
+        rand bit [3:0] value;
+        rand bit [3:0] bounds[2];
+    endclass
+    class Config;
+        rand bit [3:0] width;
+        rand bit [3:0] qos[2];
+        rand Delay delay_cfg;
+        int pre, post;
+        function new(); delay_cfg = new; endfunction
+        function void pre_randomize(); pre++; endfunction
+        function void post_randomize(); post++; endfunction
+    endclass
+    class Setup;
+        rand Config cfg[3];
+        constraint c {
+            foreach (cfg[i]) {
+                cfg[i].width == 8;
+                cfg[i].qos[0] == 1;
+            }
+            cfg[1].qos[1] == 6;
+            cfg[1].delay_cfg.value == 3;
+            cfg[0].delay_cfg.bounds[1] == 5;
+        }
+        function new(); cfg[0] = new; cfg[1] = new; cfg[2] = cfg[0]; endfunction
+    endclass
+    class Item;
+        Config cfg;
+        rand int chosen;
+        constraint c { chosen == this.cfg.qos[0] + this.cfg.delay_cfg.bounds[1]; }
+    endclass
+    Setup s;
+    Item it;
+    initial begin
+        s = new;
+        if (!s.randomize()) errors++;
+        if (s.cfg[0] != s.cfg[2] || s.cfg[0].pre != 1 || s.cfg[0].post != 1) errors++;
+        if (s.cfg[0].width != 8 || s.cfg[1].width != 8 || s.cfg[1].qos[0] != 1) errors++;
+        if (s.cfg[1].qos[1] != 6 || s.cfg[1].delay_cfg.value != 3) errors++;
+        it = new;
+        it.cfg = s.cfg[0];
+        if (!it.randomize() || it.chosen != 6) errors++;
+        done = 1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq done 1) (assert_eq errors 0))
+
+; The arguments to functions of a child object are solved first (18.5.11),
+; taking the parent's constraints on them. The function results cannot
+; force a different choice of those arguments.
+(case randomization_nested_constraint_functions
+  (source "randomization_nested_constraint_functions.sv" #"
+module Top(output bit done, output int errors);
+    class Child;
+        rand int first, last, delta;
+        function int floor_zero(int v);
+            return v < 0 ? 0 : v;
+        endfunction
+        function int span(int hi, int lo);
+            return floor_zero(hi) - floor_zero(lo);
+        endfunction
+        constraint c {
+            soft first == -1;
+            soft last == 5;
+            if (span(last, first) > 0) {
+                if (floor_zero(first) == 0) delta == span(last, first);
+                else delta == 1;
+            } else delta == 0;
+        }
+    endclass
+    class Parent;
+        rand Child child;
+        function new(); child = new; endfunction
+    endclass
+    class Guarded;
+        rand int x, y;
+        bit enabled;
+        function int same(int v); return v; endfunction
+        constraint c {
+            soft y == 2;
+            x == y;
+            x > 5;
+            if (enabled) x == same(y);
+        }
+    endclass
+    class Nested;
+        rand int x, y;
+        function int add_two(int v); return v + 2; endfunction
+        constraint c { y == 5; x == add_two(add_two(y)); }
+    endclass
+    Parent p;
+    Guarded g;
+    Nested n;
+    initial begin
+        p = new;
+        if (!p.randomize() || p.child.delta != 5) errors++;
+        if (!p.randomize() with { child.first == 3; } || p.child.delta != 1) errors++;
+        if (p.randomize() with { child.delta == 0; }) errors++;
+        if (p.child.delta != 1 || p.child.first != 3) errors++;
+        g = new;
+        if (!g.randomize() || g.x <= 5 || g.y != g.x) errors++;
+        g.enabled = 1;
+        if (g.randomize()) errors++;
+        n = new;
+        if (!n.randomize() || n.x != 9 || n.y != 5) errors++;
+        done = 1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq done 1) (assert_eq errors 0))
+
+; Preferences in different iterations are independent. If they conflict,
+; the later iteration has higher priority (18.5.13.1).
+(case randomization_soft_foreach
+  (source "randomization_soft_foreach.sv" #"
+module Top(output bit done, output int errors);
+    class C;
+        rand int data[3], choice;
+        int values[$];
+        constraint c {
+            foreach (data[i]) soft data[i] == i + 1;
+            foreach (values[i]) soft choice == values[i];
+        }
+    endclass
+    C c;
+    initial begin
+        c = new;
+        c.values = '{4, 5, 6};
+        if (!c.randomize() with { data[1] == 7; }) errors++;
+        if (c.data[0] != 1 || c.data[1] != 7 || c.data[2] != 3) errors++;
+        if (c.choice != 6) errors++;
+        done = 1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq done 1) (assert_eq errors 0))
+
+(case randomization_power_of_two_division
+  (source "randomization_power_of_two_division.sv" #"
+module Top(output bit done, output int errors);
+    class C;
+        rand int value, quotient;
+        constraint c { quotient == value / 8; }
+    endclass
+    C c;
+    initial begin
+        c = new;
+        if (!c.randomize() with { value == -19; } || c.quotient != -2) errors++;
+        if (!c.randomize() with { value == 64; } || c.quotient != 8) errors++;
+        if (!c.randomize() with { value == 32'sh80000000; } || c.quotient != -268435456) errors++;
+        done = 1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq done 1) (assert_eq errors 0))
+
 (case randomization_modes_and_selection
   (source "randomization_modes.sv" #"
 module Top(output bit done, output int errors);

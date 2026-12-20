@@ -7460,11 +7460,6 @@ fn explicit_output_data_types_default_to_variables() {
 #[test]
 fn class_randomize_rejects_unsupported_semantics() {
     for (members, call, expected) in [
-        (
-            "rand int x; int a[$]; constraint c { foreach (a[i]) soft x == a[i]; }",
-            "c.randomize()",
-            "soft constraint in a constraint loop",
-        ),
         // An indexed part-select whose end is past the integers is outside
         // the range, not an overflow.
         (
@@ -7511,12 +7506,7 @@ fn class_randomize_rejects_unsupported_semantics() {
         (
             "rand int x; string s[$]; constraint c { x inside {s}; }",
             "c.randomize()",
-            "a constraint `inside` set of an array of elements other than 2-state integral ones of at most 64 bits",
-        ),
-        (
-            "rand int x; int a[1:4]; constraint c { x inside {a}; }",
-            "c.randomize()",
-            "a constraint `inside` set of a fixed-size array whose range is not [0:n-1]",
+            "a constraint `inside` set of an array of elements other than integral ones of at most 64 bits",
         ),
         (
             "rand int x, y; function int f(output int v); v = 1; return 1; endfunction constraint c { x == f(y); }",
@@ -7524,7 +7514,7 @@ fn class_randomize_rejects_unsupported_semantics() {
             "with an argument other than an input",
         ),
         (
-            "rand int x, y; function int f(int v); return v; endfunction constraint c { x == f(f(y)); }",
+            "rand int x, y; virtual function int f(int v); return v; endfunction constraint c { x == f(f(y)); }",
             "c.randomize()",
             "whose argument calls a function",
         ),

@@ -416,9 +416,9 @@ endmodule
                 assert!(unsafe { restored.checkpoint_from_bytes(&corrupt) }.is_err());
                 // The version is the first payload field, a one-byte varint.
                 // Recompute the checksum after substituting the prior format.
-                assert_eq!(bytes[24], 21);
+                assert_eq!(bytes[24], 22);
                 let mut older = bytes.clone();
-                older[24] = 20;
+                older[24] = 21;
                 let hash = older[24..]
                     .iter()
                     .fold(0xcbf29ce484222325u64, |hash, byte| {
@@ -441,6 +441,72 @@ endmodule
     case!(cranelift, build_cranelift);
     #[cfg(feature = "wasm-runtime")]
     case!(wasm, build_wasm);
+}
+
+/// The constructors register both programs before the checkpoint. The
+/// second solve must still read the child's constraints and current weight.
+#[test]
+fn registered_constraint_programs_round_trip() {
+    let source = r#"
+module Top(output int result);
+    timeunit 1ns; timeprecision 1ns;
+    class Child;
+        rand bit [3:0] data[2];
+        rand bit [3:0] choice;
+        int weight;
+        constraint c {
+            choice dist {3 := 2, 7 := weight};
+            if (weight > 0) choice == 7;
+            data[1] == choice;
+        }
+    endclass
+    class Parent;
+        rand Child children[1];
+        constraint c { children[0].data[0] == 2; }
+        function new(); children[0] = new; endfunction
+    endclass
+    Parent p;
+    initial begin
+        p = new;
+        if (p.randomize())
+            result = 10 * p.children[0].data[0] + p.children[0].data[1];
+        #2;
+        p.children[0].weight = 1;
+        if (p.randomize())
+            result = 10 * p.children[0].data[0] + p.children[0].data[1];
+    end
+endmodule
+"#;
+    fn check(mut sim: Simulation<impl celox::SimBackend>) {
+        sim.run_until(1).unwrap();
+        let result = sim.signal("result");
+        assert_eq!(sim.get(result), 23u8.into());
+        let bytes = sim.checkpoint().unwrap().to_bytes().unwrap();
+        // SAFETY: unchanged bytes produced by this simulator.
+        let saved = unsafe { sim.checkpoint_from_bytes(&bytes) }.unwrap();
+        sim.run_until(3).unwrap();
+        assert_eq!(sim.get(result), 27u8.into());
+        sim.restore(&saved).unwrap();
+        assert_eq!(sim.get(result), 23u8.into());
+        sim.run_until(3).unwrap();
+        assert_eq!(sim.get(result), 27u8.into());
+    }
+    let build = || {
+        Simulation::from_sv_sources(vec![(source, std::path::Path::new("registered.sv"))], "Top")
+            .four_state(true)
+    };
+    check(build().build_interpreter().unwrap());
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    {
+        let image = build().compile_native().unwrap().into_program_image();
+        let encoded = image.to_container_bytes().unwrap();
+        let decoded = celox::NativeProgramImage::from_container_bytes(&encoded).unwrap();
+        check(
+            Simulation::from_sv_sources(Vec::new(), "Top")
+                .build_native_from_image(decoded)
+                .unwrap(),
+        );
+    }
 }
 
 /// A checkpoint keeps the arrays that element stores change in place: a
