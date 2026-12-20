@@ -286,6 +286,8 @@ pub(crate) struct ForceSlot {
     pub(crate) target: SourceVarId,
     pub(crate) role: ForceSlotRole,
     pub(crate) procedural: bool,
+    /// A companion in the referring instance aliases storage in the target.
+    pub(crate) foreign: bool,
     /// Whether a procedural force stores its value into the target (see
     /// `sv::ir::ForceControl::stored`).
     pub(crate) stored: bool,

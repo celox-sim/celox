@@ -3,7 +3,7 @@
 use super::*;
 use celox_frontend_core::{
     VariableInfo,
-    direct::{Expr, Interpretation, Op, Plan, Stmt},
+    direct::{Expr, ForceControl as Force, Interpretation, Op, Plan, Stmt},
 };
 use sv::ir::{CombProcessKind, Expr as SourceExpr, Stmt as SourceStmt};
 
@@ -13,6 +13,8 @@ mod calls;
 mod cases;
 mod containers;
 mod coverage;
+mod forces;
+pub(super) use forces::bind_forces;
 mod functions;
 mod history;
 mod nets;
@@ -122,9 +124,7 @@ pub(super) fn lower_with(
                 || port.is_net() && port.net_resolution() != Wire && !resolved
         })
         || module.signals().iter().any(|signal| {
-            signal.force_control().is_some_and(|c| {
-                c.role == sv::ir::ForceRole::Hold || signal.hierarchical().is_some()
-            }) || signal.is_const()
+            signal.is_const()
                 || !supported_type(signal.r#type())
                 || signal.is_net()
                     && !matches!(
@@ -213,42 +213,72 @@ pub(super) fn lower_with(
     // the inputs to the body. A guarded draw also needs the declaration
     // baseline before time-zero initial blocks can change a child input.
     let rtl = mode == Interpretation::Rtl;
+    let forces = forces::collect(&declarations.variables)?;
+    // A partial procedural driver retains the forced value after release
+    // until its next activation, including its first time-zero activation.
+    let mut holders = HashSet::default();
+    if !rtl && forces.values().any(Force::needs_activation) {
+        let tables = procedural::ModuleTables::new(module, SharedAlways::default());
+        let pm = procedural::ProcModule::new(
+            module,
+            &tables,
+            &mut declarations.variables,
+            &mut declarations.name_to_id,
+            &constants,
+            &parameters,
+            four_state,
+            &mut warnings,
+        );
+        for p in module.comb_processes() {
+            if matches!(
+                p.kind(),
+                CombProcessKind::AlwaysComb | CombProcessKind::AlwaysLatch
+            ) && pm.written_names(p.body()).iter().any(|name| {
+                pm.id(name)
+                    .and_then(|i| forces.get(&(i.0 as usize)))
+                    .is_some_and(Force::needs_activation)
+            }) {
+                holders.insert(p.process_id());
+            }
+        }
+    }
     // A task only contributes its actual arguments to implicit sensitivity.
     // Timed latches must see transient input changes within one activation.
     let timed = |p: &sv::ir::CombProcess| {
-        matches!(
-            p.kind(),
-            CombProcessKind::AlwaysLatch | CombProcessKind::AlwaysComb
-        ) && p.body().iter().any(|s| {
-            let mut needs_wait = false;
-            // Run tasks (including report and immediate assertion actions)
-            // at activation, once per sensitivity event, even when a later
-            // write in the same slot restores the previous value.
-            s.walk(&mut |s| {
-                needs_wait |= match s {
-                    // Deferred assertions wait for the slot to end. Keep
-                    // their observers in the settle pass so an idle settle
-                    // does not itself advance the simulation to Observed.
-                    SourceStmt::SystemTask {
-                        assertion: Some(a), ..
-                    } if p.kind() == CombProcessKind::AlwaysComb
-                        && a.deferral != celox_design::AssertionDeferral::None =>
-                    {
-                        false
-                    }
-                    // An explicit host settle must see termination before
-                    // it returns, even with no timed process ready.
-                    SourceStmt::SystemTask {
-                        task: sv::ir::SystemTask::Finish | sv::ir::SystemTask::Fatal,
-                        assertion: None,
-                        ..
-                    } => false,
-                    SourceStmt::Call { .. } | SourceStmt::SystemTask { .. } => true,
-                    _ => false,
-                };
-            });
-            needs_wait
-        })
+        holders.contains(&p.process_id())
+            || matches!(
+                p.kind(),
+                CombProcessKind::AlwaysLatch | CombProcessKind::AlwaysComb
+            ) && p.body().iter().any(|s| {
+                let mut needs_wait = false;
+                // Run tasks (including report and immediate assertion actions)
+                // at activation, once per sensitivity event, even when a later
+                // write in the same slot restores the previous value.
+                s.walk(&mut |s| {
+                    needs_wait |= match s {
+                        // Deferred assertions wait for the slot to end. Keep
+                        // their observers in the settle pass so an idle settle
+                        // does not itself advance the simulation to Observed.
+                        SourceStmt::SystemTask {
+                            assertion: Some(a), ..
+                        } if p.kind() == CombProcessKind::AlwaysComb
+                            && a.deferral != celox_design::AssertionDeferral::None =>
+                        {
+                            false
+                        }
+                        // An explicit host settle must see termination before
+                        // it returns, even with no timed process ready.
+                        SourceStmt::SystemTask {
+                            task: sv::ir::SystemTask::Finish | sv::ir::SystemTask::Fatal,
+                            assertion: None,
+                            ..
+                        } => false,
+                        SourceStmt::Call { .. } | SourceStmt::SystemTask { .. } => true,
+                        _ => false,
+                    };
+                });
+                needs_wait
+            })
     };
     let triggered;
     let module = if !rtl && module.comb_processes().iter().any(timed) {
@@ -425,9 +455,14 @@ pub(super) fn lower_with(
     let needs_wait = |p: &sv::ir::FfProcess| {
         waits.contains(&p.process_id()) || p.events().len() > 2
             || needs_host_request(module,p.body(),&mut HashSet::default())
-            || (!p.is_always_ff() && !timed_targets.is_empty() && p.body().iter().any(|s| {
+            // A force or release can intervene after this edge. Stage the
+            // unmodified RHS in the timed NBA queue, even for always_ff.
+            || ((!forces.is_empty() || (!p.is_always_ff() && !timed_targets.is_empty())) && p.body().iter().any(|s| {
                 let mut shared = false;
-                s.visit(&mut |_| {}, &mut |lhs| shared |= timed_targets.contains(lhs.name()), &mut |_| {});
+                s.visit(&mut |_| {}, &mut |lhs| {
+                    shared |= !p.is_always_ff() && timed_targets.contains(lhs.name())
+                        || !forces.is_empty() && declarations.name_to_id.get(lhs.name()).is_some_and(|id| forces.contains_key(&(id.0 as usize)));
+                }, &mut |_| {});
                 shared
             }))
             // Internally driven clocks may pulse within an activation.
@@ -557,6 +592,7 @@ pub(super) fn lower_with(
         ));
     }
     let mut plan = Plan {
+        forces: forces.values().copied().collect(),
         name: module.name().to_owned(),
         allow_undriven_parts: true,
         evcd_ports: if dump_ports {
@@ -603,26 +639,6 @@ pub(super) fn lower_with(
             .collect(),
         ..Plan::default()
     };
-    // A local scalar force is a pair of hidden signals. Variables receive
-    // an explicit ForceStore, nets select the forced value in their driver.
-    let mut forces = HashMap::default();
-    for signal in module.signals() {
-        if let Some(control) = signal.force_control()
-            && control.role == sv::ir::ForceRole::Enable
-        {
-            let id = *declarations.name_to_id.get(&control.target)?;
-            let variable = declarations.variables.get(&id)?;
-            if variable.width != 1 || !variable.array_dims.is_empty() {
-                return None;
-            }
-            let enabled = *declarations.name_to_id.get(signal.name())?;
-            let value = *declarations.name_to_id.get(&sv::ir::force_control_name(
-                &sv::ir::ForceRole::Value,
-                &control.target,
-            ))?;
-            forces.insert(id.0 as usize, (enabled.0 as usize, value.0 as usize));
-        }
-    }
     let mut context = Context {
         forces,
         diagnostic,
@@ -1024,7 +1040,7 @@ pub(super) enum Driver {
 }
 
 pub(super) struct Context<'a> {
-    forces: HashMap<usize, (usize, usize)>,
+    forces: HashMap<usize, Force>,
     pub(super) diagnostic: &'a mut Diagnostics,
     pub(super) interconnects: Option<&'a HashSet<String>>,
     armed: HashSet<String>,
@@ -1728,21 +1744,9 @@ impl<'module> Context<'module> {
             } else {
                 self.expr(rhs, Some(width))?
             };
-        let expr = if let Some(&(enable, value)) = self.forces.get(&index) {
-            let read = |i| {
-                Box::new(Expr {
-                    width: 1,
-                    signed: false,
-                    op: Op::Read(i),
-                })
-            };
-            Expr {
-                width: 1,
-                signed: expr.signed,
-                op: Op::Mux(read(enable), read(value), Box::new(expr)),
-            }
-        } else {
-            expr
+        let expr = match self.force_mask(index, driver) {
+            Some(force) => forces::select(force, expr, None, self.four_state),
+            None => expr,
         };
         Some((index, expr))
     }

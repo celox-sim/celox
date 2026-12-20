@@ -473,6 +473,14 @@ impl SimBackend for TieredBackend {
         }
     }
 
+    fn nba_force(&self, target: SignalRef) -> Option<(SignalRef, SignalRef)> {
+        if let Phase::Interpreting(Some(interp)) = &self.phase {
+            interp.nba_force(target)
+        } else {
+            None
+        }
+    }
+
     fn set<T: Copy>(&mut self, signal: SignalRef, value: T) {
         match &mut self.phase {
             Phase::Interpreting(Some(interp)) => interp.set(signal, value),

@@ -413,7 +413,7 @@ fn process_candidates(process: &Process, watched: &[bool], counted: &mut BTreeSe
         };
         match action {
             Action::Assign(i, _) => write(*i),
-            Action::Execute(stmt) => stmt.visit(&mut |_| {}, &mut write),
+            Action::Execute(stmt) | Action::ForceStore(stmt) => stmt.visit(&mut |_| {}, &mut write),
             Action::Jump(to) if *to <= pc => {
                 if *to >= first {
                     counted.extend(seen.iter().copied());
