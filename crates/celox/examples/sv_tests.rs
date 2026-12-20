@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! sv_tests --mode preprocessing|parsing|elaboration|plan|simulation --state-mode 2state|4state \
-//!     [--single-unit] [--source-encoding utf8|non-utf8-comments] [--top NAME] [--define NAME[=VALUE]] [--include DIR] [--simvariant ARG] [--dpi-source FILE.c] -- FILE...
+//!     [--single-unit] [--source-encoding utf8|non-utf8-comments] [--top NAME] [--define NAME[=VALUE]] [--include DIR] [--sdf-corner min|typ|max] [--simvariant ARG] [--dpi-source FILE.c] -- FILE...
 //! ```
 
 #![allow(clippy::disallowed_methods)] // This binary is the process environment boundary.
@@ -39,6 +39,7 @@ struct Options {
     defines: Vec<(String, Option<String>)>,
     includes: Vec<PathBuf>,
     simvariants: Vec<String>,
+    sdf_corner: celox::SdfCorner,
     files: Vec<PathBuf>,
     native: Vec<PathBuf>,
     source_encoding: celox_sv_analyzer::syntax::SourceEncoding,
@@ -55,6 +56,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
     let mut defines = Vec::new();
     let mut includes = Vec::new();
     let mut simvariants = Vec::new();
+    let mut sdf_corner = None;
     let mut files = Vec::new();
     let mut native = Vec::new();
     let mut source_encoding = Default::default();
@@ -123,6 +125,14 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             }
             "--dpi-source" => native.push(value.into()),
             "--include" => includes.push(value.into()),
+            "--sdf-corner" if sdf_corner.is_none() => {
+                sdf_corner = Some(match value.as_str() {
+                    "min" => celox::SdfCorner::Minimum,
+                    "typ" => celox::SdfCorner::Typical,
+                    "max" => celox::SdfCorner::Maximum,
+                    _ => return Err(format!("invalid SDF corner: {value}")),
+                });
+            }
             "--simvariant" => simvariants.push(value.clone()),
             "--max-time" if max_time.is_none() => {
                 max_time = Some(
@@ -145,6 +155,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         defines,
         includes,
         simvariants,
+        sdf_corner: sdf_corner.unwrap_or_default(),
         files,
         native,
         source_encoding,
@@ -327,7 +338,7 @@ fn run(options: &Options) -> Result<(), String> {
                 .plusargs(plusargs.clone())
                 .build()
                 .map_err(|error| error.to_string())?;
-                return simulate(sim, options.max_time);
+                return simulate(sim, options);
             }
             simulate_variants(
                 sources,
@@ -335,7 +346,7 @@ fn run(options: &Options) -> Result<(), String> {
                 options.four_state,
                 &variants,
                 &native,
-                options.max_time,
+                options,
             )
         }
     }
@@ -365,7 +376,7 @@ fn simulate_variants(
     four_state: bool,
     variants: &[Vec<String>],
     native: &celox::DpiSources,
-    max_time: Option<u64>,
+    options: &Options,
 ) -> Result<(), String> {
     // SAFETY: the native test sources implement the prepared design.
     let image =
@@ -385,7 +396,7 @@ fn simulate_variants(
             .plusargs(plusargs.clone())
             .build_native_from_image(image.clone())
             .map_err(|error| error.to_string())?;
-        simulate(sim, max_time)?;
+        simulate(sim, options)?;
     }
     Ok(())
 }
@@ -408,7 +419,7 @@ fn simulate_variants(
     four_state: bool,
     variants: &[Vec<String>],
     native: &celox::DpiSources,
-    max_time: Option<u64>,
+    options: &Options,
 ) -> Result<(), String> {
     for plusargs in variants {
         // SAFETY: the native test sources implement the prepared design.
@@ -422,7 +433,7 @@ fn simulate_variants(
         .plusargs(plusargs.clone())
         .build()
         .map_err(|error| error.to_string())?;
-        simulate(sim, max_time)?;
+        simulate(sim, options)?;
     }
     Ok(())
 }
@@ -431,10 +442,12 @@ fn simulate_variants(
 /// that issued a run-time error (`$error`, or a failed assertion's default
 /// action) still runs to its end, then fails, as a Verilator model does: the
 /// exit status of a simulation is tool-specific (IEEE 1800-2023 20.10).
-/// With `max_time`, the run ends at that time without finishing: no event
+/// With `options.max_time`, the run ends at that time without finishing: no event
 /// after it runs, and the errors reported before it still fail the run.
-fn simulate(mut sim: celox::Simulation, max_time: Option<u64>) -> Result<(), String> {
+fn simulate(mut sim: celox::Simulation, options: &Options) -> Result<(), String> {
     use std::io::Write as _;
+    sim.set_sdf_corner(options.sdf_corner);
+    let max_time = options.max_time;
     let mut stdout = std::io::stdout().lock();
     let mut errors = 0usize;
     let mut output = |sim: &mut celox::Simulation| -> Result<(), String> {
@@ -623,7 +636,7 @@ fn main() -> ExitCode {
         Ok(options) => options,
         Err(error) => {
             eprintln!(
-                "{error}\nusage: sv_tests --mode preprocessing|parsing|elaboration|plan|simulation --state-mode 2state|4state [--single-unit] [--source-encoding utf8|non-utf8-comments] [--top NAME] [--define NAME[=VALUE]] [--include DIR] [--simvariant ARG] [--dpi-source FILE.c] -- FILE..."
+                "{error}\nusage: sv_tests --mode preprocessing|parsing|elaboration|plan|simulation --state-mode 2state|4state [--single-unit] [--source-encoding utf8|non-utf8-comments] [--top NAME] [--define NAME[=VALUE]] [--include DIR] [--sdf-corner min|typ|max] [--simvariant ARG] [--dpi-source FILE.c] -- FILE..."
             );
             return ExitCode::from(2);
         }
@@ -662,6 +675,8 @@ mod tests {
             "simulation",
             "--state-mode",
             "4state",
+            "--sdf-corner",
+            "max",
             "--top",
             "Top",
             "--define",
@@ -677,6 +692,7 @@ mod tests {
         .unwrap();
         assert_eq!(o.mode, Mode::Simulation);
         assert!(o.four_state);
+        assert_eq!(o.sdf_corner, celox::SdfCorner::Maximum);
         assert_eq!(o.top.as_deref(), Some("Top"));
         assert_eq!(
             o.defines,
@@ -764,6 +780,7 @@ mod tests {
             defines: Vec::new(),
             includes: Vec::new(),
             simvariants: Vec::new(),
+            sdf_corner: celox::SdfCorner::default(),
             native: Vec::new(),
             files,
             source_encoding: Default::default(),

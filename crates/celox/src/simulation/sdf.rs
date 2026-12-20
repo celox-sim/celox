@@ -144,7 +144,17 @@ impl<B: SimBackend> Simulator<B> {
         }
         let filename = self.request_filename(file, &value)?;
         let option = |index: usize| site.strings.get(index).map_or("", String::as_str);
-        let options = delays::Options::new(option(3), option(4), option(5))?;
+        let mtm = option(3);
+        let mtm = if mtm.is_empty() || mtm.eq_ignore_ascii_case("TOOL_CONTROL") {
+            match self.sdf_corner {
+                crate::SdfCorner::Minimum => "MINIMUM",
+                crate::SdfCorner::Typical => "TYPICAL",
+                crate::SdfCorner::Maximum => "MAXIMUM",
+            }
+        } else {
+            mtm
+        };
+        let options = delays::Options::new(mtm, option(4), option(5))?;
         let paths = self.sdf_paths(site, option(0))?;
         let text = self
             .files_mut()
