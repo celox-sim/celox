@@ -60,6 +60,56 @@ pub(super) fn parent_scope(scope: &str) -> &str {
     scope.rsplit_once('.').map_or("", |(parent, _)| parent)
 }
 
+/// The tasks and functions that active generate blocks declare. The same
+/// declaration may have many instances, each with its own static storage.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct SubroutineInstances {
+    names: HashMap<String, Vec<String>>,
+    /// Length of the prefix ending at the innermost unnamed block.
+    unnamed: HashMap<String, usize>,
+}
+
+impl SubroutineInstances {
+    pub(super) fn collect(items: &[Item], native: &celox_sv_syntax::Declarations) -> Self {
+        let mut instances = Self::default();
+        for item in items {
+            if !item.scope.is_empty()
+                && let celox_sv_syntax::BodyItemKind::Subroutine(id) =
+                    native.body_item(item.id).kind
+            {
+                let name = instances::normalize_identifier(&native.subroutine(id).name.spelling);
+                let owner = item.name(&name);
+                if item.unnamed_scope_len > 0 {
+                    instances
+                        .unnamed
+                        .insert(owner.clone(), item.unnamed_scope_len);
+                }
+                instances.names.entry(name).or_default().push(owner);
+            }
+        }
+        instances
+    }
+
+    pub(super) fn names(&self, name: &str) -> &[String] {
+        self.names.get(name).map(Vec::as_slice).unwrap_or_default()
+    }
+
+    /// A synthesized genblk name is for external interfaces only. Names
+    /// below an unnamed block are visible only from within that block
+    /// (IEEE 1800-2023 23.6, 27.6).
+    pub(super) fn visible(&self, owner: &str, tree: &AnalysisContext<'_>) -> bool {
+        let Some(&len) = self.unnamed.get(owner) else {
+            return true;
+        };
+        tree.generate_scope.as_ref().is_some_and(|scope| {
+            scope
+                .path
+                .strip_prefix(&owner[..len])
+                .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('.'))
+        })
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Item {
     /// The symbols the scope that elaborated the item imports.
@@ -1862,19 +1912,19 @@ impl<'a> Elaborator<'a, '_> {
                 self.tree.declarations().body_item(*id).kind
             {
                 let subroutine = self.tree.declarations().subroutine(subroutine);
-                if subroutine.kind == celox_sv_syntax::SubroutineKind::Function {
-                    let name = instances::normalize_identifier(&subroutine.name.spelling);
-                    if !declared.insert(name.clone()) {
-                        return Err(unsupported(format!(
-                            "duplicate generate-local declaration `{name}`"
-                        )));
-                    }
-                    Arc::make_mut(&mut scope.shadowed).insert(name.clone());
-                    scope.names.insert(
-                        name.clone(),
-                        format!("{}.{}", scope.path, scope_component(&name)),
-                    );
+                // Each generated instance owns both its tasks and its functions,
+                // including their static variables (IEEE 1800-2023 27.3, 23.6).
+                let name = instances::normalize_identifier(&subroutine.name.spelling);
+                if !declared.insert(name.clone()) {
+                    return Err(unsupported(format!(
+                        "duplicate generate-local declaration `{name}`"
+                    )));
                 }
+                Arc::make_mut(&mut scope.shadowed).insert(name.clone());
+                scope.names.insert(
+                    name.clone(),
+                    format!("{}.{}", scope.path, scope_component(&name)),
+                );
             }
             let mut signals = Vec::new();
             signals_from_body_item(
