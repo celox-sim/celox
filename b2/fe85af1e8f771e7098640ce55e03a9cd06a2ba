@@ -1,0 +1,1 @@
+Keep the last data timestamp strictly before the reference tick across same-tick delta cycles and test both endpoints.
