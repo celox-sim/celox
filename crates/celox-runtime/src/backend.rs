@@ -279,6 +279,11 @@ pub trait SimBackend {
     fn resolve_apply_event(&self, addr: &AbsoluteAddr) -> Option<Self::Event>;
 
     // ── get / set ───────────────────────────────────────────────
+    /// Live enable mask and value of an object whose queued writes are
+    /// subject to procedural force at publication (IEEE 1800-2023 10.6.2).
+    fn nba_force(&self, _target: SignalRef) -> Option<(SignalRef, SignalRef)> {
+        None
+    }
     fn set<T: Copy>(&mut self, signal: SignalRef, val: T);
     /// Write a slot of the compiled scheduler, which no waveform traces and
     /// no settle partition reads, so the write marks neither.

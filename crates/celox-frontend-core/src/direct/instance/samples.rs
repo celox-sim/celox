@@ -252,7 +252,7 @@ impl Plan {
                         mark.index(*slot);
                         e.relocate(&mut mark);
                     }
-                    Action::Execute(stmt) => stmt.relocate(&mut mark),
+                    Action::Execute(stmt) | Action::ForceStore(stmt) => stmt.relocate(&mut mark),
                     Action::IfFalse(e, _) => e.relocate(&mut mark),
                     Action::Delay(0) | Action::Wait(_) | Action::Jump(_) => {}
                     _ => unreachable!(),

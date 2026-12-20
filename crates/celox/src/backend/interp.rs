@@ -2948,6 +2948,10 @@ impl SimBackend for InterpBackend {
         self.handles.get(addr)?.entry(UpdateEntry::Publish).copied()
     }
 
+    fn nba_force(&self, target: SignalRef) -> Option<(SignalRef, SignalRef)> {
+        self.direct.as_ref()?.nba_forces.get(&target).copied()
+    }
+
     fn set<T: Copy>(&mut self, signal: SignalRef, value: T) {
         if let Some(program) = &mut self.direct {
             program.cache.signal(signal);
