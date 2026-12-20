@@ -42,6 +42,11 @@ pub(super) enum Outcomes {
         passes: String,
         fails: String,
     },
+    /// A failed consequent precedes any vacuous successes on the same tick.
+    Implication {
+        passes: String,
+        fails: String,
+    },
     /// One Boolean per decided attempt, oldest first.
     Ordered {
         queue: String,
@@ -61,6 +66,10 @@ impl Outcomes {
             Self::Counts { passes, fails } => vec![
                 (Expr::Ident(passes), actions(pass)),
                 (Expr::Ident(fails), actions(fail)),
+            ],
+            Self::Implication { passes, fails } => vec![
+                (Expr::Ident(fails), actions(fail)),
+                (Expr::Ident(passes), actions(pass)),
             ],
             Self::Ordered { queue, layout } => {
                 use system_functions::ContainerOp;

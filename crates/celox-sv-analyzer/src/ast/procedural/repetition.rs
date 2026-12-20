@@ -61,12 +61,137 @@ impl BodyBuilder<'_, '_, '_> {
         }
     }
 
+    /// A fixed consecutive Boolean antecedent has at most one match per
+    /// clock (16.9.2, 16.12.7). Keep the length of the current true suffix
+    /// up to N-1, not a separate attempt for every possible starting tick.
+    fn repeated_antecedent(
+        &mut self,
+        sequence: &Sequence,
+        disable: Option<ExprId>,
+    ) -> Converted<Option<multiclock::Monitor>> {
+        let Some(SequenceExpr::Repeat {
+            sequence: operand,
+            range,
+        }) = &sequence.antecedent
+        else {
+            return Ok(None);
+        };
+        if range.kind != TransitionRepeatKind::Consecutive || !sequence.locals.is_empty() {
+            return Ok(None);
+        }
+        let (next, consequent) = match &sequence.consequent {
+            SequenceExpr::Concat {
+                left: None,
+                delay:
+                    CycleDelay {
+                        min: 1,
+                        max: Some(1),
+                    },
+                right,
+            } => (true, right.boolean()),
+            other => (false, other.boolean()),
+        };
+        let (Some(operand), Some(consequent)) = (operand.boolean(), consequent) else {
+            return Ok(None);
+        };
+        let n = self.sequence_bound(range.low, "sequence repetition bound")?;
+        if let Some(high) = range.high
+            && self.sequence_bound(high, "sequence repetition bound")? != n
+        {
+            return Ok(None);
+        }
+        if n == BigUint::default() {
+            return Err(unsupported("empty sequence repetition"));
+        }
+        if self.controls_assertions() {
+            return Err(unsupported(
+                "repetition in a design with assertion control tasks",
+            ));
+        }
+        let mut sample = |id| -> Converted<_> {
+            let value = self.native_scalar_value(id)?;
+            self.concurrent_operand(&value)?;
+            Ok(procedural_truth_condition(assertions::sampled(value)))
+        };
+        let test = sample(operand)?;
+        let result = sample(consequent)?;
+        // A nonoverlapping consequent and N vacuous successes can finish
+        // together. The consequent's attempt is older than all of them.
+        let width = n.bits() as usize + 1;
+        let mut ty = vector_type(width, false);
+        ty.kind = TypeKind::Bit;
+        let count = self.declare("run@antecedent", ty.clone());
+        let passes = self.declare("passes@antecedent", ty);
+        let fails = self.declare("fails@antecedent", Type::new(TypeKind::Bit));
+        let pending = next.then(|| self.declare("next@antecedent", Type::new(TypeKind::Bit)));
+        let increment = |name| binary(ident(name), BinaryOp::Add, lit("1'b1"));
+        let final_tick = binary(
+            ident(&count),
+            BinaryOp::Eq,
+            Expr::Literal(format!("{width}'h{:x}", n - 1u8)),
+        );
+        let decide = when(
+            result,
+            vec![assign(&passes, lit("1"))],
+            vec![assign(&fails, lit("1"))],
+        );
+        let mut reset = vec![assign(&count, lit("0"))];
+        let mut run = Vec::new();
+        let on_match = if let Some(next) = &pending {
+            reset.push(assign(next, lit("0")));
+            run.push(when(ident(next), vec![decide], Vec::new()));
+            run.push(assign(next, lit("0")));
+            assign(next, lit("1"))
+        } else {
+            decide
+        };
+        run.push(when(
+            test,
+            vec![when(
+                final_tick,
+                vec![on_match],
+                vec![assign(&count, increment(&count))],
+            )],
+            vec![
+                assign(
+                    &passes,
+                    binary(ident(&passes), BinaryOp::Add, increment(&count)),
+                ),
+                assign(&count, lit("0")),
+            ],
+        ));
+        let mut observed = vec![assign(&passes, lit("0")), assign(&fails, lit("0"))];
+        if let Some(id) = disable {
+            let disable = procedural_truth_condition(self.native_scalar_value(id)?);
+            self.concurrent_operand(&disable)?;
+            assertions::concurrent_disable(&disable)?;
+            let seen = self.disable_history(&disable, 1).seen;
+            let cancel = binary(ident(&seen), BinaryOp::LogicOr, disable.clone());
+            observed.push(when(cancel, reset, Vec::new()));
+            observed.push(assign(&seen, lit("0")));
+            observed.push(when(disable, Vec::new(), run));
+        } else {
+            observed.extend(run);
+        }
+        Ok(Some(multiclock::Monitor {
+            unresolved: None,
+            decisions: multiclock::Multiclock {
+                wake: Vec::new(),
+                observed,
+                outcomes: multiclock::Outcomes::Implication { passes, fails },
+            },
+        }))
+    }
+
     pub(super) fn repetition_monitor(
         &mut self,
         sequence: &Sequence,
         disable: Option<ExprId>,
         negated: Option<celox_design::AssertionOutcome>,
     ) -> Converted<Option<multiclock::Monitor>> {
+        if sequence.antecedent.is_some() {
+            return self.repeated_antecedent(sequence, disable);
+        }
         let expr = &sequence.consequent;
         let (head, tail) = match adjacent(expr) {
             Some((left, right)) if right.boolean().is_some() => (left, right.boolean()),
@@ -86,7 +211,7 @@ impl BodyBuilder<'_, '_, '_> {
         let Some(operand) = operand.boolean() else {
             return Ok(None);
         };
-        if sequence.antecedent.is_some() || !sequence.locals.is_empty() {
+        if !sequence.locals.is_empty() {
             return Ok(None);
         }
         if self.controls_assertions() {

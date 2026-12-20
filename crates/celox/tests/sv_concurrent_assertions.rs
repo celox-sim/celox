@@ -788,6 +788,35 @@ endmodule"#;
     }
 }
 
+#[test]
+fn property_clock_changes_follow_the_bound_actual() {
+    let source = r#"`timescale 1ns/1ns
+module Top;
+    bit c, d;
+    int switched, same;
+    property p(c); 1 ##1 @(posedge c) 0; endproperty
+    assert property (@(posedge c) p(d)) else switched++;
+    assert property (@(posedge d) p(d)) else same++;
+    initial begin
+        #1 c = 1;
+        #1 d = 1;
+        #1 d = 0;
+        #1 d = 1;
+    end
+endmodule"#;
+    let mut sim =
+        celox::Simulation::from_sv_sources(vec![(source, Path::new("property-clock.sv"))], "Top")
+            .build()
+            .unwrap();
+    // Only the first assertion has an attempt in flight when d first rises.
+    sim.run_until(3).unwrap();
+    assert_eq!(sim.get(sim.signal("switched")), 1u32.into());
+    assert_eq!(sim.get(sim.signal("same")), 0u32.into());
+    sim.run_until(5).unwrap();
+    assert_eq!(sim.get(sim.signal("switched")), 1u32.into());
+    assert_eq!(sim.get(sim.signal("same")), 1u32.into());
+}
+
 /// A multiclocked sequence (IEEE 1800-2023 16.13.1): after `##1` the next
 /// subsequence starts at the nearest tick of its clock strictly after the
 /// end of the one before, after `##0` possibly at it.
@@ -1327,6 +1356,71 @@ endmodule";
         error.contains("in a concurrent assertion operand has a side effect (writes `"),
         "{error}"
     );
+}
+
+#[test]
+fn repeated_antecedents_bind_property_arguments_and_default_disable() {
+    let source = r#"`timescale 1ns/1ns
+module Top;
+    bit clk, rst = 1;
+    bit [7:0] cnt;
+    int p2, f2, p3, f3, overlap, wide;
+    always @(posedge clk) cnt <= cnt + 1;
+    default clocking @(posedge clk); endclocking
+    property advance(n);
+        (cnt < 4)[*n] |=> cnt != $past(cnt, n) + n;
+    endproperty
+    assert property (advance(8'd2)) p2++; else f2++;
+    assert property (advance(.n(8'd3))) p3++; else f3++;
+    assert property (disable iff (0) (cnt < 4)[*2] |-> 0) else overlap++;
+    assert property ((cnt < 4)[*(160'd1 << 155)] |=> 0) wide++; else;
+    default disable iff rst;
+    initial #2 rst = 0;
+    initial repeat (6) begin #1 clk = 1; #1 clk = 0; end
+endmodule"#;
+    // Enabled ticks sample cnt=1..5. The two-tick antecedent completes
+    // twice, the three-tick one once. Their consequents fail on the next
+    // tick. When cnt reaches 4, every shorter suffix passes vacuously.
+    // The overlapped assertion ignores the default and also sees cnt=0.
+    for four_state in [false, true] {
+        let mut sim =
+            celox::Simulation::from_sv_sources(vec![(source, Path::new("antecedent.sv"))], "Top")
+                .four_state(four_state)
+                .build()
+                .unwrap();
+        sim.run_until(12).unwrap();
+        for (name, expected) in [
+            ("p2", 3u32),
+            ("f2", 2),
+            ("p3", 4),
+            ("f3", 1),
+            ("overlap", 3),
+            ("wide", 5),
+        ] {
+            assert_eq!(
+                sim.get(sim.signal(name)),
+                expected.into(),
+                "{name}, four_state={four_state}"
+            );
+        }
+    }
+}
+
+#[test]
+fn malformed_property_arguments_and_nonconstant_counts_are_rejected() {
+    for args in ["", ".bad(1)", "2, .n(3)", "1, 2", "d", "-1"] {
+        let source = format!(
+            "module Top(input bit clk, d);
+             property p(n); d[*n] |=> d; endproperty
+             assert property (@(posedge clk) p({args})); endmodule"
+        );
+        assert!(
+            celox::Simulation::from_sv_sources(vec![(&source, Path::new("argument.sv"))], "Top")
+                .build()
+                .is_err(),
+            "accepted p({args})"
+        );
+    }
 }
 
 #[test]
