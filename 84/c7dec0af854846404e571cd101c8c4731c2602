@@ -1,0 +1,1 @@
+Update the local runtime benchmark's explicit hotspot control to consume the new automatic RTLMeter command.
