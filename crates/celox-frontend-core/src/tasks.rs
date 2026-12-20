@@ -1,10 +1,11 @@
 //! Independent compile tasks on a few scoped threads, with results that do
 //! not depend on how many threads run them.
 
-/// The stack of a task thread: what the main thread of a process has, since
-/// lowering and compiling recurse over statements and expressions as they
-/// do on it.
-const STACK_SIZE: usize = 8 * 1024 * 1024;
+/// Build a compiler thread with room for the same recursive statement and
+/// expression lowering used on the main thread.
+pub fn compiler_thread() -> std::thread::Builder {
+    std::thread::Builder::new().stack_size(8 * 1024 * 1024)
+}
 
 /// Run task `index` for each index of `order`, on up to `workers` threads.
 /// The caller is one of the workers. Tasks are claimed in `order` and
@@ -82,8 +83,7 @@ pub fn run_ordered_with<S, T: Send, E: Send>(
                 .map(|_| {
                     let work = &work;
                     let dispatcher = dispatcher.clone();
-                    std::thread::Builder::new()
-                        .stack_size(STACK_SIZE)
+                    compiler_thread()
                         .spawn_scoped(scope, move || {
                             let _logging = tracing::dispatcher::set_default(&dispatcher);
                             work()

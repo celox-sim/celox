@@ -121,7 +121,9 @@ fn constant_initializers(plan: &mut Plan) -> Option<()> {
     Some(())
 }
 
-type ResolvedNets = HashMap<LoweredSvModuleKey, NetModule<ModuleId>>;
+// Both the final specialization identity and the source body matter.
+// Interconnect resolution can clone a body into several specializations.
+type ResolvedNets = HashMap<LoweredSvModuleKey, (ModuleId, NetModule<ModuleId>)>;
 
 #[derive(Clone, Copy)]
 struct Shared<'a> {
@@ -152,7 +154,7 @@ impl Hierarchy<'_> {
                 &constants,
                 &parameter_types,
                 &HashMap::default(),
-                true,
+                DeclarationMode::Direct,
                 &mut Vec::new(),
             )
             .ok()?;
@@ -175,7 +177,7 @@ impl Hierarchy<'_> {
         }
         resolve_types(&mut ids, &mut modules, HashMap::default()).ok()?;
         ids.into_iter()
-            .map(|(key, id)| Some((key, modules.remove(&id)?)))
+            .map(|(key, id)| Some((key, (id, modules.remove(&id)?))))
             .collect()
     }
 
@@ -186,10 +188,14 @@ impl Hierarchy<'_> {
         design: &mut sv::Design,
         warnings: &mut Vec<crate::warning::PendingWarning>,
         failure: &mut Option<String>,
+        identities: &mut Option<staging::Identities>,
     ) -> Result<Option<Plan>, sv::AnalyzerError> {
         // A diagnosed source error must not trigger a second lowering.
-        let mut diagnostic = direct::Diagnostics::default();
-        let plan = self.try_lower(key, packages, design, &mut diagnostic);
+        let mut diagnostic = direct::Diagnostics {
+            staged: identities.is_some(),
+            ..Default::default()
+        };
+        let plan = self.try_lower(key, packages, design, &mut diagnostic, identities);
         if plan.is_some() {
             warnings.extend(diagnostic.warnings);
         }
@@ -206,6 +212,7 @@ impl Hierarchy<'_> {
         packages: &sv::Packages,
         design: &mut sv::Design,
         diagnostic: &mut direct::Diagnostics,
+        identities: &mut Option<staging::Identities>,
     ) -> Option<Plan> {
         // An object can be written through a handle in any instance.
         // Bind all its writers and waits to a single change counter.
@@ -230,7 +237,7 @@ impl Hierarchy<'_> {
                 if !armed_event_ports && self.mode == Interpretation::Timed {
                     armed_event_ports = !procedural::ModuleTables::armed_inputs(module).is_empty();
                 }
-                if self.ids.len() > 1 || has_packages {
+                if self.ids.len() > 1 || has_packages || diagnostic.staged {
                     ff::watched_properties(module, &mut properties);
                 }
                 has_nets |= module.ports().iter().any(|p| p.is_interconnect())
@@ -260,20 +267,22 @@ impl Hierarchy<'_> {
             design,
             &mut LeafPlans::default(),
             diagnostic,
+            identities,
         )?;
         if !self.references.is_empty()
             || self.virtual_instances.is_some()
             || !plan.bindings.is_empty()
         {
-            self.bind_references(&mut plan, self.ids[key]).or_else(|| {
-                diagnostic.failure.get_or_insert_with(|| {
-                    format!("hierarchical references in module `{}`", key.name)
-                });
-                None
-            })?;
+            self.bind_references(&mut plan, self.ids[key], identities.as_mut())
+                .or_else(|| {
+                    diagnostic.failure.get_or_insert_with(|| {
+                        format!("hierarchical references in module `{}`", key.name)
+                    });
+                    None
+                })?;
         }
         if has_packages || !keys.is_empty() || time_format {
-            self.packages(&mut plan, packages, design, shared, diagnostic)
+            self.packages(&mut plan, packages, design, shared, diagnostic, identities)
                 .or_else(|| {
                     diagnostic
                         .failure
@@ -305,9 +314,17 @@ impl Hierarchy<'_> {
                 .get_or_insert_with(|| format!("runtime event scopes in module `{}`", key.name));
             None
         })?;
-        plan.try_schedule()
-            .map_err(|reason| diagnostic.failure = Some(reason))
-            .ok()
+        // Package initialization added no per-instance root declaration.
+        if let Some(ids) = identities {
+            ids.procedures.resize(plan.processes.len(), None);
+        }
+        plan.try_schedule_with_swaps(|i, j| {
+            if let Some(ids) = identities {
+                ids.procedures.swap(i, j);
+            }
+        })
+        .map_err(|reason| diagnostic.failure = Some(reason))
+        .ok()
     }
 
     // Every specialization and every imported function shares one
@@ -320,6 +337,7 @@ impl Hierarchy<'_> {
         design: &sv::Design,
         shared: Shared<'_>,
         diagnostic: &mut direct::Diagnostics,
+        identities: &mut Option<staging::Identities>,
     ) -> Option<()> {
         let Shared {
             keys,
@@ -328,24 +346,12 @@ impl Hierarchy<'_> {
             ..
         } = shared;
         let mut storage = HashMap::default();
-        let mut modules = packages.specialized_state_modules(design);
-        if !keys.is_empty() {
-            modules = modules
-                .into_iter()
-                .map(|m| {
-                    m.with_shared_variables(ff::PROPERTY_CHANGES, names, ff::PROPERTY_CHANGES_WIDTH)
-                })
-                .collect();
-            modules.push(sv::ir::Module::shared_variables(
-                ff::PROPERTY_CHANGES,
-                names,
-                ff::PROPERTY_CHANGES_WIDTH,
-            ));
-        }
-        if time_format {
-            modules = share_time_format(modules);
-        }
-        for module in modules {
+        let modules = shared_package_states(
+            packages.specialized_state_modules(design),
+            names,
+            time_format,
+        );
+        for (index, module) in modules.into_iter().enumerate() {
             let mut state = direct::lower_with(
                 &module,
                 self.four_state,
@@ -359,8 +365,19 @@ impl Hierarchy<'_> {
                 keys,
                 false,
                 None,
+                &HashMap::default(),
                 diagnostic,
-                |_, _| Some(()),
+                |ctx, plan, end| {
+                    if let Some(ids) = identities {
+                        ids.record(
+                            ModuleId(self.ids.len().max(shared.nets.len()) + index),
+                            end,
+                            ctx,
+                            plan,
+                        );
+                    }
+                    Some(())
+                },
             )?;
             let name = module.name();
             state.scale = super::super::specialize::scope_time_scale(packages, name).ok()?;
@@ -397,7 +414,12 @@ impl Hierarchy<'_> {
 
     // Bind after linking the entire tree. Different instances of one
     // specialization can refer to different objects in their parents.
-    fn bind_references(&self, plan: &mut Plan, root: ModuleId) -> Option<()> {
+    fn bind_references(
+        &self,
+        plan: &mut Plan,
+        root: ModuleId,
+        identities: Option<&mut staging::Identities>,
+    ) -> Option<()> {
         use celox_frontend_core::symbolic::artifact::HierarchicalStart;
         let mut scopes = HashMap::default();
         let mut scopes_in_order = std::iter::once((&[][..], 0, root)).collect::<Vec<_>>();
@@ -559,7 +581,18 @@ impl Hierarchy<'_> {
             })
         };
         if plan.processes.iter().any(writes_foreign) {
-            plan.processes.sort_by_key(writes_foreign);
+            if let Some(ids) = identities {
+                assert_eq!(ids.procedures.len(), plan.processes.len());
+                let mut paired: Vec<_> = plan
+                    .processes
+                    .drain(..)
+                    .zip(ids.procedures.drain(..))
+                    .collect();
+                paired.sort_by_key(|(p, _)| writes_foreign(p));
+                (plan.processes, ids.procedures) = paired.into_iter().unzip();
+            } else {
+                plan.processes.sort_by_key(writes_foreign);
+            }
             // The group key is the position of the first process in a
             // program instance. Preserve membership across the move.
             let mut programs = HashMap::default();
@@ -587,6 +620,7 @@ impl Hierarchy<'_> {
             .find(|m| m.name() == key.name)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn instance(
         &self,
         key: &LoweredSvModuleKey,
@@ -595,6 +629,7 @@ impl Hierarchy<'_> {
         design: &mut sv::Design,
         leaves: &mut LeafPlans,
         diagnostic: &mut direct::Diagnostics,
+        identities: &mut Option<staging::Identities>,
     ) -> Option<Plan> {
         let Shared {
             keys,
@@ -604,7 +639,7 @@ impl Hierarchy<'_> {
             armed_event_ports,
             nets,
         } = properties;
-        let resolved = nets.get(key);
+        let resolved = nets.get(key).map(|(_, graph)| graph);
         let id = match resolved {
             Some(graph) => graph.body,
             None => *self.ids.get(key)?,
@@ -620,6 +655,9 @@ impl Hierarchy<'_> {
         // with different port descriptors. Bind each such graph separately.
         let reusable = depth != 0 && resolved.is_none() && children.is_empty();
         if reusable && let Some(Some(template)) = leaves.get(&id) {
+            if let Some(ids) = identities {
+                ids.instance(id);
+            }
             return Some((**template).clone());
         }
         let warnings = diagnostic.warnings.len();
@@ -711,8 +749,12 @@ impl Hierarchy<'_> {
             keys,
             dump_ports,
             resolved,
+            &self.modules[&key.name].interface_member_paths,
             diagnostic,
-            |ctx, plan| {
+            |ctx, plan, end| {
+                if let Some(ids) = identities {
+                    ids.record(nets.get(key).map_or(id, |(id, _)| *id), end, ctx, plan);
+                }
                 let mut indices = HashMap::default();
                 let union = |ty: &sv::ir::Type| {
                     ty.tagged_identity().is_some() || ty.unpacked_union_port_type().is_some()
@@ -752,8 +794,15 @@ impl Hierarchy<'_> {
                     {
                         check_union_port_connections(module, source, &connections, design).ok()?;
                     }
-                    let child =
-                        self.instance(&key, depth + 1, properties, design, leaves, ctx.diagnostic)?;
+                    let child = self.instance(
+                        &key,
+                        depth + 1,
+                        properties,
+                        design,
+                        leaves,
+                        ctx.diagnostic,
+                        identities,
+                    )?;
                     connect(ctx, plan, child, source, &connections, instance, index).or_else(
                         || {
                             ctx.diagnostic.failure = Some(format!(

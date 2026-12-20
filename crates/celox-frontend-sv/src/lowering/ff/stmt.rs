@@ -17,6 +17,24 @@ pub(super) struct Scope {
 }
 
 impl Ff<'_, '_> {
+    pub(super) fn open_cell(&mut self, id: SourceVarId) -> Result<(), sv::AnalyzerError> {
+        let slot = match self
+            .activation
+            .frame_locals
+            .iter()
+            .position(|&local| local == id)
+        {
+            Some(slot) => slot,
+            None => {
+                self.activation.frame_locals.push(id);
+                self.activation.frame_locals.len() - 1
+            }
+        };
+        self.with_kernel(|kernel| kernel.local(slot))
+            .map_err(kernel_error)?;
+        Ok(())
+    }
+
     /// Leave every named block an earlier `disable` ended while this
     /// activation was suspended: at a statement boundary, an activation
     /// whose snapshot no longer matches the block's generation jumps to
@@ -69,6 +87,14 @@ impl Ff<'_, '_> {
     }
 
     pub(super) fn exec(&mut self, stmt: &sv::ir::Stmt) -> Result<bool, sv::AnalyzerError> {
+        let enclosing = self.sites.locations.statement();
+        self.sites.locations.select(stmt);
+        let result = self.exec_statement(stmt);
+        self.sites.locations.restore(enclosing);
+        result
+    }
+
+    fn exec_statement(&mut self, stmt: &sv::ir::Stmt) -> Result<bool, sv::AnalyzerError> {
         if matches!(
             stmt,
             sv::ir::Stmt::Delay { .. }
@@ -185,18 +211,26 @@ impl Ff<'_, '_> {
                     *ticks_per_precision,
                     *precision_steps_per_tick,
                 )?;
+                if let Some(kernel) = self.kernel.as_ref() {
+                    self.sites.locations.timer(stmt, kernel.resume_count() - 1);
+                }
                 Ok(true)
             }
-            sv::ir::Stmt::WaitEvent(items) => {
-                self.wait_event(items)?;
-                Ok(true)
-            }
-            sv::ir::Stmt::WaitImplicit { reads, always_comb } => {
-                self.wait_implicit(reads, *always_comb)?;
-                Ok(true)
-            }
-            sv::ir::Stmt::Wait(condition) => {
-                self.wait_level(condition)?;
+            sv::ir::Stmt::WaitEvent(_)
+            | sv::ir::Stmt::WaitImplicit { .. }
+            | sv::ir::Stmt::Wait(_) => {
+                self.sites.event_entry = None;
+                match stmt {
+                    sv::ir::Stmt::WaitEvent(items) => self.wait_event(items)?,
+                    sv::ir::Stmt::Wait(condition) => self.wait_level(condition)?,
+                    sv::ir::Stmt::WaitImplicit { reads, always_comb } => {
+                        self.wait_implicit(reads, *always_comb)?
+                    }
+                    _ => unreachable!(),
+                }
+                if let Some((pc, site, level)) = self.sites.event_entry.take() {
+                    self.sites.locations.event(stmt, pc, site, level);
+                }
                 Ok(true)
             }
             sv::ir::Stmt::AssertionRegion { reactive } => {
@@ -230,6 +264,9 @@ impl Ff<'_, '_> {
                 if matches!(stmt, sv::ir::Stmt::WaitFork) {
                     self.with_kernel(ProcessKernelBuilder::wait_fork)
                         .map_err(kernel_error)?;
+                    self.sites
+                        .locations
+                        .join(stmt, self.kernel.as_ref().unwrap().resume_count() - 1);
                 } else {
                     self.with_kernel(ProcessKernelBuilder::disable_fork)
                         .map_err(kernel_error)?;
@@ -262,6 +299,9 @@ impl Ff<'_, '_> {
                         }
                     })
                     .map_err(kernel_error)?;
+                self.sites
+                    .locations
+                    .join(stmt, self.kernel.as_ref().unwrap().resume_count() - 1);
                 self.b.seal_block(SIRTerminator::Return);
                 let loops = std::mem::take(&mut self.scope.loops);
                 let blocks = std::mem::take(&mut self.scope.blocks);
@@ -290,20 +330,7 @@ impl Ff<'_, '_> {
                     .ok_or_else(|| unsupported(format!("local `{name}`")))?;
                 self.postponed_locals.insert(id);
                 if self.activation.forked && self.kernel.is_some() {
-                    let slot = match self
-                        .activation
-                        .frame_locals
-                        .iter()
-                        .position(|&local| local == id)
-                    {
-                        Some(slot) => slot,
-                        None => {
-                            self.activation.frame_locals.push(id);
-                            self.activation.frame_locals.len() - 1
-                        }
-                    };
-                    self.with_kernel(|kernel| kernel.local(slot))
-                        .map_err(kernel_error)?;
+                    self.open_cell(id)?;
                 }
                 match init {
                     Some(init) => self.assign(&sv::ir::LValue::Ident(name.clone()), init)?,
@@ -411,7 +438,12 @@ impl Ff<'_, '_> {
                 }
                 let epoch = if self.kernel.is_some() && disabled {
                     let epoch = self.m.disable_epoch(*id);
-                    let (_, snapshot) = self.m.temp("disable_snapshot", 64, false, false);
+                    let (slot, snapshot) = self.m.temp("disable_snapshot", 64, false, false);
+                    self.sites.locations.disable(
+                        *id,
+                        self.m.id(&epoch).expect("an allocated epoch"),
+                        slot,
+                    );
                     self.assign(
                         &sv::ir::LValue::Ident(snapshot.clone()),
                         &sv::ir::Expr::Ident(epoch.clone()),
@@ -620,7 +652,11 @@ impl Ff<'_, '_> {
             }
             let condition = any_match(terms.into_iter());
             let (truth, constant) = self.eval_truth(&condition)?;
-            match constant {
+            // The direct selector is captured before its labels are
+            // evaluated. Keep their continuation entries even if the
+            // scheduled expression folds. The branch itself still folds
+            // during ordinary optimization.
+            match constant.filter(|_| !self.sites.locations.enabled()) {
                 Some(false) => continue,
                 Some(true) => {
                     let falls = self.exec_block(&item.body)?;

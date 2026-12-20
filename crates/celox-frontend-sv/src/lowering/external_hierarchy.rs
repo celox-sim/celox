@@ -249,6 +249,8 @@ fn prepare_external_hierarchy_collecting(
             })
             .collect();
         LoweredSvModule {
+            declaration_end: SourceVarId::default(),
+            kernels: Vec::new(),
             edge_schedule: Default::default(),
             source: std::sync::Arc::new(dummy_ir.modules()[0].clone()),
             implicit_nets_allowed: false,
@@ -618,6 +620,7 @@ fn prepare_external_hierarchy_collecting(
             &[],
             warnings,
             calls.as_mut(),
+            None,
             &mut design,
         )?;
         // Port expressions and processes share the module's call graph, as

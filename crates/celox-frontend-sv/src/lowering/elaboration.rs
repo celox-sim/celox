@@ -46,6 +46,7 @@ pub(crate) fn elaborate_instances(
     same_instance_alias_partitions: &[Vec<Vec<String>>],
     warnings: &mut Vec<crate::warning::PendingWarning>,
     calls: Option<&mut recursion::CallGraph>,
+    guards: Option<&mut Vec<staging::CombGuard>>,
     design: &mut sv::Design,
 ) -> Result<hierarchical_net_drivers::DriverOrigins, ParserError> {
     let mut signal_names = lowered.signal_names.clone();
@@ -287,6 +288,7 @@ pub(crate) fn elaborate_instances(
             same_instance_alias_partitions,
             &mut origins.assignments,
             calls,
+            guards,
         )
         .map_err(|error| match error {
             sv::AnalyzerError::MemoryFile(detail) => ParserError::MemoryFile {
@@ -584,7 +586,9 @@ pub(crate) fn elaborate_instances(
     module.sample_shadows = sample_shadows;
     let mut initial_copies: Vec<_> = parent_variables
         .iter()
-        .filter_map(|(&copy, variable)| variable.history_of.map(|variable| (variable, copy)))
+        .filter_map(|(&copy, variable)| {
+            variable.history_of.as_ref().map(|key| (key.variable, copy))
+        })
         .collect();
     // A hidden event copy starts with its signal's value, as a $past copy
     // does: the signal's declaration initialization precedes every process

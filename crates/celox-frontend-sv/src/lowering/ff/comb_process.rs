@@ -16,6 +16,7 @@ impl Ff<'_, '_> {
         site: Option<&sv::ir::SourceSpan>,
         explicit_targets: &[SourceVarId],
         arena: &mut SLTNodeArena<SourceVarId>,
+        guards: Option<&mut Vec<staging::CombGuard>>,
     ) -> Result<Vec<LogicPath<SourceVarId>>, sv::AnalyzerError> {
         let always_comb = kind != sv::ir::CombProcessKind::AlwaysStar;
         // `always @*` and a sensitivity list wait for a change (IEEE
@@ -460,6 +461,18 @@ impl Ff<'_, '_> {
                 comb_capture_enable_always: false,
                 pre_lower_nodes: Vec::new(),
                 expr,
+            });
+        }
+        // Capture the slots from this guard's allocator. In particular, a
+        // two-state always @* has neither a startup copy nor a written-
+        // input exclusion, yet still compares every saved input.
+        if let Some(guards) = guards {
+            guards.push(staging::CombGuard {
+                initialized,
+                inputs: sources
+                    .into_iter()
+                    .zip(snapshots.into_iter().map(|(saved, _, _)| saved))
+                    .collect(),
             });
         }
         Ok(paths)

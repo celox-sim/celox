@@ -25,6 +25,7 @@ pub(super) fn lower_comb_processes(
     same_instance_alias_partitions: &[Vec<Vec<String>>],
     assignment_origins: &mut HashMap<usize, usize>,
     calls: Option<&mut recursion::CallGraph>,
+    mut guards: Option<&mut Vec<staging::CombGuard>>,
 ) -> Result<
     (
         Vec<LogicPath<SourceVarId>>,
@@ -208,6 +209,7 @@ pub(super) fn lower_comb_processes(
                         process.site(),
                         &[],
                         &mut arena,
+                        guards.as_deref_mut(),
                     )?,
             );
             sites = std::mem::take(&mut pm.runtime.event_sites);
@@ -359,6 +361,7 @@ pub(super) fn lower_comb_processes(
                     targets,
                     gated_waits,
                     &mut arena,
+                    guards.as_deref_mut(),
                 ) {
                     comb_blocks.extend(paths);
                     alternatives.push(alternative);
@@ -432,6 +435,7 @@ pub(super) fn lower_comb_processes(
                             process.site(),
                             &[],
                             &mut arena,
+                            guards.as_deref_mut(),
                         )?,
                 );
                 sites = std::mem::take(&mut pm.runtime.event_sites);
@@ -561,6 +565,8 @@ pub(super) fn lower_comb_processes(
             None,
             &[*target],
             &mut arena,
+            // The synthetic port buffer has no transferred value. Rebuild it.
+            None,
         )?);
         sites = std::mem::take(&mut pm.runtime.event_sites);
     }
@@ -629,7 +635,9 @@ fn lower_comb_alternative(
     targets: Vec<VarAtomBase<SourceVarId>>,
     gated_waits: bool,
     arena: &mut SLTNodeArena<SourceVarId>,
+    mut guards: Option<&mut Vec<staging::CombGuard>>,
 ) -> Option<(Vec<LogicPath<SourceVarId>>, CombAlternative)> {
+    let previous = guards.as_ref().map_or(0, |v| v.len());
     let checkpoint = pm.checkpoint();
     pm.attempt_calls();
     let mut scratch = SLTNodeArena::new();
@@ -644,6 +652,7 @@ fn lower_comb_alternative(
             process.site(),
             &[],
             &mut scratch,
+            guards.as_deref_mut(),
         );
     let alternative = match lowered {
         Ok(paths) if pm.runtime.event_sites.len() == checkpoint.runtime_event_sites() => paths
@@ -666,6 +675,9 @@ fn lower_comb_alternative(
     };
     pm.end_attempt_calls(alternative.is_some());
     let Some((mut paths, process, mut candidates)) = alternative else {
+        if let Some(guards) = guards {
+            guards.truncate(previous);
+        }
         pm.rollback(checkpoint);
         return None;
     };

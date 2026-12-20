@@ -372,7 +372,7 @@ pub(super) fn lower_ff_processes(
                 .with_sparse_candidates(&edge_memories)
                 .with_window_writes(&window_writes)
                 .with_inferred_clock(clock)
-                .lower_process(body)?;
+                .lower_process(process.process_id(), body)?;
             if let Some(report) = &mut next_state {
                 report.attempt(
                     pm,
