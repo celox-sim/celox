@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.2.2](https://github.com/celox-sim/celox/compare/aplite-v0.2.1...aplite-v0.2.2) (2026-12-20)
+
+
+### Bug Fixes
+
+* **aplite:** factor independent masked words before bit blasting ([cc36660](https://github.com/celox-sim/celox/commit/cc366605625bd959f4a3971ddc197d1250b4f962))
+* **aplite:** factor independent masked words before bit blasting ([#6611](https://github.com/celox-sim/celox/issues/6611)) ([056cb2f](https://github.com/celox-sim/celox/commit/056cb2f849026a8e6ac0965b23730e081fc65b50))
+* **aplite:** propagate forced inputs before building multiplier diagrams ([e73ec9f](https://github.com/celox-sim/celox/commit/e73ec9fe65e351eab6d646ecdf459fc252cebb77))
+* **aplite:** propagate forced inputs before building multiplier diagrams ([#6612](https://github.com/celox-sim/celox/issues/6612)) ([945b224](https://github.com/celox-sim/celox/commit/945b224fc353c46d53e327009ce1b990893ecc21))
+
 ## [0.2.1](https://github.com/celox-sim/celox/compare/aplite-v0.2.0...aplite-v0.2.1) (2026-12-20)
 
 
