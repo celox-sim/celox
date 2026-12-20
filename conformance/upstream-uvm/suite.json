@@ -1,0 +1,188 @@
+{
+  "sources": {
+    "uvm": {
+      "repository": "chipsalliance/uvm-verilator",
+      "revision": "c68f035f9c8e965807082495c5a667729afe3aa8"
+    },
+    "tvip-axi": {
+      "repository": "taichi-ishitani/tvip-axi",
+      "revision": "955ca0f1be5265614859e7e187a6e93f41523361"
+    },
+    "tue": {
+      "repository": "taichi-ishitani/tue",
+      "revision": "b49856a47ed162fd0eea4509f2495465d0091e7f"
+    },
+    "tvip-common": {
+      "repository": "taichi-ishitani/tvip-common",
+      "revision": "be09036727aac5be4c483536b12e7a1e3c0c8b8b"
+    },
+    "uvm-examples": {
+      "repository": "antmicro/uvm-examples",
+      "revision": "e36f4006f058f12376c8fdd822bbcbd7faf47ef4"
+    }
+  },
+  "cases": [
+    {
+      "name": "tvip-axi",
+      "test": "tvip_axi_sample_test",
+      "top": "tvip_axi_monitor",
+      "monitor": "tvip_axi_monitor.sv",
+      "completion": "TVIP-AXI completed writes=60 reads=60",
+      "defines": ["UVM_NO_DEPRECATED", "UVM_OBJECT_MUST_HAVE_CONSTRUCTO"],
+      "includes": ["tue/src", "tvip-common/src", "tvip-axi/src", "tvip-axi/sample/env"],
+      "files": [
+        "tue/src/tue_pkg.sv",
+        "tvip-common/src/tvip_common_pkg.sv",
+        "tvip-axi/src/tvip_axi_pkg.sv",
+        "tvip-axi/sample/env/tvip_axi_sample_pkg.sv",
+        "tvip-axi/sample/env/tvip_axi_sample_delay.sv",
+        "tvip-axi/sample/env/top.sv"
+      ],
+      "message": "[uvm_test_top] configuration...",
+      "streams": ["tvip_axi_sample_write_read_sequence", "tvip_axi_slave_default_sequence"],
+      "variants": [
+        {
+          "name": "tvip-axi-ready-delay",
+          "plusarg": "+ENABLE_READY_DELAY",
+          "observations": { "enable_ready_delay integral 1 'b1": 1 }
+        },
+        {
+          "name": "tvip-axi-out-of-order",
+          "plusarg": "+ENABLE_OUT_OF_ORDER_RESPONSE",
+          "observations": { "enable_out_of_order_response integral 1 'b1": 1 }
+        },
+        {
+          "name": "tvip-axi-read-interleave",
+          "plusarg": "+ENABLE_READ_INTERLEAVE",
+          "observations": { "enable_read_interleave integral 1 'b1": 1 }
+        }
+      ]
+    },
+    {
+      "name": "bidir-get-put",
+      "allowedWarnings": ["UVM/RSRC/NOREGEX"],
+      "directory": "uvm-examples/uvm_use_models_bidir_get_put",
+      "files": ["top_tb.sv", "top_hdl.sv"],
+      "test": "bidirect_bus_test",
+      "observations": {
+        " addr:": 40
+      },
+      "message": "[** UVM TEST PASSED **] No Read Write mismatches"
+    },
+    {
+      "name": "bidir-item-done",
+      "allowedWarnings": ["UVM/RSRC/NOREGEX"],
+      "directory": "uvm-examples/uvm_use_models_bidir_item_done",
+      "files": ["top_tb.sv", "top_hdl.sv"],
+      "test": "bidirect_bus_test",
+      "observations": {
+        " addr:": 40
+      },
+      "message": "[** UVM TEST PASSED **] No Read Write mismatches"
+    },
+    {
+      "name": "adpcm",
+      "directory": "uvm-examples/uvm_use_models_unidirectional",
+      "files": ["top_tb.sv", "top_hdl.sv"],
+      "test": "adpcm_test",
+      "observations": {
+        "[ADPCM_TX_SEQ_BODY] Transmitted frame": 10
+      },
+      "message": "[** UVM TEST PASSED **] All ADPCM transfers sent"
+    },
+    {
+      "name": "pipelined-get-put",
+      "directory": "uvm-examples/uvm_use_models_pipelined_get_put",
+      "includes": ["pipelined_get_put/mbus_pipelined_agent"],
+      "files": [
+        "mbus_slave/mbus_types_pkg.sv",
+        "pipelined_get_put/mbus_pipelined_agent/mbus_pipelined_agent_pkg.sv",
+        "mbus_slave/mbus_slave.sv",
+        "pipelined_get_put/mbus_pipelined_agent/mbus_pipelined_driver_bfm.sv",
+        "pipelined_get_put/top_tb.sv",
+        "pipelined_get_put/top_hdl.sv"
+      ],
+      "test": "mbus_test",
+      "streams": ["t_seq_1", "t_seq_2", "t_seq_3", "t_seq_4"],
+      "message": "[** UVM TEST PASSED **] No errors occurred"
+    },
+    {
+      "name": "pipelined-item-done",
+      "allowedWarnings": ["UVM/CFG/SET/DPR"],
+      "directory": "uvm-examples/uvm_use_models_pipelined_item_done",
+      "includes": ["pipelined_item_done/mbus_pipelined_agent"],
+      "files": [
+        "mbus_slave/mbus_slave.sv",
+        "pipelined_item_done/mbus_pipelined_agent/mbus_pipelined_agent_pkg.sv",
+        "pipelined_item_done/top.sv"
+      ],
+      "test": "mbus_test",
+      "streams": ["t_seq_1", "t_seq_2", "t_seq_3", "t_seq_4"],
+      "message": "[** UVM TEST PASSED **] No errors occurred"
+    },
+    {
+      "name": "virtual-sequences",
+      "untimed": true,
+      "directory": "uvm-examples/uvm_test_init",
+      "files": [
+        "agent_a_pkg.sv",
+        "agent_b_pkg.sv",
+        "agent_c_pkg.sv",
+        "env_1_pkg.sv",
+        "env_2_pkg.sv",
+        "env_top_pkg.sv",
+        "top_vseq_pkg.sv",
+        "top.sv"
+      ],
+      "test": "init_vseq_from_test",
+      "top": "top_tb",
+      "plusarg": "+UVM_TESTNAME=init_vseq_from_test",
+      "message": "[** UVM TEST PASSED **] All transactions delivered correctly"
+    },
+    {
+      "name": "overrides",
+      "directory": "uvm-examples/uvm_overriding",
+      "files": ["a_agent_pkg.sv", "top.sv"],
+      "test": "sot_test",
+      "message": "[** UVM TEST PASSED **] All Overrides done correctly"
+    },
+    {
+      "name": "arbitration",
+      "plusarg": "+ARB_TYPE=SEQ_ARB_STRICT_FIFO",
+      "observations": { "[RCVD]": 16 },
+      "directory": "uvm-examples/uvm_priority_arbitration",
+      "files": ["top.sv"],
+      "test": "arb_test",
+      "message": "[SEQ_ARB_TEST] * UVM TEST PASSED *"
+    },
+    {
+      "name": "grab-lock",
+      "plusarg": "+ARB_TYPE=SEQ_ARB_USER",
+      "observations": { "[RCVD]": 45 },
+      "directory": "uvm-examples/uvm_priority_grab_lock",
+      "files": ["top.sv"],
+      "test": "arb_test",
+      "message": "[SEQ_ARB_TEST] * UVM TEST PASSED *"
+    },
+    {
+      "name": "sequencer-discovery",
+      "directory": "uvm-examples/uvm_virt_seq_find_all",
+      "includes": ["simple_ovc"],
+      "files": ["simple_ovc/simple_pkg.sv", "top.sv"],
+      "test": "env",
+      "message": "[** UVM TEST PASSED **] All sequences found correctly"
+    },
+    {
+      "name": "many-to-one",
+      "directory": "uvm-examples/uvm_many_to_one",
+      "includes": ["."],
+      "files": ["b.sv", "a.sv", "c.sv", "abc_layering.sv", "env.sv", "test.sv"],
+      "test": "test",
+      "plusarg": "+UVM_TESTNAME=test",
+      "observations": {
+        "Terminating A_seq ": 1
+      },
+      "message": "[** UVM TEST PASSED **] Layered sequence completed successfully"
+    }
+  ]
+}
