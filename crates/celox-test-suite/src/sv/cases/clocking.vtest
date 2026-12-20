@@ -1,5 +1,61 @@
 (group clocking (category sequential))
 
+(case virtual_clockvars_use_the_selected_instance
+  ; The first synchronous drive stays with a after the handle switches to b.
+  ; The two clocks rise at 3 and 6. With output skew 2 the updates appear
+  ; at 5 and 8, and the second drive to b at 6 wins. An inout clockvar still
+  ; reads the sample taken before the drive (IEEE 1800-2023 14.16, 25.9.1).
+  (source "virtual_clockvars.sv" #"
+interface bus #(parameter int SKEW = 0)(input bit clk);
+    bit [7:0] q;
+    clocking cb @(posedge clk);
+        default input #1step output #SKEW;
+        inout q;
+    endclocking
+endinterface
+package pkg;
+    class driver;
+        virtual bus #(2) vif;
+        function void drive(bit [7:0] value);
+            vif.cb.q <= value;
+        endfunction
+        task run(virtual bus #(2) next_bus, output bit [15:0] samples);
+            drive(7);
+            vif = next_bus;
+            vif.cb.q <= 8;
+            @(vif.cb);
+            samples[15:8] = vif.cb.q;
+            vif.cb.q <= 10;
+            @(vif.cb);
+            samples[7:0] = vif.cb.q;
+        endtask
+    endclass
+endpackage
+module Top(output bit [15:0] early, middle, late, samples);
+    import pkg::*;
+    bit clk, clk2;
+    bus #(2) a(clk), b(clk2);
+    initial begin
+        static driver obj = new;
+        obj.vif = a;
+        obj.run(b, samples);
+    end
+    initial begin
+        #3 clk = 1;
+        #1 early = {a.q, b.q};
+        #2 clk2 = 1;
+        #1 middle = {a.q, b.q};
+        #2 clk2 = 0;
+        #1 late = {a.q, b.q};
+        #1 clk2 = 1;
+    end
+endmodule
+"#)
+  (four_state)
+  (top Top) (run_until 15)
+  (assert_eq early 0) (assert_eq middle 0x0700)
+  (assert_eq late 0x070a) (assert_eq samples 10))
+
 (case interface_clocking_blocks_through_virtual_interfaces
   ; The tasks of an interface instance use its own clocking block when a
   ; class calls them through a virtual interface (IEEE 1800-2023 25.9,
