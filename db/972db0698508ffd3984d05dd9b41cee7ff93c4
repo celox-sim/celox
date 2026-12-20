@@ -1,1 +1,6 @@
-Rebase the dependent change after the first four PRs landed and the native image version conflict on master was resolved.
+Revision history for #6632:
+
+rev 2 (rebase) 2026-12-20 13:54 UTC — Rebase the dependent change after the first four PRs landed and the native image version conflict on master was resolved.
+rev 1 (initial) 2026-12-20 13:54 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6632,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"b2cbc840f88f7efbdd1f594b0810a56b9cd06d6c","timestamp_iso":"2026-12-20T13:54:09Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"b2cbc840f88f7efbdd1f594b0810a56b9cd06d6c","new_sha":"db972db0698508ffd3984d05dd9b41cee7ff93c4","timestamp_iso":"2026-12-20T13:54:09Z","reason":"Rebase the dependent change after the first four PRs landed and the native image version conflict on master was resolved.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/b2cbc840f88f7efbdd1f594b0810a56b9cd06d6c...db972db0698508ffd3984d05dd9b41cee7ff93c4"}]} -->
