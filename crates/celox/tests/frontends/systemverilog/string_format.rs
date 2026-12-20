@@ -42,7 +42,59 @@ fn runtime_format_rejects_arrays_other_than_byte_sequences() {
     }
 }
 
+#[test]
+fn string_parameter_methods_require_a_string_and_cannot_modify_a_constant() {
+    for item in [
+        r#"parameter P = "12"; int n; initial n = P.len();"#,
+        r#"parameter string P = "12"; initial P.putc(0, "3");"#,
+    ] {
+        let source = format!("module Top; {item} endmodule");
+        assert!(
+            celox::Simulation::from_sv_sources(vec![(&source, Path::new("param.sv"))], "Top")
+                .build_interpreter()
+                .is_err(),
+            "{source}"
+        );
+    }
+}
+
 sv_backends! {
+    fn string_parameter_methods_use_the_instance_value(sim) {
+        @setup {
+            let source = r#"
+                module Leaf(output int n, dec, hex, output bit same);
+                    parameter string P = "12";
+                    string copy;
+                    real number;
+                    initial begin
+                        n = P.len();
+                        dec = P.atoi();
+                        hex = P.atohex();
+                        number = P.atoreal();
+                        copy = P;
+                        same = copy == P && number == dec;
+                    end
+                endmodule
+                module Top(output bit ok);
+                    timeunit 1ps; timeprecision 1ps;
+                    wire [31:0] n0, n1, n2, d0, d1, d2, h0, h1, h2;
+                    wire s0, s1, s2;
+                    Leaf a(n0, d0, h0, s0);
+                    Leaf #(.P("345")) b(n1, d1, h1, s1);
+                    Leaf c(n2, d2, h2, s2);
+                    defparam c.P = "6789";
+                    initial #1 ok = s0 && s1 && s2 &&
+                        n0 == 2 && d0 == 12 && h0 == 'h12 &&
+                        n1 == 3 && d1 == 345 && h1 == 'h345 &&
+                        n2 == 4 && d2 == 6789 && h2 == 'h6789;
+                endmodule
+            "#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("string_parameter.sv"))], "Top");
+        sim.run_until(2).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")), BigUint::from(1u8));
+    }
+
     // A formatter called through a function still runs at time zero and
     // the function's reads contribute to the sensitivity (9.2.2.2.1).
     fn sformatf_in_always_comb_function(sim) {
