@@ -1380,6 +1380,9 @@ impl Parser<'_> {
                 | "pulsestyle_ondetect"
                 | "showcancelled"
                 | "noshowcancelled" => Err(self.unsupported("specify block with pulse control")),
+                "$setup" => self
+                    .setup_check()
+                    .map(|check| block.setup_checks.push(check)),
                 token if token.starts_with('$') => {
                     Err(self.unsupported("specify block with a system timing check"))
                 }

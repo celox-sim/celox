@@ -352,7 +352,7 @@ mod tests {
 
     #[test]
     fn specify_timing_items_retain_their_unsupported_diagnostic() {
-        for timing in ["pulsestyle_onevent y;", "$setup(a, posedge clk, D);"] {
+        for timing in ["pulsestyle_onevent y;", "$hold(posedge clk, a, D);"] {
             let code = format!(
                 "module M(input a, clk, output y); assign y=a; specify specparam D=1; {timing} endspecify endmodule"
             );
@@ -363,6 +363,22 @@ mod tests {
                 matches!(&err, AnalyzerError::Unsupported(reason) if reason.contains("specify block")),
                 "{err}"
             );
+        }
+    }
+
+    #[test]
+    fn setup_checks_require_constant_nonnegative_limits_and_variable_notifiers() {
+        let path = Path::new("setup.sv");
+        for args in [
+            "a, clk, -1",
+            "a, clk, a",
+            "a, clk, 1, net",
+            "a, clk, 0, missing",
+        ] {
+            let code = format!(
+                "module M(input a, clk); wire net; specify $setup({args}); endspecify endmodule"
+            );
+            crate::analyze_source(&code, path).unwrap_err();
         }
     }
 

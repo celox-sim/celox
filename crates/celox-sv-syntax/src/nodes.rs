@@ -865,6 +865,36 @@ pub struct SpecifyBlock {
     pub unsupported: Option<String>,
     pub declarations: Vec<ParameterDeclarationId>,
     pub paths: Vec<ModulePath>,
+    pub setup_checks: Vec<SetupCheck>,
+}
+
+/// The six directed edge descriptors in 31.5. Z and X are equivalent.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EdgeDescriptor {
+    ZeroOne,
+    ZeroX,
+    XOne,
+    OneZero,
+    OneX,
+    XZero,
+}
+
+/// A signal transition, optionally qualified by a condition (31.2, 31.7).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TimingCheckEvent {
+    /// Empty for an unqualified change, including X to Z and Z to X.
+    pub edges: Vec<EdgeDescriptor>,
+    pub terminal: ExprId,
+    pub condition: Option<ExprId>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SetupCheck {
+    pub data: TimingCheckEvent,
+    pub reference: TimingCheckEvent,
+    pub limit: ExprId,
+    pub notifier: Option<Name>,
+    pub tokens: TokenRange,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

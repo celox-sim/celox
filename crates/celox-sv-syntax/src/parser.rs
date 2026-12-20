@@ -30,6 +30,7 @@ mod packages;
 mod primitives;
 mod procedures;
 mod properties;
+mod setup;
 #[cfg(test)]
 mod source_tests;
 mod subroutines;
