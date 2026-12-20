@@ -2077,6 +2077,7 @@ fn module_constant_functions(
                 continue;
             }
             celox_sv_syntax::BodyItemKind::Unit(_)
+            | celox_sv_syntax::BodyItemKind::Block { .. }
             | celox_sv_syntax::BodyItemKind::Conditional { .. }
             | celox_sv_syntax::BodyItemKind::Case { .. }
             | celox_sv_syntax::BodyItemKind::Loop { .. } => continue,

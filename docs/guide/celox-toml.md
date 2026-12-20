@@ -183,6 +183,12 @@ IEEE 1800-2023 §20.6.3 requires a value parameter name. At `warn` (the
 default) or `allow`, an integer literal returns 0. At `error` (the strict
 default), the call is rejected.
 
+`standalone_generate_block` reports a `begin` block without a controlling
+`if`, `case` or `for` inside an explicit `generate` region (IEEE 1800-2023
+§27.3). At `warn` (the default) or `allow`, Celox elaborates the block as
+`if (1)`, preserving its scope. At `error` (the strict default), Celox
+rejects the block.
+
 `vector_strength_format` reports a vector argument to `%v` or `%V` in a
 format string literal. IEEE 1800-2023 §21.2.1.4 requires a scalar reference.
 At `warn` (the default) or `allow`, Celox displays each bit's strength

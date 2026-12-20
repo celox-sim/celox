@@ -137,6 +137,8 @@ pub enum FrontendWarningKind {
     NonstandardForceTarget,
     #[error("`$isunbounded` of an integer literal returns 0 as a language extension")]
     IsunboundedLiteral,
+    #[error("standalone generate block elaborated as `if (1)`")]
+    StandaloneGenerateBlock,
     #[error("formatting a vector with `%v` or `%V` is a language extension")]
     VectorStrengthFormat,
     #[error("`$psprintf` is a vendor alias for the standard system function `$sformatf`")]
@@ -272,6 +274,9 @@ pub(crate) fn analyzer_warnings(
         celox_sv_analyzer::ir::AnalyzerWarning::NonstandardForceTarget { site } => {
             (FrontendWarningKind::NonstandardForceTarget, site.clone())
         }
+        celox_sv_analyzer::ir::AnalyzerWarning::StandaloneGenerateBlock { site } => {
+            (FrontendWarningKind::StandaloneGenerateBlock, site.clone())
+        }
         celox_sv_analyzer::ir::AnalyzerWarning::IsunboundedLiteral { site } => {
             (FrontendWarningKind::IsunboundedLiteral, site.clone())
         }
@@ -358,6 +363,7 @@ impl miette::Diagnostic for FrontendWarning {
             FrontendWarningKind::PackedToUnpackedAssignment => "packed_to_unpacked_assignment",
             FrontendWarningKind::NonstandardForceTarget => "nonstandard_force_target",
             FrontendWarningKind::IsunboundedLiteral => "isunbounded_literal",
+            FrontendWarningKind::StandaloneGenerateBlock => "standalone_generate_block",
             FrontendWarningKind::VectorStrengthFormat => "vector_strength_format",
             FrontendWarningKind::PsprintfAlias => "psprintf_alias",
             FrontendWarningKind::ForcedSpecialization { .. } => "forced_specialization",
@@ -425,6 +431,9 @@ impl miette::Diagnostic for FrontendWarning {
             }
             FrontendWarningKind::NonstandardForceTarget => {
                 "IEEE 1800-2023 10.6.2 permits whole singular variables, nets, and constant bit- or part-selects of vector nets"
+            }
+            FrontendWarningKind::StandaloneGenerateBlock => {
+                "use an if, case or for generate construct as required by IEEE 1800-2023 27.3"
             }
             FrontendWarningKind::IsunboundedLiteral => {
                 "pass a value parameter name as required by IEEE 1800-2023 20.6.3"
