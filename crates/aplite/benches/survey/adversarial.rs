@@ -11,6 +11,8 @@ pub(super) fn cases() -> Vec<Counted> {
     for n in [4, 6, 8] {
         grants(&mut cases, n);
     }
+    byte_swap(&mut cases);
+    credit_ring(&mut cases);
     cases
 }
 
@@ -154,4 +156,62 @@ fn grants(cases: &mut Vec<Counted>, n: usize) {
     terms.pop();
     terms.push(column(n - 1, quota + 1));
     cases.push(counted(format!("sv_grants_over_{n}"), &cells, terms, 0u64));
+}
+
+fn byte_swap(cases: &mut Vec<Counted>) {
+    let vars = ["x", "y"].map(|s| word(s, 64));
+    let extract = |x: &Term, lo: u32, n: u32| {
+        node(
+            Sort::Bv(n),
+            format!("(_ extract {} {lo})", lo + n - 1),
+            vec![x.clone()],
+        )
+    };
+    let mut terms: Vec<_> = (0..8)
+        .map(|i| {
+            sv(eq(
+                extract(&vars[0], 8 * i, 8),
+                extract(&vars[1], 56 - 8 * i, 8),
+            ))
+        })
+        .collect();
+    cases.push(counted(
+        "sv_swap_64",
+        &vars,
+        terms.clone(),
+        BigUint::from(1u8) << 64usize,
+    ));
+    // A permutation preserves XOR parity.
+    let parity = |x: &Term| {
+        (0..64)
+            .map(|i| extract(x, i, 1))
+            .reduce(|a, b| binary("bvxor", &a, b))
+            .unwrap()
+    };
+    terms.push(sv(not(eq(parity(&vars[0]), parity(&vars[1])))));
+    cases.push(counted("sv_swap_bad_parity_64", &vars, terms, 0u64));
+}
+
+fn credit_ring(cases: &mut Vec<Counted>) {
+    let vars: Vec<_> = (0..32).map(|i| word(&format!("q{i:02}"), 16)).collect();
+    let wide: Vec<_> = vars
+        .iter()
+        .map(|v| node(Sort::Bv(32), "(_ zero_extend 16)", vec![v.clone()]))
+        .collect();
+    let pairs: Vec<_> = (0..32)
+        .map(|i| {
+            sv(compare(
+                "bvsle",
+                binary("bvadd", &wide[i], wide[(i + 1) % 32].clone()),
+                bv(32, 65535),
+            ))
+        })
+        .collect();
+    // Every queue occurs twice. At the maximum all pairs must sum to
+    // 65535, leaving only the first queue free.
+    for (kind, total, count) in [("tight", 1048560, 65536u64), ("over", 1048561, 0)] {
+        let mut terms = pairs.clone();
+        terms.push(sv(eq(word_sum(&wide), bv(32, total))));
+        cases.push(counted(format!("sv_ring_{kind}_32"), &vars, terms, count));
+    }
 }
