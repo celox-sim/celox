@@ -215,6 +215,16 @@ branch may fix each word independently. The two rank ranges are disjoint
 because the selector is visible. If the selector is hidden, the general
 solver handles any overlap between the branches.
 
+For unsigned addresses in a bounded window, Aplite can sample an offset
+and reconstruct the absolute address before checking the original
+constraints. For example, a 64-bit base at most `0xffff_ffff_0000_0000`
+leaves room for any 32-bit offset. Aplite checks that the address is at
+least the base and that their difference fits in the window. A fixed base
+or a projected base makes the change reversible for a projected address.
+With a hidden base, the same absolute address can have several offsets,
+so Aplite keeps a projected address in its original form. Constraints
+on low address bits carry over when the base is sufficiently aligned.
+
 For a conjunction of slice equalities, bitwise XORs and complements
 over at most 128 input bits, Aplite can eliminate binary equations
 directly. A byte swap, for example, leaves one free bit for each pair

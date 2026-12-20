@@ -14,6 +14,7 @@ mod functional;
 mod matching;
 pub(super) use matching::infeasible_matching;
 mod modular;
+mod offset;
 mod pairs;
 mod probe;
 mod quotas;
@@ -61,6 +62,7 @@ pub struct UniformSampler {
     projection: Env,
     plan: Arc<Plan>,
     derived: Vec<(String, Term)>,
+    addresses: Vec<offset::Address>,
     limits: Limits,
     preparation_work: u64,
 }
@@ -96,42 +98,63 @@ impl UniformSampler {
         let mut blast = Blast::new();
         let variables = validate_scalar(&mut blast, formula, projection, &mut budget, true)?;
         let mut derived = Vec::new();
-        let plan =
-            if let Some(reduced) = probe::reduce(formula, &variables, projection, &mut budget)? {
-                let mut plan = Plan::compile(
-                    &mut blast,
-                    &reduced.formula,
-                    &reduced.projection,
-                    reduced.variables,
-                    true,
-                    &mut derived,
-                    &mut budget,
-                )?;
-                derived.extend(reduced.restore);
-                // Always validate the reconstructed assignment against the original DAG.
-                match &mut plan {
-                    Plan::Dpll(tree) => tree.replay = replay::Replay::new(formula, &mut budget)?,
-                    Plan::Buckets(tree) => tree.replay = replay::Replay::new(formula, &mut budget)?,
-                    _ => {}
-                }
-                plan
-            } else {
-                Plan::compile(
-                    &mut blast,
-                    formula,
-                    projection,
-                    variables,
-                    true,
-                    &mut derived,
-                    &mut budget,
-                )?
-            };
+        let mut addresses = Vec::new();
+        let plan = if let Some(rebased) =
+            offset::reduce(formula, &variables, projection, &mut budget)?
+        {
+            let variables = validate_scalar(
+                &mut blast,
+                &rebased.formula,
+                &rebased.projection,
+                &mut budget,
+                true,
+            )?;
+            addresses = rebased.addresses;
+            Plan::compile(
+                &mut blast,
+                &rebased.formula,
+                &rebased.projection,
+                variables,
+                true,
+                &mut derived,
+                &mut budget,
+            )?
+        } else if let Some(reduced) = probe::reduce(formula, &variables, projection, &mut budget)? {
+            let mut plan = Plan::compile(
+                &mut blast,
+                &reduced.formula,
+                &reduced.projection,
+                reduced.variables,
+                true,
+                &mut derived,
+                &mut budget,
+            )?;
+            derived.extend(reduced.restore);
+            // Always validate the reconstructed assignment against the original DAG.
+            match &mut plan {
+                Plan::Dpll(tree) => tree.replay = replay::Replay::new(formula, &mut budget)?,
+                Plan::Buckets(tree) => tree.replay = replay::Replay::new(formula, &mut budget)?,
+                _ => {}
+            }
+            plan
+        } else {
+            Plan::compile(
+                &mut blast,
+                formula,
+                projection,
+                variables,
+                true,
+                &mut derived,
+                &mut budget,
+            )?
+        };
         budget.check_time()?;
         Ok(Self {
             formula: formula.clone(),
             projection: projection.clone(),
             plan: Arc::new(plan),
             derived,
+            addresses,
             limits: budget.limits,
             preparation_work: budget.work,
         })
@@ -189,6 +212,10 @@ impl UniformSampler {
                 0,
             )?;
             result.assignments.insert(name.clone(), value);
+        }
+        // Definitions may still refer to a relative coordinate.
+        for addr in &self.addresses {
+            addr.restore(&mut result.assignments)?;
         }
         result.context_values = match self.plan.as_ref() {
             Plan::Buckets(tree) => {
