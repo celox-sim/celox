@@ -1,1 +1,3 @@
 Preserve host waveforms during checkpoint restore and verify random stream, force, and array state continuity across native installation.
+
+Share the immutable direct memory layout with the compiler and exercise hierarchical force and release across installation in both state modes.
