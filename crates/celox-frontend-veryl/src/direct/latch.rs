@@ -45,22 +45,24 @@ pub(super) fn exhaustive(case: &ir::CaseStatement) -> bool {
     })
 }
 
+pub(super) fn procedural(decl: &ir::CombDeclaration) -> bool {
+    // Continuous assignments never infer latches. Explicit feedback on the
+    // RHS or an enable must still go through combinational loop detection.
+    !decl.statements.iter().all(|s| {
+        matches!(s, Statement::Assign(a) if matches!(
+            veryl_parser::resource_table::get_str_value(a.token.beg.text).as_deref(),
+            Some("assign" | "connect" | "let")
+        ))
+    })
+}
+
 pub(super) fn lower(
     adapter: &Adapter<'_>,
     decl: &ir::CombDeclaration,
     body: &[Stmt],
     slots: &mut Vec<VariableInfo>,
 ) -> Option<Option<(Terms, usize)>> {
-    // Continuous assignments never infer latches. Explicit feedback on the
-    // RHS or an enable must still go through combinational loop detection.
-    if decl.statements.iter().all(|s| {
-        matches!(s, Statement::Assign(a) if matches!(
-            veryl_parser::resource_table::get_str_value(a.token.beg.text).as_deref(),
-            Some("assign" | "connect" | "let")
-        ))
-    }) || !body.iter().all(simple)
-        || !Stmt::Block(body.to_vec()).retains(adapter.variables)
-    {
+    if !body.iter().all(simple) || !Stmt::Block(body.to_vec()).retains(adapter.variables) {
         return Some(None);
     }
 

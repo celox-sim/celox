@@ -320,7 +320,16 @@ fn lower_module(
                     continue;
                 }
                 access::fold_local_offsets(&mut body, adapter.variables);
-                let state = if config.allow_inferred_latches {
+                let procedural = latch::procedural(comb);
+                if procedural {
+                    // A procedure can write selected fields of a packed
+                    // aggregate. The scheduler checks coverage of every
+                    // written bit and leaves untouched fields at their defaults.
+                    for stmt in &body {
+                        stmt.visit(&mut |_| {}, &mut |id| plan.procedural_outputs.push(id));
+                    }
+                }
+                let state = if procedural && config.allow_inferred_latches {
                     latch::lower(&adapter, comb, &body, calls.locals.as_mut()?)?
                 } else {
                     None
@@ -384,6 +393,8 @@ fn lower_module(
             _ => return None,
         }
     }
+    plan.procedural_outputs.sort_unstable();
+    plan.procedural_outputs.dedup();
     plan.variables.extend(calls.locals?);
     plan.sites = calls.sites;
     // A testbench can read variables inside a DUT. Resolve its expressions
