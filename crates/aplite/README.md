@@ -452,7 +452,7 @@ measured latencies under default limits.
 
 ### SV transactions and instruction streams
 
-Use `--sv-transactions` to measure 24 cases built from public verification
+Use `--sv-transactions` to measure 34 cases built from public verification
 code. For example, a legal AXI burst can have many possible start addresses.
 Sampling the control fields alone gives each legal combination one rank.
 Sampling the entire burst gives it one rank per legal address.
@@ -470,12 +470,22 @@ ordering. Timings cover the solver only.
 
 | Filter | Cases | Source and configuration |
 | --- | ---: | --- |
+| `sv_dma` | 10 | [OpenTitan DMA](https://github.com/lowRISC/opentitan/blob/b40178a90b2d36a46e62ee21d3e4729b7ee06b67/hw/ip/dma/dv/env/dma_seq_item.sv#L142-L331) multi-chunk copies across a 4 KiB window, between local addresses or between SoC windows with fixed or random bases |
 | `sv_spi` | 4 | [OpenTitan SPI](https://github.com/lowRISC/opentitan/blob/b40178a90b2d36a46e62ee21d3e4729b7ee06b67/hw/dv/sv/spi_agent/spi_item.sv) ordinary, SCK-only and CSB-only transfers, dummy counters from 1 to 1000, lane counts 0, 1, 2 or 4 and single-lane writes |
 | `sv_i2c` | 4 | [OpenTitan I²C](https://github.com/lowRISC/opentitan/blob/b40178a90b2d36a46e62ee21d3e4729b7ee06b67/hw/dv/sv/i2c_agent/i2c_item.sv) first byte in 0–127 and complementary stop and continue flags on reads |
 | `sv_jtag` | 4 | [OpenTitan JTAG](https://github.com/lowRISC/opentitan/blob/b40178a90b2d36a46e62ee21d3e4729b7ee06b67/hw/dv/sv/jtag_agent/jtag_item.sv) IR and DR lengths capped at 5 and 32 with at least one nonzero, up to 40 DR pauses and a length-dependent pause position |
 | `sv_riscv_pages` | 4 | [RISC-V DV load/store](https://github.com/chipsalliance/riscv-dv/blob/f557b89ed6881a20515481a2585e9d004cd9642b/src/riscv_load_store_instr_lib.sv) 2–8 streams with distinct or shared page IDs, 4–1024 pages and distinct base registers outside x0–x7 |
 | `sv_riscv_jump` | 2 | [RISC-V DV jumps](https://github.com/chipsalliance/riscv-dv/blob/f557b89ed6881a20515481a2585e9d004cd9642b/src/riscv_directed_instr_lib.sv) signed offsets from −1023 to 1023 or zero for the compressed case, 5–10 mixed instructions and registers outside x0–x3 |
 | `sv_axi` | 6 | [PULP AXI](https://github.com/pulp-platform/axi/blob/5210dd43453c63c596d5bad32c4e751dec1396e3/src/axi_test.sv) joint constraints on WRAP, LEN, SIZE and an unaligned start within a 64-byte or 4 KiB region on a 64-bit bus |
+
+The [DMA queries](benches/survey/transactions/dma.rs) use 4-byte transfers,
+a total length of at most 1,024 bytes and a smaller nonzero chunk length
+divisible by four. A wrapping source needs room for one chunk. For
+copies within the same address space the start positions must differ
+by more than the total length plus 16 bytes. In the SoC cases the check
+uses each address relative to its own 4 GiB window. The `_sizes` queries
+count only (total, chunk) pairs. Each of the 130,560 pairs has at least
+one legal placement.
 
 ### Adversarial SV constraints
 
