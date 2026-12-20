@@ -32,6 +32,28 @@ class InterpreterPlans(unittest.TestCase):
         self.assertEqual(CHECK["plans"](result),
                          ("default", "sv/b::two@interpreter", "scheduled", 2, 1, "pass"))
 
+    def test_promotion_cannot_hide_a_second_missed_transition(self):
+        prefix = "DEBUG celox::interpreter: "
+        plan = prefix + "interpreter plan direct=true\n"
+        prepared, requested, installed = (prefix + f"native scheduler {op}\n"
+                                          for op in ["prepared", "requested", "installed"])
+        good = plan + prepared + requested + installed
+
+        def run(other):
+            pair = dict(language="sv", case="b::two", backend="tiered", status="pass")
+            results = [dict(pair, output=good), dict(pair, case="b::three", output=other)]
+            runner = CHECK["VTEST"]
+            args = ["check", "--executor", "executor", "--tiered", "--promote-after", "2"]
+            with patch("sys.argv", args), patch("builtins.print"), patch.dict(
+                    runner, query=lambda *a: [], load_manifest=lambda: {}, expand=lambda *a: [],
+                    run=lambda *a, **kw: results):
+                return CHECK["main"]()
+
+        self.assertEqual(run(plan + prepared), 0)  # Finished before the boundary.
+        self.assertEqual(run(plan + prepared + requested), 1)
+        self.assertEqual(run(good + plan + prepared + requested), 1)
+        self.assertEqual(run(good + good), 0)
+
     def test_rejection_does_not_count_as_a_direct_build(self):
         result = dict(language="sv", case="b::three", backend="interpreter", status="pass",
                       output="expected rejection", extra=True)
