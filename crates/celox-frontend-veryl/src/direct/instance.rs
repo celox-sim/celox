@@ -23,7 +23,8 @@ pub(super) fn append_children(
     four_state: bool,
     mode: Mode,
     diagnostics: &mut Binding,
-) -> Option<()> {
+) -> Option<Vec<celox_design::InstanceId>> {
+    let mut children = Vec::new();
     let mut resets = HashMap::default();
     let mut counts = HashMap::<StrId, (usize, usize)>::default();
     for declaration in &module.declarations {
@@ -36,6 +37,9 @@ pub(super) fn append_children(
         };
         if !inst.interface_bindings.is_empty() {
             return None;
+        }
+        if let Some(instances) = &diagnostics.instances {
+            children.push(celox_design::InstanceId(instances.len()));
         }
         let (program, ports) = lower_module(child, config, four_state, mode, diagnostics)?;
         diagnostics.enter(inst.name, "port connections");
@@ -155,7 +159,7 @@ pub(super) fn append_children(
         plan.variables[signal].metadata.kind = kind;
         plan.variables[signal].metadata.type_kind = port;
     }
-    Some(())
+    Some(children)
 }
 
 /// The declaration determines the shape, while the slot addresses the

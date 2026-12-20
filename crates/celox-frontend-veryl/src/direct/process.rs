@@ -151,6 +151,7 @@ pub(super) struct Bounds<'a> {
     pub comb: &'a [Stmt],
     pub ff: &'a [(usize, Vec<Stmt>)],
     pub diagnostics: &'a mut Vec<crate::FrontendDiagnostic>,
+    pub blocks: Option<&'a mut Vec<super::InitialBlock>>,
 }
 
 impl Bounds<'_> {
@@ -285,6 +286,7 @@ pub(super) fn lower(
     let mut slots = Vec::new();
     let mut builder = Builder {
         bounds,
+        scopes: Vec::new(),
         adapter,
         mode,
         signals: &signals,
@@ -307,8 +309,14 @@ pub(super) fn lower(
         })
         .peekable();
     if mode == Mode::Rtl {
-        for block in blocks {
+        for (source, block) in blocks.enumerate() {
             builder.body(block)?;
+            if let Some(blocks) = &mut builder.bounds.blocks {
+                blocks.push(super::InitialBlock {
+                    source,
+                    statements: builder.scopes.pop()?,
+                });
+            }
             processes.push(builder.process(ProcessKind::Callable)?);
         }
         return builder.reserved.is_empty().then_some(slots);
@@ -337,6 +345,7 @@ pub(super) fn lower(
 
 struct Builder<'a> {
     bounds: Bounds<'a>,
+    scopes: Vec<Vec<super::StatementBinding>>,
     mode: Mode,
     adapter: &'a Adapter<'a>,
     signals: &'a HashMap<StrId, usize>,
@@ -424,7 +433,19 @@ impl Builder<'_> {
     }
 
     fn body(&mut self, body: &[Statement]) -> Option<()> {
-        for statement in body {
+        if self.bounds.blocks.is_some() {
+            self.scopes.push(Vec::with_capacity(body.len()));
+        }
+        for (index, statement) in body.iter().enumerate() {
+            if let Some(nodes) = self.scopes.last_mut() {
+                nodes.push(super::StatementBinding {
+                    source: index,
+                    children: Vec::new(),
+                    resume_pc: None,
+                    frame: None,
+                    folded: None,
+                });
+            }
             match statement {
                 Statement::Assign(assign) => {
                     let stmt = self.with_calls(|adapter, effects| {
@@ -478,6 +499,10 @@ impl Builder<'_> {
                 Statement::Null => (),
                 _ => return None,
             }
+        }
+        if self.scopes.len() > 1 {
+            let body = self.scopes.pop()?;
+            self.scopes.last_mut()?.last_mut()?.children.push(body);
         }
         Some(())
     }
@@ -564,6 +589,9 @@ impl Builder<'_> {
             return None;
         }
         if let Some((method, total)) = clock_wait(stmt) {
+            if let Some(nodes) = self.scopes.last_mut() {
+                nodes.last_mut()?.folded = Some(total);
+            }
             if total != 0 {
                 self.wait(method)?;
                 let Action::Testbench(Request::Next { cycles, .. }) = self.actions.last_mut()?
@@ -620,8 +648,12 @@ impl Builder<'_> {
         let initial_check = self.actions.len();
         self.actions.push(Action::Jump(0));
         let nonempty = binary(cmp, first.clone(), last.clone(), 1);
+        let mut singleton = None;
         let single = if bits > 64 {
             let id = self.slot()?;
+            if self.bounds.blocks.is_some() {
+                singleton = Some(self.adapter.variables[id].id);
+            }
             let equal = binary(BinaryOp::Eq, first.clone(), last.clone(), 1);
             let wide = binary(BinaryOp::GtU, first.clone(), literal(u64::MAX, bits), 1);
             self.actions
@@ -697,6 +729,13 @@ impl Builder<'_> {
             .push(Action::Testbench(Request::Written(index)));
         let outer = self.breaks.replace(Vec::new());
         let begin = self.actions.len();
+        if let Some(nodes) = self.scopes.last_mut() {
+            nodes.last_mut()?.frame = Some(super::LoopFrame {
+                current: self.adapter.variables[counter].id,
+                limit: self.adapter.variables[bound].id,
+                singleton,
+            });
+        }
         self.body(&stmt.body)?;
         if matches!(limit_expr, ForBound::Expression(_))
             && let Action::Assign(_, limit) = &self.actions[capture]
@@ -866,6 +905,18 @@ impl Builder<'_> {
         Some(())
     }
 
+    fn wait(&mut self, call: &TbMethodCall) -> Option<()> {
+        self.emit_method(call)?;
+        if matches!(
+            call.method,
+            TbMethod::ClockNext { .. } | TbMethod::ResetAssert { .. }
+        ) && let Some(nodes) = self.scopes.last_mut()
+        {
+            nodes.last_mut()?.resume_pc = Some(self.actions.len());
+        }
+        Some(())
+    }
+
     fn clock_count(&mut self, expr: &Option<Expression>, default: u64) -> Option<ClockCount<Expr>> {
         let Some(expr) = expr else {
             return Some(ClockCount::Static(default));
@@ -881,7 +932,7 @@ impl Builder<'_> {
         Some(ClockCount::Dynamic(value))
     }
 
-    fn wait(&mut self, call: &TbMethodCall) -> Option<()> {
+    fn emit_method(&mut self, call: &TbMethodCall) -> Option<()> {
         let (name, cycles, period, release) = match &call.method {
             TbMethod::ClockNext { count: n, period } => {
                 let period = match period {

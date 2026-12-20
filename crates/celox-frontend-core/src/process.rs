@@ -352,6 +352,29 @@ impl<A: Copy> ProcessKernelBuilder<A> {
         self.suspend(ProcessStatus::HostRequest)
     }
 
+    /// Resume a host call at the label of an already running procedure.
+    /// A compiler using this method supplies every host label itself.
+    /// Labels not used by the new lowering remain invalid.
+    pub fn host_request_at(
+        &mut self,
+        kind: HostRequestKind,
+        site: u32,
+        label: std::num::NonZeroU16,
+    ) {
+        let point = usize::from(label.get());
+        let start = self.resume_blocks[0];
+        if point >= self.resume_blocks.len() {
+            self.resume_blocks.resize(point + 1, start);
+        }
+        assert_eq!(self.resume_blocks[point], start, "duplicate continuation");
+        self.store_delay_constant(kind.encode(site));
+        self.store_constant(self.slots.resume, PROCESS_RESUME_WIDTH, point as u64);
+        self.end(ProcessStatus::HostRequest);
+        let resume = self.builder.new_block();
+        self.resume_blocks[point] = resume;
+        self.builder.switch_to_block(resume);
+    }
+
     /// Suspend inside a call: the callee left `status`, the delay word
     /// `request` and the end of the innermost live frame `top` (see
     /// [`ProcessSlots::call_top`]), all registers. The open block afterwards
@@ -601,6 +624,12 @@ impl<A: Copy> ProcessKernelBuilder<A> {
             SIROffset::Static(0),
             PROCESS_RESUME_WIDTH,
         ));
+        let start = self.resume_blocks[0];
+        for target in &mut self.resume_blocks[1..] {
+            if *target == start {
+                *target = invalid;
+            }
+        }
         resume_dispatch(&mut self.builder, resume, &self.resume_blocks, invalid);
 
         let (blocks, register_map, _) = self.builder.drain();
@@ -685,4 +714,40 @@ fn switch_cases(targets: &[BlockId]) -> Vec<SIRSwitchCase> {
             target,
         })
         .collect()
+}
+
+#[cfg(test)]
+mod continuation_tests {
+    use super::*;
+
+    #[test]
+    fn explicit_host_resume_ids_survive_out_of_order_emission_and_holes() {
+        let mut kernel = ProcessKernelBuilder::new(ProcessSlots {
+            kind: celox_design::ProcessKind::Callable,
+            requires_timed_simulation: false,
+            const_delays: false,
+            program: None,
+            assertion: false,
+            resume: SourceVarId(0),
+            status: SourceVarId(1),
+            delay: SourceVarId(2),
+            call_top: None,
+            deadline: None,
+        });
+        let start = kernel.resume_blocks[0];
+        kernel.host_request_at(HostRequestKind::Testbench, 0, 3u16.try_into().unwrap());
+        let third = kernel.builder.current_block();
+        kernel.host_request_at(HostRequestKind::Testbench, 1, 1u16.try_into().unwrap());
+        let first = kernel.builder.current_block();
+        let unit = kernel.build();
+        let SIRTerminator::Switch { cases, default, .. } =
+            &unit.blocks[&unit.entry_block_id].terminator
+        else {
+            panic!("high byte")
+        };
+        let SIRTerminator::Switch { cases, .. } = &unit.blocks[&cases[0].target].terminator else {
+            panic!("low byte")
+        };
+        assert_eq!(cases, &switch_cases(&[start, first, *default, third]));
+    }
 }

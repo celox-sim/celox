@@ -42,6 +42,26 @@ pub fn parse_ir_with_loop_provenance<'a>(
     parse_ir_with_external_hierarchy(ir, loop_provenance, &EMPTY_EXTERNAL_HIERARCHY, config, top)
 }
 
+/// Schedule the same analyzed modules that supplied a running testbench.
+/// Reuse the direct compiler's declaration IDs, including specialized children.
+pub fn parse_testbench<'a>(
+    ir: &'a veryl_analyzer::ir::Ir,
+    loop_provenance: &LoopProvenance,
+    config: &BuildConfig,
+    top: &StrId,
+    instances: &[crate::direct::BoundInstance],
+) -> Result<VerylSymbolicRtl<'a>, ParserError> {
+    parse_external_hierarchy(
+        ir,
+        loop_provenance,
+        &EMPTY_EXTERNAL_HIERARCHY,
+        config,
+        top,
+        None,
+        Some(instances),
+    )
+}
+
 pub fn parse_ir_with_external_hierarchy<'a>(
     ir: &'a veryl_analyzer::ir::Ir,
     loop_provenance: &LoopProvenance,
@@ -49,7 +69,7 @@ pub fn parse_ir_with_external_hierarchy<'a>(
     config: &BuildConfig,
     top: &StrId,
 ) -> Result<VerylSymbolicRtl<'a>, ParserError> {
-    parse_external_hierarchy(ir, loop_provenance, external, config, top, None)
+    parse_external_hierarchy(ir, loop_provenance, external, config, top, None, None)
 }
 
 /// Link the explicitly identified Veryl exports without matching SV namesakes.
@@ -71,6 +91,7 @@ pub fn parse_ir_with_external_hierarchy_and_native_modules<'a>(
         config,
         top,
         Some(native_modules),
+        None,
     )
 }
 
@@ -81,6 +102,7 @@ fn parse_external_hierarchy<'a>(
     config: &BuildConfig,
     top: &StrId,
     native_modules: Option<&HashMap<String, usize>>,
+    instances: Option<&[crate::direct::BoundInstance]>,
 ) -> Result<VerylSymbolicRtl<'a>, ParserError> {
     // Token-to-scope resolution uses process-global analyzer state and is not
     // safe while independent compilations run on other test threads. Snapshot
@@ -384,10 +406,36 @@ fn parse_external_hierarchy<'a>(
             Ok::<_, ParserError>(parsed_modules)
         })?
     };
-    let mut source_id_maps = module_ir
-        .iter()
-        .map(|(&module_id, module)| Ok((module_id, project_id_map(module)?)))
-        .collect::<Result<HashMap<_, _>, ParserError>>()?;
+    let mut source_id_maps = HashMap::default();
+    if let Some(instances) = instances {
+        // The child tables and instance declarations both index the same
+        // analyzer nodes. Reused module bodies need only one declaration map.
+        let invalid = || {
+            ParserError::illegal_context(
+                "testbench bindings do not describe the analyzed hierarchy",
+                module_names[&root_id].clone(),
+                None,
+            )
+        };
+        let mut pending = vec![(root_id, instances.first().ok_or_else(invalid)?)];
+        while let Some((module, instance)) = pending.pop() {
+            if source_id_maps.contains_key(&module) {
+                continue;
+            }
+            source_id_maps.insert(module, instance.declarations.iter().copied().collect());
+            let children = &inst_sequences[&module];
+            if children.len() != instance.children.len() {
+                return Err(invalid());
+            }
+            for (&child, id) in children.iter().zip(&instance.children).rev() {
+                pending.push((child, instances.get(id.0).ok_or_else(invalid)?));
+            }
+        }
+    } else {
+        for (&id, module) in &module_ir {
+            source_id_maps.insert(id, project_id_map(module)?);
+        }
+    }
     for (&module_id, module) in &external_modules_by_global {
         source_id_maps.entry(module_id).or_insert_with(|| {
             module
