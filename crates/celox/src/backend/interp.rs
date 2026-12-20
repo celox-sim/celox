@@ -23,6 +23,8 @@
 use super::hotspot::{EntryKey, HotspotRuntime, HotspotStats, RegionSource};
 use celox_sir::UpdateEntry;
 mod direct;
+#[cfg(hotspot_jit)]
+pub(crate) use direct::Projection;
 
 use std::sync::Arc;
 #[expect(
@@ -2035,6 +2037,13 @@ pub struct InterpBackend {
 }
 
 impl InterpBackend {
+    /// The compiler needs the immutable source layout while the direct
+    /// executor continues to modify its own state image.
+    #[cfg(hotspot_jit)]
+    pub(super) fn shared_layout(&self) -> Arc<MemoryLayout> {
+        Arc::clone(&self.layout)
+    }
+
     fn packed_plane(&self, offset: usize, width: usize) -> BigUint {
         let words = self.memory.as_slice();
         // SAFETY: the image consists of initialized u64 words without
