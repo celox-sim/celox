@@ -139,14 +139,25 @@ impl Plan<'_> {
         let &Slot { slots, schema, .. } = cx;
         let mut full_wait_check = None;
         let mut wait_continuations = vec![pick];
+        // Bound the aggregate size as well as each run. Thousands of
+        // small processes otherwise share one register allocator and
+        // one memory-SSA graph for the entire scheduler loop.
+        let mut remaining = OUTLINE_INSTRUCTIONS;
         // Where a run leaves the scheduler from its callee: the exit is set.
         let mut leave = None;
         for (index, run) in runs {
             let kernel = self.kernels[index].as_ref().expect("selected above");
             let process = &schema.processes[index];
             if updates.is_none()
-                && let Some(unit) =
-                    self.kernel_run_unit(g, cx, guards.is_some(), index, kernel, process)
+                && let Some(unit) = self.kernel_run_unit(
+                    g,
+                    cx,
+                    guards.is_some(),
+                    index,
+                    kernel,
+                    process,
+                    &mut remaining,
+                )
             {
                 g.b.switch_to_block(run);
                 let previous = std::mem::replace(
@@ -204,8 +215,8 @@ impl Plan<'_> {
         }
     }
 
-    /// The kernel run `index` as a callee of its own, when it has at least
-    /// [`OUTLINED_RUN_INSTRUCTIONS`] instructions: [`Self::run_kernel`] and
+    /// Outline a kernel run when it reaches [`OUTLINED_RUN_INSTRUCTIONS`]
+    /// or exceeds the remaining inline budget. Lower [`Self::run_kernel`] and
     /// [`Self::suspend_kernel`] with the work they share with the other
     /// kernels' runs done in it, the waits scanned after a host request or
     /// an opaque writer, and the slot's time read from its slot. It returns
@@ -218,6 +229,7 @@ impl Plan<'_> {
         index: usize,
         kernel: &Kernel,
         process: &celox_design::ProcessSlots<AbsoluteAddr>,
+        remaining: &mut usize,
     ) -> Option<Unit> {
         let callees = g
             .outlined
@@ -279,7 +291,19 @@ impl Plan<'_> {
         g.inlined_instructions = inlined;
         g.block_roles.truncate(roles);
         unit.filter(|unit| {
-            instructions(unit).take(OUTLINED_RUN_INSTRUCTIONS).count() == OUTLINED_RUN_INSTRUCTIONS
+            let size = instructions(unit).take(OUTLINED_RUN_INSTRUCTIONS).count();
+            if size == OUTLINED_RUN_INSTRUCTIONS || size > *remaining {
+                // Generating without an inline budget puts this run back
+                // in the scheduler, even if its body alone never reached
+                // the per-unit budget in inline_body.
+                g.outlined
+                    .as_deref_mut()
+                    .expect("budgeted kernel run")
+                    .budgeted = true;
+                return true;
+            }
+            *remaining -= size;
+            false
         })
     }
 
