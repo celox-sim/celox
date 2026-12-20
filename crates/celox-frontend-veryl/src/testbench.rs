@@ -286,6 +286,22 @@ pub fn compile_semantic_testbench(
     runtime_event_site_count: usize,
     random_seed: Option<u64>,
 ) -> Result<Option<TestbenchProgram<StateAddr>>, ParserError> {
+    compile_testbench(lookup, source, runtime_event_site_count, random_seed, None)
+}
+
+/// Lower the same initial blocks selected by the direct frontend, if one
+/// is running. Diagnostic and assertion site numbers still follow the
+/// frontend's event tables, independently of execution order.
+pub fn compile_testbench(
+    lookup: &FrontendLookup,
+    source: &VerylTestbenchSource,
+    runtime_event_site_count: usize,
+    random_seed: Option<u64>,
+    mut staged: Option<(
+        &[crate::direct::BoundInstance],
+        &mut Vec<crate::direct::NativeBlock>,
+    )>,
+) -> Result<Option<TestbenchProgram<StateAddr>>, ParserError> {
     let sources: Vec<_> = source
         .sources()
         .filter(|source| source.initial_statements.is_some())
@@ -319,6 +335,7 @@ pub fn compile_semantic_testbench(
         .sum();
     let mut site_end = runtime_event_site_count.saturating_sub(total_sites);
     let mut processes = Vec::new();
+    let mut native = Vec::new();
     let mut clocks = Vec::new();
     for source in sources {
         let initial_stmts = source.initial_statements.as_ref().unwrap();
@@ -328,7 +345,37 @@ pub fn compile_semantic_testbench(
         builder.prepared_readmem = super::readmem::prepare_testbench_memories(lookup, source)?;
         builder.build_event_map(initial_stmts);
         clocks.extend(builder.clock_generators());
-        processes.extend(builder.convert(initial_stmts));
+        let control = staged
+            .as_ref()
+            .map(|(instances, _)| &instances[source.base_instance(lookup).0]);
+        for (block, entry) in builder.convert(initial_stmts, control) {
+            if let Some(entry) = entry {
+                native.push((entry, block));
+            } else {
+                processes.push(block);
+            }
+        }
+    }
+    if let Some((_, target)) = staged.take() {
+        // The two schedulers must dispatch in the same order, even for
+        // generated arrays, empty initial blocks and non-alphabetic siblings.
+        native.sort_unstable_by_key(|(entry, _)| entry.entry.id.0);
+        for (entry, block) in native {
+            if entry.entry.id.0 != processes.len() {
+                return Err(ParserError::internal(
+                    "Veryl testbench",
+                    "missing initial block",
+                    None,
+                ));
+            }
+            target.push(entry);
+            processes.push(block);
+        }
+    }
+    // One process owns its locals for the entire run. Its own declaration
+    // slots are already private, as in the direct callable.
+    if processes.len() < 2 {
+        private_variables.clear();
     }
     clocks.sort_unstable_by_key(|clock: &TestbenchClock<StateAddr>| clock.event);
     clocks.dedup_by_key(|clock| clock.event);
