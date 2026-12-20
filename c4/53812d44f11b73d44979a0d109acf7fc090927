@@ -1,0 +1,6 @@
+Revision history for #6688:
+
+rev 2 (content) 2026-12-20 21:28 UTC — Check retained continuous function calls for repeated reports and preserve the deferred region of clocked assertions.  Integrate memory load destinations with the merged file operations. Bind a single ordered load and store it through the captured property after bounds evaluation.
+rev 1 (initial) 2026-12-20 21:28 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6688,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"85f3092a954c9d49b531ecd19c8a357c69677311","timestamp_iso":"2026-12-20T21:28:34Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"85f3092a954c9d49b531ecd19c8a357c69677311","new_sha":"3ed65859f8c1388932c2eaf9f53a69539a4e5eff","timestamp_iso":"2026-12-20T21:28:34Z","reason":"Check retained continuous function calls for repeated reports and preserve the deferred region of clocked assertions.\n\nIntegrate memory load destinations with the merged file operations. Bind a single ordered load and store it through the captured property after bounds evaluation.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/85f3092a954c9d49b531ecd19c8a357c69677311...3ed65859f8c1388932c2eaf9f53a69539a4e5eff"}]} -->
