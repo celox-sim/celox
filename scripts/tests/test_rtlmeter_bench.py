@@ -1,4 +1,5 @@
 import importlib.util
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -351,6 +352,137 @@ execute:
                     with patch.object(bench, 'run_commands', side_effect=fake_run):
                         results = bench.check_case('e906', root, '/bin/celox', states=['two-state'])
                         self.assertEqual(results[0]['cycles'], 9816)
+
+
+class ClockProgressTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        path = Path(__file__).parents[1] / 'bench-clock-progress.py'
+        module = importlib.util.spec_from_file_location('clock_progress', path)
+        cls.clock = importlib.util.module_from_spec(module)
+        module.loader.exec_module(cls.clock)
+
+    def test_environment_keeps_caches_disabled_without_limiting_workers(self):
+        from unittest.mock import patch
+        with patch.dict('os.environ', {'RAYON_NUM_THREADS': '1', 'MIMALLOC_VERBOSE': '1'}):
+            env = self.clock.environment()
+        self.assertNotIn('RAYON_NUM_THREADS', env)
+        self.assertNotIn('MIMALLOC_VERBOSE', env)
+        for key in ('CCACHE_DISABLE', 'XEZIM_NO_CACHE', 'XEZIM_NO_NATIVE_CACHE'):
+            self.assertEqual(env[key], '1')
+
+    def test_available_cpus_include_smt_siblings(self):
+        from unittest.mock import patch
+        with patch.object(self.clock.os, 'sched_getaffinity', return_value={7, 4, 6}, create=True), \
+                patch.object(Path, 'read_text', side_effect=['0', '2', '0', '3', '0', '3']):
+            cpus, cores = self.clock.cpu_topology()
+        self.assertEqual(cpus, [4, 6, 7])
+        self.assertEqual(cores, [(0, 2), (0, 3), (0, 3)])
+
+    def test_state_models_and_balanced_orders(self):
+        four = self.clock.ENGINES['four-state']
+        two = self.clock.ENGINES['two-state']
+        self.assertEqual(two, ('celox', 'verilator'))
+        self.assertEqual(four, ('celox', 'xezim'))
+        for engines in (two, four):
+            orders = list(self.clock.orders(engines, 6))
+            self.assertEqual(len(set(orders)), 2)
+            for slot in zip(*orders):
+                self.assertEqual({slot.count(e) for e in engines}, {6 // len(engines)})
+
+    def test_commands_preserve_state_and_build_settings(self):
+        spec = {'top': 'tb', 'sources': [], 'files': [], 'includes': [], 'defines': {},
+                'args': ['+iterations=1'], 'maxCycles': 600000}
+        with tempfile.TemporaryDirectory() as tmp:
+            for state, engines in self.clock.ENGINES.items():
+                for engine in engines:
+                    build, cmd = self.clock.commands(spec, Path(tmp), engine, engine, Path(tmp), state, 16)
+                    self.assertIn('+iterations=1', cmd)
+                    self.assertNotIn('--report', cmd)
+                    self.assertNotIn('--jit', cmd)
+                    if engine == 'verilator':
+                        self.assertIn('--fourstate' if state == 'four-state' else '--no-fourstate', build)
+                        self.assertEqual(build[build.index('-j') + 1], '16')
+                        self.assertIn('OPT_FAST=-O3', build)
+                    else:
+                        self.assertFalse(build)
+                        if engine == 'celox':
+                            self.assertIn('--' + state, cmd)
+                            self.assertEqual(cmd[cmd.index('--backend') + 1], 'tiered')
+
+    def test_last_falling_edge_is_independent_of_final_counter_order(self):
+        # A marker can interrupt a UART line. Only strip the marker, not the UART text.
+        raw = (b'Iterations: 1\nseedcrc : 0xe9f5\n[0]crcCELOX_BENCH_CLOCK 1\nlist : 0xe714\n'
+               b'[0]crcmatrix : 0x1fd7\n[0]crcstate : 0x8e3a\n[0]crcfinal : 0xe714\n'
+               b'Correct operation validated.\n'
+               b'CoreMark has been run 1 times, one times cost 309849 cycles !\n'
+               b'CELOX_BENCH_FINISH 3564235\nTEST PASSED\n')
+        cycles = [1, 500, 1000, 2000, 5000, *range(10000, 356423, 10000), 356423]
+        times = [(n, n * 100) for n in cycles]
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            counter = folder / '_rtlmeter_cycles.txt'
+            for final in (356423, 356424):
+                counter.write_text(str(final))
+                row = self.clock.validate('e906', raw, times, folder, True)
+                self.assertEqual(row['finish_ns'], 3564235)
+                self.assertEqual(row['firmware_cycles'], 309849)
+            for bad, points in [(raw, times[:-1]), (raw, times[::-1]),
+                                (raw.replace(b'3564235', b'3564245'), times),
+                                (raw.replace(b'0xe714', b'0xe715'), times),
+                                (raw.replace(b'309849', b'309850'), times),
+                                (raw.replace(b'PASSED', b'FAILED'), times)]:
+                with self.assertRaises(ValueError):
+                    self.clock.validate('e906', bad, points, folder, True)
+            counter.write_text('356425')
+            with self.assertRaises(ValueError):
+                self.clock.validate('e906', raw, times, folder, True)
+
+    def test_ten_iterations_check_the_whole_run(self):
+        raw = (b'Iterations: 10\nseedcrc : 0xe9f5\n[0]crclist : 0xe714\n'
+               b'[0]crcmatrix : 0x1fd7\n[0]crcstate : 0x8e3a\n[0]crcfinal : 0xfcaf\n'
+               b'Correct operation validated.\n'
+               b'CoreMark has been run 10 times, one times cost 307392 cycles !\n'
+               b'CELOX_BENCH_FINISH 31207745\nTEST PASSED\n')
+        clocks = [1, 500, 1000, 2000, 5000, *range(10000, 3120774, 10000), 3120774]
+        points = [(n, n * 100) for n in clocks]
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / '_rtlmeter_cycles.txt').write_text('3120775')
+            row = self.clock.validate('e906', raw, points, folder, True, 10)
+            self.assertEqual(row['finish_ns'], 31207745)
+            self.assertEqual(row['firmware_cycles'], 307392)
+            for key, wrong in [(b'Iterations: 10', b'Iterations: 1'), (b'0xfcaf', b'0xe714'),
+                               (b'10 times', b'1 times'), (b'307392', b'307393')]:
+                with self.assertRaises(ValueError):
+                    self.clock.validate('e906', raw.replace(key, wrong), points, folder, True, 10)
+            for n in (1, 3):
+                with self.assertRaises(ValueError):
+                    self.clock.validate('e906', raw, points, folder, True, n)
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'requires wait4')
+    def test_capture_accounts_for_build_and_run_separately(self):
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            quiet = [sys.executable, '-c', 'pass']
+            mark = [sys.executable, '-c', "print('CELOX_BENCH_CLOCK 5')"]
+            for build in ([], quiet):
+                raw, times, before, elapsed, peak = self.clock.capture(folder, build, mark, None)
+                self.assertEqual(raw, b'CELOX_BENCH_CLOCK 5\n')
+                self.assertEqual(len(times), 1)
+                self.assertEqual(times[0][0], 5)
+                self.assertLess(before, times[0][1])
+                self.assertLess(times[0][1], elapsed)
+                self.assertEqual(before > 0, bool(build))
+                self.assertEqual(set(peak), {'build', 'run'} if build else {'run'})
+                self.assertTrue(all(value > 0 for value in peak.values()))
+            fail = [sys.executable, '-c', 'raise SystemExit(9)']
+            for build, cmd in [(fail, quiet), ([], fail)]:
+                with self.assertRaises(subprocess.CalledProcessError) as error:
+                    self.clock.capture(folder, build, cmd, None)
+                self.assertEqual(error.exception.returncode, 9)
 
 
 if __name__ == '__main__':
