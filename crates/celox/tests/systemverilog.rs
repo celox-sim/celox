@@ -160,6 +160,8 @@ mod scan;
 mod sdf;
 #[path = "frontends/systemverilog/specify_internal.rs"]
 mod specify_internal;
+#[path = "frontends/systemverilog/specify_vectors.rs"]
+mod specify_vectors;
 #[path = "frontends/systemverilog/streaming.rs"]
 mod streaming;
 #[path = "frontends/systemverilog/string.rs"]
