@@ -167,7 +167,9 @@ pub use lowering::{
 };
 
 pub use lowering::{
-    lower_sources, prepare_external_hierarchy_with_foreign_resolver_with_options_and_latch_policy,
+    Continuation, ProcedureId, Resume, TierBindings, TieredCompilation, lower_sources,
+    lower_sources_with_tiering,
+    prepare_external_hierarchy_with_foreign_resolver_with_options_and_latch_policy,
     schedule_sources_with_force_signals, schedule_sources_with_force_signals_and_latch_policy,
     schedule_sources_with_parameter_expressions,
     schedule_sources_with_parameter_expressions_and_latch_policy,

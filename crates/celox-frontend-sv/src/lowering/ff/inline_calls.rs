@@ -62,17 +62,92 @@ impl Ff<'_, '_> {
     }
 
     /// Inline a call. Returns the name of the variable holding the result.
+    // A function using unbounded machine recursion can create children
+    // which outlive the stack frame. Use the same explicit loops as its
+    // direct counterpart when that representation is available.
+    fn expand_recursive(&mut self, sub: &mut sv::ir::Subroutine) -> bool {
+        use sv::ir::{Expr, LValue, Stmt};
+        if !self.sites.locations.enabled()
+            || !self
+                .m
+                .out_of_line()
+                .is_some_and(|functions| functions.recursive.contains(&sub.name))
+        {
+            return false;
+        }
+        if let Some(plan) = procedural::recursion::descent(self.m, sub)
+            && let Expr::Ident(counter) = plan.count
+            && let Some(formal) = self.m.id(counter)
+        {
+            let variable = self.m.var(formal);
+            if variable.float.is_some() || variable.width > 64 {
+                return false;
+            }
+            let (_, name) = self.m.temp(
+                "recursion_count",
+                variable.width,
+                variable.signed,
+                variable.is_4state,
+            );
+            let save = Stmt::Assign {
+                lhs: LValue::Ident(name.clone()),
+                rhs: plan.count.clone(),
+                nonblocking: false,
+            };
+            let mut body = plan.expand(name);
+            body.insert(0, save);
+            sub.body = body;
+            return true;
+        }
+        let Some(std::borrow::Cow::Owned(body)) = procedural::recursion::task_body(sub, None)
+        else {
+            return false;
+        };
+        sub.body = if sub.automatic
+            && sub.body.iter().any(|s| {
+                matches!(
+                    s,
+                    Stmt::Fork {
+                        join: celox_design::ForkJoin::None,
+                        ..
+                    }
+                )
+            }) {
+            let [param] = sub.params.as_slice() else {
+                return false;
+            };
+            let Some(formal) = self.m.id(&param.name) else {
+                return false;
+            };
+            let variable = self.m.var(formal);
+            let (_, name) = self.m.temp(
+                "tail_input",
+                variable.width,
+                variable.signed,
+                variable.is_4state,
+            );
+            let Some(body) = procedural::recursion::task_body(sub, Some(&Expr::Ident(name))) else {
+                return false;
+            };
+            body.into_owned()
+        } else {
+            body
+        };
+        true
+    }
+
     pub(super) fn call(
         &mut self,
         name: &str,
         args: &[Option<sv::ir::Expr>],
         arg_order: &[usize],
     ) -> Result<Option<String>, sv::AnalyzerError> {
-        let mut subroutine = self
+        let (declaration, body) = self
             .m
-            .subroutine(name)
-            .cloned()
+            .subroutines
+            .resolve(name)
             .ok_or_else(|| unsupported(format!("call of `{name}`")))?;
+        let mut subroutine = body.as_ref().clone();
         self.m.record_call(&self.call_stack.active_calls, name);
         if args.len() > subroutine.params.len() {
             return Err(unsupported(format!(
@@ -184,7 +259,11 @@ impl Ff<'_, '_> {
         // place (see `out_of_line::Place`), whose static part selects the
         // function.
         let places = self.ref_places(&subroutine, &references, &aliases, &actual_names);
-        let out_of_line = self.out_of_line_callee(name, &subroutine, args, places.as_deref())?;
+        let out_of_line = if self.expand_recursive(&mut subroutine) {
+            None
+        } else {
+            self.out_of_line_callee(name, &subroutine, args, places.as_deref())?
+        };
         if out_of_line.is_none()
             && self
                 .call_stack
@@ -222,6 +301,13 @@ impl Ff<'_, '_> {
                     .m
                     .id(name)
                     .ok_or_else(|| unsupported(format!("task local `{name}`")))?;
+                if self.activation.forked && self.sites.locations.enabled() {
+                    // One declaration in both layouts. The runtime assigns
+                    // each invocation its own cell and saves inherited cells
+                    // when it forks, just as for a lexical local.
+                    self.open_cell(original)?;
+                    continue;
+                }
                 let variable = self.m.var(original).clone();
                 let (copy, copy_name) = self.m.temp(
                     "task_local",
@@ -240,6 +326,9 @@ impl Ff<'_, '_> {
                 if let Some(width) = self.element_widths.get(&stable(original)).copied() {
                     self.element_widths.insert(stable(copy), width);
                     self.element_widths.insert(working(copy), width);
+                }
+                if self.sites.locations.enabled() {
+                    self.sites.captures.push((self.m.declared(original), copy));
                 }
                 self.m.bind_name(name.clone(), copy);
                 self.m
@@ -536,7 +625,9 @@ impl Ff<'_, '_> {
                 };
                 let built = self.b.built();
                 self.call_stack.active_calls.push(name.to_string());
+                let parent = self.sites.locations.enter(&body);
                 let falls = self.exec_block(&body);
+                self.sites.locations.leave(parent, declaration);
                 self.call_stack
                     .shared_boxes
                     .truncate(self.call_stack.shared_boxes.len() - shared);
@@ -776,8 +867,12 @@ impl Ff<'_, '_> {
                 let (handle, handle_name) = self.m.temp(references::OBJECT_TEMP, 32, false, false);
                 self.m.variables.get_mut(&handle).unwrap().value_kind =
                     celox_design::ValueKind::ObjRef;
-                // A forked activation keeps its own object.
-                if self.activation.forked {
+                // The receiver itself is a value private to this call.
+                // A staged kernel inherits the captured value in its frame.
+                if self.sites.locations.enabled() {
+                    let formal = self.m.id(&param.name).expect("a formal");
+                    self.sites.locations.reference(formal, handle);
+                } else if self.activation.forked {
                     let slot = self.activation.frame_locals.len();
                     self.activation.frame_locals.push(handle);
                     self.with_kernel(|kernel| kernel.local(slot))
@@ -808,13 +903,32 @@ impl Ff<'_, '_> {
                         )));
                     }
                 };
+                let formal = self.m.id(&param.name).expect("a formal");
+                let width = self.m.var(formal).width;
                 let element = self.hoist_lvalue(&element)?;
-                // A forked activation keeps its own copies of the positions.
-                self.activation.frame_positions = true;
-                let element = self.freeze_lvalue(element);
-                self.activation.frame_positions = false;
-                let element = element?;
-                let width = self.m.var(self.m.id(&param.name).expect("a formal")).width;
+                let element = if self.sites.locations.enabled()
+                    && let sv::ir::LValue::Select { name, lsb, .. } = &element
+                {
+                    let index = references::element_index(
+                        lsb,
+                        width,
+                        self.m.constants,
+                        self.m.parameter_types,
+                    );
+                    let offset = expr_from_const_expr_with_calls(&index, true)
+                        .ok_or_else(|| unsupported("reference element position"))?;
+                    let value = self.eval(&offset, None)?;
+                    let bits = self.b.register(&value).width();
+                    let (slot, position) = self.m.temp("ref_position", bits, false, true);
+                    self.store(slot, SIROffset::Static(0), bits, value);
+                    self.sites.locations.reference(formal, slot);
+                    references::frozen_element(name.clone(), position, width)
+                } else {
+                    self.activation.frame_positions = true;
+                    let frozen = self.freeze_lvalue(element);
+                    self.activation.frame_positions = false;
+                    frozen?
+                };
                 let total = self
                     .m
                     .var(self.m.id(element.name()).expect("an array"))

@@ -12,6 +12,9 @@ impl Ff<'_, '_> {
         body: &[sv::ir::Stmt],
     ) -> Result<bool, sv::AnalyzerError> {
         if !(self.observation.observe_blocking_assignments && self.kernel.is_some())
+            // A suspended loop needs one stable continuation per control.
+            // Runtime loops also retain the live induction variable.
+            && (!self.sites.locations.enabled() || runs_without_others(body))
             && let sv::ir::LoopKind::For = kind
             && let Some(canonical) = canonical_for_loop(init, condition, step)
             && !self.m.armed_inputs.contains(&canonical.var)
@@ -288,6 +291,7 @@ impl Ff<'_, '_> {
                 let value = self.repeat_count(count)?;
                 let width = self.b.register(&value).width();
                 let (id, name) = self.m.temp("repeat", width, false, false);
+                self.sites.locations.counter(kind, id);
                 self.store(id, SIROffset::Static(0), width, value);
                 Some(name)
             }
@@ -488,7 +492,7 @@ pub(super) const LOOP_YIELD_BITS: usize = 16;
 /// it reads, in between: it has no timing control and calls nothing that
 /// has an effect, which a subroutine, a method of a process and a system
 /// function that writes an argument, as `$random(seed)`, have.
-fn runs_without_others(body: &[sv::ir::Stmt]) -> bool {
+pub(in crate::lowering) fn runs_without_others(body: &[sv::ir::Stmt]) -> bool {
     let mut alone = true;
     let mut calls = Vec::new();
     for stmt in body {

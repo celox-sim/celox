@@ -34,6 +34,7 @@ mod inline_calls;
 mod kernel;
 pub(super) mod locators;
 pub(super) use locators::concat_expression;
+pub(super) use loops::runs_without_others;
 mod loops;
 mod memory_files;
 pub(super) mod monitors;

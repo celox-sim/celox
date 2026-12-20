@@ -200,7 +200,47 @@ pub struct Process {
     pub waits: Vec<Vec<(usize, celox_design::CounterKind)>>,
 }
 
+/// State which can outlive the current time slot. An entry number is
+/// local to one process and neither encodes its kind nor its operands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SuspensionKind {
+    Timer,
+    Join,
+    Event(usize),
+    Request(celox_design::ProcessOp, u32),
+}
+
+impl SuspensionKind {
+    pub fn blocking(op: celox_design::ProcessOp) -> bool {
+        use celox_design::ProcessOp::*;
+        matches!(
+            op,
+            Await
+                | Suspend
+                | WaitEvent
+                | WaitOrder
+                | WaitTriggered
+                | SemaphoreGet
+                | MailboxPut
+                | MailboxGet
+                | MailboxPeek
+        )
+    }
+}
+
 impl Process {
+    /// Decode a synchronization operation at its issuing instruction.
+    pub fn blocking_request(&self, word: u64) -> Option<(celox_design::ProcessOp, u32)> {
+        use celox_design::{HostRequestKind, ProcessOp, host_request_site};
+        let (kind, index) = HostRequestKind::decode(word)?;
+        if kind != HostRequestKind::Process {
+            return None;
+        }
+        let request = host_request_site(&self.frame.as_ref()?.requests, kind, index)?;
+        let op = ProcessOp::from_code(request.operation & 0xff)?;
+        SuspensionKind::blocking(op).then_some((op, index))
+    }
+
     // A fork reserves consecutive entries for its children, followed by
     // the parent. Other actions suspend at the following instruction.
     pub fn continuations(&self) -> impl Iterator<Item = usize> + '_ {

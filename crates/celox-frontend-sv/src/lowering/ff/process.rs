@@ -151,6 +151,11 @@ impl Ff<'_, '_> {
             home: None,
         });
         self.request_host(HostRequestKind::Process, index)?;
+        if let Some(kernel) = self.kernel.as_ref() {
+            self.sites
+                .locations
+                .request(op, kernel.resume_count() - 1, index);
+        }
         // A process that resumes from an event control or a wait for a
         // trigger, which the host reports with a nonzero result, reaches a
         // flush point of its deferred assertions (IEEE 1800-2023 16.4.2), in
@@ -376,6 +381,11 @@ impl Ff<'_, '_> {
         self.jump(retry);
         self.b.switch_to_block(retry);
         self.request_host(HostRequestKind::Process, index)?;
+        if let Some(kernel) = self.kernel.as_ref() {
+            self.sites
+                .locations
+                .request(op, kernel.resume_count() - 1, index);
+        }
         let success = Expr::Binary {
             left: Box::new(Expr::Ident(status.clone())),
             op: sv::ir::BinaryOp::Gt,

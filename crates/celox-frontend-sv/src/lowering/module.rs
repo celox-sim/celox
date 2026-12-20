@@ -117,12 +117,22 @@ pub(super) fn is_structure_parent(ty: &sv::ir::Type) -> bool {
     ty.structure_identity().is_some() && ty.unpacked_ranges().is_empty()
 }
 
-// A direct image starts each variable, including every strided element,
-// at its implicit value: X for four-state logic, zero in two-state
-// storage. Do not expand an entire memory into three integers for that
-// value. Nets start at Z and a union can inherit a member's default.
-fn needs_default(variable: &SvVariable, net: bool, direct_image: bool) -> bool {
-    net || variable.union_default.is_some() || (!direct_image && variable.is_4state)
+// The direct image provides each element's implicit initial value (X for
+// four-state logic, zero in two-state storage). Its scheduled continuation
+// inherits the live image. Only an independent scheduled start needs these
+// defaults expanded into three integers as wide as the entire memory.
+// Nets start at Z and a union can inherit a member's default.
+fn needs_default(variable: &SvVariable, net: bool, implicit_defaults: bool) -> bool {
+    net || variable.union_default.is_some() || (!implicit_defaults && variable.is_4state)
+}
+
+/// A continuation inherits initial values from the direct image but
+/// binds force aliases through native port connections.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DeclarationMode {
+    Direct,
+    Scheduled,
+    Continuation,
 }
 
 pub(super) fn declare_variables(
@@ -130,9 +140,10 @@ pub(super) fn declare_variables(
     constants: &HashMap<String, i128>,
     parameter_types: &HashMap<String, (usize, bool)>,
     reflected_paths: &HashMap<String, sv::InterfaceMemberPath>,
-    direct_image: bool,
+    mode: DeclarationMode,
     warnings: &mut Vec<crate::warning::PendingWarning>,
 ) -> Result<Declarations, sv::AnalyzerError> {
+    let implicit_defaults = mode != DeclarationMode::Scheduled;
     let mut package_variables = Vec::new();
     let mut next_id = SourceVarId::default();
     let mut variables = HashMap::default();
@@ -211,7 +222,7 @@ pub(super) fn declare_variables(
                 },
             });
         } else if port.direction() != sv::ir::PortDirection::Ref
-            && needs_default(&variable, port.is_net(), direct_image)
+            && needs_default(&variable, port.is_net(), implicit_defaults)
         {
             let written_mask = (BigUint::from(1u8) << type_info.width) - BigUint::from(1u8);
             let (value, mask) = if port.is_net() {
@@ -274,7 +285,7 @@ pub(super) fn declare_variables(
         name_to_id.insert(signal.name().to_string(), id);
         // The package's object, or the other instance's, has its own
         // default value.
-        if needs_default(&variable, signal.is_net(), direct_image)
+        if needs_default(&variable, signal.is_net(), implicit_defaults)
             && signal.package_variable().is_none()
             && signal.hierarchical().is_none()
         {
@@ -376,7 +387,7 @@ pub(super) fn declare_variables(
         // The hold of a target of another instance holds the writes of its
         // own module; a write of the forcing module ends it there.
         let foreign = signal.hierarchical().is_some();
-        if !direct_image && foreign && control.role == sv::ir::ForceRole::Hold {
+        if mode != DeclarationMode::Direct && foreign && control.role == sv::ir::ForceRole::Hold {
             continue;
         }
         let (Some(&id), Some(&target)) = (
@@ -587,7 +598,11 @@ fn lower_module_with_overrides(
         &constants,
         &parameter_types,
         reflected_paths,
-        false,
+        if shared.retain_continuations {
+            DeclarationMode::Continuation
+        } else {
+            DeclarationMode::Scheduled
+        },
         warnings,
     )?;
 
@@ -666,6 +681,7 @@ fn lower_module_with_overrides(
         &constants,
         &parameter_types,
     )?;
+    let declaration_end = next_id;
     // A state module names the package variables of the root's function
     // sites by its own variables of them (see `out_of_line::Home`).
     if let Some(link) = calls
@@ -773,6 +789,7 @@ fn lower_module_with_overrides(
         declaration_values,
         folded_initial_memory_values,
         mut processes,
+        mut kernels,
         wait_sites,
         mut nba_sites,
         nba_switches,
@@ -792,13 +809,25 @@ fn lower_module_with_overrides(
         &mut extern_functions,
         warnings,
         calls,
+        shared.retain_continuations,
     )?;
     // The delayed flip-flop updates are published by their domains' commit
     // units through timed nonblocking sites; one synthetic process groups
     // the module's sites for publication. Its kernel never runs.
     if !delayed_sites.is_empty() {
         let index = processes.len();
-        processes.push(delayed_publication_process(&mut variables, index));
+        let publication = delayed_publication_process(&mut variables, index);
+        if shared.retain_continuations {
+            kernels.push(staging::KernelOrigin {
+                random_seed: None,
+                urandom_state: None,
+                resume: publication.slots.resume,
+                process: None,
+                captures: Vec::new(),
+                suspensions: Vec::new(),
+            });
+        }
+        processes.push(publication);
         nba_sites.extend(delayed_sites.into_iter().map(|mut site| {
             site.process = index;
             site
@@ -820,6 +849,8 @@ fn lower_module_with_overrides(
     let instances = lower_instances(module, &constants, &parameter_types, defparams)?;
 
     Ok(LoweredSvModule {
+        declaration_end,
+        kernels,
         edge_schedule,
         source: std::sync::Arc::new(module.clone()),
         implicit_nets_allowed,

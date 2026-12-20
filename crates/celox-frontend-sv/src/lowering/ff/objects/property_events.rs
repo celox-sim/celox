@@ -57,13 +57,9 @@ impl Ff<'_, '_> {
             Some(celox_sir::FloatPrecision::F32) => (32, false, false),
             None => (width, signed, four_state),
         };
-        let (id, name) = self.m.temp(purpose, width, signed, four_state);
-        if self.activation.forked && self.kernel.is_some() {
-            let slot = self.activation.frame_locals.len();
-            self.activation.frame_locals.push(id);
-            self.with_kernel(|kernel| kernel.local(slot))
-                .map_err(kernel_error)?;
-        }
+        // The sample is private scratch retained at the resume entry.
+        // No descendant can capture it as a lexical variable.
+        let (_, name) = self.m.temp(purpose, width, signed, four_state);
         Ok(name)
     }
 
@@ -139,20 +135,13 @@ impl Ff<'_, '_> {
             // items a watched handle's member wait generates) is counted
             // where the variable is written, even though its `iff` reads
             // the handle: only the counted path catches a pulse within
-            // one step. A forked kernel's gate sample is its own frame's,
-            // which writers cannot read, so those take the sampled path.
+            // one step. Forked callers gate those counts in their own
+            // activation, since the writer cannot read a private gate.
             let counted_ident = match &expr {
                 sv::ir::Expr::Ident(name) => self
                     .m
                     .id(name)
-                    .filter(|&id| !self.m.is_hidden(id) && self.m.var(id).array_dims.is_empty())
-                    .filter(|_| {
-                        !(self.activation.forked
-                            && self.kernel.is_some()
-                            && item.iff.as_ref().is_some_and(|iff| {
-                                self.reads_watched_property(&self.propagate(iff))
-                            }))
-                    }),
+                    .filter(|&id| !self.m.is_hidden(id) && self.m.var(id).array_dims.is_empty()),
                 _ => None,
             };
             if counted_ident.is_none()
@@ -181,12 +170,6 @@ impl Ff<'_, '_> {
                     .get_mut(&object_id)
                     .expect("an event object")
                     .value_kind = celox_design::ValueKind::ObjRef;
-                if self.activation.forked && self.kernel.is_some() {
-                    let slot = self.activation.frame_locals.len();
-                    self.activation.frame_locals.push(object_id);
-                    self.with_kernel(|kernel| kernel.local(slot))
-                        .map_err(kernel_error)?;
-                }
                 let count = self.event_sample("event_count", 32, false, false, None)?;
                 // The value and, at each resume, the value the handle's
                 // object holds now; every sample is made before the
@@ -347,10 +330,35 @@ impl Ff<'_, '_> {
                                 let name =
                                     self.event_sample("event_gate", 1, false, false, None)?;
                                 let signal = self.m.id(&name).expect("a gate sample");
-                                self.stage(signal);
+                                let private = self.activation.forked && self.kernel.is_some();
+                                if private {
+                                    if let Some(name) = impure_call_reading(
+                                        self.m,
+                                        &iff,
+                                        |name| {
+                                            self.m.id(name).is_some_and(|id| self.m.is_hidden(id))
+                                        },
+                                        property_read,
+                                    ) {
+                                        return Err(unsupported(format!(
+                                            "{name} in an event control on a class property"
+                                        )));
+                                    }
+                                    // A change of receiver also refreshes this
+                                    // activation's gate for subsequent pulses.
+                                    for source in self.level_terms(&iff)? {
+                                        terms.push((source, CounterKind::Changes));
+                                    }
+                                }
                                 gate_sample =
                                     Some((Box::new(super::super::calls::iff_truth(iff)), name));
-                                (signal, None)
+                                if private {
+                                    let held = self.m.held_gate();
+                                    (held, Some(held))
+                                } else {
+                                    self.stage(signal);
+                                    (signal, None)
+                                }
                             }
                             None => {
                                 return Err(unsupported(
@@ -419,6 +427,18 @@ impl Ff<'_, '_> {
         }
         let has_named = !named.is_empty();
         let site = self.wait_event_site(terms, gates, named);
+        if self.sites.locations.enabled() && self.kernel.is_some() {
+            // Rebuild the compiled wait's property subscriptions, gates
+            // and count baselines from the transferred activation. Only
+            // the same pure samples as at a nonmatching wake are needed.
+            // Named handles were captured by the original event control.
+            let (previous, entry) = self
+                .with_kernel(ProcessKernelBuilder::begin_event_probe)
+                .map_err(kernel_error)?;
+            self.sample_watched(&watched)?;
+            self.with_kernel(|kernel| kernel.end_event_probe(previous));
+            self.sites.locations.sample(site, entry as u16);
+        }
         let point = self.suspend_at(site, false)?;
         let mut occurred = if has_named {
             let matched = self.process_call(celox_design::ProcessOp::NamedWaitMatched, &[])?;
@@ -462,6 +482,25 @@ impl Ff<'_, '_> {
         watched: &Watched,
         edge: sv::ir::EventEdge,
     ) -> Result<RegisterId, sv::AnalyzerError> {
+        let gated = |this: &mut Self,
+                     occurred: RegisterId,
+                     gate: &Option<(Box<sv::ir::Expr>, String)>| match gate {
+            Some((_, sample)) => {
+                let id = this.m.id(sample).expect("a gate sample");
+                let holds = this.b.alloc_bit(1, false);
+                this.b.emit(SIRInstruction::Load(
+                    holds,
+                    stable(id),
+                    SIROffset::Static(0),
+                    1,
+                ));
+                let both = this.b.alloc_bit(1, false);
+                this.b
+                    .emit(SIRInstruction::Binary(both, occurred, BinaryOp::And, holds));
+                both
+            }
+            None => occurred,
+        };
         match watched {
             Watched::Property {
                 field,
@@ -486,25 +525,8 @@ impl Ff<'_, '_> {
                     .emit(SIRInstruction::Binary(advanced, now, BinaryOp::Ne, before));
                 // The item's `iff`, sampled at the start, gates every
                 // occurrence of it: by the object's count and by a switch.
-                let gated = |this: &mut Self, occurred: RegisterId| match gate {
-                    Some((_, sample)) => {
-                        let id = this.m.id(sample).expect("a gate sample");
-                        let holds = this.b.alloc_bit(1, false);
-                        this.b.emit(SIRInstruction::Load(
-                            holds,
-                            stable(id),
-                            SIROffset::Static(0),
-                            1,
-                        ));
-                        let both = this.b.alloc_bit(1, false);
-                        this.b
-                            .emit(SIRInstruction::Binary(both, occurred, BinaryOp::And, holds));
-                        both
-                    }
-                    None => occurred,
-                };
                 let Some((value, current)) = value else {
-                    return Ok(gated(self, advanced));
+                    return Ok(gated(self, advanced, gate));
                 };
                 // Another object now: the change of the value decides.
                 let load = self.sampled_value(sv::ir::Expr::Call {
@@ -536,7 +558,7 @@ impl Ff<'_, '_> {
                     BinaryOp::Or,
                     by_switch,
                 ));
-                Ok(gated(self, either))
+                Ok(gated(self, either, gate))
             }
             Watched::Expression {
                 expr,
@@ -561,7 +583,7 @@ impl Ff<'_, '_> {
                     None => Ok(changed),
                 }
             }
-            Watched::Counted { counts, .. } => {
+            Watched::Counted { counts, held, gate } => {
                 let mut any: Option<RegisterId> = None;
                 for (counter, sample) in counts {
                     let width = celox_design::EVENT_COUNTER_WIDTH;
@@ -597,7 +619,12 @@ impl Ff<'_, '_> {
                         None => advanced,
                     });
                 }
-                Ok(any.expect("a count"))
+                let occurred = any.expect("a count");
+                Ok(if held.is_some() {
+                    gated(self, occurred, gate)
+                } else {
+                    occurred
+                })
             }
         }
     }
@@ -778,10 +805,11 @@ pub(super) enum Watched {
     /// sample.
     Counted {
         counts: Vec<(SourceVarId, String)>,
-        /// The variable holding 1 that gates an item without `iff`.
+        /// An unconditional counter for an ungated item or one whose
+        /// gate belongs to the receiving activation.
         held: Option<SourceVarId>,
         /// An `iff` reading a watched property, and the variable its
-        /// truth is sampled into for the writers' counts.
+        /// truth is sampled into for the writers or the private waiter.
         gate: Option<(Box<sv::ir::Expr>, String)>,
     },
 }

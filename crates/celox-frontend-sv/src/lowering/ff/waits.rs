@@ -82,6 +82,11 @@ impl Ff<'_, '_> {
             }
         })
         .map_err(kernel_error)?;
+        self.sites.event_entry = Some((
+            self.kernel.as_ref().unwrap().resume_count() - 1,
+            site as usize,
+            level,
+        ));
         Ok(WaitPoint::Kernel)
     }
 
