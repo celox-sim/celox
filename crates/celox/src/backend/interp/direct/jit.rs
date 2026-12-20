@@ -2234,7 +2234,7 @@ impl Compiler<'_> {
                     self.runtime_statement(&Stmt::Assign(*i, e.clone()), false);
                     None
                 }
-                Action::Execute(s) if self.services.is_some() => {
+                Action::Execute(s) | Action::ForceStore(s) if self.services.is_some() => {
                     self.runtime_statement(s, false);
                     None
                 }
@@ -2310,7 +2310,7 @@ impl Compiler<'_> {
                     self.assign(*i, e)?;
                     None
                 }
-                Action::Execute(s) => {
+                Action::Execute(s) | Action::ForceStore(s) => {
                     self.statement(s)?;
                     None
                 }

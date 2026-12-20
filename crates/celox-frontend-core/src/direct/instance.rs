@@ -293,6 +293,12 @@ impl Plan {
         {
             *i = base.index(*i);
         }
+        for force in &mut self.forces {
+            force.target = base.index(force.target);
+            force.enable = base.index(force.enable);
+            force.value = base.index(force.value);
+            force.hold = force.hold.map(|i| base.index(i));
+        }
         for function in self.functions.values_mut() {
             for i in function.locals.iter_mut().chain(&mut function.result) {
                 *i = base.index(*i);
@@ -402,7 +408,7 @@ impl Process {
                     e.relocate(base);
                 }
                 Action::Eval(expr) => expr.relocate(base),
-                Action::Execute(stmt) => stmt.relocate(base),
+                Action::Execute(stmt) | Action::ForceStore(stmt) => stmt.relocate(base),
                 Action::IfFalse(e, _) | Action::Pause(e, _) => e.relocate(base),
                 Action::Emit(site, args) => {
                     *site += base.sites;
@@ -1327,6 +1333,7 @@ impl Plan {
         self.imports
             .extend(child.imports.into_iter().map(|(i, p, v)| (base + i, p, v)));
         self.call_writes.append(&mut child.call_writes);
+        self.forces.append(&mut child.forces);
         self.testbench_locals.append(&mut child.testbench_locals);
         self.procedural_outputs
             .append(&mut child.procedural_outputs);

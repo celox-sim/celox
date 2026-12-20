@@ -44,7 +44,7 @@ fn sampled_inputs(kernel: &Kernel, signals: &[SignalRef]) -> Vec<(usize, usize)>
     for action in body {
         match action {
             Action::Assign(i, _) => writes.push(*i),
-            Action::Execute(stmt) => {
+            Action::Execute(stmt) | Action::ForceStore(stmt) => {
                 if statement(stmt, &mut writes).is_none() {
                     return Vec::new();
                 }

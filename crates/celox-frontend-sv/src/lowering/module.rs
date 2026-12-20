@@ -364,6 +364,70 @@ pub(super) fn declare_variables(
         );
     }
 
+    // The hidden variables a procedural force of a variable or net of the
+    // module declares (IEEE 1800-2023 10.6.2).
+    let mut forced_arrays: Vec<(String, usize)> = Vec::new();
+    for signal in module.signals() {
+        let Some(control) = signal.force_control() else {
+            continue;
+        };
+        // The hold of a target of another instance holds the writes of its
+        // own module; a write of the forcing module ends it there.
+        let foreign = signal.hierarchical().is_some();
+        if !direct_image && foreign && control.role == sv::ir::ForceRole::Hold {
+            continue;
+        }
+        let (Some(&id), Some(&target)) = (
+            name_to_id.get(signal.name()),
+            name_to_id.get(&control.target),
+        ) else {
+            return Err(sv::AnalyzerError::Unsupported(format!(
+                "force of `{}`, which has no storage of its own",
+                control.target
+            )));
+        };
+        // Not hidden: a change of a control wakes what depends on it, such
+        // as the drivers of the target when it is released.
+        let variable = variables.get_mut(&id).expect("a signal has a variable");
+        variable.force_control = Some(ForceSlot {
+            target,
+            role: match control.role {
+                sv::ir::ForceRole::Enable => ForceSlotRole::Enable,
+                sv::ir::ForceRole::Value => ForceSlotRole::Value,
+                sv::ir::ForceRole::Hold => ForceSlotRole::Hold,
+            },
+            procedural: true,
+            foreign,
+            stored: control.stored,
+        });
+        if foreign && control.role == sv::ir::ForceRole::Hold {
+            continue;
+        }
+        // Report the size of controls for forced unpacked arrays. A
+        // force of one element can require controls for the whole memory.
+        let width = variable.width;
+        let target = &variables[&target];
+        if target.array_dims.is_empty() {
+            continue;
+        }
+        let array = target.path.join(".");
+        match forced_arrays.iter_mut().find(|(name, _)| *name == array) {
+            Some((_, bits)) => *bits += width,
+            None => forced_arrays.push((array, width)),
+        }
+    }
+    forced_arrays.sort();
+    for (array, bits) in forced_arrays {
+        warnings.push((
+            crate::FrontendWarningKind::ForcedArray {
+                module: module.name().to_owned(),
+                array,
+                bits,
+            },
+            None,
+        ));
+    }
+
     Ok(Declarations {
         package_variables,
         next_id,
@@ -525,69 +589,6 @@ fn lower_module_with_overrides(
         warnings,
     )?;
 
-    // The hidden variables a procedural force of a variable or net of the
-    // module declares (IEEE 1800-2023 10.6.2).
-    for signal in module.signals() {
-        let Some(control) = signal.force_control() else {
-            continue;
-        };
-        // The hold of a target of another instance holds the writes of its
-        // own module; a write of the forcing module ends it there.
-        if signal.hierarchical().is_some() && control.role == sv::ir::ForceRole::Hold {
-            continue;
-        }
-        let (Some(&id), Some(&target)) = (
-            name_to_id.get(signal.name()),
-            name_to_id.get(&control.target),
-        ) else {
-            return Err(sv::AnalyzerError::Unsupported(format!(
-                "force of `{}`, which has no storage of its own",
-                control.target
-            )));
-        };
-        // Not hidden: a change of a control wakes what depends on it, such
-        // as the drivers of the target when it is released.
-        let variable = variables.get_mut(&id).expect("a signal has a variable");
-        variable.force_control = Some(ForceSlot {
-            target,
-            role: match control.role {
-                sv::ir::ForceRole::Enable => ForceSlotRole::Enable,
-                sv::ir::ForceRole::Value => ForceSlotRole::Value,
-                sv::ir::ForceRole::Hold => ForceSlotRole::Hold,
-            },
-            procedural: true,
-            stored: control.stored,
-        });
-    }
-    // The controls of a forced unpacked array have its shape: report their
-    // size, so that the force of an element of a large memory shows.
-    let mut forced_arrays: Vec<(String, usize)> = Vec::new();
-    for variable in variables.values() {
-        let Some(slot) = variable.force_control.filter(|slot| slot.procedural) else {
-            continue;
-        };
-        let target = &variables[&slot.target];
-        if target.array_dims.is_empty() {
-            continue;
-        }
-        let array = target.path.join(".");
-        match forced_arrays.iter_mut().find(|(name, _)| *name == array) {
-            Some((_, bits)) => *bits += variable.width,
-            None => forced_arrays.push((array, variable.width)),
-        }
-    }
-    forced_arrays.sort();
-    for (array, bits) in forced_arrays {
-        warnings.push((
-            crate::FrontendWarningKind::ForcedArray {
-                module: name.clone(),
-                array,
-                bits,
-            },
-            None,
-        ));
-    }
-
     let forceable = variables
         .iter()
         .filter_map(|(&id, var)| {
@@ -634,6 +635,7 @@ fn lower_module_with_overrides(
                     ForceSlotRole::Value
                 },
                 procedural: false,
+                foreign: false,
                 stored: false,
             });
             control.path = vec![control_name.clone()];

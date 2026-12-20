@@ -434,7 +434,9 @@ fn inline_nbas(plan: &Plan) -> Vec<bool> {
                     seen[*i] = true;
                 }
                 Action::Assign(i, _) => flags[*i] = false,
-                Action::Execute(stmt) => stmt.visit(&mut |_| {}, &mut |v| flags[v] = false),
+                Action::Execute(stmt) | Action::ForceStore(stmt) => {
+                    stmt.visit(&mut |_| {}, &mut |v| flags[v] = false)
+                }
                 _ => {}
             }
         }
@@ -555,6 +557,7 @@ impl Kernel {
 }
 
 pub(super) struct Program {
+    pub(super) nba_forces: HashMap<SignalRef, (SignalRef, SignalRef)>,
     functions: Arc<HashMap<usize, celox_frontend_core::direct::Function>>,
     #[cfg(hotspot_jit)]
     jit: Option<jit::Source>,
@@ -859,7 +862,7 @@ impl InterpBackend {
                         write(*i);
                     }
                     Action::Eval(e) => e.inputs(&mut read),
-                    Action::Execute(s) => s.accesses(&mut read, &mut write),
+                    Action::Execute(s) | Action::ForceStore(s) => s.accesses(&mut read, &mut write),
                     Action::IfFalse(e, _) | Action::Pause(e, _) => e.inputs(&mut read),
                     Action::Emit(_, args) => args.iter().for_each(|e| e.inputs(&mut read)),
                     _ => {}
@@ -1344,7 +1347,18 @@ impl InterpBackend {
             #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
             jit.as_ref(),
         );
+        let nba_forces = plan
+            .forces
+            .iter()
+            .map(|f| {
+                (
+                    backend.resolve_signal(&addr(f.target)),
+                    (signals[f.enable], signals[f.value]),
+                )
+            })
+            .collect();
         backend.direct = Some(Box::new(Program {
+            nba_forces,
             #[cfg(hotspot_jit)]
             jit,
             #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
@@ -3304,7 +3318,7 @@ impl Program {
                         let value = eval.expr(expr)?;
                         eval.store(*id, value);
                     }
-                    Action::Execute(stmt) => {
+                    Action::Execute(stmt) | Action::ForceStore(stmt) => {
                         eval.statement(stmt, None)?;
                     }
                     Action::IfFalse(expr, target) => {
@@ -4049,7 +4063,7 @@ impl Program {
                         _ => ProcessStatus::Yield,
                     };
                 }
-                Action::Execute(stmt) => {
+                Action::Execute(stmt) | Action::ForceStore(stmt) => {
                     eval.statement(stmt, None)?;
                 }
                 Action::Postponed(end) => pc = *end,
