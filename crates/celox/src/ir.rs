@@ -926,6 +926,11 @@ pub struct LaidOutProgram {
     /// Private invalidation bytes reserved by the direct JIT, by process.
     #[cfg(feature = "host-runtime")]
     pub(crate) wait_flags: HashMap<usize, AbsoluteAddr>,
+    /// Identity copies that actually share a home in this layout. At tier
+    /// transfer the source of the copy owns that home, even if its address
+    /// sorts after the destination or the direct copy has been elided.
+    #[cfg(hotspot_jit)]
+    pub(crate) storage_aliases: HashMap<AbsoluteAddr, AbsoluteAddr>,
     pub(crate) runtime: RuntimeProgram,
     layout: crate::backend::MemoryLayout,
     /// Native-only generated process entries. Their SIR is expanded for one
@@ -977,6 +982,8 @@ impl LaidOutProgram {
             idempotent_observations: HashSet::default(),
             #[cfg(feature = "host-runtime")]
             wait_flags: HashMap::default(),
+            #[cfg(hotspot_jit)]
+            storage_aliases: HashMap::default(),
             cone_homes: None,
             #[cfg(feature = "host-runtime")]
             scheduler_callees: Vec::new(),
@@ -1025,6 +1032,8 @@ impl LaidOutProgram {
             runtime_processes: self.runtime_processes.clone(),
             idempotent_observations: self.idempotent_observations.clone(),
             wait_flags: self.wait_flags.clone(),
+            #[cfg(hotspot_jit)]
+            storage_aliases: self.storage_aliases.clone(),
             cone_homes: self.cone_homes.clone(),
             scheduler_callees: self.scheduler_callees.clone(),
             scheduler_callee_roles: self.scheduler_callee_roles.clone(),
@@ -1430,6 +1439,10 @@ impl OptimizedSir {
         } = program;
         debug_assert!(layout_requirements.is_empty());
         let mut laid_out = LaidOutProgram::from_layout(sir, runtime, layout);
+        #[cfg(hotspot_jit)]
+        {
+            laid_out.storage_aliases = aliases;
+        }
         if !defer_instrumentation {
             laid_out.prune_stale_marks();
             crate::settle::instrument(&mut laid_out);
