@@ -6,7 +6,7 @@ Choose from 185 problems across seven editions of the
 [Model Counting Competition](https://mccompetition.org/past_iterations).
 Aplite found a witness for every selected problem with both CDCL and the
 hybrid solver. For exact sampling it matched the reference count and
-returned 32 checked samples on 127 problems at default limits.
+returned 32 checked samples on 128 problems at default limits.
 
 Track 1 counts assignments to all declared variables. Track 3 counts
 distinct tuples of the requested variables. For example, MC 2024 track 3
@@ -18,11 +18,11 @@ gets the same probability regardless of how many full solutions it has.
 | [MC 2020](mc2020.csv) | 9/12 | — | 9/12 | [Zenodo](https://zenodo.org/records/10031810) |
 | [MC 2021](mc2021.csv) | 4/6 | — | 4/6 | [Zenodo](https://zenodo.org/records/10012857) |
 | [MC 2022](mc2022.csv) | 10/12 | 3/11 | 13/23 | [Zenodo](https://zenodo.org/records/10012860) |
-| [MC 2023](mc2023.csv) | 2/15 | 6/15 | 8/30 | [Zenodo](https://zenodo.org/records/10012864) |
+| [MC 2023](mc2023.csv) | 3/15 | 6/15 | 9/30 | [Zenodo](https://zenodo.org/records/10012864) |
 | [MC 2024](#running-the-mc-2024-subset) | 19/28 | 26/33 | 45/61 | [Zenodo](https://zenodo.org/records/14249068) |
 | [MC 2025](mc2025.csv) | 9/11 | 15/16 | 24/27 | [Draft](https://nextcloud.liu.se/s/6t5t2r3CRJZzMCX) |
 | [MC 2026](mc2026.csv) | 11/13 | 13/13 | 24/26 | [Public instances](https://nextcloud.liu.se/s/STzdpXNgZDZaPRo) |
-| Total | 64/97 | 63/88 | 127/185 | |
+| Total | 65/97 | 63/88 | 128/185 | |
 
 The selection favors compact CNFs with an independent reference count.
 It includes easy checks such as the tautology in MC 2020 track 1 problem
