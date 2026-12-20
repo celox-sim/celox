@@ -41,6 +41,7 @@ impl<B: SimBackend> SimulationState<B> {
             for probe in &frame.event_probes {
                 if terms.iter().any(|term| term.signal == probe.result) {
                     let value = super::activation::event_probe(
+                        &mut self.probe_storage,
                         backend,
                         refs,
                         &self.process_state.activations[process],
@@ -520,6 +521,7 @@ impl<B: SimBackend> SimulationState<B> {
                         });
                         let value = if let Some(probe) = probe {
                             match super::activation::event_probe(
+                                &mut self.probe_storage,
                                 backend,
                                 &processes[process],
                                 &activations[process],
@@ -560,6 +562,7 @@ impl<B: SimBackend> SimulationState<B> {
                         continue;
                     }
                     match super::activation::event_probe(
+                        &mut self.probe_storage,
                         backend,
                         &processes[process],
                         &activations[process],

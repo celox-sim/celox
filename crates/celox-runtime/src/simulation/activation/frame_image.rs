@@ -19,11 +19,7 @@ use crate::{SignalRef, backend::SimBackend, timing::Value};
 pub struct ImageLayout {
     four_state: bool,
     slots: Vec<SlotImage>,
-    /// Runs of adjacent state memory, as (memory offset, image offset,
-    /// bytes), which the image copies.
-    runs: Vec<(usize, usize, usize)>,
-    /// The bytes of an image.
-    len: usize,
+    storage: ImageRuns,
     /// The first slot at each state offset.
     index: fxhash::FxHashMap<usize, usize>,
 }
@@ -41,40 +37,50 @@ struct SlotImage {
     mask: bool,
 }
 
-impl ImageLayout {
-    /// The layout of the private slots `slots` of a frame, in a state layout
-    /// that keeps mask planes if `four_state`.
-    pub fn new(slots: &[SignalRef], four_state: bool) -> Self {
-        let mut layout = Self {
-            four_state,
-            slots: Vec::with_capacity(slots.len()),
-            runs: Vec::new(),
-            len: 0,
-            index: fxhash::FxHashMap::default(),
-        };
-        for (position, &signal) in slots.iter().enumerate() {
-            let mask = four_state && signal.is_4state;
-            let (plane, mask_offset) = match signal.array_layout {
-                None => {
-                    let bytes = signal.width.div_ceil(8);
-                    (bytes, signal.offset + bytes)
-                }
-                Some(array) => (array.element_extent(), signal.offset + array.plane_size),
-            };
-            let at = layout.len;
-            layout.push_run(signal.offset, plane);
-            if mask {
-                layout.push_run(mask_offset, plane);
+/// Byte copies shared by persistent frame images and ephemeral probe backups.
+/// Only persistent images also need to decode individual slots.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct ImageRuns {
+    /// Runs of adjacent state memory, as (memory offset, image offset,
+    /// bytes), which the image copies.
+    runs: Vec<(usize, usize, usize)>,
+    /// The bytes of an image.
+    len: usize,
+}
+
+impl ImageRuns {
+    fn slot(&mut self, signal: SignalRef, four_state: bool) -> SlotImage {
+        let mask = four_state && signal.is_4state;
+        let (plane, mask_offset) = match signal.array_layout {
+            None => {
+                let bytes = signal.width.div_ceil(8);
+                (bytes, signal.offset + bytes)
             }
-            layout.slots.push(SlotImage {
-                signal,
-                at,
-                plane,
-                mask,
-            });
-            layout.index.entry(signal.offset).or_insert(position);
+            Some(array) => (array.element_extent(), signal.offset + array.plane_size),
+        };
+        let at = self.len;
+        self.push_run(signal.offset, plane);
+        if mask {
+            self.push_run(mask_offset, plane);
         }
-        layout
+        SlotImage {
+            signal,
+            at,
+            plane,
+            mask,
+        }
+    }
+
+    pub(super) fn for_probe(mut slots: Vec<SignalRef>, four_state: bool) -> Self {
+        // Backup order is private to the probe. Keep adjacent planes together
+        // even if the compiler assigned them to different classes of slots.
+        slots.sort_unstable_by_key(|s| s.offset);
+        slots.dedup();
+        let mut storage = Self::default();
+        for signal in slots {
+            storage.slot(signal, four_state);
+        }
+        storage
     }
 
     fn push_run(&mut self, memory: usize, bytes: usize) {
@@ -86,6 +92,53 @@ impl ImageLayout {
             self.runs.push((memory, self.len, bytes));
         }
         self.len += bytes;
+    }
+
+    pub(super) fn save<B: SimBackend>(&self, backend: &B, bytes: &mut Vec<u8>) {
+        if bytes.len() < self.len {
+            bytes.resize(self.len, 0);
+        }
+        let memory = state_memory(backend);
+        for &(offset, at, len) in &self.runs {
+            bytes[at..at + len].copy_from_slice(&memory[offset..offset + len]);
+        }
+    }
+
+    pub(super) fn restore<B: SimBackend>(&self, backend: &mut B, bytes: &[u8]) {
+        // An immediate continuation normally still owns its image. A
+        // blind write of every run also looks up the combinational and
+        // event subscriptions of thousands of unchanged temporaries.
+        // Compare both planes and borrow the memory again after each write:
+        // a backend may move it and another run may alias this one.
+        let mut runs = self.runs.iter().copied();
+        loop {
+            let memory = state_memory(backend);
+            let Some((offset, at, len)) =
+                runs.find(|&(offset, at, len)| memory[offset..offset + len] != bytes[at..at + len])
+            else {
+                break;
+            };
+            backend.write_memory(offset, &bytes[at..at + len]);
+            backend.mark_vcd_range(offset, len);
+        }
+    }
+}
+
+impl ImageLayout {
+    /// The layout of the private slots `slots` of a frame, in a state layout
+    /// that keeps mask planes if `four_state`.
+    pub fn new(slots: &[SignalRef], four_state: bool) -> Self {
+        let mut layout = Self {
+            four_state,
+            slots: Vec::with_capacity(slots.len()),
+            storage: ImageRuns::default(),
+            index: fxhash::FxHashMap::default(),
+        };
+        for (position, &signal) in slots.iter().enumerate() {
+            layout.slots.push(layout.storage.slot(signal, four_state));
+            layout.index.entry(signal.offset).or_insert(position);
+        }
+        layout
     }
 
     /// The position of private slot `signal` in the frame.
@@ -128,7 +181,7 @@ impl FrameImage {
     pub fn capture<B: SimBackend>(layout: &Arc<ImageLayout>, backend: &B) -> Self {
         let mut image = Self {
             layout: Some(layout.clone()),
-            bytes: vec![0; layout.len],
+            bytes: vec![0; layout.storage.len],
         };
         image.save(backend);
         image
@@ -141,7 +194,7 @@ impl FrameImage {
     ) -> Self {
         let mut image = Self {
             layout: Some(layout.clone()),
-            bytes: vec![0; layout.len],
+            bytes: vec![0; layout.storage.len],
         };
         for (index, value) in values.into_iter().enumerate() {
             image.set(index, value);
@@ -154,10 +207,7 @@ impl FrameImage {
         let Some(layout) = &self.layout else {
             return;
         };
-        let memory = state_memory(backend);
-        for &(offset, at, len) in &layout.runs {
-            self.bytes[at..at + len].copy_from_slice(&memory[offset..offset + len]);
-        }
+        layout.storage.save(backend, &mut self.bytes);
     }
 
     /// Write the slots back into the state memory of `backend`, as setting
@@ -166,22 +216,7 @@ impl FrameImage {
         let Some(layout) = &self.layout else {
             return;
         };
-        // An immediate continuation normally still owns its image. A
-        // blind write of every run also looks up the combinational and
-        // event subscriptions of thousands of unchanged temporaries.
-        // Compare both planes and borrow the memory again after each write:
-        // a backend may move it and another run may alias this one.
-        let mut runs = layout.runs.iter().copied();
-        loop {
-            let memory = state_memory(backend);
-            let Some((offset, at, len)) = runs.find(|&(offset, at, len)| {
-                memory[offset..offset + len] != self.bytes[at..at + len]
-            }) else {
-                break;
-            };
-            backend.write_memory(offset, &self.bytes[at..at + len]);
-            backend.mark_vcd_range(offset, len);
-        }
+        layout.storage.restore(backend, &self.bytes);
     }
 
     pub fn is_empty(&self) -> bool {
@@ -329,7 +364,7 @@ impl<'de> serde::Deserialize<'de> for FrameImage {
             return Ok(Self::default());
         }
         let layout = ImageLayout::new(&record.slots, record.four_state);
-        if layout.len != record.bytes.len() {
+        if layout.storage.len != record.bytes.len() {
             return Err(serde::de::Error::custom("frame image size"));
         }
         Ok(Self {
