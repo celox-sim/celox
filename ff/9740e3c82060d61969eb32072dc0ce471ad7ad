@@ -1,1 +1,6 @@
-Address review on #6514 by tracking class-local enumeration members from typedefs and property declarations when resolving wildcard imports.
+Revision history for #6514:
+
+rev 2 (content) 2026-12-20 06:31 UTC — Address review on #6514 by tracking class-local enumeration members from typedefs and property declarations when resolving wildcard imports.
+rev 1 (initial) 2026-12-20 06:31 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6514,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"373f54603c1843b64502adafc8185ab8e4b4ddcc","timestamp_iso":"2026-12-20T06:31:20Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"373f54603c1843b64502adafc8185ab8e4b4ddcc","new_sha":"ff9740e3c82060d61969eb32072dc0ce471ad7ad","timestamp_iso":"2026-12-20T06:31:20Z","reason":"Address review on #6514 by tracking class-local enumeration members from typedefs and property declarations when resolving wildcard imports.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/373f54603c1843b64502adafc8185ab8e4b4ddcc...ff9740e3c82060d61969eb32072dc0ce471ad7ad"}]} -->
