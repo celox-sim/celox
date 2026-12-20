@@ -28,7 +28,7 @@ struct IncomingEdge {
     predecessor: BlockId,
     kind: EdgeKind,
     arguments: Vec<RegisterId>,
-    facts: Vec<(RegisterId, bool)>,
+    outcome: Option<(RegisterId, bool)>,
 }
 
 #[derive(Clone)]
@@ -82,7 +82,7 @@ fn find_compressions(eu: &ExecutionUnit<RegionedAbsoluteAddr>) -> Vec<Compressio
         if params.len() < 2 {
             continue;
         }
-        let incoming = incoming_edges(eu, &cfg, &facts, merge_id);
+        let incoming = incoming_edges(eu, &cfg, merge_id);
         if incoming.len() < 2
             || incoming
                 .iter()
@@ -106,11 +106,8 @@ fn find_compressions(eu: &ExecutionUnit<RegionedAbsoluteAddr>) -> Vec<Compressio
             let mut exact = true;
             for (edge_index, edge) in incoming.iter().enumerate() {
                 let argument = edge.arguments[index];
-                let value = edge
-                    .facts
-                    .iter()
-                    .rev()
-                    .find_map(|&(condition, value)| (condition == argument).then_some(value))
+                let value = facts
+                    .on_edge(edge.predecessor, edge.outcome, argument)
                     .or_else(|| constants.get(&argument).copied());
                 match value {
                     Some(true) => true_edges.push(edge_index),
@@ -297,7 +294,6 @@ fn apply_compression(
 fn incoming_edges(
     eu: &ExecutionUnit<RegionedAbsoluteAddr>,
     cfg: &SirCfg,
-    facts: &[Vec<(RegisterId, bool)>],
     merge: BlockId,
 ) -> Vec<IncomingEdge> {
     let merge_index = cfg.block_index(merge).unwrap();
@@ -310,7 +306,7 @@ fn incoming_edges(
                     predecessor,
                     kind: EdgeKind::Jump,
                     arguments: arguments.clone(),
-                    facts: facts[predecessor_index].clone(),
+                    outcome: None,
                 });
             }
             SIRTerminator::Branch {
@@ -319,23 +315,19 @@ fn incoming_edges(
                 false_block,
             } => {
                 if true_block.0 == merge {
-                    let mut edge_facts = facts[predecessor_index].clone();
-                    edge_facts.push((*cond, true));
                     result.push(IncomingEdge {
                         predecessor,
                         kind: EdgeKind::True,
                         arguments: true_block.1.clone(),
-                        facts: edge_facts,
+                        outcome: Some((*cond, true)),
                     });
                 }
                 if false_block.0 == merge {
-                    let mut edge_facts = facts[predecessor_index].clone();
-                    edge_facts.push((*cond, false));
                     result.push(IncomingEdge {
                         predecessor,
                         kind: EdgeKind::False,
                         arguments: false_block.1.clone(),
-                        facts: edge_facts,
+                        outcome: Some((*cond, false)),
                     });
                 }
             }
