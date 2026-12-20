@@ -36,7 +36,7 @@ export function driverArgs(root, sample) {
     "--include", uvm,
     ...(sample.includes ?? []).flatMap(path => ["--include", join(dir, path)]),
     ...(sample.defines ?? []).flatMap(name => ["--define", name]),
-    ...(sample.plusarg ? ["--simvariant", sample.plusarg] : []),
+    ...(sample.plusargs ?? []).flatMap(arg => ["--plusarg", arg]),
     "--", join(uvm, "uvm_pkg.sv"), ...sample.files.map(path => join(dir, path)),
     ...(sample.monitor ? [fileURLToPath(new URL(`../conformance/upstream-uvm/${sample.monitor}`, import.meta.url))] : []),
   ];
