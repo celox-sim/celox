@@ -114,6 +114,10 @@ pub(super) fn bind(
                 clocks.entry(event).or_insert(period);
                 event
             };
+            let mut duration = |design: &mut RuntimeDesign, count: &ClockCount<Expr>| match count {
+                ClockCount::Static(n) => ClockCount::Static(*n),
+                ClockCount::Dynamic(value) => ClockCount::Dynamic(expression(design, value, false)),
+            };
             match request {
                 Request::Resource(call) => {
                     use celox_frontend_core::direct::ResourceMethod;
@@ -205,17 +209,19 @@ pub(super) fn bind(
                     });
                 }
                 Request::Settle => requests.push(KernelRequest::Settle { reads: Vec::new() }),
-                Request::DynamicNext {
+                Request::Start {
+                    name,
                     clock: i,
-                    count,
+                    limit,
                     period,
                 } => {
-                    let event = clock(*i, *period);
-                    statement(TestbenchStatement::ClockNext {
-                        clock_event: event,
-                        count: ClockCount::Dynamic(expression(design, count, false)),
+                    let clock_event = clock(*i, *period);
+                    statement(TestbenchStatement::ClockStart {
+                        clock_event,
+                        name: name.clone(),
+                        max_cycles: limit.as_ref().map(|value| expression(design, value, false)),
                         period: *period,
-                    })
+                    });
                 }
                 Request::Next {
                     clock: i,
@@ -223,7 +229,7 @@ pub(super) fn bind(
                     period,
                 } => statement(TestbenchStatement::ClockNext {
                     clock_event: clock(*i, *period),
-                    count: ClockCount::Static(*cycles),
+                    count: duration(design, cycles),
                     period: *period,
                 }),
                 Request::Reset {
@@ -238,7 +244,7 @@ pub(super) fn bind(
                         reset_signal: SemanticSignal { address, width: 1 },
                         reset_event: Some(design.events.canonical(address)),
                         clock_event: clock(*i, *period),
-                        duration: ClockCount::Static(*cycles),
+                        duration: duration(design, cycles),
                         period: *period,
                         assert_value: u8::from(!*low),
                         deassert_value: u8::from(*low),

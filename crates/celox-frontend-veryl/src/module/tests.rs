@@ -557,9 +557,12 @@ fn direct_interpreter_compiles_clock_waits_without_expanding_the_cycles() {
     assert!(matches!(
         host.processes[0].actions.as_slice(),
         [
-            Action::Testbench(Request::Reset { cycles: 2, .. }),
+            Action::Testbench(Request::Reset {
+                cycles: celox_testbench::ClockCount::Static(2),
+                ..
+            }),
             Action::Testbench(Request::Next {
-                cycles: 1_000_000,
+                cycles: celox_testbench::ClockCount::Static(1_000_000),
                 ..
             }),
             Action::Testbench(Request::Settle),
