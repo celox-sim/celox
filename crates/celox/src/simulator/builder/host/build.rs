@@ -277,7 +277,7 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
         self,
         layout_mode: crate::backend::memory_layout::MemoryLayoutMode,
         defer_derived_edges: bool,
-        wide_commits: bool,
+        native_image: bool,
     ) -> Result<
         (
             crate::ir::LaidOutProgram,
@@ -288,19 +288,18 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
         ),
         SimulatorError,
     > {
-        self.into_laid_out_program_with_trace(layout_mode, None, defer_derived_edges, wide_commits)
+        self.into_laid_out_program_with_trace(layout_mode, None, defer_derived_edges, native_image)
     }
 
-    /// `wide_commits` asks the settle instrumentation for the wide FF
-    /// commits only a native backend compiles
-    /// ([`crate::settle::instrument_ff_units`]); VCD recording keeps the
-    /// per-object commits it traces.
+    /// A native image needs storage addressable by the target ISA. It
+    /// can also use wide FF commits ([`crate::settle::instrument_ff_units`])
+    /// unless waveform recording needs the individual assignments.
     pub(super) fn into_laid_out_program_with_trace(
         self,
         layout_mode: crate::backend::memory_layout::MemoryLayoutMode,
         trace: Option<&mut crate::debug::CompilationTrace>,
         defer_derived_edges: bool,
-        wide_commits: bool,
+        native_image: bool,
     ) -> Result<
         (
             crate::ir::LaidOutProgram,
@@ -316,7 +315,7 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
                 layout_mode,
                 trace,
                 defer_derived_edges,
-                wide_commits,
+                native_image,
             );
             if let Ok((program, ..)) = &mut result {
                 prune_unread_sample_shadows(program);
@@ -329,7 +328,7 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
             layout_mode,
             Some(&mut *trace),
             defer_derived_edges,
-            wide_commits,
+            native_image,
         );
         if let Ok((program, ..)) = &mut result {
             prune_unread_sample_shadows(program);
@@ -343,7 +342,7 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
         layout_mode: crate::backend::memory_layout::MemoryLayoutMode,
         trace: Option<&mut crate::debug::CompilationTrace>,
         defer_derived_edges: bool,
-        wide_commits: bool,
+        native_image: bool,
     ) -> Result<
         (
             crate::ir::LaidOutProgram,
@@ -358,7 +357,7 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
             layout_mode,
             trace,
             defer_derived_edges,
-            wide_commits,
+            native_image,
             Interpretation::Disabled,
         )?;
         Ok((program.scheduled(), warnings, options, path, components))
@@ -547,7 +546,7 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
         layout_mode: crate::backend::memory_layout::MemoryLayoutMode,
         trace: Option<&mut crate::debug::CompilationTrace>,
         defer_derived_edges: bool,
-        wide_commits: bool,
+        native_image: bool,
         interpretation: Interpretation,
     ) -> Result<
         (
@@ -711,14 +710,29 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
         };
         // Build memory layout (consumes semantic layout requirements).
         let layout_start = phase_timing.then(crate::timing::now);
+        // Native lanes and nested calls share one window. Reserve it
+        // before the indexed memories only when the tail would be out of
+        // reach. The emitter checks the complete extent after allocation.
+        const X86_IMAGE_WORKSPACE: usize = 16 * 1024 * 1024;
+        let scratch = if native_image
+            && cfg!(any(
+                feature = "x86_64-codegen",
+                all(target_arch = "x86_64", not(feature = "arm64-codegen"))
+            )) {
+            X86_IMAGE_WORKSPACE
+        } else {
+            0
+        };
         // The wide commits read state words no analysis can name: the
         // FF units get them after the dead-store elimination.
-        let wide_commits = wide_commits && !vcd_recording;
-        let mut laid_out =
-            program.into_laid_out_with_options(self.options.four_state, layout_mode, wide_commits);
-        if vcd_recording {
-            laid_out.enable_vcd_tracking();
-        }
+        let wide_commits = native_image && !vcd_recording;
+        let mut laid_out = program.into_laid_out_image(
+            self.options.four_state,
+            layout_mode,
+            wide_commits,
+            vcd_recording,
+            scratch,
+        );
         if let Some(start) = layout_start {
             tracing::debug!("[phase-timing] build_layout: {:?}", start.elapsed());
         }

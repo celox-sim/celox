@@ -1339,6 +1339,17 @@ impl OptimizedSir {
         mode: crate::backend::memory_layout::MemoryLayoutMode,
         defer_instrumentation: bool,
     ) -> LaidOutProgram {
+        self.into_laid_out_image(four_state, mode, defer_instrumentation, false, 0)
+    }
+
+    pub(crate) fn into_laid_out_image(
+        self,
+        four_state: bool,
+        mode: crate::backend::memory_layout::MemoryLayoutMode,
+        defer_instrumentation: bool,
+        record_waveforms: bool,
+        scratch: usize,
+    ) -> LaidOutProgram {
         let mut program = self;
         let observers = &program.runtime.runtime_schema.comb_observers;
         if !observers.is_empty() && !program.layout_requirements.is_empty() {
@@ -1362,7 +1373,14 @@ impl OptimizedSir {
             }
         }
         crate::optimizer::sir::retain_final_identity_aliases(&mut program, four_state);
-        let mut layout = crate::backend::MemoryLayout::build(&program, four_state, mode);
+        let mut layout = crate::backend::MemoryLayout::build_with_bounded_scratch(
+            &program,
+            four_state,
+            mode,
+            scratch,
+            i32::MAX as usize,
+            record_waveforms,
+        );
         layout.settle = crate::settle::layout(&program, &layout);
         // Classify before alias stores disappear: an identity alias is a
         // combinational copy even once it only shares its source's storage.

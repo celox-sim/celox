@@ -18,6 +18,12 @@ pub struct TraceLayout {
 }
 
 impl TraceLayout {
+    /// Bytes occupied by the flag and summary tables together.
+    pub(crate) fn size(stable_end: usize) -> usize {
+        let groups = stable_end.div_ceil(TRACE_GROUP_BYTES);
+        groups + groups.div_ceil(GROUPS_PER_SUMMARY)
+    }
+
     pub(crate) fn new(offset: usize, stable_size: usize, mut homes: Vec<(usize, usize)>) -> Self {
         homes.sort_unstable();
         let mut merged: Vec<(usize, usize)> = Vec::new();

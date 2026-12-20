@@ -287,11 +287,11 @@ impl<'a> SimulatorBuilder<'a, crate::Simulation> {
         // tier is a native image, which alone compiles them; the
         // units keep their typed shadow commits for the interpreter.
         // A Cranelift tier gets none.
-        let wide_commits = crate::backend::tiered::native_is_default_target();
+        let native_image = crate::backend::tiered::native_is_default_target();
         self.build_with_shared_backend(
             layout,
             defer_derived_edges,
-            wide_commits,
+            native_image,
             |program, options| Ok(crate::backend::TieredBackend::new_shared(program, options)),
         )
     }
@@ -342,13 +342,13 @@ impl<'a> SimulatorBuilder<'a, crate::Simulation> {
         self,
         layout_mode: crate::backend::memory_layout::MemoryLayoutMode,
         defer_derived_edges: bool,
-        wide_commits: bool,
+        native_image: bool,
         compile: impl Fn(&crate::ir::LaidOutProgram, &SimulatorOptions) -> Result<B, SimulatorError>,
     ) -> Result<crate::Simulation<B>, SimulatorError> {
         self.build_with_shared_backend(
             layout_mode,
             defer_derived_edges,
-            wide_commits,
+            native_image,
             |program, options| compile(program, options),
         )
     }
@@ -359,7 +359,7 @@ impl<'a> SimulatorBuilder<'a, crate::Simulation> {
         mut self,
         layout_mode: crate::backend::memory_layout::MemoryLayoutMode,
         defer_derived_edges: bool,
-        wide_commits: bool,
+        native_image: bool,
         compile: impl Fn(
             &std::sync::Arc<crate::ir::LaidOutProgram>,
             &SimulatorOptions,
@@ -368,7 +368,7 @@ impl<'a> SimulatorBuilder<'a, crate::Simulation> {
         self.options.emit_triggers = true;
         self.options.host_edges = false;
         let (laid_out, mut warnings, options, vcd_path, injected_components) =
-            self.into_laid_out_program(layout_mode, defer_derived_edges, wide_commits)?;
+            self.into_laid_out_program(layout_mode, defer_derived_edges, native_image)?;
         let laid_out = std::sync::Arc::new(laid_out);
         let backend_start = options.diagnostics.phase_timing.then(crate::timing::now);
         let backend = compile(&laid_out, &options)
