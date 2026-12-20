@@ -1,0 +1,1 @@
+Skip omitted fixed indices when a deeper queue is not visited, and iterate a declared packed vector suffix instead of its storage representation.
