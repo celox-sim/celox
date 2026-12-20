@@ -103,7 +103,7 @@ pub(in crate::lowering) enum Target {
 }
 
 impl Alias {
-    fn load(&self) -> Expr {
+    pub(in crate::lowering) fn load(&self) -> Expr {
         match &self.target {
             Target::Property {
                 handle,

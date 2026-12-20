@@ -87,7 +87,7 @@ impl Ff<'_, '_> {
         Ok(named)
     }
 
-    pub(super) fn event_value_kind(expr: &sv::ir::Expr) -> celox_design::ValueKind {
+    pub(in crate::lowering) fn event_value_kind(expr: &sv::ir::Expr) -> celox_design::ValueKind {
         if matches!(expr, sv::ir::Expr::Call { callee: sv::ir::Callee::Object(op), .. } if matches!(**op, sv::ir::ObjectOp::ContainerValue))
         {
             celox_design::ValueKind::ObjRef
@@ -104,14 +104,18 @@ pub(in crate::lowering) struct ImplicitSensitivity {
 }
 
 impl ProcModule<'_> {
-    fn queue_event(&self, id: SourceVarId) -> Option<sv::ir::EventItem> {
+    fn watches_elements(&self, id: SourceVarId) -> bool {
         let declaration = self
             .activation_copies
             .iter()
             .rev()
             .find_map(|(_, original, copy)| (*copy == id).then_some(*original))
             .unwrap_or(id);
-        if !self.queue_events.contains(&declaration) {
+        self.queue_events.contains(&declaration)
+    }
+
+    fn queue_event(&self, id: SourceVarId) -> Option<sv::ir::EventItem> {
+        if !self.watches_elements(id) {
             return None;
         }
         let name = self.var(id).path[0].clone();
@@ -250,13 +254,19 @@ impl ProcModule<'_> {
         let locals: Vec<_> = locals
             .into_iter()
             .map(|name| {
-                self.id(&name)
-                    .and_then(|id| self.queue_event(id))
-                    .unwrap_or(sv::ir::EventItem {
-                        edge: sv::ir::EventEdge::Any,
-                        expr: sv::ir::Expr::Ident(name),
-                        iff: None,
-                    })
+                // Keep the binding selected by the enclosing scope. A
+                // local's public path may also name a different declaration.
+                let queue = self.id(&name).is_some_and(|id| self.watches_elements(id));
+                let value = sv::ir::Expr::Ident(name);
+                sv::ir::EventItem {
+                    edge: sv::ir::EventEdge::Any,
+                    expr: if queue {
+                        value.container_value()
+                    } else {
+                        value
+                    },
+                    iff: None,
+                }
             })
             .collect();
         queues.extend(locals);

@@ -2116,7 +2116,7 @@ impl Scan<'_> {
             }
             Op::Container(method, _, args) if matches!(self, Self::Kernel { .. }) => {
                 match method {
-                    ContainerMethod::Element
+                    ContainerMethod::Element { .. }
                     | ContainerMethod::Call(
                         celox_heap::containers::EXISTS | celox_heap::containers::LEN,
                     ) => {}
@@ -2682,7 +2682,7 @@ mod tests {
             ))
         };
         let get = expr(Op::Container(
-            ContainerMethod::Element,
+            ContainerMethod::Element { fixed_row: false },
             0,
             vec![read(2), read(3)],
         ));

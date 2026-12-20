@@ -31,6 +31,7 @@ mod frame_liveness;
 mod fread;
 mod hoist;
 mod inline_calls;
+pub(super) use inline_calls::fixed_row_position;
 mod kernel;
 pub(super) mod locators;
 pub(super) use locators::concat_expression;
