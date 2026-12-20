@@ -1,8 +1,7 @@
 Revision history for #6489:
 
+rev 3 (rebase) 2026-12-20 07:01 UTC
 rev 2 (rebase) 2026-12-19 20:07 UTC — Reapply the wired-net fix after handling alternative process representations in the elaboration check
 rev 1 (initial) 2026-12-19 20:07 UTC
 
-<!-- mergify-revision-data: {"schema_version":1,"pull_number":6489,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"b0db318ef7bd34e23f66b0c7f8138828b0064faa","timestamp_iso":"2026-12-19T20:07:12Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"b0db318ef7bd34e23f66b0c7f8138828b0064faa","new_sha":"f5a0e88dffeed37e8d8c58f6ab43ab83a19046ae","timestamp_iso":"2026-12-19T20:07:12Z","reason":"Reapply the wired-net fix after handling alternative process representations in the elaboration check","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/b0db318ef7bd34e23f66b0c7f8138828b0064faa...f5a0e88dffeed37e8d8c58f6ab43ab83a19046ae"}]} -->
-
-Replay the wired-net change on the updated #6488 after resolving its sv-tests guide conflict with master.
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6489,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"b0db318ef7bd34e23f66b0c7f8138828b0064faa","timestamp_iso":"2026-12-19T20:07:12Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"b0db318ef7bd34e23f66b0c7f8138828b0064faa","new_sha":"f5a0e88dffeed37e8d8c58f6ab43ab83a19046ae","timestamp_iso":"2026-12-19T20:07:12Z","reason":"Reapply the wired-net fix after handling alternative process representations in the elaboration check","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/b0db318ef7bd34e23f66b0c7f8138828b0064faa...f5a0e88dffeed37e8d8c58f6ab43ab83a19046ae"},{"number":3,"change_type":"rebase","old_sha":"f5a0e88dffeed37e8d8c58f6ab43ab83a19046ae","new_sha":"89c4a8cb2a608901f046afb00dba8af097999a5b","timestamp_iso":"2026-12-20T07:01:57Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/f5a0e88dffeed37e8d8c58f6ab43ab83a19046ae...89c4a8cb2a608901f046afb00dba8af097999a5b"}]} -->
