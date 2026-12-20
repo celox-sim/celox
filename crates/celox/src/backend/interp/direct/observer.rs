@@ -434,7 +434,11 @@ fn process_candidates(process: &Process, watched: &[bool], counted: &mut BTreeSe
             | Action::Pending(_)
             | Action::Nonblocking(..)
             | Action::Testbench(
-                Request::Next { cycles: 1.., .. } | Request::Reset { cycles: 1.., .. },
+                Request::Next {
+                    cycles: celox_testbench::ClockCount::Static(1..),
+                    ..
+                }
+                | Request::Reset { .. },
             ) if pc >= skip_to => {
                 earlier.append(&mut seen);
                 first = pc + 1;

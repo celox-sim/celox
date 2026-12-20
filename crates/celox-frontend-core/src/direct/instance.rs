@@ -448,14 +448,21 @@ impl Process {
                             _ => {}
                         }
                     }
-                    Request::Written(i) | Request::Next { clock: i, .. } => *i = base.index(*i),
-                    Request::DynamicNext { clock, count, .. } => {
+                    Request::Written(i) => *i = base.index(*i),
+                    Request::Start { clock, limit, .. } => {
                         *clock = base.index(*clock);
-                        count.relocate(base);
+                        if let Some(limit) = limit {
+                            limit.relocate(base);
+                        }
                     }
-                    Request::Reset { clock, signal, .. } => {
+                    Request::Next { clock, cycles, .. } | Request::Reset { clock, cycles, .. } => {
                         *clock = base.index(*clock);
-                        *signal = base.index(*signal);
+                        if let celox_testbench::ClockCount::Dynamic(value) = cycles {
+                            value.relocate(base);
+                        }
+                        if let Request::Reset { signal, .. } = request {
+                            *signal = base.index(*signal);
+                        }
                     }
                     Request::Assert { site, args, .. } | Request::Display { site, args } => {
                         *site += base.sites;
