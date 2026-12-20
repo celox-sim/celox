@@ -32,6 +32,26 @@ impl BodyBuilder<'_, '_, '_> {
         if self.implicit_event_control(control)? {
             return Err(unsupported("implicit intra-assignment event control"));
         }
+        // A nonblocking event control can outlive the task activation
+        // (IEEE 1800-2023 13.3.2). The repeat count and RHS, in contrast,
+        // are sampled by the issuing task and can read its locals.
+        if nonblocking && !delayed && self.subroutine && self.automatic {
+            let native = self.syntax().declarations();
+            let event = native.timing_control(control);
+            for id in self.tree.spans().expressions.within(&[event.tokens]) {
+                if let celox_sv_syntax::ExprKind::Name(name) = &native.expression(id).kind
+                    && let Some(local) = self
+                        .names
+                        .lookup(&instances::normalize_identifier(&name.spelling))
+                    && !self.design_storage(local)
+                {
+                    return Err(AnalyzerError::Parse(format!(
+                        "automatic task variable `{}` in a nonblocking assignment event control (IEEE 1800-2023 13.3.2)",
+                        name.value()
+                    )));
+                }
+            }
+        }
         let mut output = self.effects(&[right])?;
         self.prepare_pattern_values(right)?;
         output.append(&mut self.pattern_prelude);
@@ -229,6 +249,31 @@ mod tests {
                 error.to_string().contains(diagnostic),
                 "{statement}: {error}"
             );
+        }
+    }
+
+    #[test]
+    fn automatic_task_variables_cannot_outlive_a_nonblocking_assignment() {
+        let check = |body| {
+            let source = format!(
+                "module M; bit q, clk; task automatic t(input bit en);
+                 begin : scope bit tmp; static bit s; {body} end endtask endmodule"
+            );
+            analyze_source(&source, Path::new("automatic-event.sv"))
+        };
+        for body in ["q <= @(tmp) 0;", "q <= @(posedge clk iff en) 0;"] {
+            let error = check(body).unwrap_err();
+            assert!(
+                error.to_string().contains("automatic task variable"),
+                "{body}: {error}"
+            );
+        }
+        for body in [
+            "q = @(tmp) en;",
+            "q <= @(s) en;",
+            "q <= repeat(en) @(clk) tmp;",
+        ] {
+            check(body).unwrap_or_else(|error| panic!("{body}: {error}"));
         }
     }
 

@@ -21,6 +21,9 @@ pub(in crate::ast) struct ExternalDisables {
     /// The block IDs marking `disable` statements that name a module task.
     /// Once all the callers are known, these stop every active call (9.6.2).
     task_stops: HashMap<u64, String>,
+    /// Tasks whose forks disable an enclosing named block. Each such
+    /// block has one process handle, so its task must not be reentrant.
+    block_tasks: HashSet<String>,
     /// The simple names that a `disable` of the scope names from outside
     /// every block of that name, found once.
     outside: Option<HashSet<String>>,
@@ -186,10 +189,21 @@ impl BodyBuilder<'_, '_, '_> {
                 Ok(body)
             }
         };
-        if self.owner.is_some() || self.allow_timing("disable of a named block").is_err() {
+        if self.allow_timing("disable of a named block").is_err()
+            || (self.owner.is_some() && exit.is_none())
+        {
             return unwrapped(body);
         }
         let outside = self.disabled_from_outside(&label);
+        if let Some(task) = &self.owner {
+            if !self.task_timing || outside || !self.module_task(task, true)? {
+                return unwrapped(body);
+            }
+            // Reuse the call-site tracking and process-identity checks
+            // for an externally disabled task. The lexical stop below
+            // still targets the block, so the rest of the task resumes.
+            self.state.disables.block_tasks.insert(task.clone());
+        }
         if !outside && exit.is_none() {
             return Ok(body);
         }
@@ -320,7 +334,7 @@ impl BodyBuilder<'_, '_, '_> {
                 "disable of a named block from outside it in a function or a combinational procedure",
             ));
         }
-        if self.module_task(&label)? {
+        if self.module_task(&label, false)? {
             let id = self.block_id(0);
             self.state.disables.task_stops.insert(id, label);
             return Ok(vec![Stmt::Block {
@@ -336,7 +350,7 @@ impl BodyBuilder<'_, '_, '_> {
     /// Bind only a task declared directly in this module. Keep other scopes,
     /// shadowing declarations and external entry points out of the set of
     /// calls whose activations we can account for.
-    fn module_task(&self, label: &str) -> Converted<bool> {
+    fn module_task(&self, label: &str, is_owner: bool) -> Converted<bool> {
         use celox_sv_syntax::{BodyItemKind, SubroutineKind, UnitKind};
         let native = self.syntax().declarations();
         let Some(unit) = self.syntax().scope_handle().unit(native) else {
@@ -359,10 +373,11 @@ impl BodyBuilder<'_, '_, '_> {
         let within = |range: celox_sv_syntax::TokenRange| {
             unit.body.start <= range.start && range.end <= unit.body.end
         };
-        if self.owner.is_some()
-            || self.dims.scope_name.is_some()
-            || self.names.binds(label)
-            || self.dims.get(label).is_some()
+        if !is_owner
+            && (self.owner.is_some()
+                || self.dims.scope_name.is_some()
+                || self.names.binds(label)
+                || self.dims.get(label).is_some())
             || native
                 .subroutines
                 .iter()
@@ -453,11 +468,15 @@ pub(in crate::ast) fn task_calls<'a>(
     processes: &mut [InitialProcess],
     counter: &mut usize,
 ) -> Converted<()> {
-    if disables.task_stops.is_empty() {
+    if disables.task_stops.is_empty() && disables.block_tasks.is_empty() {
         return Ok(());
     }
     let mut found = HashSet::default();
-    let mut sites: HashMap<String, Vec<String>> = HashMap::default();
+    let mut sites: HashMap<String, Vec<String>> = disables
+        .block_tasks
+        .iter()
+        .map(|name| (name.clone(), Vec::new()))
+        .collect();
     for process in processes.iter() {
         for stmt in &process.body {
             stmt.walk(&mut |stmt| {
@@ -568,7 +587,12 @@ pub(in crate::ast) fn task_calls<'a>(
             return Err(unsupported_call());
         }
     }
-    if sites.values().any(Vec::is_empty) {
+    // A lexical disable in a task must terminate the named block in
+    // every concurrent activation (9.6.2). Do not share a single handle
+    // between independent callers, even for an automatic task.
+    if sites.iter().any(|(name, labels)| {
+        labels.is_empty() || labels.len() > 1 && disables.block_tasks.contains(name)
+    }) {
         return Err(unsupported_call());
     }
     for process in processes {
@@ -1364,6 +1388,26 @@ mod tests {
             );
             let error = analyze(&source).unwrap_err();
             assert!(error.to_string().contains("disable"), "{source}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_disabled_task_block_cannot_share_its_handle_across_calls() {
+        for callers in [
+            "initial worker(); initial #1 worker();",
+            "initial repeat (2) fork worker(); join_none",
+            "task indirect; worker(); endtask initial indirect();",
+        ] {
+            let source = format!(
+                "module Top; task automatic worker; begin : work
+                    fork #2 disable work; #3; join
+                 end endtask {callers} endmodule"
+            );
+            let error = analyze(&source).unwrap_err();
+            assert!(
+                error.to_string().contains("untracked calls"),
+                "{source}: {error}"
+            );
         }
     }
 
