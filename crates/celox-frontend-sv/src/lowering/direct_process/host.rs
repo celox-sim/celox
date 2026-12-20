@@ -106,9 +106,26 @@ pub(super) fn destination(
         target
     };
     let mut property = None;
+    let mut reference = None;
     let mut element = None;
     let mut variable = None;
     let width = if let SourceExpr::Call {
+        callee: Callee::Object(op),
+        args,
+        ..
+    } = target
+        && matches!(
+            op.as_ref(),
+            ObjectOp::Container {
+                op: sv::ir::ContainerOp::RefValue,
+                ..
+            }
+        ) {
+        let place = context.object(op, args)?;
+        let width = place.width;
+        reference = Some(place);
+        width
+    } else if let SourceExpr::Call {
         callee: Callee::Object(op),
         args,
         ..
@@ -140,7 +157,7 @@ pub(super) fn destination(
         } = op.as_ref()
     {
         let place = context.object(op, args)?;
-        let Op::Container(ContainerMethod::Element, layout, mut args) = place.op else {
+        let Op::Container(ContainerMethod::Element { .. }, layout, mut args) = place.op else {
             return None;
         };
         args.truncate(2);
@@ -229,7 +246,13 @@ pub(super) fn destination(
             ),
         };
     }
-    let write = if let Some((field, mut args)) = property {
+    let write = if let Some(place) = reference {
+        DirectStmt::Eval(Expr {
+            width: 32,
+            signed: false,
+            op: Op::Container(ContainerMethod::StoreReference, 0, vec![place, value]),
+        })
+    } else if let Some((field, mut args)) = property {
         if let Some((start, bits)) = slice {
             let full = field.width;
             let end = start.checked_add(bits)?;

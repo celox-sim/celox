@@ -1540,8 +1540,11 @@ impl Compiler<'_> {
         {
             return self.exists(*layout, args, w);
         }
-        if let Op::Container(celox_frontend_core::direct::ContainerMethod::Element, layout, args) =
-            &e.op
+        if let Op::Container(
+            celox_frontend_core::direct::ContainerMethod::Element { .. },
+            layout,
+            args,
+        ) = &e.op
         {
             return self.element(*layout, args, w);
         }

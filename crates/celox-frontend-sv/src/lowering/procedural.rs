@@ -886,6 +886,24 @@ pub(super) fn expr_idents(expr: &sv::ir::Expr, names: &mut HashSet<String>) {
     }
 }
 
+/// Copy-in and copy-out transfer container contents independently of
+/// any live references to the caller's or callee's elements.
+pub(super) fn argument_value(param: &sv::ir::SubroutineParam, value: sv::ir::Expr) -> sv::ir::Expr {
+    if copies_elements(param) {
+        value.container_value()
+    } else {
+        value
+    }
+}
+
+pub(super) fn copies_elements(param: &sv::ir::SubroutineParam) -> bool {
+    param.r#type.unpacked_ranges().is_empty()
+        && param
+            .r#type
+            .container()
+            .is_some_and(|ty| ty.contains_element_references())
+}
+
 #[cfg(test)]
 mod subroutines_tests {
     use super::*;

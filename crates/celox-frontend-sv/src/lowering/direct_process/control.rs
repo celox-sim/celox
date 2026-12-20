@@ -531,6 +531,14 @@ pub(super) fn event_wait_with_terms(
             process.actions.push(Action::Sample(index, value));
             index
         };
+        // A sampled sequence value must remain a heap root. Otherwise a
+        // collection between the sample and the next reference capture
+        // can give equal contents a new handle and manufacture an edge.
+        if ff::Ff::event_value_kind(&item.expr) == celox_design::ValueKind::ObjRef {
+            let sampled = &mut plan.variables[index].metadata;
+            sampled.value_kind = celox_design::ValueKind::ObjRef;
+            sampled.is_4state = false;
+        }
         let edge = match item.edge {
             EventEdge::Any => CounterKind::Changes,
             EventEdge::Pos => CounterKind::Rises,

@@ -392,18 +392,7 @@ impl Ff<'_, '_> {
             // A value-result formal and its caller have separate queue elements
             // (IEEE 1800-2023 7.10.3 and 13.5). Preserve element references
             // on neither copy, including when the callee leaves the queue alone.
-            let queue_copy = |value: sv::ir::Expr| {
-                if param.r#type.unpacked_ranges().is_empty()
-                    && param
-                        .r#type
-                        .container()
-                        .is_some_and(|ty| ty.contains_element_references())
-                {
-                    value.container_value()
-                } else {
-                    value
-                }
-            };
+            let queue_copy = |value| procedural::argument_value(param, value);
             if param.direction.is_written() {
                 let reference = actual
                     .as_ref()
@@ -766,15 +755,7 @@ impl Ff<'_, '_> {
         param: &sv::ir::SubroutineParam,
         actual: Option<sv::ir::Expr>,
     ) -> Result<Reference, sv::AnalyzerError> {
-        // Real container reads wrap the element location in a bit conversion.
-        let actual = actual.map(|value| {
-            let place = element_place(&value);
-            if std::ptr::eq(place, &value) {
-                value
-            } else {
-                place.clone()
-            }
-        });
+        let actual = actual.map(into_element_place);
         match actual {
             Some(sv::ir::Expr::Ident(actual)) => self
                 .m
@@ -983,7 +964,7 @@ const ROW_INDEX_TEMP: &str = "ref_row_index";
 
 /// Fixed array subscripts carry the declared range in `Position`. A
 /// forwarded row already has its position in the first call's temporary.
-fn fixed_row_position(index: &sv::ir::Expr) -> bool {
+pub(in crate::lowering) fn fixed_row_position(index: &sv::ir::Expr) -> bool {
     use sv::ir::{Callee, ContainerOp, Expr, ObjectOp};
     match index {
         Expr::Call {
