@@ -552,7 +552,22 @@ pub(super) fn lower_comb_processes(
     for (target, body) in port_assignments {
         pm.call_unit();
         pm.runtime.event_sites = std::mem::take(&mut sites);
-        let reads = pm.implicit_reads(body, true);
+        let mut reads = pm.implicit_reads(body, true);
+        // The continuous expressions of event controls can refer directly
+        // to a static task formal. It is hidden from implicit sensitivity
+        // but a copy-in from another caller must refresh the event (9.4.2).
+        if let [sv::ir::Stmt::Assign { rhs, .. }] = body.as_slice() {
+            let mut names = HashSet::default();
+            procedural::expr_idents(rhs, &mut names);
+            for name in names {
+                if let Some(id) = pm.id(&name)
+                    && pm.is_hidden(id)
+                    && pm.is_static_storage(id)
+                {
+                    reads.insert(VarAtomBase::new(id, 0, pm.var(id).width - 1));
+                }
+            }
+        }
         comb_blocks.extend(ff::Ff::new(&mut pm, 0).lower_comb_process(
             body,
             reads,

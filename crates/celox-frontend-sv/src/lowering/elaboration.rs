@@ -644,7 +644,7 @@ pub(crate) fn elaborate_instances(
         .collect();
     // The buffer of an expression argument is hidden, but the monitor still
     // counts its changes (IEEE 1800-2023 21.2.3).
-    let monitored_buffers: Vec<_> = monitored
+    let mut hidden_signals: Vec<_> = monitored
         .iter()
         .copied()
         .filter(|id| {
@@ -654,6 +654,36 @@ pub(crate) fn elaborate_instances(
                 .is_some_and(|var| !var.module_affiliated)
         })
         .collect();
+    // A static task formal is hidden too, but its copy-ins are writes to
+    // shared storage (13.3.2). Count every write when a wait names it as
+    // a term: two calls can restore its old value before the next settle.
+    // Function-unit waits are already listed with the calling kernels.
+    if !module.wait_sites.is_empty() {
+        let terms: HashSet<_> = module
+            .wait_sites
+            .iter()
+            .flat_map(|site| site.terms.iter().map(|&(id, _)| id))
+            .collect();
+        for task in lowered
+            .source
+            .subroutines()
+            .iter()
+            .filter(|s| s.is_task && !s.automatic)
+        {
+            for formal in &task.params {
+                if !task.automatic_locals.contains(&formal.name)
+                    && let Some(&id) = signal_names.get(&formal.name)
+                    && terms.contains(&id)
+                    && module
+                        .variables
+                        .get(&id)
+                        .is_some_and(|var| !var.module_affiliated)
+                {
+                    hidden_signals.push(id);
+                }
+            }
+        }
+    }
     candidates.extend(monitored);
     module.counter_slots =
         celox_frontend_core::watch::declare_counter_slots(&mut module.variables, candidates);
@@ -662,7 +692,7 @@ pub(crate) fn elaborate_instances(
         .iter()
         .map(|slots| slots.signal)
         .collect();
-    let buffers: Vec<_> = monitored_buffers
+    let hidden: Vec<_> = hidden_signals
         .into_iter()
         .filter(|id| !declared.contains(id))
         .collect();
@@ -670,7 +700,7 @@ pub(crate) fn elaborate_instances(
         .counter_slots
         .extend(celox_frontend_core::watch::declare_hidden_counter_slots(
             &mut module.variables,
-            buffers,
+            hidden,
         ));
     if waits {
         module.pending_slots = celox_frontend_core::watch::declare_pending_slots(

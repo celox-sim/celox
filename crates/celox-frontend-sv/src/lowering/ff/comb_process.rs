@@ -385,6 +385,11 @@ impl Ff<'_, '_> {
                 .is_some_and(SvVariable::is_scratch)
                 || self.m.created.contains(&id)
                 || explicit_targets.contains(&id)
+                // A static task formal in an event expression is an input
+                // updated by callers, even though its name is hidden.
+                || (!explicit_targets.is_empty()
+                    && self.m.is_static_storage(id)
+                    && sources.iter().any(|source| source.id == id))
             {
                 return id;
             }
