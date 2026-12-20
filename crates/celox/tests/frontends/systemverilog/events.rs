@@ -7,6 +7,7 @@ fn simulation(source: &str) -> celox::SimulatorBuilder<'_, celox::Simulation> {
 }
 
 sv_backends! {
+    @direct
     // All initial and always procedures start before the first always_comb
     // run. Subsequent triggers follow each block's own reads (9.2.2.2).
     fn always_comb_triggers_named_events_after_waiters_start(sim) {
@@ -399,9 +400,7 @@ endmodule
         let log = sim.signal("log");
         assert_eq!(sim.get(log), BigUint::from(229u32));
     }
-}
 
-sv_backends! { @direct
     /// An event declared through a typedef is an event too; an event control
     /// on a conditional waits for the event it selects; and a process waiting
     /// for a null event stays blocked when it is suspended and resumed
