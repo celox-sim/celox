@@ -195,6 +195,67 @@ sv_backends! {
         assert_eq!(sim.get_four_state(escaped), (1u8.into(), 0u8.into()));
     }
 
+    fn selected_ports_preserve_literal_brackets_and_unannotated_lanes(sim) {
+        @setup {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("ports.sdf");
+            fs::write(&file, r#"(DELAYFILE (TIMESCALE 1ns)
+                (CELL (CELLTYPE "Cell") (INSTANCE dut)
+                    (DELAY (ABSOLUTE
+                        (IOPATH a y (2))
+                        (IOPATH a\[4\] y\[9\] (4))
+                        (IOPATH a[4] y[9] (7))
+                        (IOPATH a[4:5] z (3))
+                        (IOPATH a[4] z (6))))))"#).unwrap();
+            let source = format!(r#"
+                `timescale 1ns/1ns
+                module Cell(input wire [4:5] a, input wire \a[4] ,
+                            output wire [9:8] y, output wire \y[9] , output wire z);
+                    assign y = a;
+                    assign \y[9] = \a[4] ;
+                    assign z = |a;
+                    specify
+                        (a[4] => y[9]) = 1;
+                        (a[5] => y[8]) = 1;
+                        (\a[4] => \y[9] ) = 1;
+                        (a *> z) = 1;
+                    endspecify
+                endmodule
+                module Top(output wire [1:0] y, output wire literal_name, z);
+                    bit [1:0] a;
+                    bit escaped;
+                    Cell dut(a, escaped, y, literal_name, z);
+                    initial begin
+                        $sdf_annotate({file:?});
+                        #10 a = 3;
+                        escaped = 1;
+                        #10 a = 0;
+                        #10 a = 2;
+                    end
+                endmodule"#);
+        }
+        @build Simulation::from_sv_sources(vec![(&source, Path::new("ports.sv"))], "Top").four_state(true);
+        let [y, literal, z] = ["y", "literal_name", "z"].map(|name| sim.signal(name));
+        // A later selected annotation overrides only y[9]. The scalar
+        // whose name includes brackets keeps its independent delay.
+        // For z, simultaneous changes use the shorter delay of three.
+        // When only a[4] changes at tick 30 its delay of six applies.
+        for (tick, bus, named, full) in [
+            (11, 0u8, 0u8, 0u8), (12, 1, 0, 0), (13, 1, 0, 1),
+            (14, 1, 1, 1), (16, 1, 1, 1), (17, 3, 1, 1),
+            (23, 2, 1, 0), (27, 0, 1, 0), (35, 0, 1, 0),
+            (36, 0, 1, 1), (37, 2, 1, 1),
+        ] {
+            sim.run_until(tick).unwrap();
+            for (signal, value) in [(y, bus), (literal, named), (z, full)] {
+                assert_eq!(sim.get_four_state(signal), (value.into(), 0u8.into()), "tick {tick}");
+            }
+        }
+        assert!(!sim.drain_runtime_events().into_iter().any(|event|
+            matches!(event, RuntimeEvent::Report(report) if report.severity == Severity::Warning)
+        ));
+    }
+
     fn simultaneous_inputs_choose_the_shortest_active_annotated_path(sim) {
         @setup {
             let dir = tempfile::tempdir().unwrap();
