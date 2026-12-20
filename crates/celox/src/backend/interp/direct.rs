@@ -769,6 +769,7 @@ impl InterpBackend {
         let mut lookup = FrontendLookup::default();
         let count = plan.variables.len();
         let mut addresses = Vec::with_capacity(count);
+        let hidden_prefix = plan.hidden_root.then(|| format!("{}.", plan.name));
         let root = celox_frontend_core::direct::Instance {
             path: Vec::new(),
             first: 0,
@@ -1118,6 +1119,15 @@ impl InterpBackend {
                             }
                             None => site.scope = Some(FormatScope::Absolute(instance.clone())),
                         }
+                    }
+                    // Hide the synthetic root only in user-visible %m output.
+                    // VCD and SDF use the full internal path to find their owner.
+                    if matches!(site.kind, HostRequestKind::Format | HostRequestKind::FileIo)
+                        && let Some(prefix) = &hidden_prefix
+                        && let Some(FormatScope::Absolute(path)) = &mut site.scope
+                        && path.starts_with(prefix)
+                    {
+                        path.drain(..prefix.len());
                     }
                     schema.host_request_sites.push(site);
                 }
