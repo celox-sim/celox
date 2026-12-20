@@ -422,7 +422,13 @@ impl Context<'_> {
                 size,
                 handles,
             } => {
-                self.require_random()?;
+                // Construction seeds the object's random stream with a
+                // draw from the enclosing process, including an RTL edge.
+                if self.clocked {
+                    self.rtl_random = true;
+                } else {
+                    self.require_random()?;
+                }
                 (
                     Method::New {
                         class: *class,
@@ -436,7 +442,11 @@ impl Context<'_> {
             ObjectOp::ClassOf => (Method::ClassOf, vec![owner(self)?]),
             ObjectOp::Load(f) => (Method::Load(field(f)?), vec![owner(self)?]),
             ObjectOp::Store(f) => {
-                self.process_random?;
+                // Both an edge and a timed process execute the store once.
+                // An ordinary settle expression could replay it.
+                if !self.clocked {
+                    self.process_random?;
+                }
                 let rhs = args.get(1)?.as_ref()?;
                 let value = if let Some(p) = floating::field_precision(f) {
                     self.real_operand(rhs, p)?
