@@ -7,6 +7,8 @@ mod buckets;
 mod sift;
 pub(super) use buckets::Buckets;
 
+const NODE_LIMIT: &str = "uniform decision diagram node limit exceeded";
+const CACHE_LIMIT: &str = "uniform decision diagram cache limit exceeded";
 const NO: usize = 0;
 const YES: usize = 1;
 
@@ -18,6 +20,14 @@ struct Branch {
 }
 
 type Ite = [usize; 3];
+
+#[derive(Clone, Copy)]
+pub(super) struct Wire {
+    pub(super) lit: Lit,
+    pub(super) input: usize,
+    pub(super) bit: usize,
+    pub(super) hidden: bool,
+}
 
 pub(super) struct Circuit {
     gates: Vec<Option<[Lit; 3]>>,
@@ -159,7 +169,7 @@ impl Builder {
             std::collections::hash_map::Entry::Vacant(e) => e,
         };
         if full {
-            return Err("uniform decision diagram node limit exceeded".into());
+            return Err(NODE_LIMIT.into());
         }
         let id = self.nodes.len();
         entry.insert(u32::try_from(id).map_err(|_| "uniform diagram ID overflow")?);
@@ -204,7 +214,7 @@ impl Builder {
                         }
                         Pending::Join(low) => {
                             if self.memo.len() >= b.limits.max_clauses {
-                                return Err("uniform decision diagram cache limit exceeded".into());
+                                return Err(CACHE_LIMIT.into());
                             }
                             value = self.branch(level, low, value, b)?;
                             self.memo.insert(parent, value as u32);
@@ -237,12 +247,13 @@ impl Builder {
 
     fn circuit(
         &mut self,
-        circuit: Circuit,
+        circuit: &Circuit,
         root: Lit,
-        inputs: &[Lit],
+        order: &mut [Wire],
+        sift: bool,
         b: &mut Budget,
     ) -> Res<usize> {
-        let gates = circuit.gates;
+        let gates = &circuit.gates;
         // The last user of a gate releases its root. Count references
         // backwards so that gates simplified out of the final formula
         // (and their operands) never get built.
@@ -260,14 +271,18 @@ impl Builder {
         }
         let mut ids = vec![None; gates.len()];
         ids[TRUE as usize] = Some(YES);
-        for (level, &lit) in inputs.iter().enumerate() {
+        for (level, &Wire { lit, .. }) in order.iter().enumerate() {
             if uses[lit as usize] > 0 {
                 ids[lit as usize] = Some(self.branch(level, NO, YES, b)?);
             }
         }
         let limit = b.limits.max_terms;
-        let mut collect_at = limit / 2;
-        for (i, gate) in gates.into_iter().enumerate() {
+        // Collect before deciding to sift. Dead partial results are a poor
+        // proxy for the cost of the live order. Bound both sweep size and
+        // frequency, leaving space for temporary nodes during each swap.
+        let mut sift_at = if sift { 1024 } else { usize::MAX };
+        let mut collect_at = (limit / 2).min(sift_at.saturating_mul(2));
+        for (i, gate) in gates.iter().copied().enumerate() {
             let Some(gate) = gate else { continue };
             if uses[i] == 0 {
                 continue;
@@ -284,7 +299,16 @@ impl Builder {
             ids[i] = Some(self.ite(args, b)?);
             if self.unique.len() >= collect_at {
                 self.collect(&mut ids, b)?;
-                collect_at = (limit / 2).max(self.unique.len() + limit / 4);
+                let live = self.unique.len();
+                if live >= sift_at && live <= limit / 4 {
+                    sift::reorder(self, &mut ids, order, b)?;
+                    // After a productive sweep a fresh group can still
+                    // grow under the old ordering of its unused operands.
+                    sift_at = 2 * self.unique.len().max(512);
+                }
+                collect_at = (limit / 2)
+                    .max(self.unique.len() + limit / 4)
+                    .min(self.unique.len().saturating_add(sift_at));
             }
         }
         self.literal(&ids, root, b)
@@ -449,17 +473,62 @@ impl Diagram {
     pub(super) fn new(
         circuit: Circuit,
         root: Lit,
-        inputs: &[Lit],
+        order: &mut [Wire],
+        inputs: &mut [Input],
+        b: &mut Budget,
+    ) -> Res<Self> {
+        // Keep a successful static order. Sifting a partial sum can
+        // separate bits that need to be adjacent in a later operation.
+        // Release the failed diagram before retrying under the same
+        // work budget and deadline.
+        match Self::attempt(&circuit, root, order, inputs, false, b) {
+            Err(e)
+                if matches!(e.as_str(), NODE_LIMIT | CACHE_LIMIT)
+                    && (16..=256).contains(&order.len())
+                    && b.limits.max_terms >= 8192 =>
+            {
+                Self::attempt(&circuit, root, order, inputs, true, b)
+            }
+            result => result,
+        }
+    }
+
+    fn attempt(
+        circuit: &Circuit,
+        root: Lit,
+        order: &mut [Wire],
+        inputs: &mut [Input],
+        sift: bool,
+        b: &mut Budget,
+    ) -> Res<Self> {
+        let mut builder = Builder::new(order.len());
+        let root = builder.circuit(circuit, root, order, sift, b)?;
+        // Assign output slots only after the last sweep. Counting needs
+        // monotone visible slots, witness recovery needs both kinds.
+        let projected = order.iter().filter(|wire| !wire.hidden).count();
+        let mut next = [0, projected];
+        let mut slots = Vec::with_capacity(order.len());
+        for w in order {
+            b.tick(1)?;
+            let slot = &mut next[usize::from(w.hidden)];
+            inputs[w.input].levels[w.bit] = *slot;
+            slots.push(*slot);
+            *slot += 1;
+        }
+        Self::from_root(builder, root, &slots, projected, b)
+    }
+
+    fn from_root(
+        mut builder: Builder,
+        root: usize,
         slots: &[usize],
         projected: usize,
         b: &mut Budget,
     ) -> Res<Self> {
-        let mut builder = Builder::new(inputs.len());
-        let root = builder.circuit(circuit, root, inputs, b)?;
         let mut graph = Graph::compact(&builder.nodes, root, slots, b)?;
         let mut witness = None;
-        if projected < inputs.len() {
-            let mut levels = vec![0; inputs.len()];
+        if projected < slots.len() {
+            let mut levels = vec![0; slots.len()];
             for (level, &slot) in slots.iter().enumerate() {
                 levels[slot] = level;
             }
@@ -541,5 +610,64 @@ impl Diagram {
             graph.complete(&mut bits, self.projected);
         }
         bits
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{and, eq, node, var};
+
+    #[test]
+    fn masked_reversal_keeps_visible_slots_and_hidden_witnesses_after_sifting() {
+        let [data, mask, y] = ["data", "mask", "y"].map(|s| var(s.into(), Sort::Bv(32)));
+        let bit =
+            |x: &Term, i: u32| node(Sort::Bv(1), format!("(_ extract {i} {i})"), vec![x.clone()]);
+        let f = (0..32)
+            .map(|i| {
+                eq(
+                    bit(&y, i),
+                    node(
+                        Sort::Bv(1),
+                        "bvand",
+                        vec![bit(&data, 31 - i), bit(&mask, i)],
+                    ),
+                )
+            })
+            .reduce(and)
+            .unwrap();
+        for (env, bits) in [
+            (Env::from([("output".into(), y.clone())]), 32usize),
+            (
+                Env::from([
+                    ("output".into(), y.clone()),
+                    ("mask".into(), mask.clone()),
+                    ("input".into(), data.clone()),
+                ]),
+                64,
+            ),
+        ] {
+            let sampler = UniformSampler::new(&f, &env, Limits::default()).unwrap();
+            let Plan::Bits { diagram, .. } = sampler.plan.as_ref() else {
+                panic!("expected circuit")
+            };
+            assert!(diagram.storage().0 < 4096);
+            assert_eq!(sampler.count(), &(BigUint::from(1u8) << bits));
+            let mut outputs = HashSet::new();
+            for rank in [
+                BigUint::ZERO,
+                1u8.into(),
+                (sampler.count() >> 1usize),
+                sampler.count() - 1u8,
+            ] {
+                let m = sampler.model_at(&rank).unwrap();
+                assert!(m.original_formula_validated);
+                let x = m.assignments["data"].word() as u32;
+                let mask = m.assignments["mask"].word() as u32;
+                let y = m.context_values["output"].word() as u32;
+                assert_eq!(y, x.reverse_bits() & mask);
+                assert!(outputs.insert((y, if bits == 32 { (0, 0) } else { (x, mask) })));
+            }
+        }
     }
 }

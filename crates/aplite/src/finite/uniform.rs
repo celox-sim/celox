@@ -374,7 +374,12 @@ impl Plan {
             let hidden = !selected.contains(name.as_str());
             for (bit, lit) in bits.iter().enumerate() {
                 budget.tick(1)?;
-                order.push((hidden, bit, inputs.len(), *lit));
+                order.push(diagram::Wire {
+                    hidden,
+                    bit,
+                    input: inputs.len(),
+                    lit: *lit,
+                });
             }
             inputs.push(Input {
                 name,
@@ -414,20 +419,8 @@ impl Plan {
         // Interleave equal-significance bits even across the projection
         // boundary. Grouping hidden bits last can make x == hidden_y
         // exponential. Only the output slots put projected bits first.
-        order.sort_unstable_by_key(|&(_, bit, input, _)| (groups[input], bit, input));
-        let projected = order.iter().filter(|(hidden, ..)| !hidden).count();
-        let mut slots = Vec::with_capacity(order.len());
-        let mut literals = Vec::with_capacity(order.len());
-        let mut next = [0, projected];
-        for (hidden, bit, input, lit) in order {
-            budget.tick(1)?;
-            let slot = &mut next[usize::from(hidden)];
-            inputs[input].levels[bit] = *slot;
-            slots.push(*slot);
-            *slot += 1;
-            literals.push(lit);
-        }
-        let diagram = Diagram::new(circuit, root, &literals, &slots, projected, budget)?;
+        order.sort_unstable_by_key(|w| (groups[w.input], w.bit, w.input));
+        let diagram = Diagram::new(circuit, root, &mut order, &mut inputs, budget)?;
         Ok(Self::Bits { diagram, inputs })
     }
 
