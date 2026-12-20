@@ -207,7 +207,7 @@ bind 指令を含むモジュールのインスタンスが設計に複数あっ
 | **単一クロック sequence と property** | 正の回数の真偽式と前後の `##1` 真偽式以外を含む繰り返し。sequence 演算子 `within`。1ティックで絶対にマッチしない sequence 同士の `intersect`。含意前件・`expect`・ローカル変数/match 項目付きにおける複数経路 sequence。`expect` または複数クロック sequence 内の `disable iff`。複数サイクルまたは名前付き被演算子を持つ `iff`、連鎖 `a iff b iff c`。 |
 | **until property（16.12.12）** | Boolean 式以外の被演算子（sequence、property、名前付き sequence のインスタンス）。他の property 演算子の被演算子としての until property（`(a until b) until c`、`iff`）。`expect` 内の until property。アサーション制御タスク（20.11）を呼ぶ設計での until property |
 | **複数クロック sequence（16.13）** | 含意内、`disable iff` 付き、またはローカル変数/match 項目付きの複数クロック sequence。クロックとしての named event。クロック切り替えを跨ぐ `##1`/`##0` 以外の演算子。部分 sequence 内の `$past`/`$rose`/`$fell`/`$stable`/`$changed`。64段を超える入れ子 |
-| **名前付き property / sequence** | 仮引数付き宣言。別スコープまたは generate ブロック内の宣言。複数サイクル sequence 内で異なるクロックまたはローカル変数を持つ名前付き sequence のインスタンス化 |
+| **名前付き property / sequence** | sequence の仮引数、property の型付き仮引数と入れ子の呼び出し引数。別スコープまたは generate ブロック内の宣言。複数サイクル sequence 内で異なるクロックまたはローカル変数を持つ名前付き sequence のインスタンス化 |
 | **アサーション内の関数呼び出し（16.6）** | 不純な関数（`output`/`inout`/`ref`/`const ref` 仮引数、非ローカル書き込み、保持 static 状態、副作用のあるシステム呼び出し、直接・間接の string/クラスメソッド呼び出しを含むもの）。DPI import 呼び出し。`$past`/`$rose`/`$fell`/`$stable`/`$changed` の被演算子内の関数呼び出し |
 | **アクションブロック** | 時間付きまたはノンブロッキングのアクション文、およびアクション自身の `fork`。停止・イベント発行・プロセス制御を行う呼び出し（fork するタスクを含む） |
 
