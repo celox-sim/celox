@@ -1,0 +1,1 @@
+Read a bound element from its captured cell and avoid reevaluating the enclosing selector after a timed wait.
