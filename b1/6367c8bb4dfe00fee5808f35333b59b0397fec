@@ -1,0 +1,1 @@
+Use native image version 85 for constraint programs after the solver fault check moved to version 84. Check rejection of version 84.
