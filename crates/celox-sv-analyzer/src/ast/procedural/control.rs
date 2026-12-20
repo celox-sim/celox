@@ -77,6 +77,7 @@ struct PatternState {
 // Every statement pushes a continuation, including simple statements.
 // Keep large assertion and pattern payloads off the common stack.
 struct AssertionState {
+    procedural: bool,
     concurrent: Option<Option<Expr>>,
     condition: Expr,
     stages: Option<assertions::SequenceMonitor>,
@@ -940,6 +941,7 @@ impl BodyBuilder<'_, '_, '_> {
                         let mut stages = None;
                         let mut expect = None;
                         let mut prelude = Vec::new();
+                        let mut procedural = false;
                         let (condition, deferred, concurrent) = match header {
                             celox_sv_syntax::AssertionHeader::Immediate {
                                 deferred,
@@ -981,15 +983,17 @@ impl BodyBuilder<'_, '_, '_> {
                                 module_item,
                                 ..
                             } => {
-                                if !module_item {
-                                    return Err(unsupported("procedural concurrent assertion"));
-                                }
-                                self.concurrent_assertion = true;
-                                // The module assertion has its resolved leading clock (16.16).
-                                let Some(clock) = *clock else {
-                                    return Err(unsupported(
-                                        "concurrent assertion without a clocking event",
-                                    ));
+                                let clock = if *module_item {
+                                    self.concurrent_assertion = true;
+                                    // The module assertion has its resolved leading clock (16.16).
+                                    clock.ok_or_else(|| {
+                                        unsupported("concurrent assertion without a clocking event")
+                                    })?
+                                } else {
+                                    procedural = true;
+                                    self.embedded.as_ref().ok_or_else(|| unsupported(
+                                        "procedural concurrent assertion outside a single-tick, same-clock always procedure",
+                                    ))?.clock
                                 };
                                 self.dims.sampling_global_clock =
                                     clocking::is_global_event(&self.tree, clock, &self.dims)?;
@@ -1154,6 +1158,11 @@ impl BodyBuilder<'_, '_, '_> {
                             _ => unreachable!(),
                         };
                         self.dims.sampling_global_clock = false;
+                        if procedural && stages.is_some() {
+                            return Err(unsupported(
+                                "procedural concurrent assertion over multiple ticks",
+                            ));
+                        }
                         let statement = native.statement(id);
                         // The action of a deferred assertion is one
                         // subroutine call (IEEE 1800-2023 16.4), not a block.
@@ -1177,6 +1186,7 @@ impl BodyBuilder<'_, '_, '_> {
                         }
                         jobs.push(Job::AssertionThen {
                             state: Box::new(AssertionState {
+                                procedural,
                                 concurrent,
                                 condition,
                                 stages,
@@ -1378,6 +1388,7 @@ impl BodyBuilder<'_, '_, '_> {
                     start,
                 } => {
                     let AssertionState {
+                        procedural,
                         concurrent,
                         condition,
                         mut stages,
@@ -1417,7 +1428,9 @@ impl BodyBuilder<'_, '_, '_> {
                         // until all the monitors have made that decision.
                         then_body.insert(0, Stmt::AssertionRegion { reactive: true });
                         else_body.insert(0, Stmt::AssertionRegion { reactive: true });
-                        output.push(Stmt::AssertionRegion { reactive: false });
+                        if !procedural {
+                            output.push(Stmt::AssertionRegion { reactive: false });
+                        }
                     }
                     // A sequence over cycles decides each step that an
                     // attempt reaches at this tick, the oldest attempt first.
@@ -1623,7 +1636,12 @@ impl BodyBuilder<'_, '_, '_> {
                     let mut attempt = prelude;
                     attempt.push(decision);
                     if controlled {
-                        output.push(assertion_control::checked(attempt));
+                        attempt = vec![assertion_control::checked(attempt)];
+                    }
+                    if procedural {
+                        let pending = self.declare("pending@assertion", Type::new(TypeKind::Bit));
+                        let embedded = self.embedded.as_mut().ok_or_else(disagreement)?;
+                        output.push(embedded.enqueue(pending, attempt));
                     } else {
                         output.extend(attempt);
                     }
