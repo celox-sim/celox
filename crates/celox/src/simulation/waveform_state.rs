@@ -31,29 +31,28 @@ impl SourceWaveformState {
     }
 }
 
-impl<B: SimBackend> Simulation<B> {
+#[cfg(hotspot_jit)]
+impl<B: SimBackend> crate::Simulator<B> {
     /// A live scheduler switch retains the open stream, headers, byte
     /// budget and comparison history. Both layouts keep every observable
     /// signal and pack its value and mask planes for the trace encoders.
-    #[cfg(hotspot_jit)]
     pub(crate) fn adopt_waveforms(
         &mut self,
-        previous: &mut Self,
+        old: &mut Self,
         variables: &[(crate::SignalRef, crate::SignalRef)],
     ) -> Option<()> {
-        let old = &mut previous.simulator;
         if old.vcd_writer.is_none()
             && old.sv_vcd.selections.is_empty()
             && !old.sv_vcd.ports.active()
         {
-            self.simulator.sv_vcd = std::mem::take(&mut old.sv_vcd);
+            self.sv_vcd = std::mem::take(&mut old.sv_vcd);
             return Some(());
         }
         let homes: crate::HashMap<_, _> = variables
             .iter()
             .map(|&(src, dst)| (src.offset, (src, dst)))
             .collect();
-        let four = self.simulator.backend.layout().four_state;
+        let four = self.backend.layout().four_state;
         let location = |desc: &crate::VcdSignalDesc| {
             let &(src, dst) = homes.get(&desc.offset)?;
             ((desc.width == 0 || desc.width == src.width)
@@ -71,12 +70,13 @@ impl<B: SimBackend> Simulation<B> {
         if let Some(writer) = &mut old.vcd_writer {
             writer.relocate(location)?;
         }
-        self.simulator.vcd_writer = old.vcd_writer.take();
-        self.simulator.sv_vcd = control;
+        self.vcd_writer = old.vcd_writer.take();
+        self.sv_vcd = control;
         old.sv_vcd = Default::default();
         Some(())
     }
-
+}
+impl<B: SimBackend> Simulation<B> {
     /// Capture source-driven waveform controls, without capturing output bytes
     /// or modifying the core checkpoint. Explicit host-installed writers are
     /// managed by their host instead.

@@ -52,9 +52,10 @@ pub(super) struct ExecutionArgs {
     /// cross-codegen builds.
     #[arg(long, value_enum)]
     backend: Option<Backend>,
-    /// Auto starts directly on eligible single-thread x86-64 and AArch64
-    /// designs. Standalone SystemVerilog runs switch to the native scheduler
-    /// after background compilation. Use direct to keep the direct layout.
+    /// Auto starts eligible single-threaded runs on the direct interpreter
+    /// on x86-64 and AArch64. Longer standalone Veryl and SystemVerilog
+    /// runs switch to the native scheduler after background compilation.
+    /// Use direct to keep the direct layout.
     #[arg(
         long,
         value_enum,
@@ -144,7 +145,6 @@ enum JitMode {
 }
 
 impl ExecutionArgs {
-    #[cfg(hotspot_jit)]
     pub(super) fn automatic_jit(&self) -> bool {
         self.jit == JitMode::Auto && !self.hotspot_jit
     }
@@ -263,6 +263,7 @@ struct Options {
     report: bool,
     hotspot_jit: bool,
     direct_jit: bool,
+    automatic_jit: bool,
     require_compiled: bool,
     design: super::project::Design,
     project: PathBuf,
@@ -637,6 +638,7 @@ fn resolve_options(
         report: cli.report,
         hotspot_jit,
         direct_jit: hotspot_jit && cli.direct_jit(),
+        automatic_jit: cli.automatic_jit(),
         require_compiled: cli.require_compiled,
         project: design.project_root.clone().unwrap_or_else(|| {
             design

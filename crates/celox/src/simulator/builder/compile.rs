@@ -134,6 +134,7 @@ pub fn compile_to_sir_with_diagnostic_policy(
         false,
         true,
         Interpretation::Disabled,
+        None,
     );
     let (program, mut warnings) =
         result.map_err(|error| error.apply_diagnostic_policy(diagnostic_policy))?;
@@ -222,6 +223,7 @@ pub(super) fn compile_frontend_to_sir_with_layout_mode(
         None,
         Vec::new(),
         None,
+        None,
     )?;
     Ok((program, Vec::new()))
 }
@@ -292,6 +294,7 @@ pub(super) fn compile_frontend_testbench_to_sir_with_layout_mode(
         allow_always_ff_function_effects,
         allow_inferred_latches,
         Interpretation::Disabled,
+        None,
     );
     let (real_errors, analyzer_warnings): (Vec<_>, Vec<_>) =
         errors.into_iter().partition(AnalyzerError::is_error);
@@ -355,6 +358,7 @@ pub(super) fn lower_veryl(
     allow_always_ff_function_effects: bool,
     allow_inferred_latches: bool,
     interpretation: Interpretation,
+    tier: Option<&mut dyn crate::testbench_compile::staging::Compilation>,
 ) -> Result<(Lowered<OptimizedSir>, Vec<CompilationWarning>), SimulatorError> {
     let (sir, errors, frontend_diagnostics, elaboration_warnings) = analyze(
         sources,
@@ -381,6 +385,7 @@ pub(super) fn lower_veryl(
         allow_always_ff_function_effects,
         allow_inferred_latches,
         interpretation,
+        tier,
     );
     let (real_errors, analyzer_warnings): (Vec<_>, Vec<_>) =
         errors.into_iter().partition(AnalyzerError::is_error);
@@ -766,6 +771,7 @@ pub(super) fn compile_mixed_to_sir_with_layout_mode(
         allow_always_ff_function_effects,
         allow_inferred_latches,
         Interpretation::Disabled,
+        None,
     );
     let (real_errors, analyzer_warnings): (Vec<_>, Vec<_>) =
         errors.into_iter().partition(AnalyzerError::is_error);
@@ -817,6 +823,13 @@ pub(super) fn write_settle_plan_output(
     }
 }
 
+#[cfg(feature = "host-runtime")]
+#[cfg_attr(not(hotspot_jit), allow(dead_code))]
+pub(super) enum Staged<'a> {
+    SystemVerilog(&'a mut dyn celox_frontend_sv::TieredCompilation),
+    Veryl(&'a mut dyn crate::testbench_compile::staging::Compilation),
+}
+
 #[allow(clippy::too_many_arguments)]
 #[cfg(feature = "host-runtime")]
 pub(super) fn lower_hdl(
@@ -853,7 +866,7 @@ pub(super) fn lower_hdl(
     sv_param_literals: &[(String, String)],
     tops: &[String],
     interpretation: Interpretation,
-    tier: Option<&mut dyn celox_frontend_sv::TieredCompilation>,
+    tier: Option<Staged<'_>>,
 ) -> Result<(Lowered<OptimizedSir>, Vec<CompilationWarning>), SimulatorError> {
     if tops.len() > 1 && (!sources.is_empty() || sv_sources.is_empty()) {
         return Err(crate::CodegenError::message(
@@ -902,6 +915,10 @@ pub(super) fn lower_hdl(
             allow_always_ff_function_effects,
             allow_inferred_latches,
             interpretation,
+            tier.map(|tier| match tier {
+                Staged::Veryl(compilation) => compilation,
+                Staged::SystemVerilog(_) => unreachable!(),
+            }),
         ),
         (true, false) => lower_sv(
             sv_sources,
@@ -926,7 +943,10 @@ pub(super) fn lower_hdl(
             sv_param_literals,
             tops,
             Some(interpretation),
-            tier,
+            tier.map(|tier| match tier {
+                Staged::SystemVerilog(compilation) => compilation,
+                Staged::Veryl(_) => unreachable!(),
+            }),
         )
         .map(|(program, warnings)| (program.expect("execution requested"), warnings)),
         (false, false) => compile_mixed_to_sir_with_layout_mode(

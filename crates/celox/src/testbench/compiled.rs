@@ -32,11 +32,18 @@ pub(super) fn clear<B: SimBackend>(backend: &mut B, m: &TestbenchScheduler<Signa
     }
 }
 
+pub(super) enum Entry {
+    Start,
+    #[cfg(hotspot_jit)]
+    Resume,
+}
+
 pub(super) fn run<B: SimBackend>(
     sim: &mut Simulator<B>,
     tb: &CompiledTestbench<B>,
     ctx: &mut DetailedExecContext,
     untimed: bool,
+    mode: Entry,
 ) -> Option<ExecResult> {
     let m = tb.scheduler()?;
     let entry = m.entry?;
@@ -130,10 +137,12 @@ pub(super) fn run<B: SimBackend>(
             }),
         )
     };
-    clear(&mut sim.backend, m);
-    sim.backend.set(m.control[TB_PHASE], u64::MAX);
-    for k in tb.kernels() {
-        sim.backend.set(k.resume, 0u16);
+    if matches!(mode, Entry::Start) {
+        clear(&mut sim.backend, m);
+        sim.backend.set(m.control[TB_PHASE], u64::MAX);
+        for k in tb.kernels() {
+            sim.backend.set(k.resume, 0u16);
+        }
     }
     sim.backend
         .set(m.control[TB_RECORD], u64::from(ctx.record_passes));
@@ -394,7 +403,8 @@ pub(super) fn run<B: SimBackend>(
                         } else {
                             let result = exec_one_detailed(sim, statement, ctx);
                             if matches!(result, ExecResult::Finished) {
-                                if untimed {
+                                // A clocked run still has a final time step to publish.
+                                if untimed && m.clocks.is_empty() {
                                     return Some(result);
                                 }
                                 sim.backend.set(m.control[TB_STOPPED], 1u64);

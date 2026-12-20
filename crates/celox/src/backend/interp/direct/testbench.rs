@@ -15,6 +15,15 @@ use celox_testbench::{
 pub(super) struct Bindings {
     pub program: Option<TestbenchProgram<AbsoluteAddr>>,
     pub expressions: Vec<(AbsoluteAddr, Expr)>,
+    pub calls: Vec<Calls>,
+}
+
+/// Only clock and reset waits survive a scheduler boundary. Number them
+/// before the synchronous host services, which can differ between lowerings.
+/// Each range stays in instruction order for reverse lookup.
+pub(super) struct Calls {
+    pub pcs: Vec<usize>,
+    pub waits: usize,
 }
 
 /// The host renders both passing and failing assertions and display calls.
@@ -84,9 +93,10 @@ pub(super) fn bind(
             continue;
         }
         let mut block = Vec::new();
-        let mut requests = Vec::new();
+        let mut waits = Vec::new();
+        let mut services = Vec::new();
         let mut display_sites = Vec::new();
-        for action in &process.actions {
+        for (pc, action) in process.actions.iter().enumerate() {
             // Retain the public expression entry even though the procedure
             // itself executes the store before returning Written to the host.
             if let Action::Execute(Stmt::Assign(index, value)) = action {
@@ -104,9 +114,15 @@ pub(super) fn bind(
             let Action::Testbench(request) = action else {
                 continue;
             };
+            let calls = if matches!(request, Request::Next { .. } | Request::Reset { .. }) {
+                &mut waits
+            } else {
+                &mut services
+            };
+            let mut emit = |request| calls.push((pc + 1, request));
             let position = block.len();
             let mut statement = |statement| {
-                requests.push(KernelRequest::Statement(position));
+                emit(KernelRequest::Statement(position));
                 block.push(statement);
             };
             let mut clock = |index: usize, period| {
@@ -203,12 +219,12 @@ pub(super) fn bind(
                 }
                 Request::Written(i) => {
                     let address = addresses[*i];
-                    requests.push(KernelRequest::Written {
+                    emit(KernelRequest::Written {
                         address,
                         width: design.state_objects[&address].width,
                     });
                 }
-                Request::Settle => requests.push(KernelRequest::Settle { reads: Vec::new() }),
+                Request::Settle => emit(KernelRequest::Settle { reads: Vec::new() }),
                 Request::Start {
                     name,
                     clock: i,
@@ -286,12 +302,24 @@ pub(super) fn bind(
                         newline: matches!(info.kind, RuntimeEventKind::Display),
                     });
                 }
-                Request::NonProgressingLoop => requests.push(KernelRequest::Error(
+                Request::NonProgressingLoop => emit(KernelRequest::Error(
                     "non-progressing stepped for loop".into(),
                 )),
                 Request::Finish => statement(TestbenchStatement::Finish),
             }
         }
+        let wait_count = waits.len();
+        let mut pcs = Vec::with_capacity(1 + wait_count + services.len());
+        pcs.push(0);
+        let mut requests = Vec::with_capacity(wait_count + services.len());
+        for (pc, request) in waits.into_iter().chain(services) {
+            pcs.push(pc);
+            requests.push(request);
+        }
+        bindings.calls.push(Calls {
+            pcs,
+            waits: wait_count,
+        });
         let slots = &schema.processes[entry];
         kernels.push(TestbenchKernel {
             entry,

@@ -19,12 +19,14 @@ pub(crate) fn compile_semantic_testbench(
     runtime_event_site_count: usize,
     source: &VerylTestbenchSource,
     random_seed: Option<u64>,
+    bindings: Option<&mut staging::Bindings>,
 ) -> Result<Option<TestbenchProgram<AbsoluteAddr>>, celox_frontend_veryl::ParserError> {
-    celox_frontend_veryl::compile_semantic_testbench(
+    celox_frontend_veryl::compile_testbench(
         lookup,
         source,
         runtime_event_site_count,
         random_seed,
+        bindings.map(|b| (b.instances.as_slice(), &mut b.blocks)),
     )
 }
 
@@ -181,6 +183,8 @@ fn foldable<A>(unit: &celox_sir::ExecutionUnit<A>) -> bool {
 }
 
 mod process;
+#[cfg_attr(not(hotspot_jit), allow(dead_code))]
+pub(crate) mod staging;
 pub(crate) use process::lower as lower_processes;
 
 mod memory;

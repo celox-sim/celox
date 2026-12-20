@@ -45,6 +45,9 @@ use exec::*;
 mod clock_batch;
 mod compiled;
 mod native;
+mod tiered;
+#[doc(hidden)]
+pub use tiered::TieredTestbench;
 
 // ── Public types ───────────────────────────────────────────────────────
 
@@ -664,6 +667,20 @@ fn run_testbench_limited<B: SimBackend>(
     tick_limit: Option<u64>,
     require_finish: bool,
 ) -> LimitedTestbenchResult {
+    run_with(sim, testbench, tick_limit, require_finish, exec_testbench)
+}
+
+fn run_with<B: SimBackend>(
+    sim: &mut Simulator<B>,
+    testbench: &CompiledTestbench<B>,
+    tick_limit: Option<u64>,
+    require_finish: bool,
+    execute: impl FnOnce(
+        &mut Simulator<B>,
+        &CompiledTestbench<B>,
+        &mut DetailedExecContext,
+    ) -> ExecResult,
+) -> LimitedTestbenchResult {
     let test_name = root_testbench_name(sim);
     let use_4state = sim.backend.layout().four_state;
     let initial_writes = match sim.components.initialize(
@@ -710,7 +727,7 @@ fn run_testbench_limited<B: SimBackend>(
     let mut result = if sim.components.finish_requested() {
         ExecResult::Finished
     } else {
-        exec_testbench(sim, testbench, &mut ctx)
+        execute(sim, testbench, &mut ctx)
     };
     if let Err(message) = sim.components.finish(ctx.simulation_time())
         && !matches!(result, ExecResult::Fail(_))
