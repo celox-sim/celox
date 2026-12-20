@@ -1264,6 +1264,7 @@ impl Packages {
             timescales: timescales.clone(),
             ..Self::default()
         };
+        let mut first_error = None;
         session.foreign_batch = true;
         for &index in &order {
             let (name, tree) = &declarations[index];
@@ -1274,8 +1275,12 @@ impl Packages {
             // A package whose analysis fails, as for a package it uses that
             // failed, is analyzed again in the last step, which reports the
             // error.
-            let Ok(package) = analyze_package(name, tree, &analyzed, session) else {
-                continue;
+            let package = match analyze_package(name, tree, &analyzed, session) {
+                Ok(package) => package,
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                    continue;
+                }
             };
             let package = Package {
                 dependencies: dependencies[index].clone(),
@@ -1304,7 +1309,10 @@ impl Packages {
             analyzed.packages.insert(name.clone(), package);
         }
         session.foreign_batch = false;
-        classes::foreign::finish_kept(session)?;
+        // A package can request a specialization and then fail before
+        // handing over its argument classes. If that prevents completion,
+        // report the original error. Otherwise retry failed packages below.
+        classes::foreign::finish_kept(session).map_err(|error| first_error.unwrap_or(error))?;
         let mut packages = Self {
             timescales,
             ..Self::default()
@@ -2118,6 +2126,30 @@ fn subroutine_local_names(subroutine: &Subroutine) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn foreign_specialization_preserves_the_callers_package_error() {
+        let source = "package lib;
+                class Factory #(type T);
+                    static function T create(); T item; item = new; return item; endfunction
+                endclass
+            endpackage
+            package client;
+                import lib::*;
+                class Item;
+                    typedef Factory#(Item) type_id;
+                    function void check_item(); this.missing(); endfunction
+                endclass
+            endpackage";
+        let path = Path::new("foreign-caller-error.sv");
+        let tree = crate::source_tree::parse_source(source, path).unwrap();
+        let error = Packages::analyze(&[(&tree, path)]).unwrap_err();
+        assert!(
+            matches!(&error, AnalyzerError::UnknownClassMember { class, name }
+                if class == "client::Item" && name == "missing"),
+            "{error}"
+        );
+    }
 
     #[test]
     fn imported_specialized_methods_keep_their_static_locals_in_the_owner() {
