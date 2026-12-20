@@ -4,6 +4,7 @@
 use super::*;
 use celox_design::ProcessOp;
 use celox_sv_syntax::{Argument, Declarations, ExprId, ExprKind, TypeSegment};
+use expression_binding::objects;
 use system_functions::HandleProperty;
 
 /// The start of the class name of each `mailbox #(T)`.
@@ -333,7 +334,22 @@ pub(super) fn value(
                 .ok_or_else(|| {
                     unsupported(format!("mailbox {method} with a different structure type"))
                 })?;
-        let value = expression_binding::value(argument, native, tree, session, dimensions)?;
+        let value = if !matches!(op, ProcessOp::MailboxPut | ProcessOp::MailboxTryPut)
+            && let Some((aggregate, class, receiver)) =
+                objects::aggregate_property(tree, session, argument, native, dimensions)?
+        {
+            // The lowerer captures the receiver of a structure output once,
+            // even when evaluating it has side effects.
+            let handle = objects::receiver(tree, session, receiver, native, dimensions)?;
+            Expr::Concat(objects::aggregate_parts(
+                &aggregate,
+                &class,
+                &handle,
+                &session.types,
+            )?)
+        } else {
+            expression_binding::value(argument, native, tree, session, dimensions)?
+        };
         // The queue stores a snapshot of the value. On a read the same
         // wrapper tells the frontend how to unpack the message into the
         // enclosed destination, only when the operation succeeds.
@@ -414,8 +430,12 @@ pub(super) fn value(
     // its signedness.
     let layout = Expr::Literal(format!("64'd{}", message.layout()));
     let signed = Expr::Literal(format!("1'd{}", u8::from(message.signed)));
+    // A structure property expands to a concatenation of leaf reads.
+    // Preserve the distinction from an explicit list of destinations,
+    // including for structures with an entirely integral layout.
+    let structure = Expr::Literal(format!("1'd{}", u8::from(message.structure.is_some())));
     Ok(Some(events::call(
         op,
-        vec![mailbox, message_value, layout, signed],
+        vec![mailbox, message_value, layout, signed, structure],
     )))
 }

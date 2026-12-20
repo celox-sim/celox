@@ -739,29 +739,39 @@ pub(in crate::ast) fn aggregate_load(
     handle: &Expr,
     table: &semantic_types::TyTable,
 ) -> Converted<Expr> {
+    let parts = aggregate_parts(aggregate, class, handle, table)?;
+    // Each member is read through the receiver, so it must not change: a
+    // subroutine call, pop or `$urandom` would be made once per member.
+    if parts.len() > 1 && inlining::effectful(handle) {
+        return Err(unsupported(
+            "whole unpacked structure property read through a receiver with a side effect",
+        ));
+    }
+    Ok(Expr::Concat(parts))
+}
+
+/// Leaf expressions for an aggregate read or a destination whose owner
+/// will be captured once before the individual fields are updated.
+pub(in crate::ast) fn aggregate_parts(
+    aggregate: &classes::AggregateProperty,
+    class: &Class,
+    handle: &Expr,
+    table: &semantic_types::TyTable,
+) -> Converted<Vec<Expr>> {
     let leaves = aggregate
         .r#type
         .unpacked_struct_in(table)
         .expect("an unpacked structure property")
         .leaves();
-    // Each member is read through the receiver, so it must not change: a
-    // subroutine call, pop or `$urandom` would be made once per member.
-    if leaves.len() > 1 && inlining::effectful(handle) {
-        return Err(unsupported(
-            "whole unpacked structure property read through a receiver with a side effect",
-        ));
-    }
-    Ok(Expr::Concat(
-        leaves
-            .iter()
-            .map(|leaf| {
-                let property = class
-                    .property(&leaf.name(&aggregate.name))
-                    .ok_or_else(|| unsupported("unpacked structure property member"))?;
-                Ok(load(property, handle.clone()))
-            })
-            .collect::<Converted<Vec<_>>>()?,
-    ))
+    leaves
+        .iter()
+        .map(|leaf| {
+            let property = class
+                .property(&leaf.name(&aggregate.name))
+                .ok_or_else(|| unsupported("unpacked structure property member"))?;
+            Ok(load(property, handle.clone()))
+        })
+        .collect()
 }
 
 /// The class, property path and receiver of `h.p`, `h.p.m`, or an
