@@ -478,6 +478,7 @@ impl<'a> Context<'a> {
             let SourceExpr::Ident(name) = part else {
                 self.process_random?;
                 let width = b.width;
+                let part = ff::element_place(part);
                 let place = self.place_operand(part)?;
                 let mut target = &place;
                 while let Op::Checked(_, _, inner) = &target.op {
@@ -493,6 +494,9 @@ impl<'a> Context<'a> {
                             celox_frontend_core::direct::ObjectMethod::Load(_)
                         ) => {}
                     Op::Slice(base, _) | Op::Select(base, _) if matches!(base.op, Op::Read(_)) => {}
+                    Op::Container(celox_frontend_core::direct::ContainerMethod::Element, ..) => {
+                        self.container_receiver(&place, part)?;
+                    }
                     _ => return None,
                 }
                 references.push((formal, place));
