@@ -1,0 +1,6 @@
+Revision history for #6666:
+
+rev 2 (content) 2026-12-20 18:16 UTC — Keep the generated root for VCD and SDF owner resolution and run the multi-top waveform regression with all three execution modes.
+rev 1 (initial) 2026-12-20 18:16 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6666,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"5a4983c8fce2956035a2a8a2ebf48135ab08e9b6","timestamp_iso":"2026-12-20T18:16:47Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"5a4983c8fce2956035a2a8a2ebf48135ab08e9b6","new_sha":"b2c4228160b573784439d0f5e52d1004a1b084fb","timestamp_iso":"2026-12-20T18:16:47Z","reason":"Keep the generated root for VCD and SDF owner resolution and run the multi-top waveform regression with all three execution modes.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/5a4983c8fce2956035a2a8a2ebf48135ab08e9b6...b2c4228160b573784439d0f5e52d1004a1b084fb"}]} -->
