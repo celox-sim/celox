@@ -3,6 +3,7 @@
 use super::*;
 
 sv_backends! {
+    @direct
 
     fn nba_stages_real_struct_members_at_their_own_precision(sim) {
         @setup {
