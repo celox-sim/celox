@@ -1,0 +1,6 @@
+Revision history for #6568:
+
+rev 2 (content) 2026-12-20 03:45 UTC — Limit the one-plane byte calculation to the host scheduler that uses it. The WASI build denies unused helpers after the four-state extent change.
+rev 1 (initial) 2026-12-20 03:45 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6568,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"0e22124cddcbdf7068f779d2a7012c5a72544dc2","timestamp_iso":"2026-12-20T03:45:09Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"0e22124cddcbdf7068f779d2a7012c5a72544dc2","new_sha":"7accbad7789e1db74647757875c4bc88e65ffe46","timestamp_iso":"2026-12-20T03:45:09Z","reason":"Limit the one-plane byte calculation to the host scheduler that uses it. The WASI build denies unused helpers after the four-state extent change.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/0e22124cddcbdf7068f779d2a7012c5a72544dc2...7accbad7789e1db74647757875c4bc88e65ffe46"}]} -->
