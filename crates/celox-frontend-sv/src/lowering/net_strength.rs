@@ -22,6 +22,7 @@
 use super::procedural::slt_error;
 use super::*;
 use num_bigint::BigUint;
+use sv::ast::NetResolution;
 use sv::ir::DriveStrength;
 
 /// A gate drives a fixed pair of strengths. A conducting MOS switch
@@ -195,11 +196,41 @@ impl<A: std::hash::Hash + Eq + Clone> Planes<'_, A> {
         Ok((survivor_low, survivor_high))
     }
 
+    /// On the 0..15 scale the smaller level wins when the sum is
+    /// below 15, the larger when above 15. On a tie, AND picks the
+    /// 0 side and OR the 1 side (IEEE 1800-2023 28.12.4).
+    fn wired_level(
+        &mut self,
+        left: Level,
+        right: Level,
+        resolution: NetResolution,
+    ) -> Result<Level, sv::AnalyzerError> {
+        let mirror = self.mirror(right)?;
+        let low = self.min(left, right)?;
+        let high = self.max(left, right)?;
+        if resolution == NetResolution::And {
+            let zero = self.at_most(left, mirror)?;
+            self.mux(zero, low, high)
+        } else {
+            let one = self.at_most(mirror, left)?;
+            self.mux(one, high, low)
+        }
+    }
+
     fn combine(
         &mut self,
         left: (Level, Level),
         right: (Level, Level),
+        resolution: NetResolution,
     ) -> Result<(Level, Level), sv::AnalyzerError> {
+        if matches!(resolution, NetResolution::And | NetResolution::Or) {
+            // Wired resolution is monotone in both level arguments.
+            // Their extrema therefore give the full range, including X/Z.
+            return Ok((
+                self.wired_level(left.0, right.0, resolution)?,
+                self.wired_level(left.1, right.1, resolution)?,
+            ));
+        }
         let weakest_left = self.weakest(left)?;
         let weakest_right = self.weakest(right)?;
         let left = self.survivors(left, weakest_right)?;
@@ -306,6 +337,7 @@ pub(super) fn resolve(
     width: usize,
     planes: bool,
     observed: bool,
+    resolution: NetResolution,
 ) -> Result<(NodeId, Option<NodeId>), sv::AnalyzerError> {
     let padded = if planes {
         width.next_multiple_of(64)
@@ -341,7 +373,7 @@ pub(super) fn resolve(
             }
         };
         resolved = Some(match resolved {
-            Some(previous) => builder.combine(previous, driven)?,
+            Some(previous) => builder.combine(previous, driven, resolution)?,
             None => driven,
         });
     }
@@ -399,7 +431,7 @@ pub(super) fn channel<A: std::hash::Hash + Eq + Clone>(
     let endpoints = planes.unpack(left, 0, 1)?;
     let (low, high) = if let Some(right) = right {
         let right = planes.unpack(right, 0, 1)?;
-        planes.combine(endpoints, right)?
+        planes.combine(endpoints, right, NetResolution::Wire)?
     } else {
         let mut pass = |level: Level| -> Result<Level, sv::AnalyzerError> {
             // Strength is the distance to either high-impedance level.
@@ -434,6 +466,7 @@ pub(super) fn combine_ranges(
     arena: &mut SLTNodeArena<SourceVarId>,
     ranges: &[(NodeId, usize)],
     width: usize,
+    resolution: NetResolution,
 ) -> Result<NodeId, sv::AnalyzerError> {
     let mut builder = Planes { arena, width };
     let Some((&(node, offset), others)) = ranges.split_first() else {
@@ -456,7 +489,7 @@ pub(super) fn combine_ranges(
     let mut result = builder.unpack(node, offset, width)?;
     for &(node, offset) in others {
         let driver = builder.unpack(node, offset, width)?;
-        result = builder.combine(result, driver)?;
+        result = builder.combine(result, driver, resolution)?;
     }
     builder.pack(result, width)
 }

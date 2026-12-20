@@ -455,7 +455,7 @@ pub(super) fn resolve(
     modules: &mut HashMap<ModuleId, SimModule>,
     lowered: &HashMap<ModuleId, LoweredSvModule>,
     origins: &HashMap<ModuleId, DriverOrigins>,
-    shared: &HashSet<Net>,
+    shared: &HashMap<Net, sv::ast::NetResolution>,
     four_state: bool,
     warnings: &mut Vec<crate::warning::PendingWarning>,
 ) -> Result<(), ParserError> {
@@ -493,7 +493,7 @@ pub(super) fn resolve(
 
     // Both rewrites would otherwise claim the same local drivers and
     // publish competing values to the net's strength sample.
-    if let Some(&(owner, id)) = nets.intersection(shared).next() {
+    if let Some(&(owner, id)) = nets.iter().find(|net| shared.contains_key(*net)) {
         let name = &lowered[&owner].variables[&id].path[0];
         return Err(unsupported(format!(
             "hierarchical drive of shared port net `{name}`"

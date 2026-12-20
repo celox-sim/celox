@@ -497,6 +497,13 @@ pub(super) fn observed_drives(
         let Some(id) = pm.id(&strength_format::sample(name)) else {
             continue;
         };
+        // The direct strength operator uses ordinary wire tie breaking.
+        // Wired ties require the resolution-aware strength paths.
+        if matches!(nets.net(name), Some(NetResolution::And | NetResolution::Or))
+            && drivers.continuous(name).len() > 1
+        {
+            return None;
+        }
         let mut terms = Vec::new();
         for (index, _) in drivers.continuous(name) {
             let process = &module.comb_processes()[index];
