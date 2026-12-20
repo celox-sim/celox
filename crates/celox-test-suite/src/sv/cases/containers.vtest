@@ -3623,3 +3623,84 @@ module Top(output bit ok);
 endmodule
 "#)
   (top Top) (eval) (assert_eq ok 1))
+
+(case inside_queue
+  (source "inside_queue.sv" #"
+package pkg;
+    typedef logic [129:0] id_t;
+    class driver;
+        protected id_t active_ids[$];
+        function logic active(id_t id);
+            return id inside {active_ids};
+        endfunction
+        function void push(id_t id);
+            active_ids.push_back(id);
+        endfunction
+    endclass
+endpackage
+module Top(output bit [4:0] checks);
+    import pkg::*;
+    initial begin
+        static driver obj = new;
+        id_t id;
+        checks[0] = obj.active('1) === 1'b0;
+        obj.push('1);
+        id = '1;
+        checks[1] = obj.active(id) === 1'b1;
+        id[128] = 0;
+        checks[2] = obj.active(id) === 1'b0;
+        id[128] = 'x;
+        checks[3] = obj.active(id) === 1'bx;
+        obj.push('z);
+        checks[4] = obj.active(id) === 1'b1;
+    end
+endmodule
+"#)
+  (four_state) (top Top) (run_until 0) (assert_eq checks 31))
+
+(case inside_mixed
+  (source "inside_mixed.sv" #"
+module Top(output int calls, output bit [7:0] hits);
+    class C;
+        int q[$];
+        int a[9:7];
+    endclass
+    C obj;
+    int d[], m[int], k;
+    function automatic int key();
+        calls++;
+        return k;
+    endfunction
+    initial begin
+        obj = new;
+        hits[0] = key() inside {obj.q};
+        obj.q = '{1, 2};
+        obj.a[8] = 3;
+        d = new[1];
+        d[0] = 4;
+        m[99] = 5;
+        for (k = 1; k < 8; k++)
+            hits[k] = key() inside {obj.q, obj.a, d, m, [6:6]};
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq calls 8) (assert_eq hits 126))
+
+(case inside_nonintegral
+  (source "inside_nonintegral.sv" #"
+module Top(output bit [3:0] hits);
+    string names[$];
+    real values[];
+    initial begin
+        names.push_back("foo");
+        names.push_back("bar");
+        values = new[1];
+        values[0] = 5.25;
+        hits[0] = "bar" inside {names};
+        hits[1] = "baz" inside {names, "baz"};
+        hits[2] = 5.25 inside {values};
+        hits[3] = 5.0 inside {values};
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq hits 7))

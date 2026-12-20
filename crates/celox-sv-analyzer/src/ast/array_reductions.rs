@@ -505,38 +505,17 @@ pub(super) fn bind(
         let signed = ty.is_signed();
         let (source, array, position, captures) = if let Some(c) = &container {
             let receiver = expression_binding::value(base, native, tree, session, dims)?;
-            if let Some((left, right)) = c.fixed {
-                let saved = sink.declare(
+            let (source, array, captures) = container_source(c, receiver, &index_name, || {
+                sink.declare(
                     &format!("{site}.array"),
                     "$celox_array",
                     locators::record_handle_type(),
                     tree,
                     session,
                     dims,
-                );
-                let captures = vec![Expr::Ident(saved.clone()), receiver];
-                let position = containers::fixed_position(c, Expr::Ident(index_name.clone()))?;
-                (
-                    system_functions::LocatorSource::Fixed { left, right },
-                    c.layout.decode_element(
-                        containers::call(
-                            ContainerOp::Get,
-                            c.layout.clone(),
-                            vec![Expr::Ident(saved), position],
-                        ),
-                        containers::scalar_call,
-                    ),
-                    index_name.clone(),
-                    captures,
                 )
-            } else {
-                (
-                    system_functions::LocatorSource::Container(c.layout.clone()),
-                    receiver,
-                    index_name.clone(),
-                    Vec::new(),
-                )
-            }
+            })?;
+            (source, array, index_name.clone(), captures)
         } else {
             let (_, prefix, shape) = fixed.as_ref().unwrap();
             let range = &shape.unpacked[prefix.len()];
@@ -606,6 +585,226 @@ pub(super) fn bind(
     }
     let (receiver, _, shape) = fixed.expect("fixed integral reduction");
     fixed_integral(receiver, shape, op, tree, session, dims)
+}
+
+/// A heap array is traversed by the keys present in the container, except
+/// for a fixed-size class property which must also visit unwritten elements.
+fn container_source(
+    c: &ContainerType,
+    receiver: Expr,
+    index: &str,
+    save: impl FnOnce() -> String,
+) -> Converted<(system_functions::LocatorSource, Expr, Vec<Expr>)> {
+    use system_functions::LocatorSource;
+    let Some((left, right)) = c.fixed else {
+        return Ok((
+            LocatorSource::Container(c.layout.clone()),
+            receiver,
+            Vec::new(),
+        ));
+    };
+    let saved = Expr::Ident(save());
+    let position = containers::fixed_position(c, Expr::Ident(index.to_owned()))?;
+    let get = containers::call(
+        ContainerOp::Get,
+        c.layout.clone(),
+        vec![saved.clone(), position],
+    );
+    Ok((
+        LocatorSource::Fixed { left, right },
+        c.layout.decode_element(get, containers::scalar_call),
+        vec![saved, receiver],
+    ))
+}
+
+pub(super) struct SetArray {
+    pub container: Arc<ContainerType>,
+    pub receiver: Expr,
+    pub to_string: bool,
+}
+
+/// An unpacked array in an `inside` set contributes its elements (11.4.13).
+/// OR the four-state comparisons, so an empty array gives 0, an indeterminate
+/// comparison gives X, and a definite match dominates all other results.
+pub(super) fn membership(
+    left: ExprId,
+    mut operand: Expr,
+    strings: bool,
+    context: Option<ExprType>,
+    items: Vec<InsideItem>,
+    arrays: Vec<SetArray>,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dims: &PackedDimensions,
+) -> Converted<Expr> {
+    let native = tree.declarations();
+    let sink = dims
+        .locator_locals
+        .as_ref()
+        .ok_or_else(|| unsupported("array membership in this expression context"))?;
+    let tokens = native.expression(left).tokens;
+    let site = format!("{}.{}.inside", tokens.start, tokens.end);
+    let ty = if strings {
+        type_binding::builtin_type("string", None).unwrap()
+    } else if let Some(ExprType { width, signed }) = context {
+        // Apply the comparison context before evaluating arithmetic (11.8.2).
+        // The single capture then feeds both the scalar and array comparisons.
+        operand = Expr::Resize {
+            expr: Box::new(operand),
+            width,
+            signed,
+        };
+        procedural::vector_type(width, signed)
+    } else if let Expr::Literal(value) = &operand
+        && let Some(literal) = typecheck::parse_integral_literal(value)
+    {
+        // An unbased fill has already taken its width from the set.
+        procedural::vector_type(literal.width, literal.signed)
+    } else {
+        let ty = expression_types::type_of(tree, session, left, native, dims)?;
+        numeric_type(session.types.data(ty))?
+    };
+    let real = matches!(ty.kind(), TypeKind::Real | TypeKind::Shortreal);
+    let saved = Expr::Ident(sink.declare(&site, "$celox_operand", ty, tree, session, dims));
+    let reduce = |source, array, projection, item, index: String, acc, captures: Vec<Expr>| {
+        let mut args = vec![
+            array,
+            projection,
+            item,
+            Expr::Ident(index.clone()),
+            Expr::Ident(index),
+            Expr::Ident(acc),
+        ];
+        args.extend(captures);
+        classes::object_call(
+            ObjectOp::ProjectedReduction {
+                source,
+                op: ContainerOp::ReduceOr,
+                width: 1,
+                signed: false,
+            },
+            args,
+        )
+    };
+    // With one array the operand is captured directly by that reduction,
+    // including when the array is empty. In a mixed set the capture must
+    // enclose every comparison, so project over the single operand itself.
+    let single = items.is_empty() && arrays.len() == 1;
+    let compare = |value, floating: bool| {
+        if real || floating {
+            Expr::Binary {
+                left: Box::new(saved.clone()),
+                op: BinaryOp::Eq,
+                right: Box::new(value),
+            }
+        } else {
+            Expr::Inside {
+                expr: Box::new(saved.clone()),
+                items: vec![InsideItem::Value(value)],
+            }
+        }
+    };
+    let mut terms = Vec::new();
+    if context.is_none() && !strings {
+        // A comparison involving a real uses ordinary equality (11.4.13).
+        // Keep wildcard equality for integral pairs and the usual inclusive
+        // bounds checks for ranges, including open endpoints.
+        for item in items {
+            terms.push(match item {
+                InsideItem::Value(value) => {
+                    let floating = !real && expression_binding::real_value(&value, dims);
+                    compare(value, floating)
+                }
+                range @ InsideItem::Range { .. } => Expr::Inside {
+                    expr: Box::new(saved.clone()),
+                    items: vec![range],
+                },
+            });
+        }
+    } else if !items.is_empty() {
+        terms.push(Expr::Inside {
+            expr: Box::new(saved.clone()),
+            items,
+        });
+    }
+    for (
+        i,
+        SetArray {
+            container: c,
+            receiver,
+            to_string,
+        },
+    ) in arrays.into_iter().enumerate()
+    {
+        if c.layout.fixed_elements.is_some()
+            || c.element.container().is_some()
+            || c.element_is_unpacked_struct(&session.types)
+            || matches!(
+                c.element.kind(),
+                TypeKind::Chandle | TypeKind::Object | TypeKind::Event | TypeKind::Process
+            )
+        {
+            return Err(unsupported("an unpacked array in the set of inside"));
+        }
+        let site = format!("{site}.{i}");
+        let mut declare = |name, ty| sink.declare(&site, name, ty, tree, session, dims);
+        let index = declare("$celox_index", container_index(&c));
+        let item = Expr::Ident(declare(
+            "$celox_item",
+            if c.record.is_some() {
+                locators::record_handle_type()
+            } else {
+                c.element.clone()
+            },
+        ));
+        let acc = declare("$celox_match", Type::new(TypeKind::Logic));
+        let (source, array, mut captures) = container_source(&c, receiver, &index, || {
+            declare("$celox_array", locators::record_handle_type())
+        })?;
+        let mut element = if c.record.is_some() {
+            containers::element_read(&c, &session.types, item.clone())
+        } else {
+            item.clone()
+        };
+        if to_string {
+            element = expression_binding::string_call(StringOp::FromBits, vec![element]);
+        }
+        let comparison = compare(element, c.layout.real);
+        if single {
+            captures.extend([saved, operand]);
+            return Ok(reduce(
+                source, array, comparison, item, index, acc, captures,
+            ));
+        }
+        terms.push(reduce(
+            source, array, comparison, item, index, acc, captures,
+        ));
+    }
+    let index = sink.declare(
+        &site,
+        "$celox_index",
+        procedural::int_type(),
+        tree,
+        session,
+        dims,
+    );
+    let acc = sink.declare(
+        &site,
+        "$celox_match",
+        Type::new(TypeKind::Logic),
+        tree,
+        session,
+        dims,
+    );
+    Ok(reduce(
+        system_functions::LocatorSource::Fixed { left: 0, right: 0 },
+        operand,
+        balanced_fold(BinaryOp::LogicOr, terms),
+        saved,
+        index,
+        acc,
+        Vec::new(),
+    ))
 }
 
 fn fixed_integral(
@@ -678,9 +877,13 @@ fn integral_fold(op: ContainerOp, width: usize, elements: impl Iterator<Item = E
         }
         _ => format!("{width}'d0"),
     };
-    let mut level = std::iter::once(Expr::Literal(identity))
+    let level = std::iter::once(Expr::Literal(identity))
         .chain(elements)
         .collect::<Vec<_>>();
+    balanced_fold(op.reduction().expect("reduction method"), level)
+}
+
+fn balanced_fold(op: BinaryOp, mut level: Vec<Expr>) -> Expr {
     // A balanced tree keeps large fixed arrays from making expression depth
     // proportional to the number of elements.
     while level.len() > 1 {
@@ -690,7 +893,7 @@ fn integral_fold(op: ContainerOp, width: usize, elements: impl Iterator<Item = E
             next.push(if let Some(right) = values.next() {
                 Expr::Binary {
                     left: Box::new(left),
-                    op: op.reduction().expect("reduction method"),
+                    op,
                     right: Box::new(right),
                 }
             } else {
@@ -699,5 +902,5 @@ fn integral_fold(op: ContainerOp, width: usize, elements: impl Iterator<Item = E
         }
         level = next;
     }
-    level.pop().expect("reduction identity")
+    level.pop().expect("at least one term")
 }

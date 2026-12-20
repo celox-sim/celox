@@ -31,7 +31,7 @@ These constructs and clauses are not implemented and are always rejected at comp
 
 - **Verification and timing:** Procedural checker instances, timing checks and pulse control.
 - **Control flow:** Cross-instance targets of `disable`. A `fork` inside a declaration initializer, `final`, `always_comb`, or `always_ff` also requires a process scheduler that these contexts lack.
-- **Set membership (11.4.13)** supports fixed-size unpacked arrays of packed integral or string elements, including selected rows of multidimensional variables, in `inside` expressions and `case inside` items (up to 65,536 elements per array). Open ranges can use `[$:high]` or `[low:$]`. Dynamic arrays, queues, associative arrays, array properties and effectful array expressions are unsupported in these sets outside constraints.
+- **Set membership (11.4.13):** Dynamic arrays, queues, associative arrays and array properties in `case inside` items. Fixed-array expansion above 65,536 elements or with side effects. Arrays of unpacked aggregates or handles in `inside` expressions.
 - **System tasks and functions:** Unsupported IEEE 1800-2023 and Annex D calls are diagnosed by name, including in unused code.
 
 ## Partially supported features {#partial-support}

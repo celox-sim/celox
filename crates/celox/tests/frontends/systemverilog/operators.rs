@@ -2,6 +2,74 @@ use super::*;
 
 sv_backends! {
 
+    fn inside_dynamic_sets_size_the_left_expression_before_its_single_evaluation(sim) {
+        @setup {
+            let source = r#"
+                module Top(output bit [8:0] hits, output int calls);
+                    bit [7:0] a, b;
+                    bit signed [7:0] minus_one;
+                    int q[$];
+                    bit [7:0] narrow[$];
+                    bit [31:0] words[];
+                    function automatic bit [7:0] value();
+                        calls++;
+                        return a;
+                    endfunction
+                    initial begin
+                        a = 255;
+                        b = 1;
+                        minus_one = -1;
+                        hits[0] = !((value() + b) inside {q});
+                        hits[1] = (value() + b) inside {32'd256, q};
+                        q = '{257, 256, -1};
+                        hits[2] = (value() + b) inside {q};
+                        hits[3] = (value() + b) inside {8'd3, q};
+                        narrow.push_back(0);
+                        hits[4] = (value() + b) inside {narrow};
+                        hits[5] = !((value() + b) inside {narrow, [32'd257:$]});
+                        hits[6] = minus_one inside {q};
+                        words = new[1];
+                        words[0] = 255;
+                        hits[7] = minus_one inside {words};
+                        words[0] = 256;
+                        hits[8] = (minus_one + 8'sd1) inside {words};
+                    end
+                endmodule
+            "#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("inside_dynamic.sv"))], "Top")
+            .four_state(true);
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("calls")), 6u32.into());
+        assert_eq!(sim.get(sim.signal("hits")), 0x1ffu32.into());
+    }
+
+    fn inside_dynamic_sets_compare_real_scalars_and_ranges(sim) {
+        @setup {
+            let source = r#"
+                module Top(output bit [7:0] hits);
+                    real values[];
+                    initial begin
+                        hits[0] = 5.25 inside {values, 5.25};
+                        hits[1] = !(5.25 inside {5.5, values});
+                        hits[2] = 5.25 inside {values, 1.5, [4.75:5.25]};
+                        hits[3] = !(5.25 inside {[$:4.5], values, 5.5, [5.75:$]});
+                        values = new[1];
+                        values[0] = 5.25;
+                        hits[4] = 5.25 inside {1.5, values};
+                        hits[5] = 5 inside {values, 5.0};
+                        hits[6] = !(5 inside {values, 5.5});
+                        hits[7] = 4'd5 inside {values, 5.5, 4'b01??};
+                    end
+                endmodule
+            "#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("inside_real.sv"))], "Top")
+            .four_state(true);
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("hits")), 0xffu32.into());
+    }
+
     fn runtime_inside_fills_match_constant_binding(sim) {
         @setup { let source = r#"
             module Top(input logic [7:0] word, output logic [2:0] result, output logic [2:0] cases);
@@ -218,30 +286,11 @@ fn replication_counts_of_unresolved_parameters_are_rejected() {
     }
 }
 
-/// An unpacked array in the set of `inside` stands for its elements (IEEE
-/// 1800-2023 11.4.13). Heap-backed arrays are still rejected: queues,
-/// dynamic and associative arrays, and class properties, in `inside`
-/// expressions and `case inside` items. The left operand of `inside`, and a
-/// `case` item, is singular. A set of elements of arrays is taken.
+/// Arrays contribute their elements in an `inside` set (11.4.13).
+/// The left operand and an ordinary case item are singular.
 #[test]
 fn unsupported_inside_array_operands_are_rejected() {
     for (body, want) in [
-        (
-            "int q[$]; initial x = 3 inside {1, q};",
-            "an unpacked array in the set of inside",
-        ),
-        (
-            "int d[]; initial x = 3 inside {d};",
-            "an unpacked array in the set of inside",
-        ),
-        (
-            "int m[int]; initial x = 3 inside {m};",
-            "an unpacked array in the set of inside",
-        ),
-        (
-            "class C; int q[$]; endclass C c; initial begin c = new; x = 3 inside {c.q}; end",
-            "an unpacked array in the set of inside",
-        ),
         (
             "int a[2]; initial x = a inside {1};",
             "an unpacked array as the operand of inside",

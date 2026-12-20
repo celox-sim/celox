@@ -693,13 +693,14 @@ pub(in crate::ast) fn cast_target_native(
 }
 
 enum InsideComparison {
-    Numeric { fill_width: Option<usize> },
+    Numeric { context: Option<ExprType> },
     String { integral: Vec<bool> },
 }
 
 enum InsideMember {
     Value,
     Array(InsideArray),
+    Container(Arc<ContainerType>),
     Range { lower_open: bool, upper_open: bool },
 }
 
@@ -731,7 +732,7 @@ enum Finish {
     /// When an operand is a string, each compares as a string (see
     /// `enter_inside`): the flags tell, for the left operand and
     /// then each item operand, which are not strings and become ones.
-    Inside(Vec<InsideMember>, InsideComparison),
+    Inside(ExprId, Vec<InsideMember>, InsideComparison),
     /// A string operation on the bound children, see [`strings`].
     StringCall(StringOp),
     /// An enumerated type method; the children are the receiver, then the
