@@ -10,6 +10,44 @@
 
 use super::*;
 
+/// A downward scope has priority over the enclosing module name (23.8).
+/// Only fold a module-qualified reference to a local one when no scope
+/// declared in this module can shadow that qualifier.
+pub(super) fn module_name_unshadowed(
+    native: &celox_sv_syntax::Declarations,
+    unit: &celox_sv_syntax::Unit,
+) -> bool {
+    use celox_sv_syntax::{BodyItemKind, TokenRange};
+    let module = unit.name.value();
+    let within = |range: TokenRange| unit.body.start <= range.start && range.end <= unit.body.end;
+    !native
+        .statements
+        .iter()
+        .filter(|s| within(s.tokens))
+        .any(|s| s.block_name().is_some_and(|name| name.value() == module))
+        && !native
+            .body_items
+            .iter()
+            .filter(|i| within(i.tokens))
+            .any(|item| match &item.kind {
+                BodyItemKind::Instance(id) => native
+                    .instantiation(*id)
+                    .instances
+                    .iter()
+                    .any(|i| i.name.value() == module),
+                BodyItemKind::Subroutine(id) => native.subroutine(*id).name.value() == module,
+                BodyItemKind::Block {
+                    leading_label,
+                    label,
+                    ..
+                } => label
+                    .as_ref()
+                    .or(leading_label.as_ref())
+                    .is_some_and(|name| name.value() == module),
+                _ => false,
+            })
+}
+
 /// Marks an already bound module signal during procedural name resolution.
 /// A NUL cannot occur in a source identifier; this prefix never reaches the IR.
 pub(super) const QUALIFIED_MODULE_SIGNAL: &str = "\0module:";
