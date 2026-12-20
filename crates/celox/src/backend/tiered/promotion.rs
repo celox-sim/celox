@@ -547,9 +547,16 @@ mod tests {
                 wire [15:0] a,b;
                 always #1 clk = !clk;
                 always #3 slow = !slow;
+                // A dead nonblocking assignment must not grow the scheduler
+                // or change the storage layout during promotion.
+                bit enable;
+                always @(clk) case (1'b1)
+                    1'b1: enable <= clk;
+                    1'b0: enable <= 0;
+                endcase
                 Stage first(clk, b + 16'd3, a);
                 Stage second(slow, a ^ 16'h5a5a, b);
-                assign digest = a + b;
+                assign digest = a + b + enable;
             endmodule"#;
 
         for four in [false, true] {
@@ -1134,6 +1141,42 @@ mod tests {
                 assert_eq!(sim.get(sim.signal("value")), expected.into());
                 sim.run_until(22).unwrap();
                 assert_eq!(sim.get(sim.signal("value")), (expected + 100).into());
+            }
+        }
+    }
+
+    #[test]
+    fn a_live_case_arm_keeps_its_delay_across_promotion() {
+        let source = r#"
+            `timescale 1fs/1fs
+            module Top(output bit [7:0] value);
+                initial begin
+                    // The last, unsigned label zero extends the selector.
+                    case (2'sb11)
+                        4'shf: #2 value = 1;
+                        4'sh3: #5 value = 2;
+                        8'd3:  #7 value = 3;
+                    endcase
+                    case (4'b1xz0)
+                        4'b1zx0: #1 value = 4;
+                        4'b1xz0: #3 value = value + 8;
+                    endcase
+                end
+            endmodule"#;
+        for four in [false, true] {
+            for boundary in [1, 6] {
+                let mut sim = run(source, four);
+                sim.run_until(boundary).unwrap();
+                compile(&mut sim);
+                adopt(&mut sim);
+                assert_eq!(
+                    sim.next_event_time(),
+                    Some(if boundary < 5 { 5 } else { 8 })
+                );
+                sim.run_until(7).unwrap();
+                assert_eq!(sim.get(sim.signal("value")), 2u8.into());
+                sim.run_until(8).unwrap();
+                assert_eq!(sim.get(sim.signal("value")), 10u8.into());
             }
         }
     }
