@@ -936,10 +936,15 @@ fn allocate_scheduler(
     program: &mut TestbenchProgram<Addr>,
     marker_site: u32,
 ) {
-    fn collect(body: &[SemanticStatement<Addr>], clocks: &mut Vec<(Addr, u64)>) {
+    fn collect(body: &[SemanticStatement<Addr>], clocks: &mut Vec<(Addr, u64, Option<String>)>) {
         for statement in body {
             match statement {
-                SemanticStatement::ClockNext {
+                SemanticStatement::ClockStart {
+                    clock_event,
+                    period,
+                    ..
+                }
+                | SemanticStatement::ClockNext {
                     clock_event,
                     period,
                     ..
@@ -949,8 +954,18 @@ fn allocate_scheduler(
                     period,
                     ..
                 } => {
-                    if !clocks.iter().any(|(a, _)| a == clock_event) {
-                        clocks.push((*clock_event, (*period).max(2)));
+                    let name = match statement {
+                        SemanticStatement::ClockStart { name, .. } => Some(name.clone()),
+                        _ => None,
+                    };
+                    if let Some((_, _, generator)) =
+                        clocks.iter_mut().find(|(a, _, _)| a == clock_event)
+                    {
+                        if generator.is_none() {
+                            *generator = name;
+                        }
+                    } else {
+                        clocks.push((*clock_event, (*period).max(2), name));
                     }
                 }
                 SemanticStatement::If {
@@ -966,7 +981,7 @@ fn allocate_scheduler(
             }
         }
     }
-    // Only clocks some process waits on take edges.
+    // Only clocks a process starts or waits on take edges.
     let mut clocks = Vec::new();
     collect(program.statements(), &mut clocks);
     let mut slot = || {
@@ -983,6 +998,19 @@ fn allocate_scheduler(
     let clock_slots = clocks
         .iter()
         .map(|_| std::array::from_fn(|_| slot()))
+        .collect();
+    let generators = clocks
+        .iter()
+        .enumerate()
+        .filter_map(|(clock, (_, _, name))| {
+            Some(ClockGenerator {
+                clock,
+                name: name.clone()?,
+                enabled: slot(),
+                cycles: slot(),
+                limit: slot(),
+            })
+        })
         .collect();
     let locals = program
         .kernels()
@@ -1027,6 +1055,7 @@ fn allocate_scheduler(
         control,
         processes,
         clocks: clock_slots,
+        generators,
         events: clocks.iter().map(|c| c.0).collect(),
         periods: clocks.iter().map(|c| c.1).collect(),
         locals,

@@ -1181,6 +1181,12 @@ fn test_reset_explicit_duration() {
     );
 }
 
+fn run_interpreted(code: &str) -> TestResult {
+    let mut sim = Simulator::builder(code, "t").build_interpreter().unwrap();
+    let tb = compile_initial_testbench(&sim).unwrap();
+    run_compiled_testbench(&mut sim, &tb)
+}
+
 #[test]
 fn test_reset_dynamic_duration_from_variable() {
     let code = format!(
@@ -1203,6 +1209,7 @@ fn test_reset_dynamic_duration_from_variable() {
         }}
     "#
     );
+    assert_eq!(run_interpreted(&code), TestResult::Pass);
     assert_eq!(
         Simulator::builder(&code, "t").run_test().unwrap(),
         TestResult::Pass,
@@ -1231,6 +1238,7 @@ fn test_reset_zero_duration_clamps_to_one_cycle() {
         }}
     "#
     );
+    assert_eq!(run_interpreted(&code), TestResult::Pass);
     assert_eq!(
         Simulator::builder(&code, "t").run_test().unwrap(),
         TestResult::Pass,
@@ -1257,6 +1265,7 @@ fn test_reset_legacy_clock_argument_clamps_to_one_cycle() {
         }}
     "#
     );
+    assert_eq!(run_interpreted(&code), TestResult::Pass);
     assert_eq!(
         Simulator::builder(&code, "t").run_test().unwrap(),
         TestResult::Pass,
@@ -1285,6 +1294,7 @@ fn test_reset_dynamic_duration_from_loop_variable() {
         }}
     "#
     );
+    assert_eq!(run_interpreted(&code), TestResult::Pass);
     assert_eq!(
         Simulator::builder(&code, "t").run_test().unwrap(),
         TestResult::Pass,
@@ -1316,6 +1326,7 @@ fn test_reset_dynamic_duration_from_function_argument() {
         }}
     "#
     );
+    assert_eq!(run_interpreted(&code), TestResult::Pass);
     assert_eq!(
         Simulator::builder(&code, "t").run_test().unwrap(),
         TestResult::Pass,
@@ -3602,11 +3613,15 @@ fn veryl_023_clock_start_keeps_ticking_until_finish_or_limit() {
             initial { clk.start(3); }
         }
     "#;
-    let run = |code: &str| Simulator::builder(code, "t").run_test().unwrap();
-    assert_eq!(run(code), TestResult::Pass);
-    assert!(
-        matches!(run(&code.replace("start(3)", "start(1)")), TestResult::Fail(message) if message.contains("cycle limit"))
-    );
+    for run in [
+        |code: &str| Simulator::builder(code, "t").run_test().unwrap(),
+        run_interpreted,
+    ] {
+        assert_eq!(run(code), TestResult::Pass);
+        assert!(
+            matches!(run(&code.replace("start(3)", "start(1)")), TestResult::Fail(message) if message.contains("cycle limit"))
+        );
+    }
 }
 
 #[test]
@@ -3625,6 +3640,7 @@ fn veryl_023_started_clock_runs_while_another_clock_is_awaited() {
             }
         }
     "#;
+    assert_eq!(run_interpreted(code), TestResult::Pass);
     assert_eq!(
         Simulator::builder(code, "t").run_test().unwrap(),
         TestResult::Pass

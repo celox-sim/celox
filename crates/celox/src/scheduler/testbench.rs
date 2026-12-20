@@ -353,7 +353,7 @@ fn message_args(
 /// The simulation time the host formats the reports of a run with when it
 /// ends here.
 fn report_time(g: &mut Generator<'_>, m: &Meta) -> RegisterId {
-    if m.processes.len() == 1 && m.clocks.len() <= 1 {
+    if m.processes.len() == 1 && m.clocks.len() <= 1 && m.generators.is_empty() {
         g.load(m.control[TB_TICKS], 64)
     } else {
         g.load(m.control[TB_REPORT_TIME], 64)
@@ -772,6 +772,47 @@ fn generate(
 
 /// The edges of a time step: run by the shared scheduler's unit inlined
 /// here when the unit may judge them, by the host otherwise.
+/// A started clock counts its own rising edges, including those coincident
+/// with another clock. Check its bound before executing any edge of a slot.
+fn check_generators(g: &mut Generator<'_>, m: &Meta) {
+    if m.generators.is_empty() {
+        return;
+    }
+    let ticks = g.load(m.control[TB_TICKS], 64);
+    let limit = g.load(m.control[TB_LIMIT], 64);
+    let active = g.binary(1, ticks, BinaryOp::LtU, limit);
+    let running = equals_slot(g, m.control[TB_STOPPED], 0);
+    let active = g.binary(1, active, BinaryOp::And, running);
+    let now = g.load(m.control[TB_NOW], 64);
+    for (index, generator) in m.generators.iter().enumerate() {
+        let next = g.load(m.clocks[generator.clock][0], 64);
+        let due = g.binary(1, next, BinaryOp::Eq, now);
+        let enabled = equals_slot(g, generator.enabled, 1);
+        let due = g.binary(1, due, BinaryOp::And, enabled);
+        let due = g.binary(1, due, BinaryOp::And, active);
+        let fire = g.b.new_block();
+        let exhausted = g.b.new_block();
+        let count = g.b.new_block();
+        let done = g.b.new_block();
+        branch(g, due, fire, done);
+        g.b.switch_to_block(fire);
+        let cycles = g.load(generator.cycles, 64);
+        let limit = g.load(generator.limit, 64);
+        let at_limit = g.binary(1, cycles, BinaryOp::Eq, limit);
+        branch(g, at_limit, exhausted, count);
+        g.b.switch_to_block(exhausted);
+        put(g, m.control[TB_CURRENT], index as u64);
+        put(g, m.control[TB_EXIT], TB_CLOCK_LIMIT);
+        g.b.seal_block(SIRTerminator::Return);
+        g.b.switch_to_block(count);
+        let one = g.constant(1, 64);
+        let cycles = g.binary(64, cycles, BinaryOp::Add, one);
+        g.store(generator.cycles, 64, cycles);
+        jump(g, done);
+        g.b.switch_to_block(done);
+    }
+}
+
 fn generate_edges(g: &mut Generator<'_>, cx: &Bench<'_>, cones: &mut Cones<'_>) {
     let &Bench {
         program,
@@ -787,6 +828,7 @@ fn generate_edges(g: &mut Generator<'_>, cx: &Bench<'_>, cones: &mut Cones<'_>) 
     // Edge execution yields to the runtime only when observers require it.
     // Its continuation is independent of TB process continuations.
     g.b.switch_to_block(edge);
+    check_generators(g, m);
     let host_edges = g.b.new_block();
     let publish = g.b.new_block();
     let schema = program.runtime.runtime_schema.scheduler.as_ref().unwrap();
@@ -1028,6 +1070,10 @@ fn generate_advance(g: &mut Generator<'_>, cx: &Bench<'_>) {
     branch(g, stopped, finished, check_done);
     g.b.switch_to_block(check_done);
     let mut complete = g.constant(1, 1);
+    for generator in &m.generators {
+        let idle = equals_slot(g, generator.enabled, 0);
+        complete = g.binary(1, complete, BinaryOp::And, idle);
+    }
     for p in &m.processes {
         let is_done = equals_slot(g, p[0], 2);
         complete = g.binary(1, complete, BinaryOp::And, is_done);

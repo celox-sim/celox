@@ -1,5 +1,5 @@
-//! Veryl initial procedures. A clock generator advances only while an
-//! initial procedure is waiting on it. Keep the remaining cycle count in
+//! Veryl initial procedures. A generator advances when started or while a
+//! procedure is waiting on it. Keep the remaining cycle count in
 //! the simulation image, so long waits need a bounded action sequence and
 //! resume correctly after a checkpoint.
 
@@ -11,6 +11,7 @@ use celox_design::{
     VariableMetadata,
 };
 use celox_frontend_core::direct::{Action, Process, Request};
+use celox_testbench::ClockCount;
 use concurrent::Concurrent;
 use num_traits::ToPrimitive;
 use veryl_analyzer::ir::{
@@ -51,14 +52,19 @@ fn sized_slot(index: usize, width: usize) -> Option<VariableInfo> {
 
 /// A constant loop that only waits on a clock has no observable iteration
 /// boundary. Use the same decision when reserving slots and binding waits.
-fn clock_wait(stmt: &ir::ForStatement) -> Option<(&TbMethodCall, usize)> {
+fn clock_wait(stmt: &ir::ForStatement) -> Option<(&TbMethodCall, u64)> {
     use ir::{ForBound, ForRange};
     let [Statement::TbMethodCall(method)] = stmt.body.as_slice() else {
         return None;
     };
-    if !matches!(method.method, TbMethod::ClockNext { .. }) {
+    let TbMethod::ClockNext { count, .. } = &method.method else {
         return None;
-    }
+    };
+    // A dynamic count is sampled on each iteration.
+    let cycles = match count {
+        Some(expr) => crate::bitaccess::eval_constexpr(expr)?.to_u64()?,
+        None => 1,
+    };
     let ForRange::Forward {
         start: ForBound::Const(start, _),
         end,
@@ -78,7 +84,8 @@ fn clock_wait(stmt: &ir::ForStatement) -> Option<(&TbMethodCall, usize)> {
     let count = (end + usize::from(*inclusive))
         .saturating_sub(*start)
         .div_ceil(*step);
-    (start.checked_add(count.checked_mul(*step)?)? <= i32::MAX as usize).then_some((method, count))
+    let total = cycles.checked_mul(count as u64)?;
+    (start.checked_add(count.checked_mul(*step)?)? <= i32::MAX as usize).then_some((method, total))
 }
 
 /// Place a loop's counter and sampled bound in the declaring module's
@@ -151,9 +158,7 @@ impl Bounds<'_> {
         let mut events = crate::HashSet::default();
         for action in body {
             match action {
-                Action::Testbench(
-                    Request::Next { clock, .. } | Request::DynamicNext { clock, .. },
-                ) => {
+                Action::Testbench(Request::Next { clock, .. }) => {
                     events.insert(*clock);
                 }
                 Action::Testbench(Request::Reset { clock, signal, .. }) => {
@@ -558,14 +563,14 @@ impl Builder<'_> {
         if variable.width != 32 || !variable.signed {
             return None;
         }
-        if let Some((method, iterations)) = clock_wait(stmt) {
-            if iterations != 0 {
+        if let Some((method, total)) = clock_wait(stmt) {
+            if total != 0 {
                 self.wait(method)?;
                 let Action::Testbench(Request::Next { cycles, .. }) = self.actions.last_mut()?
                 else {
                     return None;
                 };
-                *cycles = cycles.checked_mul(iterations as u64)?;
+                *cycles = ClockCount::Static(total);
             }
             return Some(());
         }
@@ -861,32 +866,50 @@ impl Builder<'_> {
         Some(())
     }
 
-    fn wait(&mut self, call: &TbMethodCall) -> Option<()> {
-        let count = |expr: &Option<Expression>, default| match expr {
-            Some(expr) => crate::bitaccess::eval_constexpr(expr)?.to_u64(),
-            None => Some(default),
+    fn clock_count(&mut self, expr: &Option<Expression>, default: u64) -> Option<ClockCount<Expr>> {
+        let Some(expr) = expr else {
+            return Some(ClockCount::Static(default));
         };
+        if let Some(value) = crate::bitaccess::eval_constexpr(expr).and_then(|v| v.to_u64()) {
+            return Some(ClockCount::Static(value));
+        }
+        if self.mode != Mode::Rtl {
+            return None;
+        }
+        let value = self.with_calls(|adapter, effects| adapter.value(expr, None, Some(effects)))?;
+        self.settle_before_read(&value);
+        Some(ClockCount::Dynamic(value))
+    }
+
+    fn wait(&mut self, call: &TbMethodCall) -> Option<()> {
         let (name, cycles, period, release) = match &call.method {
             TbMethod::ClockNext { count: n, period } => {
                 let period = match period {
                     Some(expr) => crate::bitaccess::eval_constexpr(expr)?.to_u64()?,
                     None => *self.periods.get(&call.inst).unwrap_or(&2),
                 };
-                if self.mode == Mode::Rtl
-                    && let Some(expr) = n
-                    && count(n, 1).is_none()
-                {
-                    let count = self
+                (call.inst, self.clock_count(n, 1)?, period, None)
+            }
+            TbMethod::ClockStart { max_cycles, period } if self.mode == Mode::Rtl => {
+                let period = match period {
+                    Some(expr) => crate::bitaccess::eval_constexpr(expr)?.to_u64()?,
+                    None => *self.periods.get(&call.inst).unwrap_or(&2),
+                };
+                let limit = if let Some(expr) = max_cycles {
+                    let value = self
                         .with_calls(|adapter, effects| adapter.value(expr, None, Some(effects)))?;
-                    self.settle_before_read(&count);
-                    self.actions.push(Action::Testbench(Request::DynamicNext {
-                        clock: *self.signals.get(&call.inst)?,
-                        period: period.max(2),
-                        count,
-                    }));
-                    return Some(());
-                }
-                (call.inst, count(n, 1)?, period, None)
+                    self.settle_before_read(&value);
+                    Some(value)
+                } else {
+                    None
+                };
+                self.actions.push(Action::Testbench(Request::Start {
+                    name: veryl_parser::resource_table::get_str_value(call.inst)?,
+                    clock: *self.signals.get(&call.inst)?,
+                    limit,
+                    period: period.max(2),
+                }));
+                return Some(());
             }
             TbMethod::ResetAssert { clock, duration } => {
                 let signal = *self.signals.get(&call.inst)?;
@@ -894,7 +917,7 @@ impl Builder<'_> {
                     self.adapter.variables[signal].type_kind,
                     PortTypeKind::ResetAsyncLow | PortTypeKind::ResetSyncLow
                 );
-                let cycles = count(duration, 3)?.max(1);
+                let cycles = self.clock_count(duration, 3)?;
                 let period = *self.periods.get(clock).unwrap_or(&2);
                 if self.mode == Mode::Rtl {
                     self.actions.push(Action::Testbench(Request::Reset {
@@ -924,6 +947,14 @@ impl Builder<'_> {
             }));
             return Some(());
         }
+        let ClockCount::Static(cycles) = cycles else {
+            return None;
+        };
+        let cycles = if release.is_some() {
+            cycles.max(1)
+        } else {
+            cycles
+        };
         if cycles == 0 {
             return Some(());
         }
