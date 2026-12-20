@@ -76,11 +76,11 @@ fn fix(formula: &mut Term, projection: &Env, outcome: &Outcome) {
 // Remove infeasible items before drawing, so their probability is redistributed
 // among the others in proportion to their weights.
 fn choose_item(
-    formula: &mut Term,
+    formula: &Term,
     items: &Distribution,
     limits: &Limits,
     next: &mut impl FnMut() -> u64,
-) -> Result<(), String> {
+) -> Result<Option<Term>, String> {
     let mut eligible = Vec::new();
     let mut total = BigUint::ZERO;
     for (predicate, weight) in items {
@@ -90,11 +90,10 @@ fn choose_item(
         }
     }
     if eligible.is_empty() {
-        return Ok(()); // Membership itself decides UNSAT or an inactive guard.
+        return Ok(None); // Membership itself decides UNSAT or an inactive guard.
     }
     if eligible.len() == 1 {
-        *formula = and(formula.clone(), eligible[0].0.clone());
-        return Ok(());
+        return Ok(Some(eligible[0].0.clone()));
     }
     let bits = (&total - 1u8).bits() as usize;
     for _ in 0..128 {
@@ -105,13 +104,142 @@ fn choose_item(
         }
         for &(predicate, weight) in &eligible {
             if point < *weight {
-                *formula = and(formula.clone(), predicate.clone());
-                return Ok(());
+                return Ok(Some(predicate.clone()));
             }
             point -= weight;
         }
     }
     Err("distribution rank draw exhausted".into())
+}
+
+// A constraint foreach contributes a conjunction carried through a one-bit
+// value. Split it at the same boundaries as a list of separate constraints.
+fn conjuncts(formula: &Term) -> Vec<Term> {
+    let mut pending = vec![formula];
+    let mut seen = fxhash::FxHashSet::default();
+    let mut result = Vec::new();
+    while let Some(term) = pending.pop() {
+        if !seen.insert(std::rc::Rc::as_ptr(&term.0)) {
+            continue;
+        }
+        if term.0.op == "and" {
+            pending.extend(&term.0.args);
+        } else if term.0.op == "not"
+            && let [test] = term.0.args.as_slice()
+            && test.0.op == "="
+            && let [value, zero] = test.0.args.as_slice()
+            && value.0.op == "ite"
+            && let [condition, yes, no] = value.0.args.as_slice()
+            && zero == no
+            && *yes == bv(1, 1)
+            && *no == bv(1, 0)
+        {
+            pending.push(condition);
+        } else {
+            result.push(term.clone());
+        }
+    }
+    result
+}
+
+// A distribution on one element need not bit-blast every other element
+// for each item. Connect constraints and distributions by every variable
+// they read (including guards and hidden variables). Check each component
+// before drawing, then keep choices in source order and replay their joint
+// constraints in the ordinary uniform sampler.
+fn choose_items(
+    formula: &mut Term,
+    items: &[Distribution],
+    limits: &Limits,
+    next: &mut impl FnMut() -> u64,
+) -> Result<(), String> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    let clauses = conjuncts(formula);
+    // A selector fixed by an earlier solve-before stage or by a hard
+    // equality is a constant for these checks. Keep its pin in every
+    // component using it, without joining all the guarded elements.
+    let mut pinned = BTreeMap::new();
+    for clause in &clauses {
+        if clause.0.op == "="
+            && let [left, right] = clause.0.args.as_slice()
+        {
+            for (variable, value) in [(left, right), (right, left)] {
+                if let Some(name) = variable.0.op.strip_prefix('@')
+                    && value.0.args.is_empty()
+                    && !value.0.op.starts_with('@')
+                {
+                    pinned.insert(name, clause);
+                }
+            }
+        }
+    }
+    let support: Vec<_> = items
+        .iter()
+        .map(|dist| {
+            dist.iter()
+                .flat_map(|(item, _)| term_variables(item))
+                .collect()
+        })
+        .chain(clauses.iter().map(term_variables))
+        .collect();
+    let mut owners = BTreeMap::<_, Vec<_>>::new();
+    for (index, names) in support.iter().enumerate() {
+        for name in names {
+            if !pinned.contains_key(name.as_str()) {
+                owners.entry(name).or_default().push(index);
+            }
+        }
+    }
+    let mut components = Vec::new();
+    let mut part = vec![None; support.len()];
+    for root in 0..support.len() {
+        if part[root].is_some() {
+            continue;
+        }
+        let mut terms = Vec::new();
+        let mut pins = BTreeSet::new();
+        let mut pending = vec![root];
+        while let Some(index) = pending.pop() {
+            if part[index].is_some() {
+                continue;
+            }
+            part[index] = Some(components.len());
+            if index >= items.len() {
+                terms.push(clauses[index - items.len()].clone());
+            }
+            for name in &support[index] {
+                if let Some(&pin) = pinned.get(name.as_str()) {
+                    if pins.insert(name) {
+                        terms.push(pin.clone());
+                    }
+                } else if let Some(others) = owners.remove(name) {
+                    pending.extend(others);
+                }
+            }
+        }
+        components.push(conjunction(&terms));
+    }
+    if components.len() > 1 {
+        for component in &components {
+            if !feasible(component, limits)? {
+                return Ok(()); // The full formula is unsatisfiable.
+            }
+        }
+    }
+    let mut selected = Vec::new();
+    for (dist, component) in items.iter().zip(part) {
+        let local = &mut components[component.expect("every distribution has a component")];
+        if let Some(item) = choose_item(local, dist, limits, next)? {
+            *local = and(local.clone(), item.clone());
+            selected.push(item);
+        }
+    }
+    if !selected.is_empty() {
+        *formula = and(formula.clone(), conjunction(&selected));
+    }
+    Ok(())
 }
 
 /// Each operand of solve...before can denote a select. Give a select its own
@@ -345,9 +473,7 @@ pub(super) fn draw(
         }
     }
     for (index, (group, items)) in groups.iter().chain([projection]).zip(weighted).enumerate() {
-        for dist in items {
-            choose_item(&mut formula, &dist, limits, &mut next)?;
-        }
+        choose_items(&mut formula, &items, limits, &mut next)?;
         let sampler = cache.prepare(&formula, group, limits)?;
         let outcome = sampler.sample_with(&mut next);
         if outcome.verdict != Verdict::Sat || index == groups.len() {
@@ -647,6 +773,78 @@ mod tests {
         assert_eq!(groups.len(), 2);
         assert_eq!(groups[0], Env::from([("s".into(), s)]));
         assert_eq!(groups[1].values().next(), Some(&selected));
+    }
+
+    #[test]
+    fn weighted_elements_probe_their_own_domains() {
+        let access = var("access".into(), Sort::Bv(1));
+        let mut formula = eq(access.clone(), bv(1, 1));
+        let mut projection = Env::new();
+        let mut items = Vec::new();
+        for index in 0..16 {
+            let name = format!("delay{index}");
+            let value = var(name.clone(), Sort::Bv(32));
+            let member = |n| and(truth(access.clone()), eq(value.clone(), bv(32, n)));
+            let valid = node(Sort::Bool, "or", vec![member(0), member(1)]);
+            // A foreach contributes a tree of conjunctions wrapped as SV bits.
+            formula = truth(boolean(and(formula, valid)));
+            items.push(vec![(member(0), 1u8.into()), (member(1), 1u8.into())]);
+            projection.insert(name, value);
+        }
+        let mut words = (0..16u32).map(|i| u64::from(i & 1));
+        choose_items(
+            &mut formula,
+            &items,
+            &Limits {
+                max_variables: 256,
+                ..Limits::default()
+            },
+            &mut || words.next().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(words.len(), 0);
+        let sampler = UniformSampler::new(&formula, &projection, Limits::default()).unwrap();
+        assert_eq!(sampler.count(), &BigUint::from(1u8));
+        let outcome = sampler.model_at(&BigUint::ZERO).unwrap();
+        for index in 0..16 {
+            assert_eq!(
+                outcome.context_values[&format!("delay{index}")],
+                Scalar::Bv {
+                    width: 32,
+                    value: index & 1
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn weighted_draws_respect_hidden_dependencies_and_unrelated_conflicts() {
+        let [x, y, z, hidden] = ["x", "y", "z", "hidden"].map(|name| var(name.into(), Sort::Bv(2)));
+        let linked = and(eq(x.clone(), hidden.clone()), eq(y.clone(), hidden));
+        let fixed = eq(z.clone(), bv(2, 1));
+        let items = [x, z.clone(), y].map(|v| {
+            vec![
+                (eq(v.clone(), bv(2, 0)), 1u8.into()),
+                (eq(v, bv(2, 1)), 1u8.into()),
+            ]
+        });
+        let mut formula = and(linked, fixed);
+        let mut impossible = and(formula.clone(), eq(z, bv(2, 0)));
+        choose_items(&mut impossible, &items, &Limits::default(), &mut || {
+            panic!("unsatisfiable")
+        })
+        .unwrap();
+        let mut words = [1u64].into_iter();
+        choose_items(&mut formula, &items, &Limits::default(), &mut || {
+            words.next().unwrap()
+        })
+        .unwrap();
+        assert_eq!(words.len(), 0);
+        let result = solve_seeded(&formula, &Env::new(), Limits::default(), 0);
+        assert_eq!(result.verdict, Verdict::Sat);
+        for name in ["x", "y", "z", "hidden"] {
+            assert_eq!(result.assignments[name], Scalar::Bv { width: 2, value: 1 });
+        }
     }
 
     #[test]
