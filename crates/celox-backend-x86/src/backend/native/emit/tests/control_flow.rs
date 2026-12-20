@@ -75,6 +75,93 @@ fn traced_disassembly_labels_exact_basic_block_offsets() {
 }
 
 #[test]
+fn array_read_layout_keeps_the_write_edge_with_its_spill_block() {
+    for write_first in [false, true] {
+        let mut regs = VRegAllocator::new();
+        let cond = regs.alloc();
+        let index = regs.alloc();
+        let value = regs.alloc();
+        let data = regs.alloc();
+        let mut func = MFunction::new(regs, vec![SpillDesc::transient(); 4]);
+        let mut entry = MBlock::new(BlockId(0));
+        entry.push(MInst::Load {
+            dst: cond,
+            base: BaseReg::SimState,
+            offset: 0,
+            size: OpSize::S8,
+        });
+        entry.push(MInst::Load {
+            dst: index,
+            base: BaseReg::SimState,
+            offset: 1,
+            size: OpSize::S8,
+        });
+        entry.push(MInst::Branch {
+            cond,
+            true_bb: BlockId(2),
+            false_bb: BlockId(1),
+        });
+        let mut read = MBlock::new(BlockId(1));
+        read.push(MInst::LoadIndexed {
+            dst: value,
+            base: BaseReg::SimState,
+            offset: 8,
+            index,
+            scale: 1,
+            size: OpSize::S8,
+            alias_range: None,
+        });
+        read.push(MInst::Store {
+            src: value,
+            base: BaseReg::SimState,
+            offset: 2,
+            size: OpSize::S8,
+        });
+        read.push(MInst::Jump { target: BlockId(4) });
+        let mut edge = MBlock::new(BlockId(2));
+        edge.push(MInst::LoadImm {
+            dst: data,
+            value: 42,
+        });
+        edge.push(MInst::Jump { target: BlockId(3) });
+        let mut write = MBlock::new(BlockId(3));
+        write.push(MInst::StoreIndexed {
+            base: BaseReg::SimState,
+            offset: 8,
+            index,
+            src: data,
+            size: OpSize::S8,
+            alias_range: None,
+        });
+        write.push(MInst::Jump { target: BlockId(4) });
+        let mut done = MBlock::new(BlockId(4));
+        done.push(MInst::Return);
+        func.blocks = if write_first {
+            vec![entry, edge, write, read, done]
+        } else {
+            vec![entry, read, edge, write, done]
+        };
+        let ids = emission_block_order(&func)
+            .into_iter()
+            .map(|i| func.blocks[i].id.0)
+            .collect::<Vec<_>>();
+        assert_eq!(ids, [0, 1, 4, 2, 3]);
+        let allocation = crate::native::regalloc::run_regalloc(&mut func).unwrap();
+        let code = emit(&func, &allocation.assignment, allocation.spill_frame_size).unwrap();
+        let jit = JitCode::new(&code.code).unwrap();
+        for enable in [0, 1] {
+            let mut state = vec![0u8; (code.required_state_size as usize).max(16)];
+            state[0] = enable;
+            state[1] = 3;
+            state[11] = 17;
+            assert_eq!(unsafe { jit.call(&mut state) }, 0);
+            assert_eq!(state[2], if enable == 0 { 17 } else { 0 });
+            assert_eq!(state[11], if enable == 0 { 17 } else { 42 });
+        }
+    }
+}
+
+#[test]
 fn emission_layout_pulls_a_backedge_chain_next_to_its_latch() {
     let mut vregs = VRegAllocator::new();
     let outer_condition = vregs.alloc();
