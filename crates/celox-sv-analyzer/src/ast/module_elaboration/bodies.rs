@@ -315,6 +315,16 @@ impl ScopeElaboration<'_> {
             &mut self.comb_processes,
             &mut self.initial_processes,
         )?;
+        if only_classes.is_none() && !self.imported.declarations_only {
+            setup::lower(
+                syntax_tree,
+                session,
+                &self.packed_dimensions,
+                &self.ports,
+                &mut self.signals,
+                &mut self.initial_processes,
+            )?;
+        }
         // Every module of a design with assertion control tasks shares
         // their state; the subroutines of a package do not check it.
         if session.controls_assertions
