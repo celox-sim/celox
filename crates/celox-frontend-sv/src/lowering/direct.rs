@@ -976,6 +976,22 @@ pub(super) fn lower_with(
         if driver == Driver::Comb {
             stateful::mark_locals(&mut stmt, context.variables);
             stmt.visit(&mut |_| {}, &mut |i| plan.procedural_outputs.push(i));
+            // A procedure can drive both an array element and an unrelated
+            // port. Expose independent writes to the normal checks for partial
+            // drivers before inferring storage from a read of the same array.
+            if !context.rtl_random
+                && !context.signed_random
+                && !observable
+                && process.kind() == CombProcessKind::AlwaysComb
+                && aliases.is_empty()
+                && access::independent_procedure(&stmt)
+            {
+                match stmt {
+                    Stmt::Block(parts) => plan.comb.extend(parts),
+                    single => plan.comb.push(single),
+                }
+                continue;
+            }
         }
         let draws = context.rtl_random || context.signed_random;
         if draws || observable {

@@ -174,6 +174,58 @@ sv_backends! {
             assert_eq!(bits & BigUint::from(!unknown & 0x1f), BigUint::from(value), "{name}");
         }
     }
+
+    fn clocked_lane_drives_a_distinct_combinational_lane(sim) {
+        @setup {
+            let source = r#"module Top(input logic clk, d, output logic [1:0] q);
+                always_ff @(posedge clk) q[1] <= d;
+                always_comb q[0] = q[1];
+            endmodule"#;
+        }
+        @build Simulator::from_sv_sources(vec![(source, Path::new("lanes.sv"))], "Top").four_state(true);
+        let (clk, d, q) = (sim.event("clk"), sim.signal("d"), sim.signal("q"));
+        for bit in [1u8, 0, 1] {
+            sim.modify(|io| io.set(d, bit)).unwrap();
+            sim.tick(clk).unwrap();
+            assert_eq!(sim.get_four_state(q), ((bit * 3).into(), 0u8.into()));
+        }
+    }
+
+    fn generated_pipeline_settles_selected_ready_bits_before_sampling(sim) {
+        @setup {
+            let source = r#"
+                module Top(input logic clk, enable, valid_in, ready_in,
+                           output logic ready_out, valid_out);
+                    logic valid[4], ready[4];
+                    always_comb begin
+                        valid[0] = valid_in && enable;
+                        ready_out = enable ? ready[0] : ready_in;
+                    end
+                    always_comb begin
+                        valid_out = enable ? valid[3] : valid_in;
+                        ready[3] = ready_in && enable;
+                    end
+                    for (genvar i = 0; i < 3; ++i) begin : g
+                        always_ff @(posedge clk) if (ready[i]) valid[i+1] <= valid[i];
+                        always_comb ready[i] = ready[i+1] || !valid[i+1];
+                    end
+                endmodule"#;
+        }
+        @build Simulator::from_sv_sources(vec![(source, Path::new("pipeline.sv"))], "Top").four_state(true);
+        let (clk, enable) = (sim.event("clk"), sim.signal("enable"));
+        let (send, accept) = (sim.signal("valid_in"), sim.signal("ready_in"));
+        let (ready, valid) = (sim.signal("ready_out"), sim.signal("valid_out"));
+        sim.modify(|io| { io.set(enable, 1u8); io.set(send, 1u8); io.set(accept, 1u8); }).unwrap();
+        for _ in 0..3 {
+            sim.tick(clk).unwrap();
+        }
+        sim.modify(|io| io.set(accept, 0u8)).unwrap();
+        assert_eq!(sim.get_four_state(ready), (0u8.into(), 0u8.into()));
+        assert_eq!(sim.get_four_state(valid), (1u8.into(), 0u8.into()));
+        sim.modify(|io| { io.set(send, 0u8); io.set(accept, 1u8); }).unwrap();
+        assert_eq!(sim.get_four_state(ready), (1u8.into(), 0u8.into()));
+        assert_eq!(sim.get_four_state(valid), (1u8.into(), 0u8.into()));
+    }
 }
 
 /// A select past a four-state variable whose bits the block already knows
