@@ -1,39 +1,27 @@
-//! Tiered execution backend: interpret first, promote to compiled code.
+//! Tiered execution and promotion at scheduler boundaries.
 //!
-//! [`TieredBackend`] starts every simulation on the Tier-0 interpreter so
-//! execution begins the moment the state layout is finalized, hiding the
-//! code-generation latency behind the first simulated steps. A worker thread
-//! compiles the program for the host's default compiled tier in the
-//! background — the direct native backend where available (matching
-//! [`crate::DefaultBackend`]'s selection), Cranelift otherwise — and the next
-//! scheduler safe point after completion adopts the compiled code, moving the
-//! live memory image across without any translation because both tiers run
-//! against the same finalized layout.
+//! A standalone SystemVerilog run can replace the whole simulation. It
+//! starts on a direct plan, then compiles the same specialized instances
+//! with the native scheduler in the background. The compiler links the
+//! two layouts by declaration and continuation IDs. Once the current time
+//! slot and its output are drained, the runner installs the native image
+//! with the live state and outstanding work. Only the runner owns the
+//! handles that refer to the old layout.
 //!
-//! With whole-program promotion on x86-64, a baseline native image is prepared
-//! first, followed by an optimizing image which replaces it at a safe point.
-//! Single-edge derived kernels are compiled only after a host requests them;
-//! coincident-edge hosts can adopt an optimized core without those kernels.
-//! Every image uses the same live state and event buffers. The interpreter
-//! remains the permanent fallback whenever baseline compilation fails, and
-//! [`TierPromotion::Never`] skips background compilation entirely so the
-//! simulation stays interpreted without paying for a worker thread.
-//! [`TierPromotion::AfterSteps`] keeps compiling eagerly but delays adoption
-//! until the interpreter has executed a minimum number of evaluation steps,
-//! protecting short simulations from the promotion cost.
+//! A host that keeps signal handles uses a single layout. The interpreter
+//! can execute hot entries on its live image while more code compiles.
+//! These entries contribute to `hotspot_stats`. The `is_compiled` query
+//! records promotion of the entire image.
 //!
-//! By default, eligible single-lane x86-64 and AArch64 builds start on the
-//! direct interpreter. After warmup a worker compiles the time loop and
-//! its kernels together where possible. Individual hot entries can also
-//! run on the live interpreter image.
-//! Its independently published entries are reported by `hotspot_stats`; they
-//! do not change the whole-image meaning of `is_compiled`.
-//!
-//! Adoption never moves the live memory image: tiered builds reserve arena
-//! headroom up front and grow within that allocation, so views handed out
-//! before promotion (for example zero-copy host buffers) stay valid. If a
-//! compiled image would exceed the reserved arena, adoption is declined and
-//! the reason is reported through [`TieredBackend::promotion_error`].
+//! For an already scheduled design, the interpreter and the compiled
+//! tier share an arena. It reserves space up front so existing host views
+//! remain valid, including zero-copy buffers. On x86-64 a baseline image
+//! can run while the optimizing compiler prepares its replacement.
+//! Single-edge derived kernels are compiled when requested by the host.
+//! [`TierPromotion::AfterSteps`] delays installation until the minimum
+//! number of evaluations. [`TierPromotion::Never`] skips the worker.
+//! [`TieredBackend::promotion_error`] reports compilation or installation
+//! errors while the original execution state is still intact.
 //!
 //! Background compilation is cooperatively cancellable on the native tier:
 //! dropping the backend (or calling
@@ -72,6 +60,8 @@ use crate::{
 };
 
 mod compiled;
+#[cfg(hotspot_jit)]
+pub(crate) mod promotion;
 mod sim_backend;
 pub(crate) use compiled::*;
 
@@ -145,6 +135,16 @@ enum Promotion {
     /// Background compilation still running; the receiver yields exactly one
     /// result when it finishes.
     Pending(mpsc::Receiver<Result<CompiledCode, SimulatorError>>),
+    /// The runner published a direct plan. Its whole-design compiler
+    /// can only install its result between time slots.
+    #[cfg(hotspot_jit)]
+    Staging(Box<promotion::Worker>),
+    #[cfg(hotspot_jit)]
+    NativeRun {
+        after_slots: u64,
+        compile: Duration,
+        transfer: Duration,
+    },
     /// Compilation failed permanently; remain on the interpreter forever.
     Failed(SimulatorError),
     /// [`TierPromotion::Never`] — no worker was ever spawned and the
@@ -847,7 +847,7 @@ impl TieredBackend {
             let (sender, receiver) = mpsc::channel();
             let background_laid_out = laid_out.clone();
             let background_options = options.clone();
-            match std::thread::Builder::new()
+            match celox_frontend_core::tasks::compiler_thread()
                 .name("celox-jit-compile".to_string())
                 .spawn(move || {
                     #[cfg(target_os = "linux")]
@@ -1025,7 +1025,7 @@ impl TieredBackend {
         let worker_baseline_options = baseline_options.clone();
         // A failed spawn keeps the interpreter as the permanent tier with the
         // reason recorded, matching the single-stage background-failure policy.
-        let (promotion, compiler_worker) = match std::thread::Builder::new()
+        let (promotion, compiler_worker) = match celox_frontend_core::tasks::compiler_thread()
             .name("celox-jit-compile".to_string())
             .spawn(move || {
                 #[cfg(target_os = "linux")]
@@ -1213,8 +1213,20 @@ impl TieredBackend {
             crate::TierPromotion::Always | crate::TierPromotion::AfterSteps(0)
         ) && interp.can_prepare_direct_entries();
         #[cfg_attr(not(target_arch = "x86_64"), allow(unused_mut))]
-        let mut backend = Self {
-            phase: Phase::Interpreting(Some(Box::new(interp))),
+        let mut backend =
+            Self::direct_phase(Phase::Interpreting(Some(Box::new(interp))), events, options);
+        backend.deferred_hotspots = (!disabled).then(|| (Box::new(options.clone()), runtime));
+        #[cfg(target_arch = "x86_64")]
+        if prepare {
+            backend.start_deferred_hotspots();
+        }
+        backend
+    }
+
+    #[cfg(hotspot_jit)]
+    fn direct_phase(phase: Phase, events: Vec<TieredEventRef>, options: &SimulatorOptions) -> Self {
+        Self {
+            phase,
             promotion: Promotion::Disabled,
             events,
             cancel: CompileCancel::new(),
@@ -1238,13 +1250,8 @@ impl TieredBackend {
             ticks: None,
             promoted_hotspot_stats: None,
             design_profile: DesignProfile::default(),
-            deferred_hotspots: (!disabled).then(|| (Box::new(options.clone()), runtime)),
-        };
-        #[cfg(target_arch = "x86_64")]
-        if prepare {
-            backend.start_deferred_hotspots();
+            deferred_hotspots: None,
         }
-        backend
     }
 
     #[cfg(hotspot_jit)]
@@ -1299,6 +1306,10 @@ impl TieredBackend {
             },
             promotion: match &self.promotion {
                 Promotion::Pending(_) => TieredPromotionStatus::Pending,
+                #[cfg(hotspot_jit)]
+                Promotion::Staging(_) => TieredPromotionStatus::Pending,
+                #[cfg(hotspot_jit)]
+                Promotion::NativeRun { .. } => TieredPromotionStatus::Promoted,
                 Promotion::Failed(_) => TieredPromotionStatus::Failed,
                 Promotion::Disabled => TieredPromotionStatus::Disabled,
                 Promotion::Promoted => TieredPromotionStatus::Promoted,
@@ -1390,7 +1401,7 @@ impl TieredBackend {
         };
         #[cfg(not(hotspot_jit))]
         let hotspot_cancelled = false;
-        let promotion_pending = matches!(self.promotion, Promotion::Pending(_));
+        let promotion_pending = self.execution_stats().promotion == TieredPromotionStatus::Pending;
         let upgrade_pending = self.upgrade_receiver.take().is_some();
         self.cancel.cancel();
         self.derived_compile_request = None;

@@ -53,7 +53,8 @@ pub(super) struct ExecutionArgs {
     #[arg(long, value_enum)]
     backend: Option<Backend>,
     /// Auto starts directly on eligible single-thread x86-64 and AArch64
-    /// designs, then compiles the time loop and hot entries in the background.
+    /// designs. Standalone SystemVerilog runs switch to the native scheduler
+    /// after background compilation. Use direct to keep the direct layout.
     #[arg(
         long,
         value_enum,
@@ -143,6 +144,11 @@ enum JitMode {
 }
 
 impl ExecutionArgs {
+    #[cfg(hotspot_jit)]
+    pub(super) fn automatic_jit(&self) -> bool {
+        self.jit == JitMode::Auto && !self.hotspot_jit
+    }
+
     pub(super) fn direct_jit(&self) -> bool {
         !self.hotspot_jit && matches!(self.jit, JitMode::Auto | JitMode::Direct)
     }

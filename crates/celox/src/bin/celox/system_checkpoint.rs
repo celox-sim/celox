@@ -3,8 +3,44 @@ use celox::{SimBackend, Simulation};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+/// The stable and working homes are different before and after the
+/// standalone scheduler switch. Other backends and existing files use
+/// the original fixed-layout path.
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum Layout {
+    Direct,
+    Native,
+}
+
+pub(super) type LayoutQuery<B> = fn(&Simulation<B>) -> Layout;
+
+#[cfg(hotspot_jit)]
+pub(super) fn identify(simulation: &Simulation<celox::TieredBackend>) -> Layout {
+    if simulation.native_run_timing().is_some() {
+        Layout::Native
+    } else {
+        Layout::Direct
+    }
+}
+
+#[cfg(hotspot_jit)]
+pub(super) fn prepare(
+    simulation: &mut Simulation<celox::TieredBackend>,
+    state: &CliCheckpoint,
+) -> Result<(), String> {
+    if state.layout == Some(Layout::Native) {
+        simulation
+            .prepare_native_restore()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 #[derive(Serialize, Deserialize)]
-struct CliCheckpoint {
+pub(super) struct CliCheckpoint {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) layout: Option<Layout>,
     format: String,
     checksum: String,
     time: u64,
@@ -16,9 +52,10 @@ struct CliCheckpoint {
 
 pub(super) fn capture<B: SimBackend>(
     simulation: &Simulation<B>,
-    saves: &crate::StateSaves,
+    saves: &crate::StateSaves<B>,
 ) -> Result<Vec<u8>, String> {
     let mut state = CliCheckpoint {
+        layout: saves.identify.map(|query| query(simulation)),
         format: "celox-cli-checkpoint/v4".into(),
         checksum: String::new(),
         time: simulation.time(),
@@ -39,10 +76,15 @@ pub(super) fn capture<B: SimBackend>(
     serde_json::to_vec(&state).map_err(|error| error.to_string())
 }
 
-pub(super) fn restore<B: SimBackend>(
+#[cfg(test)]
+fn restore<B: SimBackend>(
     simulation: &mut Simulation<B>,
     path: &Path,
 ) -> Result<crate::SavedStateSaves, String> {
+    install(simulation, read(path)?)
+}
+
+pub(super) fn read(path: &Path) -> Result<CliCheckpoint, String> {
     let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
     let mut state: CliCheckpoint =
         serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
@@ -54,6 +96,13 @@ pub(super) fn restore<B: SimBackend>(
     if state.format != "celox-cli-checkpoint/v4" {
         return Err("incompatible CLI checkpoint".into());
     }
+    Ok(state)
+}
+
+pub(super) fn install<B: SimBackend>(
+    simulation: &mut Simulation<B>,
+    state: CliCheckpoint,
+) -> Result<crate::SavedStateSaves, String> {
     // Safety: --restore-checkpoint, like --native-image, explicitly loads a
     // trusted artifact produced by this application. Never use it on untrusted data.
     let core = unsafe { simulation.checkpoint_from_bytes(&state.core) }
@@ -106,6 +155,156 @@ pub(super) fn restore<B: SimBackend>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(hotspot_jit)]
+    #[test]
+    fn pending_cycle_saves_follow_the_clock_into_native_execution() {
+        let source = r#"module Top(output int count, output bit clk);
+            timeunit 1ns; timeprecision 1ns;
+            always #1 clk = !clk;
+            always @(posedge clk) count <= count + 1;
+            initial begin #14; $finish; end
+        endmodule"#;
+        let dir = tempfile::tempdir().unwrap();
+        let mut sim = Simulation::from_sv_sources(vec![(source, Path::new("clock.sv"))], "Top")
+            .file_system(|| Box::<crate::checkpoint_fs::CheckpointFs>::default())
+            .hotspot_jit(true)
+            .direct_jit(true)
+            .build_tiered_run()
+            .unwrap();
+        let args = crate::SaveStateArgs {
+            save_state_on: Some("clk".into()),
+            save_state_at: vec![2, 6],
+            save_state_at_time: vec![4, 12],
+            save_state_dir: Some(dir.path().into()),
+            ..Default::default()
+        };
+        let mut saves = crate::StateSaves::new(&sim, "Top", &args, None).unwrap();
+        saves.identify = Some(identify);
+        sim.prepare_native_run().unwrap();
+        crate::simulate_sv_with_budget(
+            &mut sim,
+            32,
+            saves,
+            &mut Vec::new(),
+            false,
+            crate::runner::Backend::Tiered,
+            |sim, slots, handles| {
+                if sim.time() < 5 {
+                    return Ok(1);
+                }
+                sim.native_run_budget(slots, handles)
+            },
+        )
+        .unwrap();
+        // The completed slots include time zero.
+        assert_eq!(sim.native_run_timing().unwrap().0, 6);
+        for (file, time, count) in [
+            ("clk-2.state", 3, 2u32),
+            ("time-4.state", 4, 2),
+            ("clk-6.state", 11, 6),
+            ("time-12.state", 12, 6),
+        ] {
+            let file = dir.path().join(file);
+            let saved = celox::StateFile::read_from(std::fs::File::open(&file).unwrap()).unwrap();
+            assert_eq!(saved.schedule.unwrap().time, time, "{file:?}");
+            let counter = saved
+                .objects
+                .iter()
+                .find(|o| o.path == "count" || o.path == "Top.count")
+                .unwrap();
+            assert_eq!(counter.value, count.to_le_bytes(), "{file:?}");
+        }
+        assert_eq!(sim.get(sim.signal("count")), 7u8.into());
+    }
+
+    #[cfg(hotspot_jit)]
+    #[test]
+    fn checkpoint_restores_the_active_layout_and_continues_once() {
+        let source = r#"module Top(output int value);
+            timeunit 1ns; timeprecision 1ns;
+            initial begin
+                value = 5;
+                #2; value += 11;
+                #6; value *= 3;
+            end
+            always #3 value++;
+        endmodule"#;
+        let build = |trace: Option<&Path>| {
+            let builder =
+                Simulation::from_sv_sources(vec![(source, Path::new("tiered.sv"))], "Top")
+                    .defer_initialization(trace.is_some())
+                    .file_system(|| Box::<crate::checkpoint_fs::CheckpointFs>::default())
+                    .hotspot_jit(true)
+                    .direct_jit(true);
+            match trace {
+                Some(path) if path.extension().is_some_and(|ext| ext == "fst") => builder.fst(path),
+                Some(path) => builder.vcd(path),
+                None => builder,
+            }
+            .build_tiered_run()
+            .unwrap()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tiered.checkpoint");
+        for (layout, format) in [
+            (Layout::Direct, "vcd"),
+            (Layout::Native, "vcd"),
+            (Layout::Native, "fst"),
+        ] {
+            let mut original = build(None);
+            original.run_until(4).unwrap();
+            if layout == Layout::Native {
+                original.prepare_native_run().unwrap();
+                original.native_run_budget(2, &mut []).unwrap();
+            }
+            assert!(identify(&original) == layout);
+            let saves = crate::StateSaves {
+                identify: Some(identify),
+                ..Default::default()
+            };
+            let saved = capture(&original, &saves).unwrap();
+            std::fs::write(&path, &saved).unwrap();
+            let state = read(&path).unwrap();
+            assert!(state.layout == Some(layout));
+            let trace = dir.path().join(format!("resumed.{format}"));
+            let mut restored = build(Some(&trace));
+            prepare(&mut restored, &state).unwrap();
+            install(&mut restored, state).unwrap();
+            assert!(identify(&restored) == layout);
+            assert_eq!(restored.time(), original.time());
+            assert_eq!(restored.next_event_time(), original.next_event_time());
+            if layout == Layout::Direct {
+                restored.prepare_native_run().unwrap();
+                restored.native_run_budget(2, &mut []).unwrap();
+            }
+            assert!(identify(&restored) == Layout::Native);
+            for time in [5, 6, 8, 10, 16] {
+                original.run_until(time).unwrap();
+                restored.run_until(time).unwrap();
+                assert_eq!(
+                    restored.get(restored.signal("value")),
+                    original.get(original.signal("value"))
+                );
+            }
+            // A host writer is configured before restoring a checkpoint.
+            // Both the header and post-restore samples must survive.
+            restored.finish_outputs().unwrap();
+            drop(restored);
+            let wave = wellen::simple::read(&trace).unwrap();
+            for tick in [6, 8, 9, 12, 15] {
+                assert!(
+                    wave.time_table().contains(&tick),
+                    "{format} {:?}",
+                    wave.time_table()
+                );
+            }
+            let mut altered: CliCheckpoint = serde_json::from_slice(&saved).unwrap();
+            altered.layout = None;
+            std::fs::write(&path, serde_json::to_vec(&altered).unwrap()).unwrap();
+            assert!(matches!(read(&path), Err(error) if error.contains("checksum")));
+        }
+    }
+
     #[test]
     fn system_checkpoint_restores_file_effects_with_a_fresh_core() {
         let dir = tempfile::tempdir().unwrap();
