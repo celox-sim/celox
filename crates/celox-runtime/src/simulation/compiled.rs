@@ -298,6 +298,52 @@ impl<B: SimBackend> SimulationState<B> {
         }
     }
 
+    // The planner only admits single-activation roots with exclusive
+    // scratch. Keep the same checkpoint frames the reference loop uses,
+    // moving them once per run instead of once per process wakeup.
+    fn compiled_root(&self, process: usize) -> bool {
+        self.model
+            .scheduler
+            .as_ref()
+            .is_some_and(|scheduler| scheduler.ordinals.get(process).is_some_and(Option::is_some))
+            && self
+                .process_state
+                .activations
+                .get(process)
+                .is_none_or(|root| root.live)
+    }
+
+    fn restore_compiled_roots(&mut self, backend: &mut B) {
+        for i in 0..self.frame_kernels.len() {
+            let process = self.frame_kernels[i];
+            if self.compiled_root(process) {
+                self.restore_activation(backend, process);
+            }
+        }
+    }
+
+    fn save_compiled_roots(&mut self, backend: &B) {
+        use celox_design::ProcessStatus;
+        // The heap and observers can see the frame even when the next
+        // run keeps its event queues in the native slots.
+        for i in 0..self.frame_kernels.len() {
+            let process = self.frame_kernels[i];
+            if !self.compiled_root(process) {
+                continue;
+            }
+            self.save_activation(backend, process);
+            let slots = &self.model.processes[process];
+            let status = ProcessStatus::from_code(backend.get_as(slots.status));
+            self.process_state.activations[process].control.level_wait =
+                matches!(status, Some(ProcessStatus::Wait | ProcessStatus::Pending))
+                    && backend.get_as::<u64>(slots.delay) & celox_design::PROCESS_LEVEL_WAIT != 0;
+            if status == Some(ProcessStatus::Done) {
+                self.end_activation(process);
+                self.retire_activation(process);
+            }
+        }
+    }
+
     fn run_compiled_slots<E>(
         &mut self,
         executor: &mut E,
@@ -349,6 +395,9 @@ impl<B: SimBackend> SimulationState<B> {
             }
         }
         executor.set_compiled_host_budgets(self.round_budget, self.return_budget);
+        if self.native.is_none() {
+            self.restore_compiled_roots(executor.backend_mut());
+        }
         let scheduler = scheduler_refs(&self.model.scheduler)?;
         let native_regions = executor.compiled_region_queues();
         let backend = executor.backend_mut();
@@ -386,6 +435,7 @@ impl<B: SimBackend> SimulationState<B> {
         let unit = scheduler.unit;
         self.stats.compiled_runs = self.stats.compiled_runs.saturating_add(1);
         let result = executor.run_process(unit);
+        self.save_compiled_roots(executor.backend());
         if executor.has_compiled_nbas() {
             self.process_state
                 .nba_queue

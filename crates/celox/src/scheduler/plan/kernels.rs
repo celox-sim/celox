@@ -53,25 +53,30 @@ impl PlanBuilder<'_, '_> {
             .filter(|(_, (slots, unit))| returns_status(unit, slots.status, ProcessStatus::Yield))
             .map(|(index, _)| index)
             .collect();
-        let service_processes: HashSet<usize> =
-            model
-                .processes
-                .iter()
-                .enumerate()
-                .filter(|(index, process)| {
-                    service_function.is_some()
-                        && (!process.host_requests.is_empty()
-                            || yielding.contains(index)
-                            || nba_processes.contains(index))
-                        && process.host_requests.iter().all(|site| {
-                            crate::simulator::native_io::supported(site)
-                                && site.args.iter().chain(&site.results).all(|arg| {
+        let service_processes: HashSet<usize> = model
+            .processes
+            .iter()
+            .enumerate()
+            .filter(|(index, process)| {
+                service_function.is_some()
+                    && (!process.host_requests.is_empty()
+                        || yielding.contains(index)
+                        || nba_processes.contains(index))
+                    && process.host_requests.iter().all(|site| {
+                        crate::simulator::native_io::supported(site)
+                            && site.args.iter().chain(&site.results).enumerate().all(
+                                |(position, arg)| {
                                     !program.layout().unpacked_arrays.contains_key(&arg.id)
-                                })
-                        })
-                })
-                .map(|(index, _)| index)
-                .collect();
+                                        || matches!(
+                                            (site.kind, site.operation, position),
+                                            (celox_design::HostRequestKind::FileIo, 4 | 5, 1)
+                                        )
+                                },
+                            )
+                    })
+            })
+            .map(|(index, _)| index)
+            .collect();
         self.found.nba_processes = nba_processes;
         self.found.yielding = yielding;
         self.found.service_processes = service_processes;
@@ -94,6 +99,7 @@ impl PlanBuilder<'_, '_> {
         let rtl_units = || rtl_units_of(sir);
         let mut kernels: Vec<Option<Kernel>> = Vec::with_capacity(schema.processes.len());
         let mut fallback = Vec::with_capacity(schema.processes.len());
+        let shared_frames = shared_process_frames(&schema.process_frames, storage);
         // Kernels that only delay first: the signals they write are those a
         // waiting kernel's edge may be on.
         for (index, slots) in schema.processes.iter().enumerate() {
@@ -107,7 +113,18 @@ impl PlanBuilder<'_, '_> {
                 Some("a declaration initializer")
             } else if slots.kind == celox_design::ProcessKind::Final {
                 Some("a final procedure")
-            } else if process.frame.is_some() {
+            } else if process.frame.as_ref().is_some_and(|frame| {
+                // A synchronous service can need checkpointed arguments
+                // without creating a second activation. Keep one root's
+                // private slots resident only when they belong exclusively
+                // to it, no wait needs a private probe and every exit is a
+                // normal scheduler status (in particular, no fork or arm).
+                shared_frames[index]
+                    || !frame.locals.is_empty()
+                    || !frame.event_probes.is_empty()
+                    || !service_processes.contains(&index)
+                    || !statuses_only(unit, slots.status, &MIXED_STATUSES)
+            }) {
                 Some("the process has dynamic activation frames")
             } else if slots.call_top.is_some() {
                 // The runtime keeps the frames of a call it suspended inside.
