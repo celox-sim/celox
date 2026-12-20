@@ -1257,6 +1257,21 @@ fn systemverilog_extensions_warn_by_default_and_error_in_strict_mode() {
             1,
         ),
         (
+            "initial_random_seed_query",
+            r#"package Test;
+                class Report;
+                    function string show();
+                        return $sformatf("seed=%0d", $get_initial_random_seed);
+                    endfunction
+                endclass
+             endpackage
+             module Top;
+                import Test::*;
+                initial $display("%0d", $get_initial_random_seed());
+             endmodule"#,
+            2,
+        ),
+        (
             "psprintf_alias",
             "`define FORMAT $psprintf
              package Formats;

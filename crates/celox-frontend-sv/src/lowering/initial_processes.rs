@@ -5,7 +5,7 @@ use super::*;
 pub(super) use celox_frontend_core::direct::{URANDOM_INCREMENT, URANDOM_MULTIPLIER};
 
 /// The seed of a process of the analysis, which calls nothing random.
-pub(super) const UNSEEDED_PROCESS: u32 = 0x4d59_5df4;
+pub(super) const UNSEEDED_PROCESS: u32 = sv::system_functions::INITIAL_RANDOM_SEED;
 
 /// Process kind and index identify a thread without merging the lowering paths.
 /// Each instance owns an initialization RNG seeded with the same default
@@ -36,7 +36,7 @@ pub(super) fn process_random_seeds(module: &sv::ir::Module) -> HashMap<(u8, usiz
         )
         .collect();
     processes.sort_by_key(|&(order, kind, i)| (order, kind, i));
-    let mut state = UNSEEDED_PROCESS;
+    let mut state = sv::system_functions::INITIAL_RANDOM_SEED;
     processes
         .into_iter()
         .map(|(_, kind, index)| {
