@@ -2080,14 +2080,18 @@ fn scope_randomize_with(
     // they hold.
     let mut input_types = Vec::new();
     let mut input_values = Vec::new();
+    // A scope randomization call reads the same caller expressions as an
+    // inline class constraint, except that only the selected variables
+    // (including their this/super aliases) are random (18.12).
+    let selected = inputs.keys().cloned().collect::<HashSet<_>>();
     caller_inputs(
         tree,
         session,
         native,
         dimensions,
         constraint_ids,
-        &|_| false,
-        None,
+        &|name| selected.contains(name),
+        &|_, _| false,
         true,
         None,
         &|_| false,
@@ -2125,6 +2129,7 @@ fn scope_randomize_with(
                 session,
                 &[],
                 &classes::constraints::Names {
+                    dimensions,
                     lineage: &[],
                     scopes: &[],
                     aggregates: &[],
@@ -2179,7 +2184,7 @@ fn caller_inputs(
     dimensions: &PackedDimensions,
     constraint_ids: &[ExprId],
     owned: &dyn Fn(&str) -> bool,
-    fixed: Option<&dyn Fn(&str, bool) -> bool>,
+    fixed: &dyn Fn(&str, bool) -> bool,
     this_is_caller: bool,
     receiver: Option<&str>,
     is_receiver: &dyn Fn(ExprId) -> bool,
@@ -2197,9 +2202,7 @@ fn caller_inputs(
     // reads: its variables and constants, and the members of the class of
     // its method.
     let caller_class = match scope_class(dimensions) {
-        Some(scope) if fixed.is_some() && !classes::builtin(&scope) => {
-            Some(class(tree, session, dimensions, &scope)?)
-        }
+        Some(scope) if !classes::builtin(&scope) => Some(class(tree, session, dimensions, &scope)?),
         _ => None,
     };
     let declared = |name: &str| {
@@ -2217,7 +2220,6 @@ fn caller_inputs(
         // Whether a subexpression is one of state the caller reads, or of
         // state only the object's methods read by its names.
         let kind = |id: ExprId| {
-            let fixed = fixed?;
             let reads = |fixed: &dyn Fn(&str, bool) -> bool| {
                 caller_reads(
                     id,
@@ -2268,9 +2270,7 @@ fn caller_inputs(
             // `req.rw`, `memory[rsp.addr]` or `h.size()`: the call supplies
             // it (18.7).
             ExprKind::Member { .. } | ExprKind::Select { .. } | ExprKind::Call { .. }
-                if fixed.is_some_and(|fixed| {
-                    caller_expression(id, native, &loops, owned, fixed, &declared, is_receiver)
-                }) =>
+                if caller_expression(id, native, &loops, owned, fixed, &declared, is_receiver) =>
             {
                 Some((
                     classes::constraints::expression_key(id, native),
@@ -2285,9 +2285,7 @@ fn caller_inputs(
                 operator,
                 right,
             } if matches!(operator.as_str(), "==" | "!=" | "===" | "!==")
-                && fixed.is_some_and(|fixed| {
-                    caller_expression(id, native, &loops, owned, fixed, &declared, is_receiver)
-                })
+                && caller_expression(id, native, &loops, owned, fixed, &declared, is_receiver)
                 && [*left, *right].into_iter().any(|operand| {
                     matches!(
                         &native.expression(ungroup(operand, native)).kind,
@@ -2340,7 +2338,9 @@ fn caller_inputs(
                     array,
                 ))
             }
-            ExprKind::Group(id) | ExprKind::Unary { expression: id, .. } => {
+            ExprKind::Group(id)
+            | ExprKind::Unary { expression: id, .. }
+            | ExprKind::Cast { expression: id, .. } => {
                 pending.push((*id, loops));
                 None
             }
@@ -2464,7 +2464,6 @@ fn caller_inputs(
             | ExprKind::ArrayMethodWith { .. }
             | ExprKind::RandomizeWith { .. }
             | ExprKind::Parameterized { .. }
-            | ExprKind::Cast { .. }
             | ExprKind::Concatenation(_)
             | ExprKind::Replication { .. }
             | ExprKind::Pattern { .. }
@@ -2755,7 +2754,7 @@ pub(super) fn randomize_with(
         dimensions,
         constraint_ids,
         &owned,
-        Some(&fixed),
+        &fixed,
         false,
         receiver_name.as_deref(),
         &is_receiver,
@@ -2780,6 +2779,7 @@ pub(super) fn randomize_with(
                 session,
                 &class.properties,
                 &classes::constraints::Names {
+                    dimensions,
                     lineage: &class.lineage,
                     scopes: &scopes,
                     aggregates: &class.aggregates,

@@ -689,6 +689,7 @@ mod tests {
         let choice = DistChoice {
             predicate: Expr::Literal(1, 1),
             weight: 1u8.into(),
+            state: None,
         };
         let program = Program {
             fields: vec![field(0, 1)],

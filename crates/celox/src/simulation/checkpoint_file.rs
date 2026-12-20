@@ -30,7 +30,9 @@ const MAGIC: &[u8; 8] = b"CELOXCP1";
 // Version 19 records event observers, mixed waits, and writes preceding queued triggers.
 // Version 20 keeps the sampled subscript of queued string character writes.
 // Version 21 keeps the identities of queue elements with live references.
-const VERSION: u32 = 21;
+// Version 22 stores the new constraint expression tags, distribution
+// operands and array layouts of registered randomization programs.
+const VERSION: u32 = 22;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CheckpointFileError {

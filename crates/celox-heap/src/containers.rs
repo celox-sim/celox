@@ -212,6 +212,9 @@ pub const fn parameter(
         | (object_key as u64) << 46
 }
 
+/// Flag for a two-state value in [`parameter`].
+pub const TWO_STATE: u64 = 1 << 7;
+
 #[derive(Clone, Copy)]
 pub(crate) struct Layout(pub(crate) u64);
 impl Layout {
@@ -219,7 +222,7 @@ impl Layout {
         (self.0 & 127) as u32
     }
     pub(crate) fn two_state(self) -> bool {
-        self.0 & 128 != 0
+        self.0 & TWO_STATE != 0
     }
     /// Whether the elements are string handles.
     pub(crate) fn string_elements(self) -> bool {
@@ -714,12 +717,19 @@ impl Heap {
 
     /// The value of element `index` of sequence `handle`.
     pub(crate) fn sequence_element(&self, handle: Handle, index: usize) -> Option<u64> {
+        self.sequence_planes(handle, index).map(|(value, _)| value)
+    }
+
+    /// Both planes of a stored element, for four-state constraint operands.
+    pub(crate) fn sequence_planes(&self, handle: Handle, index: usize) -> Option<(u64, u64)> {
         match self
             .container(handle)
             .as_deref()
             .map(|container| &container.contents)
         {
-            Some(Contents::Sequence(elements)) => elements.get(index).map(|element| element.value),
+            Some(Contents::Sequence(elements)) => elements
+                .get(index)
+                .map(|element| (element.value, element.mask)),
             _ => None,
         }
     }

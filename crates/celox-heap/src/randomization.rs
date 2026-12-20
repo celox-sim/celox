@@ -56,6 +56,8 @@ pub enum Expr {
         condition: Option<Box<Expr>>,
     },
     Literal(u32, u64),
+    /// A four-state value after unrolling: width, bits and X/Z mask.
+    MaskedLiteral(u32, u64, u64),
     Field(usize),
     /// The class handle at this byte offset of the object, which no
     /// randomization changes: a guard compares it, such as with `null`
@@ -65,6 +67,9 @@ pub enum Expr {
     /// 7.5.2, 7.10.2.1): a solver variable while the array is random and a
     /// constraint names its size (18.4).
     Size(usize),
+    /// The elements of an array as a group in a solve-before order.
+    /// The size is a separate operand, solved before the elements (18.5.8).
+    OrderedElements(usize),
     /// `body` for each element of array `array` of the program, a state
     /// array whose elements are known when solving (IEEE 1800-2023
     /// 18.5.8.1): the conjunction of `body` for each, where
@@ -208,6 +213,24 @@ pub enum Expr {
         before: Vec<Expr>,
         after: Vec<Expr>,
     },
+    /// A member reached through an array of handles, or an element of
+    /// another object's array. The two subscripts can occur together in
+    /// `objects[i].child.values[j]`, where `through` contains `child`.
+    IndexedMember {
+        handle: u32,
+        index: Option<Box<Expr>>,
+        through: Vec<u32>,
+        member: u32,
+        element: Option<Box<Expr>>,
+        width: u32,
+        /// The scalar member stores complemented value and unknown planes.
+        /// Its class need not participate in this randomize call.
+        #[serde(default)]
+        four_state: bool,
+    },
+    /// A side-effect-free function of its arguments alone. Its fields are
+    /// argument variables, solved before this value participates (18.5.11).
+    Function(Box<Expr>),
 }
 
 /// An item of a distribution, by its membership and its weight: an
@@ -217,6 +240,55 @@ pub enum Expr {
 pub struct DistChoice {
     pub predicate: Expr,
     pub weight: num_bigint::BigUint,
+    /// Multipliers read from the state of this call before solving.
+    // Postcard encodes struct fields by position, including absent weights.
+    #[serde(default)]
+    pub state: Option<Box<DistState>>,
+}
+
+/// A nonconstant weight and/or the inclusive bounds of a range weighted
+/// per value (`:=`). Both bounds have the comparison type of the distribution.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct DistState {
+    pub factor: Option<Expr>,
+    pub bounds: Option<[Expr; 2]>,
+    pub signed: bool,
+}
+
+impl DistState {
+    fn multiplier(
+        &self,
+        mut read: impl FnMut(&Expr) -> Result<(u32, u64), String>,
+    ) -> Result<num_bigint::BigUint, String> {
+        // Even a signed weight contributes its unsigned representation.
+        let factor = match &self.factor {
+            Some(value) => read(value)?.1,
+            None => 1,
+        };
+        let mut weight = num_bigint::BigUint::from(factor);
+        if factor != 0
+            && let Some([low, high]) = &self.bounds
+        {
+            // Flipping the sign bit maps a signed bound to its position
+            // in ascending order. Compute the count before other constraints
+            // exclude any values (IEEE 1800-2023 18.5.3).
+            let mut position = |expr| {
+                let (width, bits) = read(expr)?;
+                Ok::<_, String>(if self.signed {
+                    bits ^ (1 << (width - 1))
+                } else {
+                    bits
+                })
+            };
+            let low = position(low)?;
+            let high = position(high)?;
+            weight *= match high.checked_sub(low) {
+                Some(delta) => num_bigint::BigUint::from(delta) + 1u8,
+                None => num_bigint::BigUint::ZERO,
+            };
+        }
+        Ok(weight)
+    }
 }
 
 /// The priority of a soft constraint among those of a randomize call: the
@@ -229,12 +301,13 @@ pub struct Program {
     pub fields: Vec<Field>,
     /// Packed properties drawn after a successful solve. Constraint expressions
     /// index only `fields`, so these independent draws cannot affect the model.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    // An empty vector still occupies a field in a Postcard checkpoint.
+    #[serde(default)]
     pub wide_fields: Vec<Field>,
     pub constraints: Vec<Expr>,
-    /// The byte offsets of the object's rand class handles: the variables
-    /// and constraints of the objects they refer to are solved with the
-    /// object's (IEEE 1800-2023 18.4).
+    /// Byte offsets of the object's rand class handles and arrays of
+    /// handles. The referenced objects' variables and constraints are
+    /// solved together with this object's (IEEE 1800-2023 18.4).
     #[serde(default)]
     pub handles: Vec<u32>,
     /// The object's dynamic arrays and queues of integral elements whose
@@ -322,11 +395,26 @@ pub struct Array {
     /// others.
     #[serde(default)]
     pub domain: Vec<u64>,
-    /// The width of 2-state integral elements wider than 64 bits, each held
-    /// in a record of one field (see [`crate::RECORD_CLASS`]), which no
-    /// constraint names: a random array gets random ones. 0 for others.
+    /// Bit width of a boxed integral element. Zero for inline elements.
     #[serde(default)]
     pub record_width: u32,
+    /// A boxed logic element has a second plane for its X/Z mask.
+    #[serde(default)]
+    pub record_four_state: bool,
+}
+
+impl Array {
+    fn words(&self) -> usize {
+        self.record_width.div_ceil(64).max(1) as usize
+    }
+
+    fn word_width(&self, word: usize) -> u32 {
+        if self.record_width == 0 {
+            self.width
+        } else {
+            (self.record_width - word as u32 * 64).min(64)
+        }
+    }
 }
 
 /// The implementation bound for a size read only as a function argument,
@@ -442,6 +530,19 @@ fn cycle_index(field: &Field, value: u64) -> Option<u64> {
             .iter()
             .position(|member| *member == value)
             .map(|index| index as u64)
+    }
+}
+
+/// Join independent predicates as a balanced tree. Object and array
+/// counts need not add to the nesting depth of a constraint.
+fn conjunction(clauses: &[Term]) -> Term {
+    match clauses {
+        [] => boolv(true),
+        [term] => term.clone(),
+        _ => {
+            let (left, right) = clauses.split_at(clauses.len() / 2);
+            and(conjunction(left), conjunction(right))
+        }
     }
 }
 
@@ -594,7 +695,7 @@ impl Expr {
     /// Object handles between the root handle and the terminal member.
     pub fn intermediate_handles(&self) -> &[u32] {
         match self {
-            Self::ChainedMember { through, .. } => through,
+            Self::ChainedMember { through, .. } | Self::IndexedMember { through, .. } => through,
             _ => &[],
         }
     }
@@ -606,6 +707,7 @@ impl Expr {
         let mut ordered = None;
         let (first, second, choices): (Option<&Expr>, Option<&Expr>, &[DistChoice]) = match self {
             Self::Enabled { value, .. }
+            | Self::Function(value)
             | Self::Soft { value, .. }
             | Self::Resize { value, .. }
             | Self::Unary { value, .. }
@@ -623,6 +725,9 @@ impl Expr {
                 ..
             } => (Some(left), Some(right), &[]),
             Self::ElementOf { index, .. } => (Some(index), None, &[]),
+            Self::IndexedMember { index, element, .. } => {
+                (index.as_deref(), element.as_deref(), &[])
+            }
             Self::Dist {
                 membership,
                 choices,
@@ -631,9 +736,11 @@ impl Expr {
                 ordered = Some(before.iter().chain(after));
                 (None, None, &[])
             }
-            Self::Literal(..)
+            Self::MaskedLiteral(..)
+            | Self::Literal(..)
             | Self::Field(_)
             | Self::Handle(_)
+            | Self::OrderedElements(_)
             | Self::Size(_)
             | Self::Index { .. }
             | Self::Static(_)
@@ -648,7 +755,14 @@ impl Expr {
         first
             .into_iter()
             .chain(second)
-            .chain(choices.iter().map(|choice| &choice.predicate))
+            .chain(choices.iter().flat_map(|choice| {
+                std::iter::once(&choice.predicate).chain(
+                    choice
+                        .state
+                        .iter()
+                        .flat_map(|state| state.factor.iter().chain(state.bounds.iter().flatten())),
+                )
+            }))
             .chain(ordered.into_iter().flatten())
     }
 
@@ -659,6 +773,7 @@ impl Expr {
         let (first, second, choices): (Option<&mut Expr>, Option<&mut Expr>, &mut [DistChoice]) =
             match self {
                 Self::Enabled { value, .. }
+                | Self::Function(value)
                 | Self::Soft { value, .. }
                 | Self::Resize { value, .. }
                 | Self::Unary { value, .. }
@@ -676,6 +791,9 @@ impl Expr {
                     ..
                 } => (Some(left), Some(right), &mut []),
                 Self::ElementOf { index, .. } => (Some(index), None, &mut []),
+                Self::IndexedMember { index, element, .. } => {
+                    (index.as_deref_mut(), element.as_deref_mut(), &mut [])
+                }
                 Self::Dist {
                     membership,
                     choices,
@@ -684,9 +802,11 @@ impl Expr {
                     ordered = Some(before.iter_mut().chain(after));
                     (None, None, &mut [])
                 }
-                Self::Literal(..)
+                Self::MaskedLiteral(..)
+                | Self::Literal(..)
                 | Self::Field(_)
                 | Self::Handle(_)
+                | Self::OrderedElements(_)
                 | Self::Size(_)
                 | Self::Index { .. }
                 | Self::Static(_)
@@ -701,7 +821,16 @@ impl Expr {
         first
             .into_iter()
             .chain(second)
-            .chain(choices.iter_mut().map(|choice| &mut choice.predicate))
+            .chain(choices.iter_mut().flat_map(|choice| {
+                std::iter::once(&mut choice.predicate).chain(choice.state.iter_mut().flat_map(
+                    |state| {
+                        state
+                            .factor
+                            .iter_mut()
+                            .chain(state.bounds.iter_mut().flatten())
+                    },
+                ))
+            }))
             .chain(ordered.into_iter().flatten())
     }
 
@@ -725,11 +854,47 @@ impl Expr {
         self.any(&mut |expr| matches!(expr, Self::Solved(_)))
     }
 
+    /// Recover the separate preferences of a foreach after unrolling.
+    /// Only the conjunction joining iterations is split. A conjunction
+    /// within one soft expression is one indivisible preference.
+    fn soft_preferences(self, preferences: &mut Vec<(u64, Expr)>) -> Result<(), String> {
+        match self {
+            Self::Soft { priority, value } => preferences.push((priority, *value)),
+            Self::Binary {
+                op, left, right, ..
+            } if op == "&&" => {
+                left.soft_preferences(preferences)?;
+                right.soft_preferences(preferences)?;
+            }
+            // The parser encodes an enclosing guard as !guard || body.
+            Self::Binary {
+                op, left, right, ..
+            } if op == "||" => {
+                let mut guarded = Vec::new();
+                right.soft_preferences(&mut guarded)?;
+                preferences.extend(guarded.into_iter().map(|(priority, value)| {
+                    (
+                        priority,
+                        Self::Binary {
+                            op: op.clone(),
+                            left: left.clone(),
+                            right: Box::new(value),
+                            signed: false,
+                        },
+                    )
+                }));
+            }
+            Self::Literal(1, 1) => {} // Empty loop.
+            _ => return Err("invalid soft constraint loop".into()),
+        }
+        Ok(())
+    }
+
     /// Whether the expression names the elements of array `index`: a loop
     /// over it or its sum.
     fn names_elements(&self, index: usize) -> bool {
         self.any(&mut |expr| {
-            matches!(expr, Self::Sum(array) | Self::ElementAt { array, .. } | Self::ElementOf { array, .. } | Self::Foreach { array, .. } | Self::Any { array, .. }
+            matches!(expr, Self::OrderedElements(array) | Self::Sum(array) | Self::ElementAt { array, .. } | Self::ElementOf { array, .. } | Self::Foreach { array, .. } | Self::Any { array, .. }
                 if *array == index)
         })
     }
@@ -737,7 +902,7 @@ impl Expr {
     /// What the constraint implies without the parts `drop` holds for: a
     /// conjunct of `&&` that is no such part, `||` of what each operand
     /// implies, and none for one that implies nothing.
-    fn without(&self, drop: &dyn Fn(&Expr) -> bool) -> Option<Expr> {
+    fn without(&self, drop: &mut dyn FnMut(&Expr) -> bool) -> Option<Expr> {
         match self {
             Self::Binary {
                 op,
@@ -761,6 +926,21 @@ impl Expr {
                 priority: *priority,
                 value: Box::new(value),
             }),
+            Self::SolveBefore { before, after } => {
+                // Each pair is a separate order. Defer only pairs involving
+                // elements whose size has yet to be solved (18.5.8, 18.5.9).
+                let mut retained = |operands: &[Expr]| {
+                    operands
+                        .iter()
+                        .filter(|operand| !drop(operand))
+                        .cloned()
+                        .collect::<Vec<_>>()
+                };
+                let before = retained(before);
+                let after = retained(after);
+                (!before.is_empty() && !after.is_empty())
+                    .then_some(Self::SolveBefore { before, after })
+            }
             expr if drop(expr) => None,
             expr => Some(expr.clone()),
         }
@@ -773,8 +953,10 @@ impl Expr {
         match self {
             Self::Field(index) => names.push((base + index).to_string()),
             Self::Solved(index) => names.push(index.to_string()),
+            Self::OrderedElements(_) => (),
             Self::Size(index) => names.push(format!("s{}", size_base + index)),
             Self::Enabled { value, .. }
+            | Self::Function(value)
             | Self::Soft { value, .. }
             | Self::DisableSoft {
                 variable: value, ..
@@ -796,12 +978,13 @@ impl Expr {
                 body.variables(base, size_base, names)
             }
             Self::Dist { membership, .. } => membership.variables(base, size_base, names),
-            Self::SolveBefore { .. } => {
+            Self::SolveBefore { .. } | Self::IndexedMember { .. } => {
                 for operand in self.children() {
                     operand.variables(base, size_base, names);
                 }
             }
-            Self::Literal(..)
+            Self::MaskedLiteral(..)
+            | Self::Literal(..)
             | Self::Sum(_)
             | Self::Static(_)
             | Self::Handle(_)
@@ -861,6 +1044,7 @@ impl Expr {
         };
         Ok(match self {
             Self::Enabled { .. } => return Err("nested constraint mode predicate".into()),
+            Self::Function(value) => value.four_state(terms, base, sizes, inputs, unknown)?,
             Self::SolveBefore { .. } => return Err("nested solve before constraint".into()),
             Self::Dist { membership, .. } => {
                 membership.four_state(terms, base, sizes, inputs, unknown)?
@@ -869,6 +1053,9 @@ impl Expr {
                 return Err("nested soft constraint".into());
             }
             Self::Literal(width, value) => (bv(*width, *value), None),
+            Self::MaskedLiteral(width, value, mask) => {
+                (bv(*width, *value), Some(bv(*width, *mask)))
+            }
             Self::Input { index, width } => {
                 if !(1..=64).contains(width) {
                     return Err("invalid constraint input width".into());
@@ -892,11 +1079,12 @@ impl Expr {
                 (term, mask)
             }
             Self::Static(_) => return Err("a static rand property outside a program".into()),
+            Self::OrderedElements(_) => return Err("array order in a scalar constraint".into()),
             Self::Size(index) => (
                 sizes.get(*index).ok_or("invalid constraint array")?.clone(),
                 None,
             ),
-            Self::Member { .. } | Self::ChainedMember { .. } => {
+            Self::Member { .. } | Self::ChainedMember { .. } | Self::IndexedMember { .. } => {
                 return Err("constraint member of an unread handle".into());
             }
             Self::Foreach { .. } | Self::Any { .. } | Self::Index { .. } | Self::Element { .. } => {
@@ -937,6 +1125,13 @@ impl Expr {
                 let (value, mask) = value.four_state(terms, base, sizes, inputs, unknown)?;
                 let width = width_of(&value);
                 match op.as_str() {
+                    "two_state" => (
+                        match mask {
+                            Some(mask) => known_bits(&value, &mask),
+                            None => value,
+                        },
+                        None,
+                    ),
                     "!" => {
                         let mask = mask.map(|mask| boolean(x_truth(&value, &mask)));
                         (boolean(not(truth(value))), mask)
@@ -1045,6 +1240,38 @@ impl Expr {
                 };
                 let value = if let Some(relation) = relation {
                     boolean(relation)
+                } else if op == "/" {
+                    // Integral division truncates towards zero (11.4.3).
+                    // Shift the unsigned magnitude, then restore its sign,
+                    // including when the dividend is the most negative value.
+                    let mut divisor = right.as_ref();
+                    while let Self::Resize { value, .. } = divisor {
+                        divisor = value;
+                    }
+                    let Self::Literal(_, n) = divisor else {
+                        return Err("nonconstant constraint divisor".into());
+                    };
+                    let width = width_of(&a);
+                    if !n.is_power_of_two() || n.trailing_zeros() + u32::from(*signed) >= width {
+                        return Err("invalid constraint divisor".into());
+                    }
+                    let shift = |a| {
+                        node(
+                            Sort::Bv(width),
+                            "bvlshr",
+                            vec![a, bv(width, n.trailing_zeros() as u64)],
+                        )
+                    };
+                    if *signed {
+                        let negate = |a| node(Sort::Bv(width), "bvsub", vec![bv(width, 0), a]);
+                        ite(
+                            node(Sort::Bool, "bvslt", vec![a.clone(), bv(width, 0)]),
+                            negate(shift(negate(a.clone()))),
+                            shift(a),
+                        )
+                    } else {
+                        shift(a)
+                    }
                 } else if matches!(op.as_str(), "<<" | "<<<" | ">>" | ">>>") {
                     shifted(op, a, b, *signed)
                 } else {
@@ -1246,7 +1473,7 @@ fn binary_mask(
             shifted(op, ma.clone(), b.clone(), signed),
             bv(width, low(width)),
         ),
-        "+" | "-" | "*" => any_x(&either, width),
+        "+" | "-" | "*" | "/" => any_x(&either, width),
         _ => return Err("invalid constraint binary operation".into()),
     })
 }
@@ -1486,7 +1713,10 @@ impl Heap {
             .iter()
             .enumerate()
             .map(|(index, array)| {
-                if !check_only && self.random_mode(object, array.offset, array.random) {
+                if !check_only
+                    && !program.handles.contains(&array.offset)
+                    && self.random_mode(object, array.offset, array.random)
+                {
                     var(format!("size{index}"), Sort::Bv(32))
                 } else {
                     let contents = self.load(object, array.offset as usize, crate::HANDLE_BYTES);
@@ -1518,36 +1748,53 @@ impl Heap {
     /// unknown-bit mask (see [`Field::four_state`]), its known bits, `0`
     /// for each X or Z bit, and the mask of those (IEEE 1800-2023 18.3).
     fn field_bits(&mut self, object: Handle, field: &Field) -> (u64, u64) {
-        let bytes = field.width.div_ceil(8) as usize;
-        let bits = u64::MAX >> (64 - field.width);
-        let value = self.load(object, field.offset as usize, bytes);
-        if !field.four_state {
+        self.scalar_bits(object, field.offset, field.width, field.four_state)
+    }
+
+    fn scalar_bits(
+        &mut self,
+        object: Handle,
+        offset: u32,
+        width: u32,
+        four_state: bool,
+    ) -> (u64, u64) {
+        let bytes = width.div_ceil(8) as usize;
+        let bits = u64::MAX >> (64 - width);
+        let value = self.load(object, offset as usize, bytes);
+        if !four_state {
             return (value & bits, 0);
         }
-        let unknown = !self.load(object, field.offset as usize + bytes, bytes) & bits;
+        let unknown = !self.load(object, offset as usize + bytes, bytes) & bits;
         (!value & bits & !unknown, unknown)
     }
 
     /// Store solution `value` in `field` of `object`, as [`Self::field_bits`]
     /// reads it: a 4-state field holds the complements of the value and of
     /// a mask without X or Z bits.
-    /// The handle of a record of one 2-state field of `width` bits with
-    /// random bits that `object` draws.
-    fn random_record(&mut self, object: Handle, width: u32) -> u64 {
-        let bytes = width.div_ceil(8) as usize;
-        let mut value = Vec::with_capacity(bytes.next_multiple_of(8));
-        while value.len() < bytes {
-            value.extend_from_slice(&self.random_object(object).to_le_bytes());
-        }
-        value.truncate(bytes);
-        if !width.is_multiple_of(8)
-            && let Some(last) = value.last_mut()
-        {
-            *last &= (1 << (width % 8)) - 1;
-        }
-        let record = self.new_object(crate::RECORD_CLASS, bytes);
-        if let Some(target) = self.object_bytes_mut(record) {
-            target.copy_from_slice(&value);
+    /// Materialize a solved wide array element using the same two planes
+    /// as a boxed assignment. Only unconstrained elements draw fresh words.
+    fn random_record(&mut self, object: Handle, array: &Array, solved: Option<&[u64]>) -> u64 {
+        let bytes = array.record_width.div_ceil(8) as usize;
+        let record = self.new_object(
+            crate::RECORD_CLASS,
+            if array.record_four_state {
+                2 * bytes
+            } else {
+                bytes
+            },
+        );
+        for word in 0..array.words() {
+            let width = array.word_width(word);
+            let mask = u64::MAX >> (64 - width);
+            let count = width.div_ceil(8) as usize;
+            let value =
+                solved.map_or_else(|| self.random_object(object), |values| values[word]) & mask;
+            if array.record_four_state {
+                self.store(record, word * 8, count, !value & mask);
+                self.store(record, bytes + word * 8, count, mask);
+            } else {
+                self.store(record, word * 8, count, value);
+            }
         }
         self.finish_record(record).into()
     }
@@ -1600,6 +1847,72 @@ impl Heap {
             .then_some(base + index)
     }
 
+    /// Record arrays whose elements a constraint of another object reads.
+    /// Their solver variables are allocated with the target object's own
+    /// variables, including when it has no constraints of its own.
+    fn member_arrays(
+        &mut self,
+        object: Handle,
+        constraint: &Expr,
+        named: &mut fxhash::FxHashSet<(Handle, u32)>,
+    ) {
+        constraint.any(&mut |expr| {
+            let Expr::IndexedMember {
+                handle,
+                index,
+                through,
+                member,
+                element: Some(_),
+                ..
+            } = expr
+            else {
+                return false;
+            };
+            let root = self.load(object, *handle as usize, crate::HANDLE_BYTES) as Handle;
+            let mut record = |heap: &mut Self, mut target: Handle| {
+                for &offset in through {
+                    if target == crate::objects::NULL {
+                        return;
+                    }
+                    target = heap.load(target, offset as usize, crate::HANDLE_BYTES) as Handle;
+                }
+                if target != crate::objects::NULL {
+                    named.insert((target, *member));
+                }
+            };
+            if index.is_some() {
+                // A loop index is not known until unrolling. Any element
+                // can supply the object; aliased elements name it once.
+                for i in 0..self.sequence_len(root) {
+                    if let Some(child) = self.sequence_element(root, i) {
+                        record(self, child as Handle);
+                    }
+                }
+            } else {
+                record(self, root);
+            }
+            false
+        });
+    }
+
+    fn sequence_operand(
+        &self,
+        handle: Handle,
+        index: Option<usize>,
+        width: u32,
+        two_state: bool,
+    ) -> Expr {
+        let bits = u64::MAX >> (64 - width);
+        let (value, mask) = index
+            .and_then(|i| self.sequence_planes(handle, i))
+            .unwrap_or((0, if two_state { 0 } else { bits }));
+        if mask == 0 {
+            Expr::Literal(width, value & bits)
+        } else {
+            Expr::MaskedLiteral(width, value & bits, mask & bits)
+        }
+    }
+
     fn unroll(
         &mut self,
         object: Handle,
@@ -1611,7 +1924,133 @@ impl Heap {
         check_only: bool,
         inputs: &[u64],
     ) -> Result<Expr, String> {
+        // A balanced conjunction, or disjunction, stays within the
+        // solver's depth.
+        fn combine(mut each: Vec<Expr>, any: bool) -> Expr {
+            match each.len() {
+                0 => Expr::Literal(1, u64::from(!any)),
+                1 => each.pop().expect("one constraint"),
+                len => {
+                    let right = each.split_off(len / 2);
+                    Expr::Binary {
+                        op: if any { "||" } else { "&&" }.into(),
+                        left: Box::new(combine(each, any)),
+                        right: Box::new(combine(right, any)),
+                        signed: false,
+                    }
+                }
+            }
+        }
         let boxed = |value: Expr| Box::new(value);
+        // The solver has word-sized variables. Test a wide value for zero
+        // by testing each word still present after the logical shift. The
+        // shift count is a state expression, evaluated before the solve.
+        if let Expr::Binary {
+            op, left, right, ..
+        } = constraint
+            && matches!(op.as_str(), "==" | "!=")
+        {
+            for (value, zero) in [
+                (left.as_ref(), right.as_ref()),
+                (right.as_ref(), left.as_ref()),
+            ] {
+                let mut zero = zero;
+                while let Expr::Resize { value, .. } = zero {
+                    zero = value;
+                }
+                if !matches!(zero, Expr::Literal(_, 0)) {
+                    continue;
+                }
+                let (value, count) = match value {
+                    Expr::Binary {
+                        op, left, right, ..
+                    } if op == ">>" => (left.as_ref(), Some(right.as_ref())),
+                    _ => (value, None),
+                };
+                let Expr::Element {
+                    level,
+                    member: None,
+                    width,
+                } = value
+                else {
+                    continue;
+                };
+                if *width <= 64 {
+                    continue;
+                }
+                let &(slot, position) = loops
+                    .get(*level as usize)
+                    .ok_or("invalid constraint loop")?;
+                let array = &program.arrays[slot];
+                let count = match count {
+                    None => 0,
+                    Some(count) => {
+                        let count = self.unroll(
+                            object, program, count, loops, solved, arrays, check_only, inputs,
+                        )?;
+                        let (_, value, mask) = self
+                            .known(object, program, &count, check_only, inputs)
+                            .ok_or("random shift of a wide array element")?;
+                        if mask != 0 {
+                            return Err(UNKNOWN_VALUE.into());
+                        }
+                        value.min(u64::from(*width)) as u32
+                    }
+                };
+                let mut comparisons = Vec::new();
+                for i in (count / 64) as usize..array.words() {
+                    let bits = array.word_width(i);
+                    let mask = u64::MAX >> (64 - bits);
+                    let ignore = count.saturating_sub(i as u32 * 64);
+                    if ignore >= bits {
+                        continue;
+                    }
+                    let retained = mask << ignore & mask;
+                    let word = if let Some(&(base, _)) = arrays.elements.get(&(object, slot)) {
+                        let word = Expr::Solved(base + position as usize * array.words() + i);
+                        if ignore == 0 {
+                            word
+                        } else {
+                            Expr::Binary {
+                                op: "&".into(),
+                                left: boxed(word),
+                                right: boxed(Expr::Literal(bits, retained)),
+                                signed: false,
+                            }
+                        }
+                    } else {
+                        let contents =
+                            self.load(object, array.offset as usize, crate::HANDLE_BYTES) as Handle;
+                        let record = self
+                            .sequence_element(contents, position as usize)
+                            .ok_or("constraint array element")?
+                            as Handle;
+                        let bytes = bits.div_ceil(8) as usize;
+                        let value = self.load(record, i * 8, bytes);
+                        // A logical shift discards both planes. Let the
+                        // comparison decide if any remaining X/Z matters.
+                        let (value, unknown) = if array.record_four_state {
+                            let plane = width.div_ceil(8) as usize;
+                            (!value, !self.load(record, plane + i * 8, bytes) & retained)
+                        } else {
+                            (value, 0)
+                        };
+                        if unknown == 0 {
+                            Expr::Literal(bits, value & retained)
+                        } else {
+                            Expr::MaskedLiteral(bits, value & retained, unknown)
+                        }
+                    };
+                    comparisons.push(Expr::Binary {
+                        op: op.clone(),
+                        left: boxed(word),
+                        right: boxed(Expr::Literal(bits, 0)),
+                        signed: false,
+                    });
+                }
+                return Ok(combine(comparisons, op == "!="));
+            }
+        }
         Ok(match constraint {
             Expr::Foreach { array, body } | Expr::Any { array, body } => {
                 let any = matches!(constraint, Expr::Any { .. });
@@ -1623,6 +2062,7 @@ impl Heap {
                 // An array the call randomizes has a solver variable for
                 // each element (see `Arrays`).
                 if !check_only
+                    && !program.handles.contains(&offset)
                     && self.random_mode(object, offset, looped.random)
                     && !arrays.elements.contains_key(&(object, *array))
                 {
@@ -1643,24 +2083,7 @@ impl Heap {
                     )?);
                     loops.pop();
                 }
-                // A balanced conjunction, or disjunction, stays within the
-                // solver's depth.
-                fn all(mut each: Vec<Expr>, any: bool) -> Expr {
-                    match each.len() {
-                        0 => Expr::Literal(1, u64::from(!any)),
-                        1 => each.pop().expect("one constraint"),
-                        len => {
-                            let right = each.split_off(len / 2);
-                            Expr::Binary {
-                                op: if any { "||" } else { "&&" }.into(),
-                                left: Box::new(all(each, any)),
-                                right: Box::new(all(right, any)),
-                                signed: false,
-                            }
-                        }
-                    }
-                }
-                all(each, any)
+                combine(each, any)
             }
             Expr::Index { level } => {
                 let &(_, index) = loops
@@ -1686,6 +2109,14 @@ impl Heap {
                 }
                 let offset = program.arrays[array].offset;
                 let contents = self.load(object, offset as usize, crate::HANDLE_BYTES) as Handle;
+                if member.is_none() {
+                    return Ok(self.sequence_operand(
+                        contents,
+                        Some(index as usize),
+                        *width,
+                        crate::containers::Layout(program.arrays[array].layout).two_state(),
+                    ));
+                }
                 let value = self
                     .sequence_element(contents, index as usize)
                     .ok_or("constraint array element")?;
@@ -1751,9 +2182,12 @@ impl Heap {
                     None => {
                         let mut total = 0u64;
                         for index in 0..length {
-                            let value = self
-                                .sequence_element(contents, index)
+                            let (value, unknown) = self
+                                .sequence_planes(contents, index)
                                 .ok_or("constraint array element")?;
+                            if unknown != 0 {
+                                return Ok(Expr::MaskedLiteral(width, 0, mask));
+                            }
                             total = total.wrapping_add(value);
                         }
                         Expr::Literal(width, total & mask)
@@ -1764,21 +2198,55 @@ impl Heap {
                 handle,
                 member,
                 width,
-                input,
+                ..
             }
             | Expr::ChainedMember {
                 handle,
                 member,
                 width,
-                input,
+                ..
+            }
+            | Expr::IndexedMember {
+                handle,
+                member,
+                width,
                 ..
             } => {
                 if !(1..=64).contains(width) {
                     return Err("invalid constraint member width".into());
                 }
-                let mut target = match input {
-                    Some(input) => *inputs.get(*input).ok_or("missing constraint input")? as Handle,
-                    None => self.load(object, *handle as usize, crate::HANDLE_BYTES) as Handle,
+                let mut position = |heap: &mut Self, index: &Expr| -> Result<usize, String> {
+                    let value = heap.unroll(
+                        object, program, index, loops, solved, arrays, check_only, inputs,
+                    )?;
+                    if let Expr::Literal(_, index) = value {
+                        return Ok(index as usize);
+                    }
+                    let (_, index, mask) = heap
+                        .known(object, program, &value, check_only, inputs)
+                        .ok_or("an array position the solver chooses in a constraint")?;
+                    Ok(if mask == 0 {
+                        index as usize
+                    } else {
+                        usize::MAX
+                    })
+                };
+                let mut target = match constraint {
+                    Expr::Member {
+                        input: Some(input), ..
+                    }
+                    | Expr::ChainedMember {
+                        input: Some(input), ..
+                    } => *inputs.get(*input).ok_or("missing constraint input")? as Handle,
+                    Expr::IndexedMember {
+                        index: Some(index), ..
+                    } => {
+                        let sequence =
+                            self.load(object, *handle as usize, crate::HANDLE_BYTES) as Handle;
+                        let index = position(self, index)?;
+                        self.sequence_element(sequence, index).unwrap_or(0) as Handle
+                    }
+                    _ => self.load(object, *handle as usize, crate::HANDLE_BYTES) as Handle,
                 };
                 for offset in constraint.intermediate_handles() {
                     if target == crate::objects::NULL {
@@ -1789,14 +2257,59 @@ impl Heap {
                 if target == crate::objects::NULL {
                     return Err("a null object handle in a constraint".into());
                 }
+                if let Expr::IndexedMember {
+                    element: Some(index),
+                    ..
+                } = constraint
+                {
+                    let index = position(self, index)?;
+                    if let Some(&(_, child)) = solved.get(&target)
+                        && let Some(array) = child
+                            .arrays
+                            .iter()
+                            .position(|array| array.offset == *member)
+                    {
+                        return self.unroll(
+                            target,
+                            child,
+                            &Expr::ElementAt {
+                                array,
+                                index: index as u64,
+                                width: *width,
+                            },
+                            loops,
+                            solved,
+                            arrays,
+                            check_only,
+                            inputs,
+                        );
+                    }
+                    let sequence =
+                        self.load(target, *member as usize, crate::HANDLE_BYTES) as Handle;
+                    let two_state = self
+                        .container(sequence)
+                        .is_none_or(|array| array.layout().two_state());
+                    return Ok(self.sequence_operand(sequence, Some(index), *width, two_state));
+                }
                 // A random member of an object the call solves is its
                 // solver variable; a fixed one, or one of another object,
                 // its value, which a guard reads before solving (18.5.13).
                 if let Some(field) = self.solver_variable(target, *member, solved, check_only) {
                     return Ok(Expr::Solved(field));
                 }
-                let value = self.load(target, *member as usize, width.div_ceil(8) as usize);
-                Expr::Literal(*width, value & (u64::MAX >> (64 - width)))
+                let four_state = matches!(
+                    constraint,
+                    Expr::IndexedMember {
+                        four_state: true,
+                        ..
+                    }
+                );
+                let (value, mask) = self.scalar_bits(target, *member, *width, four_state);
+                if mask == 0 {
+                    Expr::Literal(*width, value)
+                } else {
+                    Expr::MaskedLiteral(*width, value, mask)
+                }
             }
             Expr::ElementAt { array, width, .. } | Expr::ElementOf { array, width, .. } => {
                 if !(1..=64).contains(width) {
@@ -1827,7 +2340,12 @@ impl Heap {
                 if let Some(&(base, length)) = arrays.elements.get(&(object, *array)) {
                     return Ok(match position {
                         Some(index) if index < length => Expr::Solved(base + index),
-                        _ => Expr::Literal(*width, 0),
+                        _ => self.sequence_operand(
+                            0,
+                            None,
+                            *width,
+                            crate::containers::Layout(read.layout).two_state(),
+                        ),
                     });
                 }
                 if !check_only && self.random_mode(object, read.offset, read.random) {
@@ -1835,10 +2353,12 @@ impl Heap {
                 }
                 let contents =
                     self.load(object, read.offset as usize, crate::HANDLE_BYTES) as Handle;
-                let value = position
-                    .and_then(|index| self.sequence_element(contents, index))
-                    .unwrap_or(0);
-                Expr::Literal(*width, value & (u64::MAX >> (64 - width)))
+                self.sequence_operand(
+                    contents,
+                    position,
+                    *width,
+                    crate::containers::Layout(read.layout).two_state(),
+                )
             }
             Expr::Enabled { index, value } => Expr::Enabled {
                 index: *index,
@@ -1852,6 +2372,10 @@ impl Heap {
                     object, program, value, loops, solved, arrays, check_only, inputs,
                 )?),
             },
+            // The body only reads formal arguments bound to scalar fields.
+            // Preserve their references even if an operator inside the body
+            // would short circuit: argument evaluation precedes the call.
+            Expr::Function(_) => constraint.clone(),
             Expr::DisableSoft { .. } | Expr::SolveBefore { .. } => constraint.clone(),
             Expr::Handle(offset) => Expr::Literal(
                 8 * crate::HANDLE_BYTES as u32,
@@ -1945,35 +2469,73 @@ impl Heap {
             Expr::Dist {
                 membership,
                 choices,
-            } => Expr::Dist {
-                membership: boxed(self.unroll(
-                    object, program, membership, loops, solved, arrays, check_only, inputs,
-                )?),
-                choices: choices
-                    .iter()
-                    .map(|choice| {
-                        Ok(DistChoice {
-                            predicate: self.unroll(
-                                object,
-                                program,
-                                &choice.predicate,
-                                loops,
-                                solved,
-                                arrays,
-                                check_only,
-                                inputs,
-                            )?,
-                            weight: choice.weight.clone(),
-                        })
-                    })
-                    .collect::<Result<_, String>>()?,
-            },
+            } => {
+                let dynamic = choices.iter().any(|choice| choice.state.is_some());
+                let mut resolved = Vec::new();
+                for choice in choices {
+                    let mut weight = choice.weight.clone();
+                    if let Some(state) = &choice.state {
+                        weight *= state.multiplier(|expr| {
+                            let value = self.unroll(
+                                object, program, expr, loops, solved, arrays, check_only, inputs,
+                            )?;
+                            let (width, bits, mask) = self
+                                .known(object, program, &value, check_only, inputs)
+                                .ok_or(
+                                    "a distribution weight or per-value bound the solver chooses",
+                                )?;
+                            if mask != 0 {
+                                return Err(UNKNOWN_VALUE.into());
+                            }
+                            Ok((width, bits))
+                        })?;
+                    }
+                    if weight == num_bigint::BigUint::ZERO {
+                        continue;
+                    }
+                    resolved.push(DistChoice {
+                        predicate: self.unroll(
+                            object,
+                            program,
+                            &choice.predicate,
+                            loops,
+                            solved,
+                            arrays,
+                            check_only,
+                            inputs,
+                        )?,
+                        weight,
+                        state: None,
+                    });
+                }
+                // Rebuild membership from the remaining items. A zero-weight
+                // item does not exclude values covered by another item.
+                let membership = if dynamic {
+                    combine(
+                        resolved
+                            .iter()
+                            .map(|choice| choice.predicate.clone())
+                            .collect(),
+                        true,
+                    )
+                } else {
+                    self.unroll(
+                        object, program, membership, loops, solved, arrays, check_only, inputs,
+                    )?
+                };
+                Expr::Dist {
+                    membership: boxed(membership),
+                    choices: resolved,
+                }
+            }
             // A size the call does not solve is a known value (18.4).
+            Expr::OrderedElements(_) => return Err("array order in a scalar constraint".into()),
             Expr::Size(index) => match arrays.sizes.get(&(object, *index)) {
                 Some(&length) => Expr::Literal(32, length as u64),
                 None => constraint.clone(),
             },
-            Expr::Literal(..)
+            Expr::MaskedLiteral(..)
+            | Expr::Literal(..)
             | Expr::Field(_)
             | Expr::Input { .. }
             | Expr::Static(_)
@@ -2061,6 +2623,26 @@ impl Heap {
         }
     }
 
+    /// Read each enabled rand handle, in declaration order. An array of
+    /// class handles contributes its elements, never its container (18.4).
+    fn random_children(&mut self, object: Handle, handles: &[u32]) -> Vec<Handle> {
+        let mut children = Vec::with_capacity(handles.len());
+        for &offset in handles {
+            if !self.random_mode(object, offset, true) {
+                continue;
+            }
+            let child = self.load(object, offset as usize, crate::HANDLE_BYTES) as Handle;
+            if let Some(container) = self.container(child)
+                && let crate::containers::Contents::Sequence(elements) = &container.contents
+            {
+                children.extend(elements.iter().map(|element| element.value as Handle));
+            } else {
+                children.push(child);
+            }
+        }
+        children
+    }
+
     /// Add to `found` the non-null objects the enabled (18.8) rand object
     /// handles at `handles` of `object` refer to that are not in `seen`.
     fn reach(
@@ -2070,11 +2652,7 @@ impl Heap {
         seen: &mut fxhash::FxHashSet<Handle>,
         found: &mut Vec<Handle>,
     ) {
-        for &offset in handles {
-            if !self.random_mode(object, offset, true) {
-                continue;
-            }
-            let child = self.load(object, offset as usize, crate::HANDLE_BYTES) as Handle;
+        for child in self.random_children(object, handles) {
             if child != crate::objects::NULL && seen.insert(child) {
                 found.push(child);
             }
@@ -2097,11 +2675,11 @@ impl Heap {
         ranks.insert(object, vec![u32::MAX]);
         let mut pending = vec![(object, handles.to_vec(), Vec::new())];
         while let Some((current, handles, path)) = pending.pop() {
-            for (index, &offset) in handles.iter().enumerate() {
-                if !self.random_mode(current, offset, true) {
-                    continue;
-                }
-                let child = self.load(current, offset as usize, crate::HANDLE_BYTES) as Handle;
+            for (index, child) in self
+                .random_children(current, &handles)
+                .into_iter()
+                .enumerate()
+            {
                 if child == crate::objects::NULL {
                     continue;
                 }
@@ -2218,9 +2796,11 @@ impl Heap {
                     matches!(
                         expr,
                         Expr::Input { .. }
+                            | Expr::Function(_)
                             | Expr::Handle(_)
                             | Expr::Member { .. }
                             | Expr::ChainedMember { .. }
+                            | Expr::IndexedMember { .. }
                     )
                 })
             })
@@ -2560,7 +3140,7 @@ impl Heap {
             }
             let mut state = std::collections::BTreeMap::new();
             let mut checks = Vec::new();
-            let mut formula = boolv(true);
+            let mut clauses = Vec::new();
             // The hard constraints, each as a term.
             let mut hard = Vec::new();
             let mut bases = Vec::new();
@@ -2589,6 +3169,10 @@ impl Heap {
             // constraint modes (18.9), with those of the call: every
             // decision below reads this one set.
             let mut constraints: Vec<Vec<&Expr>> = Vec::new();
+            let mut named_arrays = fxhash::FxHashSet::default();
+            for argument in arguments.iter().flatten() {
+                self.member_arrays(handle, argument, &mut named_arrays);
+            }
             for (object, current) in &members {
                 let mut enabled = Vec::new();
                 for constraint in &current.constraints {
@@ -2601,7 +3185,47 @@ impl Heap {
                         constraint => enabled.push(constraint),
                     }
                 }
+                for constraint in &enabled {
+                    self.member_arrays(*object, constraint, &mut named_arrays);
+                }
                 constraints.push(enabled);
+            }
+            // A function on a nested object participates in its parent's
+            // solve too. With no external calls to request the argument
+            // phase, run it here and keep its solution for the final solve.
+            let calls_function =
+                |value: &Expr| value.any(&mut |expr| matches!(expr, Expr::Function(_)));
+            if phase == Phase::All
+                && !self.arguments.iter().any(|args| args.object == handle)
+                && constraints
+                    .iter()
+                    .flatten()
+                    .any(|value| calls_function(value))
+            {
+                self.prepared.push((handle, participants));
+                if !presized.is_empty() {
+                    self.staged.push(Staged {
+                        object: handle,
+                        kept: false,
+                        sizes: presized,
+                        prior,
+                    });
+                }
+                return Ok(self.solve(
+                    handle,
+                    program,
+                    check_only,
+                    inputs,
+                    limits.clone(),
+                    SolveMode::SystemVerilog(Phase::Arguments),
+                ) && self.solve(
+                    handle,
+                    program,
+                    check_only,
+                    inputs,
+                    limits,
+                    SolveMode::SystemVerilog(Phase::All),
+                ));
             }
             for (position, (object, current)) in members.iter().enumerate() {
                 let (object, current) = (*object, current.as_ref());
@@ -2618,10 +3242,7 @@ impl Heap {
                         projection.insert(name, term.clone());
                         active.push((terms.len(), object, field));
                         if !field.domain.is_empty() {
-                            formula = and(
-                                formula,
-                                member(&term, field.width, field.domain.iter().copied()),
-                            );
+                            clauses.push(member(&term, field.width, field.domain.iter().copied()));
                         }
                         if field.cyclic {
                             if field.domain.is_empty() && field.width > 16
@@ -2653,8 +3274,9 @@ impl Heap {
                 for (index, array) in current.arrays.iter().enumerate() {
                     let contents = self.load(object, array.offset as usize, crate::HANDLE_BYTES);
                     let length = self.sequence_len(contents as Handle);
-                    let enabled =
-                        !check_only && self.random_mode(object, array.offset, array.random);
+                    let enabled = !check_only
+                        && !current.handles.contains(&array.offset)
+                        && self.random_mode(object, array.offset, array.random);
                     if enabled && !(1..=64).contains(&array.width) {
                         return Err("invalid random array element width".into());
                     }
@@ -2670,9 +3292,10 @@ impl Heap {
                     // An order alone keeps the size, but its element operands
                     // still need solver variables for the ordered draw.
                     let named = enabled
-                        && (constraints[position]
-                            .iter()
-                            .any(|constraint| constraint.names_elements(index))
+                        && (named_arrays.contains(&(object, array.offset))
+                            || constraints[position]
+                                .iter()
+                                .any(|constraint| constraint.names_elements(index))
                             || position == 0
                                 && arguments
                                     .iter()
@@ -2691,20 +3314,14 @@ impl Heap {
                         let name = format!("s{}", size_terms.len());
                         let term = var(name.clone(), Sort::Bv(32));
                         projection.insert(name.clone(), term.clone());
-                        formula = and(
-                            formula,
-                            node(Sort::Bool, "bvsle", vec![bv(32, 0), term.clone()]),
-                        );
+                        clauses.push(node(Sort::Bool, "bvsle", vec![bv(32, 0), term.clone()]));
                         let capacity = crate::containers::Layout(array.layout).capacity();
                         if capacity != usize::MAX {
-                            formula = and(
-                                formula,
-                                node(
-                                    Sort::Bool,
-                                    "bvule",
-                                    vec![term.clone(), bv(32, capacity as u64)],
-                                ),
-                            );
+                            clauses.push(node(
+                                Sort::Bool,
+                                "bvule",
+                                vec![term.clone(), bv(32, capacity as u64)],
+                            ));
                         }
                         let has_size_constraint = constraints[position].iter().any(|constraint| {
                             !matches!(constraint, Expr::SolveBefore { .. })
@@ -2739,15 +3356,17 @@ impl Heap {
                     }
                     let elements = if named && term.is_none() {
                         let base = terms.len();
-                        for _ in 0..length {
+                        for word in 0..length * array.words() {
                             let name = terms.len().to_string();
-                            let element = var(name.clone(), Sort::Bv(array.width));
+                            let width = array.word_width(word % array.words());
+                            let element = var(name.clone(), Sort::Bv(width));
                             projection.insert(name, element.clone());
                             if !array.domain.is_empty() {
-                                formula = and(
-                                    formula,
-                                    member(&element, array.width, array.domain.iter().copied()),
-                                );
+                                clauses.push(member(
+                                    &element,
+                                    array.width,
+                                    array.domain.iter().copied(),
+                                ));
                             }
                             terms.push(element);
                         }
@@ -2776,7 +3395,7 @@ impl Heap {
                         })
                         .reduce(and);
                     if let Some(same) = same {
-                        formula = and(formula, not(same));
+                        clauses.push(not(same));
                     }
                 }
             }
@@ -2903,6 +3522,35 @@ impl Heap {
             // solver variable, as are those of an array whose sum it takes.
             // A solve of sizes takes no argument.
             let mut ordered = Vec::new();
+            if phase == Phase::Arguments {
+                // Unroll each enclosing guard first. A skipped function
+                // call contributes no arguments (18.5.11, 18.5.13).
+                for (position, enabled) in constraints.iter().enumerate() {
+                    let (object, current) = &members[position];
+                    for constraint in enabled.iter().filter(|expr| calls_function(expr)) {
+                        let constraint = self.unroll(
+                            *object,
+                            current,
+                            constraint,
+                            &mut Vec::new(),
+                            &solved,
+                            &arrays,
+                            check_only,
+                            inputs,
+                        )?;
+                        constraint.any(&mut |expr| {
+                            if let Expr::Function(value) = expr {
+                                value.variables(
+                                    bases[position],
+                                    size_bases[position],
+                                    &mut ordered,
+                                );
+                            }
+                            false
+                        });
+                    }
+                }
+            }
             for argument in arguments.iter().flatten().filter(|_| phase != Phase::Sizes) {
                 let argument = self.unroll(
                     handle,
@@ -2916,6 +3564,39 @@ impl Heap {
                 )?;
                 argument.variables(0, 0, &mut ordered);
             }
+            ordered.sort_unstable();
+            ordered.dedup();
+            // The solve of the rest keeps the solution of the arguments
+            // (18.5.11). A randc variable among them takes its value from
+            // its cycle below, as any other.
+            if phase == Phase::All
+                && let Some(position) = self
+                    .arguments
+                    .iter()
+                    .rposition(|arguments| arguments.object == handle)
+            {
+                let arguments = self.arguments.remove(position);
+                for (name, value) in &arguments.variables {
+                    let term = match name.strip_prefix('s') {
+                        Some(index) => index
+                            .parse::<usize>()
+                            .ok()
+                            .and_then(|i| size_terms.get_mut(i)),
+                        None => name.parse::<usize>().ok().and_then(|i| terms.get_mut(i)),
+                    };
+                    if let Some(term) = term
+                        && let Sort::Bv(width) = term.0.sort
+                    {
+                        // Keep the original variable pinned for writeback,
+                        // but read its known value from subsequent expressions.
+                        let fixed = bv(width, *value);
+                        let kept = eq(term.clone(), fixed.clone());
+                        *term = fixed;
+                        hard.push(kept.clone());
+                        clauses.push(kept);
+                    }
+                }
+            }
             // A constraint takes part when its random variables, the
             // solver variables of the call, are among those; a state value
             // it reads is a value there too.
@@ -2925,7 +3606,8 @@ impl Heap {
                         .iter()
                         .filter(|name| projection.contains_key(name.as_str()))
                         .all(|name| ordered.contains(name))
-                        && !value.reads_input_from(inputs.len()))
+                        && !value.reads_input_from(inputs.len())
+                        && !calls_function(value))
             };
             for ((((object, current), &base), &size_base), enabled) in members
                 .iter()
@@ -2948,26 +3630,35 @@ impl Heap {
                     let term = bound.term(&terms, base, sizes, inputs)?;
                     let fixed = eq(term.clone(), bv(width_of(&term), *value));
                     hard.push(fixed.clone());
-                    formula = and(formula, fixed);
+                    clauses.push(fixed);
                 }
                 // A solve of sizes leaves the constraints on the elements
                 // whose sizes it solves to the solve of the rest (18.5.7.1),
                 // keeping what they imply without them: a conjunct, as the
                 // size of `a.size() == 3 && a[0] == 1`, is kept.
-                let names_staged = |expr: &Expr| {
-                    staged
-                        .iter()
-                        .any(|(staged, array, _)| staged == object && expr.names_elements(*array))
+                let mut referenced = fxhash::FxHashSet::default();
+                let mut names_staged = |expr: &Expr| {
+                    // Resolve the same paths as when allocating the elements.
+                    // A parent's constraint may read a child array whose size
+                    // the child constrains, also through an array of handles.
+                    referenced.clear();
+                    self.member_arrays(*object, expr, &mut referenced);
+                    staged.iter().any(|(owner, array, _)| {
+                        (owner == object && expr.names_elements(*array))
+                            || referenced.contains(&(*owner, solved[owner].1.arrays[*array].offset))
+                    })
                 };
                 let pieces = enabled
                     .iter()
                     .filter(|constraint| {
-                        phase != Phase::Sizes || !constraint.reads_input_from(inputs.len())
+                        phase != Phase::Sizes
+                            || (!constraint.reads_input_from(inputs.len())
+                                && !calls_function(constraint))
                     })
                     .filter_map(|&constraint| {
                         if phase == Phase::Sizes && names_staged(constraint) {
                             constraint
-                                .without(&names_staged)
+                                .without(&mut names_staged)
                                 .map(std::borrow::Cow::Owned)
                         } else {
                             Some(std::borrow::Cow::Borrowed(constraint))
@@ -2985,62 +3676,81 @@ impl Heap {
                     match constraint {
                         Expr::SolveBefore { before, after } => {
                             let mut operands = |list: &[Expr]| -> Result<Vec<Term>, String> {
-                                list.iter()
-                                    .map(|source| {
-                                        let operand = self.unroll(
-                                            *object,
-                                            current,
-                                            source,
-                                            &mut Vec::new(),
-                                            &solved,
-                                            &arrays,
-                                            check_only,
-                                            inputs,
-                                        )?;
-                                        let term = operand.term(&terms, base, sizes, inputs)?;
-                                        if phase == Phase::Sizes {
-                                            predecessors.push((
-                                                *object,
-                                                source.clone(),
-                                                term.clone(),
-                                            ));
+                                let mut group = Vec::new();
+                                for source in list {
+                                    if let Expr::OrderedElements(index) = source {
+                                        if let Some(&(start, len)) =
+                                            arrays.elements.get(&(*object, *index))
+                                        {
+                                            // A whole-array order also precedes ordered
+                                            // selects of each word (see resolve_overlaps).
+                                            let end = start + len * current.arrays[*index].words();
+                                            for term in &terms[start..end] {
+                                                group.push(ordering.operand(source, term.clone()));
+                                            }
                                         }
-                                        Ok(ordering.operand(&operand, term))
-                                    })
-                                    .collect()
+                                        continue;
+                                    }
+                                    let operand = self.unroll(
+                                        *object,
+                                        current,
+                                        source,
+                                        &mut Vec::new(),
+                                        &solved,
+                                        &arrays,
+                                        check_only,
+                                        inputs,
+                                    )?;
+                                    let term = operand.term(&terms, base, sizes, inputs)?;
+                                    if phase == Phase::Sizes {
+                                        predecessors.push((*object, source.clone(), term.clone()));
+                                    }
+                                    group.push(ordering.operand(&operand, term));
+                                }
+                                Ok(group)
                             };
                             let (before, after) = (operands(before)?, operands(after)?);
                             ordering.add(before, after);
                         }
-                        Expr::Soft { priority, value } => {
+                        constraint
+                            if constraint.any(&mut |expr| matches!(expr, Expr::Soft { .. })) =>
+                        {
                             let value = self.unroll(
                                 *object,
                                 current,
-                                value,
+                                constraint,
                                 &mut Vec::new(),
                                 &solved,
                                 &arrays,
                                 check_only,
                                 inputs,
                             )?;
-                            let mut names = Vec::new();
-                            value.variables(base, size_base, &mut names);
-                            if !first(&names, &value) {
-                                continue;
+                            let mut preferences = Vec::new();
+                            value.soft_preferences(&mut preferences)?;
+                            // Stable sorting by declaration rank below keeps
+                            // later iterations first (18.5.13.1).
+                            for (priority, value) in preferences.into_iter().rev() {
+                                let mut names = Vec::new();
+                                value.variables(base, size_base, &mut names);
+                                if !first(&names, &value) {
+                                    continue;
+                                }
+                                // Its X and Z bits count once it is kept (see
+                                // below).
+                                let (term, mask) =
+                                    value.four_state(&terms, base, sizes, inputs, &unknown)?;
+                                soft.push(Soft {
+                                    rank: rank(priority),
+                                    unknown: mask.map(|mask| x_truth(&term, &mask)),
+                                    constraint: truth(term),
+                                    names,
+                                    // A soft distribution weights the solutions
+                                    // while it is kept (18.5.13).
+                                    distributions: weighted_items(
+                                        &value, &terms, base, sizes, inputs,
+                                    )?,
+                                });
                             }
-                            // Its X and Z bits count once it is kept (see
-                            // below).
-                            let (term, mask) =
-                                value.four_state(&terms, base, sizes, inputs, &unknown)?;
-                            soft.push(Soft {
-                                rank: rank(*priority),
-                                unknown: mask.map(|mask| x_truth(&term, &mask)),
-                                constraint: truth(term),
-                                names,
-                                // A soft distribution weights the solutions
-                                // while it is kept (18.5.13).
-                                distributions: weighted_items(&value, &terms, base, sizes, inputs)?,
-                            });
                         }
                         Expr::DisableSoft {
                             priority,
@@ -3114,7 +3824,7 @@ impl Heap {
                             checks.extend(mask.map(|mask| x_truth(&term, &mask)));
                             let term = truth(term);
                             hard.push(term.clone());
-                            formula = and(formula, term);
+                            clauses.push(term);
                             distributions.extend(weighted_items(
                                 &constraint,
                                 &terms,
@@ -3132,31 +3842,7 @@ impl Heap {
                 checks.extend(mask.map(|mask| x_truth(&term, &mask)));
                 let term = not(truth(term));
                 hard.push(term.clone());
-                formula = and(formula, term);
-            }
-            // The solve of the rest keeps the solution of the arguments
-            // (18.5.11). A randc variable among them takes its value from
-            // its cycle below, as any other.
-            if phase == Phase::All
-                && let Some(position) = self
-                    .arguments
-                    .iter()
-                    .rposition(|arguments| arguments.object == handle)
-            {
-                let arguments = self.arguments.remove(position);
-                for (name, value) in &arguments.variables {
-                    let term = match name.strip_prefix('s') {
-                        Some(index) => index.parse::<usize>().ok().and_then(|i| size_terms.get(i)),
-                        None => name.parse::<usize>().ok().and_then(|i| terms.get(i)),
-                    };
-                    if let Some(term) = term
-                        && let Sort::Bv(width) = term.0.sort
-                    {
-                        let kept = eq(term.clone(), bv(width, *value));
-                        hard.push(kept.clone());
-                        formula = and(formula, kept);
-                    }
-                }
+                clauses.push(term);
             }
             // Only coordinates kept by this phase carry probability mass.
             // Other variables witness feasibility, including those with
@@ -3262,7 +3948,7 @@ impl Heap {
                                 ));
                             }
                         } else {
-                            formula = and(formula, eq(term.clone(), bv(field.width, value)));
+                            clauses.push(eq(term.clone(), bv(field.width, value)));
                         }
                         drawn.push((object, field, index, restart));
                     }
@@ -3311,31 +3997,39 @@ impl Heap {
             }
             // Only the verdict of each feasibility probe is used.
             kept.sort_by(|a, b| b.0.cmp(&a.0));
-            for (_, constraint, weighted, unknown) in kept {
-                let attempt = and(formula.clone(), constraint);
+            // A feasible group of consecutive preferences would all have
+            // been kept individually. Split a conflicting group, considering
+            // its higher priorities first (18.5.13.1).
+            let mut pending = vec![kept.as_mut_slice()];
+            while let Some(group) = pending.pop() {
+                if group.is_empty() {
+                    continue;
+                }
+                let accepted = clauses.len();
+                clauses.extend(group.iter().map(|(_, term, _, _)| term.clone()));
+                let attempt = conjunction(&clauses);
                 let bound = if bounded {
-                    and(attempt.clone(), limited.clone())
+                    and(attempt, limited.clone())
                 } else {
-                    attempt.clone()
+                    attempt
                 };
-                // A trial the solver cannot decide drops no preference: the
-                // call fails with the reason, as a solve that cannot be
-                // decided does.
                 let outcome = solve_seeded(&bound, &projection, limits.clone(), 0);
-                // A discarded one has no effect on the distribution of
-                // the solutions (18.5.13).
-                match outcome.verdict {
-                    Verdict::Sat => {
-                        formula = attempt;
-                        distributions.extend(weighted);
-                        checks.extend(unknown);
+                if outcome.verdict == Verdict::Sat {
+                    for (_, _, weighted, unknown) in group {
+                        distributions.append(weighted);
+                        checks.extend(unknown.take());
                     }
-                    Verdict::Unsat => {}
-                    Verdict::Unknown => {
-                        return Err(outcome
-                            .reason
-                            .unwrap_or_else(|| "soft constraint solving incomplete".into()));
-                    }
+                    continue;
+                }
+                clauses.truncate(accepted);
+                if group.len() > 1 {
+                    let (high, low) = group.split_at_mut(group.len() / 2);
+                    pending.push(low);
+                    pending.push(high);
+                } else if outcome.verdict == Verdict::Unknown {
+                    return Err(outcome
+                        .reason
+                        .unwrap_or_else(|| "soft constraint solving incomplete".into()));
                 }
             }
             // A constraint or guard whose truth X or Z bits decide without
@@ -3374,13 +4068,14 @@ impl Heap {
                     };
                     let name = format!("a{index}");
                     let value = var(name.clone(), Sort::Bv(width));
-                    formula = and(formula, eq(value.clone(), term));
+                    clauses.push(eq(value.clone(), term));
                     projection.insert(name, value);
                 }
             }
             if uniform.is_some() && !deferred.is_empty() {
                 return Err("uniform sampling requires fully resolved X/Z checks".into());
             }
+            let mut formula = conjunction(&clauses);
             let unbounded = formula.clone();
             if bounded {
                 formula = and(formula, limited);
@@ -3532,7 +4227,7 @@ impl Heap {
                             // The solved elements, each of the model.
                             let solved = match elements {
                                 Some(base) => Some(
-                                    (base..base + length as usize)
+                                    (base..base + length as usize * array.words())
                                         .map(|index| match model.get(&index.to_string()) {
                                             Some(Scalar::Bv { value, .. }) => Ok(*value),
                                             _ => Err("missing constraint array element".to_owned()),
@@ -3584,22 +4279,31 @@ impl Heap {
                     // elements, or random ones when no constraint names them.
                     for (object, array, length, solved) in resized {
                         let mask = u64::MAX >> (64 - array.width);
-                        let elements = solved.unwrap_or_else(|| {
-                            (0..length)
-                                .map(|_| {
-                                    if array.record_width != 0 {
-                                        return self.random_record(object, array.record_width);
-                                    }
-                                    if array.domain.is_empty() {
-                                        self.random_object(object) & mask
-                                    } else {
-                                        let index =
-                                            self.random_below(object, array.domain.len() as u64);
-                                        array.domain[index as usize]
-                                    }
+                        let elements = if array.record_width != 0 {
+                            let words = array.words();
+                            (0..length as usize)
+                                .map(|index| {
+                                    let value = solved
+                                        .as_ref()
+                                        .map(|values| &values[index * words..(index + 1) * words]);
+                                    self.random_record(object, array, value)
                                 })
                                 .collect()
-                        });
+                        } else {
+                            solved.unwrap_or_else(|| {
+                                (0..length)
+                                    .map(|_| {
+                                        if array.domain.is_empty() {
+                                            self.random_object(object) & mask
+                                        } else {
+                                            let index = self
+                                                .random_below(object, array.domain.len() as u64);
+                                            array.domain[index as usize]
+                                        }
+                                    })
+                                    .collect()
+                            })
+                        };
                         let contents =
                             self.load(object, array.offset as usize, crate::HANDLE_BYTES);
                         let contents =
@@ -4356,6 +5060,7 @@ mod tests {
                 random: true,
                 domain: Vec::new(),
                 record_width: 0,
+                record_four_state: false,
             }],
             constraints: vec![
                 compare(
@@ -4416,6 +5121,7 @@ mod tests {
                 random: true,
                 domain: Vec::new(),
                 record_width: 0,
+                record_four_state: false,
             }],
             constraints: vec![
                 compare(
@@ -4517,6 +5223,7 @@ mod tests {
                 random: true,
                 domain: Vec::new(),
                 record_width: 0,
+                record_four_state: false,
             }],
             constraints: vec![
                 Expr::Soft {
@@ -4646,6 +5353,7 @@ mod tests {
                 random: true,
                 domain: Vec::new(),
                 record_width: 0,
+                record_four_state: false,
             }],
             constraints: vec![
                 binary(
@@ -4696,6 +5404,7 @@ mod tests {
             random: true,
             domain: Vec::new(),
             record_width: 0,
+            record_four_state: false,
         };
         let size = |op: &str, value| Expr::Binary {
             op: op.into(),
@@ -4824,6 +5533,7 @@ mod tests {
                 random: true,
                 domain: Vec::new(),
                 record_width: 0,
+                record_four_state: false,
             }],
             constraints: vec![
                 // c == 1 -> 4096 < size < 4100; c == 0 -> size < 10.

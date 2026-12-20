@@ -169,6 +169,15 @@ impl Property {
             && self.r#type.unpacked_ranges.is_empty()
     }
 
+    /// A fixed-size array of rand handles. Randomization visits the objects
+    /// its elements refer to and leaves the handles intact (IEEE 1800-2023 18.4).
+    pub fn rand_object_array(&self, table: &semantic_types::TyTable) -> bool {
+        self.rand
+            && self.storage.as_ref().is_some_and(|storage| {
+                storage.element.container().is_none() && storage.element_class(table).is_some()
+            })
+    }
+
     /// The number of values of the cycle of a randc property: the members
     /// of its enumeration, or every value of its width. Implementations
     /// may limit the size of a randc variable to no less than 8 bits
@@ -638,7 +647,7 @@ impl Class {
     pub fn has_rand_objects(&self, table: &semantic_types::TyTable) -> bool {
         self.properties
             .iter()
-            .any(|property| property.rand_object(table))
+            .any(|property| property.rand_object(table) || property.rand_object_array(table))
     }
 
     /// Whether `randomize` solves the class's constraint program: it has
@@ -2003,6 +2012,7 @@ fn lay_out_shared_class(
     );
     let scopes = scope_identifiers(tree, session, &lineage);
     let names = constraints::Names {
+        dimensions: &context,
         lineage: &lineage,
         scopes: &scopes,
         aggregates: &aggregates,
@@ -2556,12 +2566,15 @@ pub(super) fn rand_member_classes(
         class
             .properties
             .iter()
-            .filter(|property| property.rand_object(table))
             .filter_map(|property| {
-                property
-                    .r#type
-                    .class_in(table)
-                    .map(|class| class.to_string())
+                let handle = if property.rand_object_array(table) {
+                    property.storage.as_ref()?.element_class(table)
+                } else if property.rand_object(table) {
+                    property.r#type.class_in(table)
+                } else {
+                    return None;
+                };
+                handle.map(|class| class.to_string())
             })
             .collect::<Vec<_>>()
     };
