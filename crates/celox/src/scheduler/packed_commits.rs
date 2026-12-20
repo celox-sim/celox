@@ -1,6 +1,6 @@
 //! Publish changes from independent, adjacent registers using their laid-out words.
 use super::*;
-use crate::settle::CommitRange;
+use crate::settle::{CommitRange, sparse_destination};
 use celox_sir::native_memory::NativeMemoryOp;
 
 struct Copy<'a> {
@@ -11,30 +11,6 @@ struct Copy<'a> {
 
 // One (reader mask, significant bits) pair per byte of a state word.
 type Lanes = [(u64, u8); 8];
-
-/// A whole sparse commit drains one array's dirty elements. Its stable
-/// storage may use strides, so use the layout's physical extent.
-fn sparse_destination(
-    layout: &crate::backend::MemoryLayout,
-    instruction: &SIRInstruction<RegionedAbsoluteAddr>,
-) -> Option<std::ops::Range<usize>> {
-    let SIRInstruction::Commit(src, dst, SIROffset::Static(0), width, triggers) = instruction
-    else {
-        return None;
-    };
-    let addr = dst.absolute_addr();
-    if src.region != celox_design::SPARSE_WORKING_REGION
-        || dst.region != STABLE_REGION
-        || src.absolute_addr() != addr
-        || !triggers.is_empty()
-        || !layout.sparse_offsets.contains_key(&addr)
-        || layout.widths.get(&addr) != Some(width)
-    {
-        return None;
-    }
-    let start = layout.offsets[&addr];
-    Some(start..start + layout.plane_size(&addr))
-}
 
 pub(super) fn batchable_commits(layout: &crate::backend::MemoryLayout, unit: &Unit) -> bool {
     let block = &unit.blocks[&unit.entry_block_id];
