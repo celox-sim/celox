@@ -4013,8 +4013,8 @@ impl Heap {
                 } else {
                     attempt
                 };
-                let outcome = solve_seeded(&bound, &projection, limits.clone(), 0);
-                if outcome.verdict == Verdict::Sat {
+                let feasible = sampling::jointly_feasible(&bound, &limits);
+                if matches!(feasible, Ok(true)) {
                     for (_, _, weighted, unknown) in group {
                         distributions.append(weighted);
                         checks.extend(unknown.take());
@@ -4026,10 +4026,8 @@ impl Heap {
                     let (high, low) = group.split_at_mut(group.len() / 2);
                     pending.push(low);
                     pending.push(high);
-                } else if outcome.verdict == Verdict::Unknown {
-                    return Err(outcome
-                        .reason
-                        .unwrap_or_else(|| "soft constraint solving incomplete".into()));
+                } else {
+                    feasible?;
                 }
             }
             // A constraint or guard whose truth X or Z bits decide without
