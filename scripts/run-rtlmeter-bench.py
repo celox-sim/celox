@@ -21,7 +21,7 @@ MANIFEST = json.loads(DEFAULT_MANIFEST_PATH.read_text())
 ENGINES = ('celox', 'verilator', 'xezim')
 STATES = ('two-state', 'four-state')
 CONFIGURATION = {
-    'celox': 'tiered hotspot JIT O2; threads=1; cold source-to-finish',
+    'celox': 'tiered auto JIT O2; threads=1; cold source-to-finish',
     'verilator': '--binary --timing --assert; -O3; C++ -O3; -j1; fresh Mdir',
     'xezim': 'release default VM; persistent caches disabled; full four-state',
 }
@@ -139,7 +139,52 @@ def accept(stdout, cycles, outcome, payload, success_marker='TEST PASSED'):
     return int(cycles.strip())
 
 
-def commands(engine, state, spec, files, build, binaries, plusargs, contract='rtlmeter-cold-process-v1'):
+def scheduler_sample(stdout):
+    """Verify the actual CLI policy and record the transition for each cold run."""
+    lines = stdout.splitlines()
+
+    def record(prefix):
+        matches = [line for line in lines if line.startswith(prefix + ' ')]
+        if len(matches) != 1:
+            raise ValueError(f'Expected one {prefix} record')
+        return matches[0].split()
+
+    def field(tokens, key):
+        values = [token[len(key) + 1:] for token in tokens if token.startswith(key + '=')]
+        if len(values) != 1:
+            raise ValueError(f'Expected one {key} field in {tokens[0]}')
+        return values[0]
+
+    def count(tokens, key):
+        value = field(tokens, key)
+        if not re.fullmatch('[0-9]+', value):
+            raise ValueError(f'Invalid {key} in {tokens[0]}')
+        return int(value)
+
+    config = record('CELOX_JIT_CONFIG')
+    if field(config, 'mode') != 'direct' or field(config, 'reason_json') != 'null':
+        raise ValueError('Expected the default direct JIT')
+    jit = record('CELOX_SCHEDULER_JIT')
+    slots = record('CELOX_SCHEDULER phase=finished')
+    status = field(jit, 'status')
+    after = count(jit, 'after_slots')
+    total = count(slots, 'total_slots')
+    compiled = count(slots, 'compiled_slots')
+    reference = count(slots, 'reference_steps')
+    if status not in ('Pending', 'Promoted') or field(jit, 'reason_json') != 'null':
+        raise ValueError(f'Native scheduler unavailable ({status})')
+    if not total or compiled + reference != total:
+        raise ValueError('Inconsistent scheduler slot counts')
+    if status == 'Promoted':
+        if not (0 < after < total and reference <= after):
+            raise ValueError('Inconsistent native scheduler transition')
+    elif after:
+        raise ValueError('Pending scheduler has a transition slot')
+    return {'status': status, 'afterSlots': after, 'totalSlots': total,
+            'compiledSlots': compiled, 'referenceSteps': reference}
+
+
+def commands(engine, state, spec, files, build, binaries, plusargs, contract=MANIFEST['contract']):
     includes = [f'-I{p}' for p in spec['includes']]
     defines = [f'-D{k}={v}' for k, v in sorted(spec['defines'].items())]
     if engine == 'celox':
@@ -150,7 +195,7 @@ def commands(engine, state, spec, files, build, binaries, plusargs, contract='rt
                      '--threads', '1', '-O', 'O2', '--four-state' if state == 'four-state' else '--two-state',
                      '--unlimited', '--report', '--no-checkpoint-on-signal', *diagnostics, *includes, *defines, *plusargs]]
         return [[binaries[engine], 'run', '-f', files, '--top', spec['top'], '--backend', 'tiered',
-                 '--jit', 'hotspot', '--report', '--threads', '1', '-O', 'O2', '--four-state' if state == 'four-state' else '--two-state',
+                 '--report', '--threads', '1', '-O', 'O2', '--four-state' if state == 'four-state' else '--two-state',
                  '--unlimited', '--no-checkpoint-on-signal', *diagnostics, *includes, *defines, *plusargs]]
     if engine == 'xezim':
         if state != 'four-state':
@@ -312,17 +357,19 @@ def measure_case(name, source, celox, xezim, output, build_root, timeout=1800, s
                 count = accept(stdout, cycles.read_text() if cycles.exists() else '', outcome, spec['payload'], spec.get('successMarker', 'TEST PASSED'))
                 if count >= spec['maxCycles']:
                     raise ValueError('Workload reached the cycle limit instead of completing normally')
+                metadata = {}
                 if engine == 'celox':
                     if manifest['contract'] == 'rtlmeter-steady-state-v1':
                         if not any(line.startswith('CELOX_TEST_TIMING ') for line in stdout.splitlines()):
                             raise ValueError('Celox did not emit CELOX_TEST_TIMING')
-                    elif not any(line.startswith('CELOX_JIT_CONFIG mode=hotspot ') for line in stdout.splitlines()):
-                        raise ValueError('Celox did not run with the hotspot JIT')
+                    else:
+                        metadata['scheduler'] = scheduler_sample(stdout)
                 sim_ns = extract_sim_ns(engine, stdout, outcome)
                 cycles_per_sec = round(count / (sim_ns / 1e9), 2) if sim_ns > 0 else 0.0
                 row['samples'].append({
                     'status': 'passed',
                     'processNs': outcome['elapsedNs'],
+                    **metadata,
                     'simNs': sim_ns,
                     'cycles': count,
                     'cyclesPerSec': cycles_per_sec,
@@ -385,6 +432,7 @@ def check_case(case_name, source, celox, states=('two-state',), timeout=300, out
             payload = spec['payload']
             try:
                 cycles = accept(stdout, cycles_text, outcome, payload, success_marker)
+                scheduler = scheduler_sample(stdout)
             except ValueError as error:
                 tail = ''.join(stdout.splitlines(keepends=True)[-30:])
                 raise ValueError(
@@ -401,8 +449,9 @@ def check_case(case_name, source, celox, states=('two-state',), timeout=300, out
                     f"Tail of stdout:\n{tail}"
                 )
             elapsed_s = outcome['elapsedNs'] / 1e9
-            print(f"RTLMeter check PASSED: {case_name} ({state}) in {elapsed_s:.2f}s ({cycles} cycles)")
-            results.append({'case': case_name, 'state': state, 'cycles': cycles, 'elapsedNs': outcome['elapsedNs']})
+            print(f"RTLMeter check PASSED: {case_name} ({state}) in {elapsed_s:.2f}s ({cycles} cycles, scheduler {scheduler['status']})")
+            results.append({'case': case_name, 'state': state, 'cycles': cycles, 'elapsedNs': outcome['elapsedNs'],
+                            'scheduler': scheduler})
     return results
 
 

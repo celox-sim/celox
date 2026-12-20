@@ -22,15 +22,19 @@ an undriven wire. The 2-state probe expects zero; the 4-state probe expects X/Z.
 
 | Simulator | 2-state | 4-state |
 | --- | --- | --- |
-| Celox tiered with hotspot JIT, O2, one thread | `--two-state` | `--four-state` |
+| Celox tiered with auto JIT, O2, one thread | `--two-state` | `--four-state` |
 | Verilator 5.054, C++ -O3, one build worker | `--no-fourstate --x-initial 0 --x-assign 0` | `--fourstate`, experimental |
 | xezim, stable release pinned by Nix | Unsupported: no global 2-state mode | Default VM, persistent caches disabled |
 
-Celox runs `celox run --backend tiered --jit hotspot`: simulation starts on the
-interpreter immediately, and frequently executed groups switch to native code as
-background compilation finishes. Earlier points used the native backend, which
-compiles the whole design before simulation starts; account for this when
-comparing history.
+Celox uses `celox run --backend tiered` with the default automatic JIT.
+It starts with direct execution. If the native scheduler is ready before
+the program ends, Celox switches at a completed time slot. A short program
+can finish while compilation is still pending. The qualification table shows
+how many runs switched. Each raw sample records the transition slot and
+the counts of compiled and reference slots. Slots and clock cycles differ.
+
+The dashboard plots earlier Celox runs separately. Those runs used either
+the hotspot JIT or native compilation before the start of simulation.
 
 Verilator documents `--fourstate` as experimental and for developer use.
 See its [option reference](https://verilator.org/guide/latest/exe_verilator.html#cmdoption-fourstate).

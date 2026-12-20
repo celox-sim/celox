@@ -18,6 +18,22 @@ export function manifestFor(report) {
   return coldManifest;
 }
 
+function validateScheduler(scheduler) {
+  assert.ok(scheduler, "Missing Celox scheduler report");
+  const { status, afterSlots, totalSlots, compiledSlots, referenceSteps } = scheduler;
+  assert.ok(positive(totalSlots));
+  for (const count of [afterSlots, compiledSlots, referenceSteps]) {
+    assert.ok(Number.isSafeInteger(count) && count >= 0);
+  }
+  assert.equal(compiledSlots + referenceSteps, totalSlots);
+  if (status === "Promoted") {
+    assert.ok(afterSlots > 0 && afterSlots < totalSlots && referenceSteps <= afterSlots);
+  } else {
+    assert.equal(status, "Pending");
+    assert.equal(afterSlots, 0);
+  }
+}
+
 export function rtlmeterMetrics(report, commit) {
   const manifest = manifestFor(report);
   assert.ok(manifest.cases[report.case], "Unknown RTLMeter case");
@@ -45,7 +61,7 @@ export function rtlmeterMetrics(report, commit) {
     verilator: "--binary --timing --assert; -O3; C++ -O3; -j1; steady-state simulation",
     xezim: "release default VM; persistent caches disabled; full four-state; --verbose; --max-time 60s",
   } : {
-    celox: "tiered hotspot JIT O2; threads=1; cold source-to-finish",
+    celox: "tiered auto JIT O2; threads=1; cold source-to-finish",
     verilator: "--binary --timing --assert; -O3; C++ -O3; -j1; fresh Mdir",
     xezim: "release default VM; persistent caches disabled; full four-state",
   };
@@ -86,6 +102,8 @@ export function rtlmeterMetrics(report, commit) {
       if (report.contract === "rtlmeter-steady-state-v1") {
         assert.ok(positive(sample.simNs));
         assert.ok(typeof sample.cyclesPerSec === "number" && sample.cyclesPerSec > 0);
+      } else if (row.engine === "celox") {
+        validateScheduler(sample.scheduler);
       }
       assert.ok(sample.cycles <= report.maxCycles);
       assert.equal(sample.cycles, row.samples[0].cycles);
@@ -107,7 +125,9 @@ export function rtlmeterMetrics(report, commit) {
     const medianSimNs = simTimes[Math.floor(simTimes.length / 2)];
     const cyclesPerSecList = row.samples.map(sample => sample.cyclesPerSec ?? (sample.cycles / (sample.processNs / 1e9))).sort((a, b) => a - b);
     const medianCyclesPerSec = cyclesPerSecList[Math.floor(cyclesPerSecList.length / 2)];
-    const enginePrefix = (isSteady && row.engine === "celox") ? "rtlmeter-celox-native" : `rtlmeter-${row.engine}`;
+    const enginePrefix = row.engine === "celox"
+      ? (isSteady ? "rtlmeter-celox-native" : "rtlmeter-celox-auto")
+      : `rtlmeter-${row.engine}`;
     const metricName = isSteady
       ? `${enginePrefix}/rtlmeter_${report.case}_${testName}_v1_x64_${row.stateModel}_sim`
       : `${enginePrefix}/rtlmeter_${report.case}_hello_v1_x64_${row.stateModel}_total`;
@@ -152,7 +172,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         message: git("show", "-s", "--format=%s", "HEAD"), timestamp: git("show", "-s", "--format=%cI", "HEAD"),
         url: `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/commit/${id}` },
       date: report.date, cpu, tool: "customSmallerIsBetter", benches,
-      rtlmeter: { case: report.case, results: report.results, versions: report.versions,
+      rtlmeter: { case: report.case, contract: report.contract, results: report.results, versions: report.versions,
         xezimRelease: report.xezimRelease, run: `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}` },
     }, { historyName: "RTLMeter Benchmarks", allowEmpty: true });
   }

@@ -209,14 +209,14 @@ def rtl_command(name, spec, cwd, binary, state, mode):
             command.insert(1, "--relax-use-before-decl")
         return command
     command = RTL["commands"]("celox", state, spec, files, cwd, {"celox": binary}, plusargs)[0]
-    # The repository's historical campaign forces hotspot. Compare defaults.
-    i = command.index("--jit")
-    if command[i + 1] != "hotspot":
-        raise ValueError(f"unexpected benchmark command for {name}")
-    if mode in ("tiered", "interpreter"):
-        del command[i:i + 2]
-    if mode == "interpreter":
-        command[command.index("--backend") + 1] = mode
+    # Only the hotspot control overrides the default JIT policy.
+    backend = command.index("--backend") + 1
+    if mode == "hotspot":
+        command[backend + 1:backend + 1] = ["--jit", "hotspot"]
+    elif mode == "interpreter":
+        command[backend] = mode
+    elif mode != "tiered":
+        raise ValueError(f"unexpected Celox benchmark mode for {name}: {mode}")
     return command
 
 
