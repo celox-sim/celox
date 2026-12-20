@@ -142,7 +142,9 @@ impl Parser<'_> {
                     ty = checkers::FormalType::Other;
                 } else if self.starts_type() {
                     ty = checkers::FormalType::Data(self.data_type()?);
-                } else if direction {
+                } else if direction && !self.syntax_only {
+                    // A property formal may have an empty implicit data type.
+                    // The direction rule in 17.2 is a semantic restriction.
                     return Err(self.error("an explicit checker port direction requires a formal type (IEEE 1800-2023 17.2)"));
                 }
                 let formal = self.name()?;
@@ -620,11 +622,13 @@ impl Parser<'_> {
                 if !frame.checkers.is_empty() || !frame.builder.finished() {
                     return Err(self.error("unfinished generate body item"));
                 }
-                self.substitute_assertion_instances(
-                    &frame.assertion_declarations,
-                    &frame.concurrent_assertions,
-                    &frame.builder.roots,
-                )?;
+                if !self.syntax_only {
+                    self.substitute_assertion_instances(
+                        &frame.assertion_declarations,
+                        &frame.concurrent_assertions,
+                        &frame.builder.roots,
+                    )?;
+                }
                 frame.unit.items = std::mem::take(&mut frame.builder.roots);
                 self.adopt_non_ansi_ports(&mut frame.unit)?;
                 self.declare_implicit_nets(&mut frame.unit)?;
