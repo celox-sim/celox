@@ -1111,6 +1111,35 @@ endmodule
     }
 }
 
+#[cfg(hotspot_jit)]
+#[test]
+fn sv_auto_prepares_the_whole_scheduler_even_when_the_run_ends_during_warmup() {
+    let source = r#"module Top;
+        bit clk;
+        int q;
+        always #1 clk = !clk;
+        always @(posedge clk) q <= q + 1;
+        initial begin #20; if (q != 10) $fatal(1, "bad count"); $finish; end
+    endmodule"#;
+    for (options, status) in [
+        (&["--report"][..], "Pending"),
+        (&["--report", "--jit", "direct"], "Disabled"),
+    ] {
+        let output = run(&[("top.sv", source)], options);
+        assert!(output.status.success(), "{output:?}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let line = stdout
+            .lines()
+            .find(|line| line.starts_with("CELOX_SCHEDULER_JIT "))
+            .unwrap_or_else(|| panic!("{stdout}"));
+        assert!(
+            line.contains(&format!("status={status} after_slots=0 ")),
+            "{line}"
+        );
+        assert!(line.ends_with("reason_json=null"), "{line}");
+    }
+}
+
 #[test]
 fn sv_report_exposes_actual_compiled_scheduler_execution() {
     let source = r#"module Top;

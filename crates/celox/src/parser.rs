@@ -719,6 +719,7 @@ pub fn parse_sv(
     force_signals: &[String],
     tops: &[String],
     execution: Option<celox_frontend_core::direct::Interpretation>,
+    tier: Option<&mut dyn celox_frontend_sv::TieredCompilation>,
 ) -> Result<Option<celox_frontend_core::direct::Lowered<crate::ir::OptimizedSir>>, ParserError> {
     use celox_frontend_core::direct::Lowered;
     let mut analysis_options = celox_frontend_sv::AnalysisOptions {
@@ -814,7 +815,7 @@ pub fn parse_sv(
         schedule_options
     };
     let frontend_start = diagnostics.phase_timing.then(crate::timing::now);
-    let scheduled = celox_frontend_sv::elaborate_sources(
+    let scheduled = celox_frontend_sv::elaborate_sources_with_tiering(
         sources,
         top,
         parameter_overrides,
@@ -829,6 +830,7 @@ pub fn parse_sv(
         analysis_options,
         force_signals,
         execution,
+        tier,
     )
     .map_err(|error| match error {
         celox_frontend_sv::FrontendError::Lowering(error) => error.into(),

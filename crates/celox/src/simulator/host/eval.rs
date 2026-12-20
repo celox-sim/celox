@@ -150,6 +150,20 @@ impl<B: SimBackend> Simulator<B> {
         site.kind.is_fatal().then_some(site)
     }
 
+    /// A state file or a running interpreter supplies an already settled
+    /// slot. Rebuild local combinational values without treating the copy
+    /// from the old layout as a change or replaying time-zero observers.
+    /// The rebuilt values are the baseline for the next real transition.
+    pub(crate) fn settle_imported_state(&mut self) -> Result<(), RuntimeErrorCode> {
+        self.backend
+            .eval_comb()
+            .map_err(|error| self.decorate_runtime_error(error))?;
+        self.comb_observers.snapshots = self.snapshot_all_comb_observers();
+        self.comb_observers.initial_eval = false;
+        self.dirty = false;
+        Ok(())
+    }
+
     pub(crate) fn eval_comb_checked(&mut self) -> Result<(), RuntimeErrorCode> {
         if self.frozen || self.declaration_phase {
             return Ok(());

@@ -359,6 +359,7 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
             defer_derived_edges,
             native_image,
             Interpretation::Disabled,
+            None,
         )?;
         Ok((program.scheduled(), warnings, options, path, components))
     }
@@ -494,6 +495,30 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
         let pure_sv = self.frontend_artifact.is_none()
             && self.sources.is_empty()
             && !self.sv_sources.is_empty();
+        let direct = self.direct_execution(tiered);
+        let (program, warnings, options, path, components) = if direct {
+            let mode = if timed {
+                Interpretation::Timed
+            } else {
+                Interpretation::Rtl
+            };
+            self.lower_program(layout, None, native, native, mode, None)?
+        } else {
+            let (program, warnings, options, path, components) =
+                self.into_laid_out_program(layout, native, native)?;
+            (
+                Lowered::Scheduled(program),
+                warnings,
+                options,
+                path,
+                components,
+            )
+        };
+        tracing::debug!(target: "celox::interpreter", direct = matches!(program, Lowered::Direct(_)), "interpreter plan");
+        Ok((program, pure_sv, warnings, options, path, components))
+    }
+
+    pub(super) fn direct_execution(&self, tiered: bool) -> bool {
         let options = &self.options;
         // Mixed-language linking and compiler instrumentation are explicit
         // build modes. Select those before asking a frontend for a direct plan.
@@ -519,35 +544,17 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
             && self.live_signals.is_empty();
         #[cfg(test)]
         let direct = direct && options.sir_transform.is_none();
-        let (program, warnings, options, path, components) = if direct {
-            let mode = if timed {
-                Interpretation::Timed
-            } else {
-                Interpretation::Rtl
-            };
-            self.lower_program(layout, None, native, native, mode)?
-        } else {
-            let (program, warnings, options, path, components) =
-                self.into_laid_out_program(layout, native, native)?;
-            (
-                Lowered::Scheduled(program),
-                warnings,
-                options,
-                path,
-                components,
-            )
-        };
-        tracing::debug!(target: "celox::interpreter", direct = matches!(program, Lowered::Direct(_)), "interpreter plan");
-        Ok((program, pure_sv, warnings, options, path, components))
+        direct
     }
 
-    fn lower_program(
+    pub(super) fn lower_program(
         mut self,
         layout_mode: crate::backend::memory_layout::MemoryLayoutMode,
         trace: Option<&mut crate::debug::CompilationTrace>,
         defer_derived_edges: bool,
         native_image: bool,
         interpretation: Interpretation,
+        tier: Option<&mut dyn celox_frontend_sv::TieredCompilation>,
     ) -> Result<
         (
             Lowered<crate::ir::LaidOutProgram>,
@@ -666,6 +673,7 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
                 &self.sv_param_literals,
                 &self.options.top_level_modules,
                 interpretation,
+                tier,
             )
         };
         let (program, mut warnings) = compiled
@@ -1457,6 +1465,7 @@ impl<'a> SimulatorBuilder<'a, Simulator> {
                 &self.sv_param_literals,
                 &self.options.top_level_modules,
                 Interpretation::Disabled,
+                None,
             )
             .map(|(p, w)| (p.scheduled(), w))
         };
