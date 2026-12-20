@@ -357,6 +357,19 @@ pub(in crate::lowering) fn input(
     Ok(())
 }
 
+fn force_controls(info: &LoweredSvModule, id: SourceVarId) -> Option<(SourceVarId, SourceVarId)> {
+    let name = &info.variables[&id].path[0];
+    let control = |role| {
+        info.signal_names
+            .get(&sv::ir::force_control_name(&role, name))
+            .copied()
+    };
+    Some((
+        control(sv::ir::ForceRole::Enable)?,
+        control(sv::ir::ForceRole::Value)?,
+    ))
+}
+
 /// A force overrides all drivers (10.6.2). A forced bit takes the
 /// default strength of its replacement, independently of the strength
 /// of any masked driver. Each bit of the enable selects a whole byte.
@@ -469,15 +482,8 @@ pub(in crate::lowering) fn complete(
             if shared.contains_key(&(*owner, id)) {
                 continue;
             }
-            let name = &info.variables[&id].path[0];
-            let control = |role| {
-                info.signal_names
-                    .get(&sv::ir::force_control_name(&role, name))
-            };
-            if let Some(&enable) = control(sv::ir::ForceRole::Enable)
-                && let Some(&value) = control(sv::ir::ForceRole::Value)
-            {
-                forces.insert(target, (enable, value));
+            if let Some(controls) = force_controls(info, id) {
+                forces.insert(target, controls);
             }
             ranges.sort_unstable();
             let mut start = 0;
