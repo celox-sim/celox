@@ -446,7 +446,7 @@ impl Plan {
             .inputs
             .retain(|name, _| !blast.aliases.definitions.contains_key(name));
         debug_assert_eq!(inputs.len(), blast.inputs.len());
-        let circuit = diagram::Circuit::new(blast, budget)?;
+        let circuit = diagram::Circuit::new(blast, root, budget)?;
         let groups = circuit.groups(blast, root, budget)?;
         // Interleave equal-significance bits even across the projection
         // boundary. Grouping hidden bits last can make x == hidden_y

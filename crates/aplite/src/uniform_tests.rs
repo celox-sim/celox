@@ -1214,3 +1214,56 @@ fn high_degree_hub_becomes_eligible_after_its_leaves() {
         assert!(sampler.model_at(&rank).unwrap().original_formula_validated);
     }
 }
+
+#[test]
+fn bounded_products_leave_exact_projected_address_counts() {
+    let address = var("address".into(), Sort::Bv(64));
+    let length = var("length".into(), Sort::Bv(32));
+    let size = var("size".into(), Sort::Bv(32));
+    let extend = |value| node(Sort::Bv(64), "(_ zero_extend 32)", vec![value]);
+    let word = |op: &str, x, y| node(Sort::Bv(64), op, vec![x, y]);
+    let le = |x, y| node(Sort::Bool, "bvsle", vec![x, y]);
+    let mut valid = boolv(false);
+    for exponent in 0..=7 {
+        valid = node(
+            Sort::Bool,
+            "or",
+            vec![valid, eq(size.clone(), bv(32, 1 << exponent))],
+        );
+    }
+    let bytes = node(Sort::Bv(32), "bvmul", vec![bv(32, 8), size.clone()]);
+    valid = and(valid, le(bytes, bv(32, 64)));
+    valid = and(
+        valid,
+        and(
+            le(bv(32, 1), length.clone()),
+            le(length.clone(), bv(32, 256)),
+        ),
+    );
+    let mask = word("bvsub", bv(64, 4096), extend(size.clone()));
+    let low = word("bvand", address.clone(), mask);
+    let end = word(
+        "bvadd",
+        low,
+        word("bvmul", extend(size.clone()), extend(length.clone())),
+    );
+    valid = and(valid, node(Sort::Bool, "bvule", vec![end, bv(64, 4096)]));
+    let mut projection = Env::from([("length".into(), length), ("size".into(), size)]);
+    check_ranks(
+        &valid,
+        &projection,
+        (1..=256)
+            .flat_map(|len| [1, 2, 4, 8].map(|size| vec![len, size]))
+            .collect(),
+    );
+    projection.insert("address".into(), address);
+    let sampler = UniformSampler::new(&valid, &projection, Limits::default()).unwrap();
+    // Each size permits every offset of a legal aligned transfer.
+    let count = (1u64..=256)
+        .map(|len| 4 * 4096 - 15 * (len - 1))
+        .sum::<u64>();
+    assert_eq!(sampler.count(), &(BigUint::from(count) << 52));
+    for rank in [BigUint::default(), sampler.count() - 1u32] {
+        assert!(sampler.model_at(&rank).unwrap().original_formula_validated);
+    }
+}
