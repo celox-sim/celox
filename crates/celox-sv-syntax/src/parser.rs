@@ -114,6 +114,13 @@ pub struct Declarations {
 }
 
 impl Declarations {
+    /// Check a compilation unit without expanding checker or assertion
+    /// instances. The temporary arenas are never handed to an elaborator.
+    pub fn parse_syntax(code: &str, path: &Path) -> Result<()> {
+        let (sources, tokens) = Self::input(code, path, crate::lexer::Mode::Source)?;
+        Self::from_input(sources, tokens, true).map(drop)
+    }
+
     pub fn parse(code: &str, path: &Path) -> Result<Self> {
         let (sources, tokens) = Self::input(code, path, crate::lexer::Mode::Source)?;
         Self::from_tokens(sources, tokens)
@@ -147,7 +154,7 @@ impl Declarations {
         if !accept(crate::TokenSlice::for_input(&sources, &tokens)) {
             return Ok(None);
         }
-        Self::from_input(sources, tokens).map(Some)
+        Self::from_input(sources, tokens, false).map(Some)
     }
 
     /// Parse a compilation unit after removing ordered, nonempty,
@@ -163,7 +170,7 @@ impl Declarations {
         let input = crate::TokenSlice::for_input(&sources, &tokens);
         let mut dropped = exclude(input);
         if dropped.is_empty() || input.is_empty() {
-            return Self::from_input(sources, tokens);
+            return Self::from_input(sources, tokens, false);
         }
         let mut previous = 0;
         for range in &dropped {
@@ -225,10 +232,10 @@ impl Declarations {
     pub fn from_tokens(mut sources: SourceMap, tokens: Vec<Token>) -> Result<Self> {
         // A caller supplying a new token sequence owns its positions.
         sources.token_spans = Vec::new();
-        Self::from_input(sources, tokens)
+        Self::from_input(sources, tokens, false)
     }
 
-    fn from_input(sources: SourceMap, mut tokens: Vec<Token>) -> Result<Self> {
+    fn from_input(sources: SourceMap, mut tokens: Vec<Token>, syntax_only: bool) -> Result<Self> {
         // Neither keyword escaping nor UDP discovery can change which
         // tokens are trivia. Only revisit the stream if their markers occur.
         let mut has_keywords = false;
@@ -249,6 +256,7 @@ impl Declarations {
             keywords::escape_unreserved_keywords(&mut tokens);
         }
         let mut parser = Parser {
+            syntax_only,
             expression_jobs: Vec::new(),
             type_jobs: Vec::new(),
             expression_values: Vec::new(),
@@ -306,7 +314,9 @@ impl Declarations {
             parser.primitive_names = parser.primitive_names();
         }
         let mut units = parser.units()?;
-        parser.expand_checkers(&mut units)?;
+        if !syntax_only {
+            parser.expand_checkers(&mut units)?;
+        }
         let source_items = parser.source_items;
         let expressions = parser.expressions;
         let types = parser.types;
@@ -609,6 +619,8 @@ enum CoverageOperand {
 }
 
 struct Parser<'a> {
+    /// Checking syntax alone does not produce a tree for analysis.
+    syntax_only: bool,
     expression_jobs: Vec<expressions::Job>,
     type_jobs: Vec<types::TypeJob>,
     expression_values: Vec<expressions::Value>,
