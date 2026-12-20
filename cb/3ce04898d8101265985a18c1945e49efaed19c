@@ -1,0 +1,1 @@
+Move per-bit annotation into #6604, leaving range coverage and diagnostics for shared input delay tables here.
