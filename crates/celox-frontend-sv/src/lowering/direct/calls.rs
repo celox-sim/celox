@@ -74,6 +74,11 @@ pub(super) struct Calls {
     // changes neither its driver nor the block's input dependencies.
     pub(super) initialized: Vec<usize>,
     pub(super) in_index: bool,
+    // Whole stores preceding the current statement also dominate reports
+    // in its branches. Keep these separate from index evaluation, where
+    // the enclosing expression can repeat a selector.
+    report_stores: Vec<usize>,
+    pub(super) in_report: bool,
     pub(super) index_values: HashMap<SourceVarId, Expr>,
     pub(super) continuous: bool,
     pub(super) observable: bool,
@@ -384,6 +389,10 @@ impl<'a> Context<'a> {
                 continue;
             }
             let once = match statement {
+                SourceStmt::SystemTask {
+                    task: sv::ir::SystemTask::Readmem(_) | sv::ir::SystemTask::Sreadmem(_),
+                    ..
+                } => true,
                 SourceStmt::Assign {
                     lhs: sv::ir::LValue::Ident(_),
                     rhs:
@@ -424,7 +433,10 @@ impl<'a> Context<'a> {
             let stmt = if once {
                 self.owned_assignment(statement, driver, &mut initialized)?
             } else {
-                self.statement_after(statement, driver, statements.last())?
+                std::mem::swap(&mut self.calls.report_stores, &mut initialized);
+                let stmt = self.statement_after(statement, driver, statements.last())?;
+                std::mem::swap(&mut self.calls.report_stores, &mut initialized);
+                stmt
             };
             // NBA destinations are not defined until the update region.
             let immediate = match &stmt {
@@ -440,10 +452,10 @@ impl<'a> Context<'a> {
         Some(statements)
     }
 
-    pub(super) fn index_function(&self, sub: &Subroutine) -> bool {
-        self.calls.in_index
+    pub(super) fn copy_out_function(&self, sub: &Subroutine) -> bool {
+        (self.calls.in_index && !self.calls.initialized.is_empty()
+            || self.calls.in_report && !self.calls.report_stores.is_empty())
             && self.calls.active.is_empty()
-            && !self.calls.initialized.is_empty()
             && !sub.class_member
             && sub.persistent_locals.is_empty()
             && sub.return_var.is_some()
@@ -635,6 +647,12 @@ impl<'a> Context<'a> {
             return None;
         }
         for (dest, _) in &outputs[start..] {
+            if self.calls.in_report
+                && self.calls.active.is_empty()
+                && self.calls.report_stores.contains(dest)
+            {
+                continue;
+            }
             if combinational {
                 if !self.calls.initialized.contains(dest) {
                     return None;
@@ -708,7 +726,7 @@ impl<'a> Context<'a> {
         // A clock edge evaluates each call once, so static locals may
         // retain their values between calls and between edges.
         let combinational = self.process_random.is_none() && !self.clocked;
-        if combinational && !self.expression_function(sub) && !self.index_function(sub) {
+        if combinational && !self.expression_function(sub) && !self.copy_out_function(sub) {
             return None;
         }
         if args.len() > sub.params.len() || (!order.is_empty() && order.len() != sub.params.len()) {
@@ -979,8 +997,10 @@ impl<'a> Context<'a> {
             let random = std::mem::replace(&mut self.process_random, caller_random);
             let draws = std::mem::replace(&mut self.rtl_random, caller_draws);
             let signed_random = std::mem::replace(&mut self.signed_random, caller_signed);
+            // A retained result is private to this call site. Its stores
+            // alone need no observer, but reports still run once per event.
             let observable = std::mem::replace(&mut self.calls.observable, caller_observable)
-                || self.calls.writes.len() != writes;
+                || (!retained && self.calls.writes.len() != writes);
             self.calls.effects.insert(
                 id,
                 Effects {
@@ -1013,9 +1033,7 @@ impl<'a> Context<'a> {
             signed_random,
             dependencies,
         } = effects.get(&id)?;
-        // A retained result is private to this call site. It already
-        // persists across evaluations, including partial assignments.
-        self.calls.observable |= *observable && !retained;
+        self.calls.observable |= *observable;
         if !owned.is_empty()
             && (!self.calls.active.is_empty()
                 || owned
@@ -1097,7 +1115,7 @@ impl<'a> Context<'a> {
                     assertion,
                     home,
                 } => {
-                    if !self.clocked && !self.comb_random {
+                    if !self.clocked && !self.comb_random && !self.calls.continuous {
                         self.process_random?;
                     }
                     let celox_frontend_core::direct::Action::Emit(index, operands) =
