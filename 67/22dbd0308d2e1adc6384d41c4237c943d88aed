@@ -1,1 +1,6 @@
-Exclude private working and trace storage from settle and differential checks after the large-image layout change (review on #6561).
+Revision history for #6561:
+
+rev 2 (content) 2026-12-20 02:37 UTC — Exclude private working and trace storage from settle and differential checks after the large-image layout change (review on #6561).
+rev 1 (initial) 2026-12-20 02:37 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6561,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"524384e53abd897ab0b5b8e672d656b14e959e3b","timestamp_iso":"2026-12-20T02:37:34Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"524384e53abd897ab0b5b8e672d656b14e959e3b","new_sha":"6722dbd0308d2e1adc6384d41c4237c943d88aed","timestamp_iso":"2026-12-20T02:37:34Z","reason":"Exclude private working and trace storage from settle and differential checks after the large-image layout change (review on #6561).","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/524384e53abd897ab0b5b8e672d656b14e959e3b...6722dbd0308d2e1adc6384d41c4237c943d88aed"}]} -->
