@@ -165,7 +165,7 @@ pub(super) fn inside_string(
         .is_some_and(|ty| matches!(session.types.data(ty), semantic_types::TyData::String))
 }
 
-/// Packed width contributed by a scalar or fixed-array member to an inside set.
+/// Packed width contributed by a scalar or array member to an inside set.
 pub(super) fn inside_packed_width(ty: &semantic_types::TyData) -> Option<usize> {
     let semantic_types::TyData::Packed(packed) = ty else {
         return None;
@@ -190,11 +190,7 @@ pub(super) fn inside_element_type(
     dimensions: &PackedDimensions,
 ) -> Option<semantic_types::TyId> {
     let mut ty = expression_types::type_of(tree, session, id, native, dimensions).ok()?;
-    while let semantic_types::TyData::Array {
-        kind: semantic_types::ArrayKind::Fixed(_),
-        element,
-    } = session.types.data(ty)
-    {
+    while let semantic_types::TyData::Array { element, .. } = session.types.data(ty) {
         ty = *element;
     }
     Some(ty)
