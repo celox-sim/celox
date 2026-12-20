@@ -1,1 +1,6 @@
-Move per-bit annotation into #6604, leaving range coverage and diagnostics for shared input delay tables here.
+Revision history for #6607:
+
+rev 2 (content) 2026-12-20 17:04 UTC — Move per-bit annotation into #6604, leaving range coverage and diagnostics for shared input delay tables here.
+rev 1 (initial) 2026-12-20 17:04 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6607,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"51187194baebfa62f6cdab36c9ba909a4c270261","timestamp_iso":"2026-12-20T17:04:50Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"51187194baebfa62f6cdab36c9ba909a4c270261","new_sha":"6c466cbde5c5475567865e8babb5e08bf89a63d4","timestamp_iso":"2026-12-20T17:04:50Z","reason":"Move per-bit annotation into #6604, leaving range coverage and diagnostics for shared input delay tables here.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/51187194baebfa62f6cdab36c9ba909a4c270261...6c466cbde5c5475567865e8babb5e08bf89a63d4"}]} -->
