@@ -71,7 +71,8 @@ pub struct Plan {
     pub testbench_locals: Vec<usize>,
     /// Automatic functions keyed by a local signal unique to the declaration.
     pub functions: HashMap<usize, Function>,
-    /// Non-local destinations written by functions invoked from timed processes.
+    /// Non-local destinations written by calls in timed processes, including
+    /// the change counters updated by object property stores.
     pub call_writes: Vec<usize>,
 }
 

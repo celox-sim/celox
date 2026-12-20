@@ -1009,6 +1009,11 @@ impl InterpBackend {
                 }
             }
         }
+        // Expression inputs alone do not expose writes inside a call. A
+        // level wait on one of these slots must be checked after #0 too.
+        for &slot in &plan.call_writes {
+            write(slot);
+        }
         rtl_accesses.extend(schema.rtl_writes.iter().map(|atom| atom.id));
 
         for (process, p) in plan.processes.iter().enumerate() {
