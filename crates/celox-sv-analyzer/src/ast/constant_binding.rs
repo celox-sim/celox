@@ -92,7 +92,7 @@ pub(super) fn bind_in(
 /// too wide for the numeric environment such as a wide enumeration member,
 /// replaced by that literal: a cast folds its operand's value (IEEE
 /// 1800-2023 6.24.1), which the name alone does not give.
-fn with_wide_literals(value: ConstExpr, dimensions: &PackedDimensions) -> ConstExpr {
+pub(super) fn with_wide_literals(value: ConstExpr, dimensions: &PackedDimensions) -> ConstExpr {
     let wide = |value: Box<ConstExpr>| Box::new(with_wide_literals(*value, dimensions));
     match value {
         ConstExpr::Ident(name) if !dimensions.const_env.contains_key(&name) => {
