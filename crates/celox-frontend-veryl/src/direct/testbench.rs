@@ -35,6 +35,8 @@ pub struct Entry {
 }
 
 pub struct InstanceBindings {
+    pub(crate) path: crate::InstancePath,
+    pub(crate) indexed: bool,
     pub(crate) declarations: Vec<(VarId, SourceVarId)>,
     pub(crate) children: Vec<InstanceId>,
     pub(crate) blocks: Vec<InitialBlock>,
@@ -48,6 +50,8 @@ pub struct NativeBlock {
 }
 
 pub struct BoundInstance {
+    pub(crate) path: crate::InstancePath,
+    pub(crate) indexed: bool,
     pub(crate) declarations: Vec<(VarId, SourceVarId)>,
     pub(crate) children: Vec<InstanceId>,
     pub(crate) blocks: Vec<BoundBlock>,
@@ -91,6 +95,8 @@ impl InstanceBindings {
                     })
                     .collect();
                 BoundInstance {
+                    path: instance.path,
+                    indexed: instance.indexed,
                     declarations: instance.declarations,
                     children: instance.children,
                     blocks,

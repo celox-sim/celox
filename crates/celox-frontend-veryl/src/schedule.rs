@@ -26,6 +26,38 @@ pub fn schedule_symbolic_rtl(
     trace_options: &FrontendTraceOptions,
     trace: Option<&mut FrontendTrace>,
 ) -> Result<VerylScheduledRtlOutput, ParserError> {
+    schedule_with_hierarchy(
+        source,
+        None,
+        config,
+        ignored_loops,
+        true_loops,
+        four_state,
+        parallel,
+        trace_options,
+        trace,
+    )
+}
+
+/// Use the direct instance table when compiling an already running testbench.
+pub fn schedule_with_hierarchy(
+    source: VerylSymbolicRtl<'_>,
+    hierarchy: Option<assembly::BoundHierarchy>,
+    config: &BuildConfig,
+    ignored_loops: &[(
+        (Vec<(String, usize)>, Vec<String>),
+        (Vec<(String, usize)>, Vec<String>),
+    )],
+    true_loops: &[(
+        (Vec<(String, usize)>, Vec<String>),
+        (Vec<(String, usize)>, Vec<String>),
+        usize,
+    )],
+    four_state: bool,
+    parallel: &celox_frontend_core::ParallelScheduleOptions,
+    trace_options: &FrontendTraceOptions,
+    trace: Option<&mut FrontendTrace>,
+) -> Result<VerylScheduledRtlOutput, ParserError> {
     let VerylSymbolicRtl {
         mut symbolic,
         module_ir,
@@ -70,8 +102,9 @@ pub fn schedule_symbolic_rtl(
         &source_id_maps,
         config.clone(),
     );
-    let output = assembly::schedule_symbolic_rtl(
+    let output = assembly::schedule_with_hierarchy(
         symbolic,
+        hierarchy,
         Some(&event_factory),
         ignored_loops,
         true_loops,
@@ -79,6 +112,7 @@ pub fn schedule_symbolic_rtl(
         parallel,
         trace_options,
         trace,
+        &mut Vec::new(),
     )?;
     let lookup = &output.scheduled.frontend_lookup;
     let mut constant_strings = crate::HashMap::default();
@@ -219,7 +253,9 @@ pub fn schedule_symbolic_rtl(
     let mut component_bindings = Vec::new();
     let mut component_names = HashSet::default();
     let mut instances = lookup.instance_ids.iter().collect::<Vec<_>>();
-    instances.sort_by_key(|(path, _)| path.0.clone());
+    // Initial blocks and their assertion sites follow the same preorder as
+    // the direct plan. Paths group interleaved generate iterations by name.
+    instances.sort_unstable_by_key(|(_, id)| id.0);
     for (path, &instance_id) in instances {
         let Some(module_id) = lookup.instance_module.get(&instance_id) else {
             continue;
