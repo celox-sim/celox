@@ -18,6 +18,7 @@ fn program(cyclic: bool, constraints: Vec<Expr>) -> Program {
             random: true,
             domain: Vec::new(),
             record_width: 0,
+            record_four_state: false,
         }],
         constraints,
         ..Program::default()

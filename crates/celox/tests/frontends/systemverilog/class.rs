@@ -905,12 +905,7 @@ fn constraints_on_handle_and_string_properties_are_rejected() {
         (
             "class C; rand bit [3:0] x; rand string q[$]; constraint k { x < 5; } endclass",
             "c.randomize()",
-            "rand dynamic arrays and queues currently require 2-state integral elements",
-        ),
-        (
-            "class C; rand bit [3:0] x; rand logic [3:0] d[]; constraint k { x < 5; } endclass",
-            "c.randomize()",
-            "rand dynamic arrays and queues currently require 2-state integral elements",
+            "rand dynamic arrays and queues currently require integral elements",
         ),
         (
             "class C; rand bit [3:0] x; randc bit [3:0] d[]; constraint k { x < 5; } endclass",
@@ -954,19 +949,12 @@ fn constraints_on_handle_and_string_properties_are_rejected() {
         (
             "class C; rand int x; process ps[$]; constraint k { foreach (ps[i]) x != ps[i]; } endclass",
             "c.randomize()",
-            "a constraint array element other than 2-state integral",
+            "a constraint array element other than integral",
         ),
         (
             "class C; rand int x; chandle hs[$]; constraint k { foreach (hs[i]) x != hs[i]; } endclass",
             "c.randomize()",
-            "a constraint array element other than 2-state integral",
-        ),
-        // The elements of a rand array wider than 64 bits are no solver
-        // variables, only its size.
-        (
-            "class C; rand bit [3:0] x; rand bit [99:0] w[$]; constraint k { foreach (w[i]) w[i] != 0; } endclass",
-            "c.randomize()",
-            "a constraint array element other than 2-state integral ones of at most 64 bits",
+            "a constraint array element other than integral",
         ),
         // The array of a loop is subject to its visibility too (8.18).
         (
@@ -1516,6 +1504,94 @@ endmodule
         assert_eq!(sim.get(sim.signal("top")), BigUint::from(1u8));
         assert_eq!(sim.get(sim.signal("odd_top")), BigUint::from(1u8));
         assert_eq!(sim.get(sim.signal("distinct")), BigUint::from(40u8));
+    }
+}
+
+#[test]
+fn randomize_wide_state_elements_discards_shifted_unknown_bits() {
+    let source = r#"module Top(output int checked, frozen, mismatch);
+    class Payload;
+        rand logic [129:0] data[];
+        int shift;
+        constraint upper { foreach (data[i]) (data[i] >> shift) == 0; }
+    endclass
+    Payload p;
+    initial begin
+        p = new;
+        p.data = new[1];
+        p.shift = 1;
+        p.data[0] = {129'b0, 1'bx};
+        checked = p.randomize(null);
+        p.data.rand_mode(0);
+        p.shift = 65;
+        p.data[0] = {65'b0, 1'bz, 64'bx};
+        frozen = p.randomize();
+        p.data[0] = {64'b0, 1'b1, 1'bz, 64'bx};
+        mismatch = p.randomize();
+    end
+endmodule"#;
+    let mut sim =
+        celox::Simulation::from_sv_sources(vec![(source, Path::new("wide_state_shift.sv"))], "Top")
+            .four_state(true)
+            .build()
+            .unwrap();
+    sim.run_until(0).unwrap();
+    for (name, expected) in [("checked", 1u8), ("frozen", 1), ("mismatch", 0)] {
+        assert_eq!(sim.get(sim.signal(name)), BigUint::from(expected), "{name}");
+    }
+}
+
+#[test]
+fn randomize_wide_four_state_array_elements_with_ordered_sizes() {
+    // The upper bits are constrained, and the remaining bits are free.
+    // The solver must return a model even when a bit-level encoding of
+    // all the words would exhaust its variable budget (18.3, 18.5.8.1).
+    let source = r#"module Top(output int done, output int bad);
+    class Payload;
+        rand int n;
+        rand logic [1023:0] data[];
+        rand logic [129:0] strobe[$];
+        rand logic [7:0] tag[];
+        int bits;
+        constraint packet {
+            n == 128;
+            solve n before data, strobe, tag;
+            data.size() == n;
+            strobe.size() == n;
+            tag.size() == n;
+            foreach (data[i]) (data[i] >> bits) == 0;
+            foreach (strobe[i]) (strobe[i] >> bits) == 0;
+            foreach (tag[i]) tag[i] == i + 1;
+        }
+    endclass
+    Payload p;
+    initial begin
+        p = new;
+        for (int i = 0; i < 3; i++) begin
+            p.bits = 65 * i;
+            if (!p.randomize()) bad++;
+            if (p.n != 128 || p.data.size() != p.n || p.strobe.size() != p.n) bad++;
+            foreach (p.data[j]) begin
+                if ($isunknown(p.data[j]) || (p.data[j] >> p.bits) !== 0) bad++;
+                if ($isunknown(p.strobe[j]) || (p.strobe[j] >> p.bits) !== 0) bad++;
+                if (p.tag[j] !== j + 1) bad++;
+            end
+        end
+        done = 1;
+    end
+endmodule
+"#;
+    for four_state in [false, true] {
+        let mut sim = celox::Simulation::from_sv_sources(
+            vec![(source, Path::new("ordered_arrays.sv"))],
+            "Top",
+        )
+        .four_state(four_state)
+        .build()
+        .unwrap();
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("done")), BigUint::from(1u8));
+        assert_eq!(sim.get(sim.signal("bad")), BigUint::from(0u8));
     }
 }
 
@@ -3195,26 +3271,6 @@ fn distributions_constrain_values_and_weigh_their_items() {
         super::hierarchical_references::displayed(source),
         ["1 1 1", "1 10 0"]
     );
-    let source = "class C;
-        rand int b;
-        int w = 2;
-        constraint c { b dist {10 := w}; }
-    endclass
-    module Top; C c; initial begin c = new; void'(c.randomize()); end endmodule";
-    let error =
-        match celox::Simulation::from_sv_sources(vec![(source, Path::new("class.sv"))], "Top")
-            .build()
-        {
-            Err(error) => error.to_string(),
-            Ok(mut sim) => sim
-                .run_until(1)
-                .expect_err("a weight that is no constant")
-                .to_string(),
-        };
-    assert!(
-        error.contains("distribution weight other than a constant"),
-        "{error}"
-    );
     // However the operand names the randc property, or reads it among other
     // operands, also as a member of an object a rand handle refers to
     // (18.5.9), or a static handle does, which may alias such an object.
@@ -3255,6 +3311,78 @@ fn distributions_constrain_values_and_weigh_their_items() {
             "{operand}: {error}"
         );
     }
+}
+
+#[test]
+fn distributions_read_weights_and_range_bounds_at_each_call() {
+    // State can select or exclude individual items, including all of them.
+    // With := a signed range weighs as many times as its full cardinality,
+    // even when another constraint leaves a single value (18.5.3).
+    let source = r#"
+    class C;
+        rand int b;
+        int w, lo, hi;
+        constraint c { b dist {[lo:hi] := w + 1, 10 := 1 - w}; b inside {0, 10}; }
+    endclass
+    module Top;
+        C c;
+        int ok, low;
+        initial begin
+            c = new;
+            c.lo = -4; c.hi = 4; c.w = 1;
+            ok = c.randomize() && c.b == 0;
+            c.w = -1;
+            ok &= c.randomize() && c.b == 10;
+            c.w = 1; c.lo = 5;
+            ok &= !c.randomize() && c.b == 10;
+            c.w = 0; c.lo = -4;
+            repeat (120) begin
+                ok &= c.randomize();
+                if (c.b == 0) low++;
+            end
+            $display("%0d %0d", ok, low > 90 && low < 120);
+        end
+    endmodule"#;
+    assert_eq!(super::hierarchical_references::displayed(source), ["1 1"]);
+}
+
+#[test]
+fn scope_distributions_read_caller_object_members_and_array_elements() {
+    let source = r#"
+    class Config;
+        int bounds[2];
+        int weight;
+    endclass
+    class Driver;
+        function int draw(Config cfg);
+            int delay;
+            if (!std::randomize(delay) with {
+                if (cfg.bounds[1] >= cfg.bounds[0]) {
+                    delay dist {[cfg.bounds[0]:cfg.bounds[1]] :/ cfg.weight, 10 := 1 - cfg.weight};
+                } else delay == 22;
+            }) return -1;
+            return delay;
+        endfunction
+    endclass
+    module Top;
+        Config cfg;
+        Driver driver;
+        initial begin
+            cfg = new;
+            driver = new;
+            cfg.bounds[0] = 4; cfg.bounds[1] = 4;
+            cfg.weight = 1;
+            $display("%0d", driver.draw(cfg));
+            cfg.weight = 0;
+            $display("%0d", driver.draw(cfg));
+            cfg.bounds[1] = 3;
+            $display("%0d", driver.draw(cfg));
+        end
+    endmodule"#;
+    assert_eq!(
+        super::hierarchical_references::displayed(source),
+        ["4", "10", "22"]
+    );
 }
 
 #[test]
@@ -6829,6 +6957,77 @@ sv_backends! {
     // decides is (18.3); a 2-state simulation holds it as 0, and an element
     // at the 2-state position of a 4-state one reads that element, or the
     // default value past the end (7.4.6).
+    fn constraint_casts_apply_assignment_sizing_and_use_the_declared_type(sim) {
+        @setup {
+            let source = r#"package Types;
+                typedef logic [63:0] address_t;
+            endpackage
+            package Sequences;
+                import Types::*;
+                class C;
+                    rand bit [3:0] n;
+                    rand bit signed [3:0] s;
+                    rand address_t mask;
+                    logic [3:0] state;
+                    constraint c {
+                        address_t'(n + 4'd1) == 64'd16;
+                        mask == address_t'('h1000 - n);
+                        address_t'(s) == 64'hffff_ffff_ffff_ffff;
+                        4'(mask >> 8) == 4'hf;
+                        unsigned'(s) > 0;
+                        int'(state) == 10;
+                    }
+                endclass
+            endpackage
+            module Top(output int ok, output int result);
+                import Sequences::*;
+                C c;
+                initial begin
+                    int expected = 4081;
+                    c = new;
+                    c.state = 4'b1x1z;
+                    ok = c.randomize() with { mask == Types::address_t'(expected); };
+                    result = c.mask;
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("casts.sv"))], "Top")
+            .four_state(true);
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")), 1u32.into());
+        assert_eq!(sim.get(sim.signal("result")), 4081u32.into());
+    }
+
+    fn constraint_function_conditionals_take_the_enclosing_width(sim) {
+        @setup {
+            let source = r#"module Top(output int ok, output longint unsigned selected, discarded);
+                class C;
+                    rand int unsigned v;
+                    rand longint unsigned a, b;
+                    function longint unsigned pick(int unsigned n);
+                        return (n ? 0 : n + 32'hffff_ffff + 32'd1) + 64'd0;
+                    endfunction
+                    function longint unsigned skip(int unsigned n);
+                        return (n ? n + 32'hffff_ffff + 32'd1 : 1) + 64'd0;
+                    endfunction
+                    constraint c { v == 0; a == pick(v); b == skip(v); }
+                endclass
+                C obj;
+                initial begin
+                    obj = new;
+                    ok = obj.randomize();
+                    selected = obj.a;
+                    discarded = obj.b;
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("conditional_width.sv"))], "Top");
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")), 1u32.into());
+        assert_eq!(sim.get(sim.signal("selected")), (1u64 << 32).into());
+        assert_eq!(sim.get(sim.signal("discarded")), 1u32.into());
+    }
+
     fn constraint_powers_of_zero_to_negative_exponents_are_unknown(sim) {
         @setup {
             let source = r#"module Top(output int ok);
@@ -6958,4 +7157,239 @@ fn class_parameters_in_procedural_code_call_constant_functions() {
     .unwrap();
     sim.run_until(1).unwrap();
     assert_eq!(sim.get(sim.signal("o")), 12u32.into());
+}
+
+sv_backends! {
+    fn indexed_handle_constraints_decode_four_state_fields(sim) {
+        @setup {
+            let source = r#"module Top(output bit [3:0] checks);
+                class Child;
+                    rand logic [3:0] x;
+                endclass
+                class Parent;
+                    rand Child cfg[1];
+                    constraint c {
+                        cfg[0].x == 5;
+                        foreach (cfg[i]) cfg[i].x == 5;
+                    }
+                endclass
+                Parent p;
+                Child child;
+                initial begin
+                    p = new;
+                    child = new;
+                    p.cfg[0] = child;
+                    child.x = 5;
+                    checks[0] = p.randomize(null);
+                    child.x.rand_mode(0);
+                    checks[1] = p.randomize();
+                    child.x = 10;
+                    checks[2] = !p.randomize();
+                    child.x.rand_mode(1);
+                    checks[3] = p.randomize() && child.x == 5;
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("indexed_state.sv"))], "Top")
+            .four_state(true);
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("checks")), 15u32.into());
+    }
+
+    fn ordered_array_elements_also_order_their_packed_selects(sim) {
+        @setup {
+            // The explicit order on the select is redundant. With matching
+            // seeds both objects must sample s alone in the first stage.
+            let source = r#"module Top(output int bad);
+                class Packet;
+                    rand bit s, x;
+                    rand bit [2:0] data[1];
+                    constraint c {
+                        solve s before data;
+                        solve data[0][1:0] before x;
+                        s -> data[0][1:0] == 0;
+                    }
+                    constraint redundant { solve s before data[0][1:0]; }
+                endclass
+                Packet p, reference;
+                initial begin
+                    p = new;
+                    reference = new;
+                    p.redundant.constraint_mode(0);
+                    p.srandom(71);
+                    reference.srandom(71);
+                    repeat (12) begin
+                        if (!p.randomize() || !reference.randomize()) bad++;
+                        if (p.s != reference.s) bad++;
+                    end
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("ordered_overlap.sv"))], "Top");
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("bad")), 0u32.into());
+    }
+
+    fn ordered_array_selects_wait_for_their_size(sim) {
+        @setup {
+            let source = r#"module Top(output int ok, output bit matched);
+                class Packet;
+                    rand int a[];
+                    rand int x;
+                    constraint c {
+                        a.size() == 2;
+                        solve a[0] before x;
+                        solve x before a[1];
+                        a[0] inside {[1:9]};
+                        x == a[0] + 1;
+                        a[1] == x + 1;
+                    }
+                endclass
+                Packet p;
+                initial begin
+                    p = new;
+                    ok = p.randomize();
+                    if (ok && p.a.size() == 2)
+                        matched = p.a[0] inside {[1:9]} && p.x == p.a[0] + 1 && p.a[1] == p.x + 1;
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("ordered_select.sv"))], "Top");
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")), 1u32.into());
+        assert_eq!(sim.get(sim.signal("matched")), 1u32.into());
+    }
+
+    fn parent_element_constraints_wait_for_child_array_sizes(sim) {
+        @setup {
+            let source = r#"module Top(output int ok, output int result);
+                class Child;
+                    rand int values[];
+                    constraint length { values.size() == 2; }
+                endclass
+                class Parent;
+                    rand Child child;
+                    rand Child aliases[1];
+                    rand int tags[];
+                    function new();
+                        child = new;
+                        aliases[0] = child;
+                    endfunction
+                    constraint elements {
+                        child.values[0] == 1;
+                        tags.size() == 1 && aliases[0].values[1] == 7;
+                        tags[0] == child.values[1];
+                    }
+                endclass
+                Parent p;
+                initial begin
+                    p = new;
+                    ok = p.randomize();
+                    if (ok && p.child.values.size() == 2 && p.tags.size() == 1)
+                        result = 100 * p.child.values[0] + 10 * p.child.values[1] + p.tags[0];
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("child-size.sv"))], "Top");
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")), 1u32.into());
+        assert_eq!(sim.get(sim.signal("result")), 177u32.into());
+    }
+
+    fn constraint_foreach_ranks_iterations_before_soft_statements(sim) {
+        @setup {
+            let source = r#"module Top(output bit [3:0] checks);
+                class Packet;
+                    rand int a[2], b[2], x, y, z;
+                    constraint c {
+                        foreach (a[i]) {
+                            if (i == 1) soft x == 1;
+                            a[i] == i;
+                            if (i == 0) soft x == 2;
+                            soft y == 3;
+                            soft y == 4;
+                            if (i == 1) foreach (b[j]) {
+                                if (j == 1) soft z == 5;
+                                if (j == 0) soft z == 6;
+                            }
+                            if (i == 0) soft z == 7;
+                        }
+                    }
+                endclass
+                Packet p;
+                initial begin
+                    p = new;
+                    checks[0] = p.randomize();
+                    checks[1] = p.a[0] == 0 && p.a[1] == 1 && p.x == 1;
+                    checks[2] = p.y == 4 && p.z == 5;
+                    checks[3] = p.randomize() with {
+                        foreach (a[i]) {
+                            if (i == 1) soft x == 8;
+                            if (i == 0) soft x == 9;
+                        }
+                    } && p.x == 8;
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("soft_foreach.sv"))], "Top");
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("checks")), 15u32.into());
+    }
+
+    fn constraint_foreach_uses_declared_indices_for_handle_arrays_and_values(sim) {
+        @setup {
+            let source = r#"module Top(output int ok, output bit [3:0] checks);
+                class Child;
+                    rand int values[2];
+                    rand int seen;
+                endclass
+                class Parent;
+                    rand Child cfg[1:2];
+                    rand Child rev[4:3];
+                    rand int down[3:1];
+                    rand int up[1:3];
+                    rand int chosen;
+                    function new();
+                        cfg[1] = new; cfg[2] = new;
+                        rev[4] = new; rev[3] = new;
+                    endfunction
+                    constraint c {
+                        foreach (cfg[i]) {
+                            cfg[i].values[0] == 1;
+                            cfg[i].values[1] == 10 + i;
+                            cfg[i].seen == i;
+                        }
+                        foreach (rev[j]) {
+                            rev[j].values[0] == j + 20;
+                            rev[j].values[1] == 40 - j;
+                            rev[j].seen == j;
+                        }
+                        foreach (down[k]) down[k] == k + 1;
+                        foreach (up[k]) up[k] == down[k];
+                        down[3] == 4;
+                        up[1] == 2;
+                        chosen inside {down};
+                        chosen == 3;
+                    }
+                endclass
+                Parent p;
+                initial begin
+                    p = new;
+                    ok = p.randomize();
+                    checks[0] = p.cfg[1].values[0] == 1 && p.cfg[2].values[0] == 1 &&
+                                p.cfg[1].values[1] == 11 && p.cfg[2].values[1] == 12;
+                    checks[1] = p.rev[4].values[0] == 24 && p.rev[3].values[0] == 23 &&
+                                p.rev[4].values[1] == 36 && p.rev[3].values[1] == 37;
+                    checks[2] = p.cfg[1].seen == 1 && p.cfg[2].seen == 2 &&
+                                p.rev[4].seen == 4 && p.rev[3].seen == 3;
+                    checks[3] = p.up[1] == 2 && p.up[2] == 3 && p.up[3] == 4 &&
+                                p.down[3] == 4 && p.down[1] == 2 && p.chosen == 3;
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("loop-indices.sv"))], "Top");
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")), 1u32.into());
+        assert_eq!(sim.get(sim.signal("checks")), 15u32.into());
+    }
 }

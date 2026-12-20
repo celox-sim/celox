@@ -185,6 +185,9 @@ impl Parser<'_> {
 
     pub(super) fn constraint_block(&mut self) -> Result<Option<Vec<ExprId>>> {
         let mut expressions: Vec<ExprId> = Vec::new();
+        // Track preferences through guards and nested loops until their
+        // enclosing foreach collects them in statement order.
+        let mut preferences = fxhash::FxHashSet::default();
         let mut supported = true;
         self.expect("{")?;
         let mut jobs = vec![Job::Block(true)];
@@ -286,7 +289,7 @@ impl Parser<'_> {
                                 right: soft.unwrap_or(expression),
                             },
                         )?;
-                        expressions.push(match soft {
+                        let guarded = match soft {
                             Some(_) => self.node(
                                 start,
                                 ExprKind::SoftConstraint {
@@ -294,7 +297,11 @@ impl Parser<'_> {
                                 },
                             )?,
                             None => guarded,
-                        });
+                        };
+                        if preferences.remove(&expression) {
+                            preferences.insert(guarded);
+                        }
+                        expressions.push(guarded);
                     }
                     if has_else && self.eat("else") {
                         jobs.push(Job::Guard {
@@ -312,16 +319,30 @@ impl Parser<'_> {
                     first,
                     start,
                 } => {
-                    let body: Vec<_> = expressions.drain(first..).collect();
-                    for body in body {
-                        expressions.push(self.node(
+                    // A single loop gives all its preferences one declaration
+                    // rank. Unrolling it orders iterations before statements
+                    // within an iteration (IEEE 1800-2023 18.5.13.1).
+                    let (soft, hard): (Vec<_>, Vec<_>) = expressions
+                        .drain(first..)
+                        .partition(|item| preferences.remove(item));
+                    let grouped = if soft.is_empty() {
+                        None
+                    } else {
+                        Some(self.foreach_preferences(start, &soft)?)
+                    };
+                    for body in hard.into_iter().chain(grouped) {
+                        let item = self.node(
                             start,
                             ExprKind::ConstraintForeach {
                                 array: header.array,
                                 variables: header.variables.clone(),
                                 body,
                             },
-                        )?);
+                        )?;
+                        if Some(body) == grouped {
+                            preferences.insert(item);
+                        }
+                        expressions.push(item);
                     }
                 }
                 Job::Expression => {
@@ -402,8 +423,9 @@ impl Parser<'_> {
                                     },
                                 )?;
                             }
-                            expressions
-                                .push(self.node(start, ExprKind::SoftConstraint { expression })?);
+                            let item = self.node(start, ExprKind::SoftConstraint { expression })?;
+                            preferences.insert(item);
+                            expressions.push(item);
                         } else {
                             let (expression, simple) = self.constraint_condition()?;
                             expressions.push(expression);
@@ -433,6 +455,25 @@ impl Parser<'_> {
             }
         }
         Ok(supported.then_some(expressions))
+    }
+
+    /// Join the wrappers, keeping each soft expression indivisible. A
+    /// balanced tree gives logarithmic depth even for a long loop body.
+    fn foreach_preferences(&mut self, start: usize, items: &[ExprId]) -> Result<ExprId> {
+        if let [item] = items {
+            return Ok(*item);
+        }
+        let (left, right) = items.split_at(items.len() / 2);
+        let left = self.foreach_preferences(start, left)?;
+        let right = self.foreach_preferences(start, right)?;
+        self.node(
+            start,
+            ExprKind::Binary {
+                left,
+                operator: "&&".into(),
+                right,
+            },
+        )
     }
 
     fn constraint_condition(&mut self) -> Result<(ExprId, bool)> {

@@ -23,7 +23,9 @@ const TRAILER_MAGIC: &[u8; 8] = b"CELOXNPI";
 // Version 82 retains declared packed ranges for HDL backdoor selections.
 // Version 83 stores the state slots of explicitly started testbench clocks.
 // Version 84 checks the pending heap fault before returning from randomization.
-const CONTAINER_VERSION: u16 = 84;
+// Version 85 embeds constraint programs with new expression kinds,
+// distribution operands and array layouts for the heap runtime.
+const CONTAINER_VERSION: u16 = 85;
 const TRAILER_SIZE: usize = 32;
 // This optional prefix descriptor does not change the Postcard payload. Older
 // readers ignore framing flags and continue to locate the payload at EOF.

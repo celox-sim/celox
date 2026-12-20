@@ -900,14 +900,16 @@ pub(in crate::lowering) fn two_state_program<'p>(
     program: &'p celox_heap::randomization::Program,
 ) -> std::borrow::Cow<'p, celox_heap::randomization::Program> {
     use celox_heap::randomization::Expr;
-    // A power that may be X (see `Expr::Power`) is 0 there instead.
-    let x_power = |expr: &Expr| {
+    let needs_two_state = |expr: &Expr| {
         expr.any(&mut |expr| {
             matches!(
                 expr,
                 Expr::Power {
                     exponent_signed: true,
                     two_state: false,
+                    ..
+                } | Expr::IndexedMember {
+                    four_state: true,
                     ..
                 }
             )
@@ -919,7 +921,7 @@ pub(in crate::lowering) fn two_state_program<'p>(
             .iter()
             .chain(&program.arguments)
             .chain(program.argument_guards.iter().flatten())
-            .any(x_power)
+            .any(needs_two_state)
     };
     if four_state
         || !(program
@@ -927,6 +929,10 @@ pub(in crate::lowering) fn two_state_program<'p>(
             .iter()
             .chain(&program.wide_fields)
             .any(|field| field.four_state)
+            || program
+                .arrays
+                .iter()
+                .any(|a| a.record_four_state || a.layout & celox_heap::containers::TWO_STATE == 0)
             || expressions(program))
     {
         return std::borrow::Cow::Borrowed(program);
@@ -935,10 +941,14 @@ pub(in crate::lowering) fn two_state_program<'p>(
     for field in program.fields.iter_mut().chain(&mut program.wide_fields) {
         field.four_state = false;
     }
-    let mut two_state = |expr: &mut Expr| {
-        if let Expr::Power { two_state, .. } = expr {
-            *two_state = true;
-        }
+    for array in &mut program.arrays {
+        array.record_four_state = false;
+        array.layout |= celox_heap::containers::TWO_STATE;
+    }
+    let mut two_state = |expr: &mut Expr| match expr {
+        Expr::Power { two_state, .. } => *two_state = true,
+        Expr::IndexedMember { four_state, .. } => *four_state = false,
+        _ => {}
     };
     for expr in program
         .constraints
