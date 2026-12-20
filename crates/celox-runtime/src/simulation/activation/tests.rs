@@ -53,6 +53,8 @@ fn slot(index: usize) -> SignalRef {
 /// an unexpected terminal status without relying on a particular JIT. Its
 /// state is seven slots (see [`slot`]).
 struct ProbeBackend {
+    writes: usize,
+    traced: Vec<(usize, usize)>,
     memory: Vec<u8>,
     layout: MemoryLayout,
     outcome: Option<celox_design::ProcessStatus>,
@@ -60,6 +62,8 @@ struct ProbeBackend {
 impl ProbeBackend {
     fn new(values: &[Value], outcome: Option<celox_design::ProcessStatus>) -> Self {
         let mut backend = Self {
+            writes: 0,
+            traced: Vec::new(),
             memory: vec![0; 2 * values.len()],
             layout: MemoryLayout::build(
                 &NoObjects,
@@ -177,7 +181,11 @@ impl SimBackend for ProbeBackend {
     fn memory_as_ptr(&self) -> (*const u8, usize) {
         (self.memory.as_ptr(), self.memory.len())
     }
+    fn mark_vcd_range(&mut self, offset: usize, len: usize) {
+        self.traced.push((offset, len));
+    }
     fn memory_as_mut_ptr(&mut self) -> (*mut u8, usize) {
+        self.writes += 1;
         (self.memory.as_mut_ptr(), self.memory.len())
     }
     fn runtime_event_buffer_as_ptr(&self) -> (*const u8, usize) {
@@ -213,6 +221,33 @@ impl SimBackend for ProbeBackend {
     fn get_triggered_bits(&self) -> bit_set::BitSet {
         unreachable!()
     }
+}
+
+#[test]
+fn restore_writes_and_traces_only_changed_private_runs() {
+    let values: Vec<Value> = (0u8..7).map(|i| (i.into(), (i + 10).into())).collect();
+    let mut backend = ProbeBackend::new(&values, None);
+    let layout = Arc::new(ImageLayout::new(
+        &[slot(0), slot(1), slot(3), slot(5)],
+        true,
+    ));
+    let image = FrameImage::capture(&layout, &backend);
+    image.restore(&mut backend);
+    assert_eq!(backend.writes, 0);
+    assert!(backend.traced.is_empty());
+
+    backend.memory[3] ^= 1; // mask only, second slot of the first run
+    backend.memory[4] ^= 1; // an unrelated slot between private runs
+    backend.memory[10] ^= 1; // value only, last run
+    image.restore(&mut backend);
+    assert_eq!(backend.writes, 2);
+    assert_eq!(backend.traced, [(0, 4), (10, 2)]);
+    assert_eq!(backend.value(slot(1)), values[1]);
+    assert_eq!(backend.value(slot(2)), (3u8.into(), 12u8.into()));
+    assert_eq!(backend.value(slot(5)), values[5]);
+    image.restore(&mut backend);
+    assert_eq!(backend.writes, 2);
+    assert_eq!(backend.traced.len(), 2);
 }
 
 #[test]
