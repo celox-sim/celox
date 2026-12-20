@@ -717,35 +717,33 @@ MOCK_MUTATE_RUNNER=1
 run_gate_fixture runner-mutation 0
 MOCK_MUTATE_RUNNER=0
 
-# Incremental execution has no whole-image promotion. Require real native calls,
-# matching test identities, and unambiguous, successful publication evidence.
+# Require the full scheduler, even when individual hotspots already ran.
+promoted_stats='CELOX_TIERED_STATS test=hot tier=compiled promotion=promoted interpreted_evaluations=10 compiled_evaluations=200 promoted_after_interpreted_evaluations=10 promotion_elapsed_ns=12 safe_point_polls=11 split_apply_deferrals=0 threshold_deferrals=0'
 mixed_stats='CELOX_TIERED_STATS test=hot tier=interpreter promotion=disabled interpreted_evaluations=10 compiled_evaluations=0 promoted_after_interpreted_evaluations=NA promotion_elapsed_ns=NA safe_point_polls=11 split_apply_deferrals=0 threshold_deferrals=0'
 hotspot_stats='CELOX_HOTSPOT_STATS test=hot interpreted_calls=10 compiled_calls=20 compiled_block_calls=0 compiled_entries=2 rejected_entries=0 failed_entries=0 code_bytes=128 compile_ns=1000 frame_bytes_transferred=0'
 hotspot_log="$TMP/hotspot.log"
-printf '%s\n' "$mixed_stats" "$hotspot_stats" >"$hotspot_log"
-validate_gate_tiered_stats "$hotspot_log" hot || fail "gate rejected hotspot native calls"
-printf '%s\n' "$mixed_stats" "${hotspot_stats/compiled_calls=20 compiled_block_calls=0/compiled_calls=0 compiled_block_calls=20}" >"$hotspot_log"
-validate_gate_tiered_stats "$hotspot_log" hot || fail "gate rejected hotspot native regions"
+for status in pending disabled failed; do
+    printf '%s\n' "${mixed_stats/promotion=disabled/promotion=$status}" "$hotspot_stats" >"$hotspot_log"
+    if validate_gate_tiered_stats "$hotspot_log" hot 2>/dev/null; then
+        fail "gate accepted $status promotion alongside hotspot calls"
+    fi
+done
+printf '%s\n' "$promoted_stats" "${hotspot_stats/compiled_calls=20 compiled_block_calls=0/compiled_calls=0 compiled_block_calls=20}" >"$hotspot_log"
+validate_gate_tiered_stats "$hotspot_log" hot || fail "gate rejected promotion with hotspot regions"
 for invalid in \
     "${hotspot_stats/compiled_calls=20/compiled_calls=0}" \
     "${hotspot_stats/compiled_entries=2/compiled_entries=0}" \
     "${hotspot_stats/failed_entries=0/failed_entries=1}" \
     "${hotspot_stats/test=hot/test=wrong}" \
     "${hotspot_stats/code_bytes=128/code_bytes=0}"; do
-    printf '%s\n' "$mixed_stats" "$invalid" >"$hotspot_log"
+    printf '%s\n' "$promoted_stats" "$invalid" >"$hotspot_log"
     if validate_gate_tiered_stats "$hotspot_log" hot 2>/dev/null; then
         fail "gate accepted invalid hotspot evidence: $invalid"
     fi
 done
-for invalid in "$mixed_stats" "${mixed_stats/promotion=disabled/promotion=failed}"; do
-    printf '%s\n' "$invalid" "$hotspot_stats" "$hotspot_stats" >"$hotspot_log"
-    if validate_gate_tiered_stats "$hotspot_log" hot 2>/dev/null; then
-        fail "gate accepted ambiguous hotspot evidence"
-    fi
-done
-printf '%s\n' "${mixed_stats/promotion=disabled/promotion=failed}" "$hotspot_stats" >"$hotspot_log"
+printf '%s\n' "$promoted_stats" "$hotspot_stats" "$hotspot_stats" >"$hotspot_log"
 if validate_gate_tiered_stats "$hotspot_log" hot 2>/dev/null; then
-    fail "gate accepted a failed tier alongside hotspot calls"
+    fail "gate accepted duplicate hotspot records"
 fi
 printf '%s\n' "$hotspot_stats" >"$hotspot_log"
 if validate_gate_tiered_stats "$hotspot_log" hot 2>/dev/null; then
@@ -754,7 +752,6 @@ fi
 
 # Hotspot statistics snapshot the interpreting phase and survive whole-image
 # promotion, so both records together are valid generated-code evidence.
-promoted_stats='CELOX_TIERED_STATS test=hot tier=compiled promotion=promoted interpreted_evaluations=10 compiled_evaluations=200 promoted_after_interpreted_evaluations=10 promotion_elapsed_ns=12 safe_point_polls=11 split_apply_deferrals=0 threshold_deferrals=0'
 printf '%s\n' "$promoted_stats" "$hotspot_stats" >"$hotspot_log"
 validate_gate_tiered_stats "$hotspot_log" hot || fail "gate rejected promoted execution with hotspot evidence"
 printf '%s\n' "$promoted_stats" "${hotspot_stats/compiled_calls=20/compiled_calls=0}" >"$hotspot_log"
