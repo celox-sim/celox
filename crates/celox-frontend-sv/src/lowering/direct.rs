@@ -133,8 +133,7 @@ pub(super) fn lower_with(
                 || port.is_net() && port.net_resolution() != Wire && !resolved
         })
         || module.signals().iter().any(|signal| {
-            signal.is_const()
-                || !supported_type(signal.r#type())
+            !supported_type(signal.r#type())
                 || signal.is_net()
                     && !matches!(
                         signal.net_resolution(),
