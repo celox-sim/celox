@@ -1423,6 +1423,24 @@ mod scan_tests {
         endmodule";
 
     #[test]
+    fn constant_function_callees_must_resolve_even_when_the_result_is_unused() {
+        let source = "module M;
+            function logic [31:0] f(input logic [31:0] x); return missing(x); endfunction
+            localparam X = f(1);
+        endmodule";
+        let error = crate::analyze_source(source, std::path::Path::new("callee.sv")).unwrap_err();
+        assert!(
+            matches!(error.source_error(), crate::AnalyzerError::UndeclaredIdentifier { name, .. } if name == "missing"),
+            "{error}"
+        );
+        let source = source.replace(
+            "localparam",
+            "function int missing(input int x); return x; endfunction localparam",
+        );
+        crate::analyze_source(&source, std::path::Path::new("declared.sv")).unwrap();
+    }
+
+    #[test]
     fn constant_calls_lower_the_functions_they_call() {
         let ir = crate::analyze_source(SOURCE, std::path::Path::new("scan.sv")).unwrap();
         assert_eq!(
@@ -1906,7 +1924,16 @@ fn collect_module_constant_functions(
         Ok(subroutines) => subroutines,
         Err(error) => return ConstantFunctions::unconverted(error),
     };
-    let readers = simulation_state_readers(&subroutines);
+    let imported = scope::imported(tree);
+    let readers = invalid_constant_functions(&subroutines, |callee| {
+        subroutine_params.contains_key(callee)
+            || imported.subroutine_params.contains_key(callee)
+            || imported.constant_functions.functions.contains_key(callee)
+            || imported.functions.contains_key(callee)
+            || imported.aliases.contains_key(callee)
+            || tree.functions.functions.contains_key(callee)
+            || rejected.contains_key(callee)
+    });
     let functions: ConstantFunctionTable = subroutines
         .into_iter()
         .filter(|subroutine| !subroutine.is_task)
@@ -1966,12 +1993,13 @@ fn collect_module_constant_functions(
     }
 }
 
-/// The functions among `functions` that are no constant functions because
-/// they call a system function that reads the state of the simulation, such
-/// as `$time`, in their bodies or argument defaults, or call a function that
-/// does (IEEE 1800-2023 13.4.3), whether the call is reached or not. Each
-/// comes with the error a constant call of it reports.
-fn simulation_state_readers(functions: &[Subroutine]) -> HashMap<String, AnalyzerError> {
+/// A constant function may only call other constant functions or suitable
+/// system functions. Reject unresolved callees and simulation-state readers
+/// even in unexecuted branches, propagating the error to callers (13.4.3).
+fn invalid_constant_functions(
+    functions: &[Subroutine],
+    declared: impl Fn(&str) -> bool,
+) -> HashMap<String, AnalyzerError> {
     let mut readers: HashMap<String, AnalyzerError> = HashMap::default();
     let mut callees: HashMap<&str, Vec<&str>> = HashMap::default();
     for function in functions.iter().filter(|function| !function.is_task) {
@@ -2048,7 +2076,20 @@ fn simulation_state_readers(functions: &[Subroutine]) -> HashMap<String, Analyze
         }
         callees.insert(name, calls);
     }
-    // The callers of a reader read the state too.
+    for (&caller, calls) in &callees {
+        if let Some(&missing) = calls
+            .iter()
+            .find(|&&callee| !callees.contains_key(callee) && !declared(callee))
+        {
+            readers.entry(caller.to_owned()).or_insert_with(|| {
+                AnalyzerError::UndeclaredIdentifier {
+                    name: missing.to_owned(),
+                    context: format!("call in constant function `{caller}`"),
+                }
+            });
+        }
+    }
+    // A caller of an invalid constant function is itself invalid.
     loop {
         let found: Vec<(String, AnalyzerError)> = callees
             .iter()
