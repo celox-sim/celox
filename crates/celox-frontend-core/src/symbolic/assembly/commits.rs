@@ -95,10 +95,8 @@ pub(super) fn through_comb(
 /// Move the commits of the blocking results of every observed domain from
 /// its apply units to its evaluation: a blocking result is observed when
 /// it, or a combinational value computed from it, is read by a process
-/// kernel or by another domain's evaluation, is a wait term, or is another
-/// domain's event signal. Domains whose apply units the frontend did not
-/// split keep them.
-#[allow(clippy::too_many_arguments)]
+/// kernel or by any domain's evaluation, is a wait term, or is an event
+/// signal. Preserve unsplit apply units.
 pub(super) fn split_observed_commits<'k>(
     updates: &mut ScheduledUpdates,
     split_commits: SplitCommits,
@@ -106,24 +104,22 @@ pub(super) fn split_observed_commits<'k>(
     kernels: impl Iterator<Item = &'k ExecutionUnit<RegionedAbsoluteAddr>>,
     wait_terms: impl Iterator<Item = AbsoluteAddr>,
     events: &HashSet<AbsoluteAddr>,
-    clock_domains: &HashMap<AbsoluteAddr, AbsoluteAddr>,
 ) -> Vec<AbsoluteAddr> {
     let mut split = Vec::new();
     let mut shared: HashSet<AbsoluteAddr> = wait_terms.collect();
     for kernel in kernels {
         unit_loads(kernel, &mut shared);
     }
-    let evaluation_loads: HashMap<AbsoluteAddr, HashSet<AbsoluteAddr>> = updates
-        .groups(UpdateEntry::Sample)
-        .map(|(event, units)| {
-            let mut loads = HashSet::default();
-            for unit in units {
-                unit_loads(unit, &mut loads);
-            }
-            (*event, loads)
-        })
-        .collect();
-    let canonical = |event: &AbsoluteAddr| clock_domains.get(event).copied().unwrap_or(*event);
+    // A process can generate another edge of the same domain in the
+    // inactive region. That evaluation must read the blocking results
+    // of the previous edge even if no other domain observes them.
+    for (_, units) in updates.groups(UpdateEntry::Sample) {
+        for unit in units {
+            unit_loads(unit, &mut shared);
+        }
+    }
+    shared.extend(events.iter().copied());
+    let reads = through_comb(shared, comb_sources);
     for (domain, splits) in split_commits {
         let Some(splits) = splits.into_iter().collect::<Option<Vec<_>>>() else {
             continue;
@@ -145,22 +141,6 @@ pub(super) fn split_observed_commits<'k>(
                 }
             }
         }
-        if blocking.is_empty() {
-            continue;
-        }
-        let mut reads = shared.clone();
-        reads.extend(
-            events
-                .iter()
-                .filter(|event| canonical(event) != domain)
-                .copied(),
-        );
-        for (event, loads) in &evaluation_loads {
-            if *event != domain {
-                reads.extend(loads.iter().copied());
-            }
-        }
-        let reads = through_comb(reads, comb_sources);
         if blocking.is_disjoint(&reads) {
             continue;
         }
