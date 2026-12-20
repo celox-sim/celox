@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::rc::Rc;
 
 use crate::ir::*;
 use crate::{HashMap, HashSet};
@@ -94,35 +95,104 @@ fn successor_blocks(block: &BasicBlock<RegionedAbsoluteAddr>) -> Vec<BlockId> {
     }
 }
 
-#[derive(Clone, Default, PartialEq, Eq)]
-struct LiveBits {
-    words: Vec<u64>,
+// A block usually inherits nearly all of a successor's live set. Keep one
+// word inline for small units and share unchanged subtrees for larger ones.
+// Even a million identical live-ins then need only a million root handles.
+#[derive(Clone, PartialEq, Eq)]
+enum LiveBits {
+    Word(u64),
+    Split {
+        half: usize,
+        children: Rc<[Self; 2]>,
+    },
 }
 
 impl LiveBits {
     fn with_len(bits: usize) -> Self {
-        Self {
-            words: vec![0; bits.div_ceil(64)],
+        let mut root = Self::Word(0);
+        let mut half = 64usize;
+        while half < bits {
+            root = Self::Split {
+                half,
+                children: Rc::new([root.clone(), root]),
+            };
+            half = half.saturating_mul(2);
         }
+        root
     }
 
     fn insert(&mut self, bit: usize) {
-        self.words[bit / 64] |= 1u64 << (bit % 64);
+        if !self.contains(bit) {
+            *self.word_mut(bit) |= 1u64 << (bit % 64);
+        }
     }
 
     fn remove(&mut self, bit: usize) {
-        self.words[bit / 64] &= !(1u64 << (bit % 64));
+        if self.contains(bit) {
+            *self.word_mut(bit) &= !(1u64 << (bit % 64));
+        }
+    }
+
+    fn word_mut(&mut self, bit: usize) -> &mut u64 {
+        match self {
+            Self::Word(word) => word,
+            Self::Split { half, children } => {
+                let index = usize::from(bit >= *half);
+                Rc::make_mut(children)[index].word_mut(bit - index * *half)
+            }
+        }
     }
 
     fn contains(&self, bit: usize) -> bool {
-        self.words[bit / 64] & (1u64 << (bit % 64)) != 0
-    }
-
-    fn union_with(&mut self, other: &Self) {
-        for (word, other) in self.words.iter_mut().zip(&other.words) {
-            *word |= *other;
+        match self {
+            Self::Word(word) => word & (1u64 << bit) != 0,
+            Self::Split { half, children } => {
+                let index = usize::from(bit >= *half);
+                children[index].contains(bit - index * *half)
+            }
         }
     }
+
+    // Preserve sharing at joins too. Two different paths can turn back
+    // into one of their inputs, e.g. when only one overwrites a store.
+    fn union_with(&mut self, other: &Self) {
+        match (self, other) {
+            (Self::Word(word), Self::Word(rhs)) => *word |= rhs,
+            (Self::Split { children, .. }, Self::Split { children: rhs, .. }) => {
+                if Rc::ptr_eq(children, rhs) {
+                    return;
+                }
+                let mut joined = children.as_ref().clone();
+                for (child, other) in joined.iter_mut().zip(rhs.iter()) {
+                    child.union_with(other);
+                }
+                if joined == **rhs {
+                    Rc::clone_from(children, rhs);
+                } else if joined != **children {
+                    *children = Rc::new(joined);
+                }
+            }
+            _ => unreachable!("all live sets in a unit have the same width"),
+        }
+    }
+}
+
+fn live_out(
+    successors: &[usize],
+    live_in: &[LiveBits],
+    unknown_in: &[bool],
+    exit: &LiveBits,
+) -> (LiveBits, bool) {
+    let Some((&first, rest)) = successors.split_first() else {
+        return (exit.clone(), false);
+    };
+    let mut bits = live_in[first].clone();
+    let mut unknown = unknown_in[first];
+    for &successor in rest {
+        bits.union_with(&live_in[successor]);
+        unknown |= unknown_in[successor];
+    }
+    (bits, unknown)
 }
 
 #[derive(Default)]
@@ -311,19 +381,9 @@ fn eliminate_stores(eu: &mut ExecutionUnit<RegionedAbsoluteAddr>, live_at_exit: 
     let mut unknown_in = vec![false; block_ids.len()];
     let mut queued = vec![true; block_ids.len()];
     let mut work = backward_order(&successors);
-    let mut out = LiveBits::with_len(read_keys.len());
     while let Some(block) = work.pop_front() {
         queued[block] = false;
-        if successors[block].is_empty() {
-            out.clone_from(&exit);
-        } else {
-            out.words.fill(0);
-        }
-        let mut out_unknown = false;
-        for &successor in &successors[block] {
-            out.union_with(&live_in[successor]);
-            out_unknown |= unknown_in[successor];
-        }
+        let (out, out_unknown) = live_out(&successors[block], &live_in, &unknown_in, &exit);
         let (next, next_unknown) = transfer_block(
             &eu.blocks[&block_ids[block]],
             out,
@@ -332,13 +392,10 @@ fn eliminate_stores(eu: &mut ExecutionUnit<RegionedAbsoluteAddr>, live_at_exit: 
             &store_transfers,
             external,
         );
-        out = next;
-        if out == live_in[block] && next_unknown == unknown_in[block] {
+        if next == live_in[block] && next_unknown == unknown_in[block] {
             continue;
         }
-        // Reuse the replaced bitset for the next transfer instead of allocating
-        // another read-sized buffer on every worklist visit.
-        std::mem::swap(&mut live_in[block], &mut out);
+        live_in[block] = next;
         unknown_in[block] = next_unknown;
         for &predecessor in &predecessors[block] {
             if !queued[predecessor] {
@@ -348,20 +405,10 @@ fn eliminate_stores(eu: &mut ExecutionUnit<RegionedAbsoluteAddr>, live_at_exit: 
         }
     }
 
-    let mut live = out;
     let mut keep = Vec::new();
     let mut changed = false;
     for (block, block_id) in block_ids.into_iter().enumerate() {
-        if successors[block].is_empty() {
-            live.clone_from(&exit);
-        } else {
-            live.words.fill(0);
-        }
-        let mut unknown = false;
-        for &successor in &successors[block] {
-            live.union_with(&live_in[successor]);
-            unknown |= unknown_in[successor];
-        }
+        let (mut live, mut unknown) = live_out(&successors[block], &live_in, &unknown_in, &exit);
         let body = eu.blocks.get_mut(&block_id).expect("indexed block exists");
         keep.clear();
         keep.resize(body.instructions.len(), true);
@@ -455,6 +502,102 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn live_words_share_unchanged_halves_and_match_dense_unions() {
+        for n in [1, 63, 64, 65, 128, 129, 4099] {
+            let mut base = LiveBits::with_len(n);
+            for bit in (0..n).step_by(3) {
+                base.insert(bit);
+            }
+            let mut left = base.clone();
+            let mut right = base.clone();
+            for bit in (0..n).step_by(5) {
+                left.remove(bit);
+                right.insert(bit);
+            }
+            let mut masked = right.clone();
+            for bit in (0..n).step_by(7) {
+                masked.remove(bit);
+            }
+            left.union_with(&masked);
+            for bit in 0..n {
+                let a = bit % 3 == 0;
+                let b = bit % 5 == 0;
+                let c = bit % 7 == 0;
+                assert_eq!(base.contains(bit), a);
+                assert_eq!(right.contains(bit), a || b);
+                assert_eq!(left.contains(bit), (a && !b) || ((a || b) && !c));
+            }
+        }
+
+        let mut published = LiveBits::with_len(1_000_000);
+        published.insert(123);
+        published.insert(999_999);
+        let mut branch = published.clone();
+        branch.remove(999_999);
+        let LiveBits::Split {
+            children: before, ..
+        } = &published
+        else {
+            unreachable!()
+        };
+        let LiveBits::Split {
+            children: after, ..
+        } = &branch
+        else {
+            unreachable!()
+        };
+        let (LiveBits::Split { children: a, .. }, LiveBits::Split { children: b, .. }) =
+            (&before[0], &after[0])
+        else {
+            unreachable!()
+        };
+        assert!(Rc::ptr_eq(a, b));
+        assert!(!Rc::ptr_eq(before, after));
+        branch.union_with(&published);
+        let LiveBits::Split {
+            children: merged, ..
+        } = &branch
+        else {
+            unreachable!()
+        };
+        assert!(Rc::ptr_eq(before, merged));
+    }
+
+    #[test]
+    fn many_working_stores_remain_live_if_only_one_branch_overwrites() {
+        let block = |id, addresses: std::ops::Range<usize>, terminator| BasicBlock {
+            id: BlockId(id),
+            params: vec![],
+            instructions: addresses
+                .map(|i| store(address(WORKING_REGION, i), 0, 16, 0))
+                .collect(),
+            terminator,
+        };
+        let mut eu = unit([
+            block(
+                0,
+                0..1025,
+                SIRTerminator::Branch {
+                    cond: RegisterId(1),
+                    true_block: (BlockId(1), vec![]),
+                    false_block: (BlockId(2), vec![]),
+                },
+            ),
+            block(1, 0..890, SIRTerminator::Return),
+            block(2, 128..1025, SIRTerminator::Return),
+        ]);
+        assert!(eliminate_overwritten_working_stores(&mut eu));
+        let kept = &eu.blocks[&BlockId(0)].instructions;
+        let expected = (0..128)
+            .chain(890..1025)
+            .map(|i| store(address(WORKING_REGION, i), 0, 16, 0))
+            .collect::<Vec<_>>();
+        assert_eq!(kept, &expected);
+        assert_eq!(eu.blocks[&BlockId(1)].instructions.len(), 890);
+        assert_eq!(eu.blocks[&BlockId(2)].instructions.len(), 1025 - 128);
     }
 
     #[test]
