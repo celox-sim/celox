@@ -2145,9 +2145,7 @@ sv_backends! {
         assert_eq!(sim.get(sim.signal("result")), 7u8.into());
         assert_eq!(sim.get(sim.signal("after_call")), 0u8.into());
     }
-}
 
-sv_backends! {
     fn class_randomize_rejects_unsupported_dynamic_constraints(sim) {
         @setup {
             let source = r#"module Top(output int value, hooks, result);
@@ -2178,9 +2176,7 @@ sv_backends! {
         assert_eq!(sim.get(sim.signal("hooks")), 0u8.into());
         assert_eq!(sim.get(sim.signal("result")), 0u8.into());
     }
-}
 
-sv_backends! {
     fn class_randomize_checkpoint_four_state(sim) {
         @setup {
             let source = r#"module Top(output bit [63:0] value);
@@ -2208,9 +2204,7 @@ sv_backends! {
         sim.run_until(15).unwrap();
         assert_eq!(sim.get_four_state(value), expected);
     }
-}
 
-sv_backends! {
     fn class_constructor_checkpoint_restores_process_rng(sim) {
         @setup { let source = r#"
             module Top(input bit clk, output bit [63:0] value);
@@ -2238,6 +2232,34 @@ sv_backends! {
         for expected in expected {
             sim.tick(clk).unwrap();
             assert_eq!(sim.get_four_state(value), expected);
+        }
+    }
+
+    // The untimed API, where a clocked process makes the object: `clk` has
+    // no process but the one that calls its method.
+    fn heap_only_clocked_processes_run_each_edge_under_simulator(sim) {
+        @setup {
+            let source = r#"module Top(input bit make, clk, rd, output int n);
+                class C;
+                    int n;
+                    function void bump(); n++; endfunction
+                endclass
+                C c;
+                always @(posedge make) if (c == null) c = new;
+                always @(posedge clk) if (c != null) c.bump();
+                always @(posedge rd) n = c.n;
+            endmodule"#;
+        }
+        @build Simulator::from_sv_sources(vec![(source, Path::new("heap_only.sv"))], "Top");
+        let (make, clk, rd) = (sim.event("make"), sim.event("clk"), sim.event("rd"));
+        let n = sim.signal("n");
+        // Before the object exists the process has nothing to call.
+        sim.tick(clk).unwrap();
+        sim.tick(make).unwrap();
+        for expected in 1..=3u8 {
+            sim.tick(clk).unwrap();
+            sim.tick(rd).unwrap();
+            assert_eq!(sim.get(n), BigUint::from(expected));
         }
     }
 }
@@ -2375,34 +2397,6 @@ sv_backends! {
         @setup {}
         @build heap_only_processes().force_out_of_line_calls();
         check_heap_only_processes(sim);
-    }
-
-    // The untimed API, where a clocked process makes the object: `clk` has
-    // no process but the one that calls its method.
-    fn heap_only_clocked_processes_run_each_edge_under_simulator(sim) {
-        @setup {
-            let source = r#"module Top(input bit make, clk, rd, output int n);
-                class C;
-                    int n;
-                    function void bump(); n++; endfunction
-                endclass
-                C c;
-                always @(posedge make) if (c == null) c = new;
-                always @(posedge clk) if (c != null) c.bump();
-                always @(posedge rd) n = c.n;
-            endmodule"#;
-        }
-        @build Simulator::from_sv_sources(vec![(source, Path::new("heap_only.sv"))], "Top");
-        let (make, clk, rd) = (sim.event("make"), sim.event("clk"), sim.event("rd"));
-        let n = sim.signal("n");
-        // Before the object exists the process has nothing to call.
-        sim.tick(clk).unwrap();
-        sim.tick(make).unwrap();
-        for expected in 1..=3u8 {
-            sim.tick(clk).unwrap();
-            sim.tick(rd).unwrap();
-            assert_eq!(sim.get(n), BigUint::from(expected));
-        }
     }
 }
 

@@ -425,7 +425,10 @@ impl<'a> Context<'a> {
         driver: Driver,
     ) -> Option<Stmt> {
         let sub = self.task(name).or_else(|| self.function_decl(name))?;
-        if driver == Driver::Ff && !sub.is_task && !sub.persistent_locals.is_empty() {
+        if driver == Driver::Ff
+            && !sub.is_task
+            && (sub.class_member || !sub.persistent_locals.is_empty())
+        {
             return Some(Stmt::Eval(self.invoke(name, args, order)?));
         }
         if sub.class_member
