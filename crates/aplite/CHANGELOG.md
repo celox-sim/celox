@@ -1,5 +1,37 @@
 # Changelog
 
+## [0.2.1](https://github.com/celox-sim/celox/compare/aplite-v0.2.0...aplite-v0.2.1) (2026-12-20)
+
+
+### Performance Improvements
+
+* **aplite:** certify complete projections by blocking hidden literals ([04329f3](https://github.com/celox-sim/celox/commit/04329f39be100390062afdd05bdb0f01d5ab2273))
+* **aplite:** certify complete projections by blocking hidden literals ([#6472](https://github.com/celox-sim/celox/issues/6472)) ([3337410](https://github.com/celox-sim/celox/commit/333741028f4985d55c5832bc8a507f972b54ee95))
+* **aplite:** compile linear comparisons from bit-vector carries ([95718c2](https://github.com/celox-sim/celox/commit/95718c23249ae63aa8d2428e812a5ea520ff5e66))
+* **aplite:** compile linear comparisons from bit-vector carries ([#6493](https://github.com/celox-sim/celox/issues/6493)) ([35b1192](https://github.com/celox-sim/celox/commit/35b11924a435f5e3ebe6aa7c3570833091986a9e))
+* **aplite:** count binary matrices by outstanding column quotas ([49d976b](https://github.com/celox-sim/celox/commit/49d976b210aab31630c56da652f90b022e04afe3))
+* **aplite:** count binary matrices by outstanding column quotas ([#6477](https://github.com/celox-sim/celox/issues/6477)) ([75956de](https://github.com/celox-sim/celox/commit/75956de725d5501097b7a57b1809d8e1b0c614e3))
+* **aplite:** count distinct words under a shared unsigned bound ([de1bef8](https://github.com/celox-sim/celox/commit/de1bef8667e08c2e7fba567ea7a694f60053d507))
+* **aplite:** count distinct words under a shared unsigned bound ([#6462](https://github.com/celox-sim/celox/issues/6462)) ([502c9cb](https://github.com/celox-sim/celox/commit/502c9cb43c059cda7a7619ca43039c36d307340f))
+* **aplite:** count longer clauses in sparse separator tables ([83f344f](https://github.com/celox-sim/celox/commit/83f344f34fce93cd51f9036dca8194b6b6c4ee04))
+* **aplite:** count longer clauses in sparse separator tables ([#6465](https://github.com/celox-sim/celox/issues/6465)) ([874161b](https://github.com/celox-sim/celox/commit/874161be7b456f059befd5eb48a9af507d2b1590))
+* **aplite:** count small visible residuals with word tables ([a0b914d](https://github.com/celox-sim/celox/commit/a0b914de81247bbbe8b34ea2a2f47fb16f35fa55))
+* **aplite:** count small visible residuals with word tables ([#6471](https://github.com/celox-sim/celox/issues/6471)) ([f941cc2](https://github.com/celox-sim/celox/commit/f941cc26643a60fbd6b123ecf8a687c72a679dc8))
+* **aplite:** detect impossible matchings and quotas before seeded search ([8be6c57](https://github.com/celox-sim/celox/commit/8be6c57a360262624bfa08329072056685dfe386))
+* **aplite:** detect impossible matchings and quotas before seeded search ([#6478](https://github.com/celox-sim/celox/issues/6478)) ([92c4ab0](https://github.com/celox-sim/celox/commit/92c4ab088148dc6e9724616b4a9d23b62938c12b))
+* **aplite:** probe forced and equivalent bits before counting ([68cac80](https://github.com/celox-sim/celox/commit/68cac80d88adcf86e6db91b5a8be76d3fcf8532b))
+* **aplite:** probe forced and equivalent bits before counting ([#6470](https://github.com/celox-sim/celox/issues/6470)) ([6620e68](https://github.com/celox-sim/celox/commit/6620e68366a8db984a8fb77960b21f5ba71e5a85))
+* **aplite:** propagate saturated pair limits across credit graphs ([1e1f329](https://github.com/celox-sim/celox/commit/1e1f329307fb6094caf1ba5afa5a31804dc77f61))
+* **aplite:** propagate saturated pair limits across credit graphs ([#6487](https://github.com/celox-sim/celox/issues/6487)) ([93e9157](https://github.com/celox-sim/celox/commit/93e91575b8e75feb00060b8a61a84547f8e74241))
+* **aplite:** rank constrained matchings with overlapping port domains ([2d8da2b](https://github.com/celox-sim/celox/commit/2d8da2b54e4823c8bc378888b81d20b3aa798f25))
+* **aplite:** rank constrained matchings with overlapping port domains ([#6476](https://github.com/celox-sim/celox/issues/6476)) ([05077a4](https://github.com/celox-sim/celox/commit/05077a4dc649d93713cd3d2f857a586a2c8a65b1))
+* **aplite:** rank nonwrapping addresses by window offsets ([a77bf41](https://github.com/celox-sim/celox/commit/a77bf411ed3101363b4c9894ef7ed7fbc68a3621))
+* **aplite:** rank nonwrapping addresses by window offsets ([#6503](https://github.com/celox-sim/celox/issues/6503)) ([6afdabb](https://github.com/celox-sim/celox/commit/6afdabb31aa6b5bb1c763b4fbdb348064f787253))
+* **aplite:** sift live bit-vector diagrams on storage exhaustion ([b20e1a5](https://github.com/celox-sim/celox/commit/b20e1a571950d230a112fb58380f839d0666f8ba))
+* **aplite:** sift live bit-vector diagrams on storage exhaustion ([#6492](https://github.com/celox-sim/celox/issues/6492)) ([e66eba8](https://github.com/celox-sim/celox/commit/e66eba8e64b7be4f42aaf14745fadfcfd5808a33))
+* **aplite:** solve packed lane equations and parity by elimination ([3a442e5](https://github.com/celox-sim/celox/commit/3a442e5a53487de164199568c061ce793220c2c5))
+* **aplite:** solve packed lane equations and parity by elimination ([#6486](https://github.com/celox-sim/celox/issues/6486)) ([485a6d7](https://github.com/celox-sim/celox/commit/485a6d7ee979ddf9f838560cb503cb0e017d5e55))
+
 ## [0.2.0](https://github.com/celox-sim/celox/compare/aplite-v0.1.0...aplite-v0.2.0) (2026-12-17)
 
 
