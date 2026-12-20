@@ -325,22 +325,24 @@ impl Adapter<'_> {
         body.ret
     }
 
-    fn local(&self, id: VarId) -> bool {
-        let variable = &self.module.variables[&id];
+    pub(super) fn local(&self, id: VarId) -> bool {
         matches!(
-            variable.affiliation,
-            Affiliation::Function | Affiliation::AlwaysFf
-        ) || (variable.affiliation == Affiliation::AlwaysComb && variable.kind == VarKind::Let)
+            self.module.variables[&id].affiliation,
+            Affiliation::Function | Affiliation::AlwaysFf | Affiliation::AlwaysComb
+        )
     }
 
     pub(super) fn store(&self, destinations: &[AssignDestination], stmt: Stmt) -> Option<Stmt> {
-        let immediate = self.local(destinations.first()?.id);
-        if destinations
-            .iter()
-            .any(|dst| self.local(dst.id) != immediate)
-        {
-            return None;
+        // drive_ordered already classified each part of the assignment.
+        if matches!(stmt, Stmt::Call(_)) {
+            return Some(stmt);
         }
+        let immediate = self.local(destinations.first()?.id);
+        debug_assert!(
+            destinations
+                .iter()
+                .all(|dst| self.local(dst.id) == immediate)
+        );
         Some(if immediate {
             Stmt::Blocking(Box::new(stmt))
         } else {
@@ -403,7 +405,7 @@ impl Adapter<'_> {
             let width = access.width;
             self.writes(vec![(slot, access)], width, resize(width)?)?
         } else {
-            if dst.len() > 1 && self.ordered_selects(dst) {
+            if dst.len() > 1 && self.needs_individual_stores(dst) {
                 self.drive_ordered(dst, active, |w, _| Some((Vec::new(), resize(w)?)))?
             } else {
                 self.drive(dst, false, resize)?

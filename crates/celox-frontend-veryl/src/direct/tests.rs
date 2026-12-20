@@ -210,3 +210,67 @@ fn unrolled_branches_skip_unreachable_ternary_and_logical_operands() {
          }",
     );
 }
+
+#[test]
+fn procedural_member_writes_allow_untouched_struct_fields() {
+    let plan = direct_plan(
+        "package P {
+             struct Entry { head: logic<2>, unused: logic<8>, tail: logic<2>, }
+         }
+         module Top (a: input logic<2>, y: output P::Entry) {
+             always_comb {
+                 y.head = a;
+                 y.tail = ~a;
+             }
+         }",
+    );
+    assert_eq!(plan.procedural_outputs.len(), 1);
+}
+
+#[test]
+fn branch_local_variables_are_not_module_drivers() {
+    direct_plan(
+        "module Top (enable: input logic, x: input logic<4>, y: output logic<4>) {
+             always_comb {
+                 y = 4'd0;
+                 if enable {
+                     var tmp: logic<4>;
+                     tmp = x;
+                     if x[0] { tmp = ~tmp; }
+                     y = tmp;
+                 }
+             }
+         }",
+    );
+}
+
+#[test]
+fn concatenations_can_write_outputs_and_block_locals_together() {
+    for dst in ["{y, tmp}", "{tmp, y}"] {
+        let plan = direct_plan(&format!(
+            "module Top (x: input logic<8>, y: output logic<4>, z: output logic<4>) {{
+                 always_comb {{
+                     var tmp: logic<4>;
+                     {dst} = x;
+                     z = tmp;
+                 }}
+             }}"
+        ));
+        let mut locals = Vec::new();
+        for stmt in &plan.comb {
+            stmt.locals(&mut |slot| locals.push(slot));
+        }
+        assert!(locals.iter().any(|&slot| {
+            plan.variables[slot]
+                .path
+                .last()
+                .is_some_and(|name| name == "tmp")
+        }));
+        assert!(!locals.iter().any(|&slot| {
+            plan.variables[slot]
+                .path
+                .last()
+                .is_some_and(|name| name == "y" || name == "z")
+        }));
+    }
+}
