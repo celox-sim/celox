@@ -274,7 +274,8 @@ const _: () = assert!(
         && UVM_TOOL_VERSION <= 0xff
         && UVM_DUMP_RE_CACHE <= 0xff
         && OBJECT_ARGUMENT_VALUE < MEMORY_FILE_RANGE
-        && MEMORY_FILE_MESSAGE < crate::coverage::COVERAGE
+        && MEMORY_FILE_MESSAGE < HAS_FAULT
+        && HAS_FAULT < crate::coverage::COVERAGE
         && crate::coverage::COVERAGE <= 0xff
 );
 
@@ -299,11 +300,20 @@ pub const MEMORY_FILE_WORD: u64 = 163;
 /// the error ends the load, whose words are dropped.
 pub const MEMORY_FILE_MESSAGE: u64 = 164;
 
+/// A pending fault is distinct from an ordinary false result (notably a
+/// failed constraint solve). Leave its details for the host to take.
+pub const HAS_FAULT: u64 = 165;
+
+/// A runtime error site guarded by [`HAS_FAULT`]. The host substitutes
+/// the diagnostic recorded by the operation that failed.
+pub const FAULT_MESSAGE: &str = "heap operation failed";
+
 impl Heap {
     /// Perform the operation selected by `code` on `a`, `b` and `c`.
     pub fn call(&mut self, code: u64, a: u64, b: u64, c: u64) -> u64 {
         let parameter = code >> 8;
         match code & 0xff {
+            HAS_FAULT => u64::from(self.has_fault()),
             op @ (crate::containers::NEW..=crate::containers::RSORT
             | crate::containers::CONCAT
             | crate::containers::SLICE

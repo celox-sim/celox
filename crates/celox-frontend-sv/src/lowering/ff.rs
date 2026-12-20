@@ -198,6 +198,20 @@ fn working(var_id: SourceVarId) -> Addr {
 }
 
 impl<'p, 'a> Ff<'p, 'a> {
+    fn fail_if(&mut self, outside: RegisterId, message: String) {
+        let error = self.b.new_block();
+        let inside = self.b.new_block();
+        self.b.seal_block(SIRTerminator::Branch {
+            cond: outside,
+            true_block: (error, Vec::new()),
+            false_block: (inside, Vec::new()),
+        });
+        self.b.switch_to_block(error);
+        let code = self.m.runtime_error(message);
+        self.b.seal_block(SIRTerminator::Error(code));
+        self.b.switch_to_block(inside);
+    }
+
     fn record_element_width(&mut self, id: SourceVarId) {
         if let Some(width) = unpacked_element_width(self.m.var(id)) {
             self.element_widths.insert(stable(id), width);
