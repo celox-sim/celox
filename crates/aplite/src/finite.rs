@@ -2016,7 +2016,17 @@ fn solve_plain_with_seed(
                 return blast.clause(vec![FALSE], &mut budget);
             }
             let start = budget.work;
-            let probe = word::search(formula, context, variables, seed, &mut budget);
+            let probe = match uniform::probe_words(formula, &variables, seed, &mut budget)? {
+                uniform::WordProbe::Miss => {
+                    word::search(formula, context, variables, seed, &mut budget)
+                }
+                uniform::WordProbe::Conflict => return blast.clause(vec![FALSE], &mut budget),
+                uniform::WordProbe::Model(assignments) => {
+                    let values = replay_source(formula, context, &assignments, &mut budget)?
+                        .ok_or("word plan failed original-formula validation")?;
+                    Ok(Some((assignments, values)))
+                }
+            };
             outcome.stats.probe_work = budget.work - start;
             if let Some((assignments, values)) = probe? {
                 outcome.search_strategy = SearchStrategy::WordSearch;
