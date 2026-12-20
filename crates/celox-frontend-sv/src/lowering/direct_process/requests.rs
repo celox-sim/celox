@@ -467,7 +467,9 @@ pub(super) fn stage(
                 .iter()
                 .rposition(|arg| arg.as_ref().is_some_and(|e| host_expression(context, e)))
             {
-                if matches!(callee, Callee::Checked { .. } | Callee::Lookup { .. }) {
+                // The selector or guard always runs once. Keep later operands
+                // conditional so an unselected arm cannot issue a request.
+                if last != 0 && matches!(callee, Callee::Checked { .. } | Callee::Lookup { .. }) {
                     return None;
                 }
                 let count = args.len();
