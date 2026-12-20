@@ -807,6 +807,12 @@ fn block(
                 items,
                 default,
             } => {
+                if let Some(body) =
+                    procedural::literal_case(*kind, selector, items, default.as_deref())
+                {
+                    block(plan, context, body, process, scope)?;
+                    continue;
+                }
                 if requests::host_expression(context,selector) || items.iter().flat_map(|item|&item.labels).any(|l|matches!(l,sv::ir::CaseLabel::Value(e) if requests::host_expression(context,e))) {
                     let (width,signed)=context.case_shape(selector,items)?;
                     let mut selector=selector.clone();
