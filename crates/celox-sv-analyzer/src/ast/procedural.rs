@@ -1397,12 +1397,16 @@ impl<'s, 't, 'a> BodyBuilder<'s, 't, 'a> {
         // A method's name hides a module variable too, so that an
         // unqualified call names the method.
         let methods = class.methods.iter().map(|method| method.name.as_str());
+        let default_hooks = classes::RANDOMIZATION_HOOKS
+            .into_iter()
+            .filter(|name| class.method(name).is_none());
         for name in class
             .properties
             .iter()
             .map(|property| property.name.as_str())
             .chain(aggregates)
             .chain(methods)
+            .chain(default_hooks)
         {
             let entry = self.take_binding(name, None, 0);
             self.names

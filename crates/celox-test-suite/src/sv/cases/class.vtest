@@ -1588,6 +1588,58 @@ endmodule
 "#)
   (top Top) (run_until 0) (assert_eq done 1) (assert_eq errors 0))
 
+; The hooks are built in even when no class declares them. Explicit calls
+; use the handle's static type, while randomize dispatches on the object.
+(case randomization_default_hooks
+  (source "randomization_default_hooks.sv" #"
+package base_pkg;
+    class Root;
+        int pre, post;
+    endclass
+    virtual class Config extends Root; endclass
+endpackage
+module Top(output bit done, output int errors);
+    import base_pkg::*;
+    bit pre_randomize, post_randomize;
+    class Plain extends Config;
+        function void run();
+            pre_randomize();
+            post_randomize();
+        endfunction
+    endclass
+    class Child extends Config;
+        function void pre_randomize();
+            super.pre_randomize();
+            pre++;
+        endfunction
+        function void post_randomize();
+            super.post_randomize();
+            post++;
+        endfunction
+    endclass
+    class Leaf extends Child; endclass
+    Config b;
+    Leaf c;
+    Plain p;
+    initial begin
+        p = new;
+        p.run();
+        c = new;
+        b = c;
+        b.pre_randomize();
+        b.post_randomize();
+        if (c.pre != 0 || c.post != 0) errors++;
+        c.pre_randomize();
+        c.post_randomize();
+        if (c.pre != 1 || c.post != 1) errors++;
+        if (!b.randomize()) errors++;
+        if (c.pre != 2 || c.post != 2) errors++;
+        done = 1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0) (assert_eq done 1) (assert_eq errors 0))
+
 (case randomization_inheritance
   (source "randomization_inheritance.sv" #"
 module Top(output bit done, output int errors);

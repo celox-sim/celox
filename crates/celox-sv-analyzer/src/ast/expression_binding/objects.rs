@@ -200,6 +200,7 @@ fn declares(session: &Session, class: &Class, name: &str) -> Option<bool> {
             .any(|aggregate| heads(&aggregate.name))
         || class.statics.iter().any(|property| heads(&property.name))
         || class.method(name).is_some()
+        || classes::RANDOMIZATION_HOOKS.contains(&name)
         || class
             .constraints
             .iter()
@@ -1045,10 +1046,18 @@ pub(in crate::ast) fn method_of(
             )),
         };
     }
-    if matches!(
-        method_name,
-        "randomize" | "srandom" | "get_randstate" | "set_randstate"
-    ) {
+    // Explicit calls to pre_randomize and post_randomize are non-virtual
+    // (IEEE 1800-2023 18.6.2). A user implementation, including an inherited
+    // one, follows ordinary method resolution below. Otherwise the root
+    // supplies an empty implementation, including for a call via super.
+    let default_hook =
+        classes::RANDOMIZATION_HOOKS.contains(&method_name) && class.method(method_name).is_none();
+    if default_hook
+        || matches!(
+            method_name,
+            "randomize" | "srandom" | "get_randstate" | "set_randstate"
+        )
+    {
         if receiver == Receiver::Static
             || (receiver == Receiver::This && dimensions.get(THIS).is_none())
         {
@@ -1059,15 +1068,22 @@ pub(in crate::ast) fn method_of(
         if method_name == "randomize" {
             class.check_randomize(&session.types)?;
         }
-        // `get_randstate` has no argument but the object (IEEE 1800-2023
-        // 18.13.4).
-        let formals = if method_name == "get_randstate" {
+        let owner = if default_hook {
+            class
+                .lineage
+                .last()
+                .expect("a class belongs to its own lineage")
+                .as_str()
+        } else {
+            class_name
+        };
+        let formals = if default_hook || method_name == "get_randstate" {
             Vec::new()
         } else {
             vec![None]
         };
         return Ok(Some((
-            Class::subroutine_name(class_name, method_name),
+            Class::subroutine_name(owner, method_name),
             formals,
             receiver,
         )));
