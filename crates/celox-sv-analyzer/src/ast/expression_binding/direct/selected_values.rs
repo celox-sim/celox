@@ -26,6 +26,9 @@ pub(super) fn runtime_index_value(
     session: &mut Session,
     dimensions: &PackedDimensions,
 ) -> Converted<ConstExpr> {
+    if let Some(index) = dimensions.member_indices.get(&id) {
+        return Ok(index.clone());
+    }
     operand_value(id, native, tree, session, dimensions, true)
 }
 
@@ -512,6 +515,7 @@ pub(super) fn selected_value(
         };
         return selects::aggregate_selection_value(tree, expr, selection, dimensions);
     }
+    let mut shared = None;
     let (parts, qualified) =
         match element_members::element_member(base, native, tree, session, dimensions) {
             Some(element) => {
@@ -526,10 +530,33 @@ pub(super) fn selected_value(
                         value, &ty, &steps, native, tree, session, dimensions,
                     );
                 }
+                // The selected lvalue and its guard are bound independently.
+                // Give both the same authored indices, including the sites of
+                // any effectful calls. Two separate occurrences remain distinct.
+                if let Some(shape) = dimensions.get(&element.name) {
+                    let mut members = &shape.members;
+                    for name in element.prefix.iter().chain(&element.first.members) {
+                        let Some(member) = members.iter().find(|m| m.name() == name) else {
+                            break;
+                        };
+                        if member.is_tagged() {
+                            let mut scope = Box::new(dimensions.clone());
+                            for id in element.first.indices {
+                                let index =
+                                    runtime_index_value(id, native, tree, session, dimensions)?;
+                                Arc::make_mut(&mut scope.member_indices).insert(id, index);
+                            }
+                            shared = Some(scope);
+                            break;
+                        }
+                        members = &member.r#type().members;
+                    }
+                }
                 (Vec::new(), None)
             }
             None => path(base, native, tree, session, dimensions)?,
         };
+    let dimensions = shared.as_deref().unwrap_or(dimensions);
     if dimensions.constant_indexed_base && parts.len() == 1 {
         let name = qualified.clone().unwrap_or_else(|| parts[0].clone());
         return parameter_suffix(name, &suffix, native, tree, session, dimensions);

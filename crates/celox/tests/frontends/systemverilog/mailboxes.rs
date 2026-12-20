@@ -6,7 +6,7 @@ fn simulation(source: &str) -> celox::SimulatorBuilder<'_, celox::Simulation> {
     celox::Simulation::from_sv_sources(vec![(source, Path::new("mailboxes.sv"))], "Top")
 }
 
-sv_backends! {
+sv_backends! { @direct
     /// A FIFO parameterized in another package copies both class handles (15.4.9).
     fn generic_mailboxes_copy_structures_and_share_member_handles(sim) {
         @setup {
@@ -420,6 +420,286 @@ endmodule
         assert_eq!(sim.get(sim.signal("y")), BigUint::from(2u8));
         assert_eq!(sim.get(sim.signal("z")), BigUint::from(3u8));
         assert_eq!(sim.get(sim.signal("ok")), BigUint::from(0b11u8));
+    }
+
+    fn mailbox_structure_property_captures_one_receiver(sim) {
+        @setup {
+            let source = r#"typedef struct { byte hi, lo; } Pair;
+                class Holder;
+                    Pair pair;
+                endclass
+                module Top(output int calls, output bit [15:0] word);
+                    Holder h;
+                    Pair sent;
+                    mailbox #(Pair) m = new;
+                    function automatic Holder owner();
+                        calls++;
+                        return h;
+                    endfunction
+                    initial begin
+                        h = new;
+                        sent.hi = 8'h12;
+                        sent.lo = 8'h34;
+                        m.put(sent);
+                        m.get(owner().pair);
+                        word = {h.pair.hi, h.pair.lo};
+                    end
+                endmodule"#;
+        }
+        @build simulation(source).four_state(true);
+        sim.run_until(1).unwrap();
+        assert_eq!(sim.get(sim.signal("calls")), BigUint::from(1u8));
+        assert_eq!(sim.get(sim.signal("word")), BigUint::from(0x1234u16));
+    }
+
+    fn mailbox_property_concat_sign_extends_before_splitting(sim) {
+        @setup {
+            let source = r#"module Top(output bit [7:0] hi, lo);
+                class Holder;
+                    byte hi, lo;
+                endclass
+                mailbox #(byte) m = new;
+                Holder h;
+                initial begin
+                    h = new;
+                    m.put(-1);
+                    m.get({h.hi, h.lo});
+                    hi = h.hi;
+                    lo = h.lo;
+                end
+            endmodule"#;
+        }
+        @build simulation(source).four_state(true);
+        sim.run_until(1).unwrap();
+        assert_eq!(sim.get(sim.signal("hi")), BigUint::from(255u8));
+        assert_eq!(sim.get(sim.signal("lo")), BigUint::from(255u8));
+    }
+
+    fn mailbox_property_concat_captures_each_receiver(sim) {
+        @setup {
+            let source = r#"module Top(output int calls, output bit [15:0] word);
+                class Holder;
+                    byte hi, lo;
+                endclass
+                mailbox #(shortint) m = new;
+                Holder first, second;
+                function automatic Holder owner();
+                    calls++;
+                    if (calls == 1) return first;
+                    return second;
+                endfunction
+                initial begin
+                    first = new;
+                    second = new;
+                    m.put(16'h1234);
+                    m.get({owner().hi, owner().lo});
+                    word = {first.hi, second.lo};
+                end
+            endmodule"#;
+        }
+        @build simulation(source).four_state(true);
+        sim.run_until(1).unwrap();
+        assert_eq!(sim.get(sim.signal("calls")), BigUint::from(2u8));
+        assert_eq!(sim.get(sim.signal("word")), BigUint::from(0x1234u16));
+    }
+
+    fn mailbox_concat_uses_the_signed_message_width(sim) {
+        @setup {
+            let source = r#"module Top(output bit [7:0] hi, lo);
+                mailbox #(byte) m = new;
+                initial begin
+                    m.put(-1);
+                    m.get({hi, lo});
+                end
+            endmodule"#;
+        }
+        @build simulation(source).four_state(true);
+        sim.run_until(1).unwrap();
+        for name in ["hi", "lo"] {
+            assert_eq!(sim.get(sim.signal(name)), BigUint::from(255u8), "{name}");
+        }
+    }
+
+    fn mailbox_concat_freezes_the_forced_vector_selector(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+                module Top(output bit [1:0] v, output bit other);
+                    mailbox #(bit [1:0]) m = new;
+                    int i;
+                    initial begin
+                        force v[1] = 1;
+                        i = 0;
+                        other = 1;
+                        fork
+                            m.get({v[i],other});
+                            begin
+                                #1 i = 1;
+                                m.put(0);
+                            end
+                        join
+                    end
+                endmodule"#;
+        }
+        @build simulation(source).four_state(true);
+        sim.run_until(2).unwrap();
+        assert_eq!(sim.get(sim.signal("v")),BigUint::from(2u8));
+        assert_eq!(sim.get(sim.signal("other")),BigUint::from(0u8));
+    }
+
+    fn mailbox_output_uses_the_captured_bit_and_current_force(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+                module Top(output bit [1:0] v, before_release);
+                    mailbox #(bit) m = new;
+                    int i;
+                    initial begin
+                        force v[1] = 1;
+                        i = 0;
+                        fork
+                            m.get(v[i]);
+                            begin
+                                #1 i = 1;
+                                m.put(0);
+                            end
+                        join
+                        before_release = v;
+                        fork
+                            m.get(v[i]);
+                            begin
+                                #1 release v[1];
+                                i = 0;
+                                m.put(0);
+                            end
+                        join
+                    end
+                endmodule"#;
+        }
+        @build simulation(source).four_state(true);
+        sim.run_until(3).unwrap();
+        assert_eq!(sim.get(sim.signal("before_release")), BigUint::from(2u8));
+        assert_eq!(sim.get(sim.signal("v")), BigUint::from(0u8));
+    }
+
+    fn mailbox_concat_captures_nested_member_selects_before_waiting(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+            module Top(output bit [3:0] result);
+                typedef struct packed {bit [2:0] a; bit b;} pair_t;
+                pair_t s;
+                mailbox #(bit [1:0]) m = new;
+                int i;
+                initial begin
+                    m.get({s.a[i], s.b});
+                    result = s;
+                end
+                initial begin
+                    #1; i=2; m.put(3);
+                end
+            endmodule"#;
+        }
+        @build simulation(source);
+        sim.run_until(2).unwrap();
+        assert_eq!(sim.get(sim.signal("result")), BigUint::from(3u8));
+    }
+
+    fn mailbox_concat_checks_the_tag_again_after_waiting(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+            module Top(output bit other);
+                typedef union tagged packed {void Empty; bit [7:0] Full;} item_t;
+                item_t item;
+                mailbox #(bit [8:0]) m = new;
+                initial begin
+                    item = tagged Full 0;
+                    m.get({item.Full, other});
+                end
+                initial begin
+                    #1; item = tagged Empty; m.put(3);
+                end
+            endmodule"#;
+        }
+        @build simulation(source);
+        let error = sim.run_until(2).unwrap_err();
+        assert!(error.to_string().contains("tagged union member"), "{error}");
+        assert_eq!(sim.get(sim.signal("other")), BigUint::from(0u8));
+    }
+
+    fn mailbox_concat_rechecks_the_tag_of_the_original_element(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+            module Top(output bit other);
+                typedef union tagged packed {void Empty; bit [7:0] Full;} item_t;
+                item_t items[2];
+                int i;
+                mailbox #(bit [8:0]) m = new;
+                initial begin
+                    items = '{tagged Full 0, tagged Full 0};
+                    m.get({items[i].Full, other});
+                end
+                initial begin
+                    #1; i = 1; items[0] = tagged Empty; m.put(3);
+                end
+            endmodule"#;
+        }
+        @build simulation(source);
+        let error = sim.run_until(2).unwrap_err();
+        assert!(error.to_string().contains("tagged union member"), "{error}");
+        assert_eq!(sim.get(sim.signal("other")), BigUint::from(0u8));
+    }
+
+    fn mailbox_peek_checks_and_writes_the_original_element_once(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+            module Top(output int calls, output bit [7:0] result);
+                typedef union tagged packed {void Empty; bit [7:0] Full;} item_t;
+                item_t items[2];
+                int i;
+                mailbox #(byte) m = new;
+                function automatic int pick();
+                    calls++;
+                    return i;
+                endfunction
+                initial begin
+                    items = '{tagged Full 0, tagged Full 0};
+                    m.peek(items[pick()].Full);
+                    result = items[0].Full;
+                end
+                initial begin
+                    #1; i = 1; items[1] = tagged Empty; m.put(42);
+                end
+            endmodule"#;
+        }
+        @build simulation(source).four_state(true);
+        sim.run_until(2).unwrap();
+        assert_eq!(sim.get(sim.signal("calls")), BigUint::from(1u8));
+        assert_eq!(sim.get(sim.signal("result")), BigUint::from(42u8));
+    }
+
+    fn mailbox_concat_distinguishes_two_calls_to_the_same_selector(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+            module Top(output int calls, output bit [15:0] result);
+                typedef union tagged packed {void Empty; bit [7:0] Full;} item_t;
+                item_t items[2];
+                mailbox #(bit [15:0]) m = new;
+                function automatic int pick();
+                    calls++;
+                    return calls - 1;
+                endfunction
+                initial begin
+                    items = '{tagged Full 0, tagged Full 0};
+                    m.get({items[pick()].Full, items[pick()].Full});
+                    result = {items[0].Full, items[1].Full};
+                end
+                initial begin
+                    #1; m.put(16'h1234);
+                end
+            endmodule"#;
+        }
+        @build simulation(source);
+        sim.run_until(2).unwrap();
+        assert_eq!(sim.get(sim.signal("calls")), BigUint::from(2u8));
+        assert_eq!(sim.get(sim.signal("result")), BigUint::from(0x1234u16));
     }
 
     /// A message is assigned to a wider variable as a value of its own

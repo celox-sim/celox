@@ -61,6 +61,9 @@ pub(super) struct PackedDimensions {
     /// The values of the operands whose side effects a procedural body has
     /// already executed before their statement (see [`effects`]).
     pub(super) effect_values: Arc<HashMap<celox_sv_syntax::ExprId, Expr>>,
+    /// Positions shared by the tag and payload of one selected member.
+    /// Both reads must carry the same subroutine call sites.
+    pub(super) member_indices: Arc<HashMap<celox_sv_syntax::ExprId, ConstExpr>>,
     /// The saved index of the last element of a queue that a select `q[$]`
     /// of an assignment target names, by the select (IEEE 1800-2023 7.10.1).
     pub(super) last_indices: Arc<HashMap<celox_sv_syntax::ExprId, Expr>>,
@@ -179,6 +182,7 @@ impl PackedDimensions {
             locator_locals: None,
             locator_iterators: empty.locator_iterators.clone(),
             effect_values: empty.effect_values.clone(),
+            member_indices: empty.member_indices.clone(),
             last_indices: empty.last_indices.clone(),
             constant_types: empty.constant_types.clone(),
             class_base: None,

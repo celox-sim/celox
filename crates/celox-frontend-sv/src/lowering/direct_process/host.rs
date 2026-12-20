@@ -344,16 +344,9 @@ pub(super) fn destination(
             ),
         })
     } else {
-        let mut write = context.write(&variable?, value, Driver::Comb)?;
-        match &mut write {
-            DirectStmt::Assign(..) => {}
-            // An out-of-range constant selector discards the result. The
-            // request still consumes input and returns its count or status.
-            DirectStmt::Block(stmts) if stmts.is_empty() => {}
-            DirectStmt::Store(_, offset, ..) => detached::capture(plan, process, offset)?,
-            _ => return None,
-        }
-        write
+        context.write_selected(&variable?, value, Driver::Comb, |e| {
+            detached::capture(plan, process, e)
+        })?
     };
     let write = if procedural::tagged_actual_guards(target).is_empty() {
         write
