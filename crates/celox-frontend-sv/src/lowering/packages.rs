@@ -87,6 +87,13 @@ pub(super) fn lower_package_states(
     // their order, up to the first that fails, as lowering them one after
     // another would. The largest start first: a package of a class library
     // such as UVM carries thousands of subroutines.
+    if let Some(ids) = identities
+        && ids.packages.len() != states.len()
+    {
+        return Err(sv::AnalyzerError::Unsupported(
+            "inconsistent package declarations".into(),
+        ));
+    }
     let mut order = (0..states.len()).collect::<Vec<_>>();
     order.sort_by_key(|&index| std::cmp::Reverse(states[index].0.subroutines().len()));
     let lowerings = celox_frontend_core::tasks::run_owned::<_, _, std::convert::Infallible>(
@@ -99,7 +106,7 @@ pub(super) fn lower_package_states(
             let lowered = lower_package_state(
                 module,
                 time_scale,
-                ModuleId(first + index),
+                identities.map_or_else(|| ModuleId(first + index), |ids| ids.packages[index].0),
                 four_state,
                 ff_parts,
                 global_precision,
