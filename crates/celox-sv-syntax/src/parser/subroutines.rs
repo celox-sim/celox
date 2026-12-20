@@ -222,11 +222,8 @@ impl Parser<'_> {
 
     /// Complete the ports of non-ANSI port declarations that give no data
     /// type with the variable declarations of the same names in the body
-    /// (IEEE 1800-2023 13.3 `mytask2`), under the rules of non-ANSI module
-    /// ports (23.2.2.1): the port declaration's signing carries over, and
-    /// so does its packed range to a type without a keyword or range; a
-    /// range of both must be the same. The declarator leaves the body, so
-    /// the port is declared once.
+    /// (IEEE 1800-2023 13.3 `mytask2`, 13.4). The declarator leaves the
+    /// body, so the port is declared once.
     fn adopt_port_objects(
         &mut self,
         port_declarations: &mut [SubroutinePortDeclaration],
@@ -278,19 +275,23 @@ impl Parser<'_> {
                      initializer or unpacked dimensions"
                 )));
             }
-            // A variable declaration that gives no range declares no vector of
-            // the port declaration's range (23.2.2.1).
-            if !self.types[port.data_type.0].packed_dimensions.is_empty()
-                && self.types[object_type.0].packed_dimensions.is_empty()
-                && !matches!(self.types[object_type.0].kind, DataTypeKind::Implicit)
-            {
-                return Err(self.error(format!(
-                    "non-ANSI subroutine port `{name}` with a range declared again without one"
-                )));
+            let formal = &self.types[port.data_type.0];
+            if formal.signed.is_none() && formal.packed_dimensions.is_empty() {
+                // A direction alone leaves the entire type to the variable
+                // declaration, including any packed dimensions.
+                port.data_type = object_type;
+            } else {
+                if !formal.packed_dimensions.is_empty()
+                    && self.types[object_type.0].packed_dimensions.is_empty()
+                    && !matches!(self.types[object_type.0].kind, DataTypeKind::Implicit)
+                {
+                    return Err(self.error(format!(
+                        "non-ANSI subroutine port `{name}` with a range declared again without one"
+                    )));
+                }
+                (port.data_type, port.declared_type) =
+                    self.merge_port_type(port.data_type, object_type)?;
             }
-            let (data_type, declared) = self.merge_port_type(port.data_type, object_type)?;
-            port.declared_type = declared;
-            port.data_type = data_type;
             if last {
                 items.remove(position);
             } else if let StatementKind::Declaration(LocalDeclaration::Variables(declaration)) =
