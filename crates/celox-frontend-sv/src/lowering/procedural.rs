@@ -31,6 +31,58 @@ pub(super) use slt::*;
 pub(super) use system_tasks::*;
 pub(super) use writes::*;
 
+/// Select an exact case of integral literals before allocating either
+/// actions or kernel slots. Both lowerings then visit the same suspension
+/// points, including when the chosen item contains a timing control.
+pub(super) fn literal_case<'a>(
+    kind: sv::ir::CaseKind,
+    selector: &sv::ir::Expr,
+    items: &'a [sv::ir::CaseItem],
+    default: Option<&'a [sv::ir::Stmt]>,
+) -> Option<&'a [sv::ir::Stmt]> {
+    use sv::ir::{CaseKind, CaseLabel, Expr};
+    if kind != CaseKind::Exact {
+        return None;
+    }
+    // IEEE 1800-2023 12.5: even labels following the first match
+    // contribute to the common width and signedness.
+    let shape = |expr: &Expr| {
+        let Expr::Literal(text) = expr else {
+            return None;
+        };
+        if unbased_fill_literal(text).is_some() {
+            Some((1, false))
+        } else {
+            sv::typecheck::integral_literal_type_metadata(text)
+        }
+    };
+    let (mut width, mut signed) = shape(selector)?;
+    for label in items.iter().flat_map(|item| &item.labels) {
+        let CaseLabel::Value(value) = label else {
+            return None;
+        };
+        let (w, s) = shape(value)?;
+        width = width.max(w);
+        signed &= s;
+    }
+
+    let eval =
+        |expr: &Expr| sv::typecheck::eval_integral_in_context(&expr.to_const()?, width, signed);
+    let selected = eval(selector)?;
+    for item in items {
+        for label in &item.labels {
+            let CaseLabel::Value(value) = label else {
+                return None;
+            };
+            let label = eval(value)?;
+            if selected.value == label.value && selected.mask == label.mask {
+                return Some(&item.body);
+            }
+        }
+    }
+    Some(default.unwrap_or_default())
+}
+
 /// Upper bound on the iterations unrolled for one process, matching the
 /// generate-loop bound of the analyzer.
 pub(super) const MAX_UNROLLED_ITERATIONS: usize = 10_000;
