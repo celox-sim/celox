@@ -520,13 +520,11 @@ pub(super) fn plan_settle_flags(
 }
 
 /// The error of a program the scheduler rejected, in the names of the
-/// design, with the ranges the blocks of a combinational loop write added
-/// to `loop_members`.
+/// design.
 pub(super) fn scheduler_error(
     error: SchedulerError<AbsoluteAddr>,
     design: &Design,
     global_arena: &SLTNodeArena<AbsoluteAddr>,
-    loop_members: &mut Vec<LoopMember>,
 ) -> Result<ParserError, ParserError> {
     let Design {
         modules,
@@ -552,15 +550,6 @@ pub(super) fn scheduler_error(
         package_instances: package_instances.values().copied().collect(),
     };
     let source_locations = scheduler_source_locations(&error, modules, instance_modules);
-    if let SchedulerError::CombinationalLoop { blocks } = &error {
-        loop_members.extend(blocks.iter().filter_map(|block| {
-            let var = block.target.var()?;
-            Some((
-                *instance_modules.get(&var.id.instance_id)?,
-                VarAtomBase::new(var.id.var_id, var.access.lsb, var.access.msb),
-            ))
-        }));
-    }
     let mut target_arena = SLTNodeArena::new();
     let error = error.map_addr(global_arena, &mut target_arena, &|addr| {
         frontend_lookup.get_path(addr)
