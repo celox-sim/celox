@@ -188,13 +188,7 @@ impl<B: SimBackend> Simulator<B> {
     /// The fault a heap operation of compiled code recorded since the last
     /// check, as a runtime error.
     pub(crate) fn take_heap_fault(&mut self) -> Result<(), crate::RuntimeErrorCode> {
-        match self.backend.heap_mut().take_fault() {
-            None => Ok(()),
-            Some(fault) => Err(crate::RuntimeErrorCode::Runtime {
-                message: fault.to_string(),
-                signals: Vec::new(),
-            }),
-        }
+        crate::backend::take_heap_fault(self.backend.heap_mut())
     }
 
     /// Collect the heap between time slots, if enough was allocated. Runtime

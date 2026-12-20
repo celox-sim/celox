@@ -105,11 +105,12 @@ impl Eval<'_> {
         let seed = self.draw(None)?;
         self.backend.heap.seed_object(id, seed);
         let values = self.solve_inputs(inputs.iter())?;
-        if !self
+        let success = self
             .backend
             .heap
-            .randomize_object_with_inputs(id, program, false, &values)
-        {
+            .randomize_object_with_inputs(id, program, false, &values);
+        crate::backend::take_heap_fault(&mut self.backend.heap)?;
+        if !success {
             return Ok(SIRValue::new(0u32));
         }
         for (target, field) in targets.iter().zip(&program.fields) {
@@ -297,22 +298,22 @@ impl Eval<'_> {
                 let check =
                     known(&self.expr(args.next().ok_or(SimulatorErrorCode::InternalError)?)?) != 0;
                 let values = self.solve_inputs(args.by_ref().take(*inputs))?;
-                if *arguments {
-                    u32::from(
-                        self.backend
-                            .heap
-                            .solve_arguments(id, program, check, &values),
-                    )
-                } else {
-                    let success = self
-                        .backend
+                let success = if *arguments {
+                    self.backend
                         .heap
-                        .randomize_object_with_inputs(id, program, check, &values);
+                        .solve_arguments(id, program, check, &values)
+                } else {
+                    self.backend
+                        .heap
+                        .randomize_object_with_inputs(id, program, check, &values)
+                };
+                crate::backend::take_heap_fault(&mut self.backend.heap)?;
+                if !arguments {
                     for counter in args {
                         self.property_changed(counter);
                     }
-                    u32::from(success)
                 }
+                u32::from(success)
             }
             Extern { .. } | Stream(_) | Uniform | Randomize { .. } => unreachable!(),
             Random { range: false } => self.draw(seeded.then_some(id))?,

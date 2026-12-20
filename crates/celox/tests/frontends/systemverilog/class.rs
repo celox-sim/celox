@@ -2015,6 +2015,63 @@ sv_backends! {
 }
 
 sv_backends! {
+    @direct
+    // Ordinary UNSAT returns zero. A solver error cannot be consumed as
+    // zero, including when the masked data alone would give UNSAT (18.3).
+    fn randomize_fault_stops_before_the_result_is_used(sim) {
+        @setup {
+            let source = r#"module Top(output int sat, unsat, result, after_call);
+                class C;
+                    rand bit [3:0] x;
+                    logic [3:0] bound;
+                    constraint k { x < bound; }
+                endclass
+                C c;
+                initial begin
+                    c = new;
+                    c.bound = 2;
+                    sat = c.randomize();
+                    c.bound = 0;
+                    unsat = !c.randomize();
+                    result = 7;
+                    c = new;
+                    result = c.randomize();
+                    after_call = 1;
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("solver.sv"))], "Top")
+            .four_state(true);
+        let error = sim.run_until(0).unwrap_err().to_string();
+        assert!(error.contains("X or Z bits"), "{error}");
+        assert_eq!(sim.get(sim.signal("sat")), 1u8.into());
+        assert_eq!(sim.get(sim.signal("unsat")), 1u8.into());
+        assert_eq!(sim.get(sim.signal("result")), 7u8.into());
+        assert_eq!(sim.get(sim.signal("after_call")), 0u8.into());
+    }
+
+    fn scope_randomize_fault_stops_before_the_result_is_used(sim) {
+        @setup {
+            let source = r#"module Top(output int result, after_call);
+                bit [7:0] v;
+                logic [7:0] check;
+                initial begin
+                    result = 7;
+                    result = std::randomize(v) with { v == check; };
+                    after_call = 1;
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("scope.sv"))], "Top")
+            .four_state(true);
+        let error = sim.run_until(0).unwrap_err().to_string();
+        assert!(error.contains("X or Z bits"), "{error}");
+        assert_eq!(sim.get(sim.signal("result")), 7u8.into());
+        assert_eq!(sim.get(sim.signal("after_call")), 0u8.into());
+    }
+}
+
+sv_backends! {
     fn class_randomize_rejects_unsupported_dynamic_constraints(sim) {
         @setup {
             let source = r#"module Top(output int value, hooks, result);

@@ -659,9 +659,9 @@ fn native_program_image_rejects_corrupt_appended_payload() {
     );
 }
 
-/// Earlier event-timing schemas encode NBA or wait sites with different field layouts.
+/// Older images may use different scheduler layouts or lack the heap fault check.
 #[test]
-fn native_program_image_rejects_older_event_timing_schemas() {
+fn native_program_image_rejects_older_runtime_schemas() {
     let sim = Simulator::builder(ADDER, "Top").build().unwrap();
     let mut encoded = sim
         .shared_code()
@@ -669,7 +669,7 @@ fn native_program_image_rejects_older_event_timing_schemas() {
         .to_container_bytes()
         .unwrap();
     let start = encoded.len() - NATIVE_IMAGE_TRAILER_SIZE + NATIVE_IMAGE_VERSION_OFFSET;
-    for version in [77u16, 78, 79] {
+    for version in [77u16, 78, 79, 82, 83] {
         encoded[start..start + 2].copy_from_slice(&version.to_le_bytes());
         assert!(matches!(
             celox::NativeProgramImage::discover_appended(&encoded),
