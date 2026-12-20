@@ -88,6 +88,7 @@ impl Context<'_> {
                 sv::ir::ObjectOp::Container {
                     op:
                         sv::ir::ContainerOp::Get
+                        | sv::ir::ContainerOp::RefValue
                         | sv::ir::ContainerOp::PopFront
                         | sv::ir::ContainerOp::PopBack,
                     layout,

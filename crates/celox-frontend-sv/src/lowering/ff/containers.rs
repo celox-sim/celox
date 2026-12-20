@@ -3,7 +3,7 @@ use super::*;
 use celox_heap::{containers as heap, ops::encode};
 use sv::ir::{ContainerKind, ContainerLayout, ContainerOp, HandleProperty};
 
-pub(super) fn cell_field(layout: &ContainerLayout) -> sv::ir::ObjectField {
+pub(in crate::lowering) fn cell_field(layout: &ContainerLayout) -> sv::ir::ObjectField {
     sv::ir::ObjectField {
         offset: 0,
         width: layout.width,

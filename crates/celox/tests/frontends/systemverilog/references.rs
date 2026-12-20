@@ -1,8 +1,53 @@
 use std::path::Path;
 
 #[test]
+fn nested_queue_ref_accesses_do_not_repeat_the_receiver_selector() {
+    let source = r#"`timescale 1ns/1ns
+    module Top(output int calls, observed);
+        typedef int row_t[$];
+        row_t rows[$];
+        function automatic int pick();
+            calls++;
+            return 0;
+        endfunction
+        task automatic delayed(ref int value);
+            observed = value;
+            value += 1;
+            #1;
+            value += 2;
+            observed += value;
+        endtask
+        task automatic forward(ref row_t row);
+            delayed(row[0]);
+            observed += row[0];
+        endtask
+        initial begin
+            row_t row;
+            row.push_back(7);
+            rows.push_back(row);
+            forward(rows[pick()]);
+        end
+    endmodule"#;
+    check_references(
+        || {
+            celox::Simulation::from_sv_sources(
+                vec![(source, Path::new("nested-selector.sv"))],
+                "Top",
+            )
+        },
+        &[
+            (0, "observed", 7),
+            (0, "calls", 1),
+            (2, "observed", 27),
+            (2, "calls", 1),
+        ],
+    );
+}
+
+#[test]
 fn functions_keep_fixed_rows_at_the_captured_position() {
-    let source = r#"module Top(output int observed);
+    let source = r#"`timescale 1ns/1ns
+    module Top(output int observed);
         typedef int queue_t[$];
         queue_t rows[4:3], replacement[4:3];
         int i = 3;
@@ -16,20 +61,25 @@ fn functions_keep_fixed_rows_at_the_captured_position() {
         function automatic void forward(ref queue_t row);
             append(row);
         endfunction
+        task automatic delayed(ref queue_t row);
+            #1;
+            forward(row);
+        endtask
         initial begin
             replacement[3].push_back(3);
             forward(rows[i]);
             observed += rows[3][0] + rows[3][1] + rows[4].size();
+            if (observed != 15) $fatal;
+            rows[3] = '{9};
+            i = 3;
+            delayed(rows[i]);
+            observed += rows[3][0] + rows[3][1] + rows[4].size();
         end
     endmodule"#;
-    let build = || celox::Simulation::from_sv_sources(vec![(source, Path::new("row.sv"))], "Top");
-    fn check<B: celox::SimBackend>(mut sim: celox::Simulation<B>) {
-        sim.run_until(1).unwrap();
-        assert_eq!(sim.get(sim.signal("observed")), 15u8.into());
-    }
-    check(build().build().unwrap());
-    check(build().build_interpreter().unwrap());
-    check(build().build_tiered().unwrap());
+    check_references(
+        || celox::Simulation::from_sv_sources(vec![(source, Path::new("row.sv"))], "Top"),
+        &[(0, "observed", 15), (2, "observed", 15)],
+    );
 }
 
 /// A ref actual of an enumerated type is equivalent only to a formal of the
@@ -121,6 +171,31 @@ fn ref_actuals_selected_from_arrays_of_a_structure_are_of_its_type() {
     );
 }
 
+#[track_caller]
+fn check_references<'a>(
+    build: impl Fn() -> celox::SimulatorBuilder<'a, celox::Simulation>,
+    samples: &[(u64, &str, u8)],
+) {
+    #[track_caller]
+    fn check<B: celox::SimBackend>(mut sim: celox::Simulation<B>, samples: &[(u64, &str, u8)]) {
+        let mut at = None;
+        for &(time, name, expected) in samples {
+            if at != Some(time) {
+                sim.run_until(time).unwrap();
+                at = Some(time);
+            }
+            assert_eq!(
+                sim.get(sim.signal(name)),
+                expected.into(),
+                "{name} at {time}"
+            );
+        }
+    }
+    check(build().build().unwrap(), samples);
+    check(build().build_interpreter().unwrap(), samples);
+    check(build().build_tiered().unwrap(), samples);
+}
+
 #[test]
 fn queue_element_refs_survive_moves_and_detach_on_whole_queue_assignment() {
     let source = r#"module Top(output bit done);
@@ -152,15 +227,16 @@ fn queue_element_refs_survive_moves_and_detach_on_whole_queue_assignment() {
             done = 1;
         end
     endmodule"#;
-    let mut sim = celox::Simulation::from_sv_sources(
-        vec![(source, std::path::Path::new("queue-element-refs.sv"))],
-        "Top",
-    )
-    .four_state(true)
-    .build()
-    .unwrap();
-    sim.run_until(1).unwrap();
-    assert_eq!(sim.get(sim.signal("done")), num_bigint::BigUint::from(1u8));
+    check_references(
+        || {
+            celox::Simulation::from_sv_sources(
+                vec![(source, Path::new("queue-element-refs.sv"))],
+                "Top",
+            )
+            .four_state(true)
+        },
+        &[(1, "done", 1)],
+    );
 }
 
 #[test]
@@ -189,14 +265,10 @@ fn queue_value_result_formals_own_their_elements_on_entry_and_return() {
             done = 1;
         end
     endmodule"#;
-    let mut sim = celox::Simulation::from_sv_sources(
-        vec![(source, std::path::Path::new("queue-inout.sv"))],
-        "Top",
-    )
-    .build()
-    .unwrap();
-    sim.run_until(1).unwrap();
-    assert_eq!(sim.get(sim.signal("done")), 1u8.into());
+    check_references(
+        || celox::Simulation::from_sv_sources(vec![(source, Path::new("queue-inout.sv"))], "Top"),
+        &[(1, "done", 1)],
+    );
 }
 
 #[test]
@@ -210,14 +282,15 @@ fn queue_ref_system_output_updates_an_attached_or_detached_element() {
         endtask
         initial begin q = '{4}; parse(q[0]); done = 1; end
     endmodule"#;
-    let mut sim = celox::Simulation::from_sv_sources(
-        vec![(source, std::path::Path::new("queue-ref-scan.sv"))],
-        "Top",
-    )
-    .build()
-    .unwrap();
-    sim.run_until(1).unwrap();
-    assert_eq!(sim.get(sim.signal("done")), 1u8.into());
+    check_references(
+        || {
+            celox::Simulation::from_sv_sources(
+                vec![(source, Path::new("queue-ref-scan.sv"))],
+                "Top",
+            )
+        },
+        &[(1, "done", 1)],
+    );
 }
 
 #[test]
@@ -233,14 +306,15 @@ fn forked_activation_can_wait_on_its_automatic_queue() {
         endtask
         initial watch();
     endmodule"#;
-    let mut sim = celox::Simulation::from_sv_sources(
-        vec![(source, std::path::Path::new("auto-queue-event.sv"))],
-        "Top",
-    )
-    .build()
-    .unwrap();
-    sim.run_until(4).unwrap();
-    assert_eq!(sim.get(sim.signal("done")), 1u8.into());
+    check_references(
+        || {
+            celox::Simulation::from_sv_sources(
+                vec![(source, Path::new("auto-queue-event.sv"))],
+                "Top",
+            )
+        },
+        &[(4, "done", 1)],
+    );
 }
 
 #[test]
@@ -260,18 +334,15 @@ fn capturing_a_queue_element_does_not_trigger_a_change_event() {
             initial begin #1; forever begin {sensitivity} observed++; end end
         endmodule"#
         );
-        let mut sim = celox::Simulation::from_sv_sources(
-            vec![(&source, std::path::Path::new("queue-event.sv"))],
-            "Top",
-        )
-        .build()
-        .unwrap();
-        sim.run_until(2).unwrap();
-        assert_eq!(sim.get(sim.signal("observed")), 0u8.into(), "{sensitivity}");
-        sim.run_until(6).unwrap();
-        assert_eq!(sim.get(sim.signal("observed")), 1u8.into(), "{sensitivity}");
-        sim.run_until(8).unwrap();
-        assert_eq!(sim.get(sim.signal("observed")), 2u8.into(), "{sensitivity}");
+        check_references(
+            || {
+                celox::Simulation::from_sv_sources(
+                    vec![(&source, Path::new("queue-event.sv"))],
+                    "Top",
+                )
+            },
+            &[(2, "observed", 0), (6, "observed", 1), (8, "observed", 2)],
+        );
     }
 }
 
@@ -299,12 +370,15 @@ fn implicit_wait_on_an_automatic_queue_ignores_reference_capture() {
             "initial begin int empty[$]; watch(empty); end",
         );
     for source in [source, &formal] {
-        let mut sim =
-            celox::Simulation::from_sv_sources(vec![(source, Path::new("local-queue.sv"))], "Top")
-                .build()
-                .unwrap();
-        sim.run_until(3).unwrap();
-        assert_eq!(sim.get(sim.signal("observed")), 1u8.into());
+        check_references(
+            || {
+                celox::Simulation::from_sv_sources(
+                    vec![(source, Path::new("local-queue.sv"))],
+                    "Top",
+                )
+            },
+            &[(3, "observed", 1)],
+        );
     }
 }
 
@@ -320,14 +394,15 @@ fn implicit_wait_on_a_queue_ref_observes_its_contents() {
         initial begin inner row; row.push_back(4); outer.push_back(row); #1; watch(outer[0]); end
         initial begin #2; update(outer[0]); end
         endmodule"#;
-    let mut sim =
-        celox::Simulation::from_sv_sources(vec![(source, Path::new("queue-ref-event.sv"))], "Top")
-            .build()
-            .unwrap();
-    sim.run_until(3).unwrap();
-    assert_eq!(sim.get(sim.signal("observed")), 0u8.into());
-    sim.run_until(5).unwrap();
-    assert_eq!(sim.get(sim.signal("observed")), 2u8.into());
+    check_references(
+        || {
+            celox::Simulation::from_sv_sources(
+                vec![(source, Path::new("queue-ref-event.sv"))],
+                "Top",
+            )
+        },
+        &[(3, "observed", 0), (5, "observed", 2)],
+    );
 }
 
 #[test]
@@ -345,12 +420,15 @@ fn string_queue_reference_copies_the_referenced_text() {
         endtask
         initial begin q.push_back("first"); copy(q[0]); done = 1; end
         endmodule"#;
-    let mut sim =
-        celox::Simulation::from_sv_sources(vec![(source, Path::new("queue-ref-string.sv"))], "Top")
-            .build()
-            .unwrap();
-    sim.run_until(1).unwrap();
-    assert_eq!(sim.get(sim.signal("done")), 1u8.into());
+    check_references(
+        || {
+            celox::Simulation::from_sv_sources(
+                vec![(source, Path::new("queue-ref-string.sv"))],
+                "Top",
+            )
+        },
+        &[(1, "done", 1)],
+    );
 }
 
 #[test]
@@ -363,14 +441,10 @@ fn real_queue_reference_keeps_the_elements_precision() {
         endtask
         initial begin q.push_back(2.5); change(q[0]); done = 1; end
     endmodule"#;
-    let mut sim = celox::Simulation::from_sv_sources(
-        vec![(source, std::path::Path::new("real-ref.sv"))],
-        "Top",
-    )
-    .build()
-    .unwrap();
-    sim.run_until(1).unwrap();
-    assert_eq!(sim.get(sim.signal("done")), 1u8.into());
+    check_references(
+        || celox::Simulation::from_sv_sources(vec![(source, Path::new("real-ref.sv"))], "Top"),
+        &[(1, "done", 1)],
+    );
 }
 
 #[test]
@@ -395,12 +469,10 @@ fn mutating_a_container_through_a_queue_element_ref_updates_its_cell() {
         endtask
         initial begin inner first; first = '{1}; outer.push_back(first); edit(outer[0]); done=1; end
     endmodule"#;
-    let mut sim =
-        celox::Simulation::from_sv_sources(vec![(source, Path::new("nested-ref.sv"))], "Top")
-            .build()
-            .unwrap();
-    sim.run_until(1).unwrap();
-    assert_eq!(sim.get(sim.signal("done")), 1u8.into());
+    check_references(
+        || celox::Simulation::from_sv_sources(vec![(source, Path::new("nested-ref.sv"))], "Top"),
+        &[(1, "done", 1)],
+    );
 }
 
 #[test]
@@ -418,12 +490,10 @@ fn nested_queue_value_copy_keeps_captured_elements_independent() {
         task automatic edit(ref inner x); update(x[0]); endtask
         initial begin inner row; row.push_back(4); outer.push_back(row); edit(outer[0]); done=1; end
     endmodule"#;
-    let mut sim =
-        celox::Simulation::from_sv_sources(vec![(source, Path::new("nested-copy.sv"))], "Top")
-            .build()
-            .unwrap();
-    sim.run_until(1).unwrap();
-    assert_eq!(sim.get(sim.signal("done")), 1u8.into());
+    check_references(
+        || celox::Simulation::from_sv_sources(vec![(source, Path::new("nested-copy.sv"))], "Top"),
+        &[(1, "done", 1)],
+    );
 }
 
 #[test]
@@ -447,15 +517,15 @@ fn a_dynamic_array_queue_ref_keeps_the_original_object() {
             rebound = item.rows[0].size();
         end
     endmodule"#;
-    let mut sim = celox::Simulation::from_sv_sources(
-        vec![(source, Path::new("queue-row-property-ref.sv"))],
-        "Top",
-    )
-    .build()
-    .unwrap();
-    sim.run_until(1).unwrap();
-    assert_eq!(sim.get(sim.signal("original")), 17u8.into());
-    assert_eq!(sim.get(sim.signal("rebound")), 0u8.into());
+    check_references(
+        || {
+            celox::Simulation::from_sv_sources(
+                vec![(source, Path::new("queue-row-property-ref.sv"))],
+                "Top",
+            )
+        },
+        &[(1, "original", 17), (1, "rebound", 0)],
+    );
 }
 
 #[test]
@@ -479,12 +549,10 @@ fn a_fixed_array_row_binds_to_a_whole_queue_ref() {
             observed = rows[1][0] + rows[0].size();
         end
     endmodule"#;
-    let mut sim =
-        celox::Simulation::from_sv_sources(vec![(source, Path::new("queue-row-ref.sv"))], "Top")
-            .build()
-            .unwrap();
-    sim.run_until(1).unwrap();
-    assert_eq!(sim.get(sim.signal("observed")), 7u8.into());
+    check_references(
+        || celox::Simulation::from_sv_sources(vec![(source, Path::new("queue-row-ref.sv"))], "Top"),
+        &[(1, "observed", 7)],
+    );
 }
 
 #[test]
@@ -513,13 +581,15 @@ fn fixed_array_of_queues_exposes_only_its_values_on_copy_and_change() {
         initial begin rows[0].push_back(4); #2; capture(rows[0]); end
         initial begin #1; forever begin @(rows); wakes++; end end
         endmodule"#;
-    let mut sim =
-        celox::Simulation::from_sv_sources(vec![(source, Path::new("queue-row-values.sv"))], "Top")
-            .build()
-            .unwrap();
-    sim.run_until(5).unwrap();
-    assert_eq!(sim.get(sim.signal("done")), 1u8.into());
-    assert_eq!(sim.get(sim.signal("wakes")), 1u8.into());
+    check_references(
+        || {
+            celox::Simulation::from_sv_sources(
+                vec![(source, Path::new("queue-row-values.sv"))],
+                "Top",
+            )
+        },
+        &[(5, "done", 1), (5, "wakes", 1)],
+    );
 }
 
 #[test]
@@ -530,12 +600,10 @@ fn whole_fixed_array_event_observes_each_queue() {
             initial begin #2; rows[0].push_back(1); #2; rows[1].push_back(2); end
             initial begin #1; repeat (2) begin @(rows); wakes++; end end
         endmodule"#;
-    let mut sim =
-        celox::Simulation::from_sv_sources(vec![(source, Path::new("queue-rows.sv"))], "Top")
-            .build()
-            .unwrap();
-    sim.run_until(5).unwrap();
-    assert_eq!(sim.get(sim.signal("wakes")), 2u8.into());
+    check_references(
+        || celox::Simulation::from_sv_sources(vec![(source, Path::new("queue-rows.sv"))], "Top"),
+        &[(5, "wakes", 2)],
+    );
 }
 
 #[test]
@@ -547,12 +615,10 @@ fn omitted_ref_actual_wakes_on_a_queue_write() {
             initial begin q.push_back(4); #1; watch(); end
             initial begin #2; q[0] = 7; end
         endmodule"#;
-    let mut sim =
-        celox::Simulation::from_sv_sources(vec![(source, Path::new("default-ref.sv"))], "Top")
-            .build()
-            .unwrap();
-    sim.run_until(4).unwrap();
-    assert_eq!(sim.get(sim.signal("done")), 1u8.into());
+    check_references(
+        || celox::Simulation::from_sv_sources(vec![(source, Path::new("default-ref.sv"))], "Top"),
+        &[(4, "done", 1)],
+    );
 }
 
 #[test]
@@ -584,14 +650,15 @@ fn dynamic_array_element_refs_keep_their_indices_during_ordering() {
             done = 1;
         end
     endmodule"#;
-    let mut sim = celox::Simulation::from_sv_sources(
-        vec![(source, Path::new("dynamic-array-ordered-refs.sv"))],
-        "Top",
-    )
-    .build()
-    .unwrap();
-    sim.run_until(1).unwrap();
-    assert_eq!(sim.get(sim.signal("done")), 1u8.into());
+    check_references(
+        || {
+            celox::Simulation::from_sv_sources(
+                vec![(source, Path::new("dynamic-array-ordered-refs.sv"))],
+                "Top",
+            )
+        },
+        &[(1, "done", 1)],
+    );
 }
 
 #[test]
@@ -608,12 +675,10 @@ fn queue_element_ref_follows_a_projected_sort() {
         endtask
         initial begin q = '{14,31,21,12}; edit(q[1]); done=1; end
     endmodule"#;
-    let mut sim =
-        celox::Simulation::from_sv_sources(vec![(source, Path::new("sorted-ref.sv"))], "Top")
-            .build()
-            .unwrap();
-    sim.run_until(1).unwrap();
-    assert_eq!(sim.get(sim.signal("done")), 1u8.into());
+    check_references(
+        || celox::Simulation::from_sv_sources(vec![(source, Path::new("sorted-ref.sv"))], "Top"),
+        &[(1, "done", 1)],
+    );
 }
 
 #[test]
@@ -632,10 +697,8 @@ fn waiting_on_a_queue_element_ref_observes_direct_and_detached_writes() {
         initial begin q.push_back(4); #1; change(q[0]); end
         initial begin #2; watch(q[0]); end
     endmodule"#;
-    let mut sim =
-        celox::Simulation::from_sv_sources(vec![(source, Path::new("watched-ref.sv"))], "Top")
-            .build()
-            .unwrap();
-    sim.run_until(7).unwrap();
-    assert_eq!(sim.get(sim.signal("observed")), 3u8.into());
+    check_references(
+        || celox::Simulation::from_sv_sources(vec![(source, Path::new("watched-ref.sv"))], "Top"),
+        &[(7, "observed", 3)],
+    );
 }

@@ -97,7 +97,7 @@ impl<'a> Context<'a> {
                 .ok()?;
             let arg = actual.as_ref();
             let init = match param.direction {
-                Input | Inout => Some(arg?.clone()),
+                Input | Inout => Some(procedural::argument_value(param, arg?.clone())),
                 Output => None,
                 Ref | ConstRef => {
                     for (name, part) in reference_members(param, arg?)? {
@@ -128,7 +128,9 @@ impl<'a> Context<'a> {
             if matches!(param.direction, Output | Inout)
                 && let Some(actual) = arg
             {
-                if let Some(store) = self.place_output(actual, &param.name) {
+                let value =
+                    procedural::argument_value(param, SourceExpr::Ident(param.name.clone()));
+                if let Some(store) = self.place_output(actual, &value) {
                     outputs.push(SourceStmt::Eval(store));
                     continue;
                 }
@@ -158,7 +160,7 @@ impl<'a> Context<'a> {
                 }
                 outputs.push(SourceStmt::Assign {
                     lhs: lhs.clone(),
-                    rhs: SourceExpr::Ident(param.name.clone()),
+                    rhs: value,
                     nonblocking: false,
                 });
             }
@@ -173,9 +175,9 @@ impl<'a> Context<'a> {
 
     // Resolve output actuals at return, including a receiver or index
     // changed by the callee. Real elements cross the heap as raw bits.
-    fn place_output(&self, actual: &SourceExpr, formal: &str) -> Option<SourceExpr> {
+    fn place_output(&self, actual: &SourceExpr, value: &SourceExpr) -> Option<SourceExpr> {
         use sv::ir::{Callee, ContainerOp, ObjectOp, SystemFunction as F};
-        let mut rhs = SourceExpr::Ident(formal.to_owned());
+        let mut rhs = value.clone();
         let mut target = actual;
         if let SourceExpr::Call {
             callee: Callee::System(f @ (F::Bitstoreal | F::Bitstoshortreal)),
@@ -233,10 +235,14 @@ impl<'a> Context<'a> {
         let store = match op.as_ref() {
             ObjectOp::Load(field) => ObjectOp::Store(*field),
             ObjectOp::Container {
-                op: ContainerOp::Get,
+                op: read @ (ContainerOp::Get | ContainerOp::RefValue),
                 layout,
             } => ObjectOp::Container {
-                op: ContainerOp::Set,
+                op: if *read == ContainerOp::Get {
+                    ContainerOp::Set
+                } else {
+                    ContainerOp::RefStore
+                },
                 layout: layout.clone(),
             },
             _ => return None,
@@ -497,7 +503,11 @@ impl<'a> Context<'a> {
                             celox_frontend_core::direct::ObjectMethod::Load(_)
                         ) => {}
                     Op::Slice(base, _) | Op::Select(base, _) if matches!(base.op, Op::Read(_)) => {}
-                    Op::Container(celox_frontend_core::direct::ContainerMethod::Element, ..) => {
+                    Op::Container(
+                        celox_frontend_core::direct::ContainerMethod::Element { .. }
+                        | celox_frontend_core::direct::ContainerMethod::Reference,
+                        ..,
+                    ) => {
                         self.container_receiver(&place, part)?;
                     }
                     _ => return None,
@@ -537,7 +547,7 @@ impl<'a> Context<'a> {
         combinational: bool,
         outputs: &mut Vec<(usize, Expr)>,
     ) -> Option<()> {
-        let source = SourceExpr::Ident(param.name.clone());
+        let source = procedural::argument_value(param, SourceExpr::Ident(param.name.clone()));
         let start = outputs.len();
         if let SourceExpr::Ident(name) = actual {
             outputs.push(self.assignment(name, &source, Driver::Comb)?);
@@ -697,6 +707,9 @@ impl<'a> Context<'a> {
             let (slot, value) = match param.direction {
                 Input if args.get(i).is_none_or(Option::is_none) => {
                     self.default_input(param, arg?, sub.params.len() == 1)?
+                }
+                Input | Inout if procedural::copies_elements(param) => {
+                    self.assignment(&param.name, &arg?.clone().container_value(), Driver::Comb)?
                 }
                 Input | Inout => self.assignment(&param.name, arg?, Driver::Comb)?,
                 // Static output formals keep their last value between calls.

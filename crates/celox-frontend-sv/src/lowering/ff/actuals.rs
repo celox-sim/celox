@@ -28,6 +28,15 @@ pub(in crate::lowering) fn element_place(expr: &sv::ir::Expr) -> &sv::ir::Expr {
     }
 }
 
+pub(in crate::lowering) fn into_element_place(value: sv::ir::Expr) -> sv::ir::Expr {
+    let place = element_place(&value);
+    if std::ptr::eq(place, &value) {
+        value
+    } else {
+        place.clone()
+    }
+}
+
 impl Ff<'_, '_> {
     pub(super) fn check_tagged_guards(
         &mut self,
