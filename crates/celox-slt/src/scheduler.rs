@@ -512,28 +512,33 @@ fn sort_impl<Addr: Clone + Eq + Ord + Hash + Debug + Copy + Display, E>(
             })
             .collect::<Vec<_>>()
     });
+    // The plan records boundaries in schedule order. Consume each once,
+    // including when a partition spans many pieces of work.
+    let mut next_partition = 0;
     for (index, work) in prepared.scheduled_work.iter().enumerate() {
         if boundaries.as_ref().is_some_and(|cuts| cuts[index]) {
             lowering.flush_pending_folds();
             lowering.flush_unit();
         }
-        if let Some((plan, flags)) = &plan {
-            if let Some(partition) = plan.first_work.iter().position(|&first| first == index) {
-                if partition > 0 {
-                    lowering.end_partition(*flags, partition - 1, &plan.partitions[partition - 1]);
-                } else {
-                    lowering.begin_settle(*flags, plan.partitions.len());
-                }
-                if partition % 8 == 0 {
-                    lowering.end_partition_group();
-                    lowering.begin_partition_group(
-                        *flags,
-                        partition,
-                        &plan.partitions[partition..(partition + 8).min(plan.partitions.len())],
-                    );
-                }
-                lowering.begin_partition(*flags, partition, &plan.partitions[partition]);
+        if let Some((plan, flags)) = &plan
+            && plan.first_work.get(next_partition) == Some(&index)
+        {
+            let partition = next_partition;
+            next_partition += 1;
+            if partition > 0 {
+                lowering.end_partition(*flags, partition - 1, &plan.partitions[partition - 1]);
+            } else {
+                lowering.begin_settle(*flags, plan.partitions.len());
             }
+            if partition % 8 == 0 {
+                lowering.end_partition_group();
+                lowering.begin_partition_group(
+                    *flags,
+                    partition,
+                    &plan.partitions[partition..(partition + 8).min(plan.partitions.len())],
+                );
+            }
+            lowering.begin_partition(*flags, partition, &plan.partitions[partition]);
         }
         if let Err(error) = lowering.lower(
             work,
@@ -552,6 +557,7 @@ fn sort_impl<Addr: Clone + Eq + Ord + Hash + Debug + Copy + Display, E>(
     if let Some((plan, flags)) = &plan
         && let Some(last) = plan.partitions.last()
     {
+        debug_assert_eq!(next_partition, plan.partitions.len());
         lowering.end_partition(*flags, plan.partitions.len() - 1, last);
         lowering.end_partition_group();
     }
