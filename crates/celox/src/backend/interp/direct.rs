@@ -1773,9 +1773,16 @@ impl Eval<'_> {
     fn capture_reference(&mut self, place: &Expr) -> Exec<Reference> {
         match &place.op {
             Op::Read(i) => Ok(self.reference(*i)),
-            Op::Container(celox_frontend_core::direct::ContainerMethod::Element, layout, args) => {
-                self.capture_cell(place.width, *layout, &args[0], &args[1])
-            }
+            Op::Container(
+                celox_frontend_core::direct::ContainerMethod::Reference,
+                layout,
+                args,
+            ) => self.bound_cell(place.width, *layout, args),
+            Op::Container(
+                celox_frontend_core::direct::ContainerMethod::Element { fixed_row },
+                layout,
+                args,
+            ) => self.capture_element(place.width, *layout, *fixed_row, &args[0], &args[1]),
             Op::Slice(base, _) | Op::Select(base, _) => {
                 let Op::Read(array) = base.op else {
                     return Err(SimulatorErrorCode::InternalError);

@@ -48,6 +48,22 @@ fn fill_rows(value: Expr, layout: &ContainerLayout, four_state: bool) -> Expr {
 pub(super) const FIXED_SOURCE: &str = "$fixed%source";
 
 impl Context<'_> {
+    /// Only a fixed array has a position derived from a declared range.
+    /// Forwarding through a task replaces that expression with a captured slot.
+    pub(in crate::lowering) fn fixed_row(
+        &self,
+        layout: &ContainerLayout,
+        index: &SourceExpr,
+    ) -> bool {
+        layout.kind == ContainerKind::Dynamic
+            && match index {
+                SourceExpr::Ident(name) => self
+                    .lookup(name)
+                    .is_some_and(|id| self.fixed_row_indices.contains(&id)),
+                _ => ff::fixed_row_position(index),
+            }
+    }
+
     pub(super) fn container(
         &mut self,
         object: &ObjectOp,
@@ -58,6 +74,46 @@ impl Context<'_> {
             return None;
         };
         let op = *op;
+        if matches!(op, RefValue | RefStore) {
+            let [Some(queue), Some(cell), rest @ ..] = args else {
+                return None;
+            };
+            let mut operands = vec![self.expr(queue, Some(32))?, self.expr(cell, Some(32))?];
+            if let sv::ir::ChangeKey::Property(key) = containers::cell_field(layout).key
+                && let Some(counter) = self.property_changes.get(&key)
+            {
+                operands.push(counter.clone());
+            }
+            let place = Expr {
+                width: layout.width as usize,
+                signed: layout.signed,
+                op: Op::Container(
+                    Method::Reference,
+                    containers::parameter(layout, self.four_state),
+                    operands,
+                ),
+            };
+            if op == RefValue {
+                return Some(place);
+            }
+            let [Some(value)] = rest else {
+                return None;
+            };
+            let value = if layout.handle == Some(HandleProperty::String) {
+                self.string_value(value)?
+            } else if let Some(precision) =
+                floating::field_precision(&containers::cell_field(layout))
+            {
+                self.real_operand(value, precision)?
+            } else {
+                self.expr(value, Some(place.width))?
+            };
+            return Some(Expr {
+                width: 32,
+                signed: false,
+                op: Op::Container(Method::StoreReference, 0, vec![place, value]),
+            });
+        }
         let associative = matches!(layout.kind, ContainerKind::Associative { .. });
         if let Position { left, right } = op {
             let index = self.expr(args.first()?.as_ref()?, None)?;
@@ -131,7 +187,9 @@ impl Context<'_> {
         let wide = containers::wide_key(layout);
         let wildcard = layout.kind.wildcard_index();
         let method = match op {
-            Get => Method::Element,
+            Get => Method::Element {
+                fixed_row: self.fixed_row(layout, args.get(1)?.as_ref()?),
+            },
             Bound { .. } => Method::Call(heap::BOUND),
             BitSize { .. } => Method::Call(heap::BIT_SIZE),
             First | Last | Next | Prev => {
@@ -346,7 +404,7 @@ impl Context<'_> {
         })
     }
 
-    pub(super) fn container_receiver(
+    pub(in crate::lowering) fn container_receiver(
         &mut self,
         mut place: &Expr,
         mut source: &SourceExpr,
@@ -370,7 +428,8 @@ impl Context<'_> {
                 {
                     break;
                 }
-                Op::Container(Method::Element, _, parts) => {
+                Op::Container(Method::Reference, ..) => break,
+                Op::Container(Method::Element { .. }, _, parts) => {
                     let SourceExpr::Call { args, .. } = source else {
                         return None;
                     };

@@ -546,7 +546,17 @@ pub enum ContainerMethod {
         default: bool,
     },
     Convert,
-    Element,
+    Element {
+        /// A fixed-array row keeps its position when the array is replaced.
+        /// A dynamic sequence element instead follows a captured cell.
+        fixed_row: bool,
+    },
+    /// Capture a live element in an activation-owned heap cell.
+    Capture,
+    /// Read or forward an already captured element.
+    Reference,
+    /// Assign through an element reference, including after a suspension.
+    StoreReference,
     Equal {
         case: bool,
     },

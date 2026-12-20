@@ -323,7 +323,11 @@ fn capture_alias(
     let formal_slot = plan.variables.get(context.lookup(&formal)?)?;
     let width = formal_slot.width;
     let declaration = formal_slot.id;
-    let mut capture = |plan: &mut Plan, context: &mut Context<'_>, value: Expr, object: bool| {
+    let capture = |process: &mut Process,
+                   plan: &mut Plan,
+                   context: &mut Context<'_>,
+                   value: Expr,
+                   object: bool| {
         let (id, read) = control::slot(
             plan,
             &value,
@@ -345,7 +349,7 @@ fn capture_alias(
         };
         Some(name)
     };
-    let target = match actual {
+    let target = match ff::into_element_place(actual) {
         SourceExpr::Select {
             expr, lsb, signed, ..
         } => {
@@ -356,7 +360,7 @@ fn capture_alias(
             let index =
                 ff::references::element_index(&lsb, width, context.constants, context.parameters);
             let value = context.expr(&expr_from_const_expr_with_calls(&index, true)?, None)?;
-            let position = capture(plan, context, value, false)?;
+            let position = capture(process, plan, context, value, false)?;
             Target::Element {
                 element: Box::new(ff::references::frozen_element(name, position, width)),
                 signed,
@@ -369,18 +373,98 @@ fn capture_alias(
             args,
             ..
         } => {
-            let ObjectOp::Load(field) = *op else {
-                return None;
-            };
-            let [Some(receiver)] = args.as_slice() else {
-                return None;
-            };
-            let value = context.expr(receiver, Some(32))?;
-            let handle = capture(plan, context, value, true)?;
-            Target::Property {
-                handle,
-                field,
-                queue: None,
+            use celox_frontend_core::direct::ContainerMethod;
+            use sv::ir::{ContainerKind, ContainerOp};
+            match *op {
+                ObjectOp::Load(field) => {
+                    let [Some(receiver)] = args.as_slice() else {
+                        return None;
+                    };
+                    let value = context.expr(receiver, Some(32))?;
+                    let handle = capture(process, plan, context, value, true)?;
+                    Target::Property {
+                        handle,
+                        field,
+                        queue: None,
+                    }
+                }
+                ObjectOp::Container {
+                    op: method @ (ContainerOp::Get | ContainerOp::RefValue),
+                    layout,
+                } if matches!(
+                    layout.kind,
+                    ContainerKind::Queue { .. } | ContainerKind::Dynamic
+                ) =>
+                {
+                    let [Some(receiver), Some(index)] = args.as_slice() else {
+                        return None;
+                    };
+                    // Capture the entire place from the root outwards. A
+                    // stored element still needs its parent for copy-on-write,
+                    // but must never re-run the parent's selector on resume.
+                    // A forwarded RefValue already carries a bound cell.
+                    let queue = match receiver {
+                        SourceExpr::Call {
+                            callee: Callee::Object(owner),
+                            ..
+                        } if matches!(
+                            owner.as_ref(),
+                            ObjectOp::Load(_)
+                                | ObjectOp::Container {
+                                    op: ContainerOp::Get,
+                                    ..
+                                }
+                        ) =>
+                        {
+                            capture_alias(plan, context, process, formal.clone(), receiver.clone())?
+                                .load()
+                        }
+                        _ => receiver.clone(),
+                    };
+                    if method == ContainerOp::Get && context.fixed_row(&layout, index) {
+                        let value = context.expr(index, Some(64))?;
+                        let index = capture(process, plan, context, value, false)?;
+                        context.fixed_row_indices.insert(context.lookup(&index)?);
+                        Target::QueueRow {
+                            array: Box::new(queue),
+                            index,
+                            layout: Box::new(layout),
+                        }
+                    } else {
+                        let handle = if method == ContainerOp::RefValue {
+                            let SourceExpr::Ident(handle) = index else {
+                                return None;
+                            };
+                            handle.clone()
+                        } else {
+                            let get = ObjectOp::Container {
+                                op: ContainerOp::Get,
+                                layout: layout.clone(),
+                            };
+                            let element = context
+                                .object(&get, &[Some(queue.clone()), Some(index.clone())])?;
+                            let Op::Container(ContainerMethod::Element { .. }, param, mut values) =
+                                element.op
+                            else {
+                                return None;
+                            };
+                            values.truncate(2);
+                            context.container_receiver(values.first()?, &queue)?;
+                            let cell = Expr {
+                                width: 32,
+                                signed: false,
+                                op: Op::Container(ContainerMethod::Capture, param, values),
+                            };
+                            capture(process, plan, context, cell, true)?
+                        };
+                        Target::Property {
+                            handle,
+                            field: ff::containers::cell_field(&layout),
+                            queue: Some((Box::new(queue), Box::new(layout))),
+                        }
+                    }
+                }
+                _ => return None,
             }
         }
         _ => return None,

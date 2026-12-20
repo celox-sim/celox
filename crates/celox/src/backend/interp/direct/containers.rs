@@ -12,8 +12,18 @@ use celox_heap::{
 pub(super) struct Cell {
     receiver: Reference,
     layout: u64,
+    counter: Option<usize>,
     pub(super) id: u32,
     pub(super) field: celox_frontend_core::direct::Field,
+}
+
+fn cell_field(layout: u64, width: usize) -> celox_frontend_core::direct::Field {
+    celox_frontend_core::direct::Field {
+        offset: 0,
+        width,
+        four_state: layout & heap::TWO_STATE == 0,
+        nullable: false,
+    }
 }
 
 /// A fixed array row retains its position in the array variable, even
@@ -25,18 +35,16 @@ pub(super) struct Row {
 }
 
 impl Eval<'_> {
-    pub(super) fn capture_cell(
+    pub(super) fn capture_element(
         &mut self,
         width: usize,
         layout: u64,
+        fixed_row: bool,
         receiver: &Expr,
         index: &Expr,
     ) -> Exec<Reference> {
         let receiver = self.capture_reference(receiver)?;
-        if matches!(
-            index.op,
-            Op::Container(ContainerMethod::Position { .. }, ..)
-        ) {
+        if fixed_row {
             let position = self
                 .expr(index)?
                 .payload
@@ -49,17 +57,40 @@ impl Eval<'_> {
             })));
         }
         let id = self.attach_cell(&receiver, layout, index)?;
-        Ok(Reference::Cell(std::rc::Rc::new(Cell {
+        Ok(Self::element_reference(receiver, layout, width, id, None))
+    }
+
+    pub(super) fn bound_cell(
+        &mut self,
+        width: usize,
+        layout: u64,
+        args: &[Expr],
+    ) -> Exec<Reference> {
+        let receiver = self.capture_reference(&args[0])?;
+        let id = objects::known(&self.expr(&args[1])?);
+        let counter = args.get(2).and_then(|arg| match arg.op {
+            Op::Read(slot) => Some(slot),
+            _ => None,
+        });
+        Ok(Self::element_reference(
+            receiver, layout, width, id, counter,
+        ))
+    }
+
+    fn element_reference(
+        receiver: Reference,
+        layout: u64,
+        width: usize,
+        id: u32,
+        counter: Option<usize>,
+    ) -> Reference {
+        Reference::Cell(std::rc::Rc::new(Cell {
             receiver,
             layout,
             id,
-            field: celox_frontend_core::direct::Field {
-                offset: 0,
-                width,
-                four_state: layout & heap::TWO_STATE == 0,
-                nullable: false,
-            },
-        })))
+            counter,
+            field: cell_field(layout, width),
+        }))
     }
 
     fn attach_cell(&mut self, receiver: &Reference, layout: u64, index: &Expr) -> Exec<u32> {
@@ -89,6 +120,9 @@ impl Eval<'_> {
 
     pub(super) fn write_cell(&mut self, cell: &Cell, value: SIRValue, notify: bool) {
         self.store_field(cell.id, &cell.field, &value);
+        if notify && let Some(slot) = cell.counter {
+            self.bump_property(slot);
+        }
         let current = self.read_reference(&cell.receiver, 32);
         let source = u64::from(objects::known(&current));
         let index = self.backend.heap.call(
@@ -284,6 +318,26 @@ impl Eval<'_> {
         args: &[Expr],
         width: usize,
     ) -> Exec<SIRValue> {
+        match method {
+            ContainerMethod::Capture => {
+                let receiver = self.capture_reference(&args[0])?;
+                let id = self.attach_cell(&receiver, layout, &args[1])?;
+                return Ok(SIRValue::new(id));
+            }
+            ContainerMethod::Reference => {
+                // A read needs only the bound cell. Resolving its receiver
+                // again can repeat selectors and attach new parent cells.
+                let id = objects::known(&self.expr(&args[1])?);
+                return Ok(self.load_field(id, &cell_field(layout, width)));
+            }
+            ContainerMethod::StoreReference => {
+                let reference = self.capture_reference(&args[0])?;
+                let value = self.expr(&args[1])?;
+                self.store_reference(reference, value);
+                return Ok(SIRValue::new(0u32));
+            }
+            _ => {}
+        }
         if let ContainerMethod::Fixed(count) = method {
             let handle = self.expr(&args[0])?;
             let handle = (&handle.payload ^ (&handle.payload & handle.mask))
@@ -369,13 +423,14 @@ impl Eval<'_> {
         let update = matches!(
             method,
             ContainerMethod::Update { .. }
-                | ContainerMethod::Element
+                | ContainerMethod::Element { .. }
                 | ContainerMethod::Call(heap::EXISTS)
         );
         let (args, default_row) = match (method, args) {
-            (ContainerMethod::Element | ContainerMethod::Update { pop: true, .. }, [_, _, row]) => {
-                (&args[..2], Some(row))
-            }
+            (
+                ContainerMethod::Element { .. } | ContainerMethod::Update { pop: true, .. },
+                [_, _, row],
+            ) => (&args[..2], Some(row)),
             _ => (args, None),
         };
         let mut receiver = args.first();
@@ -389,7 +444,7 @@ impl Eval<'_> {
                         }
                         receiver = Some(inner);
                     }
-                    Op::Container(ContainerMethod::Element, parent, parts) => {
+                    Op::Container(ContainerMethod::Element { .. }, parent, parts) => {
                         path.push((*parent, &parts[1], parts.get(2)));
                         receiver = parts.first();
                     }
@@ -397,20 +452,16 @@ impl Eval<'_> {
                 }
             }
         }
-        let mut property = None;
-        if update
-            && let Some(Expr {
-                op: Op::Object(op, operands),
-                ..
-            }) = receiver
-            && let ObjectMethod::Load(field) = op.as_ref()
+        let destination = if update
+            && let Some(place) = receiver
+            && (matches!(method, ContainerMethod::Update { .. })
+                || matches!(&place.op, Op::Object(op, _) if matches!(op.as_ref(), ObjectMethod::Load(_)))
+                || matches!(place.op, Op::Container(ContainerMethod::Reference, ..)))
         {
-            let owner = self.expr(&operands[0])?;
-            let id = (owner.payload & (low_mask(32) ^ owner.mask))
-                .to_u32()
-                .ok_or(SimulatorErrorCode::InternalError)?;
-            property = Some((id, field, operands.get(1)));
-        }
+            Some(self.capture_reference(place)?)
+        } else {
+            None
+        };
         // Capture indices from the outermost container in source order.
         // The parent handles are read after the method arguments.
         let word = |v: &BigUint| v.to_u64().ok_or(SimulatorErrorCode::InternalError);
@@ -438,8 +489,8 @@ impl Eval<'_> {
             }
         }
         if update {
-            let handle = match property {
-                Some((id, field, _)) => self.load_field(id, field),
+            let handle = match &destination {
+                Some(reference) => self.read_reference(reference, 32),
                 None => self.expr(receiver.ok_or(SimulatorErrorCode::InternalError)?)?,
             };
             let mut id = word(&handle.payload)?;
@@ -517,7 +568,7 @@ impl Eval<'_> {
                 return Ok(element(bits, bits));
             }
             ContainerMethod::Call(op) => call(op, a & !am, b & !bm, c & !cm),
-            ContainerMethod::Element => {
+            ContainerMethod::Element { .. } => {
                 let id = call(heap::GET, a, b, bm);
                 if id == 0
                     && let Some(row) = default_row
@@ -566,7 +617,10 @@ impl Eval<'_> {
             }
             ContainerMethod::Slice if bm | cm != 0 => 0,
             ContainerMethod::Slice => call(heap::SLICE, a, b, c),
-            ContainerMethod::Conditional
+            ContainerMethod::Capture
+            | ContainerMethod::Reference
+            | ContainerMethod::StoreReference
+            | ContainerMethod::Conditional
             | ContainerMethod::Position { .. }
             | ContainerMethod::Fixed(_)
             | ContainerMethod::FixedSource => unreachable!(),
@@ -626,19 +680,10 @@ impl Eval<'_> {
                             .call(encode(heap::REF_REFRESH, param), updated, key, 0);
                 }
                 let handle = SIRValue::new(updated);
-                if let Some((owner, field, counter)) = property {
-                    self.store_field(owner, field, &handle);
-                    if let Some(counter) = counter {
-                        self.property_changed(counter);
-                    }
-                } else if let Some(Expr {
-                    op: Op::Read(slot), ..
-                }) = receiver
-                {
-                    self.store(*slot, handle);
-                } else {
-                    return Err(SimulatorErrorCode::InternalError);
-                }
+                self.store_reference(
+                    destination.ok_or(SimulatorErrorCode::InternalError)?,
+                    handle,
+                );
                 if let Some(value) = popped {
                     if value.payload.is_zero()
                         && let Some(row) = default_row
