@@ -8,6 +8,50 @@
 use super::*;
 use sv::ir::{ConstExpr, Expr, LValue, ObjectOp, Stmt};
 
+/// Freeze the element index at call entry. A bit offset in a temporary
+/// loses the element stride and can look like a select inside word zero.
+pub(in crate::lowering) fn element_index(
+    lsb: &ConstExpr,
+    width: usize,
+    constants: &HashMap<String, i128>,
+    types: &HashMap<String, (usize, bool)>,
+) -> ConstExpr {
+    if width == 1 {
+        return lsb.clone();
+    }
+    element_index_position(lsb, width, constants, types).unwrap_or_else(|| ConstExpr::Binary {
+        left: Box::new(lsb.clone()),
+        op: sv::ir::BinaryOp::Div,
+        right: Box::new(ConstExpr::Literal(width.to_string())),
+    })
+}
+
+pub(in crate::lowering) fn frozen_element(name: String, position: String, width: usize) -> LValue {
+    let index = ConstExpr::Ident(position);
+    let lsb = if width == 1 {
+        index
+    } else {
+        ConstExpr::Binary {
+            left: Box::new(index),
+            op: sv::ir::BinaryOp::Mul,
+            right: Box::new(ConstExpr::Literal(width.to_string())),
+        }
+    };
+    let msb = ConstExpr::Binary {
+        left: Box::new(lsb.clone()),
+        op: sv::ir::BinaryOp::Add,
+        right: Box::new(ConstExpr::Literal((width - 1).to_string())),
+    };
+    LValue::Select {
+        name,
+        msb,
+        lsb,
+        array_slice_width: None,
+        array_slice_reversed: false,
+        window: None,
+    }
+}
+
 /// The purpose of the hidden variables holding the object of a reference
 /// formal bound to a class property.
 pub(super) const OBJECT_TEMP: &str = "ref_object";

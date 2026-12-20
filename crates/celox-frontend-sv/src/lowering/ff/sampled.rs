@@ -60,10 +60,15 @@ impl Ff<'_, '_> {
     /// that calls it.
     pub(super) fn declare_history(
         &mut self,
+        process: sv::ir::ProcessId,
         body: &[sv::ir::Stmt],
     ) -> Result<(), sv::AnalyzerError> {
-        let (history, registers) =
-            allocate_history(self.m, body, self.assertions.inferred_clock.is_some())?;
+        let (history, registers) = allocate_history(
+            self.m,
+            process,
+            body,
+            self.assertions.inferred_clock.is_some(),
+        )?;
         self.assertions.history = history;
         for register in registers {
             // A hidden variable is no target of its own: the
@@ -367,6 +372,7 @@ pub(in crate::lowering) fn past_depth_and_gate(
 // use the same operand checks and gate/depth sharing rules.
 pub(in crate::lowering) fn allocate_history(
     module: &mut ProcModule<'_>,
+    process: sv::ir::ProcessId,
     body: &[sv::ir::Stmt],
     clocked: bool,
 ) -> Result<(Vec<History>, Vec<String>), sv::AnalyzerError> {
@@ -477,7 +483,12 @@ pub(in crate::lowering) fn allocate_history(
                 }
             };
             while history[index].chain.len() < depth {
-                let register = module.history_copy(id);
+                let register = module.history_copy(staging::HistoryId {
+                    process,
+                    variable: id,
+                    chain: index,
+                    depth: history[index].chain.len(),
+                });
                 registers.push(register.clone());
                 history[index].chain.push(register);
             }

@@ -69,6 +69,7 @@ pub(super) fn request(
         vec![output],
         vec![],
     )?;
+    context.locations.direct_request(process);
     // A named event may already have fired. Only discard deferred
     // reports when this activation actually suspended and resumed.
     if matches!(op, WaitEvent | WaitTriggered | WaitOrder)
