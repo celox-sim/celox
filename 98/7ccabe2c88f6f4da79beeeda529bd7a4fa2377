@@ -1,0 +1,1 @@
+Allow SDF to annotate each addressable input of a full path independently, preserving grouped inputs without SDF.
