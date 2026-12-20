@@ -1,1 +1,3 @@
 Check retained continuous function calls for repeated reports and preserve the deferred region of clocked assertions.
+
+Integrate memory load destinations with the merged file operations. Bind a single ordered load and store it through the captured property after bounds evaluation.
