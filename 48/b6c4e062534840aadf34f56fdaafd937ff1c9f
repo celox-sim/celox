@@ -1,0 +1,6 @@
+Revision history for #6519:
+
+rev 2 (rebase) 2026-12-20 06:31 UTC
+rev 1 (initial) 2026-12-20 06:31 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6519,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"83ea2b84f86ff276969004174ad1e87bd2e2a99c","timestamp_iso":"2026-12-20T06:31:20Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"83ea2b84f86ff276969004174ad1e87bd2e2a99c","new_sha":"48b6c4e062534840aadf34f56fdaafd937ff1c9f","timestamp_iso":"2026-12-20T06:31:20Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/83ea2b84f86ff276969004174ad1e87bd2e2a99c...48b6c4e062534840aadf34f56fdaafd937ff1c9f"}]} -->
