@@ -55,16 +55,16 @@ pub(super) fn bind<'a>(
         .iter()
         .find(|port| port.name() == name)
         .ok_or_else(|| invalid("does not name a module port"))?;
-    if port.direction == PortDirection::Inout || port.expression.is_some() {
-        return Err(unsupported(
-            "module path with an inout or port-expression terminal",
-        ));
+    if port.expression.is_some() {
+        return Err(unsupported("module path with a port-expression terminal"));
     }
-    if input && (port.direction != PortDirection::Input || !port.is_net) {
-        return Err(invalid("source must be an input net"));
+    if input
+        && (!matches!(port.direction, PortDirection::Input | PortDirection::Inout) || !port.is_net)
+    {
+        return Err(invalid("source must be an input or inout net"));
     }
-    if !input && port.direction != PortDirection::Output {
-        return Err(invalid("destination must be an output"));
+    if !input && !matches!(port.direction, PortDirection::Output | PortDirection::Inout) {
+        return Err(invalid("destination must be an output or inout"));
     }
     let shape = dimensions
         .get(name)

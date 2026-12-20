@@ -1,13 +1,8 @@
 //! Implicit continuous drivers of pull and supply nets (IEEE 1800-2023
-//! 6.6.5–6). A local net resolves its implicit and explicit drivers by strength.
+//! 6.6.5–6). A net resolves its implicit and explicit drivers by strength.
 use super::*;
 
-pub(super) fn lower(
-    ports: &[Port],
-    instances: &[Instance],
-    signals: &mut [Signal],
-    processes: &mut Vec<CombProcess>,
-) {
+pub(super) fn lower(ports: &[Port], signals: &mut [Signal], processes: &mut Vec<CombProcess>) {
     for signal in signals {
         let (value, strength) = match signal.net_drive() {
             NetDrive::None | NetDrive::Charge => continue,
@@ -15,19 +10,14 @@ pub(super) fn lower(
             NetDrive::Supply(value) => (value, crate::ir::DriveStrength::SUPPLY),
         };
         let name = signal.name().to_owned();
-        // A net that is also a port is driven across the hierarchy;
-        // its implicit driver belongs to that resolution, which is not
-        // modeled.
+        // A port declaration has its own net type and resolution.
         if ports.iter().any(|port| port.name() == name) {
             continue;
         }
-        if connected(instances, &name) {
-            if matches!(signal.net_drive(), NetDrive::Pull(_)) {
-                continue;
-            }
-        } else {
-            signal.net_resolution = NetResolution::Wire;
-        }
+        // Keep the implicit driver even when the net connects to a child.
+        // Collapsing an inout joins its drivers to this wire, so a child
+        // releasing the bus exposes the pull again (23.3.3).
+        signal.net_resolution = NetResolution::Wire;
         let mut driver = CombProcess::new(
             CombProcessKind::ContinuousAssign,
             None,

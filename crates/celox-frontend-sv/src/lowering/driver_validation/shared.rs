@@ -14,6 +14,42 @@ struct Drivers {
     siblings: Vec<SourceVarId>,
 }
 
+/// Even a single driver inside an inout needs the resolved value back
+/// when its parent can override the net (10.6.2). A one-way output copy
+/// would leave the child reading its own drive while the force is active.
+pub(super) fn forced_inouts(
+    owner: ModuleId,
+    module_ids: &HashMap<LoweredSvModuleKey, ModuleId>,
+    modules: &HashMap<ModuleId, LoweredSvModule>,
+    roots: &mut Vec<Net>,
+) {
+    let module = &modules[&owner];
+    let forced: HashSet<_> = module
+        .variables
+        .values()
+        .filter_map(|var| var.force_control)
+        .filter(|slot| slot.procedural && !slot.foreign && !slot.stored)
+        .map(|slot| slot.target)
+        .filter(|id| !module.variables[id].kind.is_port())
+        .collect();
+    if forced.is_empty() {
+        return;
+    }
+    visit_child_outputs(module, module_ids, modules, |child, formal, expr| {
+        if modules[&child].inout_driven_inside.contains(formal) {
+            let mut names = Vec::new();
+            output_connection_targets(expr, &mut names);
+            for name in names {
+                if let Some(&id) = module.signal_names.get(name)
+                    && forced.contains(&id)
+                {
+                    roots.push((owner, id));
+                }
+            }
+        }
+    });
+}
+
 pub(super) fn participants(
     module_ids: &HashMap<LoweredSvModuleKey, ModuleId>,
     modules: &HashMap<ModuleId, LoweredSvModule>,
@@ -136,7 +172,9 @@ fn collect(
         }
     }
     for var in module.variables.values() {
-        if let Some(slot) = var.force_control {
+        if let Some(slot) = var.force_control
+            && (!slot.procedural || slot.foreign || module.variables[&slot.target].kind.is_port())
+        {
             connections.remove(&slot.target);
         }
     }
