@@ -84,6 +84,57 @@ pub(super) fn function_options(
     Ok(Some(with_functions))
 }
 
+/// Match each scheduler callee to the first equivalent settle unit. The
+/// scheduler may omit typed shadows after a wide store. Stripping them
+/// preserves the entry, blocks and registers, so only compare candidates
+/// with those same properties. Always check full equality before sharing
+/// code. Keep at most one stripped copy alive, even for a split settle.
+fn settle_callee_slots(
+    observe: &[ExecutionUnit<RegionedAbsoluteAddr>],
+    callees: &[ExecutionUnit<RegionedAbsoluteAddr>],
+    split: bool,
+) -> Vec<Option<usize>> {
+    let mut slots = vec![None; callees.len()];
+    if callees.is_empty() || observe.is_empty() || (!split && observe.len() != 1) {
+        return slots;
+    }
+    let shape = |unit: &ExecutionUnit<RegionedAbsoluteAddr>| {
+        (
+            unit.entry_block_id,
+            unit.blocks.len(),
+            unit.register_map.len(),
+        )
+    };
+    let mut candidates: HashMap<_, Vec<usize>> = observe
+        .iter()
+        .map(|unit| (shape(unit), Vec::new()))
+        .collect();
+    for (i, callee) in callees.iter().enumerate() {
+        if let Some(indices) = candidates.get_mut(&shape(callee)) {
+            indices.push(i);
+        }
+    }
+    for (chunk, unit) in observe.iter().enumerate() {
+        // Slot zero calls the complete settle. Chunks start at one.
+        let slot = if observe.len() == 1 { 0 } else { chunk + 1 };
+        let mut stripped = None;
+        candidates.get_mut(&shape(unit)).unwrap().retain(|&i| {
+            let callee = &callees[i];
+            if unit == callee
+                || stripped
+                    .get_or_insert_with(|| crate::settle::without_shadow_commits(unit))
+                    .as_ref()
+                    == callee
+            {
+                slots[i] = Some(slot);
+                return false;
+            }
+            true
+        });
+    }
+    slots
+}
+
 pub(super) fn compile_program_with_outlining_threshold(
     laid_out: &LaidOutProgram,
     options: &SimulatorOptions,
@@ -143,25 +194,8 @@ pub(super) fn compile_program_with_outlining_threshold(
     // settle calls the settle's own code instead: the whole settle, or its
     // chunk when the settle compiles in chunks.
     let callee_base = extern_count + sir.sir.functions.len();
-    // The scheduler runs a unit without the typed shadows of its wide
-    // commits, which only its analyses read; the settle's own code keeps
-    // them, and runs the same.
-    let is_settle_unit = |unit: &ExecutionUnit<RegionedAbsoluteAddr>,
-                          callee: &ExecutionUnit<RegionedAbsoluteAddr>| {
-        unit == callee || *crate::settle::without_shadow_commits(unit) == *callee
-    };
-    let settle_callees: Vec<Option<usize>> = sir
-        .scheduler_callees
-        .iter()
-        .map(|callee| match &sir.sir.updates.observe[..] {
-            [comb] if is_settle_unit(comb, callee) => Some(0),
-            units if split_comb => units
-                .iter()
-                .position(|unit| is_settle_unit(unit, callee))
-                .map(|chunk| chunk + 1),
-            _ => None,
-        })
-        .collect();
+    let settle_callees =
+        settle_callee_slots(&sir.sir.updates.observe, &sir.scheduler_callees, split_comb);
     let settle_called = settle_callees.iter().any(Option::is_some);
     let kernel_slots = callee_base
         + settle_callees
@@ -1896,6 +1930,74 @@ fn native_runtime_schema(
         scheduler: sir.runtime().runtime_schema.scheduler.clone(),
         derived_edges: sir.runtime().runtime_schema.derived_edges.clone(),
         activation_sites: sir.runtime().activation_sites.clone(),
+    }
+}
+
+#[cfg(test)]
+mod settle_callee_tests {
+    use super::*;
+    use celox_design::{
+        InstanceId, STABLE_REGION, StateAddr as AbsoluteAddr, StateObjectId, WORKING_REGION,
+    };
+    use celox_sir::{
+        BasicBlock, BlockId, SIRInstruction, SIROffset, SIRTerminator,
+        native_memory::NativeMemoryOp,
+    };
+
+    fn unit(id: usize, bytes: usize, shadow: bool) -> ExecutionUnit<RegionedAbsoluteAddr> {
+        let entry = BlockId(id);
+        let mut instructions = vec![SIRInstruction::ExternCall {
+            dst: None,
+            func: NativeMemoryOp::state_store(bytes).unwrap().function(),
+            args: Vec::new(),
+        }];
+        if shadow {
+            let addr = AbsoluteAddr {
+                instance_id: InstanceId(0),
+                var_id: StateObjectId(0),
+            };
+            instructions.push(SIRInstruction::Commit(
+                RegionedAbsoluteAddr::from_absolute_addr(WORKING_REGION, addr),
+                RegionedAbsoluteAddr::from_absolute_addr(STABLE_REGION, addr),
+                SIROffset::Static(0),
+                8,
+                Vec::new(),
+            ));
+        }
+        let block = BasicBlock {
+            id: entry,
+            params: Vec::new(),
+            instructions,
+            terminator: SIRTerminator::Return,
+        };
+        ExecutionUnit {
+            entry_block_id: entry,
+            blocks: [(entry, block)].into_iter().collect(),
+            register_map: Default::default(),
+        }
+    }
+
+    #[test]
+    fn settle_callee_slots_match_exact_and_shadow_free_units() {
+        let observe = [unit(0, 2, true), unit(0, 4, true), unit(0, 2, false)];
+        let callees = [
+            unit(0, 4, false),
+            unit(0, 2, false),
+            unit(0, 2, true),
+            unit(0, 8, false),
+            unit(1, 2, true),
+        ];
+        assert_eq!(
+            settle_callee_slots(&observe, &callees, true),
+            [Some(2), Some(1), Some(1), None, None]
+        );
+        assert_eq!(
+            settle_callee_slots(&observe[..1], &callees, false),
+            [None, Some(0), Some(0), None, None]
+        );
+        assert_eq!(settle_callee_slots(&observe, &callees, false), [None; 5]);
+        assert_eq!(settle_callee_slots(&[], &callees, true), [None; 5]);
+        assert!(settle_callee_slots(&observe, &[], true).is_empty());
     }
 }
 
