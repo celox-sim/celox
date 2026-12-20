@@ -187,7 +187,7 @@ impl<B: SimBackend> Simulator<B> {
         let limit = site.operation == 11;
         let path = args
             .get(usize::from(limit))
-            .map(|v| self.dump_filename(&site.args[usize::from(limit)], v))
+            .map(|v| self.request_filename(&site.args[usize::from(limit)], v))
             .transpose()?;
         if site.operation == 7 {
             let path = path.unwrap_or_else(|| "dumpports.vcd".into());
@@ -199,7 +199,7 @@ impl<B: SimBackend> Simulator<B> {
             }
             let design = &self.program.design;
             let owner = self
-                .dump_owner(site)
+                .request_owner(site)
                 .ok_or("$dumpports process has no owning instance")?;
             let root = design
                 .instances()

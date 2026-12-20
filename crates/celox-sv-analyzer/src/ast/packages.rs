@@ -93,6 +93,8 @@ pub struct Packages {
     /// `$asserton` or `$assertoff` (IEEE 1800-2023 20.11): the state module
     /// of a package no source declares, whose variable every module shares.
     assertion_control: Option<crate::ir::Module>,
+    /// Only designs with an SDF task need writable path delay tables.
+    pub(super) annotates_paths: bool,
 }
 
 /// What the analyses of the modules of a design add to the packages they
@@ -1113,6 +1115,12 @@ impl Packages {
         {
             packages.assertion_control = Some(assertion_control::state());
         }
+        packages.annotates_paths = trees.iter().any(|(tree, _)| {
+            tree.declarations().expressions.iter().any(|expression| {
+                matches!(&expression.kind, celox_sv_syntax::ExprKind::Name(name)
+                    if name.spelling.as_str() == "$sdf_annotate")
+            })
+        });
         packages
             .warnings
             .extend(

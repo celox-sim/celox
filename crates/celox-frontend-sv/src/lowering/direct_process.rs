@@ -1057,6 +1057,56 @@ mod tests {
     }
 
     #[test]
+    fn sdf_paths_publish_instance_storage_without_issuing_requests() {
+        use celox_design::HostRequestKind;
+        let plan = plan(
+            r#"module tb(input wire a, output wire q);
+                assign q = a;
+                specify (a => q) = 1; endspecify
+                initial begin
+                    $sdf_annotate("first.sdf");
+                    #5 $sdf_annotate("second.sdf");
+                end
+            endmodule"#,
+        )
+        .unwrap();
+        let mut calls = Vec::new();
+        let mut paths = 0;
+        for process in &plan.processes {
+            let Some(frame) = &process.frame else {
+                continue;
+            };
+            for site in &frame.requests {
+                if site.kind == HostRequestKind::Sdf && site.operation == 1 {
+                    paths += 1;
+                    assert!(site.args.is_empty());
+                    let [table] = site.results.as_slice() else {
+                        panic!("expected a path delay table");
+                    };
+                    assert!(!frame.private.contains(&table.id));
+                    assert_eq!(table.width, plan.variables[table.id].width);
+                }
+            }
+            for action in &process.actions {
+                if let Action::Host(word) = action
+                    && let Some((HostRequestKind::Sdf, index)) = HostRequestKind::decode(*word)
+                {
+                    let site = celox_design::host_request_site(
+                        &frame.requests,
+                        HostRequestKind::Sdf,
+                        index,
+                    )
+                    .unwrap();
+                    assert_eq!(site.operation, 0);
+                    calls.push(index);
+                }
+            }
+        }
+        assert_eq!(paths, 1);
+        assert_eq!(calls, [0, 1]);
+    }
+
+    #[test]
     fn fixed_memory_dumps_borrow_the_array_at_the_request_site() {
         let plan = plan(
             r#"module tb;

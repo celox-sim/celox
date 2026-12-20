@@ -862,29 +862,42 @@ impl BodyBuilder<'_, '_, '_> {
             .iter()
             .enumerate()
             .map(|(index, arg)| {
-                if matches!(task, SystemTask::Sreadmem(_)) && index >= 3 {
-                    let literal = arg
-                        .value
-                        .and_then(|id| match &declarations.expression(id).kind {
-                            celox_sv_syntax::ExprKind::Literal(text) => {
-                                expression_binding::string_literal_bytes(text)
-                            }
-                            _ => None,
-                        })
-                        .ok_or_else(|| AnalyzerError::InvalidSystemTfCall {
-                            name: task.name().into(),
-                            detail: "memory data must be a string literal".into(),
-                        })?;
-                    return Ok(SystemTaskArg::Str(
-                        String::from_utf8_lossy(&literal).into_owned(),
-                    ));
-                }
                 let Some(id) = arg.value else {
                     return Ok(SystemTaskArg::Empty);
                 };
-                // The final argument can be a module scope when the filename is omitted.
+                let literal = || match &declarations.expression(id).kind {
+                    celox_sv_syntax::ExprKind::Literal(text) => {
+                        expression_binding::string_literal_bytes(text)
+                    }
+                    _ => None,
+                };
+                if matches!(task, SystemTask::Sreadmem(_)) && index >= 3 {
+                    let bytes = literal().ok_or_else(|| AnalyzerError::InvalidSystemTfCall {
+                        name: task.name().into(),
+                        detail: "memory data must be a string literal".into(),
+                    })?;
+                    return Ok(SystemTaskArg::Str(
+                        String::from_utf8_lossy(&bytes).into_owned(),
+                    ));
+                }
+                // IEEE 1800-2023 32.9 permits an expression for the filename,
+                // but the options following module_instance are quoted strings.
+                if task == SystemTask::SdfAnnotate && index >= 2 {
+                    let option = literal().ok_or_else(|| AnalyzerError::InvalidSystemTfCall {
+                        name: task.name().into(),
+                        detail: format!("argument {} must be a string literal", index + 1),
+                    })?;
+                    if index == 2 && !option.is_empty() {
+                        return Err(unsupported("`$sdf_annotate` with a configuration file"));
+                    }
+                    let text = String::from_utf8(option)
+                        .map_err(|_| unsupported("non-UTF-8 `$sdf_annotate` option"))?;
+                    return Ok(SystemTaskArg::Str(text));
+                }
                 let selection = match task {
+                    SystemTask::SdfAnnotate => index == 1,
                     SystemTask::Vcd(system_functions::VcdTask::Vars) => index > 0,
+                    // The final argument can be a module scope when the filename is omitted.
                     SystemTask::Vcd(system_functions::VcdTask::Ports) => {
                         index + 1 < arguments.len()
                             || matches!(
@@ -904,7 +917,8 @@ impl BodyBuilder<'_, '_, '_> {
                     _ => false,
                 };
                 if selection {
-                    let text = dump_selection_name(
+                    let text = hierarchy_selection_name(
+                        task,
                         id,
                         &self.tree,
                         self.session,
@@ -948,7 +962,11 @@ impl BodyBuilder<'_, '_, '_> {
                     let raw = match task {
                         // Only the filename is text. A quoted address is a
                         // packed integral expression (IEEE 1800-2023 5.9, 21.4, 21.5).
-                        SystemTask::Readmem(_) | SystemTask::Writemem(_) if index == 0 => {
+                        SystemTask::Readmem(_)
+                        | SystemTask::Writemem(_)
+                        | SystemTask::SdfAnnotate
+                            if index == 0 =>
+                        {
                             expression_binding::string_literal_content(text)
                         }
                         SystemTask::Readmem(_)
@@ -1008,7 +1026,12 @@ impl BodyBuilder<'_, '_, '_> {
                     &self.dims,
                     None,
                 )?;
-                if task == SystemTask::Timeformat && index == 2 {
+                let string_operand = match (task, index) {
+                    (SystemTask::Timeformat, 2) => Some("suffix"),
+                    (SystemTask::SdfAnnotate, 0) => Some("filename"),
+                    _ => None,
+                };
+                if let Some(operand) = string_operand {
                     let ty = expression_types::type_of(
                         &self.tree,
                         self.session,
@@ -1027,9 +1050,10 @@ impl BodyBuilder<'_, '_, '_> {
                         semantic_types::TyData::Packed(_) => {}
                         _ => {
                             return Err(AnalyzerError::InvalidSystemTfCall {
-                                name: "$timeformat".into(),
-                                detail: "the suffix must be a string or packed integral value"
-                                    .into(),
+                                name: task.name().into(),
+                                detail: format!(
+                                    "the {operand} must be a string or packed integral value"
+                                ),
                             });
                         }
                     }
@@ -1142,7 +1166,8 @@ impl BodyBuilder<'_, '_, '_> {
     }
 }
 
-pub(super) fn dump_selection_name(
+fn hierarchy_selection_name(
+    task: SystemTask,
     id: celox_sv_syntax::ExprId,
     tree: &AnalysisContext<'_>,
     session: &mut Session,
@@ -1154,6 +1179,7 @@ pub(super) fn dump_selection_name(
     // escaped identifier can itself contain '.', '::', or '[0]'. NUL cannot
     // occur in an authored identifier, so it separates these components.
     fn append(
+        task: SystemTask,
         id: celox_sv_syntax::ExprId,
         tree: &AnalysisContext<'_>,
         session: &mut Session,
@@ -1177,8 +1203,17 @@ pub(super) fn dump_selection_name(
                 expression,
                 separator,
                 name,
-            } if separator == "." || separator == "::" => {
-                append(*expression, tree, session, dimensions, rename, kind, fields)?;
+            } if separator == "." || (separator == "::" && task != SystemTask::SdfAnnotate) => {
+                append(
+                    task,
+                    *expression,
+                    tree,
+                    session,
+                    dimensions,
+                    rename,
+                    kind,
+                    fields,
+                )?;
                 if separator == "::" {
                     *kind = "package";
                 }
@@ -1192,24 +1227,43 @@ pub(super) fn dump_selection_name(
                 dimension,
             } => {
                 let DimensionKind::Index(index) = &dimension.kind else {
-                    return Err(unsupported(
-                        "$dumpvars hierarchy selection requires a single constant index",
-                    ));
+                    return Err(unsupported(format!(
+                        "{task} hierarchy selection requires a single constant index",
+                    )));
                 };
-                append(*expression, tree, session, dimensions, rename, kind, fields)?;
+                append(
+                    task,
+                    *expression,
+                    tree,
+                    session,
+                    dimensions,
+                    rename,
+                    kind,
+                    fields,
+                )?;
                 let mut value = constant_binding::bind(*index, tree, session, dimensions)?
-                    .ok_or_else(|| unsupported("$dumpvars hierarchy index must be constant"))?;
+                    .ok_or_else(|| {
+                        unsupported(format!("{task} hierarchy index must be constant"))
+                    })?;
                 rename(&mut value);
                 let index = eval_ast_const_expr(&tree.functions, &value, &dimensions.const_env)
                     .ok_or_else(|| {
-                        unsupported("$dumpvars hierarchy index must be a known constant integer")
+                        unsupported(format!(
+                            "{task} hierarchy index must be a known constant integer"
+                        ))
                     })?;
                 fields.extend(["index".into(), index.to_string()]);
             }
+            _ if task == SystemTask::SdfAnnotate => {
+                return Err(AnalyzerError::InvalidSystemTfCall {
+                    name: task.name().into(),
+                    detail: "argument 2 must name a module instance".into(),
+                });
+            }
             _ => {
-                return Err(unsupported(
-                    "$dumpvars selection must be a module or variable name",
-                ));
+                return Err(unsupported(format!(
+                    "{task} selection must be a module or variable name",
+                )));
             }
         }
         Ok(())
@@ -1217,6 +1271,7 @@ pub(super) fn dump_selection_name(
     let mut kind = "relative";
     let mut fields = Vec::new();
     append(
+        task,
         id,
         tree,
         session,
@@ -1227,7 +1282,11 @@ pub(super) fn dump_selection_name(
     )?;
     // Imports bind declarations, not a module-local spelling. Nested procedural
     // declarations shadow these aliases just as they do for value expressions.
-    if kind == "relative" && fields.len() == 2 && !is_local(&fields[1]) {
+    if task != SystemTask::SdfAnnotate
+        && kind == "relative"
+        && fields.len() == 2
+        && !is_local(&fields[1])
+    {
         let symbols = scope::imported(tree);
         if let Some(target) = symbols.aliases.get(&fields[1])
             && let Some((package, name)) = symbols
@@ -1254,9 +1313,9 @@ pub(super) fn dump_selection_name(
         }
     }
     if fields.is_empty() {
-        return Err(unsupported(
-            "$dumpvars selection must name a module or variable",
-        ));
+        return Err(unsupported(format!(
+            "{task} selection must name a hierarchy element"
+        )));
     }
     // A lexical declaration wins over a root module with the same spelling.
     // Keep that decision in metadata: the runtime cannot recover lexical
@@ -1271,4 +1330,67 @@ pub(super) fn dump_selection_name(
         .chain(fields)
         .collect::<Vec<_>>()
         .join("\0"))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::ir::{Stmt, SystemTask, SystemTaskArg};
+    use std::path::Path;
+
+    #[test]
+    fn sdf_annotate_preserves_hierarchy_and_optional_argument_positions() {
+        let source = r#"module top;
+            initial $sdf_annotate("test.sdf", $root.top.dut[1+1], , "test\056log",
+                                  "MINIMUM", "2:1:1", "FROM_MTM");
+        endmodule"#;
+        let ir = crate::analyze_source(source, Path::new("sdf.sv")).unwrap();
+        let body = ir.modules()[0].initial_processes()[0].body();
+        let [
+            Stmt::SystemTask {
+                task: SystemTask::SdfAnnotate,
+                args,
+                ..
+            },
+        ] = body
+        else {
+            panic!("{body:?}");
+        };
+        use SystemTaskArg::{Empty, Str};
+        assert_eq!(
+            args.as_slice(),
+            [
+                Str("test.sdf".into()),
+                Str([
+                    "celox.dump.path.v1",
+                    "absolute",
+                    "name",
+                    "top",
+                    "name",
+                    "dut",
+                    "index",
+                    "2"
+                ]
+                .join("\0")),
+                Empty,
+                Str("test.log".into()),
+                Str("MINIMUM".into()),
+                Str("2:1:1".into()),
+                Str("FROM_MTM".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn sdf_annotate_validates_argument_kinds() {
+        for (args, expected) in [
+            ("1.25", "filename"),
+            (r#""test.sdf", 2"#, "module instance"),
+            (r#""test.sdf", , "test.cfg""#, "configuration file"),
+            (r#""test.sdf", , , 42"#, "string literal"),
+        ] {
+            let source = format!("module top; initial $sdf_annotate({args}); endmodule");
+            let error = crate::analyze_source(&source, Path::new("sdf.sv")).unwrap_err();
+            assert!(error.to_string().contains(expected), "{args}: {error}");
+        }
+    }
 }

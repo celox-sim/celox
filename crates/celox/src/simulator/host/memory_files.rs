@@ -84,27 +84,37 @@ impl<B: SimBackend> Simulator<B> {
         ];
         for (severity, message) in reports {
             let Some(message) = message else { continue };
-            self.queue_host_runtime_event(
-                RuntimeEventSite {
-                    kind: RuntimeEventKind::Report(severity),
-                    template: Some(message.replace('%', "%%")),
-                    sizing: DisplaySizing::Ieee,
-                    scope: scope.clone(),
-                    location: location.clone(),
-                    assertion: None,
-                    deferred: None,
-                    timestamp_arg: false,
-                    time_format_arg: false,
-                    arg_widths: Vec::new(),
-                    arg_signed: Vec::new(),
-                    arg_is_string: Vec::new(),
-                    arg_float_precision: Vec::new(),
-                    arg_is_handle: Vec::new(),
-                    home: None,
-                },
-                Vec::new(),
-            );
+            self.report_file_message(severity, message, scope.clone(), location.clone());
         }
+    }
+
+    pub(crate) fn report_file_message(
+        &mut self,
+        severity: Severity,
+        message: &str,
+        scope: Option<String>,
+        location: Option<ReportLocation>,
+    ) {
+        self.queue_host_runtime_event(
+            RuntimeEventSite {
+                kind: RuntimeEventKind::Report(severity),
+                template: Some(message.replace('%', "%%")),
+                sizing: DisplaySizing::Ieee,
+                scope,
+                location,
+                assertion: None,
+                deferred: None,
+                timestamp_arg: false,
+                time_format_arg: false,
+                arg_widths: Vec::new(),
+                arg_signed: Vec::new(),
+                arg_is_string: Vec::new(),
+                arg_float_precision: Vec::new(),
+                arg_is_handle: Vec::new(),
+                home: None,
+            },
+            Vec::new(),
+        );
     }
 }
 

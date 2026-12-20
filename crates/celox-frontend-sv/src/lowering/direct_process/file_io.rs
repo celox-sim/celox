@@ -8,6 +8,8 @@ pub(super) fn task(task: T) -> bool {
     matches!(
         task,
         T::Vcd(_)
+            | T::SdfAnnotate
+            | T::SdfPath
             | T::Writemem(_)
             | T::WritememContainer(..)
             | T::Fflush
@@ -87,6 +89,22 @@ pub(super) fn execute(
     let mut values = Vec::new();
     let mut strings = Vec::new();
     let operation = match task {
+        T::SdfAnnotate => {
+            let (file, fields) = procedural::sdf_arguments(args)?;
+            let file = input(plan, context, process, file, None)?;
+            return host::call(process, HostRequestKind::Sdf, 0, vec![file], vec![], fields);
+        }
+        T::SdfPath => {
+            let (SystemTaskArg::Expr(SourceExpr::Ident(name)), fields) =
+                procedural::sdf_arguments(args)?
+            else {
+                return None;
+            };
+            let id = context.lookup(name)?;
+            let site = procedural::sdf_path_site(0, id, plan.variables[id].width, fields);
+            process.frame.as_mut()?.requests.push(site);
+            return Some(());
+        }
         T::Vcd(op) => {
             use sv::ir::VcdTask;
             for (i, arg) in args.iter().enumerate() {

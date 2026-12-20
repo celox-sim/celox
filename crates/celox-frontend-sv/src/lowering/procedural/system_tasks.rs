@@ -87,8 +87,55 @@ pub(in crate::lowering) fn system_task_kind(task: sv::ir::SystemTask) -> Option<
         | SystemTask::AssertOn
         | SystemTask::AssertOff
         | SystemTask::Exit
+        | SystemTask::SdfAnnotate
+        | SystemTask::SdfPath
         | SystemTask::Vcd(_) => return None,
     })
+}
+
+/// Only the first argument is evaluated. The analyzer has resolved the
+/// remaining fields, including any instance name, to their literal values.
+pub(in crate::lowering) fn sdf_arguments(
+    args: &[sv::ir::SystemTaskArg<sv::ir::Expr>],
+) -> Option<(&sv::ir::SystemTaskArg<sv::ir::Expr>, Vec<String>)> {
+    use sv::ir::SystemTaskArg;
+    let (first, fields) = args.split_first()?;
+    let strings = fields
+        .iter()
+        .map(|arg| match arg {
+            SystemTaskArg::Str(text) => Some(text.clone()),
+            SystemTaskArg::Empty => Some(String::new()),
+            SystemTaskArg::Expr(_) => None,
+        })
+        .collect::<Option<_>>()?;
+    Some((first, strings))
+}
+
+/// A module path publishes its delay table as a result slot so relocation
+/// points the annotator at each instance's own storage. No call is issued.
+pub(in crate::lowering) fn sdf_path_site<A>(
+    process: usize,
+    id: A,
+    width: usize,
+    strings: Vec<String>,
+) -> celox_design::HostRequestSite<A> {
+    celox_design::HostRequestSite {
+        process: celox_design::SiteProcess::own(process),
+        kind: celox_design::HostRequestKind::Sdf,
+        operation: 1,
+        args: Vec::new(),
+        results: vec![celox_design::HostRequestValue {
+            id,
+            width,
+            signed: false,
+            is_string: false,
+            value_kind: celox_design::ValueKind::Bits,
+            float_precision: None,
+        }],
+        strings,
+        scope: None,
+        home: None,
+    }
 }
 
 /// The conversions of `template` that take an argument, in order
