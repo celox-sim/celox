@@ -1,0 +1,1 @@
+Preserve inferred-latch warnings and strict rejection for partially written outputs alongside aliased reads.
