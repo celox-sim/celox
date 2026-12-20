@@ -92,6 +92,10 @@ fn lower_sir_bool_value(
     Some(lower_bool_value(ctx, block, raw))
 }
 
+// Three copies cost two shifts and two ORs. A fill uses a negation
+// and at most one mask per plane. Keep a pair as a shift and an OR.
+const MIN_REPEATED_BITS: usize = 3;
+
 /// Lower an at-most-machine-word concat whose high part is a repeated one-bit
 /// value.
 ///
@@ -112,10 +116,8 @@ pub(super) fn try_lower_repeated_msb_concat(
     dst: RegisterId,
     args: &[RegisterId],
 ) -> bool {
-    const MIN_REPEATED_BITS: usize = 4;
-
     let result_width = ctx.sir_width(&dst);
-    if result_width > 64 || args.len() <= MIN_REPEATED_BITS {
+    if result_width > 64 || args.len() < MIN_REPEATED_BITS {
         return false;
     }
 
@@ -124,7 +126,7 @@ pub(super) fn try_lower_repeated_msb_concat(
     let repeated_bits = args.len() - 1;
     let suffix_width = ctx.sir_width(&suffix);
     if ctx.sir_width(&repeated) != 1
-        || repeated_bits < MIN_REPEATED_BITS
+        || (suffix != repeated && repeated_bits < MIN_REPEATED_BITS)
         || repeated_bits + suffix_width != result_width
         || !args[..repeated_bits]
             .iter()
@@ -518,8 +520,6 @@ fn collapse_repeated_single_bit_concat_parts(
     block: &mut MBlock,
     mut parts: Vec<(VReg, usize)>,
 ) -> Vec<(VReg, usize)> {
-    const MIN_REPEATED_BITS: usize = 4;
-
     let mut read = 0usize;
     let mut write = 0usize;
     while read < parts.len() {
