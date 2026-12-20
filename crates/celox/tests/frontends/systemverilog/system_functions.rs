@@ -1,6 +1,104 @@
 use super::*;
 
 #[test]
+fn retained_calls_report_only_on_input_changes() {
+    let source = r#"module Top(input bit en, d, spare, output bit q, copy);
+        function static bit held(input bit enable, value);
+            $display("called");
+            if (enable) held = value;
+        endfunction
+        assign q = held(en,d);
+        assign copy = spare;
+    endmodule"#;
+    let mut sim = Simulator::from_sv_sources(vec![(source, Path::new("held.sv"))], "Top")
+        .four_state(true)
+        .build_interpreter()
+        .unwrap();
+    let en = sim.signal("en");
+    let d = sim.signal("d");
+    let spare = sim.signal("spare");
+    let q = sim.signal("q");
+    bare(sim.drain_runtime_events());
+    for (enable, value, other, count) in
+        [(1u8, 1u8, 0u8, 1), (1, 1, 1, 0), (0, 0, 1, 1), (0, 0, 0, 0)]
+    {
+        sim.modify(|io| {
+            io.set(en, enable);
+            io.set(d, value);
+            io.set(spare, other);
+        })
+        .unwrap();
+        assert_eq!(bare(sim.drain_runtime_events()).len(), count);
+        assert_eq!(sim.get(q), BigUint::from(1u8));
+    }
+}
+
+#[test]
+fn clocked_deferred_reports_run_after_the_rest_of_the_procedure() {
+    for region in ["#0", "final"] {
+        let source = format!(
+            r#"module Top(input bit clk, ok, output bit done);
+            always_ff @(posedge clk) begin
+                assert {region} (ok) else $fatal(1, "bad");
+                done <= 1;
+            end
+        endmodule"#
+        );
+        let mut sim = Simulator::from_sv_sources(vec![(&source, Path::new("deferred.sv"))], "Top")
+            .four_state(true)
+            .build_interpreter()
+            .unwrap();
+        let done = sim.signal("done");
+        let clk = sim.event("clk");
+        assert!(sim.tick(clk).is_err());
+        assert_eq!(sim.get(done), BigUint::from(1u8), "{region}");
+    }
+}
+
+#[test]
+fn second_clock_edge_flushes_untaken_deferred_actions() {
+    for region in ["#0", "final"] {
+        let source = format!(
+            r#"`timescale 1ns/1ns
+            module Top;
+                bit clk, skip;
+                initial begin
+                    #1 clk = 1;
+                    #0 clk = 0;
+                    skip = 1;
+                    #0 clk = 1;
+                end
+                always_ff @(posedge clk) begin
+                    if (!skip) assert {region} (0) else $fatal(1, "flushed");
+                    $display("edge %0d",skip);
+                end
+            endmodule"#
+        );
+        let build = || {
+            celox::Simulation::from_sv_sources(vec![(&source, Path::new("flush_ff.sv"))], "Top")
+                .four_state(false)
+        };
+        fn check<B: celox::SimBackend>(mut sim: celox::Simulation<B>) {
+            sim.run_until(2).unwrap();
+            assert_eq!(
+                bare(sim.drain_runtime_events()),
+                vec![
+                    celox::RuntimeEvent::Display {
+                        message: b"edge 0".to_vec()
+                    },
+                    celox::RuntimeEvent::Display {
+                        message: b"edge 1".to_vec()
+                    },
+                ]
+            );
+        }
+        check(build().build_cranelift().unwrap());
+        check(build().build_interpreter().unwrap());
+        check(build().build_tiered().unwrap());
+    }
+}
+
+#[test]
 fn veryl_assert_unknown_conditions_are_eager_on_interpreter() {
     for process in ["always_comb", "always_ff @(posedge clk)"] {
         let source = format!(
@@ -123,6 +221,7 @@ fn urandom_initial_extends_signed_seed_values() {
 }
 
 sv_backends! {
+    @direct
     fn urandom_sibling_default_streams_have_independent_state(sim) {
         @setup { let source = r#"
             module Child(input logic clk, output int unsigned value);
@@ -444,10 +543,6 @@ sv_backends! {
             assert_eq!(sim.get(value), value_expected);
         }
     }
-
-}
-
-sv_backends! {
 
     // Veryl extension calls emitted unchanged into SV, not SV assert statements.
     fn veryl_assert_continue_ff_captures_arguments_before_reporting(sim) {

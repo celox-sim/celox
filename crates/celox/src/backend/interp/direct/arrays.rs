@@ -156,7 +156,11 @@ impl Eval<'_> {
                 range.unrepresentable = true;
             }
         }
-        let mut handle = word(&self.expr(&args[0])?.payload)?;
+        // Evaluate the owner once, after the filename and both addresses.
+        let receiver = &args[0];
+        let place = self.capture_reference(receiver)?;
+        let current = self.read_reference(&place, receiver.width);
+        let mut handle = word(&current.payload)?;
         let heap = &mut self.backend.heap;
         if key.is_none() {
             range.sequence_len = heap.call(encode(heap::LEN, load.layout), handle, 0, 0);
@@ -208,7 +212,11 @@ impl Eval<'_> {
                 )?;
             }
         }
-        Ok(SIRValue::new(handle))
+        let value = SIRValue::new(handle);
+        if matches!(receiver.op, Op::Object(..)) {
+            self.store_reference(place, value.clone());
+        }
+        Ok(value)
     }
 
     // A blocking file load reads its destination only to preserve
