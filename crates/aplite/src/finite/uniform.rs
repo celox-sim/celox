@@ -30,6 +30,7 @@ struct Input {
 }
 
 enum Plan {
+    Words(components::Words),
     Pairs(Box<pairs::Pairs>),
     Affine(Box<affine::Affine>),
     Bits {
@@ -330,6 +331,7 @@ impl Plan {
 
     fn count(&self) -> &BigUint {
         match self {
+            Self::Words(words) => &words.total,
             Self::Affine(a) => &a.total,
             Self::Pairs(p) => &p.total,
             Self::Bits { diagram, .. } => &diagram.total,
@@ -466,6 +468,7 @@ impl Plan {
                 }
                 return model;
             }
+            Self::Words(words) => return words.unrank(rank),
             Self::Affine(a) => return a.unrank(rank),
             Self::Pairs(p) => return p.unrank(rank),
             Self::Distinct(distinct) => return distinct.unrank(rank),
