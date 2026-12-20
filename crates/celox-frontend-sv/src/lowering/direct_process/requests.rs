@@ -606,7 +606,10 @@ pub(super) fn stage(
                     args,
                 )?,
                 Callee::System(SystemFunction::Process(op)) => {
-                    request(plan, context, process, *op, args)?
+                    let value = request(plan, context, process, *op, args)?;
+                    let result = context.temporary(plan, value, None)?;
+                    *expr = ff::process::result_expression(*op, result);
+                    return Some(());
                 }
                 Callee::String(StringOp::Format { options }) => {
                     format_call(plan, context, process, options, args)?
