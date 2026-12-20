@@ -457,6 +457,8 @@ struct Kernel {
     status: SignalRef,
     nonblocking: HashMap<usize, Nba>,
     continuations: Vec<usize>,
+    /// Callable resume labels 1..=waits are reserved for clock and reset waits.
+    waits: usize,
     loop_entries: Vec<usize>,
     loop_count: Option<SignalRef>,
 }
@@ -548,6 +550,12 @@ impl Kernel {
     }
 
     fn entry(&self, pc: usize) -> usize {
+        if self.waits != 0 {
+            let (persistent, services) = self.continuations.split_at(self.waits + 1);
+            return persistent.binary_search(&pc).unwrap_or_else(|_| {
+                persistent.len() + services.binary_search(&pc).expect("host call continuation")
+            });
+        }
         // An NBA's optional flush entry shares its PC with a preceding
         // suspension. That suspension must resume at the earlier entry.
         let index = self.continuations.partition_point(|&entry| entry < pc);
@@ -592,6 +600,9 @@ pub(crate) struct Projection {
     /// Stable cross-slot stops of the optimized kernels, by physical owner.
     #[cfg(hotspot_jit)]
     pub suspensions: Vec<Vec<Suspension>>,
+    /// The dispatch tables actually used by the callable Veryl kernels.
+    #[cfg(hotspot_jit)]
+    pub testbench: Vec<celox_frontend_veryl::direct::Dispatch>,
     pub aliases: HashMap<celox_frontend_core::SourceAddr, AbsoluteAddr>,
 }
 
@@ -1411,50 +1422,90 @@ impl InterpBackend {
             spare_words,
         )?;
         let schema = &runtime.runtime_schema;
+        let mut calls = bindings.calls.into_iter();
         let kernels: Vec<_> = plan
             .processes
             .into_iter()
             .zip(&schema.processes)
             .zip(staging)
             .enumerate()
-            .map(|(index, ((process, slots), values))| Kernel {
-                signed_random: process
-                    .frame
-                    .as_ref()
-                    .and_then(|f| f.signed_random)
-                    .map(|i| backend.resolve_signal(&addresses[i])),
-                #[cfg(hotspot_jit)]
-                random_slot: schema.process_frames[index].as_ref().map(|f| f.random),
-                random: schema.process_frames[index]
-                    .as_ref()
-                    .map(|f| (backend.resolve_signal(&f.random), f.seed)),
-                loop_entries: process.loop_entries().collect(),
-                loop_count: loop_counts.get(&index).map(|a| backend.resolve_signal(a)),
-                continuations: process.continuations().collect(),
-                nonblocking: values
-                    .into_iter()
-                    .enumerate()
-                    .map(|(site, (pc, index))| {
-                        let slots = schema.nba_sites[index].map(|a| backend.resolve_signal(&a));
-                        (
-                            pc,
-                            Nba {
-                                site,
-                                value: slots.value,
-                                pending: slots.pending,
-                                string_index: slots.string_index,
-                                position: slots.position,
-                                delay: slots.delay_slot,
-                            },
-                        )
-                    })
-                    .collect(),
-                process,
-                resume: backend.resolve_signal(&slots.resume),
-                delay: backend.resolve_signal(&slots.delay),
-                status: backend.resolve_signal(&slots.status),
+            .map(|(index, ((process, slots), values))| {
+                let (continuations, waits) = if process.kind == celox_design::ProcessKind::Callable
+                {
+                    let table = calls.next().expect("bound callable");
+                    (table.pcs, table.waits)
+                } else {
+                    (process.continuations().collect(), 0)
+                };
+                Kernel {
+                    signed_random: process
+                        .frame
+                        .as_ref()
+                        .and_then(|f| f.signed_random)
+                        .map(|i| backend.resolve_signal(&addresses[i])),
+                    #[cfg(hotspot_jit)]
+                    random_slot: schema.process_frames[index].as_ref().map(|f| f.random),
+                    random: schema.process_frames[index]
+                        .as_ref()
+                        .map(|f| (backend.resolve_signal(&f.random), f.seed)),
+                    loop_entries: process.loop_entries().collect(),
+                    loop_count: loop_counts.get(&index).map(|a| backend.resolve_signal(a)),
+                    continuations,
+                    waits,
+                    nonblocking: values
+                        .into_iter()
+                        .enumerate()
+                        .map(|(site, (pc, index))| {
+                            let slots = schema.nba_sites[index].map(|a| backend.resolve_signal(&a));
+                            (
+                                pc,
+                                Nba {
+                                    site,
+                                    value: slots.value,
+                                    pending: slots.pending,
+                                    string_index: slots.string_index,
+                                    position: slots.position,
+                                    delay: slots.delay_slot,
+                                },
+                            )
+                        })
+                        .collect(),
+                    process,
+                    resume: backend.resolve_signal(&slots.resume),
+                    delay: backend.resolve_signal(&slots.delay),
+                    status: backend.resolve_signal(&slots.status),
+                }
             })
             .collect();
+        #[cfg(hotspot_jit)]
+        if let Some(map) = projection
+            && let Some(tb) = &runtime.testbench
+        {
+            map.testbench = tb
+                .kernels()
+                .iter()
+                .map(|k| {
+                    use celox_frontend_veryl::direct::{Dispatch, InitialId, ResumeId};
+                    let kernel = &kernels[k.entry];
+                    Dispatch {
+                        id: InitialId(k.entry),
+                        resume: kernel
+                            .continuations
+                            .iter()
+                            .enumerate()
+                            .skip(1)
+                            .take(kernel.waits)
+                            .map(|(id, &pc)| {
+                                (
+                                    pc,
+                                    ResumeId(id.try_into().expect("checked callable length")),
+                                )
+                            })
+                            .collect(),
+                    }
+                })
+                .collect();
+        }
         // The layout records the declared type even in a two-state
         // simulation. Direct dependencies and lane copies address the
         // physical image. Counting an absent mask plane would also

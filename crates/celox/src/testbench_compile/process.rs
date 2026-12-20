@@ -1,15 +1,18 @@
 //! Veryl statements lowered with the same resumable SIR builder as SV.
-use crate::HashSet;
+use super::staging::{Bindings, Frame, Wait};
 use crate::ir::{AbsoluteAddr as Addr, RuntimeProgram, SirProgram};
+use crate::{HashMap, HashSet};
 use celox_design::{
     BinaryOp, ProcessKind, ProcessSlots, RegionedVarAddrBase, STABLE_REGION, UnaryOp,
 };
 use celox_frontend_core::process::ProcessKernelBuilder;
+use celox_frontend_veryl::direct::{LoopFrame, NativeBlock, ResumeId};
 use celox_sir::{
     BlockId, RegisterId, SIRInstruction as Inst, SIROffset, SIRTerminator as Term, SIRValue,
 };
 use celox_testbench::*;
 use num_bigint::BigUint;
+use std::num::NonZeroU16;
 
 type Expr = ExprBytecode<StateLocation<Addr>>;
 fn stable(var_id: Addr) -> RegionedVarAddrBase<Addr> {
@@ -18,11 +21,48 @@ fn stable(var_id: Addr) -> RegionedVarAddrBase<Addr> {
         var_id,
     }
 }
+/// Only a running testbench needs links back to its existing frame.
+struct Labels<'a> {
+    source: &'a NativeBlock,
+    waits: HashMap<ResumeId, Wait>,
+}
+
+impl Labels<'_> {
+    fn bind(
+        &mut self,
+        site: usize,
+        request: usize,
+        clock: Addr,
+        reset: Option<Addr>,
+        frames: &[(LoopFrame, Frame)],
+    ) -> Result<(), String> {
+        let wait = self
+            .source
+            .waits
+            .get(&site)
+            .ok_or("missing testbench wait label")?;
+        self.waits.insert(
+            *wait,
+            Wait {
+                request,
+                clock,
+                reset,
+                frames: frames.to_vec(),
+            },
+        );
+        Ok(())
+    }
+}
+
 struct Lower<'a> {
     runtime: &'a mut RuntimeProgram,
     four_state: bool,
     kernel: ProcessKernelBuilder<Addr>,
     requests: Vec<KernelRequest<Addr>>,
+    labels: Option<Labels<'a>>,
+    resumes: &'a HashMap<usize, ResumeId>,
+    next_service: u16,
+    frames: Vec<(LoopFrame, Frame)>,
     site: usize,
     external_observers: bool,
     settled: bool,
@@ -295,10 +335,27 @@ impl Lower<'_> {
     fn request(&mut self, request: KernelRequest<Addr>) -> Result<(), String> {
         self.settled = matches!(request, KernelRequest::Settle { .. });
         let index = self.requests.len();
+        let kind = celox_design::HostRequestKind::Testbench;
+        // The first labels belong to waits in both compilers. Removing
+        // a settle or write notification cannot renumber a live suspension.
+        let resume = if let KernelRequest::Statement(site) = &request
+            && let Some(wait) = self.resumes.get(site)
+        {
+            wait.0
+        } else {
+            self.next_service = self
+                .next_service
+                .checked_add(1)
+                .ok_or("too many process suspensions")?;
+            self.next_service
+        };
+        self.kernel.host_request_at(
+            kind,
+            index as u32,
+            NonZeroU16::new(resume).ok_or("zero resume label")?,
+        );
         self.requests.push(request);
-        self.kernel
-            .host_request(celox_design::HostRequestKind::Testbench, index as u32)
-            .map_err(|e| e.to_string())
+        Ok(())
     }
     fn expression(&mut self, expr: &Expr) -> Result<lowering::Value, String> {
         let expr = expr.clone().try_map_locations(|location| {
@@ -496,8 +553,7 @@ impl Lower<'_> {
                     body,
                 } => {
                     self.for_loop(
-                        *loop_var, start, end, *inclusive, *step, *step_op, *reverse, body,
-                        break_to,
+                        *loop_var, start, end, *inclusive, *step, *step_op, *reverse, body, site,
                     )?;
                 }
                 TestbenchStatement::Break => {
@@ -507,7 +563,14 @@ impl Lower<'_> {
                         self.kernel.complete();
                     }
                 }
-                _ => self.request(KernelRequest::Statement(site))?,
+                _ => {
+                    if let Some(labels) = &mut self.labels
+                        && let Some((clock, reset)) = suspension(statement)
+                    {
+                        labels.bind(site, self.requests.len(), clock, reset, &self.frames)?;
+                    }
+                    self.request(KernelRequest::Statement(site))?;
+                }
             }
         }
         Ok(())
@@ -577,7 +640,7 @@ impl Lower<'_> {
         step_op: Option<TestbenchOperator>,
         reverse: bool,
         body: &[SemanticStatement<Addr>],
-        _outer_break: Option<BlockId>,
+        site: usize,
     ) -> Result<(), String> {
         let (first, fw, fs) = self.bound(start)?;
         // A bound can call host services: save the first value across them.
@@ -690,7 +753,21 @@ impl Lower<'_> {
         if let Some((var, _, _)) = variable {
             self.store(var.address, width, current);
         }
+        if let Some(labels) = &self.labels {
+            // Link storage at the loop declaration. A nested wait inherits
+            // the resulting pairs, even across inlined helper calls.
+            self.frames.push((
+                labels.source.loops[&site],
+                Frame {
+                    current: current_slot,
+                    limit: limit_slot,
+                    singleton: mode_slot,
+                    remaining: remaining_slot,
+                },
+            ));
+        }
         self.block(body, Some(exit))?;
+        self.frames.pop();
         if self.kernel.builder().has_open_block() {
             self.kernel
                 .builder()
@@ -757,8 +834,10 @@ pub(crate) fn lower(
     runtime: &mut RuntimeProgram,
     program: &mut TestbenchProgram<Addr>,
     four_state: bool,
+    bindings: Option<&mut Bindings>,
 ) -> Result<(), String> {
     let mut kernels = Vec::new();
+    let mut lowered = Vec::new();
     let external_observers = !program.component_bindings().is_empty()
         || !runtime.runtime_schema.persistent_comb_state.is_empty()
         || !runtime.runtime_schema.comb_observers.is_empty()
@@ -769,9 +848,21 @@ pub(crate) fn lower(
             .any(|p| p.kind != ProcessKind::Callable);
     let marker_site = event_site(runtime, marker_event_site());
     let mut display_sites = Vec::new();
+    let mut standalone = Vec::new();
     for body in program.processes() {
         let mut statements = Vec::new();
         statement_sites(body, &mut statements);
+        if bindings.is_none() {
+            let mut waits = HashMap::default();
+            for (site, stmt) in statements.iter().enumerate() {
+                if suspension(stmt).is_some() {
+                    let label = u16::try_from(waits.len() + 1)
+                        .map_err(|_| "too many process suspensions")?;
+                    waits.insert(site, ResumeId(label));
+                }
+            }
+            standalone.push(waits);
+        }
         display_sites.push(
             statements
                 .into_iter()
@@ -804,17 +895,37 @@ pub(crate) fn lower(
         for slot in [slots.resume, slots.status, slots.delay] {
             runtime.runtime_schema.testbench_read_roots.insert(slot);
         }
+        let labels = bindings.as_ref().map(|b| Labels {
+            source: &b.blocks[kernels.len()],
+            waits: HashMap::default(),
+        });
+        let resumes = if let Some(labels) = &labels {
+            &labels.source.waits
+        } else {
+            &standalone[kernels.len()]
+        };
         let mut lower = Lower {
             runtime,
             four_state,
             kernel: ProcessKernelBuilder::new(slots),
             requests: vec![],
+            labels,
+            resumes,
+            next_service: u16::try_from(resumes.len())
+                .map_err(|_| "too many process suspensions")?,
+            frames: Vec::new(),
             site: 0,
             external_observers,
             settled: false,
             settled_reads: HashSet::default(),
         };
         lower.block(body, None)?;
+        if let Some(labels) = lower.labels.take() {
+            if labels.waits.len() != labels.source.waits.len() {
+                return Err("unbound testbench waits".into());
+            }
+            lowered.push(labels.waits);
+        }
         let entry = sir.processes.len();
         let mut unit = lower.kernel.build().into_map_addr(&mut |address| {
             celox_design::RegionedStateAddr::from_absolute_addr(address.region, address.var_id)
@@ -838,9 +949,24 @@ pub(crate) fn lower(
             display_sites,
         });
     }
+    if let Some(bindings) = bindings {
+        bindings.processes = lowered;
+    }
     program.set_kernels(kernels);
     allocate_scheduler(runtime, program, marker_site);
     Ok(())
+}
+
+fn suspension(statement: &SemanticStatement<Addr>) -> Option<(Addr, Option<Addr>)> {
+    match statement {
+        TestbenchStatement::ClockNext { clock_event, .. } => Some((*clock_event, None)),
+        TestbenchStatement::ResetAssert {
+            clock_event,
+            reset_signal,
+            ..
+        } => Some((*clock_event, Some(reset_signal.address))),
+        _ => None,
+    }
 }
 
 /// The statements of `body` in site order: each statement before the

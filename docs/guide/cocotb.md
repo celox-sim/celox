@@ -126,36 +126,39 @@ celox run tb.sv --top tb --coverage-report coverage.json
 ## Select execution and collect measurements
 
 `celox run` accepts `--threads N` (1–64, default 1) and `--four-state` for both
-languages. Both languages support `--backend native|tiered|interpreter|cranelift|wasm`
-(default: tiered; native when `--compile-only`, a native image, `--build-cache-dir` or an
-IR dump is requested). Tiered starts interpreted and adopts compiled code at a scheduler
-safe point while preserving pending events. The default `--jit auto` uses direct startup for eligible
-single-thread tiered runs on native x86-64 and AArch64. The interpreter starts
-from the frontend plan. After 16 interpreted evaluations, a background worker
-prioritizes compiling the entire time loop, including the scheduler and its
-kernels, when it can run on the live state layout. For designs that need
-host services, the worker can compile individual entries. Generated code
-controls branches, loop exits and suspension points. It calls the simulation
-runtime for operations such as heap access, observed writes and queued
-updates. These calls can still evaluate expressions in the direct runtime.
+languages. Use `--backend native|tiered|interpreter|cranelift|wasm` to select a backend.
+The default is `tiered`. Options that require native artifacts, such as
+`--compile-only`, native image I/O, `--build-cache-dir` and IR dumps, select
+`native` by default.
 
-A direct build reports a binding failure without retrying the scheduled
-frontend. Explicit compiler features such as mixed-language linking,
-external DPI imports, native force targets, profiling and parallel simulation
-select a compiler-backed build up front. A short run can finish before
-the worker publishes code. Cancellation or a native compilation error
-leaves the current direct plan live.
+With `--jit auto`, eligible single-threaded runs on x86-64 and AArch64 start
+by interpreting the frontend plan directly. A short test can finish here.
+For longer standalone SystemVerilog and Veryl runs the CLI compiles the
+native scheduler and design in the background. At a completed time slot
+the runner transfers live values, suspended processes and pending events.
+Execution continues at the same simulated time. A failed direct build
+reports the error. Mixed-language linking, external DPI imports, native
+force targets, profiling and parallel simulation select a compiler-backed
+build up front.
 
-Use `--jit direct` to select direct startup on supported hotspot configurations,
-`--jit hotspot` for scheduled hotspot compilation, or `--jit whole-image` to
-compile the entire design. The `--hotspot-jit` flag aliases `--jit hotspot`.
-Rust's `build_tiered()` uses the same automatic policy. Explicit
-`hotspot_jit(true)` selects scheduled hotspots and `hotspot_jit(false)`
-selects whole-image compilation. For timed SystemVerilog, check
-`compiled_slots` in the final `CELOX_SCHEDULER` record from `--report` to see
-how many slots ran in the compiled scheduler.
+Use `--report` to check which code actually ran.
 
-For example:
+- For timed SystemVerilog, look for `status=Promoted` in `CELOX_SCHEDULER_JIT`.
+  The `after_slots` field gives the point of transfer. The final
+  `CELOX_SCHEDULER` record counts compiled slots, including work before
+  the transfer.
+- For Veryl, look for `tier=compiled promotion=promoted` in
+  `CELOX_TIERED_STATS`. The `promoted_tick` field in `CELOX_TIERED_TIMELINE`
+  gives the tick at which the native scheduler took over.
+- A positive `compiled_calls` in `CELOX_HOTSPOT_STATS` can come from
+  individual kernels while the original scheduler is still running.
+
+`--jit direct` keeps the direct state layout and can compile hot code
+against it. Embedded Rust callers of `build_tiered()` retain their signal
+handles. The standalone runner owns all its handles and can replace the
+layout. Use `--jit hotspot` (also `--hotspot-jit`) for scheduled hotspots
+or `--jit whole-image` to compile the entire design. The matching Rust
+options are `hotspot_jit(true)` and `hotspot_jit(false)`.
 
 ```sh
 celox run test/Top.sv --top Top --backend tiered --threads 4

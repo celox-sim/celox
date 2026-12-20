@@ -209,6 +209,7 @@ pub(super) fn analyze(
     allow_always_ff_function_effects: bool,
     _allow_inferred_latches: bool,
     interpretation: Interpretation,
+    mut tier: Option<&mut dyn crate::testbench_compile::staging::Compilation>,
 ) -> (
     Result<Lowered<OptimizedSir>, SimulatorError>,
     Vec<AnalyzerError>,
@@ -442,6 +443,7 @@ pub(super) fn analyze(
     // Retain inferred state for all policies. The common diagnostic pass
     // decides whether a retained value is allowed, warned about, or rejected.
     if interpretation != Interpretation::Disabled {
+        let mut instances = Vec::new();
         let result = if errors.iter().any(AnalyzerError::is_error) {
             let (fatal, warnings) = errors.into_iter().partition(AnalyzerError::is_error);
             errors = warnings;
@@ -449,12 +451,21 @@ pub(super) fn analyze(
                 fatal,
             )))
         } else {
-            celox_frontend_veryl::direct::interpret(
-                &ir,
-                &top,
-                &build_config,
-                interpretation == Interpretation::Timed,
-            )
+            if tier.is_some() {
+                celox_frontend_veryl::direct::interpret_testbench(
+                    &ir,
+                    &top,
+                    &build_config,
+                    &mut instances,
+                )
+            } else {
+                celox_frontend_veryl::direct::interpret(
+                    &ir,
+                    &top,
+                    &build_config,
+                    interpretation == Interpretation::Timed,
+                )
+            }
             .map(|(mut plan, diagnostics)| {
                 frontend_diagnostics.extend(diagnostics);
                 finalize_branch_diagnostics(&mut errors, &mut frontend_diagnostics);
@@ -463,12 +474,42 @@ pub(super) fn analyze(
             })
             .map_err(Into::into)
         };
-        return (
-            result,
-            errors,
-            frontend_diagnostics,
-            sv_compilation_warnings(sv_probe_warnings),
-        );
+        // Keep the analyzer IR and its thread-local symbol tables alive.
+        // Schedule this very elaboration only if a running direct testbench
+        // reaches the compilation threshold.
+        match (tier.as_deref_mut(), result) {
+            (Some(compiler), Ok(Lowered::Direct(plan)))
+                if !frontend_diagnostics
+                    .iter()
+                    .any(FrontendDiagnostic::is_error) =>
+            {
+                let warnings = errors
+                    .drain(..)
+                    .map(CompilationWarning::Analyzer)
+                    .chain(
+                        frontend_diagnostics
+                            .drain(..)
+                            .map(CompilationWarning::Frontend),
+                    )
+                    .collect();
+                if !compiler.start(plan, instances, warnings) {
+                    return (
+                        Err(crate::CodegenError::message("testbench compilation cancelled").into()),
+                        errors,
+                        frontend_diagnostics,
+                        Vec::new(),
+                    );
+                }
+            }
+            (_, result) => {
+                return (
+                    result,
+                    errors,
+                    frontend_diagnostics,
+                    sv_compilation_warnings(sv_probe_warnings),
+                );
+            }
+        }
     }
     let mut sv_warnings = Vec::new();
     let sir = if let Some(external) = external_frontend {
@@ -580,6 +621,7 @@ pub(super) fn analyze(
             testbench_random_seed,
             component_libraries,
             component_file_base,
+            tier.map(|compiler| compiler.bindings()),
         )
     };
     let sir = sir
