@@ -1,0 +1,1 @@
+Apply the comparison width and signedness before evaluating the tested operand once.
