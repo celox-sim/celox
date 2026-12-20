@@ -1219,6 +1219,23 @@ fn systemverilog_extensions_warn_by_default_and_error_in_strict_mode() {
             5,
         ),
         (
+            "standalone_generate_block",
+            "module Top;
+                generate
+                    begin : outer
+                        begin : inner
+                            wire x = 1;
+                        end
+                    end
+                    if (1) begin : standard end
+                    for (genvar i = 0; i < 2; i++) begin : loop_scope
+                        begin : repeated end
+                    end
+                endgenerate
+             endmodule",
+            3,
+        ),
+        (
             "isunbounded_literal",
             "package Limits; localparam bit B = $isunbounded(8193'h1); endpackage
              module Top; parameter U = $; parameter N = 3;
@@ -1295,6 +1312,37 @@ fn systemverilog_extensions_warn_by_default_and_error_in_strict_mode() {
             .build()
             .unwrap();
         assert!(!sim.warnings().iter().any(matches_code));
+    }
+}
+
+#[test]
+fn standalone_generate_blocks_keep_their_scope_inside_explicit_regions() {
+    use std::path::Path;
+
+    let source = "module Top(output wire [1:0] y);
+        generate
+            begin : outer
+                begin : left
+                    wire [1:0] x = 2'b10;
+                end
+                begin : right
+                    wire [1:0] x = 2'b01;
+                end
+                assign y = left.x ^ right.x;
+            end
+        endgenerate
+    endmodule";
+    let build = |source| {
+        celox::Simulation::from_sv_sources(vec![(source, Path::new("blocks.sv"))], "Top")
+            .diagnostic_policy(policy("standalone_generate_block", DiagnosticLevel::Allow))
+    };
+    let mut sim = build(source).build().unwrap();
+    assert_eq!(sim.get(sim.signal("y")), 3u8.into());
+    for invalid in [
+        "module Top; begin : bare end endmodule",
+        "module Top; generate begin : a end begin : a end endgenerate endmodule",
+    ] {
+        assert!(build(invalid).build().is_err(), "{invalid}");
     }
 }
 

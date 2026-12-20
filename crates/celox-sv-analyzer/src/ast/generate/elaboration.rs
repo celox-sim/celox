@@ -173,6 +173,30 @@ impl<'a, 'b> Elaborator<'a, 'b> {
             }) {
                 return Err(mismatch());
             }
+            // A block directly in a generate-item list has no controlling
+            // construct (27.3, A.4.2). Diagnose each authored block once,
+            // before a loop can replicate it or an inactive arm hide it.
+            if matches!(
+                native.body_item(id).kind,
+                BodyItemKind::Region(_) | BodyItemKind::Block { .. }
+            ) {
+                for &child in &nested {
+                    let block = native.body_item(child);
+                    if matches!(block.kind, BodyItemKind::Block { .. }) {
+                        let start = block.tokens.start;
+                        let tokens = celox_sv_syntax::TokenRange {
+                            start,
+                            end: start + 1,
+                        };
+                        warnings::append(
+                            &mut self.session.diagnostics,
+                            [warnings::AnalyzerWarning::StandaloneGenerateBlock {
+                                site: procedural::source_span(tokens, self.tree.syntax_tree),
+                            }],
+                        );
+                    }
+                }
+            }
             pending.extend(nested);
         }
         let scope = Arc::new(scope);
@@ -379,7 +403,15 @@ impl<'a, 'b> Elaborator<'a, 'b> {
             return Ok(());
         }
         if matches!(kind, BodyItemKind::Block { .. }) {
-            return Err(mismatch());
+            // The standalone block has the scope and ordinal of `if (1)`.
+            ordinals[ordinal] += 1;
+            jobs.push(Job::Block {
+                id,
+                parent: scope,
+                ordinal: ordinals[ordinal],
+                index: None,
+            });
+            return Ok(());
         }
         if scope.in_loop && contains_function(id, self.tree.declarations()) {
             return Err(unsupported("function declaration inside loop-generate"));
