@@ -1,5 +1,12 @@
 use super::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CallKind {
+    Ordinary,
+    Parameterized,
+    Assertion,
+}
+
 // Continuations own syntax handles, never native parser stack frames. The value
 // stack has one result per completed job, including list and dimension jobs.
 pub(super) enum Job {
@@ -88,7 +95,7 @@ pub(super) enum Job {
         start: usize,
         minimum: u8,
         left: ExprId,
-        parameterized: bool,
+        kind: CallKind,
     },
     ArrayMethodWith {
         start: usize,
@@ -323,6 +330,17 @@ impl Parser<'_> {
             }
             _ => None,
         }
+    }
+
+    pub(super) fn expression_in(
+        &mut self,
+        context: ExpressionContext,
+        minimum: u8,
+    ) -> Result<ExprId> {
+        let outer = std::mem::replace(&mut self.expression_context, context);
+        let value = self.expression(minimum);
+        self.expression_context = outer;
+        value
     }
 
     pub(super) fn expression(&mut self, minimum: u8) -> Result<ExprId> {
@@ -605,6 +623,32 @@ impl Parser<'_> {
         } else {
             Job::Expression(precedence + u8::from(!right))
         }
+    }
+
+    /// An edge can start an event_expression in a property_actual_arg
+    /// or sequence_actual_arg (16.12, 16.8), including a named argument.
+    fn begin_event_argument(&self, caller: Option<&mut Job>) -> bool {
+        let ExpressionContext::Sequence(_) = self.expression_context else {
+            return false;
+        };
+        let Some(Job::Call { left, kind, .. }) = caller else {
+            return false;
+        };
+        if *kind == CallKind::Parameterized
+            || !matches!(&self.expressions[left.0].kind,
+            ExprKind::Name(name) | ExprKind::Member { name, .. } if !name.spelling.starts_with('$'))
+        {
+            return false;
+        }
+        let mut offset = 0;
+        while self.nth(offset) == "(" {
+            offset += 1;
+        }
+        if !matches!(self.nth(offset), "posedge" | "negedge" | "edge") {
+            return false;
+        }
+        *kind = CallKind::Assertion;
+        true
     }
 
     pub(super) fn expression_machine(&mut self, initial: Job) -> Result<Value> {
@@ -932,7 +976,7 @@ impl Parser<'_> {
                             start,
                             minimum,
                             left,
-                            parameterized: false,
+                            kind: CallKind::Ordinary,
                         });
                         jobs.push(Job::CallArgumentsAfterAttributes);
                         jobs.push(Job::Attributes);
@@ -944,12 +988,16 @@ impl Parser<'_> {
                     "(" | "#"
                         if !(self.peek() == "(" && self.timing_operand_start == Some(start)) =>
                     {
-                        let parameterized = self.eat("#");
+                        let kind = if self.eat("#") {
+                            CallKind::Parameterized
+                        } else {
+                            CallKind::Ordinary
+                        };
                         jobs.push(Job::Call {
                             start,
                             minimum,
                             left,
-                            parameterized,
+                            kind,
                         });
                         jobs.push(Job::Arguments);
                     }
@@ -1004,7 +1052,7 @@ impl Parser<'_> {
                     // an array method.
                     "with"
                         if self.nth(1) == "("
-                            && self.coverage_operand == CoverageOperand::Select
+                            && self.expression_context == ExpressionContext::Select
                             && !self.member_method(left) =>
                     {
                         values.push(Value::Expression(left));
@@ -1048,10 +1096,11 @@ impl Parser<'_> {
                         });
                         jobs.push(Job::Expression(0));
                     }
-                    // A repetition after a transition item is not a select
-                    // (19.5.2).
-                    "[" if self.coverage_operand == CoverageOperand::Transition
-                        && matches!(self.nth(1), "*" | "->" | "=") =>
+                    // A transition or sequence repetition (19.5.2, 16.7).
+                    "[" if matches!(
+                        self.expression_context,
+                        ExpressionContext::Transition | ExpressionContext::Sequence(_)
+                    ) && matches!(self.nth(1), "*" | "->" | "=") =>
                     {
                         values.push(Value::Expression(left));
                     }
@@ -1353,10 +1402,29 @@ impl Parser<'_> {
                     start,
                     minimum,
                     left,
-                    parameterized,
+                    kind: call,
                 } => {
+                    if call == CallKind::Assertion {
+                        // A sequence method is a Boolean primary anywhere in
+                        // the term (16.9.11, 16.13). Wait for the suffix
+                        // before distinguishing it from an ordinary call.
+                        if (self.expression_context != ExpressionContext::Sequence(start)
+                            || self.peek() == ".")
+                            && !self.sequence_method_at(0)
+                        {
+                            return Err(
+                                self.error("expected a sequence method after an event argument")
+                            );
+                        }
+                        if !self.syntax_only {
+                            return Err(self.unsupported_at(
+                                self.range(start),
+                                "event arguments in property or sequence instances",
+                            ));
+                        }
+                    }
                     let arguments = values.pop().unwrap().arguments();
-                    let kind = if parameterized {
+                    let kind = if call == CallKind::Parameterized {
                         ExprKind::Parameterized {
                             expression: left,
                             arguments,
@@ -1367,7 +1435,13 @@ impl Parser<'_> {
                             arguments,
                         }
                     };
-                    self.tail(&mut jobs, start, minimum, kind)?;
+                    // A sequence instance can be followed by a method,
+                    // but is not itself a primary of an expression (A.8.4).
+                    if call == CallKind::Assertion && self.peek() != "." {
+                        values.push(Value::Expression(self.node(start, kind)?));
+                    } else {
+                        self.tail(&mut jobs, start, minimum, kind)?;
+                    }
                 }
                 Job::ArrayMethodWith {
                     start,
@@ -1435,41 +1509,38 @@ impl Parser<'_> {
                     }
                 }
                 Job::Argument { mut arguments } => {
-                    if self.eat(".") {
+                    let name = if self.eat(".") {
                         let name = self.name()?;
                         self.expect("(")?;
-                        if self.eat(")") {
-                            arguments.push(Argument {
-                                name: Some(name),
-                                value: None,
-                            });
-                            jobs.push(Job::ArgumentsNext { arguments });
-                        } else {
-                            jobs.push(Job::ArgumentValue {
-                                arguments,
-                                name: Some(name),
-                            });
-                            jobs.push(Job::Expression(0));
-                        }
-                    } else if self.syntax_only
-                        && arguments.last().is_some_and(|arg| arg.name.is_some())
-                    {
+                        Some(name)
+                    } else {
                         // The executable path diagnoses this during argument binding.
                         // A positional slot, even an empty one, cannot follow a named
                         // argument (IEEE 1800-2023 11.12, 13.5.4).
-                        return Err(self.error("a positional actual after a named one"));
-                    } else if matches!(self.peek(), "," | ")") {
-                        arguments.push(Argument {
-                            name: None,
-                            value: None,
-                        });
+                        if self.syntax_only
+                            && arguments.last().is_some_and(|arg| arg.name.is_some())
+                        {
+                            return Err(self.error("a positional actual after a named one"));
+                        }
+                        None
+                    };
+                    let empty = if name.is_some() {
+                        self.eat(")")
+                    } else {
+                        matches!(self.peek(), "," | ")")
+                    };
+                    if empty {
+                        arguments.push(Argument { name, value: None });
                         jobs.push(Job::ArgumentsNext { arguments });
                     } else {
-                        jobs.push(Job::ArgumentValue {
-                            arguments,
-                            name: None,
-                        });
-                        jobs.push(Job::Expression(0));
+                        let event = self.begin_event_argument(jobs.last_mut());
+                        let named = name.is_some();
+                        jobs.push(Job::ArgumentValue { arguments, name });
+                        if event {
+                            values.push(Value::Expression(self.event_actual(named)?));
+                        } else {
+                            jobs.push(Job::Expression(0));
+                        }
                     }
                 }
                 Job::ArgumentValue {

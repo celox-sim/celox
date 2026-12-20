@@ -88,6 +88,63 @@ fn checker_scopes_capture_native_control_and_procedure_ownership_without_leaking
 }
 
 #[test]
+fn procedural_checker_instantiations_are_distinct_from_local_declarations() {
+    let source = r#"
+        checker Observe(logic flag, event clk = $inferred_clock);
+            assert property (@clk flag);
+        endchecker
+        module Top(input logic clk, en);
+            typedef logic Bit;
+            always @(posedge clk) begin
+                Bit flags[2];
+                flags[0] = en;
+                if (en) begin
+                    Observe ck(flags[0]);
+                end
+                flags[1] = flags[0];
+            end
+        endmodule
+    "#;
+    let path = Path::new("checker.sv");
+    for instance in [
+        "Observe ck(flags[0]);",
+        "$unit::Observe ck(.flag(flags[0]), .clk(posedge clk));",
+        "pkg::Observe ck[1:0](.flag(en), .*);",
+    ] {
+        let code = source.replace("Observe ck(flags[0]);", instance);
+        Declarations::parse_syntax(&code, path).unwrap_or_else(|e| panic!("{code}: {e}"));
+    }
+    let error = Declarations::parse(source, path).unwrap_err();
+    assert_eq!(error.kind, ParseErrorKind::UnsupportedSyntax);
+    assert!(
+        error
+            .to_string()
+            .contains("procedural checker instantiation")
+    );
+}
+
+#[test]
+fn malformed_procedural_checker_instances_are_rejected() {
+    for statement in [
+        "C ck(.a(1), 2);",
+        "C ck(.a(1 + ));",
+        "C ck(.*, .*);",
+        "C ck[]();",
+        "C ck(), other();",
+        "C #(1) ck();",
+        "C ck(1)",
+        "fork if (x) C ck(1); join_none",
+        "int ck(1);",
+    ] {
+        let code = format!("module Top; initial begin {statement} end endmodule");
+        assert!(
+            Declarations::parse_syntax(&code, Path::new("checker.sv")).is_err(),
+            "{code}"
+        );
+    }
+}
+
+#[test]
 fn malformed_checker_boundaries_and_captured_controls_are_rejected() {
     for source in [
         "module M;checker C(input logic a];endchecker endmodule",
@@ -1669,6 +1726,118 @@ fn ordinary_net_declarations_retain_qualifiers_types_dimensions_and_values() {
         assert!(
             Declarations::parse(code, Path::new("bad-net.sv")).is_err(),
             "{code}"
+        );
+    }
+}
+
+#[test]
+fn property_and_sequence_instances_accept_event_actuals() {
+    let path = Path::new("events.sv");
+    for call in [
+        "p(negedge clk2, , posedge clk1, a)",
+        "(p(posedge clk))",
+        "((p(.clk(posedge clk or negedge rst)))) ##1 b",
+        "(p(posedge clk).triggered) && a",
+        "((P::s(.c(negedge clk)).matched)) || a",
+        "(f(p(.clk(posedge clk or negedge rst)).triggered)) && a",
+        "((p(posedge clk).triggered) ##1 b) ##1 c",
+        "p(.clk(posedge clk, negedge rst))",
+        "(s(posedge clk).triggered, x = 1)",
+        "(a && s(.clk(posedge clk or negedge rst)).matched, x = 1)",
+        "p(posedge clk).triggered && a",
+        "a && p(posedge clk).triggered",
+        "f(p(.c(negedge clk)).matched)",
+        "p(.x(edge clk), .y((negedge rst, posedge clk)))",
+        "p(posedge clk or negedge rst, a)",
+        "P::s(.x(posedge clk)) ##1 b",
+    ] {
+        let source = format!("module M; assert property ({call}); endmodule");
+        Declarations::parse_syntax(&source, path).unwrap_or_else(|e| panic!("{source}: {e}"));
+        // Do not silently discard the edge when constructing an executable tree.
+        let error = Declarations::parse(&source, path).unwrap_err();
+        assert_eq!(
+            error.kind,
+            ParseErrorKind::UnsupportedSyntax,
+            "{source}: {error}"
+        );
+    }
+}
+
+#[test]
+fn malformed_events_and_edges_in_ordinary_calls_are_rejected() {
+    for statement in [
+        "assert property (p(posedge));",
+        "assert property (p(negedge , a));",
+        "assert property (p(.clk(edge)));",
+        "assert property (p(posedge clk or ));",
+        "assert property (p(posedge clk + ));",
+        "assert property ($rose(posedge clk));",
+        "assert property (a && f(posedge clk));",
+        "assert property (f(g(posedge clk)));",
+        "assert property ((f(g(posedge clk))) && a);",
+        "assert property ((f(g(.c(negedge clk)))) || a);",
+        "assert property ((p(posedge clk).foo) && a);",
+        "assert property ((p(posedge clk)) && a);",
+        "assert property (a && f(posedge clk).foo);",
+        "assert property (f(posedge clk) && a);",
+        "assert property (p(.clk(posedge clk,)));",
+        "assert property ((s(posedge).triggered, x = 1));",
+        "assert property ((f(g(posedge clk)).triggered, x = 1));",
+        "assert property ((s(posedge clk).triggered, x = ));",
+        "initial f(posedge clk);",
+    ] {
+        let source = format!("module M; {statement} endmodule");
+        assert!(
+            Declarations::parse_syntax(&source, Path::new("bad-events.sv")).is_err(),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn checker_actuals_accept_clocked_sequences_and_properties_in_syntax_only_mode() {
+    let source = r#"
+        module M(input logic a, b, clk);
+            global clocking cb @(clk); endclocking
+            C ordered(@($global_clock) a[*1:$] ##1 b, a);
+            D grouped(@(clk) (a |-> b), a);
+            D nested(@(clk) ((a |=> b)), b);
+            D negated(@(clk) not a, a);
+            D bounded(@(clk) (a until b), b);
+            C qualified(@top.g[0].cb a, @P::cb b);
+            C named(.s(@(posedge clk) a ##1 b), .p(@(clk) a |=> b));
+        endmodule
+        checker C(sequence s, property p); endchecker
+        checker D(property p, logic en); endchecker
+    "#;
+    let path = Path::new("checker-actual.sv");
+    Declarations::parse_syntax(source, path).unwrap();
+    // The regular parser must reject the actual itself, even with no
+    // checker declaration in the compilation unit to trigger expansion.
+    let error = Declarations::parse("module M; C c(@(clk) a ##1 b); endmodule", path).unwrap_err();
+    assert_eq!(error.kind, ParseErrorKind::UnsupportedSyntax);
+}
+
+#[test]
+fn malformed_clocked_checker_actuals_are_rejected_in_syntax_only_mode() {
+    for actual in [
+        "@(clk)",
+        "@(*) a",
+        "@1 a",
+        "@cb[0] a",
+        "@(clk) disable iff (rst) a",
+        "@(clk) a[*1:] ##1 b",
+        "@(clk) a ##1",
+        "@(clk) a |=>",
+        "@(clk) (a |->), a",
+        "@(clk) (a |-> b), a +",
+        "@(clk) (a |=> b, a)",
+    ] {
+        let source =
+            format!("module M; C c({actual}); endmodule checker C(property p); endchecker");
+        assert!(
+            Declarations::parse_syntax(&source, Path::new("bad-checker-actual.sv")).is_err(),
+            "{actual}"
         );
     }
 }

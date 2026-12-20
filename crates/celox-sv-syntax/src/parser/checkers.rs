@@ -43,7 +43,62 @@ impl Parser<'_> {
         matches!(self.nth(offset), "assert" | "cover" | "assume")
             && self.nth(offset + 1) == "property"
     }
+    /// A bare clocking event names a package-scoped or hierarchical
+    /// identifier. Only intermediate hierarchy components take indices
+    /// (A.6.5, A.9.3).
+    fn clocking_identifier(&self, mut id: ExprId) -> bool {
+        let leaf = id;
+        loop {
+            match &self.expressions[id.0].kind {
+                ExprKind::Name(name) => {
+                    return !self.reserved_word(&name.spelling)
+                        || (id != leaf && matches!(name.spelling.as_str(), "$root" | "$unit"));
+                }
+                ExprKind::Member {
+                    expression,
+                    separator,
+                    ..
+                } if separator == "::" => {
+                    return id == leaf
+                        && matches!(self.expressions[expression.0].kind, ExprKind::Name(_));
+                }
+                ExprKind::Member { expression, .. } => id = *expression,
+                ExprKind::Select {
+                    expression,
+                    dimension,
+                } if id != leaf && matches!(dimension.kind, DimensionKind::Index(_)) => {
+                    id = *expression
+                }
+                _ => return false,
+            }
+        }
+    }
+
     pub(super) fn checker_actual(&mut self) -> Result<ExprId> {
+        // A checker connection can be a clocked property or sequence
+        // (IEEE 1800-2023 17.3, 16.12, 16.7). Only the syntax-only parser
+        // discards the connection and can use the final condition as its ID.
+        if self.peek() == "@" {
+            if !self.syntax_only {
+                return Err(self.unsupported("clocked checker actual"));
+            }
+            let actual = self.property_spec(false, Vec::new())?;
+            let clock = &self.timing_controls[actual.clock.expect("leading clocking event").0];
+            match clock.kind {
+                TimingControlKind::Event(EventControl::Items(_)) => {}
+                TimingControlKind::Event(EventControl::Named(id))
+                    if self.clocking_identifier(id) => {}
+                _ => return Err(self.error_at(clock.tokens, "expected a clocking event")),
+            }
+            // A property_actual_arg takes a property_expr, not a property_spec.
+            if let Some(disable) = actual.disable {
+                return Err(self.error_at(
+                    self.expressions[disable.0].tokens,
+                    "`disable iff` is not allowed in a checker actual",
+                ));
+            }
+            return Ok(actual.condition);
+        }
         let edge = if self.eat("posedge") {
             Some(TimingEdge::Pos)
         } else if self.eat("negedge") {
