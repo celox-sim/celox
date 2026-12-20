@@ -1,6 +1,7 @@
 use super::*;
 
 sv_backends! {
+    @direct
     fn readmem_matches_wide_and_four_state_enum_members(sim) {
         @setup {
             let dir = tempfile::tempdir().unwrap();
@@ -115,6 +116,29 @@ sv_backends! {
         }
         @build celox::Simulation::from_sv_sources(vec![(&source, Path::new("load_sequence.sv"))], "Top").four_state(true);
         sim.run_until(2).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")), BigUint::from(1u8));
+    }
+
+    fn readmem_captures_property_owner_after_evaluating_bounds(sim) {
+        @setup {
+            let source = r#"module Top(output bit ok);
+                class Store;
+                    byte unsigned words[0:1];
+                endclass
+                Store first, second, selected;
+                function automatic int select_second();
+                    selected=second;
+                    return 0;
+                endfunction
+                initial begin
+                    first=new; second=new; selected=first;
+                    $sreadmemh(selected.words, select_second(), 1, "1a 2b");
+                    ok = (first.words[0]==0 && second.words[0]=='h1a && second.words[1]=='h2b);
+                end
+            endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("load_owner.sv"))], "Top");
+        sim.run_until(0).unwrap();
         assert_eq!(sim.get(sim.signal("ok")), BigUint::from(1u8));
     }
 
@@ -235,10 +259,7 @@ sv_backends! {
         let done = sim.signal("done");
         assert_eq!(sim.get(done), BigUint::from(0u8));
     }
-}
 
-sv_backends! {
-    @direct
     fn scheduled_resets_keep_their_associated_clock_in_reflection(sim) {
         @setup {
             let source = r#"module Top(input bit clk, rst_n, rst, reference_rst_n,
