@@ -2735,6 +2735,25 @@ endmodule"#;
     );
     let file = sim.save_state().unwrap();
     assert!(file.strings.iter().any(|s| s == b"12345"));
+    // Even a time slot without collection can change the live set. When
+    // the following slot crosses the GC threshold, the child is the only
+    // remaining owner of the string.
+    assert!(sim.simulator.heap.process_roots_pending);
+    let before = sim.simulator.backend.heap().collections();
+    for i in 0..1100 {
+        sim.simulator
+            .backend
+            .heap_mut()
+            .intern(format!("host-{i}").as_bytes());
+    }
+    assert!(sim.simulator.backend.heap().should_collect());
+    sim.simulator.maybe_collect_heap([]);
+    assert_eq!(sim.simulator.backend.heap().collections(), before);
+    sim.run_until(2).unwrap();
+    assert!(sim.simulator.backend.heap().collections() > before);
+    assert!(!sim.simulator.heap.process_roots_pending);
+    sim.run_until(3).unwrap();
+    assert_eq!(sim.get(sim.signal("q")), 12345u32.into());
     let mut target =
         Simulation::from_sv_sources(vec![(source, std::path::Path::new("roots.sv"))], "Top")
             .build_interpreter()

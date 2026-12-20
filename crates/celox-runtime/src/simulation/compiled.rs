@@ -608,7 +608,7 @@ impl<B: SimBackend> SimulationState<B> {
                 return Err(SimulatorErrorCode::InternalError.into());
             }
         }
-        self.retain_activation_roots(executor);
+        self.retain_timed_roots(executor);
         // Backend safe points can interrupt a timestamp between generated
         // rounds. Observers must see it only after its continuations finish.
         if self.next_work_time() == Some(now) {

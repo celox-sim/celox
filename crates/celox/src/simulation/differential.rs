@@ -25,7 +25,11 @@ impl<B: SimBackend> Simulation<B> {
     /// checked.
     pub(crate) fn set_shadow(&mut self, shadow: Result<Box<Simulation<B>>, &'static str>) {
         match shadow {
-            Ok(shadow) => self.shadow = Some(shadow),
+            Ok(mut shadow) => {
+                self.simulator.heap.compare_process_roots = true;
+                shadow.simulator.heap.compare_process_roots = true;
+                self.shadow = Some(shadow);
+            }
             Err(reason) => self.unchecked = Some(reason),
         }
     }
