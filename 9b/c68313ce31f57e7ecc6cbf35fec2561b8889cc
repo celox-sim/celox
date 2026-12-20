@@ -1,3 +1,6 @@
-Address review of persistent random streams, procedural force and native checkpoint waveform output. Keep the direct startup path and add regression tests.
+Revision history for #6565:
 
-Exercise scheduler installation on the same indexed parse and force-aware layout as the updated compiler commits.
+rev 2 (rebase) 2026-12-20 05:29 UTC — Address review of persistent random streams, procedural force and native checkpoint waveform output. Keep the direct startup path and add regression tests.  Exercise scheduler installation on the same indexed parse and force-aware layout as the updated compiler commits.
+rev 1 (initial) 2026-12-20 05:29 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6565,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"9cfc1ebd46cd405f69cc6c8a5e72feccb0ca5473","timestamp_iso":"2026-12-20T05:29:24Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"9cfc1ebd46cd405f69cc6c8a5e72feccb0ca5473","new_sha":"9bc68313ce31f57e7ecc6cbf35fec2561b8889cc","timestamp_iso":"2026-12-20T05:29:24Z","reason":"Address review of persistent random streams, procedural force and native checkpoint waveform output. Keep the direct startup path and add regression tests.\n\nExercise scheduler installation on the same indexed parse and force-aware layout as the updated compiler commits.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/9cfc1ebd46cd405f69cc6c8a5e72feccb0ca5473...9bc68313ce31f57e7ecc6cbf35fec2561b8889cc"}]} -->
