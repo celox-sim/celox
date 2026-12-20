@@ -1,0 +1,6 @@
+Revision history for #6641:
+
+rev 2 (content) 2026-12-20 13:54 UTC — Keep both the new SDF corner option from master and the repeatable plusargs when rebasing the TVIP-AXI driver.
+rev 1 (initial) 2026-12-20 13:54 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6641,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"098ed76c061293e0bc7c87fa6b267cc65cfb472e","timestamp_iso":"2026-12-20T13:54:09Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"098ed76c061293e0bc7c87fa6b267cc65cfb472e","new_sha":"fe18f76043b55241beb4de78e5fd14df08d65c8f","timestamp_iso":"2026-12-20T13:54:09Z","reason":"Keep both the new SDF corner option from master and the repeatable plusargs when rebasing the TVIP-AXI driver.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/098ed76c061293e0bc7c87fa6b267cc65cfb472e...fe18f76043b55241beb4de78e5fd14df08d65c8f"}]} -->
