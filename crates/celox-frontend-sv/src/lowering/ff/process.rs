@@ -305,18 +305,25 @@ impl Ff<'_, '_> {
                     let (id, name) = self.m.temp("mailbox_message", width, signed, four_state);
                     self.m.variables.get_mut(&id).unwrap().value_kind = kind;
                     results.push(value(id, width, kind));
-                    let (message, message_value) = mailbox_target(message, Expr::Ident(name));
+                    let (message, record) = mailbox_target(message);
+                    let message_value = mailbox_value(record, Expr::Ident(name));
                     destination = Some(
-                        if let Some((object, fields)) = mailbox_properties(message) {
-                            // The receiver belongs to this call, even if the process
-                            // waits and the handle variable changes before it wakes.
+                        if let Some(properties) = mailbox_properties(message, args) {
                             Destination::Properties {
-                                object: self.capture_handle(object)?,
-                                fields,
+                                fields: properties.capture(|object| self.capture_handle(object))?,
                                 message: message_value,
+                                signed,
                             }
                         } else {
-                            let (lvalues, _, guards) = self.capture_system_actual(message)?;
+                            let saved =
+                                std::mem::replace(&mut self.activation.frame_positions, true);
+                            let target = mailbox_indices(message, |index| {
+                                let index = self.hoist_const(index, &mut Vec::new())?;
+                                self.freeze_const(&index, &mut HashMap::default())
+                            })
+                            .and_then(|target| self.capture_system_actual(&target));
+                            self.activation.frame_positions = saved;
+                            let (lvalues, _, guards) = target?;
                             Destination::Variable(Box::new(lvalues), message_value, guards)
                         },
                     );
@@ -383,41 +390,15 @@ impl Ff<'_, '_> {
                     self.write_system_actual(&lvalues, &message)?;
                 }
                 Destination::Properties {
-                    object,
                     fields,
                     message,
+                    signed,
                 } => {
                     // Unbox once. The first leaf of an unpacked structure
                     // occupies the most significant bits of its flat value.
                     let message = self.hoist(&message)?;
-                    let mut lsb = fields
-                        .iter()
-                        .map(|field| field.width as usize)
-                        .sum::<usize>();
-                    let single = fields.len() == 1;
-                    for field in fields {
-                        let width = field.width as usize;
-                        lsb -= width;
-                        let value = if single {
-                            message.clone()
-                        } else {
-                            Expr::Select {
-                                expr: Box::new(message.clone()),
-                                msb: sv::ir::ConstExpr::Literal((lsb + width - 1).to_string()),
-                                lsb: sv::ir::ConstExpr::Literal(lsb.to_string()),
-                                signed: false,
-                            }
-                        };
-                        self.eval(
-                            &Expr::Call {
-                                callee: sv::ir::Callee::Object(Box::new(sv::ir::ObjectOp::Store(
-                                    field,
-                                ))),
-                                args: vec![Some(object.clone()), Some(value)],
-                                arg_order: Vec::new(),
-                            },
-                            None,
-                        )?;
+                    for store in mailbox_stores(fields, message, signed) {
+                        self.eval(&store, None)?;
                     }
                 }
             }
@@ -435,9 +416,9 @@ enum Destination {
     Variable(Box<SystemActual>, sv::ir::Expr, Vec<sv::ir::Expr>),
     /// A class property or the leaf properties of an unpacked structure.
     Properties {
-        object: sv::ir::Expr,
-        fields: Vec<sv::ir::ObjectField>,
+        fields: CapturedProperties,
         message: sv::ir::Expr,
+        signed: bool,
     },
 }
 
@@ -458,31 +439,193 @@ fn unary_object(expr: &sv::ir::Expr) -> Option<(&sv::ir::ObjectOp, &sv::ir::Expr
 
 /// The destination to capture before a mailbox request and the value to
 /// assign only when it succeeds.
-fn mailbox_target(message: &sv::ir::Expr, value: sv::ir::Expr) -> (&sv::ir::Expr, sv::ir::Expr) {
-    use sv::ir::{Callee, Expr, ObjectOp};
+pub(in crate::lowering) fn mailbox_target(
+    message: &sv::ir::Expr,
+) -> (&sv::ir::Expr, Option<&sv::system_functions::Record>) {
+    use sv::ir::ObjectOp;
     let Some((ObjectOp::Box(record), target)) = unary_object(message) else {
-        return (message, value);
+        return (message, None);
     };
     // A container element holds the same immutable record as the mailbox.
     // Capture the underlying element and copy the record handle directly.
     if let Some((ObjectOp::Unbox(element_record), element)) = unary_object(target)
         && record == element_record
     {
-        return (element, value);
+        return (element, None);
     }
-    (
-        target,
-        Expr::Call {
-            callee: Callee::Object(Box::new(ObjectOp::Unbox(record.clone()))),
-            args: vec![Some(value)],
-            arg_order: Vec::new(),
-        },
-    )
+    (target, Some(record))
 }
 
-/// The analyzer represents an unpacked structure property as a concatenation
-/// of reads of its leaves, all through the same receiver.
-fn mailbox_properties(message: &sv::ir::Expr) -> Option<(&sv::ir::Expr, Vec<sv::ir::ObjectField>)> {
+/// A checked member repeats the element index in its tag test and its
+/// payload. Bind the index once per destination, leaving the tag and
+/// payload themselves live across a blocking transfer.
+pub(in crate::lowering) fn mailbox_indices<E>(
+    target: &sv::ir::Expr,
+    mut capture: impl FnMut(&sv::ir::ConstExpr) -> Result<sv::ir::ConstExpr, E>,
+) -> Result<std::borrow::Cow<'_, sv::ir::Expr>, E> {
+    use sv::ir::{Callee, Expr};
+    if tagged_actual_guards(target).is_empty() {
+        return Ok(std::borrow::Cow::Borrowed(target));
+    }
+    let mut bound = target.clone();
+    let mut pending = vec![(&mut bound, false)];
+    let mut copies = HashMap::default();
+    while let Some((expr, checked)) = pending.pop() {
+        match expr {
+            Expr::Concat(parts) => pending.extend(parts.iter_mut().rev().map(|p| (p, checked))),
+            Expr::Resize { expr, .. } | Expr::Unary { expr, .. } => pending.push((expr, checked)),
+            Expr::Call {
+                callee: Callee::Checked { .. },
+                args,
+                ..
+            } => {
+                // A second destination may call the same selector again.
+                // Nested checks of one member share a single evaluation.
+                if !checked {
+                    copies.clear();
+                }
+                pending.extend(args.iter_mut().rev().flatten().map(|a| (a, true)));
+            }
+            Expr::Binary { left, right, .. } if checked => {
+                pending.push((right, true));
+                pending.push((left, true));
+            }
+            Expr::Select { expr, lsb, msb, .. } => {
+                if checked {
+                    bind_position(lsb, &mut copies, &mut capture)?;
+                    bind_position(msb, &mut copies, &mut capture)?;
+                }
+                pending.push((expr, checked));
+            }
+            _ => {}
+        }
+    }
+    Ok(std::borrow::Cow::Owned(bound))
+}
+
+/// Keep the layout arithmetic intact so the high and low bounds still
+/// describe a fixed width. Only their run-time inputs need a temporary.
+fn bind_position<E>(
+    position: &mut sv::ir::ConstExpr,
+    copies: &mut HashMap<sv::ir::ConstExpr, sv::ir::ConstExpr>,
+    capture: &mut impl FnMut(&sv::ir::ConstExpr) -> Result<sv::ir::ConstExpr, E>,
+) -> Result<(), E> {
+    use sv::ir::ConstExpr::*;
+    let mut result = Ok(());
+    position.rewrite(&mut |node| {
+        if !matches!(
+            node,
+            Ident(_) | Function { .. } | Select { .. } | SelectRange { .. }
+        ) {
+            return false;
+        }
+        if let Some(copy) = copies.get(node) {
+            *node = copy.clone();
+        } else if result.is_ok() {
+            match capture(node) {
+                Ok(copy) => {
+                    copies.insert(node.clone(), copy.clone());
+                    *node = copy;
+                }
+                Err(e) => result = Err(e),
+            }
+        }
+        true
+    });
+    result
+}
+
+pub(in crate::lowering) fn mailbox_value(
+    record: Option<&sv::system_functions::Record>,
+    value: sv::ir::Expr,
+) -> sv::ir::Expr {
+    use sv::ir::{Callee, Expr, ObjectOp};
+    let Some(record) = record else { return value };
+    Expr::Call {
+        callee: Callee::Object(Box::new(ObjectOp::Unbox(record.clone()))),
+        args: vec![Some(value)],
+        arg_order: Vec::new(),
+    }
+}
+
+type CapturedProperties = Vec<(sv::ir::Expr, sv::ir::ObjectField)>;
+
+/// Copy the already evaluated payload into the captured fields, most
+/// significant field first. Size the entire value before taking slices.
+pub(in crate::lowering) fn mailbox_stores(
+    fields: CapturedProperties,
+    message: sv::ir::Expr,
+    signed: bool,
+) -> impl Iterator<Item = sv::ir::Expr> {
+    use sv::ir::{Callee, ConstExpr, Expr, ObjectOp};
+    let mut lsb = fields
+        .iter()
+        .map(|(_, field)| field.width as usize)
+        .sum::<usize>();
+    let single = fields.len() == 1;
+    let message = if single {
+        message
+    } else {
+        Expr::Resize {
+            expr: Box::new(message),
+            width: lsb,
+            signed,
+        }
+    };
+    fields.into_iter().map(move |(object, field)| {
+        let width = field.width as usize;
+        lsb -= width;
+        let value = if single {
+            message.clone()
+        } else {
+            Expr::Select {
+                expr: Box::new(message.clone()),
+                msb: ConstExpr::Literal((lsb + width - 1).to_string()),
+                lsb: ConstExpr::Literal(lsb.to_string()),
+                signed: false,
+            }
+        };
+        Expr::Call {
+            callee: Callee::Object(Box::new(ObjectOp::Store(field))),
+            args: vec![Some(object), Some(value)],
+            arg_order: Vec::new(),
+        }
+    })
+}
+
+pub(in crate::lowering) struct MailboxProperties<'a> {
+    first: (&'a sv::ir::Expr, sv::ir::ObjectField),
+    rest: Vec<(&'a sv::ir::Expr, sv::ir::ObjectField)>,
+    structure: bool,
+}
+
+impl MailboxProperties<'_> {
+    /// Evaluate one receiver per source occurrence, before waiting. Only
+    /// the expansion of a single structure property shares a receiver.
+    pub(in crate::lowering) fn capture<E>(
+        self,
+        mut capture: impl FnMut(&sv::ir::Expr) -> Result<sv::ir::Expr, E>,
+    ) -> Result<CapturedProperties, E> {
+        let (receiver, field) = self.first;
+        let object = capture(receiver)?;
+        let mut fields = Vec::with_capacity(1 + self.rest.len());
+        fields.push((object.clone(), field));
+        for (receiver, field) in self.rest {
+            let owner = if self.structure {
+                object.clone()
+            } else {
+                capture(receiver)?
+            };
+            fields.push((owner, field));
+        }
+        Ok(fields)
+    }
+}
+
+pub(in crate::lowering) fn mailbox_properties<'a>(
+    message: &'a sv::ir::Expr,
+    args: &[Option<sv::ir::Expr>],
+) -> Option<MailboxProperties<'a>> {
     use sv::ir::{Expr, ObjectOp};
     fn property(expr: &Expr) -> Option<(&Expr, sv::ir::ObjectField)> {
         let (ObjectOp::Load(field), object) = unary_object(expr)? else {
@@ -495,16 +638,11 @@ fn mailbox_properties(message: &sv::ir::Expr) -> Option<(&sv::ir::Expr, Vec<sv::
         _ => std::slice::from_ref(message),
     };
     let (first, rest) = parts.split_first()?;
-    let (object, first) = property(first)?;
-    let mut fields = vec![first];
-    for part in rest {
-        let (receiver, field) = property(part)?;
-        if receiver != object {
-            return None;
-        }
-        fields.push(field);
-    }
-    Some((object, fields))
+    Some(MailboxProperties {
+        first: property(first)?,
+        rest: rest.iter().map(property).collect::<Option<_>>()?,
+        structure: matches!(args.get(4), Some(Some(Expr::Literal(v))) if v == "1'd1"),
+    })
 }
 
 /// The scheduler writes a full word, but `triggered` occupies one bit

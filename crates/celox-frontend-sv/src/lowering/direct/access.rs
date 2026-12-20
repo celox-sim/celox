@@ -600,9 +600,21 @@ impl Context<'_> {
         value: Expr,
         driver: Driver,
     ) -> Option<Stmt> {
+        self.write_selected(lhs, value, driver, |_| Some(()))
+    }
+
+    /// Capture a deferred destination before deriving its guards and
+    /// force-mask slices. The force itself remains live until copy-out.
+    pub(in crate::lowering) fn write_selected(
+        &mut self,
+        lhs: &LValue,
+        value: Expr,
+        driver: Driver,
+        capture: impl FnMut(&mut Expr) -> Option<()>,
+    ) -> Option<Stmt> {
         let (index, width) = self.target(lhs.name(), driver)?;
         let mask = self.force_mask(index, driver).map(|c| (c, width));
-        self.write_at(index, lhs, value, mask)
+        self.write_at(index, lhs, value, mask, capture)
     }
 
     pub(in crate::lowering) fn write_at(
@@ -611,6 +623,7 @@ impl Context<'_> {
         lhs: &LValue,
         value: Expr,
         mask: Option<(Force, usize)>,
+        mut capture: impl FnMut(&mut Expr) -> Option<()>,
     ) -> Option<Stmt> {
         let four_state = self.four_state;
         let masked = |value: Expr, pos: Option<&Expr>| match mask {
@@ -685,11 +698,16 @@ impl Context<'_> {
         } else {
             window.as_ref()
         };
+        capture(&mut offset)?;
         if let Some(window) = window {
             // A select within a member must not write its neighbours.
             // Test each selected bit against that member's moving window.
             let base = match window.at.as_deref() {
-                Some(at) => self.offset(None, at)?,
+                Some(at) => {
+                    let mut base = self.offset(None, at)?;
+                    capture(&mut base)?;
+                    base
+                }
                 None => number(0, 128),
             };
             let n = base.width.max(offset.width).max(128).checked_add(2)?;
@@ -818,7 +836,7 @@ impl Context<'_> {
         Some(Stmt::Parallel(writes))
     }
 
-    fn concat_width(&self, parts: &[LValue]) -> Option<usize> {
+    pub(in crate::lowering) fn concat_width(&self, parts: &[LValue]) -> Option<usize> {
         parts
             .iter()
             .try_fold(0usize, |sum, lhs| sum.checked_add(self.target_width(lhs)?))
@@ -842,16 +860,21 @@ impl Context<'_> {
     ) -> Option<Stmt> {
         let width = self.concat_width(parts)?;
         let value = capture(self.expr(rhs, Some(width))?)?;
-        self.split_concat(parts, value, driver)
+        self.split_concat(parts, value, |ctx, lhs, part| ctx.write(lhs, part, driver))
     }
 
-    fn split_concat(&mut self, parts: &[LValue], value: Expr, driver: Driver) -> Option<Stmt> {
+    pub(in crate::lowering) fn split_concat(
+        &mut self,
+        parts: &[LValue],
+        value: Expr,
+        mut write: impl FnMut(&mut Self, &LValue, Expr) -> Option<Stmt>,
+    ) -> Option<Stmt> {
         let mut high = value.width;
         let mut writes = Vec::with_capacity(parts.len());
         for lhs in parts {
             let width = self.target_width(lhs)?;
             high = high.checked_sub(width)?;
-            writes.push(self.write(lhs, select(value.clone(), high, width), driver)?);
+            writes.push(write(self, lhs, select(value.clone(), high, width))?);
         }
         Some(Stmt::Parallel(writes))
     }

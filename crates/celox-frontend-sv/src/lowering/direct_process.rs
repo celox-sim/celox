@@ -576,9 +576,13 @@ fn block(
                 let index = context.lookup(lhs.name())?;
                 let width = context.target_width(lhs)?;
                 let value = context.expr(rhs, Some(width))?;
-                process.actions.push(Action::ForceStore(
-                    context.write_at(index, lhs, value, None)?,
-                ));
+                process.actions.push(Action::ForceStore(context.write_at(
+                    index,
+                    lhs,
+                    value,
+                    None,
+                    |_| Some(()),
+                )?));
                 process.actions.push(Action::Yield);
             }
             Stmt::Assign { .. } | Stmt::AssignConcat { .. } | Stmt::Local { .. } => {
