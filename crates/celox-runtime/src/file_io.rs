@@ -230,15 +230,25 @@ impl FileIo {
     /// Close every selected MCD channel, or one FD. Closing a standard stream
     /// changes this simulation only; it never closes the host process stream.
     pub fn close(&mut self, descriptor: u32) -> io::Result<()> {
+        match self.close_selected(descriptor)? {
+            0 => Ok(()),
+            _ => Err(invalid_descriptor()),
+        }
+    }
+
+    /// Close every selected file, returning the MCD bits that selected
+    /// no open file. Keep these separate from FD and backend errors so
+    /// `$fclose` can diagnose them without losing an actual close failure.
+    pub fn close_selected(&mut self, descriptor: u32) -> io::Result<u32> {
         self.with_status(descriptor, |manager| manager.close_inner(descriptor))
     }
 
-    fn close_inner(&mut self, descriptor: u32) -> io::Result<()> {
+    fn close_inner(&mut self, descriptor: u32) -> io::Result<u32> {
         // An MCD selects one channel per set bit (IEEE 1800-2023 21.3.1), so
         // MCD 0, which a failed `$fopen` returns, selects none: closing it
         // closes nothing.
         if descriptor == 0 {
-            return Ok(());
+            return Ok(0);
         }
         if descriptor & FD_FLAG != 0 {
             let key = descriptor & !FD_FLAG;
@@ -250,7 +260,7 @@ impl FileIo {
             };
             if let Some(open) = standard_open {
                 return if std::mem::replace(open, false) {
-                    Ok(())
+                    Ok(0)
                 } else {
                     Err(invalid_descriptor())
                 };
@@ -258,11 +268,12 @@ impl FileIo {
             let Some(file) = self.descriptors.remove(&key) else {
                 return Err(invalid_descriptor());
             };
-            return self.backend.close(file.id);
+            return self.backend.close(file.id).map(|()| 0);
         }
         let mut error = None;
+        let mut inactive = 0;
         if descriptor & 1 != 0 && !std::mem::replace(&mut self.stdout_open, false) {
-            error = Some(invalid_descriptor());
+            inactive = 1;
         }
         for bit in 1..31 {
             let key = 1u32 << bit;
@@ -273,11 +284,11 @@ impl FileIo {
                             error = Some(err);
                         }
                     }
-                    None => error = Some(invalid_descriptor()),
+                    None => inactive |= key,
                 }
             }
         }
-        error.map_or(Ok(()), Err)
+        error.map_or(Ok(inactive), Err)
     }
 
     /// Write bytes in call order. MCD bit zero and FD stdout are returned to the
@@ -342,6 +353,31 @@ impl FileIo {
             && (descriptor == FD_FLAG | 1 || descriptor & FD_FLAG == 0 && descriptor & 1 != 0);
         let result = self.write(descriptor, bytes).map(|_| ());
         (stdout, result)
+    }
+
+    /// Check the memory window of `$fread` before consuming any input.
+    /// A bad window is a read error visible to `$ferror` (21.3.4.4, 21.3.7).
+    /// A count larger than the remaining space just fills the memory.
+    pub fn fread_count(
+        &mut self,
+        descriptor: u32,
+        bounds: std::ops::RangeInclusive<i128>,
+        start: i128,
+        count: Option<i128>,
+    ) -> io::Result<usize> {
+        self.with_status(descriptor, |_| {
+            let invalid = |message| io::Error::new(io::ErrorKind::InvalidInput, message);
+            if !bounds.contains(&start) {
+                return Err(invalid("$fread start outside array bounds"));
+            }
+            let available = bounds.end().abs_diff(start).saturating_add(1);
+            let words = match count {
+                Some(n) if n < 0 => return Err(invalid("negative $fread count")),
+                Some(n) => available.min(n as u128),
+                None => available,
+            };
+            usize::try_from(words).map_err(|_| invalid("$fread range exceeds addressable memory"))
+        })
     }
 
     /// Read a byte from an FD. EOF is latched only after a read reaches it;
