@@ -14,6 +14,7 @@ mod functional;
 mod matching;
 pub(super) use matching::infeasible_matching;
 mod modular;
+mod pairs;
 mod probe;
 mod quotas;
 pub(super) use quotas::inconsistent_quotas;
@@ -28,6 +29,7 @@ struct Input {
 }
 
 enum Plan {
+    Pairs(Box<pairs::Pairs>),
     Affine(Box<affine::Affine>),
     Bits {
         diagram: Diagram,
@@ -293,12 +295,16 @@ impl Plan {
         if let Some(plan) = affine::Affine::new(formula, vars, selected, n, b)? {
             return Ok(Some((Self::Affine(Box::new(plan)), n)));
         }
+        if let Some(plan) = pairs::Pairs::new(formula, vars, selected, b)? {
+            return Ok(Some((Self::Pairs(Box::new(plan)), n)));
+        }
         Ok(None)
     }
 
     fn count(&self) -> &BigUint {
         match self {
             Self::Affine(a) => &a.total,
+            Self::Pairs(p) => &p.total,
             Self::Bits { diagram, .. } => &diagram.total,
             Self::Distinct(distinct) => &distinct.total,
             Self::Matching(m) => &m.total,
@@ -438,6 +444,7 @@ impl Plan {
                 return model;
             }
             Self::Affine(a) => return a.unrank(rank),
+            Self::Pairs(p) => return p.unrank(rank),
             Self::Distinct(distinct) => return distinct.unrank(rank),
             Self::Matching(m) => return m.unrank(rank),
             Self::Modular(product) => return product.unrank(rank),

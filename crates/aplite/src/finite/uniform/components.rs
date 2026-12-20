@@ -128,6 +128,7 @@ pub(super) fn compile(
         let (nodes, words) = match &plan {
             Plan::Bits { diagram, .. } => diagram.storage(),
             Plan::Affine(a) => a.storage(),
+            Plan::Pairs(p) => p.storage(),
             Plan::Sum(sum) => sum.storage(),
             Plan::Quotas(table) => table.storage(),
             Plan::Matching(m) => m.storage(),
