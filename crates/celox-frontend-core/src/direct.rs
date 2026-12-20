@@ -13,6 +13,7 @@ mod edges;
 mod feedback;
 pub use feedback::Feedback;
 mod instance;
+mod retention;
 mod wiring;
 mod writers;
 pub use instance::Instance;
@@ -1183,14 +1184,7 @@ impl Stmt {
                 for s in b {
                     s.coverage(vars, &mut other, external);
                 }
-                bits.retain(|v, mask| {
-                    if let Some(rhs) = other.get(v) {
-                        *mask &= rhs;
-                        true
-                    } else {
-                        false
-                    }
-                });
+                retention::intersect(bits, &other);
             }
         }
     }
@@ -1257,22 +1251,30 @@ impl Stmt {
     }
 
     pub fn accesses(&self, read: &mut impl FnMut(Input), write: &mut impl FnMut(usize)) {
+        self.access_ranges(read, &mut |i, _| write(i));
+    }
+
+    fn access_ranges(
+        &self,
+        read: &mut impl FnMut(Input),
+        write: &mut impl FnMut(usize, Option<(&Expr, usize)>),
+    ) {
         match self {
             Self::Assign(i, e) => {
-                write(*i);
+                write(*i, None);
                 e.inputs(read);
             }
-            Self::Store(i, lsb, _, e) => {
-                write(*i);
+            Self::Store(i, lsb, width, e) => {
+                write(*i, Some((lsb, *width)));
                 lsb.inputs(read);
                 e.inputs(read);
             }
             Self::For(spec) => {
                 spec.start.inputs(read);
                 spec.end.inputs(read);
-                write(spec.counter);
+                write(spec.counter, None);
                 for stmt in &spec.body {
-                    stmt.accesses(read, write);
+                    stmt.access_ranges(read, write);
                 }
             }
             Self::Eval(e) => e.inputs(read),
@@ -1288,16 +1290,16 @@ impl Stmt {
                     LoopTest::Always => {}
                 }
                 for s in body.iter().chain(step) {
-                    s.accesses(read, write);
+                    s.access_ranges(read, write);
                 }
             }
             Self::Blocking(stmt) | Self::Active(stmt) | Self::CopyOut(stmt) => {
-                stmt.accesses(read, write)
+                stmt.access_ranges(read, write)
             }
             Self::RandomStream { state, body, .. } => {
-                write(*state);
+                write(*state, None);
                 for s in body {
-                    s.accesses(read, write);
+                    s.access_ranges(read, write);
                 }
             }
             Self::Named(_, _, stmts)
@@ -1311,13 +1313,13 @@ impl Stmt {
                     }
                 }
                 for s in stmts {
-                    s.accesses(read, write);
+                    s.access_ranges(read, write);
                 }
             }
             Self::If(e, a, b) => {
                 e.inputs(read);
                 for stmt in a.iter().chain(b) {
-                    stmt.accesses(read, write);
+                    stmt.access_ranges(read, write);
                 }
             }
         }
@@ -1694,7 +1696,11 @@ impl Plan {
                 let mut check = |v: usize| {
                     let initializer = p.kind == ProcessKind::Initializer;
                     conflict |= driver[v].is_some_and(|d| {
-                        !initializer || !matches!(self.comb[d], Stmt::OnChange(..))
+                        // A declaration initializer precedes the first
+                        // activation of a procedural combinational writer.
+                        !(initializer
+                            && (matches!(self.comb[d], Stmt::OnChange(..))
+                                || self.procedural_outputs.contains(&v)))
                         // A host callable runs between clock edges. It can deposit
                         // a register value without introducing a second clock driver.
                     }) || (!initializer

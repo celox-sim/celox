@@ -76,6 +76,9 @@ impl ModuleWrites {
     }
 }
 
+/// Each group contains formals denoting the same object in one instance.
+pub(super) type AliasPartition = Vec<Vec<String>>;
+
 #[derive(Default)]
 pub(super) struct RefPortAnalysis {
     pub(super) targets: HashMap<ModuleId, HashSet<String>>,
@@ -84,7 +87,7 @@ pub(super) struct RefPortAnalysis {
     /// Per-module distinct alias partitions observed across its elaborated
     /// instances (`partition -> alias_groups -> formal_names`), including an
     /// empty partition when an instance binds every `ref` port separately.
-    pub(super) same_instance_alias_partitions: HashMap<ModuleId, Vec<Vec<Vec<String>>>>,
+    pub(super) same_instance_alias_partitions: HashMap<ModuleId, Vec<AliasPartition>>,
 }
 
 fn ir_module<'a>(
@@ -706,6 +709,19 @@ pub(super) fn analyze(
     foreign_writes: &mut HashMap<ModuleId, HashMap<String, hierarchy::ForeignWrites>>,
     foreign_references: &mut HashMap<ModuleId, HashSet<String>>,
 ) -> Result<RefPortAnalysis, FrontendError> {
+    // Expanding instance paths is unnecessary when there are no ref ports
+    // and no const parent variables to validate against child drivers.
+    if keys.keys().all(|&id| {
+        ir_module(id, keys, analyses, discovery_analyses, forced_discovery).is_some_and(|module| {
+            module
+                .ports()
+                .iter()
+                .all(|port| port.direction() != sv::ir::PortDirection::Ref && !port.is_const())
+                && !module.signals().iter().any(|signal| signal.is_const())
+        })
+    }) {
+        return Ok(RefPortAnalysis::default());
+    }
     if let Some(root_mod) = ir_module(
         root_id,
         keys,
@@ -1250,7 +1266,7 @@ pub(super) fn analyze(
         entry.overlapping_non_exclusive |= foreign.overlapping_non_exclusive;
     }
 
-    let mut same_instance_alias_partitions: HashMap<ModuleId, Vec<Vec<Vec<String>>>> =
+    let mut same_instance_alias_partitions: HashMap<ModuleId, Vec<AliasPartition>> =
         HashMap::default();
     for (inst_path, &mod_id) in &inst_modules {
         if !same_instance_aliased.contains_key(&mod_id) {

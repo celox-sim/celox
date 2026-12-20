@@ -130,14 +130,18 @@ impl Context<'_> {
         }
     }
 
-    pub(super) fn guaranteed_match(
+    pub(in crate::lowering) fn guaranteed_match(
         &self,
         conditions: &[Expr],
+        captured: Option<&Expr>,
         previous: Option<&Stmt>,
     ) -> Option<usize> {
         let Op::Binary(BinaryOp::EqCase, selector, _) = &conditions.first()?.op else {
             return None;
         };
+        // A timed case captures its selector before testing labels. The
+        // source expression still describes its possible levels.
+        let selector = captured.unwrap_or(selector);
         if let Op::Const(value, mask) = &selector.op {
             return conditions.iter().position(|condition| {
                 matches!(&condition.op, Op::Binary(BinaryOp::EqCase, _, right)

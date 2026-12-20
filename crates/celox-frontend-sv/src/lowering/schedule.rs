@@ -1291,6 +1291,14 @@ fn schedule_sources_collecting(
             }
         }
     }
+    // A writer reached through a ref port can affect how an edge is
+    // scheduled. Resolve those writes before either plan selects its edges.
+    let ref_ports::RefPortAnalysis {
+        targets: ref_port_targets,
+        same_instance_aliased,
+        same_instance_alias_groups,
+        same_instance_alias_partitions,
+    } = analyze_refs(&design, &mut foreign_writes, &mut foreign_references)?;
     // Direct binding consumes only the specialized analyses. If every
     // reachable specialization is present, subsequent port diagnostics
     // also use those analyses. Release the source trees before flattening
@@ -1323,6 +1331,7 @@ fn schedule_sources_collecting(
             references: &references,
             virtual_references: &virtual_references,
             foreign_writes: &foreign_writes,
+            alias_partitions: &same_instance_alias_partitions,
             virtual_instances: virtual_instances.as_ref(),
             site_homes: &site_homes,
             four_state,
@@ -1364,13 +1373,6 @@ fn schedule_sources_collecting(
                 &forced,
             )?;
         }
-        if plan
-            .variables
-            .iter()
-            .any(|v| v.var_kind == VariableKind::Ref)
-        {
-            analyze_refs(&design, &mut foreign_writes, &mut foreign_references)?;
-        }
         plan.hidden_root = hidden_root;
         if hidden_root {
             for site in &mut plan.sites {
@@ -1405,12 +1407,6 @@ fn schedule_sources_collecting(
     // A failed direct binding still needs the port and driver diagnostics.
     // In containers, discovering the CPU quota can require walking cgroups.
     let parallel = &options.unwrap_or_else(parallel);
-    let ref_ports::RefPortAnalysis {
-        targets: ref_port_targets,
-        same_instance_aliased,
-        same_instance_alias_groups,
-        same_instance_alias_partitions,
-    } = analyze_refs(&design, &mut foreign_writes, &mut foreign_references)?;
     drop(forced_discovery);
     drop(elaborated);
     checkpoint!("hierarchy");

@@ -79,6 +79,7 @@ pub(super) fn lower_flat(
         SharedAlways::default(),
         &HashMap::default(),
         &[],
+        &[],
         ff::shared_tasks(module).dump_ports,
         None,
         &HashMap::default(),
@@ -100,6 +101,7 @@ pub(super) fn lower_with(
     allow_inferred_latches: bool,
     shared: SharedAlways<'_>,
     foreign_writes: &HashMap<String, hierarchy::ForeignWrites>,
+    alias_partitions: &[ref_ports::AliasPartition],
     shared_properties: &[u32],
     dump_ports: bool,
     nets: Option<&NetModule<ModuleId>>,
@@ -231,10 +233,29 @@ pub(super) fn lower_with(
     // baseline before time-zero initial blocks can change a child input.
     let rtl = mode == Interpretation::Rtl;
     let forces = forces::collect(&declarations.variables)?;
+    // Resolve ref formals to declaration slots once. Keep the distinct
+    // bindings of each specialization, including unaliased instances.
+    let aliases: Vec<stateful::Aliases> = alias_partitions
+        .iter()
+        .map(|groups| {
+            groups
+                .iter()
+                .map(|group| {
+                    group
+                        .iter()
+                        .filter_map(|name| declarations.name_to_id.get(name))
+                        .map(|id| id.0 as usize)
+                        .collect::<Vec<_>>()
+                })
+                .filter(|g| g.len() > 1)
+                .collect()
+        })
+        .collect();
     // A partial procedural driver retains the forced value after release
     // until its next activation, including its first time-zero activation.
     let mut holders = HashSet::default();
-    if !rtl && forces.values().any(Force::needs_activation) {
+    let mut activation_checks = HashMap::default();
+    if !rtl && (forces.values().any(Force::needs_activation) || !aliases.is_empty()) {
         let tables = procedural::ModuleTables::new(module, SharedAlways::default());
         let pm = procedural::ProcModule::new(
             module,
@@ -247,15 +268,39 @@ pub(super) fn lower_with(
             &mut warnings,
         );
         for p in module.comb_processes() {
-            if matches!(
+            if !matches!(
                 p.kind(),
                 CombProcessKind::AlwaysComb | CombProcessKind::AlwaysLatch
-            ) && pm.written_names(p.body()).iter().any(|name| {
-                pm.id(name)
-                    .and_then(|i| forces.get(&(i.0 as usize)))
-                    .is_some_and(Force::needs_activation)
-            }) {
+            ) {
+                continue;
+            }
+            let written: HashSet<_> = pm
+                .written_names(p.body())
+                .iter()
+                .filter_map(|name| pm.id(name))
+                .map(|id| id.0 as usize)
+                .collect();
+            if written
+                .iter()
+                .any(|i| forces.get(i).is_some_and(Force::needs_activation))
+            {
                 holders.insert(p.process_id());
+            } else if !aliases.is_empty() {
+                // A read through another formal can see this procedure's
+                // own previous value. Sample it once per input event, even
+                // when the other instance writes a disjoint slice.
+                let reads = pm.comb_reads(p);
+                if aliases.iter().flatten().any(|group| {
+                    group.iter().any(|i| written.contains(i))
+                        && group.iter().any(|i| {
+                            !written.contains(i) && reads.iter().any(|r| r.id.0 as usize == *i)
+                        })
+                }) {
+                    if p.kind() == CombProcessKind::AlwaysComb {
+                        activation_checks.insert(p.process_id(), (p.site().cloned(), written));
+                    }
+                    holders.insert(p.process_id());
+                }
             }
         }
     }
@@ -948,14 +993,18 @@ pub(super) fn lower_with(
             )?;
             stmt = stateful::observed_comb(&mut context, &mut plan, process, body)?;
         }
-        if inferred(process) && stmt.retains(&plan.variables) {
+        if inferred(process) && stateful::retains(&stmt, &plan.variables, &aliases) {
             warnings.push((
                 crate::FrontendWarningKind::InferredLatch,
                 process.site().cloned(),
             ));
             let mut inputs = sensitivity.get_mut(&process.creation_order())?.pop()?;
             stmt.visit(&mut |_| {}, &mut |v| inputs.retain(|&(i, _, _)| i != v));
-            if let Some(parts) = stateful::partition(&stmt) {
+            // A single process may assign several aliases. Preserve its
+            // source order when another instance still needs a latch.
+            if !stateful::writes_aliases(&stmt, &aliases)
+                && let Some(parts) = stateful::partition(&stmt)
+            {
                 for part in parts {
                     let mut reads = HashSet::default();
                     part.visit(
@@ -1052,6 +1101,35 @@ pub(super) fn lower_with(
         );
     }
     super::direct_process::lower(module, &mut plan, &mut context, wildcard_waits, rtl)?;
+    // Moving an always_comb into the active queue must preserve its
+    // diagnostics. Check the emitted body once per distinct port binding.
+    if !activation_checks.is_empty() {
+        for process in &plan.processes {
+            let Some((site, mut targets)) = process.sv_index.and_then(|i| {
+                activation_checks.remove(&module.initial_processes()[i].process_id())
+            }) else {
+                continue;
+            };
+            targets.retain(|&id| {
+                context
+                    .variables
+                    .get(&SourceVarId(id as u32))
+                    .is_some_and(|v| !v.hidden)
+            });
+            if aliases.iter().any(|groups| {
+                let slots = stateful::bound_slots(plan.variables.len(), groups);
+                process.activation_retains(&plan.variables, &slots, &targets)
+            }) {
+                if !allow_inferred_latches {
+                    context.diagnostic.error = Some(sv::AnalyzerError::Unsupported(
+                        "latch inference inside always_comb".into(),
+                    ));
+                    return None;
+                }
+                warnings.push((crate::FrontendWarningKind::InferredLatch, site));
+            }
+        }
+    }
     plan.sites = std::mem::take(&mut context.sites);
     plan.report_homes.append(&mut context.report_homes);
     let first_connection = plan.comb.len();
@@ -2114,7 +2192,7 @@ impl<'module> Context<'module> {
                     && *kind == sv::ir::CaseKind::Exact;
                 let conditions = self.case_conditions(*kind, selector, items, fold, Some)?;
                 let guaranteed = fold
-                    .then(|| self.guaranteed_match(&conditions, previous))
+                    .then(|| self.guaranteed_match(&conditions, None, previous))
                     .flatten();
                 for (index, (item, condition)) in items.iter().zip(conditions).enumerate().rev() {
                     let body = self.body(&item.body, driver)?;
