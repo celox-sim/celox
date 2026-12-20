@@ -782,8 +782,20 @@ add = ["interpreter"]
 [sv.cases."fork_control::function_join_none_retains_child_only_class_handle"]
 add = ["interpreter"]
 
+[sv.cases."fork_control::process_self_suspend_and_await"]
+add = ["tiered"]
+
+[sv.cases."fork_control::process_suspend_and_resume_waits"]
+add = ["tiered"]
+
+[sv.cases."latch::same_activation_change_return"]
+add = ["tiered"]
+
 [sv.cases."procedural::disable_block_after_wait_fork"]
 add = ["native-image", "interpreter"]
+
+[sv.cases."procedural::disable_block_in_concurrent_task"]
+add = ["tiered"]
 
 [sv.cases."procedural::disable_block_with_fork_controls"]
 add = ["native-image", "interpreter"]
@@ -796,6 +808,15 @@ add = ["native-image", "interpreter"]
 
 [sv.cases."procedural::disable_prefix_named_block"]
 add = ["native-image", "interpreter"]
+
+[sv.cases."program::exited_mailbox_getters_leave_nothing_to_their_reused_activation"]
+add = ["tiered"]
+
+[sv.cases."references::ref_element_select_past_the_element"]
+add = ["tiered"]
+
+[sv.cases."references::ref_elements_of_concurrent_task_activations"]
+add = ["tiered"]
 
 [sv.cases."scan::sscanf_string_format_expression"]
 add = ["native-image"]
@@ -817,6 +838,9 @@ add = ["native-image", "interpreter", "hotspot"]
 
 [sv.cases."string::character_nba_unknown_array_index"]
 add = ["native-image", "interpreter", "hotspot"]
+
+[sv.cases."string::fixed_array_subroutine_suspension"]
+add = ["tiered"]
 
 [sv.cases."string_format::sformatf_in_expressions"]
 add = ["native-image"]
@@ -842,6 +866,12 @@ omit = ["native-image"]
 [sv.cases."timing::edge_nonblocking_updates_keep_later_writes_of_other_bits"]
 omit = ["native-image"]
 
+[sv.cases."timing::iff_conditions_read_automatic_task_arguments"]
+add = ["tiered"]
+
+[sv.cases."timing::monitor_reports_changes_of_expression_arguments"]
+add = ["tiered"]
+
 [sv.cases."timing::process_dynamic_writes_preserve_xz"]
 omit = ["native-image"]
 
@@ -856,3 +886,6 @@ omit = ["native-image"]
 
 [sv.cases."timing::static_function_storage_is_shared_between_processes"]
 omit = ["native-image"]
+
+[sv.cases."virtual_interfaces::class_property_member_pulse_within_one_step_is_an_occurrence"]
+add = ["tiered"]

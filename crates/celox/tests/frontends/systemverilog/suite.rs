@@ -16,11 +16,20 @@ const UNIT: u64 = 1000;
 /// simulation time units.
 const FINISH_STRETCH: u64 = 1 << 20;
 
+/// A deterministic boundary for testing the asynchronous scheduler.
+/// No signal handle is cached by this adapter across a run operation.
+struct Promotion<B: SimBackend> {
+    after: u64,
+    slots: u64,
+    apply: fn(&mut Simulation<B>, u64) -> Result<()>,
+}
+
 /// A timed case: the design's own processes and clocks run in a
 /// [`Simulation`]. A host write is settled at the current time by the next
 /// run operation, read, eval or output collection.
 struct TimedBackend<B: SimBackend> {
     sim: Simulation<B>,
+    promotion: Option<Promotion<B>>,
     /// Runtime events not yet taken as output.
     events: Vec<RuntimeEvent>,
     finished: bool,
@@ -30,6 +39,7 @@ impl<B: SimBackend> TimedBackend<B> {
     fn new(sim: Simulation<B>) -> Self {
         Self {
             sim,
+            promotion: None,
             events: Vec::new(),
             finished: false,
         }
@@ -42,6 +52,40 @@ impl<B: SimBackend> TimedBackend<B> {
             .map(|i| (i.name.as_str(), i.index.unwrap_or(0)))
             .collect();
         self.sim.child_signal(&instances, &path.name)
+    }
+
+    fn advance(&mut self, time: u64) -> Result<()> {
+        // Only count timestamps that have pending work. Settling a host
+        // write can schedule a later event, so bound each run by the
+        // current timestamp even when the next event is not yet known.
+        while self.promotion.is_some()
+            && let Some(at) = self.sim.next_event_time().filter(|&at| at <= time)
+        {
+            self.sim.run_until(at)?;
+            self.capture_events()?;
+            if self.finished {
+                return Ok(());
+            }
+            let promotion = self.promotion.as_mut().unwrap();
+            promotion.slots += 1;
+            if promotion.slots == promotion.after {
+                let before = (self.sim.time(), self.sim.next_event_time());
+                (promotion.apply)(&mut self.sim, promotion.slots)?;
+                let after = (self.sim.time(), self.sim.next_event_time());
+                if before != after {
+                    return Err(format!(
+                        "scheduler changed time or next event from {before:?} to {after:?}"
+                    )
+                    .into());
+                }
+                self.promotion = None;
+            }
+            if at == time {
+                return Ok(());
+            }
+        }
+        self.sim.run_until(time)?;
+        self.capture_events()
     }
 
     /// Collect the design's runtime events; a failed assertion fails the
@@ -74,10 +118,11 @@ impl<B: SimBackend> TimedBackend<B> {
     /// the reference simulators do before a read, then capture events.
     fn settled(&mut self, operation: &str) -> Result<()> {
         let finished = self.finished;
-        if !finished {
-            self.sim.run_until(self.sim.time())?;
+        if finished {
+            self.capture_events()?;
+        } else {
+            self.advance(self.sim.time())?;
         }
-        self.capture_events()?;
         if !finished && self.finished {
             return Err(format!("the design finished during {operation}").into());
         }
@@ -93,6 +138,59 @@ impl<B: SimBackend> TimedBackend<B> {
         }
         Ok(())
     }
+}
+
+#[test]
+fn idle_observations_do_not_advance_the_promotion_boundary() {
+    let source = "module Top; initial begin #10 $display(1); #10 $finish; end endmodule";
+    let sim = Simulation::from_sv_sources(vec![(source, std::path::Path::new("idle.sv"))], "Top")
+        .build_interpreter()
+        .unwrap();
+    let mut timed = TimedBackend::new(sim);
+    timed.advance(0).unwrap();
+    assert_eq!(timed.sim.next_event_time(), Some(10 * UNIT));
+    timed.promotion = Some(Promotion {
+        after: 1,
+        slots: 0,
+        apply: |sim, slots| {
+            assert_eq!(slots, 1);
+            assert_eq!(sim.time(), 10 * UNIT);
+            Ok(())
+        },
+    });
+    timed.advance(0).unwrap();
+    timed.advance(4 * UNIT).unwrap();
+    timed.advance(4 * UNIT).unwrap();
+    assert!(timed.promotion.is_some());
+    timed.advance(10 * UNIT).unwrap();
+    assert!(timed.promotion.is_none());
+}
+
+#[test]
+fn a_host_write_cannot_advance_past_the_requested_time() {
+    let source = "module Top(input bit a, output wire y); assign #3 y = a; endmodule";
+    let sim = Simulation::from_sv_sources(vec![(source, std::path::Path::new("delay.sv"))], "Top")
+        .build_interpreter()
+        .unwrap();
+    let mut timed = TimedBackend::new(sim);
+    timed.advance(4 * UNIT).unwrap();
+    timed.promotion = Some(Promotion {
+        after: 1,
+        slots: 0,
+        apply: |sim, _| {
+            assert_eq!(sim.time(), 4 * UNIT);
+            assert_eq!(sim.next_event_time(), Some(7 * UNIT));
+            Ok(())
+        },
+    });
+    let a = timed.sim.signal("a");
+    timed.sim.modify(|io| io.set_wide(a, 1u8.into())).unwrap();
+    timed.advance(6 * UNIT).unwrap();
+    assert!(timed.promotion.is_none());
+    assert_eq!(timed.sim.time(), 6 * UNIT);
+    assert_eq!(timed.sim.get(timed.sim.signal("y")), 0u8.into());
+    timed.advance(8 * UNIT).unwrap();
+    assert_eq!(timed.sim.get(timed.sim.signal("y")), 1u8.into());
 }
 
 /// In differential mode, a case either checked its steps against the shadow
@@ -182,8 +280,7 @@ impl<B: SimBackend> Backend for TimedBackend<B> {
         if time < now {
             return Err(format!("run_until {time}: the simulation is already at {now}").into());
         }
-        self.sim.run_until(time * UNIT)?;
-        self.capture_events()?;
+        self.advance(time * UNIT)?;
         if self.finished {
             return Err(format!(
                 "run_until {time}: the design finished the simulation at {}",
@@ -204,8 +301,7 @@ impl<B: SimBackend> Backend for TimedBackend<B> {
             let Some(next) = self.sim.next_event_time() else {
                 break;
             };
-            self.sim.run_until(next.saturating_add(FINISH_STRETCH))?;
-            self.capture_events()?;
+            self.advance(next.saturating_add(FINISH_STRETCH))?;
         }
         if !self.finished {
             return Err(
@@ -300,6 +396,33 @@ pub fn backends() -> Vec<&'static str> {
 }
 
 pub fn build(design: &Design, backend: &str) -> Result<Box<dyn Backend>> {
+    build_with_scheduler(design, backend, scheduler_mode())
+}
+
+#[cfg(hotspot_jit)]
+#[test]
+fn tiered_scheduler_checks_run_the_timed_design() {
+    let mut design = Design::new(
+        r#"module Top; initial begin #2 $display("done"); #1 $finish; end endmodule"#,
+        "Top",
+    );
+    design.timed = true;
+    for mode in [
+        SchedulerMode::Reference,
+        SchedulerMode::Differential,
+        SchedulerMode::DifferentialRuns,
+    ] {
+        let mut sim = build_with_scheduler(&design, "tiered", mode).unwrap();
+        sim.run_to_finish().unwrap();
+        assert_eq!(sim.take_output().unwrap(), b"done\n", "{mode:?}");
+    }
+}
+
+fn build_with_scheduler(
+    design: &Design,
+    backend: &str,
+    scheduler: SchedulerMode,
+) -> Result<Box<dyn Backend>> {
     celox_test_suite::validate_timed_design(design)?;
     let sources = design
         .sources
@@ -309,7 +432,7 @@ pub fn build(design: &Design, backend: &str) -> Result<Box<dyn Backend>> {
     if design.timed {
         let builder = design.parameters.iter().fold(
             Simulation::from_sv_sources(sources, &design.top)
-                .scheduler_mode(scheduler_mode())
+                .scheduler_mode(scheduler)
                 .four_state(design.four_state)
                 .allow_inferred_latches(design.allow_inferred_latches)
                 // The runner is an application boundary for diagnostics
@@ -323,6 +446,40 @@ pub fn build(design: &Design, backend: &str) -> Result<Box<dyn Backend>> {
                 all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
             ))]
             "hotspot" => Box::new(TimedBackend::new(builder.hotspot_jit(true).build_tiered()?)),
+            // Preserve reference and differential loops, as well as
+            // instrumentation that requires a scheduled program.
+            #[cfg(hotspot_jit)]
+            "tiered" if scheduler == SchedulerMode::Compiled && builder.stages_native_run() => {
+                let mut sim = builder.build_tiered_run()?;
+                sim.prepare_native_run()?;
+                tracing::debug!(target: "celox::interpreter", "native scheduler prepared");
+                let mut timed = TimedBackend::new(sim);
+                // This setting is scoped to the test executable.
+                #[allow(clippy::disallowed_methods)]
+                let after = std::env::var("CELOX_VTEST_NATIVE_AFTER")
+                    .ok()
+                    .map(|s| s.parse::<std::num::NonZeroU64>())
+                    .transpose()?
+                    .map_or(1, std::num::NonZeroU64::get);
+                timed.promotion = Some(Promotion {
+                    after,
+                    slots: 0,
+                    apply: |sim, slots| {
+                        tracing::debug!(target: "celox::interpreter", slots, "native scheduler requested");
+                        sim.native_run_budget(slots, &mut [])
+                            .map_err(|error| error.to_string())?;
+                        if let Some((at, _, _)) = sim.native_run_timing()
+                            && at == slots
+                        {
+                            tracing::debug!(target: "celox::interpreter", slots, "native scheduler installed");
+                            return Ok(());
+                        }
+                        let (status, error) = sim.native_run_status();
+                        Err(format!("expected the native scheduler at slot {slots}, got {status:?}: {error:?}").into())
+                    },
+                });
+                Box::new(timed)
+            }
             "tiered" => Box::new(TimedBackend::new(builder.build_tiered()?)),
             "interpreter" => Box::new(TimedBackend::new(builder.build_interpreter()?)),
             "native" => Box::new(TimedBackend::new(builder.build_native()?)),
@@ -334,7 +491,7 @@ pub fn build(design: &Design, backend: &str) -> Result<Box<dyn Backend>> {
                     celox::NativeProgramImage::from_container_bytes(&image.to_container_bytes()?)?;
                 Box::new(TimedBackend::new(
                     Simulation::from_sv_sources(Vec::new(), &design.top)
-                        .scheduler_mode(scheduler_mode())
+                        .scheduler_mode(scheduler)
                         .build_native_from_image(image)?,
                 ))
             }
