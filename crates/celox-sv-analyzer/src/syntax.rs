@@ -352,10 +352,7 @@ mod tests {
 
     #[test]
     fn specify_timing_items_retain_their_unsupported_diagnostic() {
-        for timing in [
-            "if (clk) (posedge a => (y : a)) = D;",
-            "$setup(a, posedge clk, D);",
-        ] {
+        for timing in ["pulsestyle_onevent y;", "$setup(a, posedge clk, D);"] {
             let code = format!(
                 "module M(input a, clk, output y); assign y=a; specify specparam D=1; {timing} endspecify endmodule"
             );
