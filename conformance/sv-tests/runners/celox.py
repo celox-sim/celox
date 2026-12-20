@@ -5,6 +5,7 @@ The official runner supplies metadata, timeouts and result judgement.
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -37,9 +38,44 @@ def known_missing_include(path, params):
     return revision == issues["revision"]
 
 
-def prepare_ivtest_runtime(tmp_dir):
+def ivtest_sdf_corner(root, params):
+    """Recover the original -T option dropped by generators/ivtest."""
+    case = Path(os.environ.get("CELOX_SV_TESTS_CASE", ""))
+    if case.parent != Path("generated/ivtest"):
+        return None
+    if case.name != params["name"] + ".sv" or len(params["files"]) != 1:
+        raise ValueError(f"unexpected ivtest metadata for {case}")
+    source = Path(params["files"][0]).relative_to(root)
+    # The generator names a case <list>_<sanitized source stem>_iv.
+    # Only the list field supplies a corner, never the name or HDL.
+    suffix = "_" + re.sub(r"\W", "", source.stem) + "_iv"
+    if not case.stem.endswith(suffix):
+        raise ValueError(f"ivtest metadata disagrees with source for {case}")
+    listing = root / (case.stem.removesuffix(suffix) + ".list")
+    corners = set()
+    with listing.open() as lines:
+        for raw in lines:
+            line = raw.partition("#")[0]
+            # Match the generator's exclusions for continuations and NI rows.
+            if line.endswith("\\\n"):
+                next(lines, None)
+                continue
+            fields = line.split()
+            if len(fields) < 3 or fields[0] != source.stem or fields[1].startswith("NI"):
+                continue
+            if Path(fields[2]) / (fields[0] + ".v") != source:
+                continue
+            flags = fields[1].split(",")[1:]
+            corners.update({flag[2:] for flag in flags if flag in ("-Tmin", "-Ttyp", "-Tmax")} or {None})
+    # Identical duplicates occur in the pinned lists. Missing or contradictory
+    # records are infrastructure errors, including for negative cases.
+    if len(corners) != 1:
+        raise ValueError(f"missing or conflicting ivtest records for {source} in {listing}")
+    return corners.pop()
+
+
+def prepare_ivtest_runtime(root, tmp_dir):
     """Reproduce ivtest's relative data and output paths in the case's own cwd."""
-    root = Path(os.environ["THIRD_PARTY_DIR"]) / "tools/icarus/ivtest"
     for name in ("work", "log"):
         (tmp_dir / name).mkdir()
     # These directories hold the memory images, text/binary inputs and delay
@@ -79,7 +115,11 @@ class celox(BaseRunner):
         ]
         if params["mode"] == "simulation":
             if params.get("results_group") == "imported" and "ivtest" in params["tags"].split():
-                prepare_ivtest_runtime(Path(tmp_dir))
+                ivtest = Path(os.environ["THIRD_PARTY_DIR"]) / "tools/icarus/ivtest"
+                corner = ivtest_sdf_corner(ivtest, params)
+                if corner:
+                    self.cmd += ["--sdf-corner", corner]
+                prepare_ivtest_runtime(ivtest, Path(tmp_dir))
             for variant in params["simvariants"]:
                 self.cmd += ["--simvariant", variant]
         if params["top_module"]:
