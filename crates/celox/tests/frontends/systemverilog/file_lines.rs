@@ -1,6 +1,7 @@
 use super::*;
 
 sv_backends! {
+    @direct
     fn fgets_line_boundaries_eof_and_aliases(sim) {
         @setup {
             let directory=tempfile::tempdir().unwrap();
@@ -127,10 +128,7 @@ sv_backends! {
         sim.run_until(0).unwrap();
         assert_eq!(sim.get(sim.signal("ok")),BigUint::from(1u8));
     }
-}
 
-sv_backends! {
-    @direct
     fn fgets_captures_selected_string_once_before_descriptor_effects(sim) {
         @setup {
             let directory=tempfile::tempdir().unwrap();
