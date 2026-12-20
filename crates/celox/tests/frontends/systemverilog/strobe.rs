@@ -1,6 +1,18 @@
 use crate::*;
 
 sv_backends! {
+    fn level_list_strobe_runs_in_postponed(sim) {
+        @setup { let source=r#"module Top;
+            timeunit 1ps; timeprecision 1ps;
+            bit a, b;
+            always @(a or b) $strobe("late=%b%b", a, b);
+            initial begin #1 a = 1; b <= 1; #1; end
+        endmodule"#; }
+        @build celox::Simulation::from_sv_sources(vec![(source,Path::new("strobe_list.sv"))],"Top").four_state(true);
+        sim.run_until(2).unwrap();
+        assert_eq!(sim.drain_runtime_events(),vec![celox::RuntimeEvent::Display { message:b"late=11".to_vec() }; 2]);
+    }
+
     fn strobe_observes_zero_delay_nba_and_sampled_values(sim) {
         @setup { let source=r#"module Top;
             timeunit 1ps; timeprecision 1ps;

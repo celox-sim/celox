@@ -326,6 +326,14 @@ impl Ff<'_, '_> {
         Ok(())
     }
 
+    /// A module signal or a static task formal has one address for all
+    /// callers. Count its changes at the store: a second copy-in can undo
+    /// the first before continuous event expressions settle (9.4.2).
+    fn shared_event_operand(&self, id: SourceVarId) -> bool {
+        !self.m.is_hidden(id)
+            || (self.m.var(id).array_dims.is_empty() && self.is_static_task_formal(id))
+    }
+
     /// The counter terms of `items`, their `iff` gates, and the samples the
     /// process takes of their expressions before it suspends.
     pub(super) fn event_terms(
@@ -342,7 +350,7 @@ impl Ff<'_, '_> {
             let id = match &expr {
                 sv::ir::Expr::Ident(name) => match self.m.id(name) {
                     Some(id)
-                        if !self.m.is_hidden(id)
+                        if self.shared_event_operand(id)
                             || (self.activation.forked
                                 && self.activation.frame_locals.contains(&id)) =>
                     {
@@ -376,8 +384,8 @@ impl Ff<'_, '_> {
                         // operands are read at each process assignment boundary.
                         counters: (variable
                             && gate_variable
-                            && !self.m.is_hidden(id)
-                            && !self.m.is_hidden(signal))
+                            && self.shared_event_operand(id)
+                            && self.shared_event_operand(signal))
                         .then(|| self.gate_counters()),
                     }
                 }));
@@ -445,7 +453,7 @@ impl Ff<'_, '_> {
         let iff = self.propagate(iff);
         if let sv::ir::Expr::Ident(name) = &iff
             && let Some(id) = self.m.id(name)
-            && (!self.m.is_hidden(id)
+            && (self.shared_event_operand(id)
                 || self.activation.forked && self.activation.frame_locals.contains(&id))
             && self.m.var(id).width == 1
             && self.m.var(id).float.is_none()
@@ -536,13 +544,10 @@ impl Ff<'_, '_> {
         {
             return self.activation_event_expression(expr, width, signed, float, false);
         }
-        // Another call can copy a new argument into a static formal while
-        // the process waits, which a copy taken now would not see.
-        if locals.iter().any(|&(_, id)| self.is_static_task_formal(id)) {
-            return Err(unsupported(
-                "event expression reading a static task argument",
-            ));
-        }
+        // A static task formal is shared storage (6.21). A concurrent
+        // call can change it while this caller waits. Keep its live name
+        // in the continuous expression and sample only private operands.
+        locals.retain(|&(_, id)| !self.is_static_task_formal(id));
         let index = self.m.next_event_index();
         let (event, event_name) = self.m.event_variable(
             index,

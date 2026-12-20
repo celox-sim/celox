@@ -6,6 +6,37 @@
 use num_bigint::BigUint;
 
 #[test]
+fn level_lists_share_an_ordinary_procedural_target() {
+    let source = r#"
+        module Top(output bit value);
+            timeunit 1ps / 1ps;
+            bit a, b, c;
+            always @(a) value = 0;
+            always @(b or c) value = 1;
+            initial begin #1 a = 1; #1 b = 1; #1 a = 0; #1 c = 1; end
+        endmodule
+    "#;
+    for four_state in [false, true] {
+        let mut sim = celox::Simulation::from_sv_sources(
+            vec![(source, std::path::Path::new("level_lists.sv"))],
+            "Top",
+        )
+        .four_state(four_state)
+        .build()
+        .unwrap();
+        let value = sim.signal("value");
+        for (tick, expected) in [(1, 0u8), (2, 1), (3, 0), (4, 1)] {
+            sim.run_until(tick).unwrap();
+            assert_eq!(
+                sim.get(value),
+                BigUint::from(expected),
+                "{tick}, four_state={four_state}"
+            );
+        }
+    }
+}
+
+#[test]
 fn timed_task_activations_survive_each_optimization_level() {
     let source = r#"
         module Top(output int a, b);
@@ -273,6 +304,42 @@ fn event_expression_variables_are_hidden_state() {
 }
 
 #[test]
+fn static_task_event_tracks_both_the_signal_and_the_shared_argument() {
+    let source = r#"
+        module Top(output int indexed_at, changed_at);
+            timeunit 1ps / 1ps;
+            bit [1:0] ack;
+            bit flag;
+            task indexed(input bit p);
+                @(posedge ack[p]); indexed_at = $time;
+            endtask
+            task changed(input bit x);
+                if (!x) begin @(flag ^ x); changed_at = $time; end
+            endtask
+            initial indexed(1);
+            initial changed(0);
+            initial begin
+                #1 ack[0] = 1;
+                #1 changed(1);
+                #1 ack[1] = 1;
+            end
+        endmodule
+    "#;
+    for four_state in [false, true] {
+        let mut sim = celox::Simulation::from_sv_sources(
+            vec![(source, std::path::Path::new("static_event.sv"))],
+            "Top",
+        )
+        .four_state(four_state)
+        .build()
+        .unwrap();
+        sim.run_until(4).unwrap();
+        assert_eq!(sim.get(sim.signal("indexed_at")), BigUint::from(3u8));
+        assert_eq!(sim.get(sim.signal("changed_at")), BigUint::from(2u8));
+    }
+}
+
+#[test]
 fn event_expressions_with_effects_are_rejected() {
     for (event, construct) in [
         (
@@ -280,7 +347,6 @@ fn event_expressions_with_effects_are_rejected() {
             "impure call `count_up` in an event expression",
         ),
         ("$time", "impure call `$time` in an event expression"),
-        ("a ^ x", "event expression reading a static task argument"),
     ] {
         let source = format!(
             r#"
@@ -485,11 +551,6 @@ fn unimplemented_timing_features_are_rejected() {
         (
             "bit a; task t(input bit x); wait (a ^ x); endtask initial t(0);",
             "wait condition reading a static task argument",
-            88,
-        ),
-        (
-            "bit a; task t(input bit x); @(a ^ x); endtask initial t(0);",
-            "event expression reading a static task argument",
             88,
         ),
         (

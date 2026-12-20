@@ -366,9 +366,13 @@ pub(super) fn lower_with(
             &mut warnings,
         );
         let controls = if has_lists {
+            let required = required_level_processes(
+                module,
+                &ModuleDrivers::new(module, &constants, &parameters),
+            );
             for p in module.initial_processes().iter().filter(|p| select_list(p)) {
                 let (items, body) = p.level_sensitive()?;
-                if !pm.can_lower_level_list(items, body) {
+                if required.contains(&p.creation_order()) || !pm.can_lower_level_list(items, body) {
                     return None;
                 }
             }
@@ -1361,8 +1365,12 @@ impl<'module> Context<'module> {
         item: &sv::ir::EventItem,
         process: &celox_frontend_core::direct::Process,
     ) -> Option<()> {
-        self.check_wait_inputs(&item.expr, "event expression")?;
-        if let Some(gate) = &item.iff {
+        // Signal waits read the expression and its iff gate from live
+        // storage. Named events also capture handles, so keep their
+        // existing check for gates that another activation can change.
+        if ff::events::named_item(&item.expr).is_some()
+            && let Some(gate) = &item.iff
+        {
             self.check_wait_inputs(gate, "event expression")?;
         }
         if matches!(item.expr, SourceExpr::Ident(_)) || ff::events::named_item(&item.expr).is_some()
