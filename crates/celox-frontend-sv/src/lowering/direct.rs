@@ -691,7 +691,7 @@ pub(super) fn lower_with(
         interconnects: nets.map(|m| &m.interconnect_names),
         sampled,
         sampling,
-        armed: procedural::ModuleTables::armed_inputs(module),
+        armed: procedural::ModuleTables::shared_armed_inputs(module, shared),
         strings: declarations
             .variables
             .values()
