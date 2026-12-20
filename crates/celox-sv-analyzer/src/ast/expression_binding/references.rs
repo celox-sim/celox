@@ -104,22 +104,26 @@ pub(in crate::ast) fn check_actual(
                 indices += 1;
                 base = ungroup(*expression, native);
             }
-            let ExprKind::Name(variable) = &native.expression(base).kind else {
+            let variable = match &native.expression(base).kind {
+                ExprKind::Name(name) => Some(instances::normalize_identifier(&name.spelling)),
+                _ => None,
+            };
+            let property;
+            let array = if let Some(shape) = variable.as_ref().and_then(|v| dimensions.get(v)) {
+                shape
+            } else if let Some(shape) = property_shape(tree, session, base, native, dimensions)? {
+                property = shape;
+                &property
+            } else {
                 return Err(unsupported(format!(
                     "ref argument of `{name}` bound to a member or element of an expression"
-                )));
-            };
-            let variable = instances::normalize_identifier(&variable.spelling);
-            let Some(array) = dimensions.get(&variable) else {
-                return Err(unsupported(format!(
-                    "ref argument of `{name}` bound to an element of a class property"
                 )));
             };
             if array.unpacked.is_empty()
                 && let Some(container) = array.container()
                 && (matches!(
                     container.layout.kind,
-                    system_functions::ContainerKind::Queue { .. }
+                    system_functions::ContainerKind::Queue { .. } | system_functions::ContainerKind::Dynamic if container.fixed.is_none()
                 ) || container.fixed.is_some() && container.element.queue_layout().is_some())
                 && indices == 1
                 && !container.element.is_unpacked_struct_in(&session.types)
@@ -145,6 +149,11 @@ pub(in crate::ast) fn check_actual(
                         "a select of packed bits is not a variable (IEEE 1800-2023 13.5.2)",
                     ));
                 }
+                let Some(variable) = variable.filter(|v| dimensions.get(v).is_some()) else {
+                    return Err(unsupported(
+                        "ref argument bound to a fixed-size array class property element",
+                    ));
+                };
                 array_compatibility::selected_unpacked_shape(&variable, indices, dimensions)
                     .or_else(|| {
                         (indices == array.unpacked.len()).then(|| {

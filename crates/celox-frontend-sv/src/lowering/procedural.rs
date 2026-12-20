@@ -523,7 +523,9 @@ impl<'a> ProcModule<'a> {
                 continue;
             };
             if r#type.unpacked_ranges().is_empty()
-                && r#type.container().is_some_and(|ty| ty.contains_queue())
+                && r#type
+                    .container()
+                    .is_some_and(|ty| ty.contains_element_references())
             {
                 queue_events.insert(id);
             }

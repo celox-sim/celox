@@ -284,7 +284,7 @@ impl BodyBuilder<'_, '_, '_> {
             )?
             && array_compatibility::native_unpacked_shape(id, &self.tree, self.session, &self.dims)
                 .is_none()
-            && container.contains_queue()
+            && container.contains_element_references()
         {
             return Ok(classes::object_call(
                 system_functions::ObjectOp::ContainerValue,

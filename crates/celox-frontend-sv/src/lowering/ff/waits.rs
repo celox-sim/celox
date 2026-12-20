@@ -398,7 +398,7 @@ pub(crate) fn watched_properties(
                                     sv::ir::Expr::Call {callee: sv::ir::Callee::Object(op), ..}
                                     if matches!(op.as_ref(), sv::ir::ObjectOp::Container {
                                         op: sv::ir::ContainerOp::Get, layout
-                                    } if matches!(layout.kind, sv::ir::ContainerKind::Queue { .. }))
+                                    } if matches!(layout.kind, sv::ir::ContainerKind::Queue { .. } | sv::ir::ContainerKind::Dynamic))
                                 )
                             })
                         })

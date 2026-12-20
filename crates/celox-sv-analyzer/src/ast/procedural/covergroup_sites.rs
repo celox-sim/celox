@@ -730,12 +730,26 @@ pub(in crate::ast) fn check_site_actuals(
                 callee: Callee::Object(op),
                 ..
             } = actual
-                && matches!(&**op, system_functions::ObjectOp::Container { op: system_functions::ContainerOp::Get, layout }
-                    if matches!(layout.kind, system_functions::ContainerKind::Queue { .. }))
+                && let system_functions::ObjectOp::Container {
+                    op: system_functions::ContainerOp::Get,
+                    layout,
+                } = &**op
             {
-                return Err(unsupported(
-                    "covergroup ref argument bound to a queue element (IEEE 1800-2023 7.10.3, 19.3)",
-                ));
+                // A covergroup must retain the element selected at construction
+                // until a later sample, even if its container has changed.
+                match layout.kind {
+                    system_functions::ContainerKind::Dynamic => {
+                        return Err(unsupported(
+                            "covergroup ref argument bound to an element of a dynamic array (IEEE 1800-2023 7.5, 19.3)",
+                        ));
+                    }
+                    system_functions::ContainerKind::Queue { .. } => {
+                        return Err(unsupported(
+                            "covergroup ref argument bound to a queue element (IEEE 1800-2023 7.10.3, 19.3)",
+                        ));
+                    }
+                    _ => {}
+                }
             }
             if !fixed(actual) {
                 return Err(unsupported(
