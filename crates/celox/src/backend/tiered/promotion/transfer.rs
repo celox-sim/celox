@@ -13,6 +13,25 @@ pub(super) struct Direct {
     pub layout: Arc<MemoryLayout>,
 }
 
+impl Direct {
+    pub(super) fn address(
+        &self,
+        key: celox_frontend_core::SourceAddr,
+    ) -> Result<AbsoluteAddr, SimulatorError> {
+        self.projection
+            .aliases
+            .get(&key)
+            .copied()
+            .or_else(|| {
+                self.program
+                    .design
+                    .instance_variable(key.instance_id, key.var_id)
+                    .map(|v| v.address)
+            })
+            .ok_or_else(|| failure(&format!("missing direct declaration {key:?}")))
+    }
+}
+
 struct Kernel {
     // Process identity is unique, even when several edge loops use a
     // single waiter in the direct scheduler. Only the stop is shared.
@@ -51,7 +70,7 @@ impl Variables {
     }
 }
 
-pub(super) struct Transfer {
+pub(crate) struct Transfer {
     comb_initialized: Vec<SignalRef>,
     comb_inputs: Vec<(SignalRef, usize, SignalRef)>,
     pub(super) variables: Variables,
@@ -283,17 +302,7 @@ impl Transfer {
         let bind = |key: celox_frontend_core::SourceAddr,
                     address: &AbsoluteAddr|
          -> Result<(SignalRef, SignalRef), SimulatorError> {
-            let previous = map
-                .aliases
-                .get(&key)
-                .copied()
-                .or_else(|| {
-                    source
-                        .design
-                        .instance_variable(key.instance_id, key.var_id)
-                        .map(|v| v.address)
-                })
-                .ok_or_else(|| failure("missing direct declaration"))?;
+            let previous = direct.address(key)?;
             let src = signal(&direct.layout, &previous)?;
             let dst = signal(target_layout, address)?;
             if src.width != dst.width {
@@ -505,7 +514,10 @@ impl Kernel {
     }
 }
 
-fn signal(layout: &MemoryLayout, addr: &AbsoluteAddr) -> Result<SignalRef, SimulatorError> {
+pub(super) fn signal(
+    layout: &MemoryLayout,
+    addr: &AbsoluteAddr,
+) -> Result<SignalRef, SimulatorError> {
     let offset = *layout
         .offsets
         .get(addr)

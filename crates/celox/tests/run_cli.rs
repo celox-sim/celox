@@ -1469,6 +1469,35 @@ fn jit_strategy_defaults_and_overrides_reach_both_frontends() {
     all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
 ))]
 #[test]
+fn veryl_auto_starts_direct_with_the_native_scheduler_pending() {
+    // A short test ends before the compiler is requested, independent of
+    // host speed. Forced handoffs at individual ticks are tested in tiered.
+    let source = "#[test(Top)] module Top {
+        inst clk: $tb::clock_gen;
+        initial { clk.next(2); $finish(); }
+    }";
+    for (args, expected) in [
+        (vec!["--report"], "pending"),
+        (vec!["--report", "--jit", "auto"], "pending"),
+        (vec!["--report", "--jit", "direct"], "disabled"),
+    ] {
+        let output = run(&[("top.veryl", source)], &args);
+        assert!(output.status.success(), "{args:?} {output:?}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            text.lines()
+                .any(|line| line.starts_with("CELOX_TIERED_STATS ")
+                    && line.contains(&format!("tier=interpreter promotion={expected} "))),
+            "{args:?} {text}"
+        );
+    }
+}
+
+#[cfg(any(
+    all(target_arch = "x86_64", not(feature = "arm64-codegen")),
+    all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
+))]
+#[test]
 fn require_compiled_accepts_hotspot_execution_and_rejects_cold_runs() {
     let args = [
         "--report",

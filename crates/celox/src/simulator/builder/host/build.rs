@@ -554,7 +554,7 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
         defer_derived_edges: bool,
         native_image: bool,
         interpretation: Interpretation,
-        tier: Option<&mut dyn celox_frontend_sv::TieredCompilation>,
+        tier: Option<Staged<'_>>,
     ) -> Result<
         (
             Lowered<crate::ir::LaidOutProgram>,
@@ -1003,6 +1003,102 @@ impl<'a> SimulatorBuilder<'a, Simulator> {
                 s.elapsed()
             );
         }
+        Self::finish_tiered(
+            backend,
+            runtime,
+            warnings,
+            options,
+            vcd_path,
+            injected_components,
+        )
+    }
+
+    /// Standalone testbenches can rebind all handles at a slot boundary.
+    #[doc(hidden)]
+    pub fn build_tiered_testbench(
+        self,
+        automatic: bool,
+    ) -> Result<Option<crate::testbench::TieredTestbench>, SimulatorError> {
+        #[cfg(hotspot_jit)]
+        if automatic
+            && !self.sources.is_empty()
+            && self.sv_sources.is_empty()
+            && self.frontend_artifact.is_none()
+            && self.direct_execution(true)
+            && self.options.tier_promotion != crate::TierPromotion::Never
+        {
+            return self
+                .start_tiered_testbench()
+                .map(crate::testbench::TieredTestbench::new);
+        }
+        #[cfg(not(hotspot_jit))]
+        let _ = automatic;
+        self.build_tiered()
+            .map(crate::testbench::TieredTestbench::new)
+    }
+
+    #[cfg(hotspot_jit)]
+    fn start_tiered_testbench(
+        mut self,
+    ) -> Result<Simulator<crate::backend::TieredBackend>, SimulatorError> {
+        use crate::backend::{memory_layout::MemoryLayoutMode, tiered::promotion::veryl};
+        self.options.diagnostic_policy = self
+            .options
+            .diagnostic_policy
+            .clone()
+            .with_inferred_latches(self.options.allow_inferred_latches);
+        self.declare_unobserved_nets();
+        let options = self.options;
+        let top = self.top.to_owned();
+        let sources: Vec<_> = self
+            .sources
+            .into_iter()
+            .map(|(code, path)| (code.to_owned(), path.to_owned()))
+            .collect();
+        let path = self.vcd_path;
+        let waveform = path.clone();
+        let (backend, runtime, warnings) =
+            veryl::start(&options, path.is_some(), move |options, compiler| {
+                let refs = sources
+                    .iter()
+                    .map(|(s, p)| (s.as_str(), p.as_path()))
+                    .collect();
+                let mut builder = SimulatorBuilder::<Simulator>::from_sources(refs, &top);
+                builder.options = options;
+                builder.vcd_path = waveform;
+                builder.metadata = self.metadata;
+                builder.clock_type = self.clock_type;
+                builder.reset_type = self.reset_type;
+                builder.param_overrides = self.param_overrides;
+                builder.sv_param_literals = self.sv_param_literals;
+                let (program, warnings, options, _, _) = builder.lower_program(
+                    MemoryLayoutMode::ElementStrided,
+                    None,
+                    true,
+                    true,
+                    Interpretation::Rtl,
+                    Some(Staged::Veryl(compiler)),
+                )?;
+                Ok((program, warnings, options))
+            })?;
+        Self::finish_tiered(
+            backend,
+            runtime,
+            warnings,
+            options,
+            path,
+            self.injected_components,
+        )
+    }
+
+    fn finish_tiered(
+        backend: crate::backend::TieredBackend,
+        runtime: crate::ir::SharedRuntime,
+        warnings: Vec<CompilationWarning>,
+        options: SimulatorOptions,
+        vcd_path: Option<(PathBuf, crate::WaveformFormat)>,
+        injected_components: crate::InjectedComponents,
+    ) -> Result<Simulator<crate::backend::TieredBackend>, SimulatorError> {
         let mut sim = Simulator::with_shared_program(backend, runtime, warnings);
         sim.scheduled_tb_edges =
             sim.backend.is_direct() && options.scheduler != crate::SchedulerMode::Reference;

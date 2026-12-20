@@ -7,6 +7,8 @@ use celox_frontend_core::direct::{Lowered, Plan};
 use celox_frontend_sv::{ProcedureId, TierBindings, TieredCompilation};
 use celox_runtime::{ProcessEntry, ProcessStop};
 mod transfer;
+pub(crate) mod veryl;
+use crate::testbench_compile::staging;
 use transfer::{Direct, Transfer};
 
 type Run = Simulation<TieredBackend>;
@@ -27,6 +29,7 @@ struct Compiler {
     request: mpsc::Receiver<Direct>,
     source: Option<(Direct, Instant)>,
     bindings: Option<TierBindings>,
+    testbench: staging::Bindings,
 }
 
 impl TieredCompilation for Compiler {
@@ -36,18 +39,50 @@ impl TieredCompilation for Compiler {
         procedures: Vec<Option<ProcedureId>>,
         warnings: Vec<celox_frontend_sv::FrontendWarning>,
     ) -> bool {
-        if self
-            .initial
-            .send(Start {
-                plan,
-                procedures,
-                warnings: warnings
-                    .into_iter()
-                    .map(CompilationWarning::SystemVerilog)
-                    .collect(),
-            })
-            .is_err()
-        {
+        self.publish(Start {
+            plan,
+            procedures,
+            warnings: warnings
+                .into_iter()
+                .map(CompilationWarning::SystemVerilog)
+                .collect(),
+        })
+    }
+    fn bind(&mut self, bindings: TierBindings) {
+        self.bindings = Some(bindings);
+    }
+}
+
+impl staging::Compilation for Compiler {
+    fn start(
+        &mut self,
+        plan: Box<Plan>,
+        instances: Vec<celox_frontend_veryl::direct::InstanceBindings>,
+        warnings: Vec<CompilationWarning>,
+    ) -> bool {
+        if !self.publish(Start {
+            plan,
+            procedures: Vec::new(),
+            warnings,
+        }) {
+            return false;
+        }
+        let (source, _) = self.source.as_mut().unwrap();
+        self.testbench.instances = celox_frontend_veryl::direct::InstanceBindings::bind(
+            instances,
+            source.projection.testbench.drain(..),
+        );
+        true
+    }
+
+    fn bindings(&mut self) -> &mut staging::Bindings {
+        &mut self.testbench
+    }
+}
+
+impl Compiler {
+    fn publish(&mut self, start: Start) -> bool {
+        if self.initial.send(start).is_err() {
             return false;
         }
         self.source = self
@@ -57,30 +92,27 @@ impl TieredCompilation for Compiler {
             .map(|direct| (direct, Instant::now()));
         self.source.is_some()
     }
-    fn bind(&mut self, bindings: TierBindings) {
-        self.bindings = Some(bindings);
-    }
 }
 
-struct Image {
+struct Image<T = Transfer> {
     runtime: Arc<crate::ir::RuntimeProgram>,
     profile: DesignProfile,
     code: Arc<SharedNativeCode>,
-    transfer: Transfer,
+    transfer: T,
     compile: Duration,
     options: SimulatorOptions,
 }
 
-pub(crate) struct Worker {
+pub(crate) struct Worker<T = Transfer> {
     request: Option<mpsc::Sender<Direct>>,
-    compiler: Option<JoinHandle<Result<Option<Image>, SimulatorError>>>,
+    compiler: Option<JoinHandle<Result<Option<Image<T>>, SimulatorError>>>,
     cancel: CompileCancel,
     direct: Option<Direct>,
-    ready: Option<Image>,
+    ready: Option<Image<T>>,
     deferred: bool,
 }
 
-impl Drop for Worker {
+impl<T> Drop for Worker<T> {
     fn drop(&mut self) {
         self.cancel.cancel();
         self.request.take();
@@ -105,6 +137,47 @@ impl Worker {
         + Send
         + 'static,
     ) -> Result<Run, SimulatorError> {
+        let (mut backend, runtime, warnings, worker) = Self::start(
+            &options,
+            waveform.is_some(),
+            true,
+            move |options, compiler| lower(options, compiler),
+            |direct, program, compiler| {
+                let bindings = compiler
+                    .bindings
+                    .ok_or_else(|| failure("native compilation did not bind the direct layout"))?;
+                Transfer::link(direct, program, bindings)
+            },
+        )?;
+        backend.promotion = Promotion::Staging(worker);
+        SimulatorBuilder::<Simulation>::start_simulation(
+            backend,
+            crate::ir::SharedRuntime::Owned(runtime),
+            warnings,
+            &options,
+            waveform,
+            Default::default(),
+        )
+    }
+}
+
+type Published<T> = (
+    TieredBackend,
+    Arc<crate::ir::RuntimeProgram>,
+    Vec<CompilationWarning>,
+    Box<Worker<T>>,
+);
+
+impl<T: Send + 'static> Worker<T> {
+    fn start(
+        options: &SimulatorOptions,
+        trace: bool,
+        sv: bool,
+        lower: impl FnOnce(SimulatorOptions, &mut Compiler) -> Result<Lowering, SimulatorError>
+        + Send
+        + 'static,
+        link: fn(Direct, &LaidOutProgram, Compiler) -> Result<T, SimulatorError>,
+    ) -> Result<Published<T>, SimulatorError> {
         let (initial, receiver) = mpsc::channel();
         let (request, requested) = mpsc::channel();
         let cancel = CompileCancel::new();
@@ -118,21 +191,20 @@ impl Worker {
                     request: requested,
                     source: None,
                     bindings: None,
+                    testbench: Default::default(),
                 };
                 let (lowered, _, options) = lower(settings, &mut compiler)?;
                 let Lowered::Scheduled(program) = lowered else {
                     return Err(failure("staged lowering ended before scheduling"));
                 };
-                let bindings = compiler
-                    .bindings
-                    .ok_or_else(|| failure("native compilation did not bind the direct layout"))?;
                 if stop.is_cancelled() {
                     return Ok(None);
                 }
                 let (direct, started) = compiler
                     .source
+                    .take()
                     .ok_or_else(|| failure("missing published runtime"))?;
-                let transfer = Transfer::link(direct, &program, bindings)?;
+                let transfer = link(direct, &program, compiler)?;
                 let image = NativeBackend::compile_image_with_cancel(&program, &options, &stop)?;
                 // Safety: only the compiler in this process produces the image.
                 let code = unsafe { SharedNativeCode::from_image_with_dpi(image, &options.dpi)? };
@@ -170,18 +242,15 @@ impl Worker {
         };
         options.diagnostic_policy.apply(&mut warnings)?;
         let mut projection = crate::backend::interp::Projection::default();
-        let (interp, mut runtime) = InterpBackend::bind_direct(
-            *plan,
-            &options,
-            waveform.is_some(),
-            true,
-            Some(&mut projection),
-        )
-        .map_err(|error| error.with_warnings(std::mem::take(&mut warnings)))?;
-        crate::parser::set_sv_reflection_paths(&mut runtime.design);
+        let (interp, mut runtime) =
+            InterpBackend::bind_direct(*plan, options, trace, true, Some(&mut projection))
+                .map_err(|error| error.with_warnings(std::mem::take(&mut warnings)))?;
+        if sv {
+            crate::parser::set_sv_reflection_paths(&mut runtime.design);
+        }
         let runtime = Arc::new(runtime);
         let layout = interp.shared_layout();
-        let mut backend = TieredBackend::from_interpreter(interp, &options, runtime.clone());
+        let backend = TieredBackend::from_interpreter(interp, options, runtime.clone());
         tracing::debug!(target: "celox::interpreter", direct = true, "interpreter plan");
         worker.direct = Some(Direct {
             procedures,
@@ -189,15 +258,7 @@ impl Worker {
             program: runtime.clone(),
             layout,
         });
-        backend.promotion = Promotion::Staging(worker);
-        SimulatorBuilder::<Simulation>::start_simulation(
-            backend,
-            crate::ir::SharedRuntime::Owned(runtime),
-            warnings,
-            &options,
-            waveform,
-            Default::default(),
-        )
+        Ok((backend, runtime, warnings, worker))
     }
 
     fn request(&mut self) {
@@ -206,7 +267,7 @@ impl Worker {
         }
     }
 
-    fn take_image(&mut self) -> Result<Image, SimulatorError> {
+    fn take_image(&mut self) -> Result<Image<T>, SimulatorError> {
         match self.ready.take() {
             Some(image) => Ok(image),
             None => self
@@ -215,7 +276,7 @@ impl Worker {
         }
     }
 
-    fn join(&mut self) -> Result<Option<Image>, SimulatorError> {
+    fn join(&mut self) -> Result<Option<Image<T>>, SimulatorError> {
         self.compiler
             .take()
             .ok_or_else(|| failure("native compiler has already been joined"))?
@@ -280,7 +341,8 @@ impl Simulation<TieredBackend> {
         let image = worker.take_image()?;
         let compile = image.compile;
         let (mut next, transfer) = image.instantiate(self)?;
-        next.adopt_waveforms(self, &transfer.variables.bindings)
+        next.simulator
+            .adopt_waveforms(&mut self.simulator, &transfer.variables.bindings)
             .ok_or_else(|| failure("inconsistent waveform layout"))?;
         next.simulator.backend.promotion = Promotion::NativeRun {
             after_slots: 0,
@@ -358,9 +420,9 @@ impl Simulation<TieredBackend> {
     }
 }
 
-impl Image {
-    fn instantiate(self, old: &Run) -> Result<(Run, Transfer), SimulatorError> {
-        let native = NativeBackend::from_shared(self.code);
+impl<T> Image<T> {
+    fn backend(&self, prior: &TieredBackend) -> TieredBackend {
+        let native = NativeBackend::from_shared(self.code.clone());
         let events = native
             .id_to_event_slice()
             .iter()
@@ -369,7 +431,6 @@ impl Image {
                 id: event.id(),
             })
             .collect();
-        let prior = &old.simulator.backend;
         let mut backend = TieredBackend::direct_phase(
             Phase::Compiled(CompiledTier::Native(Box::new(native))),
             events,
@@ -386,6 +447,13 @@ impl Image {
         // The native host binds its own load bases. In particular, do not
         // apply time-zero declarations or reload any initial memory files.
         backend.heap_mut().clone_from(prior.heap());
+        backend
+    }
+}
+
+impl Image {
+    fn instantiate(self, old: &Run) -> Result<(Run, Transfer), SimulatorError> {
+        let backend = self.backend(&old.simulator.backend);
         let mut simulator = crate::Simulator::with_backend_and_program_for_simulation(
             backend,
             crate::ir::SharedRuntime::Owned(self.runtime),
@@ -446,7 +514,8 @@ impl Image {
         next.simulator
             .adopt_monitors(old.simulator.monitor_state(), &transfer.monitors)
             .ok_or_else(|| failure("invalid monitor registration"))?;
-        next.adopt_waveforms(old, &transfer.variables.bindings)
+        next.simulator
+            .adopt_waveforms(&mut old.simulator, &transfer.variables.bindings)
             .ok_or_else(|| failure("inconsistent waveform layout"))?;
         // All fallible work precedes the ownership transfer.
         handles.copy_from_slice(&relocated);
@@ -465,6 +534,21 @@ impl Image {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    impl TieredBackend {
+        pub(crate) fn assert_native_image(&self, expected: &[u8]) {
+            let Phase::Compiled(CompiledTier::Native(backend)) = &self.phase else {
+                panic!("expected the native backend");
+            };
+            let code = backend.shared_code();
+            assert!(!expected.is_empty());
+            assert_eq!(code.code_image().len(), expected.len());
+            assert!(
+                code.code_image() == expected,
+                "different native machine code"
+            );
+        }
+    }
 
     fn run(source: &str, four: bool) -> Run {
         Simulation::from_sv_sources(vec![(source, Path::new("switch.sv"))], "Top")
@@ -569,18 +653,9 @@ mod tests {
             compile(&mut sim);
             adopt(&mut sim);
 
-            let Phase::Compiled(CompiledTier::Native(backend)) = &sim.simulator.backend.phase
-            else {
-                panic!("expected the native backend");
-            };
-            let code = backend.shared_code();
-            let expected = native.program_image().code_image();
-            assert!(!expected.is_empty());
-            assert_eq!(code.code_image().len(), expected.len());
-            assert!(
-                code.code_image() == expected,
-                "different native code (four={four})"
-            );
+            sim.simulator
+                .backend
+                .assert_native_image(native.program_image().code_image());
             let mut reference = native.initialize().unwrap();
             let start = sim.time();
             let before = sim.scheduler_stats().compiled_slots;

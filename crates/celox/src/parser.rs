@@ -389,6 +389,7 @@ pub(crate) fn finalize_scheduled_rtl(
     testbench_random_seed: Option<u64>,
     component_libraries: Vec<celox_testbench::ComponentLibrary>,
     component_file_base: Option<std::path::PathBuf>,
+    bindings: Option<&mut crate::testbench_compile::staging::Bindings>,
 ) -> Result<crate::ir::OptimizedSir, ParserError> {
     let project_start = diagnostics.phase_timing.then(crate::timing::now);
     let projected = project_scheduled_rtl(
@@ -399,6 +400,7 @@ pub(crate) fn finalize_scheduled_rtl(
         testbench_random_seed,
         four_state,
         diagnostics,
+        bindings,
     );
     if let Some(start) = project_start {
         tracing::debug!("[phase-timing] project: {:?}", start.elapsed());
@@ -430,6 +432,7 @@ pub(crate) fn project_scheduled_rtl(
     testbench_random_seed: Option<u64>,
     four_state: bool,
     diagnostics: &crate::RuntimeDiagnostics,
+    mut bindings: Option<&mut crate::testbench_compile::staging::Bindings>,
 ) -> Result<(crate::ir::SirProgram, crate::ir::RuntimeProgram), ParserError> {
     apply_event_write_hints(
         &mut scheduled.scheduled,
@@ -450,6 +453,7 @@ pub(crate) fn project_scheduled_rtl(
             scheduled.scheduled.runtime_schema.runtime_event_sites.len(),
             testbench_source,
             testbench_random_seed,
+            bindings.as_deref_mut(),
         )?
     } else {
         None
@@ -461,12 +465,17 @@ pub(crate) fn project_scheduled_rtl(
     if let Some(testbench) = &mut testbench {
         crate::testbench_compile::lower_expressions(&mut sir, &mut runtime, testbench, four_state)
             .and_then(|()| {
-                testbench.fold_clock_waits();
+                // Staged kernels already folded waits at the shared Veryl
+                // boundary, before assigning their continuation identities.
+                if bindings.is_none() {
+                    testbench.fold_clock_waits();
+                }
                 crate::testbench_compile::lower_processes(
                     &mut sir,
                     &mut runtime,
                     testbench,
                     four_state,
+                    bindings,
                 )
             })
             .map_err(|error| ParserError::illegal_context("testbench SIR lowering", error, None))?;
@@ -610,6 +619,7 @@ pub fn parse(
     testbench_random_seed: Option<u64>,
     component_libraries: Vec<celox_testbench::ComponentLibrary>,
     component_file_base: Option<std::path::PathBuf>,
+    bindings: Option<&mut crate::testbench_compile::staging::Bindings>,
 ) -> Result<
     (
         crate::ir::OptimizedSir,
@@ -636,9 +646,21 @@ pub fn parse(
         }};
     }
 
-    let result = timed_phase!(
+    let (result, hierarchy) = timed_phase!(
         "parse_ir",
-        parse_ir_with_loop_provenance(ir, loop_provenance, config, top)
+        if let Some(b) = bindings.as_deref() {
+            celox_frontend_veryl::hierarchy::parse_bound_testbench(
+                ir,
+                loop_provenance,
+                config,
+                top,
+                &b.instances,
+            )
+            .map(|(source, hierarchy)| (source, Some(hierarchy)))
+        } else {
+            parse_ir_with_loop_provenance(ir, loop_provenance, config, top)
+                .map(|source| (source, None))
+        }
     )?;
     if let Some(t) = trace.as_deref_mut()
         && trace_opts.analyzer_ir
@@ -649,8 +671,9 @@ pub fn parse(
     let mut frontend_trace = celox_frontend_core::FrontendTrace::default();
     let scheduled = timed_phase!(
         "flatten",
-        celox_frontend_veryl::schedule_symbolic_rtl(
+        celox_frontend_veryl::schedule_with_hierarchy(
             result,
+            hierarchy,
             config,
             ignored_loops,
             true_loops,
@@ -685,6 +708,7 @@ pub fn parse(
         testbench_random_seed,
         component_libraries,
         component_file_base,
+        bindings,
     )?;
     Ok((program, dynamic_for_diagnostics))
 }
@@ -859,6 +883,7 @@ pub fn parse_sv(
         testbench_random_seed,
         component_libraries,
         component_file_base,
+        None,
     )?;
     set_sv_reflection_paths(&mut program.runtime.design);
     Ok(Some(Lowered::Scheduled(program)))
@@ -1255,6 +1280,7 @@ pub fn parse_with_external_hierarchy(
         testbench_random_seed,
         component_libraries,
         component_file_base,
+        None,
     )?;
     Ok((program, dynamic_for_diagnostics))
 }
