@@ -1,6 +1,7 @@
 use super::*;
 
 sv_backends! {
+    @direct
 
     fn packed_partial_reads_and_integer_descriptor_conversion(sim) {
         @setup {

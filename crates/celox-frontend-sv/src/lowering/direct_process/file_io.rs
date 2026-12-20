@@ -503,10 +503,14 @@ fn fread(
     args: &[Option<SourceExpr>],
 ) -> Option<Expr> {
     let dest = args.first()?.as_ref()?;
-    let SourceExpr::Ident(name) = dest else {
-        return None;
+    // Capture the selected address once, before descriptor side effects.
+    // Its value, including any unknown bits, is read after those effects.
+    let (data, write) = host::destination(plan, context, process, dest, None)?;
+    let (memory, left, right, bits) = match dest {
+        SourceExpr::Ident(name) => context.file_shape(name)?,
+        SourceExpr::Select { .. } => (false, 0, 0, data.width),
+        _ => return None,
     };
-    let (memory, left, right, bits) = context.file_shape(name)?;
     let mut inputs = Vec::new();
     for (i, arg) in args.iter().enumerate().skip(1) {
         let value = arg
@@ -530,10 +534,24 @@ fn fread(
         ValueKind::Bits,
     )?;
     plan.variables[result.id].metadata.is_4state = false;
-    let (data, write) = host::destination(plan, context, process, dest, None)?;
-    process
-        .actions
-        .push(Action::Assign(data.id, context.expr(dest, None)?));
+    let snapshot = match &write {
+        DirectStmt::Store(slot, offset, width, _) if *width == data.width => Expr {
+            width: *width,
+            signed: false,
+            op: Op::Slice(
+                Box::new(Expr {
+                    width: plan.variables[*slot].width,
+                    signed: false,
+                    op: Op::Read(*slot),
+                }),
+                Box::new(offset.clone()),
+            ),
+        },
+        // Whole variables and constant selects clipped to the declaration
+        // have no run-time address to capture.
+        _ => context.expr(dest, None)?,
+    };
+    process.actions.push(Action::Assign(data.id, snapshot));
     let supplied = |i: usize| u8::from(args.get(i).is_some_and(Option::is_some)).to_string();
     host::call(
         process,
