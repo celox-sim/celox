@@ -121,179 +121,170 @@ pub(super) fn node_reads_only_covered_ranges<Addr: Clone + Eq + Hash>(
     true
 }
 
-pub(super) fn collect_node_input_deps<Addr: Clone + Eq + Hash + Debug + Copy + Display>(
-    node: crate::NodeId,
-    arena: &SLTNodeArena<Addr>,
-    memo: &mut HashMap<crate::NodeId, HashSet<Addr>>,
-    inverse_memo: &mut HashMap<Addr, HashSet<crate::NodeId>>,
-) -> HashSet<Addr> {
-    if let Some(found) = memo.get(&node) {
-        return found.clone();
+/// The lowering cache holds expressions, but a store invalidates them by
+/// input address. Store each expression edge once. Recording the complete
+/// input set of each intermediate node (and its inverse) is quadratic for
+/// a reduction over many different signals.
+pub(super) struct InputDependencies<A> {
+    readers: HashMap<A, Vec<NodeId>>,
+    users: HashMap<NodeId, Vec<NodeId>>,
+    /// A loop binds its induction variable and can carry state between
+    /// iterations. Only the fold's external inputs reach its consumers.
+    folds: HashMap<NodeId, HashSet<A>>,
+}
+
+impl<A> Default for InputDependencies<A> {
+    fn default() -> Self {
+        Self {
+            readers: HashMap::default(),
+            users: HashMap::default(),
+            folds: HashMap::default(),
+        }
+    }
+}
+
+impl<A: Eq + Hash + Copy> InputDependencies<A> {
+    pub(super) fn record_path(&mut self, path: &LogicPath<A>, arena: &SLTNodeArena<A>) {
+        self.record(path.expr, arena);
+        for &(_, node) in &path.local_inputs {
+            self.record(node, arena);
+        }
+        for &node in &path.pre_lower_nodes {
+            self.record(node, arena);
+        }
     }
 
-    // Arena edges point to older nodes. Visit only uncached reachable nodes,
-    // then evaluate each node once in dependency order on the heap.
-    let root = node;
-    let mut pending = vec![root];
-    let mut seen = HashSet::default();
-    let mut reachable = Vec::new();
-    while let Some(current) = pending.pop() {
-        if memo.contains_key(&current) || !seen.insert(current) {
-            continue;
+    pub(super) fn record(&mut self, root: NodeId, arena: &SLTNodeArena<A>) {
+        if self.users.contains_key(&root) {
+            return;
         }
-        pending.extend(crate::SLTToSIRLowerer::node_children(current, arena));
-        reachable.push(current);
+        self.users.insert(root, Vec::new());
+        let mut pending = vec![root];
+        let mut folds = Vec::new();
+        while let Some(node) = pending.pop() {
+            let fold = matches!(
+                arena.get(node),
+                SLTNode::ForFold { .. } | SLTNode::ForFoldGroup { .. }
+            );
+            if fold {
+                folds.push(node);
+            } else if let SLTNode::Input { variable, .. } = arena.get(node) {
+                self.readers.entry(*variable).or_default().push(node);
+            }
+            for child in crate::SLTToSIRLowerer::node_children(node, arena) {
+                // Insert on discovery so a shared child is expanded only once.
+                let users = self.users.entry(child).or_insert_with(|| {
+                    pending.push(child);
+                    Vec::new()
+                });
+                if !fold {
+                    users.push(node);
+                }
+            }
+        }
+        // Arena edges always point to older nodes. Summarize any nested
+        // folds before querying their inputs.
+        folds.sort_unstable();
+        for node in folds {
+            let inputs = self.fold_inputs(node, arena);
+            for &addr in &inputs {
+                self.readers.entry(addr).or_default().push(node);
+            }
+            self.folds.insert(node, inputs);
+        }
     }
-    reachable.sort_unstable();
-    for node in reachable {
-        let deps = match arena.get(node) {
-            crate::SLTNode::Input {
-                variable, index, ..
-            } => {
-                let mut set = HashSet::default();
-                set.insert(*variable);
-                for idx in index {
-                    set.extend(memo[&idx.node].clone());
-                }
-                set
+
+    pub(super) fn inputs(
+        &self,
+        roots: impl IntoIterator<Item = NodeId>,
+        arena: &SLTNodeArena<A>,
+    ) -> HashSet<A> {
+        let mut result = HashSet::default();
+        let mut seen = HashSet::default();
+        let mut pending: Vec<_> = roots.into_iter().collect();
+        while let Some(node) = pending.pop() {
+            if !seen.insert(node) {
+                continue;
             }
-            crate::SLTNode::Slice { expr, .. } => memo[expr].clone(),
-            crate::SLTNode::Concat(parts) => {
-                let mut set = HashSet::default();
-                for (part, _) in parts {
-                    set.extend(memo[part].clone());
+            match arena.get(node) {
+                SLTNode::ForFold { .. } | SLTNode::ForFoldGroup { .. } => {
+                    result.extend(&self.folds[&node]);
+                    continue;
                 }
-                set
+                SLTNode::Input { variable, .. } => {
+                    result.insert(*variable);
+                }
+                _ => {}
             }
-            crate::SLTNode::Binary(lhs, _, rhs) => {
-                let mut set = memo[lhs].clone();
-                set.extend(memo[rhs].clone());
-                set
+            pending.extend(crate::SLTToSIRLowerer::node_children(node, arena));
+        }
+        result
+    }
+
+    fn fold_inputs(&self, node: NodeId, arena: &SLTNodeArena<A>) -> HashSet<A> {
+        match arena.get(node) {
+            SLTNode::ForFold { loop_var, .. } => {
+                let mut inputs =
+                    self.inputs(crate::SLTToSIRLowerer::node_children(node, arena), arena);
+                inputs.remove(loop_var);
+                inputs
             }
-            crate::SLTNode::Unary(_, inner) => memo[inner].clone(),
-            crate::SLTNode::Capture { expr, .. } => memo[expr].clone(),
-            crate::SLTNode::Mux {
-                cond,
-                then_expr,
-                else_expr,
-            } => {
-                let mut set = memo[cond].clone();
-                set.extend(memo[then_expr].clone());
-                set.extend(memo[else_expr].clone());
-                set
-            }
-            crate::SLTNode::ForFold {
-                loop_var,
-                start,
-                end,
-                result,
-                initials,
-                updates,
-                effects,
-                continue_cond,
-                ..
-            } => {
-                let mut set = HashSet::default();
-                match start {
-                    crate::SLTLoopBound::Const(_) => {}
-                    crate::SLTLoopBound::Expr(node)
-                    | crate::SLTLoopBound::TypedExpr { node, .. } => {
-                        set.extend(memo[node].clone());
-                    }
-                }
-                match end {
-                    crate::SLTLoopBound::Const(_) => {}
-                    crate::SLTLoopBound::Expr(node)
-                    | crate::SLTLoopBound::TypedExpr { node, .. } => {
-                        set.extend(memo[node].clone());
-                    }
-                }
-                if let crate::SLTForFoldResult::Transient { initial, update } = result {
-                    set.extend(memo[initial].clone());
-                    set.extend(memo[update].clone());
-                }
-                for init in initials {
-                    set.extend(memo[&init.expr].clone());
-                }
-                for update in updates {
-                    set.extend(memo[&update.expr].clone());
-                }
-                for effect in effects {
-                    match effect {
-                        crate::SLTForEffect::Event { guard, args, .. } => {
-                            if let Some(guard) = guard {
-                                set.extend(memo[guard].clone());
-                            }
-                            for arg in args {
-                                set.extend(memo[arg].clone());
-                            }
-                        }
-                        crate::SLTForEffect::Runner(runner) => {
-                            set.extend(memo[runner].clone());
-                        }
-                    }
-                }
-                set.remove(loop_var);
-                set.extend(memo[continue_cond].clone());
-                set.remove(loop_var);
-                set
-            }
-            crate::SLTNode::ForFoldGroup {
+            SLTNode::ForFoldGroup {
                 loop_var,
                 entry_guard,
                 states,
                 ..
             } => {
-                let mut set = memo[entry_guard].clone();
+                let mut inputs = self.inputs(
+                    std::iter::once(*entry_guard).chain(states.iter().map(|s| s.initial)),
+                    arena,
+                );
+                let mut updates = self.inputs(states.iter().map(|s| s.update), arena);
+                updates.remove(loop_var);
+                let mut ranges: HashMap<A, Vec<BitAccess>> = HashMap::default();
                 for state in states {
-                    set.extend(memo[&state.initial].clone());
-                }
-                let mut update_deps = HashSet::default();
-                for state in states {
-                    update_deps.extend(memo[&state.update].clone());
-                }
-                update_deps.remove(loop_var);
-
-                let mut state_ranges: HashMap<Addr, Vec<BitAccess>> = HashMap::default();
-                for state in states {
-                    state_ranges
+                    ranges
                         .entry(state.target.id)
                         .or_default()
                         .push(state.target.access);
                 }
-                for (state_id, ranges) in state_ranges {
-                    if states.iter().all(|state| {
-                        node_reads_only_covered_ranges(state.update, &state_id, &ranges, arena)
-                    }) {
-                        update_deps.remove(&state_id);
+                for (id, covered) in ranges {
+                    if states
+                        .iter()
+                        .all(|s| node_reads_only_covered_ranges(s.update, &id, &covered, arena))
+                    {
+                        updates.remove(&id);
                     }
                 }
-                set.extend(update_deps);
-                set
+                inputs.extend(updates);
+                inputs
             }
-            crate::SLTNode::Constant(_, _, _, _) => HashSet::default(),
-        };
-
-        for &addr in &deps {
-            inverse_memo.entry(addr).or_default().insert(node);
+            _ => unreachable!("only folds bind inputs"),
         }
-        memo.insert(node, deps.clone());
     }
-    memo[&root].clone()
-}
 
-pub(super) fn collect_logic_path_input_deps<Addr: Clone + Eq + Hash + Debug + Copy + Display>(
-    path: &LogicPath<Addr>,
-    arena: &SLTNodeArena<Addr>,
-    memo: &mut HashMap<NodeId, HashSet<Addr>>,
-    inverse_memo: &mut HashMap<Addr, HashSet<NodeId>>,
-) {
-    collect_node_input_deps(path.expr, arena, memo, inverse_memo);
-    for (_, node) in &path.local_inputs {
-        collect_node_input_deps(*node, arena, memo, inverse_memo);
-    }
-    for node in &path.pre_lower_nodes {
-        collect_node_input_deps(*node, arena, memo, inverse_memo);
+    pub(super) fn invalidate(
+        &self,
+        addr: A,
+        keep: &[NodeId],
+        cache: &mut HashMap<NodeId, RegisterId>,
+    ) {
+        let Some(readers) = self.readers.get(&addr) else {
+            return;
+        };
+        let mut pending = readers.clone();
+        let mut seen = HashSet::default();
+        while let Some(node) = pending.pop() {
+            if !seen.insert(node) {
+                continue;
+            }
+            if !keep.contains(&node) {
+                cache.remove(&node);
+            }
+            // A user can be cached even if this node was not materialized
+            // or is a pre-lowered snapshot kept for a later assignment.
+            pending.extend(&self.users[&node]);
+        }
     }
 }
 

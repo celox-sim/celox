@@ -243,19 +243,13 @@ pub(super) fn invalidate_logic_path_target<
     Addr: Clone + Eq + Ord + Hash + Debug + Copy + Display,
 >(
     path: &LogicPath<Addr>,
-    inverse_dep_memo: &HashMap<Addr, HashSet<NodeId>>,
+    dependencies: &InputDependencies<Addr>,
     lower_cache: &mut HashMap<NodeId, RegisterId>,
 ) {
     let Some(target) = path.target.var() else {
         return;
     };
-    if let Some(to_remove) = inverse_dep_memo.get(&target.id) {
-        for node in to_remove {
-            if !path.pre_lower_nodes.contains(node) {
-                lower_cache.remove(node);
-            }
-        }
-    }
+    dependencies.invalidate(target.id, &path.pre_lower_nodes, lower_cache);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -269,12 +263,11 @@ pub(super) fn emit_scheduled_guard_region<
     input: &[LogicPath<Addr>],
     arena: &SLTNodeArena<Addr>,
     lower_cache: &mut HashMap<NodeId, RegisterId>,
-    dep_memo: &mut HashMap<NodeId, HashSet<Addr>>,
-    inverse_dep_memo: &mut HashMap<Addr, HashSet<NodeId>>,
+    dependencies: &mut InputDependencies<Addr>,
     unpacked_element_widths: &HashMap<Addr, usize>,
 ) {
     for &path in paths {
-        collect_logic_path_input_deps(&input[path], arena, dep_memo, inverse_dep_memo);
+        dependencies.record_path(&input[path], arena);
     }
 
     use crate::condition_groups::{self, Merge, Write};
@@ -310,7 +303,9 @@ pub(super) fn emit_scheduled_guard_region<
             }
             let mut written = HashSet::default();
             for w in group {
-                if !dep_memo[&w.value].is_disjoint(&written) {
+                if !written.is_empty()
+                    && !dependencies.inputs([w.value], arena).is_disjoint(&written)
+                {
                     return Merge::Branch;
                 }
                 written.insert(input[w.index].target.var().expect("guarded variable").id);
@@ -334,7 +329,7 @@ pub(super) fn emit_scheduled_guard_region<
                 unpacked_element_widths,
                 Some(value),
             );
-            invalidate_logic_path_target(path, inverse_dep_memo, cache);
+            invalidate_logic_path_target(path, dependencies, cache);
             Ok::<_, std::convert::Infallible>(())
         },
     );

@@ -705,7 +705,6 @@ fn check_ordered_reads(writes_selector: bool) {
         &arena,
         &mut Default::default(),
         &mut Default::default(),
-        &mut Default::default(),
         &Default::default(),
     );
     let unit = b.flush_eu().unwrap();
