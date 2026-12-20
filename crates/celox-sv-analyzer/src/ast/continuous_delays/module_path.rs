@@ -88,30 +88,292 @@ impl PathChoices {
     }
 
     pub(super) fn amount(&self, previous: &str, sample: &str) -> Expr {
-        let select = |name: &str, [zero, one, z, x]: [Expr; 4]| {
-            [("z", z), ("1", one), ("0", zero)]
-                .into_iter()
-                .fold(x, |rest, (state, value)| {
-                    if value == rest {
-                        return rest;
-                    }
-                    Expr::Mux {
-                        condition: Box::new(Expr::Binary {
-                            left: Box::new(Expr::Ident(name.into())),
-                            op: BinaryOp::EqCase,
-                            right: Box::new(Expr::Literal(format!("1'b{state}"))),
-                        }),
-                        then_expr: Box::new(value),
-                        else_expr: Box::new(rest),
-                    }
-                })
-        };
-        select(
-            previous,
-            std::array::from_fn(|old| {
-                select(sample, std::array::from_fn(|new| self.transition(old, new)))
-            }),
-        )
+        select_transition(previous, sample, |old, new| self.transition(old, new))
+    }
+}
+
+fn select_transition(
+    previous: &str,
+    sample: &str,
+    transition: impl Fn(usize, usize) -> Expr,
+) -> Expr {
+    let select = |name: &str, [zero, one, z, x]: [Expr; 4]| {
+        [("z", z), ("1", one), ("0", zero)]
+            .into_iter()
+            .fold(x, |rest, (state, value)| {
+                if value == rest {
+                    return rest;
+                }
+                Expr::Mux {
+                    condition: Box::new(Expr::Binary {
+                        left: Box::new(Expr::Ident(name.into())),
+                        op: BinaryOp::EqCase,
+                        right: Box::new(Expr::Literal(format!("1'b{state}"))),
+                    }),
+                    then_expr: Box::new(value),
+                    else_expr: Box::new(rest),
+                }
+            })
+    };
+    select(
+        previous,
+        std::array::from_fn(|old| select(sample, std::array::from_fn(|new| transition(old, new)))),
+    )
+}
+
+pub(in crate::ast) enum Paths {
+    Shared(Box<PathChoices>),
+    Individual(IndividualPaths),
+}
+
+pub(in crate::ast) struct IndividualPaths {
+    inputs: Vec<(String, PathChoices)>,
+    destination: String,
+    sdf_scale: Option<(u64, u64)>,
+}
+
+impl Paths {
+    pub(in crate::ast) fn new(
+        mut inputs: Vec<(String, PathChoices)>,
+        destination: &str,
+        sdf_scale: Option<(u64, u64)>,
+    ) -> Self {
+        // Equal paths need no source tracking, unless annotation can
+        // change them independently later (including a declared zero).
+        let first = &inputs[0].1;
+        if sdf_scale.is_none()
+            && inputs.iter().skip(1).all(|(_, other)| {
+                first.unconditional == other.unconditional
+                    && first.ifnone == other.ifnone
+                    && first.conditions.len() == other.conditions.len()
+                    && first
+                        .conditions
+                        .iter()
+                        .all(|pair| other.conditions.contains(pair))
+            })
+        {
+            Self::Shared(Box::new(inputs.swap_remove(0).1))
+        } else {
+            Self::Individual(IndividualPaths {
+                inputs,
+                destination: destination.into(),
+                sdf_scale,
+            })
+        }
+    }
+
+    pub(super) fn uniform(&self) -> Option<u64> {
+        match self {
+            Self::Shared(path) => path.uniform(),
+            Self::Individual(_) => None,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Sampling {
+    pub(super) descriptors: Vec<Stmt>,
+    pub(super) changes: Vec<Expr>,
+    pub(super) capture: Vec<Stmt>,
+    pub(super) watch_inputs: bool,
+}
+
+fn binary(left: Expr, op: BinaryOp, right: Expr) -> Expr {
+    Expr::Binary {
+        left: Box::new(left),
+        op,
+        right: Box::new(right),
+    }
+}
+
+fn assign(name: &str, rhs: Expr) -> Stmt {
+    Stmt::Assign {
+        lhs: LValue::Ident(name.into()),
+        rhs,
+        nonblocking: false,
+    }
+}
+
+impl Sampling {
+    // Input changes that leave the output unchanged still participate in
+    // ties within the same time slot (30.5.3). Observe the input even if
+    // the continuous driver has not yet propagated its new value.
+    fn active(&mut self, driver: &mut DelayedDriver<'_>, input: &str, now: &Expr) -> Expr {
+        self.watch_inputs = true;
+        let saved = driver.storage_signal("source", Type::new(TypeKind::Logic));
+        let last = driver.storage_signal("changed", classes::unsigned_type(64));
+        let change = binary(
+            Expr::Ident(input.into()),
+            BinaryOp::NeCase,
+            Expr::Ident(saved.clone()),
+        );
+        self.changes.push(change.clone());
+        self.capture.push(Stmt::If {
+            condition: change,
+            then_body: vec![
+                assign(&saved, Expr::Ident(input.into())),
+                assign(&last, now.clone()),
+            ],
+            else_body: Vec::new(),
+        });
+        binary(Expr::Ident(last), BinaryOp::Eq, now.clone())
+    }
+
+    pub(super) fn select(
+        &mut self,
+        driver: &mut DelayedDriver<'_>,
+        paths: &IndividualPaths,
+        previous: &str,
+        sample: &str,
+        now: &Expr,
+        schedule: &mut Vec<Stmt>,
+    ) -> Expr {
+        let selected = driver.storage_signal("selected", classes::unsigned_type(64));
+        let found = driver.storage_signal("active", classes::unsigned_type(1));
+        schedule.push(assign(&selected, Expr::Literal("64'd0".into())));
+        schedule.push(assign(&found, Expr::Literal("1'b0".into())));
+        for (input, choices) in &paths.inputs {
+            let active = if paths.inputs.len() == 1 {
+                Expr::Literal("1'b1".into())
+            } else {
+                self.active(driver, input, now)
+            };
+            let fallback = choices
+                .conditions
+                .iter()
+                .map(|(guard, _)| guard.clone())
+                .reduce(|a, b| binary(a, BinaryOp::LogicOr, b))
+                .map(|guard| Expr::Unary {
+                    op: UnaryOp::LogicNot,
+                    expr: Box::new(guard),
+                });
+            let paths_for_input = choices
+                .conditions
+                .iter()
+                .map(|(guard, delay)| (Some(guard), delay))
+                .chain(choices.unconditional.iter().map(|delay| (None, delay)))
+                .chain(
+                    choices
+                        .ifnone
+                        .iter()
+                        .map(|delay| (fallback.as_ref(), delay)),
+                );
+            for (guard, delay) in paths_for_input {
+                let condition = match guard {
+                    Some(guard) => binary(active.clone(), BinaryOp::LogicAnd, guard.clone()),
+                    None => active.clone(),
+                };
+                let ticks = if let Some(scale) = paths.sdf_scale {
+                    let table = self.table(driver, input, &paths.destination, scale, delay);
+                    select_transition(previous, sample, |old, new| table_entry(&table, old, new))
+                } else {
+                    select_transition(previous, sample, |old, new| {
+                        Expr::Literal(format!("64'd{}", delay.0[old][new]))
+                    })
+                };
+                let candidate = driver.storage_signal("candidate", classes::unsigned_type(64));
+                let earlier = binary(
+                    Expr::Ident(candidate.clone()),
+                    BinaryOp::Lt,
+                    Expr::Ident(selected.clone()),
+                );
+                let first = binary(
+                    Expr::Ident(found.clone()),
+                    BinaryOp::Eq,
+                    Expr::Literal("1'b0".into()),
+                );
+                schedule.push(Stmt::If {
+                    condition,
+                    then_body: vec![
+                        assign(&candidate, ticks),
+                        Stmt::If {
+                            condition: binary(first, BinaryOp::LogicOr, earlier),
+                            then_body: vec![
+                                assign(&selected, Expr::Ident(candidate)),
+                                assign(&found, Expr::Literal("1'b1".into())),
+                            ],
+                            else_body: Vec::new(),
+                        },
+                    ],
+                    else_body: Vec::new(),
+                });
+            }
+        }
+        Expr::Ident(selected)
+    }
+
+    // Keep the twelve entries in ordinary instance state, including across
+    // checkpoints. The task descriptor identifies the storage to the host.
+    fn table(
+        &mut self,
+        driver: &mut DelayedDriver<'_>,
+        input: &str,
+        output: &str,
+        (precision, tick): (u64, u64),
+        delay: &PathDelay,
+    ) -> String {
+        use crate::procedural::SystemTaskArg::{Expr as Value, Str};
+        let name = driver.storage_signal("path", classes::unsigned_type(12 * 64));
+        let mut literal = String::from("768'h");
+        for (old, new) in TRANSITIONS.into_iter().rev() {
+            use std::fmt::Write;
+            write!(literal, "{:016x}", delay.0[old][new]).unwrap();
+        }
+        driver.initial.push(InitialProcess {
+            creation_order: driver.process.creation_order,
+            site: None,
+            condition: driver.process.condition.clone(),
+            body: vec![assign(&name, Expr::Literal(literal))],
+            kind: celox_design::ProcessKind::Initializer,
+            validation_body: Vec::new(),
+            synthetic: true,
+            repeats: false,
+            assertion_actions: false,
+            deadline: None,
+        });
+        self.descriptors.push(Stmt::SystemTask {
+            task: SystemTask::SdfPath,
+            args: vec![
+                Value(Expr::Ident(name.clone())),
+                Str(input.into()),
+                Str(output.into()),
+                Str(precision.to_string()),
+                Str(tick.to_string()),
+            ],
+            site: None,
+            assertion: None,
+            home: None,
+        });
+        name
+    }
+}
+
+// Table 32-4 order. The diagonal is unreachable for a transition.
+const TRANSITIONS: [(usize, usize); 12] = [
+    (0, 1),
+    (1, 0),
+    (0, 2),
+    (2, 1),
+    (1, 2),
+    (2, 0),
+    (0, 3),
+    (3, 1),
+    (1, 3),
+    (3, 0),
+    (3, 2),
+    (2, 3),
+];
+fn table_entry(table: &str, old: usize, new: usize) -> Expr {
+    let bit = 64
+        * TRANSITIONS
+            .iter()
+            .position(|pair| *pair == (old, new))
+            .unwrap_or_default();
+    Expr::Select {
+        expr: Box::new(Expr::Ident(table.into())),
+        msb: ConstExpr::Literal((bit + 63).to_string()),
+        lsb: ConstExpr::Literal(bit.to_string()),
+        signed: false,
     }
 }
 

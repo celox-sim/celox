@@ -729,6 +729,10 @@ pub enum SystemTask {
     Sreadmem(MemoryFormat),
     /// Value change dump controls (21.7.1).
     Vcd(VcdTask),
+    /// Load timing data into a region of the design (32.9).
+    SdfAnnotate,
+    /// Internal marker that publishes a specify path's delay table to the annotator.
+    SdfPath,
     /// File output tasks (21.3).
     Fclose,
     /// Flush selected output files or all open files (21.3.6).
@@ -855,6 +859,8 @@ impl SystemTask {
                 | Self::Writemem(_)
                 | Self::WritememContainer(..)
                 | Self::Vcd(_)
+                | Self::SdfAnnotate
+                | Self::SdfPath
         )
     }
 
@@ -920,6 +926,8 @@ impl SystemTask {
             Self::Sreadmem(MemoryFormat::Hexadecimal) => "$sreadmemh",
             Self::Readmem(MemoryFormat::Binary) => "$readmemb",
             Self::Readmem(MemoryFormat::Hexadecimal) => "$readmemh",
+            Self::SdfAnnotate => "$sdf_annotate",
+            Self::SdfPath => "$celox_sdf_path",
             Self::Vcd(VcdTask::File) => "$dumpfile",
             Self::Vcd(VcdTask::Vars) => "$dumpvars",
             Self::Vcd(VcdTask::Flush) => "$dumpflush",
@@ -3287,7 +3295,7 @@ pub const SYSTEM_TFS: &[SystemTf] = &[
     function(SystemFunction::Urandom, 0, Some(1)),
     function(SystemFunction::UrandomRange, 1, Some(2)),
     // 32.9 Loading timing data from an SDF file
-    unsupported("$sdf_annotate", Task),
+    task(SystemTask::SdfAnnotate, ProceduralAndInitial, 1, Some(7)),
     // Annex D Optional system tasks and system functions, which the standard
     // describes for information only
     unsupported("$countdrivers", Function),
@@ -3453,23 +3461,26 @@ fn check_clocked_call(
     }
     // Functions require values, except the optional addressing operands of
     // `$fread` (21.3.4.4) and the number of ticks of `$past` (16.9.3). Tasks
-    // such as `$display(a,,b)` may omit operands.
-    if (tf.kind != Task || matches!(checked, SystemCall::Task(SystemTask::Sreadmem(_))))
-        && let Some(position) = args.iter().enumerate().position(|(position, arg)| {
-            *arg == Arg::Omitted
-                && !(checked == SystemCall::Function(SystemFunction::Fread) && position >= 2)
-                && !(position == 1
-                    && matches!(
-                        checked,
-                        SystemCall::Function(
-                            SystemFunction::Past
-                                | SystemFunction::Rose
-                                | SystemFunction::Fell
-                                | SystemFunction::Stable
-                                | SystemFunction::Changed
-                        )
-                    ))
-        })
+    // such as `$display(a,,b)` may omit operands. Only the filename is
+    // required for `$sdf_annotate` (32.9).
+    let required = |position: usize| match checked {
+        SystemCall::Task(SystemTask::SdfAnnotate) => position == 0,
+        SystemCall::Task(SystemTask::Sreadmem(_)) => true,
+        SystemCall::Task(_) => false,
+        SystemCall::Function(SystemFunction::Fread) => position < 2,
+        SystemCall::Function(
+            SystemFunction::Past
+            | SystemFunction::Rose
+            | SystemFunction::Fell
+            | SystemFunction::Stable
+            | SystemFunction::Changed,
+        ) => position != 1,
+        SystemCall::Function(_) => true,
+    };
+    if let Some(position) = args
+        .iter()
+        .enumerate()
+        .position(|(position, arg)| *arg == Arg::Omitted && required(position))
     {
         return Err(AnalyzerError::InvalidSystemTfCall {
             name: name.to_string(),
@@ -3511,6 +3522,30 @@ fn expected_arguments(tf: &SystemTf) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sdf_annotate_requires_only_the_filename() {
+        use Arg::{Given, Omitted};
+        let check = |args: &[Arg]| {
+            check_call(
+                "$sdf_annotate",
+                Some(args),
+                CallSite::Statement(Body::Initial),
+            )
+        };
+        let mut args = [Omitted; 7];
+        args[0] = Given;
+        for count in 1..=args.len() {
+            assert_eq!(
+                check(&args[..count]).unwrap(),
+                SystemCall::Task(SystemTask::SdfAnnotate)
+            );
+        }
+        assert!(check(&[]).is_err());
+        assert!(check(&[Omitted, Given]).is_err());
+        assert!(check(&[Given; 8]).is_err());
+        assert!(SystemTask::from_name(SystemTask::SdfPath.name()).is_none());
+    }
 
     #[test]
     fn fread_allows_only_optional_address_operands_to_be_omitted() {

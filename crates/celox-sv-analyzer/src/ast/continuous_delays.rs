@@ -5,7 +5,7 @@ use super::*;
 use crate::procedural::LoopKind;
 
 mod module_path;
-pub(super) use module_path::{PathChoices, PathDelay};
+pub(super) use module_path::{PathChoices, PathDelay, Paths};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum DelayValue {
@@ -174,7 +174,7 @@ pub(super) fn ticks(
 }
 
 pub(super) fn lower(
-    paths: &HashMap<usize, PathChoices>,
+    paths: &HashMap<usize, Paths>,
     tree: &AnalysisContext<'_>,
     table: &semantic_types::TyTable,
     dimensions: &PackedDimensions,
@@ -356,7 +356,7 @@ fn target_type(
 #[derive(Clone, Copy)]
 enum DriverDelay<'a> {
     Gate(&'a PropagationDelay),
-    Path(&'a PathChoices),
+    Path(&'a Paths),
 }
 
 /// Each distinct driver has its own pending transition and cancellable wait.
@@ -481,6 +481,24 @@ impl DelayedDriver<'_> {
         } else {
             (Expr::Ident(sample.clone()), width)
         };
+        let binary = |left, op, right| Expr::Binary {
+            left: Box::new(left),
+            op,
+            right: Box::new(right),
+        };
+        let ident = |name: &String| Expr::Ident(name.clone());
+        let assign = |name: &String, rhs| Stmt::Assign {
+            lhs: LValue::Ident(name.clone()),
+            rhs,
+            nonblocking: false,
+        };
+        let now = Expr::Call {
+            callee: Callee::System(SystemFunction::Time),
+            // In ticks of the global precision.
+            args: vec![Some(Expr::Literal("64'd1".into()))],
+            arg_order: Vec::new(),
+        };
+        let mut paths = module_path::Sampling::default();
         let amount = match self.ticks {
             DriverDelay::Gate(delay) => delay.amount(transition, logic_width, |condition, rhs| {
                 // A dynamic operand can feed several paths through a minimum.
@@ -511,7 +529,17 @@ impl DelayedDriver<'_> {
                         rhs: Expr::Ident(sample.clone()),
                         nonblocking: false,
                     });
-                    path.amount(&previous, &sample)
+                    match path {
+                        Paths::Shared(path) => path.amount(&previous, &sample),
+                        Paths::Individual(paths_by_input) => paths.select(
+                            self,
+                            paths_by_input,
+                            &previous,
+                            &sample,
+                            &now,
+                            &mut schedule,
+                        ),
+                    }
                 }
             },
         };
@@ -539,23 +567,6 @@ impl DelayedDriver<'_> {
                 deadline: None,
             });
         }
-        let binary = |left, op, right| Expr::Binary {
-            left: Box::new(left),
-            op,
-            right: Box::new(right),
-        };
-        let ident = |name: &String| Expr::Ident(name.clone());
-        let assign = |name: &String, rhs| Stmt::Assign {
-            lhs: LValue::Ident(name.clone()),
-            rhs,
-            nonblocking: false,
-        };
-        let now = Expr::Call {
-            callee: Callee::System(SystemFunction::Time),
-            // In ticks of the global precision.
-            args: vec![Some(Expr::Literal("64'd1".into()))],
-            arg_order: Vec::new(),
-        };
         let forever = |body| {
             vec![Stmt::Loop {
                 kind: LoopKind::Forever,
@@ -596,18 +607,34 @@ impl DelayedDriver<'_> {
                 else_body: vec![assign(&due, never.clone())],
             },
         ]);
-        let body = forever(vec![
-            Stmt::Wait(binary(
-                binary(value.clone(), BinaryOp::NeCase, ident(&sample)),
-                BinaryOp::LogicOr,
-                binary(ident(&due), BinaryOp::Eq, armed(now.clone())),
-            )),
-            Stmt::If {
-                condition: binary(value.clone(), BinaryOp::NeCase, ident(&sample)),
-                then_body: changed_body,
-                else_body: vec![assign(&driven, ident(&sample)), assign(&due, never)],
+        let mut wake = binary(
+            binary(value.clone(), BinaryOp::NeCase, ident(&sample)),
+            BinaryOp::LogicOr,
+            binary(ident(&due), BinaryOp::Eq, armed(now.clone())),
+        );
+        for change in paths.changes {
+            wake = binary(wake, BinaryOp::LogicOr, change);
+        }
+        let mut cycle = vec![Stmt::Wait(wake)];
+        cycle.extend(paths.capture);
+        let deliver = vec![assign(&driven, ident(&sample)), assign(&due, never)];
+        cycle.push(Stmt::If {
+            condition: binary(value.clone(), BinaryOp::NeCase, ident(&sample)),
+            then_body: changed_body,
+            else_body: if paths.watch_inputs {
+                // An input alone can wake this process, even if its change
+                // did not propagate. Never deliver a pending value early.
+                vec![Stmt::If {
+                    condition: binary(ident(&due), BinaryOp::Eq, armed(now)),
+                    then_body: deliver,
+                    else_body: Vec::new(),
+                }]
+            } else {
+                deliver
             },
-        ]);
+        });
+        let mut body = paths.descriptors;
+        body.extend(forever(cycle));
         // `due` starts at zero: the first wait finds it due, applies the
         // value the target already has and waits with nothing due.
         self.initial.push(InitialProcess {

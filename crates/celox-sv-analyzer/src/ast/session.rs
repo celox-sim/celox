@@ -127,6 +127,7 @@ pub(crate) struct Session {
     /// Whether the assertions of the design check its assertion control
     /// state (see [`assertion_control`]).
     pub(super) controls_assertions: bool,
+    pub(super) annotates_paths: bool,
     /// While the parameters of a module are collected once its enumeration
     /// members are constants, their types: an item of the pattern of an
     /// array parameter may name one (see
@@ -203,6 +204,7 @@ impl Session {
             body_facts: std::mem::take(&mut design.body_facts),
             published: std::mem::take(&mut design.published),
             controls_assertions: packages.controls_assertions(),
+            annotates_paths: packages.annotates_paths,
             ..Self::default()
         }
     }
