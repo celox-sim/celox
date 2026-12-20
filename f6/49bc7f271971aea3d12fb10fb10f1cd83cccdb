@@ -1,0 +1,1 @@
+Check retained continuous function calls for repeated reports and preserve the deferred region of clocked assertions.
