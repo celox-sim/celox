@@ -1,0 +1,1 @@
+Keep the sampler in event order with an edge process that changes its instance list. Cover construction during the sampling edge.
