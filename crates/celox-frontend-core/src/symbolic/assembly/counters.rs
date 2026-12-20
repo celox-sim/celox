@@ -46,6 +46,27 @@ pub(super) fn sensitivity_probes(
 /// `comb_blocks` into atoms of `probes`, transitively, each with the counter
 /// of the atom it reaches. `probed` holds the entries of `probes`.
 ///
+/// The transparent paths into each object in graph order. A startup
+/// value follows the first covering copy. An occurrence can traverse
+/// every overlapping copy.
+pub(super) type TransparentCopies<'a> =
+    HashMap<AbsoluteAddr, Vec<(&'a VarAtomBase<AbsoluteAddr>, NodeId)>>;
+
+pub(super) fn transparent_copies(blocks: &[LogicPath<AbsoluteAddr>]) -> TransparentCopies<'_> {
+    let mut copies = TransparentCopies::default();
+    for path in blocks {
+        if path.transparent_copy
+            && let LogicPathTarget::Var(target) = &path.target
+        {
+            copies
+                .entry(target.id)
+                .or_default()
+                .push((target, path.expr));
+        }
+    }
+    copies
+}
+
 /// A direct wire/port connection carries occurrences as well as its settled
 /// value. Preserve them when a kernel writes the upstream object twice
 /// before the copy path is evaluated. Only equal-width, unindexed copies are
@@ -57,23 +78,15 @@ pub(super) fn add_copied_probes(
     arena: &SLTNodeArena<AbsoluteAddr>,
     same_kind: impl Fn(&AbsoluteAddr, &AbsoluteAddr) -> bool,
 ) {
-    let mut copies_to: HashMap<AbsoluteAddr, Vec<usize>> = HashMap::default();
-    for (path_index, path) in comb_blocks.iter().enumerate() {
-        if let LogicPathTarget::Var(target) = &path.target
-            && path.transparent_copy
-        {
-            copies_to.entry(target.id).or_default().push(path_index);
-        }
+    if probes.is_empty() {
+        return;
     }
+    let copies_to = transparent_copies(comb_blocks);
     let mut next_probe = 0;
     while next_probe < probes.len() {
         let (source, counter) = probes[next_probe];
         next_probe += 1;
-        for &path_index in copies_to.get(&source.id).into_iter().flatten() {
-            let path = &comb_blocks[path_index];
-            let LogicPathTarget::Var(target) = &path.target else {
-                unreachable!("copies_to holds variable targets");
-            };
+        for &(target, expr) in copies_to.get(&source.id).into_iter().flatten() {
             if !target.access.overlaps(&source.access) {
                 continue;
             }
@@ -82,7 +95,7 @@ pub(super) fn add_copied_probes(
                 access,
                 index,
                 ..
-            } = arena.get(path.expr)
+            } = arena.get(expr)
             else {
                 continue;
             };
