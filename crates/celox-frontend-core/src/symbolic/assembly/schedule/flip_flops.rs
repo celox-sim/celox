@@ -181,8 +181,8 @@ pub(super) fn commit_observed_domains(
         ..
     } = units;
 
-    // With process kernels, a domain whose blocking results another unit
-    // observes commits them with its evaluation, in the active region, and
+    // With process kernels, a domain whose blocking results a later
+    // evaluation observes commits them with its evaluation, in the active region, and
     // only its nonblocking results in the NBA region (IEEE 1800-2023 4.5,
     // 10.4). Every other domain commits both together, as before.
     let mut active_commits = Vec::new();
@@ -200,7 +200,6 @@ pub(super) fn commit_observed_domains(
             processes.iter().map(|process| &process.kernel),
             timing.wait_sites.iter().flat_map(WaitSite::reads),
             &events,
-            clock_domains,
         );
     }
     active_commits

@@ -1,5 +1,53 @@
 use super::*;
 
+#[test]
+fn consecutive_edges_see_blocking_writes_before_nba() {
+    for action in [
+        "",
+        "$display(\"active\");",
+        "if (!skip) assert final (0) else $fatal(1,\"stale\");",
+    ] {
+        let source = format!(
+            r#"`timescale 1ns/1ns
+            module Top(output int active_count, nba_count);
+                bit clk, skip;
+                initial begin
+                    #1 clk = 1;
+                    #0 clk = 0;
+                    skip = 1;
+                    #0 clk = 1;
+                end
+                always_ff @(posedge clk) begin
+                    {action}
+                    active_count = active_count + 1;
+                    nba_count <= nba_count + 1;
+                end
+            endmodule"#
+        );
+        // A second edge in the inactive region sees the blocking
+        // count immediately. Both NBA assignments still sample zero.
+        fn check<B: celox::SimBackend>(mut sim: celox::Simulation<B>) {
+            sim.run_until(2).unwrap();
+            assert_eq!(sim.get(sim.signal("active_count")), BigUint::from(2u8));
+            assert_eq!(sim.get(sim.signal("nba_count")), BigUint::from(1u8));
+        }
+        for four_state in [false, true] {
+            let build = || {
+                celox::Simulation::from_sv_sources(
+                    vec![(&source, Path::new("consecutive.sv"))],
+                    "Top",
+                )
+                .four_state(four_state)
+            };
+            check(build().build_cranelift().unwrap());
+            check(build().build_native().unwrap());
+            check(build().build_interpreter().unwrap());
+            check(build().build_tiered().unwrap());
+            check(build().build_wasm().unwrap());
+        }
+    }
+}
+
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 #[test]
 fn native_merged_optimization_preserves_large_and_wide_array_boundaries() {
