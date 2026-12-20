@@ -883,9 +883,8 @@ fn integral_fold(op: ContainerOp, width: usize, elements: impl Iterator<Item = E
     balanced_fold(op.reduction().expect("reduction method"), level)
 }
 
-fn balanced_fold(op: BinaryOp, mut level: Vec<Expr>) -> Expr {
-    // A balanced tree keeps large fixed arrays from making expression depth
-    // proportional to the number of elements.
+pub(super) fn balanced_fold(op: BinaryOp, mut level: Vec<Expr>) -> Expr {
+    // Keep expression depth logarithmic in the number of terms.
     while level.len() > 1 {
         let mut next = Vec::with_capacity(level.len().div_ceil(2));
         let mut values = level.into_iter();

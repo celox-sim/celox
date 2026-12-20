@@ -11,15 +11,16 @@ use celox_design::{HostRequestKind, HostRequestSite, Severity};
 use celox_runtime::Halt;
 use num_bigint::BigUint;
 use num_traits::Zero;
+use parser::Port;
 use std::{collections::BTreeMap, fmt::Write};
 
 type PathIndex = BTreeMap<Vec<String>, Vec<Path>>;
 
 struct Path {
     cell_type: String,
-    input: String,
+    input: Port,
     edge: Option<parser::Edge>,
-    output: String,
+    output: Port,
     precision_fs: u64,
     tick_fs: u64,
     table: SignalRef,
@@ -117,19 +118,25 @@ impl<B: SimBackend> Simulator<B> {
             let Some(relative) = location.strip_prefix(scope.as_slice()) else {
                 continue;
             };
-            let [input, output, precision, tick, edge @ ..] = entry.strings.as_slice() else {
+            let [input, output, precision, tick, fields @ ..] = entry.strings.as_slice() else {
                 return Err("malformed module path metadata".into());
             };
             let relative = relative.iter().map(component_name).collect();
             paths.entry(relative).or_default().push(Path {
                 cell_type: unescape(&instance.module_name).into(),
-                input: unescape(input).into(),
-                edge: match edge.first().map(String::as_str) {
+                input: Port::new(
+                    unescape(input).into(),
+                    fields.get(1).map_or("", String::as_str),
+                )?,
+                edge: match fields.first().map(String::as_str) {
                     Some("posedge") => Some(parser::Edge::Posedge),
                     Some("negedge") => Some(parser::Edge::Negedge),
                     _ => None,
                 },
-                output: unescape(output).into(),
+                output: Port::new(
+                    unescape(output).into(),
+                    fields.get(2).map_or("", String::as_str),
+                )?,
                 precision_fs: precision
                     .parse()
                     .map_err(|_| "invalid module time precision")?,
@@ -186,8 +193,8 @@ impl<B: SimBackend> Simulator<B> {
                 let mut matched = false;
                 for (name, path) in &targets {
                     if io.edge.is_some() && io.edge != path.edge
-                        || path.input != io.input
-                        || path.output != io.output
+                        || !io.input.covers(&path.input)
+                        || !io.output.covers(&path.output)
                     {
                         continue;
                     }

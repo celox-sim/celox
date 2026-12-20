@@ -1422,6 +1422,28 @@ impl Parser<'_> {
         }
     }
 
+    fn module_path_terminal(&mut self) -> Result<ModulePathTerminal> {
+        let name = self.name()?;
+        let select = if self.peek() == "[" {
+            let dimension = self.dimension()?;
+            if !matches!(
+                dimension.kind,
+                DimensionKind::Index(_)
+                    | DimensionKind::Range { .. }
+                    | DimensionKind::Indexed { .. }
+            ) {
+                return Err(self.error("expected a bit- or part-select on a path terminal"));
+            }
+            Some(dimension)
+        } else {
+            None
+        };
+        if self.peek() == "." {
+            return Err(self.unsupported("module path with an interface terminal"));
+        }
+        Ok(ModulePathTerminal { name, select })
+    }
+
     fn module_path(&mut self) -> Result<ModulePath> {
         let condition = if self.eat("if") {
             self.expect("(")?;
@@ -1443,12 +1465,9 @@ impl Parser<'_> {
         } else {
             TimingEdge::Any
         };
-        let mut sources = vec![self.name()?];
+        let mut sources = vec![self.module_path_terminal()?];
         while self.eat(",") {
-            sources.push(self.name()?);
-        }
-        if matches!(self.peek(), "[" | ".") {
-            return Err(self.unsupported("module path with a selected source terminal"));
+            sources.push(self.module_path_terminal()?);
         }
         // Polarity describes the data path, without changing event
         // propagation or the delay table (30.4.7).
@@ -1464,12 +1483,9 @@ impl Parser<'_> {
         {
             return Err(self.error("ifnone requires a simple module path"));
         }
-        let mut destinations = vec![self.name()?];
+        let mut destinations = vec![self.module_path_terminal()?];
         while self.eat(",") {
-            destinations.push(self.name()?);
-        }
-        if matches!(self.peek(), "[" | ".") {
-            return Err(self.unsupported("module path with a selected destination terminal"));
+            destinations.push(self.module_path_terminal()?);
         }
         if parallel && (sources.len() != 1 || destinations.len() != 1) {
             return Err(self.error("parallel module paths require one source and one destination"));
@@ -1533,6 +1549,7 @@ impl Parser<'_> {
         Ok(ModulePath {
             condition,
             edge,
+            parallel,
             sources,
             destinations,
             data_source,

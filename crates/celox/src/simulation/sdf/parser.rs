@@ -20,8 +20,8 @@ pub(super) struct Cell {
 
 #[derive(Debug, Clone)]
 pub(super) struct IoPath {
-    pub(super) input: String,
-    pub(super) output: String,
+    pub(super) input: Port,
+    pub(super) output: Port,
     pub(super) edge: Option<Edge>,
     pub(super) increment: bool,
     /// One min:typ:max triple per transition, in SDF units.
@@ -184,11 +184,11 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
-        let input = identifier(self.atom()?)?;
+        let input = Port::parse(self.atom()?)?;
         if edge.is_some() {
             self.expect(')')?;
         }
-        let output = identifier(self.atom()?)?;
+        let output = Port::parse(self.atom()?)?;
         let mut delays = Vec::new();
         while !self.eat(')')? {
             self.expect('(')?;
@@ -366,6 +366,78 @@ impl<'a> Parser<'a> {
     }
 }
 
+#[derive(Debug, Clone)]
+pub(super) struct Port {
+    name: String,
+    bits: Option<(i128, i128)>,
+}
+
+impl Port {
+    // SDF escapes individual punctuation characters. Split before
+    // decoding, so a\[0\] and a[0] remain distinct.
+    fn parse(text: &str) -> Result<Self, String> {
+        let mut escaped = false;
+        let separate = |c| {
+            let split = !escaped && c == '[';
+            escaped = !escaped && c == '\\';
+            split
+        };
+        let (name, select) = match text.split_once(separate) {
+            None => (text, ""),
+            Some((base, tail)) => {
+                let select = tail
+                    .strip_suffix(']')
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| format!("invalid port selection {text}"))?;
+                (base, select)
+            }
+        };
+        Self::new(identifier(name)?, select)
+    }
+
+    pub(super) fn new(name: String, select: &str) -> Result<Self, String> {
+        let bits = if select.is_empty() {
+            None
+        } else {
+            let (left, right) = select.split_once(':').unwrap_or((select, select));
+            let index = |s: &str| {
+                s.parse::<i128>()
+                    .map_err(|_| format!("invalid port index {s}"))
+            };
+            Some((index(left)?, index(right)?))
+        };
+        Ok(Self { name, bits })
+    }
+
+    pub(super) fn covers(&self, table: &Self) -> bool {
+        if self.name != table.name {
+            return false;
+        }
+        let Some((a, b)) = self.bits else {
+            return true;
+        };
+        table
+            .bits
+            .is_some_and(|(c, d)| a.min(b) <= c.min(d) && a.max(b) >= c.max(d))
+    }
+}
+
+impl std::fmt::Display for Port {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for c in self.name.chars() {
+            if matches!(c, '[' | ']' | '\\') {
+                f.write_str("\\")?;
+            }
+            write!(f, "{c}")?;
+        }
+        match self.bits {
+            None => Ok(()),
+            Some((a, b)) if a == b => write!(f, "[{a}]"),
+            Some((a, b)) => write!(f, "[{a}:{b}]"),
+        }
+    }
+}
+
 fn identifier(text: &str) -> Result<String, String> {
     decode_name(text, false)
 }
@@ -431,8 +503,8 @@ mod tests {
         let [first, second] = cell.paths.as_slice() else {
             panic!()
         };
-        assert_eq!(first.input, "C");
-        assert_eq!(first.output, "Z");
+        assert_eq!(first.input.name, "C");
+        assert_eq!(first.output.name, "Z");
         assert_eq!(first.edge, Some(Edge::Posedge));
         assert!(!first.increment);
         assert_eq!(
