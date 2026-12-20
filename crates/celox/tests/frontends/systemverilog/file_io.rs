@@ -235,7 +235,10 @@ sv_backends! {
         let done = sim.signal("done");
         assert_eq!(sim.get(done), BigUint::from(0u8));
     }
+}
 
+sv_backends! {
+    @direct
     fn scheduled_resets_keep_their_associated_clock_in_reflection(sim) {
         @setup {
             let source = r#"module Top(input bit clk, rst_n, rst, reference_rst_n,
