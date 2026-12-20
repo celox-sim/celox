@@ -1871,7 +1871,9 @@ pub(super) fn kernel_outputs(
             {
                 writes.push(*i)
             }
-            Action::Execute(s) => scan.statement(s, &mut |i, _| writes.push(i))?,
+            Action::Execute(s) | Action::ForceStore(s) => {
+                scan.statement(s, &mut |i, _| writes.push(i))?
+            }
             Action::Nonblocking(_, pos, _, e, delay, None, _)
                 if scan.sampled(pos) && scan.sampled(delay) && scan.expression(e) => {}
             Action::IfFalse(e, _) | Action::Eval(e) | Action::Pause(e, _) if scan.expression(e) => {

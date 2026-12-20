@@ -471,6 +471,9 @@ fn schedule_sources_collecting(
                 plan.schedule()
             })
         {
+            if !plan.forces.is_empty() {
+                validate_forced_inputs(&module)?;
+            }
             warnings.extend(found.warnings);
             plan.precision = scale.precision;
             plan.scale = scale;
@@ -945,11 +948,13 @@ fn schedule_sources_collecting(
         if let Some(ir) = discovery_analyses.remove(&module_id) {
             forced_discovery.insert(module_id, ir);
         }
-        if analyses.remove(&module_id).is_none() {
+        if analyses.remove(&module_id).is_none() && interpretation == Interpretation::Disabled {
             continue;
         }
         let key = keys[&module_id];
-        let signals: Vec<_> = references[&module_id]
+        let signals: Vec<_> = references
+            .entry(module_id)
+            .or_default()
             .iter()
             .map(|reference| reference.signal.clone())
             .collect();
@@ -1111,12 +1116,55 @@ fn schedule_sources_collecting(
                 referenced,
             )
         };
+    // Every instance of a forced specialization carries its force
+    // controls; report the specializations that more than one instance
+    // shares, once.
+    if !forced.is_empty() {
+        let mut counts: HashMap<ModuleId, usize> = HashMap::default();
+        // A path deeper than the number of specializations goes round
+        // a cycle of instances, which the validation of the module
+        // graph below reports; nothing is counted then.
+        let mut pending = vec![(root_id, 1usize, 0usize)];
+        while let Some((module_id, count, depth)) = pending.pop() {
+            if depth > elaborated.len() {
+                counts.clear();
+                break;
+            }
+            *counts.entry(module_id).or_default() += count;
+            for instance in elaborated[&module_id].instances() {
+                if let Some(&child) = module_ids.get(&LoweredSvModuleKey::instance_key(instance)) {
+                    pending.push((child, count, depth + 1));
+                }
+            }
+        }
+        let mut forced_modules: Vec<_> = forced
+            .iter()
+            .map(|(module_id, names)| (keys[module_id].name.clone(), module_id, names))
+            .collect();
+        forced_modules.sort_by(|left, right| left.0.cmp(&right.0));
+        for (module, module_id, names) in forced_modules {
+            let instances = counts.get(module_id).copied().unwrap_or(0);
+            if instances > 1 {
+                warnings.push((
+                    crate::FrontendWarningKind::ForcedSpecialization {
+                        module,
+                        forced: names
+                            .iter()
+                            .map(|name| format!("`{name}`"))
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        instances,
+                    },
+                    None,
+                ));
+            }
+        }
+    }
     // Direct binding consumes only the specialized analyses. If every
     // reachable specialization is present, subsequent port diagnostics
     // also use those analyses. Release the source trees before flattening
     // the hierarchy and materializing the initial state.
-    let direct =
-        interpretation != Interpretation::Disabled && forced.is_empty() && force_signals.is_empty();
+    let direct = interpretation != Interpretation::Disabled && force_signals.is_empty();
     if direct
         && module_ids
             .values()
@@ -1156,6 +1204,30 @@ fn schedule_sources_collecting(
             &mut binding_failure,
         )?
     {
+        // Discovery can stop at an unresolved hierarchical reference.
+        // Emit diagnostics from the completed analyses too, as scheduled
+        // specialization does. The source collector deduplicates by site.
+        for ir in analyses.values() {
+            warnings.extend(crate::warning::analyzer_warnings(ir.warnings()));
+        }
+        if !plan.forces.is_empty() {
+            // Direct binding has resolved every reachable specialization.
+            let source = |id: ModuleId| {
+                let key = keys.get(&id)?;
+                analyses
+                    .get(&id)
+                    .or_else(|| discovery_analyses.get(&id))?
+                    .modules()
+                    .iter()
+                    .find(|m| m.name() == key.name)
+            };
+            validate_forced_inputs(source(root_id).expect("the bound top was analyzed"))?;
+            validate_forced_interface_members(
+                &module_ids,
+                |id| Some((source(id)?, elaborated.get(&id)?.instances())),
+                &forced,
+            )?;
+        }
         if plan
             .variables
             .iter()
@@ -1246,7 +1318,6 @@ fn schedule_sources_collecting(
     let initial_module_ids = module_ids.clone();
     let mut lowered_modules = HashMap::default();
     let no_foreign_references = HashSet::default();
-    let mut reported_forces = false;
     loop {
         // Each specialization still to lower is prepared in the order of
         // `module_ids`, which may analyze it, and then lowered on its own,
@@ -1394,60 +1465,6 @@ fn schedule_sources_collecting(
             warnings.extend(failure_warnings);
             return Err(error);
         }
-        // Every instance of a forced specialization carries its force
-        // controls; report the specializations that more than one instance
-        // shares, once.
-        if !reported_forces && !forced.is_empty() {
-            reported_forces = true;
-            let mut counts: HashMap<ModuleId, usize> = HashMap::default();
-            // A path deeper than the number of specializations goes round
-            // a cycle of instances, which the validation of the module
-            // graph below reports; nothing is counted then.
-            let mut pending = vec![(root_id, 1usize, 0usize)];
-            while let Some((module_id, count, depth)) = pending.pop() {
-                if depth > lowered_modules.len() {
-                    counts.clear();
-                    break;
-                }
-                *counts.entry(module_id).or_default() += count;
-                for instance in &lowered_modules[&module_id].instances {
-                    if let Some(&child) =
-                        module_ids.get(&LoweredSvModuleKey::instance_key(instance))
-                    {
-                        pending.push((child, count, depth + 1));
-                    }
-                }
-            }
-            let name_of = |module_id: ModuleId| {
-                module_ids
-                    .iter()
-                    .find(|(_, id)| **id == module_id)
-                    .map(|(key, _)| key.name.clone())
-                    .unwrap_or_default()
-            };
-            let mut forced_modules: Vec<_> = forced
-                .iter()
-                .map(|(module_id, names)| (name_of(*module_id), module_id, names))
-                .collect();
-            forced_modules.sort_by(|left, right| left.0.cmp(&right.0));
-            for (module, module_id, names) in forced_modules {
-                let instances = counts.get(module_id).copied().unwrap_or(0);
-                if instances > 1 {
-                    warnings.push((
-                        crate::FrontendWarningKind::ForcedSpecialization {
-                            module,
-                            forced: names
-                                .iter()
-                                .map(|name| format!("`{name}`"))
-                                .collect::<Vec<_>>()
-                                .join(", "),
-                            instances,
-                        },
-                        None,
-                    ));
-                }
-            }
-        }
         checkpoint!("specialize_modules");
         resolve_inout_drivers(&module_ids, &mut lowered_modules);
         resolve_interconnects(&mut module_ids, &mut lowered_modules, clone_lowerings)?;
@@ -1463,7 +1480,14 @@ fn schedule_sources_collecting(
             references.iter().chain(&virtual_references),
             &port_drivers.shared,
         )?;
-        validate_forced_interface_members(&module_ids, &lowered_modules, &forced)?;
+        validate_forced_interface_members(
+            &module_ids,
+            |id| {
+                let module = lowered_modules.get(&id)?;
+                Some((&module.source, &module.instances))
+            },
+            &forced,
+        )?;
         let root = &lowered_modules[&root_id];
         if let Some(port) = root
             .port_order
@@ -1473,22 +1497,7 @@ fn schedule_sources_collecting(
         {
             return Err(unsupported_sv_inout(port.path.join(".")).into());
         }
-        // The host writes an input of the top module directly, past the
-        // controls of a procedural force of it (IEEE 1800-2023 10.6.2).
-        if let Some(port) = root.port_order.iter().find(|&&id| {
-            root.variables[&id].kind == VariableKind::Input
-                && root.variables.values().any(|variable| {
-                    variable
-                        .force_control
-                        .is_some_and(|slot| slot.procedural && slot.target == id)
-                })
-        }) {
-            return Err(sv::AnalyzerError::Unsupported(format!(
-                "force or release of `{}`, an input port of the top module, which the host drives",
-                root.variables[port].path.join(".")
-            ))
-            .into());
-        }
+        validate_forced_inputs(&root.source)?;
         validate_sv_module_graph(
             &root_key,
             &module_ids,

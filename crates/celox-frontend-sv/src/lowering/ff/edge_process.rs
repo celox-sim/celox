@@ -90,7 +90,10 @@ impl Ff<'_, '_> {
             .iter()
             .copied()
             .filter(|id| {
-                self.writes.window_writes.contains(id)
+                // A procedural force may also start or end in this window.
+                // Stage its raw RHS and select the live mask at publication.
+                // For unpacked targets the merge addresses each element.
+                (self.writes.window_writes.contains(id) || self.m.procedurally_forced.contains(id))
                     && !called.contains(id)
                     && !called_nonblocking_aliased.contains(id)
                     && !self.writes.working.contains(id)

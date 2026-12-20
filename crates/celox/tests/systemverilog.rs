@@ -7,6 +7,31 @@ use num_bigint::BigUint;
 // `@build`; it runs on every backend. scripts/run-vtest.py runs the suite
 // cases.
 macro_rules! sv_backends {
+    // Exercise the same stimulus and assertions on the direct plan, too.
+    (@direct $($cases:tt)*) => {
+        sv_backends! { $($cases)* }
+        mod interpreter {
+            use super::*;
+            sv_backends! { @interpreter $($cases)* }
+        }
+    };
+    (@interpreter $(
+        $(#[$attr:meta])*
+        fn $name:ident($sim:ident) {
+            @setup { $($setup:tt)* }
+            @build $builder:expr;
+            $($body:tt)*
+        }
+    )*) => {$(
+        $(#[$attr])*
+        #[test]
+        #[allow(unused_mut, unused_variables)]
+        fn $name() {
+            $($setup)*
+            let mut $sim = { $builder }.build_interpreter().unwrap();
+            $($body)*
+        }
+    )*};
     () => {};
     (
         $(#[$attr:meta])*

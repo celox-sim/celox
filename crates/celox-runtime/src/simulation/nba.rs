@@ -466,6 +466,38 @@ impl<B: SimBackend> SimulationState<B> {
         new: NbaValue<'_>,
     ) -> Result<(), Halt> {
         let target = update.target;
+        // Sample the RHS and subscript at issue, but the force controls
+        // here. A #0 force (or release) can intervene in the Inactive region.
+        let forced;
+        let new = if let Some((enable, value)) = backend.nba_force(target) {
+            let (enable, lsb) = update.window(enable);
+            let all = (BigUint::from(1u8) << update.width) - 1u8;
+            let mask = (read(backend, enable).0 >> lsb) & &all;
+            if mask.bits() != 0 {
+                let keep = all ^ &mask;
+                let (value, lsb) = update.window(value);
+                let override_bits = read(backend, value);
+                let staged;
+                let sampled = match new {
+                    NbaValue::Queued(bits) => bits,
+                    NbaValue::Staged(signal) => {
+                        staged = read(backend, signal);
+                        &staged
+                    }
+                };
+                let merge =
+                    |old: &BigUint, forced: BigUint| (old & &keep) | ((forced >> lsb) & &mask);
+                forced = (
+                    merge(&sampled.0, override_bits.0),
+                    merge(&sampled.1, override_bits.1),
+                );
+                NbaValue::Queued(&forced)
+            } else {
+                new
+            }
+        } else {
+            new
+        };
         let character_value;
         let new = if let Some(index) = update.string_index {
             // The array element (if any) and the byte were captured at issue.
@@ -783,7 +815,10 @@ impl NbaUpdate {
     // Keep the original plane distance so the mask of a selected element
     // stays in the same place. Event observation still uses the full signal.
     fn array_window(&self) -> (SignalRef, usize) {
-        let mut part = self.target;
+        self.window(self.target)
+    }
+
+    fn window(&self, mut part: SignalRef) -> (SignalRef, usize) {
         let Some(mut layout) = part.array_layout else {
             return (part, self.lsb);
         };

@@ -292,6 +292,7 @@ impl Hierarchy<'_> {
                 None
             })?;
         }
+        direct::bind_forces(&mut plan, self.four_state)?;
         super::bind_direct_events(&mut plan, self.mode).or_else(|| {
             diagnostic.failure.get_or_insert_with(|| {
                 format!("clock and reset connections in module `{}`", key.name)
@@ -500,6 +501,14 @@ impl Hierarchy<'_> {
                         })
                     {
                         referenced_nets.insert(slot, kind);
+                    }
+                }
+                if let Some(local) = plan.forces.iter().find(|f| f.target == alias) {
+                    let target = plan.forces.iter().find(|f| f.target == slot)?;
+                    slots[local.enable] = target.enable;
+                    slots[local.value] = target.value;
+                    if let (Some(left), Some(right)) = (local.hold, target.hold) {
+                        slots[left] = right;
                     }
                 }
                 slots[alias] = slot;

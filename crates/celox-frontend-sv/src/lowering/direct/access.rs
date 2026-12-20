@@ -604,7 +604,29 @@ impl Context<'_> {
         value: Expr,
         driver: Driver,
     ) -> Option<Stmt> {
-        let (index, _) = self.target(lhs.name(), driver)?;
+        let (index, width) = self.target(lhs.name(), driver)?;
+        let mask = self.force_mask(index, driver).map(|c| (c, width));
+        self.write_at(index, lhs, value, mask)
+    }
+
+    pub(in crate::lowering) fn write_at(
+        &mut self,
+        index: usize,
+        lhs: &LValue,
+        value: Expr,
+        mask: Option<(Force, usize)>,
+    ) -> Option<Stmt> {
+        let four_state = self.four_state;
+        let masked = |value: Expr, pos: Option<&Expr>| match mask {
+            Some((control, width)) => {
+                forces::select(control, value, pos.map(|p| (width, p)), four_state)
+            }
+            None => value,
+        };
+        let store = |pos: Expr, value: Expr| {
+            let value = masked(value, Some(&pos));
+            Stmt::Store(index, pos, value.width, value)
+        };
         let width = self.target_width(lhs)?;
         let signed = value.signed;
         let mut value = resize(value, width, signed);
@@ -617,7 +639,7 @@ impl Context<'_> {
             ..
         } = lhs
         else {
-            return Some(Stmt::Assign(index, value));
+            return Some(Stmt::Assign(index, masked(value, None)));
         };
         if *array_slice_reversed {
             let stride = usize::try_from(self.constant(array_slice_width.as_ref()?)?).ok()?;
@@ -649,12 +671,7 @@ impl Context<'_> {
             if size != width {
                 value = select(value, skip, size);
             }
-            return Some(Stmt::Store(
-                index,
-                number(bits.lsb as i128, 128),
-                size,
-                value,
-            ));
+            return Some(store(number(bits.lsb as i128, 128), value));
         }
         let mut offset = self.offset(Some(SourceVarId(index as u32)), lsb)?;
         let var = self.variables.get(&SourceVarId(index as u32))?;
@@ -723,7 +740,7 @@ impl Context<'_> {
                 } else {
                     pos
                 };
-                let write = Stmt::Store(index, pos, 1, select(value.clone(), bit, 1));
+                let write = store(pos, select(value.clone(), bit, 1));
                 writes.push(Stmt::If(valid, vec![write], vec![]));
             }
             return Some(Stmt::Parallel(writes));
@@ -751,7 +768,7 @@ impl Context<'_> {
                 op: Op::ElementOffset(Box::new(offset), stride, access.lsb),
             };
         }
-        Some(Stmt::Store(index, offset, width, value))
+        Some(store(offset, value))
     }
 
     /// Output actuals may select a constant slice or concatenate several

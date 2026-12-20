@@ -50,6 +50,9 @@ pub struct Plan {
     /// Single procedural assignments can look like net copies. Their
     /// outputs change only when the procedure actually executes.
     pub procedural_outputs: Vec<usize>,
+    /// Storage controls for procedural overrides, indexed by the same
+    /// declaration slots as ordinary writes, including through aliases.
+    pub forces: Vec<ForceControl>,
     /// The frontend supplies the default value of undriven lanes
     /// (including Z for unconnected portions of an SV net).
     pub allow_undriven_parts: bool,
@@ -70,6 +73,22 @@ pub struct Plan {
     pub functions: HashMap<usize, Function>,
     /// Non-local destinations written by functions invoked from timed processes.
     pub call_writes: Vec<usize>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ForceControl {
+    pub target: usize,
+    pub enable: usize,
+    pub value: usize,
+    pub hold: Option<usize>,
+    pub stored: bool,
+    pub foreign: bool,
+}
+
+impl ForceControl {
+    pub fn needs_activation(&self) -> bool {
+        self.hold.is_some() && self.stored && !self.foreign
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -288,6 +307,9 @@ pub enum Action {
     /// The predicate is still false after a wake. Re-arm the same wait
     /// without announcing another process status transition.
     Pending(usize),
+    /// An immediate force-store changes storage without becoming another
+    /// writer of the target (IEEE 1800-2023 10.6.2).
+    ForceStore(Stmt),
     Execute(Stmt),
     IfFalse(Expr, usize),
     Jump(usize),

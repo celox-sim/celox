@@ -319,7 +319,7 @@ fn rearm_inputs(plan: &mut Plan, process: &mut Process, restart: usize) -> Optio
             Action::Assign(i, _) | Action::Sample(i, _) | Action::Probe(i, _) => {
                 written.insert(*i);
             }
-            Action::Execute(s) => s.visit(&mut |_| {}, &mut |i| {
+            Action::Execute(s) | Action::ForceStore(s) => s.visit(&mut |_| {}, &mut |i| {
                 written.insert(i);
             }),
             _ => {}
@@ -559,14 +559,15 @@ fn block(
             }
             Stmt::WaitFork => process.actions.push(Action::WaitFork),
             Stmt::DisableFork => process.actions.push(Action::DisableFork),
-            Stmt::ForceStore {
-                lhs: sv::ir::LValue::Ident(name),
-                rhs,
-            } => {
-                let (index, width) = context.target(name, Driver::Comb)?;
-                process
-                    .actions
-                    .push(Action::Assign(index, context.expr(rhs, Some(width))?));
+            Stmt::ForceStore { lhs, rhs } => {
+                // The explicit store has no procedural driver. In particular
+                // a force can store through the alias of an input port.
+                let index = context.lookup(lhs.name())?;
+                let width = context.target_width(lhs)?;
+                let value = context.expr(rhs, Some(width))?;
+                process.actions.push(Action::ForceStore(
+                    context.write_at(index, lhs, value, None)?,
+                ));
                 process.actions.push(Action::Yield);
             }
             Stmt::Assign { .. } | Stmt::AssignConcat { .. } | Stmt::Local { .. } => {

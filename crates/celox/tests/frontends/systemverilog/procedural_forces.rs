@@ -911,7 +911,49 @@ module top;
   end
 endmodule"#;
 
+// Force starts or ends after the edge but before the NBA. Each update
+// uses the sampled RHS and subscript, and the live force mask.
+const PUBLICATION: &str = r#"`timescale 1ns/1ns
+module top;
+  logic clk = 0;
+  logic [7:0] ram [3];
+  logic [1:0] index = 1;
+  logic [3:0] q, d = 4'b0111;
+  always_ff @(posedge clk) begin
+    ram[index] <= 8'hac;
+    q <= d;
+  end
+  initial begin
+    #1 clk = 1;
+    #0 force ram[1][5:2] = 4'bz101;
+    force q[2:1] = 2'b00;
+    #1 $display("A %b %b", ram[1], q);
+    clk = 0;
+    d = 4'b1110;
+    #1 clk = 1;
+    #0 release ram[1][5:2];
+    release q[2:1];
+    index = 2;
+    d = 0;
+    #1 $display("B %b %b", ram[1], q);
+    $finish;
+  end
+endmodule"#;
+
 sv_backends! {
+    @direct
+    fn procedural_force_at_publication(sim) {
+        @setup {}
+        @build simulation(PUBLICATION, false);
+        sim.run_until(100).unwrap();
+        assert_eq!(display_lines(&mut sim), ["A 10010100 0001", "B 10101100 1110"]);
+    }
+    fn procedural_force_at_publication_four_state(sim) {
+        @setup {}
+        @build simulation(PUBLICATION, true);
+        sim.run_until(100).unwrap();
+        assert_eq!(display_lines(&mut sim), ["A 10z10100 0001", "B 10101100 1110"]);
+    }
     fn real_procedural_force(sim) {
         @setup {}
         @build simulation(REAL_FORCE, true);
@@ -1451,15 +1493,25 @@ fn rejected_forces_name_their_reason() {
     }
 }
 
+fn force_error(source: &str) -> String {
+    let native = simulation(source, false)
+        .build()
+        .expect_err("the force must be rejected")
+        .to_string();
+    let direct = simulation(source, false)
+        .build_interpreter()
+        .expect_err("the force must be rejected before starting the interpreter")
+        .to_string();
+    assert_eq!(direct, native);
+    native
+}
+
 /// The host writes the inputs of the top module directly, past the force
 /// controls: a force of one is rejected.
 #[test]
 fn force_of_an_input_of_the_top_module_is_rejected() {
     let source = "module top(input logic i); initial force i = 1'b1; endmodule";
-    let error = match simulation(source, false).build() {
-        Ok(_) => panic!("accepted"),
-        Err(error) => error.to_string(),
-    };
+    let error = force_error(source);
     let error = error
         .split(|c: char| c.is_whitespace() || c == '│')
         .filter(|word| !word.is_empty())
@@ -1485,16 +1537,30 @@ fn forces_in_recursive_designs_report_the_recursion() {
     assert!(error.contains("recursive"), "{error}");
 }
 
+fn force_warnings(source: &str) -> Vec<String> {
+    let native = simulation(source, false).build().unwrap();
+    let direct = simulation(source, false).build_interpreter().unwrap();
+    let mut warnings = native
+        .warnings()
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+    let mut interpreted = direct
+        .warnings()
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+    warnings.sort();
+    interpreted.sort();
+    assert_eq!(warnings, interpreted);
+    warnings
+}
+
 /// Every instance of a forced specialization carries the force controls,
 /// which a warning reports when several instances share it.
 #[test]
 fn forced_specializations_with_several_instances_are_reported() {
-    let sim = simulation(HIERARCHICAL_INSTANCES, false).build().unwrap();
-    let warnings = sim
-        .warnings()
-        .iter()
-        .map(|warning| warning.to_string())
-        .collect::<Vec<_>>();
+    let warnings = force_warnings(HIERARCHICAL_INSTANCES);
     assert!(
         warnings
             .iter()
@@ -1507,12 +1573,7 @@ fn forced_specializations_with_several_instances_are_reported() {
 /// warning reports with their size.
 #[test]
 fn forced_arrays_report_the_size_of_their_controls() {
-    let sim = simulation(UNPACKED_ELEMENTS, false).build().unwrap();
-    let warnings = sim
-        .warnings()
-        .iter()
-        .map(|warning| warning.to_string())
-        .collect::<Vec<_>>();
+    let warnings = force_warnings(UNPACKED_ELEMENTS);
     for expected in [
         "the force of elements of `ram` in `mem` gives it force controls of 64 bits",
         "the force of elements of `loc` in `top` gives it force controls of 48 bits",
@@ -1637,6 +1698,13 @@ endmodule
             let mut sim = simulation(source, four_state).build().unwrap();
             sim.run_until(100).unwrap();
             assert_eq!(display_lines(&mut sim), expected, "four_state={four_state}");
+            let mut direct = simulation(source, four_state).build_interpreter().unwrap();
+            direct.run_until(100).unwrap();
+            assert_eq!(
+                display_lines(&mut direct),
+                expected,
+                "direct four_state={four_state}"
+            );
         }
     }
 }
@@ -1710,10 +1778,7 @@ module top;
 endmodule
 "#,
     ] {
-        let error = simulation(source, false)
-            .build()
-            .expect_err("the force must be rejected")
-            .to_string()
+        let error = force_error(source)
             .replace('│', " ")
             .split_whitespace()
             .collect::<Vec<_>>()
