@@ -59,6 +59,41 @@ fn outlined_runs(source: &str) -> (Vec<super::Unit>, Vec<String>) {
 }
 
 #[test]
+fn many_small_runs_share_one_inline_budget() {
+    use std::fmt::Write;
+
+    let design = |n| {
+        let mut source =
+            String::from("`timescale 1ns/1ns\nmodule Top; bit clk; always #1 clk = ~clk;\n");
+        for i in 0..n {
+            writeln!(source, "int a{i}, b{i}, c{i}, d{i};").unwrap();
+            writeln!(source, "initial forever begin @(posedge clk);").unwrap();
+            writeln!(
+                source,
+                "a{i} <= b{i}+1; b{i} <= c{i}+2; c{i} <= d{i}+3; d{i} <= a{i}+4; end"
+            )
+            .unwrap();
+        }
+        source.push_str("endmodule");
+        source
+    };
+    let runs = |n| {
+        let (callees, roles) = outlined_runs(&design(n));
+        callees
+            .iter()
+            .zip(roles)
+            .filter(|(_, role)| role.starts_with("kernel run "))
+            .map(|(unit, _)| super::instructions(unit).count())
+            .collect::<Vec<_>>()
+    };
+    assert!(runs(1).is_empty());
+    let sizes = runs(192);
+    assert!(!sizes.is_empty());
+    assert!(sizes.len() < 192);
+    assert!(sizes.iter().all(|&n| n < 4096));
+}
+
+#[test]
 fn a_large_kernel_run_is_a_callee_and_runs_as_inlined() {
     let source = source(r#"    if (count % 5 == 0) $display("%0t %h %h", $time, acc, r7);"#);
     let (_, roles) = outlined_runs(&source);
