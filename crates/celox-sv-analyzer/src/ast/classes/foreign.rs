@@ -5,6 +5,7 @@ use specializations::BoundArguments;
 
 #[derive(Clone, Debug)]
 struct Owner {
+    package_order: usize,
     tree: Arc<SyntaxTree>,
     imports: ScopeSymbols,
     timescales: Arc<timescales::Timescales>,
@@ -205,6 +206,7 @@ impl Registry {
         self.owners.insert(
             name.into(),
             Arc::new(Owner {
+                package_order: self.owners.len(),
                 tree: Arc::new(tree.clone()),
                 imports: imports.clone(),
                 timescales,
@@ -1469,15 +1471,15 @@ pub(in crate::ast) fn finish(
     caller: &ScopeSymbols,
 ) -> Converted<()> {
     record_declarations(tree, session, caller);
-    let package_owner = package_owner(tree);
-    record_symbols(session, caller, package_owner.as_deref());
-    // A full analysis inside build_inner also finishes its scope here.
-    // Other packages must be built by the outer completion loop, when
-    // the owner is visible again. Otherwise a nested request for another
-    // specialization of the active owner cannot see its declaration.
+    // A full analysis inside build_inner reaches here before its
+    // package has qualified the references in method bodies. The outer
+    // completion loop publishes those methods through prepared. Handing
+    // over the raw bodies first would shadow these qualified versions.
     if !session.foreign.active.is_empty() {
         return Ok(());
     }
+    let package_owner = package_owner(tree);
+    record_symbols(session, caller, package_owner.as_deref());
     complete(session)
 }
 
@@ -1544,26 +1546,33 @@ fn complete(session: &mut Session) -> Converted<()> {
         let registry = &session.foreign;
         let before = registry.request_count();
         let caller = Arc::clone(&registry.argument_symbols);
-        let names = registry
+        let mut names = registry
             .requests
             .keys()
             .filter(|name| !registry.complete.contains(*name) && !registry.active.contains(*name))
             .cloned()
             .collect::<Vec<_>>();
-        for name in names {
-            let requests = session.foreign.request_count();
-            build(session, &name, &caller)?;
-            if session.foreign.request_count() != requests
-                && session.foreign.states.contains_key(&name)
-            {
-                relink.insert(name);
-            }
+        // A static initializer may call a specialization that another
+        // scope already requested. Build packages in dependency order so
+        // the initializer sees its imported methods even when the set of
+        // requests stays unchanged throughout this pass.
+        names.sort_unstable_by_key(|name| registry.owners[name].package_order);
+        for name in &names {
+            build(session, name, &caller)?;
         }
         // A method body can request a specialization of a package already
         // visited in this pass. The request marks its owner incomplete.
         // Finish those requests before the package linker takes its view
         // of the classes, so virtual dispatch sees every implementation.
         if session.foreign.request_count() != before {
+            // A new request can also affect another package in this pass:
+            // its initializer may call the requesting method transitively.
+            // Revisit those states once all the method bodies are ready.
+            relink.extend(
+                names
+                    .into_iter()
+                    .filter(|name| session.foreign.states.contains_key(name)),
+            );
             continue;
         }
         // A specialized package state is linked as its methods are built.

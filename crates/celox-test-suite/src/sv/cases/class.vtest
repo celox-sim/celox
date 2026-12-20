@@ -8704,3 +8704,87 @@ endmodule
 "#)
   (top Top) (run_until 0)
   (assert_eq result 7) (assert_eq owner 0) (assert_eq caller 7))
+
+(case nested_specialization_keeps_qualified_calls
+  (source "nested_specialization_keeps_qualified_calls.sv" #"
+package pkg;
+    function automatic int compute(int x); return x + 2; endfunction
+    function automatic int helper(int compute); return pkg::compute(compute); endfunction
+    class Registry #(type T = int);
+        static function int create(); return compute(5); endfunction
+    endclass
+endpackage
+package owner;
+    import pkg::Registry;
+    function automatic int compute(int x); return x + 99; endfunction
+    function automatic int own_helper(int compute); return owner::compute(compute); endfunction
+    class Wrapper #(type T = int);
+        static int result = Registry#(T)::create();
+    endclass
+endpackage
+module Top(output int result);
+    initial result = owner::Wrapper#(bit)::result;
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq result 7))
+
+(case nested_specializations_follow_import_order
+  (source "nested_specializations_follow_import_order.sv" #"
+package pkg;
+    class Registry #(type T = int);
+        static function int create(); return 7; endfunction
+    endclass
+endpackage
+package owner;
+    import pkg::*;
+    class Wrapper #(type T = int);
+        static int result = Registry#(T)::create();
+    endclass
+endpackage
+package client;
+    import pkg::*;
+    import owner::*;
+    class Obj; endclass
+    Wrapper#(Obj) arg;
+    Registry#(Obj) r;
+endpackage
+module Top(output int result);
+    initial result = owner::Wrapper#(client::Obj)::result;
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq result 7))
+
+(case nested_initializer_reaches_late_specialization
+  (source "nested_initializer_reaches_late_specialization.sv" #"
+package factory;
+    class Registry #(type T = int);
+        static function int create(); return 7; endfunction
+    endclass
+endpackage
+package adapter;
+    import factory::*;
+    class Wrapper #(type T = int);
+        static function int run(); return Registry#(T)::create(); endfunction
+    endclass
+endpackage
+package owner;
+    import adapter::*;
+    class Store #(type T = int);
+        static int result = Wrapper#(T)::run();
+    endclass
+endpackage
+package client;
+    import adapter::*;
+    import owner::*;
+    class Obj; endclass
+    Wrapper#(Obj) arg;
+    Store#(Obj) store;
+endpackage
+module Top(output int result);
+    initial result = owner::Store#(client::Obj)::result;
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq result 7))
