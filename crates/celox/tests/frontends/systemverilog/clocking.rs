@@ -193,9 +193,57 @@ endmodule
         }
     }
 
-    /// 14.13: the samples of all the inputs are published together in the
-    /// Observed region, so a process woken by a change of a `#1step` input
-    /// reads the `#0` inputs of the same clocking event.
+    /// With only #1step inputs Celox publishes the samples before Observed.
+    /// A monitor leaving reset on a sampled input can arm its block wait
+    /// for that edge. The block event itself still follows the NBA update.
+    fn monitor_sees_first_transfer_on_sampled_reset_release(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+interface bus(input bit clk);
+    bit reset_n, valid;
+    int addr;
+    clocking cb @(posedge clk);
+        input reset_n, valid, addr;
+    endclocking
+endinterface
+module Top(output int addresses, cycles);
+    bit clk;
+    int cycle;
+    bus b(clk);
+    virtual bus vif = b;
+    always #5 clk = ~clk;
+    always @(posedge clk) cycle <= cycle + 1;
+    initial begin
+        #10 b.reset_n = 1;
+        b.valid = 1;
+        b.addr = 3;
+        #10 b.addr = 7;
+        #10 b.valid = 0;
+    end
+    initial begin
+        @(posedge vif.cb.reset_n);
+        forever begin
+            @(vif.cb);
+            if (vif.cb.valid) begin
+                addresses = 10 * addresses + vif.cb.addr;
+                cycles = 10 * cycles + cycle;
+            end
+        end
+    end
+endmodule
+"#;
+        }
+        @build simulation(source).four_state(true);
+        sim.run_until(40).unwrap();
+        for (name, value) in [("addresses", 37u32), ("cycles", 23)] {
+            let signal = sim.signal(name);
+            assert_eq!(sim.get(signal), BigUint::from(value), "{name}");
+        }
+    }
+
+    /// 14.13: a block with a #0 input publishes its samples together in
+    /// Observed so a process woken by a change of a `#1step` input reads
+    /// the `#0` inputs of the same clocking event.
     fn samples_are_published_together(sim) {
         @setup {
             let source = r#"`timescale 1ns/1ns
