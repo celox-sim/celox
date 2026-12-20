@@ -3,7 +3,7 @@ use super::*;
 use crate::ast::scope::ScopeSymbols;
 use specializations::BoundArguments;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Owner {
     tree: Arc<SyntaxTree>,
     imports: ScopeSymbols,
@@ -1511,7 +1511,17 @@ pub(in crate::ast) fn keep_finish(
 /// Hand over what the scopes of the analysis of the packages kept, in the
 /// order they were analyzed, and make the specializations still to be
 /// made, once for all of them (see [`keep_finish`]).
-pub(in crate::ast) fn finish_kept(session: &mut Session) -> Converted<()> {
+pub(in crate::ast) fn finish_kept(
+    session: &mut Session,
+    design: &packages::SharedDesignSubroutines,
+) -> Converted<()> {
+    // A type argument can override a method with one that calls a
+    // routine from a package analyzed after the template owner. Refresh
+    // the index for linking those already-bound calls, leaving the
+    // template's lexical imports unchanged (IEEE 1800-2023 8.25, 26.3).
+    for owner in session.foreign.owners.values_mut() {
+        Arc::make_mut(owner).imports.design_subroutines = design.clone();
+    }
     for (owner, kept) in std::mem::take(&mut session.foreign.kept) {
         record_symbols(session, &kept, owner.as_deref());
     }
