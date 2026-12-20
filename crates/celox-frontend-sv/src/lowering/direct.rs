@@ -1541,7 +1541,7 @@ impl<'module> Context<'module> {
         inline: bool,
         args: &[sv::ir::SystemTaskArg<SourceExpr>],
         site: Option<&sv::ir::SourceSpan>,
-    ) -> Option<(usize, Expr)> {
+    ) -> Option<Expr> {
         let source = if inline {
             Some(
                 procedural::StringMemoryLoad::from_args(sv::ir::SystemTask::Sreadmem(format), args)
@@ -1568,20 +1568,12 @@ impl<'module> Context<'module> {
             let load = pm
                 .readmem_container_load(format, args, &target, site)
                 .ok()?;
-            let SourceExpr::Ident(name) = target.value else {
-                return None;
-            };
             // The reader returns zero-based positions for sequences and
             // the actual index bit patterns for integral associative keys.
             if load.element_width > 64 {
                 return None;
             }
-            let dest = self.lookup(name)?;
-            let mut values = vec![Expr {
-                width: 32,
-                signed: false,
-                op: Op::Read(dest),
-            }];
+            let mut values = vec![self.expr(target.value, None)?];
             if !inline && load.file.is_empty() {
                 values.push(self.memory_filename(args.first()?)?);
             }
@@ -1606,14 +1598,11 @@ impl<'module> Context<'module> {
                 four_state: self.four_state && !target.layout.two_state,
                 reports,
             };
-            return Some((
-                dest,
-                Expr {
-                    width: 32,
-                    signed: false,
-                    op: Op::ReadSequence(Box::new(sequence), values),
-                },
-            ));
+            return Some(Expr {
+                width: 32,
+                signed: false,
+                op: Op::ReadSequence(Box::new(sequence), values),
+            });
         }
         let (id, load) = pm.readmem_load(format, args, None, None, site).ok()?;
         use celox_design::MemoryFileAddressing::{EnumRange, Range};
@@ -1649,21 +1638,18 @@ impl<'module> Context<'module> {
                 },
             });
         }
-        Some((
-            dest,
-            Expr {
-                width,
-                signed: false,
-                op: Op::ReadMemory(
-                    Box::new(celox_frontend_core::direct::FixedLoad {
-                        descriptor: load,
-                        text: source.map(|s| s.text),
-                        reports: self.load_reports(site),
-                    }),
-                    values,
-                ),
-            },
-        ))
+        Some(Expr {
+            width,
+            signed: false,
+            op: Op::ReadMemory(
+                Box::new(celox_frontend_core::direct::FixedLoad {
+                    descriptor: load,
+                    text: source.map(|s| s.text),
+                    reports: self.load_reports(site),
+                }),
+                values,
+            ),
+        })
     }
 
     pub(super) fn file_shape(&mut self, name: &str) -> Option<(bool, i128, i128, usize)> {
