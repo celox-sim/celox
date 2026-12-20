@@ -32,6 +32,19 @@ pub use celox_runtime::SimulatorErrorCode;
 pub use memory_layout::{LayoutRequirements, MemoryLayout, MemoryLayoutMode, get_byte_size};
 pub use traits::{EventHandle, SimBackend};
 
+/// Consume the first recorded failure of a heap operation, preserving the
+/// same runtime diagnostic for generated code and direct interpretation.
+#[cfg(feature = "host-runtime")]
+pub(crate) fn take_heap_fault(heap: &mut celox_heap::Heap) -> Result<(), SimulatorErrorCode> {
+    match heap.take_fault() {
+        None => Ok(()),
+        Some(fault) => Err(SimulatorErrorCode::Runtime {
+            message: fault.to_string(),
+            signals: Vec::new(),
+        }),
+    }
+}
+
 #[cfg(feature = "host-runtime")]
 mod host {
     #[cfg(hotspot_jit)]
