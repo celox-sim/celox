@@ -457,7 +457,11 @@ impl BodyBuilder<'_, '_, '_> {
                 expression,
                 arguments,
             } => (*expression, arguments.as_slice()),
-            celox_sv_syntax::ExprKind::Name(_) => (root, &[][..]),
+            // A task enable may omit the argument list (13.5). Keep the
+            // dotted callee so hierarchy resolution can bind it on retry.
+            celox_sv_syntax::ExprKind::Name(_) | celox_sv_syntax::ExprKind::Member { .. } => {
+                (root, &[][..])
+            }
             _ => return Err(unsupported("system task or function name")),
         };
         let celox_sv_syntax::ExprKind::Name(name) = &declarations.expression(callee).kind else {
