@@ -2851,10 +2851,10 @@ pub const SYSTEM_TFS: &[SystemTf] = &[
     unsupported("$assertcontrol", Task),
     // 20.12 Sampled value system functions
     function(SystemFunction::Sampled, 1, Some(1)),
-    function(SystemFunction::Rose, 1, Some(1)),
-    function(SystemFunction::Fell, 1, Some(1)),
-    function(SystemFunction::Stable, 1, Some(1)),
-    function(SystemFunction::Changed, 1, Some(1)),
+    function(SystemFunction::Rose, 1, Some(2)),
+    function(SystemFunction::Fell, 1, Some(2)),
+    function(SystemFunction::Stable, 1, Some(2)),
+    function(SystemFunction::Changed, 1, Some(2)),
     function(SystemFunction::Past, 1, Some(3)),
     global_sample("$past_gclk", Support::GlobalHistory(SystemFunction::Past)),
     global_sample("$rose_gclk", Support::GlobalHistory(SystemFunction::Rose)),
@@ -3458,7 +3458,17 @@ fn check_clocked_call(
         && let Some(position) = args.iter().enumerate().position(|(position, arg)| {
             *arg == Arg::Omitted
                 && !(checked == SystemCall::Function(SystemFunction::Fread) && position >= 2)
-                && !(checked == SystemCall::Function(SystemFunction::Past) && position == 1)
+                && !(position == 1
+                    && matches!(
+                        checked,
+                        SystemCall::Function(
+                            SystemFunction::Past
+                                | SystemFunction::Rose
+                                | SystemFunction::Fell
+                                | SystemFunction::Stable
+                                | SystemFunction::Changed
+                        )
+                    ))
         })
     {
         return Err(AnalyzerError::InvalidSystemTfCall {

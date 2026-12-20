@@ -763,7 +763,7 @@ fn offset(base: &ConstExpr, position: ConstExpr) -> ConstExpr {
 }
 
 /// `expr` with `f` applied to each operand expression.
-fn map_operands(expr: Expr, f: &mut dyn FnMut(Expr) -> Expr) -> Expr {
+pub(in crate::lowering) fn map_operands(expr: Expr, f: &mut dyn FnMut(Expr) -> Expr) -> Expr {
     let mut boxed = |expr: Box<Expr>| Box::new(f(*expr));
     match expr {
         Expr::Ident(_) | Expr::Literal(_) => expr,

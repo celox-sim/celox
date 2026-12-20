@@ -297,6 +297,57 @@ endmodule"#);
                 assert_eq!((value(&mut sim, "p1"), value(&mut sim, "p2")), (2, 1));
             }
 
+            #[test]
+            fn continuous_value_changes_read_strictly_prior_edges() {
+                let mut sim = simulation(r#"
+  bit [1:0] d = 2'b01;
+  wire [3:0] changes;
+  localparam int HIGH = 1;
+  wire falling;
+  wire high_rise = $rose(d[HIGH], @(posedge clk));
+  assign changes = {$rose(d, @(posedge clk)), $fell(d, @(posedge clk)),
+                    $stable(d, @(posedge clk)), $changed(d, @(posedge clk))};
+  assign falling = $changed(d, @(negedge clk));
+  initial begin #2 d = 3; #1 d <= 2; #2 d = 1; end
+"#);
+                // The NBA at tick 3 first affects the sample at time 4.
+                // Changing only the high bit at time 2 is not a rise.
+                for (time, positive, negative) in [
+                    (1, 0b0010, 0),
+                    (2, 0b0010, 0),
+                    (3, 0b0001, 1),
+                    (4, 0b0101, 1),
+                    (5, 0b0101, 0),
+                    (6, 0b1001, 1),
+                    (7, 0b1001, 0),
+                    (8, 0b0010, 0),
+                ] {
+                    sim.run_until(time).unwrap();
+                    assert_eq!(value(&mut sim, "changes"), positive, "time {time}");
+                    assert_eq!(value(&mut sim, "falling"), negative, "time {time}");
+                    assert_eq!(value(&mut sim, "high_rise"), u64::from(time == 3), "time {time}");
+                }
+            }
+
+            #[test]
+            fn continuous_value_changes_in_select_positions() {
+                let mut sim = simulation(r#"
+  bit d;
+  bit [1:0] data = 2'b10;
+  wire q, other;
+  assign q = data[$rose(d, @(posedge clk))];
+  assign other = data[!$rose(d, @(posedge clk))];
+  initial #2 d = 1;
+"#);
+                // At time 3 the current sample is 1 and the previous
+                // positive edge saw 0. At time 4 both samples are 1.
+                for time in 1..=5 {
+                    sim.run_until(time).unwrap();
+                    assert_eq!(value(&mut sim, "q"), u64::from(time == 3), "time {time}");
+                    assert_eq!(value(&mut sim, "other"), u64::from(time != 3), "time {time}");
+                }
+            }
+
             /// Without one clock to infer, the functions are rejected.
             #[test]
             fn a_clock_must_be_inferable() {
@@ -372,6 +423,53 @@ fn sampled_copies_do_not_disable_partitioned_settle() {
         profile.runs.iter().any(|&runs| runs < profile.settles),
         "every partition ran on every settle: {profile:?}"
     );
+}
+
+#[test]
+fn continuous_value_changes_compare_four_state_samples() {
+    let source = r#"`timescale 1ns/1ns
+      module Top;
+        bit clk;
+        logic d;
+        logic [2:0] data = 3'b10x;
+        wire [3:0] flags;
+        assign flags = {$rose(d, @(posedge clk)), $fell(d, @(posedge clk)),
+                        $stable(data, @(posedge clk)), $changed(data, @(posedge clk))};
+        always #1 clk = ~clk;
+        initial begin #2 d = 1; data = 3'b10z; #2 d = 'x; #2 d = 0; end
+      endmodule"#;
+    let mut sim =
+        celox::Simulation::from_sv_sources(vec![(source, Path::new("changes.sv"))], "Top")
+            .four_state(true)
+            .build()
+            .unwrap();
+    let flags = sim.signal("flags");
+    for (time, value) in [(1, 0b0010u8), (3, 0b1001), (5, 0b0010), (7, 0b0110)] {
+        sim.run_until(time).unwrap();
+        assert_eq!(sim.get(flags), value.into(), "time {time}");
+    }
+}
+
+#[test]
+fn invalid_explicit_sample_clocks_stay_rejected() {
+    for body in [
+        "wire x = $rose(d, clk);",
+        "wire x = $rose(d, @(posedge clk), d);",
+        "wire x = $fell(d, @(*));",
+        "wire x = $stable(d, @(posedge missing));",
+        "always @(posedge clk) q <= $changed(d, @(negedge clk));",
+    ] {
+        let source = format!("module Top(input bit clk, d, output bit q); {body} endmodule");
+        assert!(
+            celox::Simulation::from_sv_sources(
+                vec![(source.as_str(), Path::new("changes.sv"))],
+                "Top"
+            )
+            .build()
+            .is_err(),
+            "{source}"
+        );
+    }
 }
 
 /// A `Simulator` tick is a tick of the clock.

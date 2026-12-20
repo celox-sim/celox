@@ -344,6 +344,11 @@ pub(in crate::lowering) fn past_depth_and_gate(
     args: &[Option<sv::ir::Expr>],
 ) -> Result<(usize, Option<sv::ir::Expr>), sv::AnalyzerError> {
     if function != sv::ir::SystemFunction::Past {
+        if args.len() != 1 {
+            return Err(unsupported(format!(
+                "explicit clock of `{function}` outside a continuous assignment"
+            )));
+        }
         return Ok((1, None));
     }
     let depth = match args.get(1) {
