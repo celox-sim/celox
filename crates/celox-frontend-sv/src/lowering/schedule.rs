@@ -1367,6 +1367,9 @@ fn schedule_sources_collecting(
         // Only a successfully published plan can enter native scheduling.
         // No second analysis, and no second execution of initial statements.
         interpretation = Interpretation::Disabled;
+    } else {
+        // Unpublished partial plans have no continuation.
+        identities = None;
     }
     // A failed direct binding still needs the port and driver diagnostics.
     // In containers, discovering the CPU quota can require walking cgroups.
@@ -1526,7 +1529,10 @@ fn schedule_sources_collecting(
                         time_format,
                         instances: Instances::Known(&expansion),
                         shared: SharedAlways {
-                            retain_continuations: *published,
+                            continuation: identities
+                                .as_ref()
+                                .map(|ids| ids.declarations(module_id))
+                                .transpose()?,
                             temporaries: analysis_options.shared_always_temporaries,
                             foreign_references: foreign_references
                                 .get(&module_id)
@@ -1846,6 +1852,7 @@ fn schedule_sources_collecting(
             analysis_options.force_out_of_line_calls,
             analysis_options.recursion_report.as_deref(),
             home,
+            identities.as_ref(),
         )?;
         validate_package_variable_drivers([&root_key], &module_ids, &lowered_modules)?;
         let mut packages = Vec::new();

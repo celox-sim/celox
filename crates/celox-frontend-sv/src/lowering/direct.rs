@@ -83,6 +83,7 @@ pub(super) fn lower_flat(
         None,
         &HashMap::default(),
         diagnostic,
+        None,
         |_, _, _| Some(()),
     )?;
     if !plan.report_homes.is_empty() {
@@ -104,7 +105,12 @@ pub(super) fn lower_with(
     nets: Option<&NetModule<ModuleId>>,
     reflected: &HashMap<String, sv::InterfaceMemberPath>,
     diagnostic: &mut Diagnostics,
-    connections: impl FnOnce(&mut Context<'_>, &mut Plan, SourceVarId) -> Option<()>,
+    mut recording: Option<staging::Recording<'_>>,
+    connections: impl FnOnce(
+        &mut Context<'_>,
+        &mut Plan,
+        Option<&mut staging::Identities>,
+    ) -> Option<()>,
 ) -> Option<Plan> {
     if module
         .locals()
@@ -176,15 +182,33 @@ pub(super) fn lower_with(
     })
     .flatten();
     let module = shared_module.as_ref().map_or(module, |(module, _)| module);
-    let mut declarations = declare_variables(
-        module,
-        &constants,
-        &parameters,
-        reflected,
-        DeclarationMode::Direct,
-        &mut warnings,
-    )
-    .ok()?;
+    // Allocate source IDs once per module body. Both backends apply
+    // interconnect types and extend this prefix in their private copies.
+    let mut declare = || {
+        let mut declarations = declare_variables(
+            module,
+            &constants,
+            &parameters,
+            reflected,
+            DeclarationMode::Direct,
+            &mut warnings,
+        )
+        .ok()?;
+        procedural::register_locals(
+            module,
+            &mut declarations.variables,
+            &mut declarations.name_to_id,
+            &mut declarations.next_id,
+            &constants,
+            &parameters,
+        )
+        .ok()?;
+        Some(declarations)
+    };
+    let mut declarations = match &mut recording {
+        Some(record) => record.declare(declare)?,
+        None => declare()?,
+    };
     // Port expressions and declared ranges must see the width and signing
     // obtained from the entire connected hierarchy before sizing begins.
     if let Some(nets) = nets {
@@ -195,16 +219,6 @@ pub(super) fn lower_with(
             declarations.variables.insert(id, resolved.clone());
         }
     }
-    procedural::register_locals(
-        module,
-        &mut declarations.variables,
-        &mut declarations.name_to_id,
-        &mut declarations.next_id,
-        &constants,
-        &parameters,
-    )
-    .ok()?;
-    let declaration_end = declarations.next_id;
     // Locals can shadow module declarations. Keep the unique name chosen
     // during analysis so the host still resolves the module signal.
     for local in module.locals() {
@@ -1002,7 +1016,8 @@ pub(super) fn lower_with(
     plan.sites = std::mem::take(&mut context.sites);
     plan.report_homes.append(&mut context.report_homes);
     let first_connection = plan.comb.len();
-    connections(&mut context, &mut plan, declaration_end)?;
+    let identities = recording.map(|r| r.finish(&mut context, &plan));
+    connections(&mut context, &mut plan, identities)?;
     plan.extern_functions.append(&mut context.externs.functions);
     if let Some(nets) = nets
         && !nets.interconnect_names.is_empty()

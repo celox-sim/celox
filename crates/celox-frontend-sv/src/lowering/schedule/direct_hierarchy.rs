@@ -267,7 +267,7 @@ impl Hierarchy<'_> {
             design,
             &mut LeafPlans::default(),
             diagnostic,
-            identities,
+            identities.as_mut(),
         )?;
         if !self.references.is_empty()
             || self.virtual_instances.is_some()
@@ -367,17 +367,11 @@ impl Hierarchy<'_> {
                 None,
                 &HashMap::default(),
                 diagnostic,
-                |ctx, plan, end| {
-                    if let Some(ids) = identities {
-                        ids.record(
-                            ModuleId(self.ids.len().max(shared.nets.len()) + index),
-                            end,
-                            ctx,
-                            plan,
-                        );
-                    }
-                    Some(())
-                },
+                identities.as_mut().map(|ids| {
+                    let id = ModuleId(self.ids.len().max(shared.nets.len()) + index);
+                    ids.recording(id, id)
+                }),
+                |_, _, _| Some(()),
             )?;
             let name = module.name();
             state.scale = super::super::specialize::scope_time_scale(packages, name).ok()?;
@@ -629,7 +623,7 @@ impl Hierarchy<'_> {
         design: &mut sv::Design,
         leaves: &mut LeafPlans,
         diagnostic: &mut direct::Diagnostics,
-        identities: &mut Option<staging::Identities>,
+        identities: Option<&mut staging::Identities>,
     ) -> Option<Plan> {
         let Shared {
             keys,
@@ -751,10 +745,8 @@ impl Hierarchy<'_> {
             resolved,
             &self.modules[&key.name].interface_member_paths,
             diagnostic,
-            |ctx, plan, end| {
-                if let Some(ids) = identities {
-                    ids.record(nets.get(key).map_or(id, |(id, _)| *id), end, ctx, plan);
-                }
+            identities.map(|ids| ids.recording(id, nets.get(key).map_or(id, |(id, _)| *id))),
+            |ctx, plan, mut identities| {
                 let mut indices = HashMap::default();
                 let union = |ty: &sv::ir::Type| {
                     ty.tagged_identity().is_some() || ty.unpacked_union_port_type().is_some()
@@ -801,7 +793,7 @@ impl Hierarchy<'_> {
                         design,
                         leaves,
                         ctx.diagnostic,
-                        identities,
+                        identities.as_deref_mut(),
                     )?;
                     connect(ctx, plan, child, source, &connections, instance, index).or_else(
                         || {

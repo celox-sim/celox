@@ -358,7 +358,6 @@ impl SvVariable {
 
 #[derive(Clone)]
 pub(crate) struct LoweredSvModule {
-    declaration_end: SourceVarId,
     kernels: Vec<staging::KernelOrigin>,
     edge_streams: Vec<(sv::ir::ProcessId, staging::Streams)>,
     edge_schedule: ff_graph::EdgeSchedule,
@@ -561,8 +560,9 @@ pub struct SvModuleRequest {
 /// How `always @*` blocks that write a common variable run.
 #[derive(Clone, Copy)]
 struct SharedAlways<'a> {
-    /// Each suspension must retain a kernel entry in a running procedure.
-    retain_continuations: bool,
+    /// A running module owns its source IDs. Its native continuations start
+    /// from exactly this table and append their private slots.
+    continuation: Option<&'a Declarations>,
     /// Make a variable a temporary of each block when that is unobservable
     /// within the module (the `shared_always_temporary` compatibility opt-in; see
     /// [`share_always_variables`]).
@@ -584,7 +584,7 @@ impl Default for SharedAlways<'_> {
         static EMPTY: std::sync::LazyLock<HashSet<String>> =
             std::sync::LazyLock::new(HashSet::default);
         Self {
-            retain_continuations: false,
+            continuation: None,
             temporaries: false,
             foreign_references: &EMPTY,
             armed_event_ports: false,
