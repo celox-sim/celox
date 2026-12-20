@@ -2,6 +2,32 @@ use super::*;
 use celox_design::HostRequestSite;
 use celox_runtime::{Halt, SimulatorErrorCode};
 
+/// A multichannel descriptor is a selection mask (21.3.1). Closing a
+/// mask with stale bits still closes the open channels in the selection.
+pub(super) fn close_selected(
+    files: &mut celox_runtime::file_io::FileIo,
+    descriptor: u32,
+) -> std::io::Result<Option<RuntimeEventSite>> {
+    let inactive = files.close_selected(descriptor)?;
+    Ok((inactive != 0).then(|| RuntimeEventSite {
+        kind: RuntimeEventKind::Report(Severity::Warning),
+        template: Some(format!("$fclose: inactive MCD channels 0x{inactive:08x}")),
+        sizing: DisplaySizing::Ieee,
+        scope: None,
+        location: None,
+        assertion: None,
+        deferred: None,
+        timestamp_arg: false,
+        time_format_arg: false,
+        arg_widths: Vec::new(),
+        arg_signed: Vec::new(),
+        arg_is_string: Vec::new(),
+        arg_float_precision: Vec::new(),
+        arg_is_handle: Vec::new(),
+        home: None,
+    }))
+}
+
 /// Render the captured request values identically for a host round trip and
 /// a synchronous native call. Neither path rereads the HDL expressions. A
 /// string variable's value is a handle into `heap`, which prints as the
@@ -435,9 +461,11 @@ impl<B: SimBackend> Simulator<B> {
             }
             1 => {
                 let descriptor = number(0)?;
-                self.files_mut()
-                    .close(descriptor)
-                    .map_err(|err| error(format!("$fclose: {err}")))?;
+                if let Some(warning) = close_selected(self.files_mut(), descriptor)
+                    .map_err(|err| error(format!("$fclose: {err}")))?
+                {
+                    self.queue_host_runtime_event(warning, Vec::new());
+                }
                 self.cancel_file_strobes(descriptor);
             }
             2 | 3 => {

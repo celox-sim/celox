@@ -72,18 +72,14 @@ pub(crate) fn fread(
     } else {
         left.min(right)
     };
-    let available = left.max(right) - start + 1;
-    if start < left.min(right) || start > left.max(right) {
-        return Err("$fread start outside array bounds".into());
-    }
-    let count = if memory && metadata(5)? != 0 {
-        let count = integer(2)?;
-        if count < 0 {
-            return Err("negative $fread count".into());
-        }
-        count.min(available)
+    let requested = if memory && metadata(5)? != 0 {
+        Some(integer(2)?)
     } else {
-        available
+        None
+    };
+    let bounds = left.min(right)..=left.max(right);
+    let Ok(count) = files.fread_count(fd, bounds, start, requested) else {
+        return Ok((before, 0));
     };
     let target = site.results[1].id;
     let (data, unknown) = before;
@@ -94,7 +90,7 @@ pub(crate) fn fread(
     let whole_mask = (BigUint::from(1u8) << target.width) - BigUint::from(1u8);
     let mut read = 0u32;
     let mut failed = false;
-    'words: for index in start..start + count {
+    'words: for index in (start..=left.max(right)).take(count) {
         let base = index.abs_diff(left) as usize * width;
         for byte_index in 0..width.div_ceil(8) {
             let byte = match files.read_byte(fd) {

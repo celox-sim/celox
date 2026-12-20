@@ -1287,9 +1287,11 @@ impl Scope<'_> {
             }
             (HostRequestKind::FileIo, 1) => {
                 let descriptor = number(0)?;
-                self.files()?
-                    .close(descriptor)
-                    .map_err(|error| Self::fault(format!("$fclose: {error}")))?;
+                if let Some(warning) = super::file_io::close_selected(self.files()?, descriptor)
+                    .map_err(|error| Self::fault(format!("$fclose: {error}")))?
+                {
+                    self.queue_output(warning, Vec::new())?;
+                }
                 // What a closed file would still receive is dropped, as in
                 // `cancel_file_strobes`.
                 let mut pending = self.pending.lock().unwrap();

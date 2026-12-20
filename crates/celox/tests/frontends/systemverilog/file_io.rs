@@ -395,6 +395,41 @@ sv_backends! {
         assert!(std::fs::read(&c).unwrap().is_empty());
     }
 
+    fn repeated_mcd_close_warns_and_still_closes_open_channels(sim) {
+        @setup {
+            let dir = tempfile::tempdir().unwrap();
+            let a = dir.path().join("a");
+            let b = dir.path().join("b");
+            let c = dir.path().join("c");
+            let source = format!(r#"module Top(output bit ok);
+                int first, second, reused;
+                initial begin
+                    first = $fopen("{}");
+                    second = $fopen("{}");
+                    $fclose(first);
+                    reused = $fopen("{}");
+                    $fwrite(reused, "new file");
+                    $fclose(first);
+                    $fclose(reused | second);
+                    $fclose(second);
+                    ok = first != 0 && second != 0 && first == reused;
+                end
+            endmodule"#, a.display(), b.display(), c.display());
+        }
+        @build celox::Simulation::from_sv_sources(vec![(&source, Path::new("repeat_mcd_close.sv"))], "Top");
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")), BigUint::from(1u8));
+        assert_eq!(std::fs::read(c).unwrap(), b"new file");
+        let events = sim.drain_runtime_events();
+        let warnings: Vec<_> = events.iter().filter_map(|event| match event {
+            celox::RuntimeEvent::Report(report) if report.severity == celox::Severity::Warning => Some(String::from_utf8_lossy(&report.message)),
+            _ => None,
+        }).collect();
+        assert_eq!(warnings.len(), 2, "{events:?}");
+        assert!(warnings[0].contains("0x00000002"), "{events:?}");
+        assert!(warnings[1].contains("0x00000004"), "{events:?}");
+    }
+
     fn files_and_memory_are_written_at_runtime(sim) {
         @setup {
             let dir = tempfile::tempdir().unwrap();
