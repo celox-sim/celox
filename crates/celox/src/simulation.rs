@@ -14,6 +14,7 @@ use celox_runtime::{
 mod checkpoint_file;
 pub use checkpoint_file::CheckpointFileError;
 mod differential;
+mod sdf;
 mod vcd_tasks;
 pub(crate) use vcd_tasks::ports::PortStreams;
 mod waveform_state;
@@ -361,6 +362,7 @@ impl<B: SimBackend> UnitExecutor for Simulator<B> {
             }
             celox_design::HostRequestKind::FileIo => self.run_file_io_request(request, timestamp),
             celox_design::HostRequestKind::Vcd => self.run_vcd_request(request, timestamp),
+            celox_design::HostRequestKind::Sdf => self.run_sdf_request(request),
             celox_design::HostRequestKind::Scan => self.run_scan_request(request, timestamp),
             celox_design::HostRequestKind::Format => self.run_format_request(request, timestamp),
             celox_design::HostRequestKind::HdlRead => self.run_hdl_read_request(request),

@@ -22,7 +22,10 @@ impl<B: SimBackend> Simulator<B> {
         })
     }
 
-    fn dump_owner(&self, site: &HostRequestSite<SignalRef>) -> Option<&crate::ir::RuntimeInstance> {
+    pub(super) fn request_owner<A>(
+        &self,
+        site: &HostRequestSite<A>,
+    ) -> Option<&crate::ir::RuntimeInstance> {
         let design = &self.program.design;
         // Direct processes share storage on the root. Their lexical instance
         // (including any indices) is carried by the relocated request.
@@ -46,7 +49,7 @@ impl<B: SimBackend> Simulator<B> {
             .find(|i| i.state_addresses().contains(&slots.resume))
     }
 
-    fn dump_filename(
+    pub(super) fn request_filename(
         &self,
         arg: &celox_design::HostRequestValue<SignalRef>,
         value: &num_bigint::BigUint,
@@ -64,9 +67,9 @@ impl<B: SimBackend> Simulator<B> {
                 .collect()
         };
         if bytes.contains(&0) {
-            return Err("VCD filename contains a NUL byte".into());
+            return Err("filename contains a NUL byte".into());
         }
-        String::from_utf8(bytes).map_err(|_| "VCD filename is not UTF-8".into())
+        String::from_utf8(bytes).map_err(|_| "filename is not UTF-8".into())
     }
 
     fn vcd_request(
@@ -97,7 +100,7 @@ impl<B: SimBackend> Simulator<B> {
                 }
                 let path = args
                     .first()
-                    .map(|arg| self.dump_filename(&site.args[0], arg))
+                    .map(|arg| self.request_filename(&site.args[0], arg))
                     .transpose()?
                     .unwrap_or_else(|| "dump.vcd".into());
                 self.sv_vcd.path = Some(path.into());
@@ -118,7 +121,7 @@ impl<B: SimBackend> Simulator<B> {
                     .transpose()?
                     .unwrap_or(0);
                 let owner = self
-                    .dump_owner(site)
+                    .request_owner(site)
                     .ok_or("$dumpvars process has no owning instance")?;
                 let top_name = self
                     .program
@@ -391,13 +394,13 @@ impl<B: SimBackend> Simulator<B> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct DumpComponent {
-    name: String,
-    indices: Vec<i128>,
+pub(super) struct DumpComponent {
+    pub(super) name: String,
+    pub(super) indices: Vec<i128>,
 }
 
 impl DumpComponent {
-    fn name(name: String) -> Self {
+    pub(super) fn name(name: String) -> Self {
         Self {
             name,
             indices: Vec::new(),
@@ -405,9 +408,9 @@ impl DumpComponent {
     }
 }
 
-struct DumpTarget {
-    package: bool,
-    components: Vec<DumpComponent>,
+pub(super) struct DumpTarget {
+    pub(super) package: bool,
+    pub(super) components: Vec<DumpComponent>,
 }
 
 // Generated hierarchy names may combine scopes (g[0].u). Escaped authored
@@ -446,7 +449,7 @@ fn generated_dump_components(text: &str) -> Vec<DumpComponent> {
     components
 }
 
-fn instance_dump_components(
+pub(super) fn instance_dump_components(
     instance: &crate::ir::RuntimeInstance,
     top: &DumpComponent,
 ) -> Vec<DumpComponent> {
@@ -472,7 +475,7 @@ fn instance_dump_components(
 /// The target of a `$dumpvars` argument `text` in the scope `owner`, below
 /// the root `top`; `tops` are the top-level modules a hidden root of several
 /// holds, which absolute names and names that start at a top begin with.
-fn decode_dump_target(
+pub(super) fn decode_dump_target(
     text: &str,
     top: &DumpComponent,
     tops: &[DumpComponent],

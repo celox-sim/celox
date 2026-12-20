@@ -967,6 +967,8 @@ pub enum HostRequestKind {
     System,
     StochasticQueue,
     HdlRead,
+    /// SDF annotation calls and the module path tables they update (IEEE 1800-2023 32).
+    Sdf,
 }
 
 /// The text after the format of a `$sformatf` or file output request that
@@ -1019,6 +1021,7 @@ impl HostRequestKind {
             Self::System => 9,
             Self::StochasticQueue => 10,
             Self::HdlRead => 11,
+            Self::Sdf => 12,
         };
         (family << 32) | site as u64
     }
@@ -1037,6 +1040,7 @@ impl HostRequestKind {
             9 => Self::System,
             10 => Self::StochasticQueue,
             11 => Self::HdlRead,
+            12 => Self::Sdf,
             _ => return None,
         };
         Some((family, request as u32))

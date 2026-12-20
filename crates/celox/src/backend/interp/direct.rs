@@ -962,6 +962,7 @@ impl InterpBackend {
                             | HostRequestKind::Format
                             | HostRequestKind::Scan
                             | HostRequestKind::Vcd
+                            | HostRequestKind::Sdf
                     ) && site.home.is_none()
                         && let Some(instance) = &p.origin.scope
                     {
