@@ -41,9 +41,7 @@ pub struct InterfacePrototype {
 /// The prototype of an interface, with what its public form leaves out.
 pub(super) struct Prototype {
     pub(super) prototype: InterfacePrototype,
-    /// The types of the members of an enumeration type, by name, which the
-    /// ports of the prototype's `module` do not keep.
-    pub(super) enumerations: Vec<(String, super::Type)>,
+    pub(super) properties: super::interface_ast::SignatureMembers,
     /// What analyzing the signature of a specialization takes.
     pub(super) source: super::interface_ast::SignatureSource,
 }
@@ -149,14 +147,16 @@ fn prototypes(
     let timescales = if declarations.is_empty() {
         None
     } else {
-        Some(super::timescales::Timescales::collect_with_options(
-            &files
-                .iter()
-                .zip(sources)
-                .map(|(file, (_, path))| (&file.syntax_tree, *path))
-                .collect::<Vec<_>>(),
-            options.clone(),
-        )?)
+        Some(Arc::new(
+            super::timescales::Timescales::collect_with_options(
+                &files
+                    .iter()
+                    .zip(sources)
+                    .map(|(file, (_, path))| (&file.syntax_tree, *path))
+                    .collect::<Vec<_>>(),
+                options.clone(),
+            )?,
+        ))
     };
     let trees = files
         .iter()
@@ -190,7 +190,13 @@ fn prototypes(
         )
         .map_err(|error| error.with_warnings(source_warnings))?
     } else {
-        packages::Packages::default()
+        // Clocking skews are in design ticks even for an interface that
+        // does not need package declarations.
+        let mut packages = packages::Packages::default();
+        if let Some(timescales) = &timescales {
+            packages.timescales = timescales.clone();
+        }
+        packages
     };
     let package_warnings = packages.warnings().to_vec();
     let mut package_design = packages.design();
@@ -235,7 +241,7 @@ fn prototypes(
                     .collect::<HashSet<_>>();
                 let behavior_captures =
                     interface.captured_members(&interface.function_closure(&behavior_functions));
-                let (module, enumerations, source) = {
+                let (module, properties, source) = {
                     let file = &files[interface.file];
                     let scoped = file.syntax_tree.scoped(interface.scope)?;
                     let members = interface
@@ -338,7 +344,7 @@ fn prototypes(
                 };
                 Ok(Prototype {
                     prototype,
-                    enumerations,
+                    properties,
                     source,
                 })
             })();

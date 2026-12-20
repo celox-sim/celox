@@ -142,6 +142,8 @@ pub struct VirtualInterfaces {
 pub struct VirtualInterfaceDeclaration {
     /// The ports and the variables and nets the interface declares.
     pub members: Vec<VirtualInterfaceMember>,
+    /// Clocking blocks and the output skew of each writable clockvar (25.9.1).
+    pub(super) clocking_outputs: clocking::InterfaceOutputs,
     /// Each modport with the members it lists and their directions.
     pub modports: HashMap<String, Vec<(String, String)>>,
     /// The interface has parameters, whose values are part of the type.
@@ -200,12 +202,16 @@ impl DeclarationTemplate {
     /// The specialization whose parameter value assignment gives
     /// `overrides`: the values of its overridable parameters, as their types
     /// convert them and in declaration order, and its members.
-    pub(crate) fn specialize(
+    fn specialize(
         &self,
         interface: &str,
         overrides: &HashMap<String, ConstExpr>,
-    ) -> Converted<(Arc<[i128]>, Vec<VirtualInterfaceMember>)> {
-        let (module, enumerations) = interface_ast::specialize(&self.source, overrides)?;
+    ) -> Converted<(
+        Arc<[i128]>,
+        Vec<VirtualInterfaceMember>,
+        clocking::InterfaceOutputs,
+    )> {
+        let (module, properties) = interface_ast::specialize(&self.source, overrides)?;
         let values = self
             .overridable
             .iter()
@@ -222,7 +228,11 @@ impl DeclarationTemplate {
                     "virtual interface type of parameterized interface `{interface}` whose parameters are not integral constants"
                 ))
             })?;
-        Ok((values.into(), members_of(&module, &enumerations)))
+        Ok((
+            values.into(),
+            members_of(&module, &properties.enumerations),
+            properties.clocking_outputs,
+        ))
     }
 
     /// The overridable parameters of the specialization whose values are
@@ -290,9 +300,15 @@ impl VirtualInterfaceDeclaration {
 
     /// The declaration of the specialization whose overridable parameters
     /// have `values` and whose members are `members`.
-    fn specialization(&self, values: &Arc<[i128]>, members: Vec<VirtualInterfaceMember>) -> Self {
+    fn specialization(
+        &self,
+        values: &Arc<[i128]>,
+        members: Vec<VirtualInterfaceMember>,
+        clocking_outputs: clocking::InterfaceOutputs,
+    ) -> Self {
         Self {
             members,
+            clocking_outputs,
             arguments: values.clone(),
             template: None,
             ..self.clone()
@@ -366,7 +382,7 @@ impl VirtualInterfaces {
                 })?;
         for interfaces::Prototype {
             prototype,
-            enumerations,
+            properties,
             source,
         } in prototypes
         {
@@ -382,7 +398,7 @@ impl VirtualInterfaces {
                     source: Arc::new(source),
                 })
             });
-            let members = members_of(module, &enumerations);
+            let members = members_of(module, &properties.enumerations);
             let covergroups = module
                 .ports()
                 .iter()
@@ -425,6 +441,7 @@ impl VirtualInterfaces {
                 prototype.name.clone(),
                 VirtualInterfaceDeclaration {
                     members,
+                    clocking_outputs: properties.clocking_outputs,
                     modports,
                     parameterized,
                     subroutines: HashMap::default(),
@@ -947,14 +964,14 @@ pub(super) fn specialization(
     {
         return Ok(values.clone());
     }
-    let (values, members) = template.specialize(interface, overrides)?;
+    let (values, members, clocking_outputs) = template.specialize(interface, overrides)?;
     let key = specialization_key(interface, &values);
     if let Some(declarations) = state.virtual_interfaces.as_mut() {
         let declarations = Arc::make_mut(declarations);
         if !declarations.interfaces.contains_key(&key)
             && let Some(base) = declarations.interfaces.get(interface)
         {
-            let specialized = base.specialization(&values, members);
+            let specialized = base.specialization(&values, members, clocking_outputs);
             declarations.interfaces.insert(key, specialized);
         }
         declarations.requests.insert(request, values.clone());
@@ -980,6 +997,11 @@ pub(super) fn member<'a>(
         return Err(covergroups::outside_the_interface());
     }
     let found = declaration.member(member).ok_or_else(|| {
+        for block in declaration.clocking_outputs.keys() {
+            if let Some(var) = member.strip_prefix(&clocking::sampled(block, "")) {
+                return clocking::no_input(block, var);
+            }
+        }
         unsupported(format!(
             "member `{member}` of virtual interface `{}`",
             ty.interface
@@ -999,12 +1021,20 @@ pub(super) fn member<'a>(
         definition: DefinitionId::of(&ty.key()),
     }
     .name();
-    let signal = VirtualInterfaceSignal::Placeholder {
+    Ok((
+        found,
+        vec![(Expr::Ident(instance), placeholder(ty, member.to_owned()))],
+    ))
+}
+
+/// The selected instance's signal, replaced along with all the other
+/// placeholders in the same dispatch arm by the frontend (25.9).
+pub(super) fn placeholder(ty: &VirtualInterface, member: String) -> String {
+    VirtualInterfaceSignal::Placeholder {
         definition: DefinitionId::of(&ty.key()),
-        member: member.to_owned(),
+        member,
     }
-    .name();
-    Ok((found, vec![(Expr::Ident(instance), signal)]))
+    .name()
 }
 
 /// An error if member `member` of a virtual interface of type `ty` is an
@@ -1419,12 +1449,22 @@ pub(super) fn native_member(
     if separator != "." {
         return None;
     }
-    let ty = native_type(tree, session, *expression, native, dimensions)?;
-    Some((
-        *expression,
-        ty,
-        instances::normalize_identifier(&name.spelling),
-    ))
+    if let Some(ty) = native_type(tree, session, *expression, native, dimensions) {
+        return Some((
+            *expression,
+            ty,
+            instances::normalize_identifier(&name.spelling),
+        ));
+    }
+    // Reads reach the sample. A drive reaches the corresponding signal,
+    // even for an inout clockvar (IEEE 1800-2023 14.16.1, 25.9.1).
+    let clockvar = clocking::virtual_clockvar(id, native, tree, session, dimensions)?;
+    let member = if session.clockvar_drive == Some(expression_binding::ungroup(id, native)) {
+        clockvar.var
+    } else {
+        clocking::sampled(&clockvar.block, &clockvar.var)
+    };
+    Some((clockvar.handle, clockvar.interface, member))
 }
 
 /// The comparison of a virtual interface value with the id of an instance.

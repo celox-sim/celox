@@ -204,6 +204,12 @@ fn analyze_body(
     Ok(module)
 }
 
+/// Properties the ports of the interface signature do not retain.
+pub(super) struct SignatureMembers {
+    pub(super) enumerations: Vec<(String, Type)>,
+    pub(super) clocking_outputs: clocking::InterfaceOutputs,
+}
+
 /// What analyzing the signature of an interface again takes, for a
 /// specialization of it: the interface's declarations and the symbols it
 /// imports, without the packages they came from (see [`specialize`]).
@@ -261,7 +267,7 @@ impl SignatureSource {
 pub(super) fn specialize(
     source: &SignatureSource,
     overrides: &HashMap<String, ConstExpr>,
-) -> Converted<(crate::ir::Module, Vec<(String, Type)>)> {
+) -> Converted<(crate::ir::Module, SignatureMembers)> {
     let mut session = Session {
         types: source.types.clone(),
         ..Session::default()
@@ -280,7 +286,7 @@ pub(super) fn signature(
     name: String,
     members: &[String],
     names: &HashSet<String>,
-) -> Converted<(crate::ir::Module, Vec<(String, Type)>, SignatureSource)> {
+) -> Converted<(crate::ir::Module, SignatureMembers, SignatureSource)> {
     let mut attempt = |declarations_only: bool| {
         let mut session = Session::with_packages(packages, design);
         let signature = signature_in(
@@ -294,9 +300,9 @@ pub(super) fn signature(
             declarations_only,
         );
         session.restore(design);
-        signature.map(|(module, enumerations, mut source)| {
+        signature.map(|(module, properties, mut source)| {
             source.types = design.types.clone();
-            (module, enumerations, source)
+            (module, properties, source)
         })
     };
     // A hierarchical name in a body is resolved where the body runs: from
@@ -329,11 +335,11 @@ fn signature_in(
     members: &[String],
     names: &HashSet<String>,
     declarations_only: bool,
-) -> Converted<(crate::ir::Module, Vec<(String, Type)>, SignatureSource)> {
+) -> Converted<(crate::ir::Module, SignatureMembers, SignatureSource)> {
     let source = SignatureSource::new(tree, path, packages, name, members, names)?;
-    let (module, enumerations) =
+    let (module, properties) =
         signature_from(session, &source, &HashMap::default(), declarations_only)?;
-    Ok((module, enumerations, source))
+    Ok((module, properties, source))
 }
 
 fn signature_from(
@@ -341,7 +347,7 @@ fn signature_from(
     source: &SignatureSource,
     overrides: &HashMap<String, ConstExpr>,
     declarations_only: bool,
-) -> Converted<(crate::ir::Module, Vec<(String, Type)>)> {
+) -> Converted<(crate::ir::Module, SignatureMembers)> {
     let (name, members, names) = (source.name.clone(), &source.members, &source.names);
     let context = AnalysisContext::unspecialized(&source.tree);
     let context = context.child(&source.tree, overrides);
@@ -399,6 +405,10 @@ fn signature_from(
         })
         .map(|(name, ty)| (name.to_owned(), ty.clone()))
         .collect::<Vec<_>>();
+    let properties = SignatureMembers {
+        enumerations,
+        clocking_outputs: clocking::interface_outputs(tree, session, &env, &aliases)?,
+    };
     let names = names
         .iter()
         .map(|name| (name.clone(), format!("h${name}")))
@@ -507,5 +517,5 @@ fn signature_from(
         .first()
         .cloned()
         .ok_or_else(|| unsupported("interface signature"))?;
-    Ok((module, enumerations))
+    Ok((module, properties))
 }

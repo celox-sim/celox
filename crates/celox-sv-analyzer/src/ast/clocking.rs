@@ -458,11 +458,11 @@ pub(super) fn now() -> Expr {
     }
 }
 
-/// Whether the latest clocking event of clocking block `block` occurred in
+/// Whether the latest clocking event recorded by `marker` occurred in
 /// the current time slot.
-pub(super) fn occurred(block: &str) -> Expr {
+pub(super) fn occurred(marker: String) -> Expr {
     Expr::Binary {
-        left: Box::new(Expr::Ident(marker(block))),
+        left: Box::new(Expr::Ident(marker)),
         op: BinaryOp::Eq,
         right: Box::new(Expr::Binary {
             left: Box::new(now()),
@@ -595,11 +595,15 @@ pub(super) fn clockvar_path(
 pub(super) fn read(block: &str, var: &str, dimensions: &PackedDimensions) -> Converted<String> {
     let name = sampled(block, var);
     if dimensions.get(&name).is_none() {
-        return Err(invalid(format!(
-            "`{block}.{var}` is no input clockvar of clocking block `{block}`, which it would have to be to be read (IEEE 1800-2023 14.3)"
-        )));
+        return Err(no_input(block, var));
     }
     Ok(name)
+}
+
+pub(super) fn no_input(block: &str, var: &str) -> AnalyzerError {
+    invalid(format!(
+        "`{block}.{var}` is no input clockvar of clocking block `{block}`, which it would have to be to be read (IEEE 1800-2023 14.3)"
+    ))
 }
 
 /// Reject a write to a clockvar other than a synchronous drive (14.16).
@@ -615,9 +619,16 @@ pub(super) fn reject_write(
         root = expression_binding::ungroup(*expression, native);
     }
     reject_block_use(root, native, tree, session, dimensions)?;
-    match clockvar_path(root, native, tree, session, dimensions) {
-        Some(_) if session.clockvar_drive == Some(root) => Ok(()),
-        Some((block, var, _)) => Err(invalid(format!(
+    if session.clockvar_drive == Some(root) {
+        return Ok(());
+    }
+    let clockvar = clockvar_path(root, native, tree, session, dimensions)
+        .map(|(block, var, _)| (block, var))
+        .or_else(|| {
+            virtual_clockvar(root, native, tree, session, dimensions).map(|c| (c.block, c.var))
+        });
+    match clockvar {
+        Some((block, var)) => Err(invalid(format!(
             "write to clockvar `{block}.{var}` other than by a synchronous drive (IEEE 1800-2023 14.16)"
         ))),
         None => Ok(()),
@@ -645,6 +656,109 @@ pub(super) fn declared<'a>(
         }
     }
     Ok(None)
+}
+
+/// Every clocking block of an interface, with the output skew in global
+/// precision ticks of each output and inout clockvar (14.4, 25.9.1).
+pub(super) type InterfaceOutputs = HashMap<String, HashMap<String, u64>>;
+
+/// A virtual interface can drive outputs from another scope. Bind the skew
+/// where the clocking block is declared, with this specialization's constants
+/// and time unit, before the interface signature renames its parameters.
+pub(super) fn interface_outputs(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    env: &ConstEnv,
+    aliases: &TypeAliases,
+) -> Converted<InterfaceOutputs> {
+    let mut outputs = InterfaceOutputs::default();
+    let native = tree.declarations();
+    let mut dimensions = None;
+    for &item in &tree.root_unit()?.items {
+        let celox_sv_syntax::BodyItemKind::Clocking(id) = native.body_item(item).kind else {
+            continue;
+        };
+        let Some(block) = block(native, id)? else {
+            continue;
+        };
+        let dims = dimensions
+            .get_or_insert_with(|| PackedDimensions::new(HashMap::default(), env, aliases));
+        let vars = outputs.entry(block.name).or_default();
+        for var in block.vars {
+            if let Some(output) = var.output {
+                vars.insert(var.name, skew_ticks(output, tree, session, dims)?);
+            }
+        }
+    }
+    Ok(outputs)
+}
+
+pub(super) struct VirtualClockvar {
+    pub(super) handle: celox_sv_syntax::ExprId,
+    pub(super) interface: Arc<virtual_interfaces::VirtualInterface>,
+    pub(super) block: String,
+    pub(super) var: String,
+    pub(super) output: Option<u64>,
+}
+
+/// The clockvar in `vif.cb.x`, where `vif` is a virtual interface handle.
+/// A clocking block is an event for a wait, but a scope in this path.
+pub(super) fn virtual_clockvar(
+    id: celox_sv_syntax::ExprId,
+    native: &celox_sv_syntax::Declarations,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+) -> Option<VirtualClockvar> {
+    use celox_sv_syntax::ExprKind;
+    let declarations = virtual_interfaces::declarations(session)?;
+    let ExprKind::Member {
+        expression,
+        separator,
+        name,
+    } = &native
+        .expression(expression_binding::ungroup(id, native))
+        .kind
+    else {
+        return None;
+    };
+    let ExprKind::Member {
+        expression: handle,
+        separator: inner,
+        name: block,
+    } = &native
+        .expression(expression_binding::ungroup(*expression, native))
+        .kind
+    else {
+        return None;
+    };
+    if separator != "." || inner != "." {
+        return None;
+    }
+    let block = instances::normalize_identifier(&block.spelling);
+    if !declarations
+        .interfaces
+        .values()
+        .any(|decl| decl.clocking_outputs.contains_key(&block))
+    {
+        return None;
+    }
+    let interface = virtual_interfaces::native_type(tree, session, *handle, native, dimensions)?;
+    let var = instances::normalize_identifier(&name.spelling);
+    let output = virtual_interfaces::declarations(session)?
+        .interfaces
+        .get(&interface.key())?
+        .clocking_outputs
+        .get(&block)?
+        .get(&var)
+        .copied();
+    Some(VirtualClockvar {
+        handle: *handle,
+        interface,
+        block,
+        var,
+        output,
+    })
 }
 
 /// The global precision ticks of output skew `skew` (3.14.3, 14.4).
@@ -704,25 +818,40 @@ pub(super) fn reject_block_use(
     dimensions: &PackedDimensions,
 ) -> Converted<()> {
     let id = expression_binding::ungroup(id, native);
-    if let celox_sv_syntax::ExprKind::Name(name) = &native.expression(id).kind {
-        let name = instances::normalize_identifier(&name.spelling);
-        if is_block(&name, tree, session, dimensions) {
-            return Err(invalid(format!(
-                "clocking block `{name}` is no event variable: it can only be waited for (IEEE 1800-2023 14.10)"
-            )));
+    let block = match &native.expression(id).kind {
+        celox_sv_syntax::ExprKind::Name(name) => {
+            let name = instances::normalize_identifier(&name.spelling);
+            is_block(&name, tree, session, dimensions).then_some(name)
         }
+        celox_sv_syntax::ExprKind::Member { .. } => virtual_interfaces::native_member(
+            tree, session, id, native, dimensions,
+        )
+        .and_then(|(_, ty, member)| {
+            let declaration = virtual_interfaces::declarations(session)?
+                .interfaces
+                .get(&ty.key())?;
+            declaration
+                .clocking_outputs
+                .contains_key(&member)
+                .then_some(member)
+        }),
+        _ => None,
+    };
+    if let Some(name) = block {
+        return Err(invalid(format!(
+            "clocking block `{name}` is no event variable: it can only be waited for (IEEE 1800-2023 14.10)"
+        )));
     }
     Ok(())
 }
 
 /// Reject a clockvar of a clocking block of an interface instance named
-/// through the instance, `bus.cb.x`, or through a virtual interface,
-/// `vif.cb.x`, which Celox does not support.
+/// through the instance, `bus.cb.x`. A virtual interface instead reaches the
+/// block through the selected instance's placeholders (see [`virtual_clockvar`]).
 pub(super) fn reject_foreign(
     id: celox_sv_syntax::ExprId,
     native: &celox_sv_syntax::Declarations,
     tree: &AnalysisContext<'_>,
-    session: &mut Session,
     dimensions: &PackedDimensions,
 ) -> Converted<()> {
     use celox_sv_syntax::ExprKind;
@@ -750,28 +879,24 @@ pub(super) fn reject_foreign(
         return Ok(());
     }
     let block = instances::normalize_identifier(&block.spelling);
-    let foreign = match virtual_interfaces::native_member(tree, session, *inner, native, dimensions)
+    let foreign = match &native
+        .expression(expression_binding::ungroup(*base, native))
+        .kind
     {
-        Some((_, ty, _)) => virtual_interfaces::member(session, &ty, &marker(&block)).is_ok(),
-        None => match &native
-            .expression(expression_binding::ungroup(*base, native))
-            .kind
-        {
-            // A variable of that name, such as a structure formal, hides
-            // the interface instance.
-            ExprKind::Name(handle) => {
-                let handle = instances::normalize_identifier(&handle.spelling);
-                dimensions.get(&handle).is_none()
-                    && scope::imported(tree)
-                        .interface_members
-                        .contains_key(&format!("{handle}.{}", marker(&block)))
-            }
-            _ => false,
-        },
+        // A variable of that name, such as a structure formal, hides
+        // the interface instance.
+        ExprKind::Name(handle) => {
+            let handle = instances::normalize_identifier(&handle.spelling);
+            dimensions.get(&handle).is_none()
+                && scope::imported(tree)
+                    .interface_members
+                    .contains_key(&format!("{handle}.{}", marker(&block)))
+        }
+        _ => false,
     };
     if foreign {
         return Err(unsupported(format!(
-            "clockvar `{block}.{}` of a clocking block of another scope, through an interface instance or a virtual interface",
+            "clockvar `{block}.{}` of a clocking block reached through an interface instance",
             instances::normalize_identifier(&var.spelling)
         )));
     }

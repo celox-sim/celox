@@ -25,9 +25,17 @@ impl BodyBuilder<'_, '_, '_> {
         while let ExprKind::Select { expression, .. } = &native.expression(root).kind {
             root = expression_binding::ungroup(*expression, native);
         }
-        let Some((block, var, members)) =
+        let mut virtual_target = None;
+        let (block, var, members) = if let Some(var) =
+            clocking::virtual_clockvar(root, native, &self.tree, self.session, &self.dims)
+        {
+            virtual_target = Some((var.interface, var.output));
+            (var.block, var.var, Vec::new())
+        } else if let Some(path) =
             clocking::clockvar_path(root, native, &self.tree, self.session, &self.dims)
-        else {
+        {
+            path
+        } else {
             return Ok(None);
         };
         let invalid = |text: String| AnalyzerError::InvalidClocking(text);
@@ -44,42 +52,47 @@ impl BodyBuilder<'_, '_, '_> {
                 )),
             });
         }
-        let declaration = clocking::declared(&self.tree, &block)?
-            .ok_or_else(|| unsupported(format!("clocking block `{block}` of another scope")))?;
-        let output = declaration
-            .vars
-            .iter()
-            .find(|clockvar| clockvar.name == var)
-            .and_then(|clockvar| clockvar.output)
-            .ok_or_else(|| {
-                invalid(format!(
-                    "`{block}.{var}` is no output clockvar of clocking block `{block}`, which a synchronous drive writes (IEEE 1800-2023 14.3)"
-                ))
-            })?;
-        // The drive's target is the signal the clocking block names, which
-        // the names of the procedure's own scopes would take for theirs.
-        if self.names.lookup(&var).is_some() {
-            return Err(unsupported(format!(
-                "synchronous drive of `{block}.{var}` in a scope whose variable `{var}` hides the clocking signal"
-            )));
-        }
-        // The skew is a constant of the clocking block's scope, which the
-        // procedure's own declarations would rebind for it here.
-        if let clocking::OutputSkew::Delay(value) = output {
-            let tokens = native.expression(value).tokens;
-            if let Some(name) = native
-                .token_slice()
-                .range(tokens.range())
-                .filter(|token| token.kind == celox_sv_syntax::TokenKind::Identifier)
-                .map(|token| crate::normalize_identifier(token.text))
-                .find(|name| self.names.binds(name))
-            {
+        let no_output = || {
+            invalid(format!(
+                "`{block}.{var}` is no output clockvar of clocking block `{block}`, which a synchronous drive writes (IEEE 1800-2023 14.3)"
+            ))
+        };
+        let ticks = if let Some((_, output)) = &virtual_target {
+            output.ok_or_else(no_output)?
+        } else {
+            let declaration = clocking::declared(&self.tree, &block)?
+                .ok_or_else(|| unsupported(format!("clocking block `{block}` of another scope")))?;
+            let output = declaration
+                .vars
+                .iter()
+                .find(|clockvar| clockvar.name == var)
+                .and_then(|clockvar| clockvar.output)
+                .ok_or_else(no_output)?;
+            // The drive's target is the signal the clocking block names, which
+            // the names of the procedure's own scopes would take for theirs.
+            if self.names.lookup(&var).is_some() {
                 return Err(unsupported(format!(
-                    "synchronous drive of `{block}.{var}` in a scope whose declaration `{name}` hides a name of its output skew"
+                    "synchronous drive of `{block}.{var}` in a scope whose variable `{var}` hides the clocking signal"
                 )));
             }
-        }
-        let ticks = clocking::skew_ticks(output, &self.tree, self.session, &self.dims)?;
+            // The skew is a constant of the clocking block's scope, which the
+            // procedure's own declarations would rebind for it here.
+            if let clocking::OutputSkew::Delay(value) = output {
+                let tokens = native.expression(value).tokens;
+                if let Some(name) = native
+                    .token_slice()
+                    .range(tokens.range())
+                    .filter(|token| token.kind == celox_sv_syntax::TokenKind::Identifier)
+                    .map(|token| crate::normalize_identifier(token.text))
+                    .find(|name| self.names.binds(name))
+                {
+                    return Err(unsupported(format!(
+                        "synchronous drive of `{block}.{var}` in a scope whose declaration `{name}` hides a name of its output skew"
+                    )));
+                }
+            }
+            clocking::skew_ticks(output, &self.tree, self.session, &self.dims)?
+        };
         let mut output = self.effects(&[left, right])?;
         self.prepare_pattern_values(left)?;
         self.prepare_pattern_values(right)?;
@@ -88,7 +101,42 @@ impl BodyBuilder<'_, '_, '_> {
         self.session.clockvar_drive = Some(root);
         let assignment = self.assignment_value("=", true, (left, right));
         self.session.clockvar_drive = None;
-        let Ok([Stmt::Assign { lhs, rhs, .. }]) = <[Stmt; 1]>::try_from(assignment?) else {
+        let mut assignment = assignment?;
+        if let Some((interface, _)) = virtual_target {
+            // Choose the instance now, before waiting for the event. The
+            // dispatch arm and its detached drive then refer only to that
+            // instance's signal, marker and counters, even if the handle
+            // is subsequently assigned a different instance (25.9.1).
+            let [Stmt::Case { items, .. }] = assignment.as_mut_slice() else {
+                return Err(unsupported("synchronous drive through a virtual interface"));
+            };
+            let (member, _) = virtual_interfaces::member(self.session, &interface, &var)?;
+            let target = member.clone().type_in(&mut self.session.types);
+            for item in items {
+                item.body = self.schedule_drive(
+                    std::mem::take(&mut item.body),
+                    ticks,
+                    &block,
+                    Some(&target),
+                    |name| virtual_interfaces::placeholder(&interface, name),
+                )?;
+            }
+            output.extend(assignment);
+        } else {
+            output.extend(self.schedule_drive(assignment, ticks, &block, None, |name| name)?);
+        }
+        Ok(Some(output))
+    }
+
+    fn schedule_drive(
+        &mut self,
+        assignment: Vec<Stmt>,
+        ticks: u64,
+        block: &str,
+        target: Option<&Type>,
+        signal: impl Fn(String) -> String,
+    ) -> Converted<Vec<Stmt>> {
+        let Ok([Stmt::Assign { lhs, rhs, .. }]) = <[Stmt; 1]>::try_from(assignment) else {
             return Err(unsupported(
                 "synchronous drive of an aggregate clocking signal",
             ));
@@ -104,9 +152,22 @@ impl BodyBuilder<'_, '_, '_> {
                 "synchronous drive of a select with a run-time index (IEEE 1800-2023 14.16)",
             ));
         }
-        let ty = lvalue_expr_type(&self.tree.functions, &lhs, &self.dims)
-            .ok_or_else(|| unsupported("synchronous drive width"))?;
-        let two_state = self.dims.get(&var).is_some_and(|shape| shape.is_2state);
+        // In a package, the signal of the instance has no local shape.
+        // Its declaration supplies the full width, a select its own width.
+        let ty = match (target, &lhs) {
+            (Some(ty), LValue::Ident(_)) => {
+                casts::expr_type_from_type(&self.tree.functions, ty, &self.dims.const_env)
+            }
+            _ => lvalue_expr_type(&self.tree.functions, &lhs, &self.dims),
+        }
+        .ok_or_else(|| unsupported("synchronous drive width"))?;
+        let two_state = match target {
+            Some(ty) => dimensions_from_type(ty).is_2state,
+            None => self
+                .dims
+                .get(lhs.name())
+                .is_some_and(|shape| shape.is_2state),
+        };
         let mut storage = Type::new(if two_state {
             TypeKind::Bit
         } else {
@@ -121,6 +182,7 @@ impl BodyBuilder<'_, '_, '_> {
         // Each execution declares its own value and turn: the process of a
         // drive that matures later keeps those of its execution, as a fork
         // keeps the locals of the scope it forks from (see `Stmt::Local`).
+        let mut output = Vec::new();
         let (_, saved) = self.hidden(storage);
         output.push(Stmt::Local {
             name: saved.clone(),
@@ -171,11 +233,12 @@ impl BodyBuilder<'_, '_, '_> {
         ));
         let (_, turn) = self.hidden(count);
         let (issued, matured) = (
-            clocking::drives_issued(&block),
-            clocking::drives_matured(&block),
+            signal(clocking::drives_issued(block)),
+            signal(clocking::drives_matured(block)),
         );
+        let marker = signal(clocking::marker(block));
         output.push(Stmt::If {
-            condition: clocking::occurred(&block),
+            condition: clocking::occurred(marker.clone()),
             then_body: vec![drive.clone()],
             else_body: vec![
                 Stmt::Local {
@@ -189,7 +252,7 @@ impl BodyBuilder<'_, '_, '_> {
                     join: celox_design::ForkJoin::None,
                     unseeded: true,
                     branches: vec![vec![
-                        wait(clocking::marker(&block)),
+                        wait(marker),
                         Stmt::Loop {
                             kind: LoopKind::While,
                             init: Vec::new(),
@@ -207,6 +270,6 @@ impl BodyBuilder<'_, '_, '_> {
                 },
             ],
         });
-        Ok(Some(output))
+        Ok(output)
     }
 }
