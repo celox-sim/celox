@@ -142,20 +142,10 @@ fn conjuncts(formula: &Term) -> Vec<Term> {
     result
 }
 
-// A distribution on one element need not bit-blast every other element
-// for each item. Connect constraints and distributions by every variable
-// they read (including guards and hidden variables). Check each component
-// before drawing, then keep choices in source order and replay their joint
-// constraints in the ordinary uniform sampler.
-fn choose_items(
-    formula: &mut Term,
-    items: &[Distribution],
-    limits: &Limits,
-    next: &mut impl FnMut() -> u64,
-) -> Result<(), String> {
-    if items.is_empty() {
-        return Ok(());
-    }
+// Connect constraints and distributions by every variable they read,
+// including guards and hidden variables. The index of each distribution
+// identifies the component to update after selecting an item.
+fn components(formula: &Term, items: &[Distribution]) -> (Vec<Term>, Vec<usize>) {
     let clauses = conjuncts(formula);
     // A selector fixed by an earlier solve-before stage or by a hard
     // equality is a constant for these checks. Keep its pin in every
@@ -221,6 +211,42 @@ fn choose_items(
         }
         components.push(conjunction(&terms));
     }
+    let indices = part
+        .into_iter()
+        .take(items.len())
+        .map(|index| index.expect("every distribution has a component"))
+        .collect();
+    (components, indices)
+}
+
+// A soft constraint probe needs only a verdict. No output variables need
+// to be projected, and each independent component must admit a solution.
+pub(super) fn jointly_feasible(formula: &Term, limits: &Limits) -> Result<bool, String> {
+    let mut result = Ok(true);
+    for part in components(formula, &[]).0 {
+        match feasible(&part, limits) {
+            // A contradiction decides the conjunction even if the solver
+            // could not decide a different component.
+            Ok(false) => return Ok(false),
+            Ok(true) => {}
+            Err(reason) => result = Err(reason),
+        }
+    }
+    result
+}
+
+// Check each component before drawing, then keep choices in source order
+// and replay their joint constraints in the ordinary uniform sampler.
+fn choose_items(
+    formula: &mut Term,
+    items: &[Distribution],
+    limits: &Limits,
+    next: &mut impl FnMut() -> u64,
+) -> Result<(), String> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    let (mut components, part) = components(formula, items);
     if components.len() > 1 {
         for component in &components {
             if !feasible(component, limits)? {
@@ -230,7 +256,7 @@ fn choose_items(
     }
     let mut selected = Vec::new();
     for (dist, component) in items.iter().zip(part) {
-        let local = &mut components[component.expect("every distribution has a component")];
+        let local = &mut components[component];
         if let Some(item) = choose_item(local, dist, limits, next)? {
             *local = and(local.clone(), item.clone());
             selected.push(item);
@@ -575,6 +601,70 @@ mod tests {
             domain: Vec::new(),
             cyclic: false,
             four_state: false,
+        }
+    }
+
+    // The projection is larger than the SAT variable budget, but every
+    // independent masked field fits. A soft preference on the flag need
+    // not bit-blast the payload or change which payloads may be drawn.
+    #[test]
+    fn soft_feasibility_separates_independent_payload_words() {
+        let mut heap = Heap::new();
+        let object = heap.new_object(1, 65);
+        let mut program = Program::default();
+        let binary = |op: &str, left, right| Expr::Binary {
+            op: op.into(),
+            left: Box::new(left),
+            right: Box::new(right),
+            signed: false,
+        };
+        for i in 0..16 {
+            program.fields.push(field(4 * i, 32));
+            program.constraints.push(binary(
+                "==",
+                binary("&", Expr::Field(i as usize), Expr::Literal(32, 255)),
+                Expr::Literal(32, i.into()),
+            ));
+        }
+        program.fields.push(field(64, 1));
+        for value in [0, 1] {
+            program.constraints.push(Expr::Soft {
+                priority: value,
+                value: Box::new(binary("==", Expr::Field(16), Expr::Literal(1, value))),
+            });
+        }
+        assert!(
+            heap.randomize_object_with_limits(
+                object,
+                &program,
+                false,
+                &[],
+                Limits {
+                    max_variables: 256,
+                    ..Limits::default()
+                },
+            ),
+            "{:?}",
+            heap.take_fault()
+        );
+        for i in 0..16 {
+            assert_eq!(heap.load(object, 4 * i, 4) & 255, i as u64);
+        }
+        assert_eq!(heap.load(object, 64, 1), 1);
+    }
+
+    #[test]
+    fn unsatisfiable_component_decides_an_otherwise_incomplete_probe() {
+        let limits = Limits {
+            max_variables: 8,
+            ..Limits::default()
+        };
+        let x = var("x".into(), Sort::Bv(1));
+        let conflict = and(eq(x.clone(), bv(1, 0)), eq(x, bv(1, 1)));
+        let wide = not(eq(var("wide".into(), Sort::Bv(64)), bv(64, 0)));
+        assert!(jointly_feasible(&wide, &limits).is_err());
+        for formula in [and(conflict.clone(), wide.clone()), and(wide, conflict)] {
+            assert_eq!(jointly_feasible(&formula, &limits), Ok(false));
         }
     }
 
