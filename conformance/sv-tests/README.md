@@ -105,19 +105,24 @@ resulting text, and stops before syntax parsing or root selection. Parsing mode
 stops after preprocessing and syntax parsing; it does not build semantic module
 metadata, select a root, elaborate or simulate.
 The official mode priority still chooses elaboration for default cases and for
-cases that permit both parsing and elaboration. In elaboration and simulation
-modes, sources without a module still undergo preprocessing and parsing; root
-detection then reports the actual no-root diagnostic. The current
-compiler and simulator require a module root, so the driver reports a failure for
-rootless unit, package and interface inputs. The official runner still decides
-the case verdict, including expected failures. There is no `no_top` verdict
-or preemptive skip. Without an explicit top, the driver infers a single root from
-parsed declarations and instantiations; multiple roots receive a diagnostic
-because Celox’s simulator requires one root. The adapter passes ordered file
-lists from the imported and cores generators as one compilation unit. As in
-the Celox CLI, the driver reads each explicit source path once at its first
-position in the unit. Repeated `` `include `` directives still expand in place.
-Earlier files can supply macros and compilation-unit declarations to later files.
+cases that permit both parsing and elaboration. Without an explicit top,
+the driver infers roots from parsed declarations and instantiations.
+Elaboration checks all selected roots, including their connections, shared
+variables and drivers. It stops before scheduling, DPI linking and static
+initialization. A combinational feedback path can therefore pass elaboration
+even if the simulator cannot schedule it.
+
+If the sources declare no modules and no top is specified, elaboration
+checks package and compilation-unit declarations. Simulation requires at
+least one module root and runs all selected roots together. The official
+runner decides the verdict, including expected failures. The driver does
+not skip rootless inputs or report a separate `no_top` verdict.
+
+The adapter passes ordered file lists from the imported and cores generators
+as one compilation unit. As in the Celox CLI, the driver reads each explicit
+source path once at its first position in the unit. Repeated `` `include ``
+directives still expand in place. Earlier files can supply macros and
+compilation-unit declarations to later files.
 Main cases use a separate compilation unit for each input file. Command-line
 defines apply to both.
 
@@ -982,13 +987,11 @@ function (11.2.1): its call in a constant expression or in a constant
 function is rejected, and a constant function ignores the database tasks
 (13.4.3).
 
-In elaboration mode the driver now elaborates every module root in turn when
-no `--top` is given, as tools that elaborate all top-level modules do;
-simulation still requires a single root. Four reviewed expectations update:
+Elaborating every module root when no `--top` is given changed four reviewed
+expectations.
 `5.12-attributes-module` and `5.6.4--compiler-directives-celldefine` pass in
 both state modes in a focused official invocation, with no other verdict
-changed among 172 cases of chapters 5, 20 and 22. Multi-root simulation
-cases (for example `20.4--printtimescale-hier`) remain unsupported.
+changed among 172 cases of chapters 5, 20 and 22.
 
 The `chapter-7/unions/unpacked/basic.sv` simulation passes in both state modes
 with integral members of an unpacked union (IEEE 1800-2023 §7.3). The case
