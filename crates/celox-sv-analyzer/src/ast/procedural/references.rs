@@ -260,6 +260,22 @@ fn root_variable(actual: &Expr) -> Option<&str> {
     }
 }
 
+/// These operations wrap the storage selected by an output actual. A
+/// mailbox uses Box for a structure destination as well as for a message
+/// being sent. The direction of the enclosing call decides if it writes.
+fn selects_storage(op: &crate::system_functions::ObjectOp) -> bool {
+    use crate::system_functions::{ContainerOp, ObjectField, ObjectOp};
+    matches!(
+        op,
+        ObjectOp::Container {
+            op: ContainerOp::Get,
+            ..
+        } | ObjectOp::Load(ObjectField { nullable: true, .. })
+            | ObjectOp::Box(_)
+            | ObjectOp::Unbox(_)
+    )
+}
+
 /// Whether an actual passed to a writable formal writes a variable matching
 /// `matches`: the variable itself, a select of it, or a part of a concatenation.
 fn written_target_in<'a>(actual: &'a Expr, matches: &dyn Fn(&str) -> bool) -> Option<&'a str> {
@@ -281,21 +297,10 @@ fn written_target_in<'a>(actual: &'a Expr, matches: &dyn Fn(&str) -> bool) -> Op
             callee: Callee::Object(op),
             args,
             ..
-        } if matches!(
-            op.as_ref(),
-            crate::system_functions::ObjectOp::Container {
-                op: crate::system_functions::ContainerOp::Get,
-                ..
-            } | crate::system_functions::ObjectOp::Load(crate::system_functions::ObjectField {
-                nullable: true,
-                ..
-            }) | crate::system_functions::ObjectOp::Unbox(_)
-        ) =>
-        {
-            args.first()
-                .and_then(Option::as_ref)
-                .and_then(|container| written_target_in(container, matches))
-        }
+        } if selects_storage(op) => args
+            .first()
+            .and_then(Option::as_ref)
+            .and_then(|container| written_target_in(container, matches)),
         _ => None,
     }
 }
@@ -336,20 +341,9 @@ fn written_target_in_const<'a>(
             callee: Callee::Object(op),
             args,
             ..
-        } if matches!(
-            op.as_ref(),
-            crate::system_functions::ObjectOp::Container {
-                op: crate::system_functions::ContainerOp::Get,
-                ..
-            } | crate::system_functions::ObjectOp::Load(crate::system_functions::ObjectField {
-                nullable: true,
-                ..
-            }) | crate::system_functions::ObjectOp::Unbox(_)
-        ) =>
-        {
-            args.first()
-                .and_then(|container| written_target_in_const(container, matches))
-        }
+        } if selects_storage(op) => args
+            .first()
+            .and_then(|container| written_target_in_const(container, matches)),
         _ => None,
     }
 }

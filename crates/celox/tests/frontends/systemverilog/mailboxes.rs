@@ -7,6 +7,210 @@ fn simulation(source: &str) -> celox::SimulatorBuilder<'_, celox::Simulation> {
 }
 
 sv_backends! {
+    /// A FIFO parameterized in another package copies both class handles (15.4.9).
+    fn generic_mailboxes_copy_structures_and_share_member_handles(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+package common;
+class Fifo #(type T = int);
+    local mailbox #(T) messages;
+    function new();
+        messages = new(1);
+    endfunction
+    task put(T item); messages.put(item); endtask
+    task get(output T item); messages.get(item); endtask
+    task peek(output T item); messages.peek(item); endtask
+    function int try_get(output T item); return messages.try_get(item); endfunction
+    function int try_put(T item); return messages.try_put(item); endfunction
+    function int try_peek(output T item); return messages.try_peek(item); endfunction
+endclass
+endpackage
+package types;
+import common::*;
+class Item;
+    int value;
+endclass
+typedef struct { Item item; Fifo #(Item) queue; } Message;
+endpackage
+module Top(output int ok);
+import types::*; import common::*;
+    Message sent, received;
+    Fifo #(Message) fifo;
+    Item original, retrieved;
+    initial begin
+        fifo = new;
+        sent.item = new;
+        sent.queue = new;
+        original = sent.item;
+        original.value = 1;
+        fifo.put(sent);
+        ok = !fifo.try_put(sent);
+        sent.item = null;
+        original.value = 2;
+        fifo.peek(received);
+        ok &= received.item == original && received.queue == sent.queue && received.item.value == 2;
+        received.item = null;
+        ok &= fifo.try_peek(received) && received.item == original;
+        received.item = null;
+        fifo.get(received);
+        ok &= received.item == original;
+        received.queue.put(original);
+        sent.queue.get(retrieved);
+        ok &= retrieved == original;
+        ok &= fifo.try_put(received);
+        ok &= fifo.try_get(received);
+        ok &= received.item == original;
+    end
+endmodule
+"#;
+        }
+        @build simulation(source).four_state(true);
+        sim.run_until(1).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")), BigUint::from(1u8));
+    }
+
+    /// Only successful reads copy out. A failed try_get or try_peek preserves all members.
+    fn structure_mailboxes_copy_wide_four_state_and_string_members(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+class Item;
+    int value;
+endclass
+typedef struct { Item item; string name; logic[74:0] flags; } Message;
+module Top(output int ok);
+    Message sent, received;
+    mailbox #(Message) m;
+    Item original;
+    initial begin
+        m = new;
+        sent.item = new;
+        original = sent.item;
+        sent.name = "a";
+        sent.flags = {4'bx1z0, 71'h555};
+        m.put(sent);
+        sent.item = null;
+        sent.name = "b";
+        m.peek(received);
+        ok = received.item == original && received.name == "a" && received.flags === sent.flags;
+        received.item = null;
+        ok &= m.try_get(received) && received.item == original;
+        ok &= !m.try_get(received) && received.item == original;
+        ok &= !m.try_peek(received) && received.name == "a";
+    end
+endmodule
+"#;
+        }
+        @build simulation(source).four_state(true);
+        sim.run_until(1).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")), BigUint::from(1u8));
+    }
+
+    /// A blocking get captures the receiver of a structure property before
+    /// waiting. All members are copied out together on successful reads.
+    fn structure_mailboxes_write_captured_class_properties(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+class Item;
+    int value;
+endclass
+typedef struct { Item item; string name; logic [74:0] flags; } Message;
+typedef struct { bit [2:0] tag; bit [5:0] data; } Header;
+class Holder;
+    Message message;
+    Header header;
+endclass
+module Top(output int ok);
+    mailbox #(Message) m = new;
+    mailbox #(Header) headers = new;
+    Message sent;
+    Header header;
+    Holder holder, original;
+    initial begin
+        holder = new;
+        original = holder;
+        sent.item = new;
+        sent.name = "sent";
+        sent.flags = {4'bx1z0, 71'h555};
+        fork
+            m.get(holder.message);
+            begin
+                #1 holder = new;
+                holder.message.name = "replacement";
+                m.put(sent);
+            end
+        join
+        ok = original.message.item == sent.item && original.message.name == "sent"
+            && original.message.flags === sent.flags && holder.message.name == "replacement";
+        m.put(sent);
+        m.peek(holder.message);
+        ok &= holder.message.name == "sent" && holder.message.flags === sent.flags;
+        holder.message.item = null;
+        ok &= m.try_peek(holder.message) && holder.message.item == sent.item;
+        holder.message.name = "changed";
+        ok &= m.try_get(holder.message) && holder.message.name == "sent";
+        holder.message.name = "preserved";
+        ok &= !m.try_get(holder.message) && !m.try_peek(holder.message);
+        ok &= holder.message.item == sent.item && holder.message.name == "preserved"
+            && holder.message.flags === sent.flags;
+        header.tag = 5;
+        header.data = 37;
+        headers.put(header);
+        ok &= headers.try_get(holder.header);
+        ok &= holder.header.tag == 5 && holder.header.data == 37;
+    end
+endmodule
+"#;
+        }
+        @build simulation(source).four_state(true);
+        sim.run_until(2).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")), BigUint::from(1u8));
+    }
+
+    /// A structure in a queue or a dynamic array is a record. Capture its
+    /// index before waiting and replace just that record on success.
+    fn structure_mailboxes_write_captured_container_elements(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+typedef struct { string name; } Message;
+module Top(output int ok);
+    mailbox #(Message) m = new;
+    Message sent, q[$], a[];
+    int i;
+    task automatic send(const ref Message value);
+        m.put(value);
+    endtask
+    initial begin
+        q.push_back('{"first"});
+        q.push_back('{"second"});
+        a = new[2];
+        i = 0;
+        sent.name = "sent";
+        fork
+            m.get(q[i]);
+            begin
+                #1 i = 1;
+                q[1] = '{"changed"};
+                send(sent);
+            end
+        join
+        ok = q[0].name == "sent" && q[1].name == "changed";
+        m.put(sent);
+        m.peek(a[1]);
+        ok &= a[1].name == "sent";
+        a[1] = '{"preserved"};
+        ok &= m.try_peek(q[1]) && q[1].name == "sent";
+        ok &= m.try_get(a[0]) && a[0].name == "sent";
+        ok &= !m.try_get(a[1]) && !m.try_peek(q[1]);
+        ok &= a[1].name == "preserved" && q[1].name == "sent";
+    end
+endmodule
+"#;
+        }
+        @build simulation(source).four_state(true);
+        sim.run_until(2).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")), BigUint::from(1u8));
+    }
+
     /// 15.4.5, 15.4.7: a message unblocks every waiting peek and the first
     /// waiting get; waiting gets take messages in arrival order. Four-state
     /// messages keep their unknown bits.
@@ -400,6 +604,36 @@ endmodule
     }
 }
 
+#[test]
+fn structure_mailboxes_reject_const_ref_destinations() {
+    for read in [
+        "m.get(r)",
+        "m.peek(r)",
+        "n = m.try_get(r)",
+        "n = m.try_peek(r)",
+    ] {
+        let source = format!(
+            "module Top;
+                typedef struct {{ string name; }} Message;
+                mailbox #(Message) m = new;
+                Message output_value;
+                task automatic receive(const ref Message r);
+                    int n;
+                    {read};
+                endtask
+                initial receive(output_value);
+            endmodule"
+        );
+        let Some(error) = simulation(&source).build().err() else {
+            panic!("const ref accepted by {read}");
+        };
+        assert!(
+            format!("{error:?}").contains("const ref argument cannot be written"),
+            "{read}: {error}"
+        );
+    }
+}
+
 /// A negative bound is an error (15.4.1).
 #[test]
 fn negative_mailbox_bounds_are_errors() {
@@ -418,6 +652,11 @@ fn negative_mailbox_bounds_are_errors() {
 #[test]
 fn unsupported_mailbox_forms_are_rejected() {
     for (body, construct) in [
+        (
+            "typedef struct { int a; } Packet; typedef struct { int a; } Other;
+             mailbox #(Packet) m = new; Other r; initial m.get(r);",
+            "mailbox get with a different structure type",
+        ),
         ("mailbox m;", "mailbox without a message type"),
         (
             "mailbox #(logic [64:0]) m;",

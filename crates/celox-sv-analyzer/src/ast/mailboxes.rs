@@ -22,6 +22,8 @@ struct Message {
     handle: Option<HandleProperty>,
     /// The class of a message that is a class, process or event handle.
     class: Option<String>,
+    /// The declaration of a structure, including when held in a heap record.
+    structure: Option<String>,
 }
 
 impl Message {
@@ -34,15 +36,28 @@ impl Message {
     ) -> Converted<Self> {
         if !ty.unpacked_ranges.is_empty()
             || ty.container().is_some()
-            || ty.is_unpacked_struct_in(table)
+            || ty.is_unpacked_union()
             || matches!(ty.kind(), TypeKind::Real | TypeKind::Shortreal)
         {
             return Err(unsupported(
-                "mailbox messages that are not integral values, strings or handles",
+                "mailbox messages that are not integral values, unpacked structures, strings or handles",
             ));
         }
         if ty.is_chandle() {
             return Err(unsupported("mailbox messages that are chandles"));
+        }
+        let structure = ty.unpacked_struct_in(table);
+        if let Some(aggregate) = structure
+            && unpacked_structs::record(functions, aggregate, env)?.is_some()
+        {
+            return Ok(Self {
+                width: classes::HANDLE_WIDTH as u32,
+                signed: false,
+                two_state: true,
+                handle: Some(HandleProperty::Object),
+                class: None,
+                structure: Some(aggregate.identity().into()),
+            });
         }
         let shape = casts::expr_type_from_type(functions, ty, env)
             .ok_or_else(|| unsupported("mailbox message type"))?;
@@ -64,6 +79,7 @@ impl Message {
                 ),
             handle,
             class: ty.class_in(table).map(|class| class.to_string()),
+            structure: structure.map(|aggregate| aggregate.identity().into()),
         })
     }
 
@@ -78,11 +94,15 @@ impl Message {
     ) -> String {
         format!(
             "{PREFIX}{})@{},{},{},{}",
-            classes::specializations::spelling(ty, table, functions, env),
+            self.structure
+                .clone()
+                .unwrap_or_else(|| classes::specializations::spelling(ty, table, functions, env)),
             self.width,
             u8::from(self.signed),
             u8::from(self.two_state),
             match (self.handle, self.class.as_deref()) {
+                (Some(HandleProperty::Object), _) if self.structure.is_some() => 5,
+                (None, _) if self.structure.is_some() => 6,
                 (Some(HandleProperty::String), _) => 1,
                 (Some(HandleProperty::Object), _) => 2,
                 (None, Some(processes::CLASS)) => 3,
@@ -97,13 +117,16 @@ impl Message {
         let (spelling, shape) = name.strip_prefix(PREFIX)?.rsplit_once(")@")?;
         let mut fields = shape.split(',');
         let mut field = || fields.next()?.parse::<u32>().ok();
-        let (width, signed, two_state, handle) = (field()?, field()?, field()?, field()?);
-        let (handle, class) = match handle {
+        let (width, signed, two_state, kind) = (field()?, field()?, field()?, field()?);
+        let (handle, class) = match kind {
             0 => (None, None),
             1 => (Some(HandleProperty::String), None),
             2 => (Some(HandleProperty::Object), Some(spelling)),
             3 => (None, Some(processes::CLASS)),
-            _ => (None, Some(events::CLASS)),
+            4 => (None, Some(events::CLASS)),
+            5 => (Some(HandleProperty::Object), None),
+            6 => (None, None),
+            _ => return None,
         };
         Some(Self {
             width,
@@ -111,6 +134,7 @@ impl Message {
             two_state: two_state != 0,
             handle,
             class: class.map(str::to_owned),
+            structure: matches!(kind, 5 | 6).then(|| spelling.to_owned()),
         })
     }
 
@@ -302,7 +326,27 @@ pub(super) fn value(
             == message.class
     };
     let string = expression_binding::native_string(tree, session, argument, native, dimensions);
-    let message_value = if matches!(op, ProcessOp::MailboxPut | ProcessOp::MailboxTryPut) {
+    let message_value = if let Some(identity) = &message.structure {
+        let aggregate =
+            unpacked_structs::native_struct(argument, native, tree, session, dimensions)?
+                .filter(|aggregate| aggregate.identity() == identity)
+                .ok_or_else(|| {
+                    unsupported(format!("mailbox {method} with a different structure type"))
+                })?;
+        let value = expression_binding::value(argument, native, tree, session, dimensions)?;
+        // The queue stores a snapshot of the value. On a read the same
+        // wrapper tells the frontend how to unpack the message into the
+        // enclosed destination, only when the operation succeeds.
+        match unpacked_structs::record(&tree.functions, &aggregate, &dimensions.const_env)? {
+            Some(record) => classes::object_call(ObjectOp::Box(record), vec![value]),
+            None => value,
+        }
+    } else if unpacked_structs::value_struct(argument, native, tree, session, dimensions).is_some()
+    {
+        return Err(unsupported(format!(
+            "mailbox {method} with a different structure type"
+        )));
+    } else if matches!(op, ProcessOp::MailboxPut | ProcessOp::MailboxTryPut) {
         match message.handle {
             Some(HandleProperty::Object) => {
                 let class = message.class.as_deref().unwrap_or_default();
