@@ -875,6 +875,28 @@ pub(super) fn specify_block_paths<'a>(
             unavailable.remove(name);
         }
     }
+    // Module-scope specparams must precede their use (6.20.5). A local
+    // specparam in this specify block shadows the module declaration.
+    let facts = validation::Facts::of(tree);
+    for select in block
+        .paths
+        .iter()
+        .flat_map(|path| path.sources.iter().chain(&path.destinations))
+        .filter_map(|terminal| terminal.select.as_ref())
+    {
+        for id in tree.spans().expressions.within(&[select.tokens]) {
+            if let Some(name) = facts.bare_value_name(native, id)
+                && !specparam_ends.contains_key(name)
+                && let Some(&end) = module_specparams.get(name)
+                && native.expression(id).tokens.start < end
+            {
+                return Err(AnalyzerError::InvalidSpecparamUse {
+                    name: name.into(),
+                    reason: "referenced before its declaration",
+                });
+            }
+        }
+    }
     // Declaration-only blocks have already been validated.
     if block.paths.is_empty() {
         return Ok(SpecifyBlockPaths {
@@ -891,7 +913,6 @@ pub(super) fn specify_block_paths<'a>(
             construct: "module path delay, which permits literals and specparams".into(),
             name,
         };
-        let facts = validation::Facts::of(tree);
         let expressions = tree.spans().expressions.within(&[tokens]);
         let type_operands: HashSet<_> = expressions
             .iter()
