@@ -6,7 +6,7 @@ use super::*;
 // A constant initializer has no suspended activation. Put its writes in
 // the initial image and number only runtime kernels, as required by the
 // portable $initial[n] paths used when switching execution backends.
-pub(super) fn fold_initializers(plan: &mut Plan) {
+pub(super) fn fold_initializers(plan: &mut Plan, origins: &mut [usize]) {
     fn constant(value: &Expr) -> Option<SIRValue> {
         match &value.op {
             Op::Const(bits, mask) => Some(SIRValue::new_four_state(bits.clone(), mask.clone())),
@@ -36,7 +36,10 @@ pub(super) fn fold_initializers(plan: &mut Plan) {
     // A runtime initializer may read a slot overwritten by a later
     // constant. Only fold the initial prefix so it sees the earlier value.
     let mut fold_prefix = true;
+    let mut original = 0;
     plan.processes.retain_mut(|p| {
+        let source_index = original;
+        original += 1;
         let initializer = p.kind == celox_design::ProcessKind::Initializer;
         if fold_prefix && initializer && p.frame.is_none() && p.sv_index.is_some() {
             let start = plan.initial.len();
@@ -70,6 +73,9 @@ pub(super) fn fold_initializers(plan: &mut Plan) {
         }
         if let Some(first) = &mut p.program {
             *first = *programs.entry(*first).or_insert(index);
+        }
+        if !origins.is_empty() {
+            origins[index] = source_index;
         }
         index += 1;
         true

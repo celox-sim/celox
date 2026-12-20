@@ -522,6 +522,40 @@ impl<'a> StateView<'a> {
         Some((word(data), word(mask)))
     }
 
+    /// The physical bytes for a signal transfer between two backends in
+    /// the same state mode. A packed value and an array of whole bytes
+    /// can share a representation. Padded elements require matching slots.
+    /// A partial array can retain its parent's mask stride, in which case
+    /// the gap between planes belongs to other elements and cannot move.
+    pub fn transfer_image(&self, src: SignalRef, dst: SignalRef) -> Option<&'a [u8]> {
+        if src.width != dst.width || (self.four_state && src.is_4state != dst.is_4state) {
+            return None;
+        }
+        let mask = self.four_state && src.is_4state;
+        let storage = |signal: SignalRef| {
+            let Some(array) = signal.array_layout else {
+                return Some((signal.width.div_ceil(8), None));
+            };
+            let extent = array.element_extent();
+            if (mask && extent != array.plane_size)
+                || array.element_count.checked_mul(array.element_width)? != signal.width
+            {
+                return None;
+            }
+            Some((extent, (!array.contiguous()).then_some(array)))
+        };
+        let shape = storage(src)?;
+        if shape != storage(dst)? {
+            return None;
+        }
+        let len = if mask {
+            shape.0.checked_mul(2)?
+        } else {
+            shape.0
+        };
+        self.memory.get(src.offset..src.offset.checked_add(len)?)
+    }
+
     /// See [`planes`].
     pub fn planes(&self, signal: SignalRef) -> Option<&'a [u8]> {
         let bytes = signal.width.div_ceil(8);
@@ -904,6 +938,74 @@ mod tests {
             state.four_state = false;
             assert_eq!(state.plane_words(signal), Some((data, 0)));
         }
+    }
+
+    #[test]
+    fn transfer_images_require_compatible_physical_storage() {
+        let memory: Vec<u8> = (0..64).collect();
+        let source = StateView {
+            memory: &memory,
+            four_state: true,
+        };
+        let packed = SignalRef {
+            offset: 1,
+            width: 24,
+            is_4state: true,
+            array_layout: None,
+        };
+        let array = crate::SignalArrayLayout {
+            element_width: 8,
+            element_count: 3,
+            element_stride: 1,
+            plane_size: 3,
+        };
+        let bytes = SignalRef {
+            offset: 8,
+            array_layout: Some(array),
+            ..packed
+        };
+        assert_eq!(source.transfer_image(packed, bytes), Some(&memory[1..7]));
+        assert_eq!(source.transfer_image(bytes, packed), Some(&memory[8..14]));
+        let padded = SignalRef {
+            array_layout: Some(crate::SignalArrayLayout {
+                element_width: 3,
+                element_count: 8,
+                plane_size: 8,
+                ..array
+            }),
+            ..bytes
+        };
+        assert_eq!(
+            source.transfer_image(
+                padded,
+                SignalRef {
+                    offset: 0,
+                    ..padded
+                }
+            ),
+            Some(&memory[8..24])
+        );
+        assert!(source.transfer_image(padded, bytes).is_none());
+        assert!(source.transfer_image(bytes, padded).is_none());
+        let partial = SignalRef {
+            array_layout: Some(crate::SignalArrayLayout {
+                plane_size: 12,
+                ..array
+            }),
+            ..bytes
+        };
+        assert!(source.transfer_image(partial, partial).is_none());
+        assert!(
+            source
+                .transfer_image(
+                    bytes,
+                    SignalRef {
+                        is_4state: false,
+                        ..bytes
+                    }
+                )
+                .is_none()
+        );
     }
 
     #[test]

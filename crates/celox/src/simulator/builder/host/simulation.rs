@@ -263,6 +263,74 @@ impl<'a> SimulatorBuilder<'a, crate::Simulation> {
         )
     }
 
+    /// The CLI owns every handle for this run. Only this entry point
+    /// allows replacing the storage layout at a time-slot boundary.
+    #[doc(hidden)]
+    pub fn build_tiered_run(
+        self,
+    ) -> Result<crate::Simulation<crate::backend::TieredBackend>, SimulatorError> {
+        #[cfg(hotspot_jit)]
+        if self.sources.is_empty()
+            && !self.sv_sources.is_empty()
+            && self.frontend_artifact.is_none()
+            && self.direct_execution(true)
+            && self.options.tier_promotion != crate::TierPromotion::Never
+            && self.metadata.is_none()
+            && self.clock_type.is_none()
+            && self.reset_type.is_none()
+        {
+            return self.start_tiered_run();
+        }
+        self.build_tiered()
+    }
+
+    #[cfg(hotspot_jit)]
+    fn start_tiered_run(
+        mut self,
+    ) -> Result<crate::Simulation<crate::backend::TieredBackend>, SimulatorError> {
+        use crate::backend::{memory_layout::MemoryLayoutMode, tiered::promotion::Worker};
+        self.options.emit_triggers = true;
+        self.options.host_edges = false;
+        self.options.diagnostic_policy = self
+            .options
+            .diagnostic_policy
+            .clone()
+            .with_inferred_latches(self.options.allow_inferred_latches);
+        self.declare_unobserved_nets();
+        let options = self.options;
+        let top = self.top.to_owned();
+        let params = self.param_overrides;
+        let literals = self.sv_param_literals;
+        let sources: Vec<_> = self
+            .sv_sources
+            .into_iter()
+            .map(|(code, path)| (code.to_owned(), path.to_owned()))
+            .collect();
+        let waveform = self.vcd_path;
+        Worker::build(options, waveform.clone(), move |options, compiler| {
+            let refs = sources
+                .iter()
+                .map(|(s, p)| (s.as_str(), p.as_path()))
+                .collect();
+            let mut builder = crate::Simulation::from_sv_sources(refs, &top);
+            builder.options = options;
+            builder.vcd_path = waveform;
+            builder.native_file_calls = true;
+            builder.value_change_points = false;
+            builder.param_overrides = params;
+            builder.sv_param_literals = literals;
+            let (program, warnings, options, _, _) = builder.lower_program(
+                MemoryLayoutMode::ElementStrided,
+                None,
+                true,
+                true,
+                Interpretation::Timed,
+                Some(compiler),
+            )?;
+            Ok((program, warnings, options))
+        })
+    }
+
     /// Builds a timed simulation that starts interpreted and adopts compiled
     /// code at a scheduler safe point once background compilation completes.
     pub fn build_tiered(
@@ -355,6 +423,7 @@ impl<'a> SimulatorBuilder<'a, crate::Simulation> {
             &options.signal_access.force_signals,
             &self.sv_param_literals,
             &options.top_level_modules,
+            None,
             None,
         )
         .map_err(|error| error.apply_diagnostic_policy(&options.diagnostic_policy))?;
@@ -569,7 +638,7 @@ impl<'a> SimulatorBuilder<'a, crate::Simulation> {
 
     /// Initialize a timed simulation of `program` compiled into
     /// `backend`.
-    pub(super) fn start_simulation<B: crate::SimBackend>(
+    pub(crate) fn start_simulation<B: crate::SimBackend>(
         backend: B,
         program: impl Into<crate::ir::SharedRuntime>,
         warnings: Vec<CompilationWarning>,

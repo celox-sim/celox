@@ -44,6 +44,26 @@ impl<B: SimBackend> Simulator<B> {
         }
         self.pending_host_events.lock().unwrap().monitors = state.clone();
     }
+    /// Rebind live monitor registrations at a completed time slot.
+    /// The new scheduler counts writes in its own storage, so its current
+    /// counts are the new baseline. File descriptors and $monitoron state
+    /// retain their identities.
+    #[cfg(hotspot_jit)]
+    pub(crate) fn adopt_monitors(
+        &mut self,
+        mut state: MonitorState,
+        sites: &crate::HashMap<usize, usize>,
+    ) -> Option<()> {
+        if state.active() {
+            for monitor in state.console.iter_mut().chain(&mut state.files) {
+                monitor.call.site = *sites.get(&monitor.call.site)?;
+                monitor.counters = self.monitor_counters(&monitor.call).ok()?;
+            }
+            self.restore_monitor_state(&state);
+        }
+        Some(())
+    }
+
     fn monitor_counters(&self, call: &StrobeCall) -> Result<Vec<u32>, Halt> {
         let site = &self.program.runtime_schema.host_request_sites[call.site];
         site.args

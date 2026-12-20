@@ -474,21 +474,15 @@ impl<B: SimBackend> Simulator<B> {
                 time,
             );
         }
-        // The loaded state replaces the simulation history, so combinational
-        // observers take it as their baseline instead of reporting changes.
-        if let Err(error) = self.backend.eval_comb() {
-            let error = self.decorate_runtime_error(error);
+        if let Err(error) = self.settle_imported_state() {
             let restored = self.restore(&previous);
             self.restore_deferred_owner_context(previous_deferred_owners);
             restored?;
             return Err(StateError::Runtime(error));
         }
-        self.comb_observers.snapshots = self.snapshot_all_comb_observers();
-        self.comb_observers.initial_eval = false;
         if let Some(writer) = &mut self.vcd_writer {
             writer.rescan();
         }
-        self.dirty = false;
         Ok(())
     }
 

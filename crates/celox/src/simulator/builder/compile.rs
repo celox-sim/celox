@@ -500,6 +500,7 @@ pub fn compile_sv_to_sir_with_diagnostic_policy(
         &[],
         &[],
         Some(Interpretation::Disabled),
+        None,
     );
     let (program, mut warnings) =
         result.map_err(|error| error.apply_diagnostic_policy(diagnostic_policy))?;
@@ -538,6 +539,7 @@ pub(super) fn lower_sv(
     sv_param_literals: &[(String, String)],
     tops: &[String],
     execution: Option<Interpretation>,
+    tier: Option<&mut dyn celox_frontend_sv::TieredCompilation>,
 ) -> Result<(Option<Lowered<OptimizedSir>>, Vec<CompilationWarning>), SimulatorError> {
     let mut parameters = param_overrides
         .iter()
@@ -596,12 +598,14 @@ pub(super) fn lower_sv(
         force_signals,
         tops,
         execution,
+        tier,
     );
     let warnings = sv_warnings
         .into_iter()
         .map(CompilationWarning::SystemVerilog)
         .collect();
     match sir {
+        Ok(None) if execution.is_some() => Err(crate::CodegenError::Cancelled.into()),
         Ok(program) => Ok((program, warnings)),
         Err(error) => Err(SimulatorError::from(error).with_warnings(warnings)),
     }
@@ -849,6 +853,7 @@ pub(super) fn lower_hdl(
     sv_param_literals: &[(String, String)],
     tops: &[String],
     interpretation: Interpretation,
+    tier: Option<&mut dyn celox_frontend_sv::TieredCompilation>,
 ) -> Result<(Lowered<OptimizedSir>, Vec<CompilationWarning>), SimulatorError> {
     if tops.len() > 1 && (!sources.is_empty() || sv_sources.is_empty()) {
         return Err(crate::CodegenError::message(
@@ -921,6 +926,7 @@ pub(super) fn lower_hdl(
             sv_param_literals,
             tops,
             Some(interpretation),
+            tier,
         )
         .map(|(program, warnings)| (program.expect("execution requested"), warnings)),
         (false, false) => compile_mixed_to_sir_with_layout_mode(
