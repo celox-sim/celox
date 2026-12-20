@@ -38,7 +38,7 @@ module hvl_top;
 endmodule
 "#;
 
-fn displays(sim: &mut celox::Simulation) -> Vec<String> {
+fn displays<B: celox::SimBackend>(sim: &mut celox::Simulation<B>) -> Vec<String> {
     sim.drain_runtime_events()
         .into_iter()
         .filter_map(|event| match event {
@@ -48,6 +48,48 @@ fn displays(sim: &mut celox::Simulation) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+#[test]
+fn format_requests_and_reports_share_the_visible_top() {
+    // The explicit top named like the generated root must remain visible.
+    let source = r#"`timescale 1ns / 1ns
+interface Bus;
+    function automatic string path();
+        return $sformatf("%m");
+    endfunction
+    modport reader(import path);
+endinterface
+module Reader(Bus.reader port);
+    initial #1 $display("%m %s", port.path());
+endmodule
+module hdl_top;
+    Bus bus();
+    Reader r(bus);
+    initial $display("%m %s", $psprintf("%m.driver"));
+endmodule
+module \$root ;
+    initial #2 $display("%m %s", $sformatf("%m"));
+endmodule
+"#;
+    let build = || {
+        celox::Simulation::from_sv_sources(vec![(source, Path::new("format.sv"))], "")
+            .tops(["hdl_top", r"\$root"])
+    };
+    fn check<B: celox::SimBackend>(mut sim: celox::Simulation<B>) {
+        sim.run_until(3).unwrap();
+        assert_eq!(
+            displays(&mut sim),
+            [
+                "hdl_top hdl_top.driver",
+                "hdl_top.r hdl_top.bus.path",
+                r"\$root \$root"
+            ]
+        );
+    }
+    check(build().build().unwrap());
+    check(build().build_interpreter().unwrap());
+    check(build().build_tiered().unwrap());
 }
 
 #[test]
@@ -76,6 +118,31 @@ fn top_level_modules_hand_over_virtual_interfaces_through_packages() {
 /// names a top, written in another top or after `$root.`, selects it.
 #[test]
 fn top_level_modules_are_waveform_scopes_of_their_own() {
+    fn check<B: celox::SimBackend>(
+        mut sim: celox::Simulation<B>,
+        path: &Path,
+        selection: &str,
+        dumped: &[&str],
+        left_out: &[&str],
+    ) {
+        sim.run_until(30_000).unwrap();
+        sim.flush_vcd().unwrap();
+        let text = std::fs::read_to_string(path).unwrap();
+        drop(sim);
+        std::fs::remove_file(path).unwrap();
+        assert!(!text.contains("$root"), "{selection}: {text}");
+        let scopes: Vec<_> = text
+            .lines()
+            .filter_map(|line| line.strip_prefix("$scope module "))
+            .filter_map(|line| line.strip_suffix(" $end"))
+            .collect();
+        for scope in dumped {
+            assert!(scopes.contains(scope), "{selection}: {scope} in {text}");
+        }
+        for scope in left_out {
+            assert!(!scopes.contains(scope), "{selection}: {scope} in {text}");
+        }
+    }
     for (selection, dumped, left_out) in [
         ("", &["hdl_top", "hdl_top.c", "hvl_top"][..], &[][..]),
         ("0, hdl_top", &["hdl_top", "hdl_top.c"], &["hvl_top"]),
@@ -109,26 +176,25 @@ endmodule
 "#,
             path.display()
         );
-        let mut sim =
+        let build = || {
             celox::Simulation::from_sv_sources(vec![(source.as_str(), Path::new("vcd.sv"))], "")
                 .tops(["hdl_top", "hvl_top"])
-                .build()
-                .unwrap_or_else(|error| panic!("{error}"));
-        sim.run_until(30_000).unwrap();
-        sim.flush_vcd().unwrap();
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(!text.contains("$root"), "{selection}: {text}");
-        let scopes: Vec<_> = text
-            .lines()
-            .filter_map(|line| line.strip_prefix("$scope module "))
-            .filter_map(|line| line.strip_suffix(" $end"))
-            .collect();
-        for scope in dumped {
-            assert!(scopes.contains(scope), "{selection}: {scope} in {text}");
-        }
-        for scope in left_out {
-            assert!(!scopes.contains(scope), "{selection}: {scope} in {text}");
-        }
+        };
+        check(build().build().unwrap(), &path, selection, dumped, left_out);
+        check(
+            build().build_interpreter().unwrap(),
+            &path,
+            selection,
+            dumped,
+            left_out,
+        );
+        check(
+            build().build_tiered().unwrap(),
+            &path,
+            selection,
+            dumped,
+            left_out,
+        );
     }
 }
 
