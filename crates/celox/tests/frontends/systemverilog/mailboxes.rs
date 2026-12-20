@@ -6,7 +6,7 @@ fn simulation(source: &str) -> celox::SimulatorBuilder<'_, celox::Simulation> {
     celox::Simulation::from_sv_sources(vec![(source, Path::new("mailboxes.sv"))], "Top")
 }
 
-sv_backends! { @direct
+sv_backends! {
     /// A FIFO parameterized in another package copies both class handles (15.4.9).
     fn generic_mailboxes_copy_structures_and_share_member_handles(sim) {
         @setup {

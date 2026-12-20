@@ -1,7 +1,6 @@
 use super::*;
 
 sv_backends! {
-    @direct
     fn ref_ports_support_ansi_non_ansi_chaining_and_always_ff_clk(sim) {
         @setup {
             let source = r#"

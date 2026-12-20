@@ -69,7 +69,7 @@ test("a backend change runs only its variant of celox's integration tests", () =
   );
   assert.equal(
     scope.filter,
-    `package(celox-backend-x86) | package(consumer) | (package(celox) & (test(/::(native|native_parallel)$/) | ${PLAIN}))`,
+    `package(celox-backend-x86) | package(consumer) | (package(celox) & (test(/::(native|native_parallel|tiered)$/) | ${PLAIN}))`,
   );
 });
 
@@ -274,8 +274,17 @@ test("Celox changes run the suite cases; Rust test edits do not", () => {
   assert.deepEqual([adapter.vtest, adapter.packages], [{ select: [{ groups: ["sv"] }] }, []]);
   // A backend crate narrows the cases to its backends and the unnarrowed ones.
   assert.deepEqual(vtest("crates/celox-backend-x86/src/lib.rs"), {
-    select: [{ backends: ["native", "native-parallel", ...VTEST_UNNARROWED] }],
+    select: [{ backends: ["native", "native-parallel", "tiered", ...VTEST_UNNARROWED] }],
   });
+});
+
+test("both tiered compilers select the Rust and shared tiered cases", () => {
+  const packages = readWorkspace(root);
+  for (const compiler of ["x86", "arm64", "cranelift"]) {
+    const scope = rustTestScope([`crates/celox-backend-${compiler}/src/lib.rs`], packages);
+    assert.match(scope.filter, /\(test\(\/::\([a-z_|]+\|tiered\)\$/);
+    assert.ok(scope.vtest.select.some(({ backends }) => backends?.includes("tiered")));
+  }
 });
 
 test("celox command edits select only the command's tests", () => {
