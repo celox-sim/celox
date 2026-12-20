@@ -524,6 +524,74 @@ fn narrow_repeated_msb_concat_uses_constant_work_in_both_planes() {
 }
 
 #[test]
+fn three_copies_of_one_bit_make_one_fill_per_plane() {
+    let address = |id| AbsoluteAddr {
+        instance_id: InstanceId(0),
+        var_id: VarId(id),
+    };
+    let region = |id| RegionedAbsoluteAddr::from_absolute_addr(STABLE_REGION, address(id));
+    let mut b = celox_sir::SIRBuilder::new();
+    let bit = b.alloc_logic(1);
+    let dst = b.alloc_logic(3);
+    b.emit(SIRInstruction::Load(
+        bit,
+        region(0),
+        SIROffset::Static(0),
+        1,
+    ));
+    b.emit(SIRInstruction::Concat(dst, vec![bit; 3]));
+    b.emit(SIRInstruction::Store(
+        region(1),
+        SIROffset::Static(0),
+        3,
+        dst,
+        vec![],
+        vec![],
+    ));
+    let entry_block_id = b.seal_block(SIRTerminator::Return);
+    let (blocks, register_map, _) = b.drain();
+    let unit = ExecutionUnit {
+        entry_block_id,
+        blocks,
+        register_map,
+    };
+    unit.verify();
+    for four_state in [false, true] {
+        let mut layout = empty_layout();
+        layout.four_state = four_state;
+        for (id, offset, width) in [(0, 0, 1), (1, 2, 3)] {
+            layout.offsets.insert(address(id), offset);
+            layout.widths.insert(address(id), width);
+            layout.is_4states.insert(address(id), four_state);
+        }
+        layout.total_size = 4;
+        layout.merged_total_size = 4;
+        let mut f = lower_execution_unit(&unit, &layout, four_state);
+        f.verify();
+        let fills = f
+            .blocks
+            .iter()
+            .flat_map(|block| &block.insts)
+            .filter(|i| matches!(i, MInst::Neg { .. }))
+            .count();
+        assert_eq!(fills, if four_state { 2 } else { 1 });
+        mir_legalize::legalize(&mut f);
+        mir_opt::optimize(&mut f);
+        let allocation = regalloc::run_regalloc(&mut f).unwrap();
+        mir_opt::post_regalloc_peephole(&mut f, &allocation.assignment);
+        let emitted = emit::emit(&f, &allocation.assignment, allocation.spill_frame_size).unwrap();
+        let jit = JitCode::new(&emitted.code).unwrap();
+        for value in [0, 1] {
+            for mask in 0..=u8::from(four_state) {
+                let mut state = [value, mask, 0, 0];
+                assert_eq!(unsafe { jit.call(&mut state) }, 0);
+                assert_eq!(state, [value, mask, value * 7, mask * 7]);
+            }
+        }
+    }
+}
+
+#[test]
 fn static_padded_element_loads_mask_padding_before_concat() {
     let array_abs = AbsoluteAddr {
         instance_id: InstanceId(0),
