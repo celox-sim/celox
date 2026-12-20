@@ -655,6 +655,11 @@ fn block(
                     context.statement(statement, Driver::Comb)?
                 };
                 let action = match assignment {
+                    // $asserton and $assertoff update shared simulator state
+                    // immediately, even when invoked by different always_ff blocks.
+                    DirectStmt::Assign(i, value) if Some(i) == context.assertion_control => {
+                        Action::Execute(DirectStmt::Active(Box::new(DirectStmt::Assign(i, value))))
+                    }
                     DirectStmt::Assign(i, mut value) => {
                         if context.pending_forks != 0 {
                             detached::expand(plan, context, process, &mut value)?;

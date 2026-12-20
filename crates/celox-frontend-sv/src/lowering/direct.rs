@@ -522,6 +522,10 @@ pub(super) fn lower_with(
                 return false;
             }
             if let Some(clock) = clock_event_from_ff_process(process) {
+                let clock_id = declarations
+                    .name_to_id
+                    .get(clock.signal())
+                    .map(|id| id.0 as usize);
                 for event in process.events() {
                     if let Some(id) = declarations.name_to_id.get(event.signal()) {
                         let kind = match (event == clock, event.edge()) {
@@ -529,7 +533,7 @@ pub(super) fn lower_with(
                             (false, sv::ir::FfEdge::Pos) => PortTypeKind::ResetAsyncHigh,
                             (false, sv::ir::FfEdge::Neg) => PortTypeKind::ResetAsyncLow,
                         };
-                        waiting_events.push((id.0 as usize, kind));
+                        waiting_events.push((id.0 as usize, kind, clock_id));
                     }
                 }
             }
@@ -670,7 +674,12 @@ pub(super) fn lower_with(
             .collect(),
         ..Plan::default()
     };
+    let assertion_control = plan
+        .imports
+        .iter()
+        .find_map(|(slot, package, _)| (package == sv::ASSERTION_CONTROL_PACKAGE).then_some(*slot));
     let mut context = Context {
+        assertion_control,
         locations: Default::default(),
         points: Default::default(),
         streams: Default::default(),
@@ -994,10 +1003,21 @@ pub(super) fn lower_with(
     }
     // Waits already observe these edges. Only reflect their port roles
     // on the public signals. A clock takes priority over an async reset.
-    for (id, kind) in waiting_events {
+    for &(id, kind, _) in &waiting_events {
         let meta = &mut plan.variables[id].metadata;
         if meta.width == 1 && meta.type_kind != PortTypeKind::Clock {
             meta.type_kind = kind;
+        }
+    }
+    // Record the association after resolving roles. A signal can also
+    // serve as a clock in a different procedure, or have a vector edge.
+    for (id, kind, clock) in waiting_events {
+        if kind != PortTypeKind::Clock
+            && plan.variables[id].type_kind == kind
+            && let Some(clock) = clock
+            && plan.variables[clock].type_kind == PortTypeKind::Clock
+        {
+            plan.reset_clock_map.entry(id).or_insert(clock);
         }
     }
     context.clocked = false;
@@ -1070,6 +1090,7 @@ pub(super) enum Driver {
 }
 
 pub(super) struct Context<'a> {
+    pub(super) assertion_control: Option<usize>,
     pub(super) locations: staging::Locations,
     pub(super) points: HashMap<usize, Vec<staging::Point>>,
     pub(super) streams: HashMap<(sv::ir::ProcessId, staging::StreamKind), SourceVarId>,

@@ -208,6 +208,7 @@ module top;
 endmodule"#;
 
 sv_backends! {
+    @direct
     fn assertion_control_tasks_of_any_processes(sim) {
         @setup {}
         @build celox::Simulation::from_sv_sources(vec![(PROCESSES, Path::new("processes.sv"))], "top");
