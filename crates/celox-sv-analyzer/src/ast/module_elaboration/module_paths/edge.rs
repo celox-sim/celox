@@ -58,20 +58,7 @@ pub(super) fn prepare(
             "edge-sensitive module path with multiple procedural drivers",
         ));
     }
-    if !writer.events.iter().all(|event| {
-        events.iter().any(|(source, edge)| {
-            source == &event.signal
-                && match edge {
-                    TimingEdge::Any | TimingEdge::Both => true,
-                    TimingEdge::Pos => event.edge == FfEdge::Pos,
-                    TimingEdge::Neg => event.edge == FfEdge::Neg,
-                }
-        })
-    }) {
-        return Err(unsupported(
-            "edge-triggered driver with events outside its declared module paths",
-        ));
-    }
+    validate_writer(writer, events)?;
 
     let mut raw = format!("%module_path_raw:{destination}");
     while dimensions.get(&raw).is_some() || signals.iter().any(|signal| signal.name() == raw) {
@@ -79,31 +66,17 @@ pub(super) fn prepare(
     }
     // Keep the NBA in its original process and region. A delayed assignment
     // would need to account for elapsed time since the triggering input.
-    let mut invalid = false;
     for stmt in &mut writer.body {
         stmt.walk_mut(&mut |stmt| {
-            for expr in lifetimes::stmt_exprs(stmt) {
-                lifetimes::visit_calls(expr, &mut |_, _| invalid = true);
-            }
-            match stmt {
-                Stmt::If { .. } | Stmt::Case { .. } | Stmt::Block { .. } => {}
-                Stmt::Assign {
-                    lhs: LValue::Ident(name),
-                    nonblocking: true,
-                    ..
-                } => {
-                    if name == destination {
-                        name.clone_from(&raw);
-                    }
-                }
-                _ => invalid = true,
+            if let Stmt::Assign {
+                lhs: LValue::Ident(name),
+                ..
+            } = stmt
+                && name == destination
+            {
+                name.clone_from(&raw);
             }
         });
-    }
-    if invalid {
-        return Err(unsupported(
-            "edge-sensitive module path requires simple nonblocking assignments",
-        ));
     }
     let shape = dimensions
         .get(destination)
@@ -122,6 +95,56 @@ pub(super) fn prepare(
     driver.creation_order = writer.creation_order;
     driver.process_site = writer.site.clone();
     processes.push(driver);
+    Ok(())
+}
+
+/// An intermediate register and a directly driven output follow the same
+/// timing rules. Only the latter needs its writes redirected.
+pub(super) fn validate_writer(
+    writer: &FfProcess,
+    events: &[(String, TimingEdge)],
+) -> Converted<()> {
+    if !writer.events.iter().all(|event| {
+        events.iter().any(|(source, edge)| {
+            source == &event.signal
+                && match edge {
+                    TimingEdge::Any | TimingEdge::Both => true,
+                    TimingEdge::Pos => event.edge == FfEdge::Pos,
+                    TimingEdge::Neg => event.edge == FfEdge::Neg,
+                }
+        })
+    }) {
+        return Err(unsupported(
+            "edge-triggered driver with events outside its declared module paths",
+        ));
+    }
+
+    let mut invalid = false;
+    for stmt in &writer.body {
+        stmt.walk(&mut |stmt| {
+            for expr in lifetimes::stmt_exprs(stmt) {
+                lifetimes::visit_calls(expr, &mut |_, _| invalid = true);
+            }
+            if !matches!(
+                stmt,
+                Stmt::If { .. }
+                    | Stmt::Case { .. }
+                    | Stmt::Block { .. }
+                    | Stmt::Assign {
+                        lhs: LValue::Ident(_),
+                        nonblocking: true,
+                        ..
+                    }
+            ) {
+                invalid = true;
+            }
+        });
+    }
+    if invalid {
+        return Err(unsupported(
+            "edge-sensitive module path requires simple nonblocking assignments",
+        ));
+    }
     Ok(())
 }
 
