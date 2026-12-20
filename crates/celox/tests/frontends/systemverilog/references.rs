@@ -1,5 +1,37 @@
 use std::path::Path;
 
+#[test]
+fn functions_keep_fixed_rows_at_the_captured_position() {
+    let source = r#"module Top(output int observed);
+        typedef int queue_t[$];
+        queue_t rows[4:3], replacement[4:3];
+        int i = 3;
+        function automatic void append(ref queue_t q);
+            i = 4;
+            rows = replacement;
+            observed = q[0];
+            q = '{5};
+            q.push_back(7);
+        endfunction
+        function automatic void forward(ref queue_t row);
+            append(row);
+        endfunction
+        initial begin
+            replacement[3].push_back(3);
+            forward(rows[i]);
+            observed += rows[3][0] + rows[3][1] + rows[4].size();
+        end
+    endmodule"#;
+    let build = || celox::Simulation::from_sv_sources(vec![(source, Path::new("row.sv"))], "Top");
+    fn check<B: celox::SimBackend>(mut sim: celox::Simulation<B>) {
+        sim.run_until(1).unwrap();
+        assert_eq!(sim.get(sim.signal("observed")), 15u8.into());
+    }
+    check(build().build().unwrap());
+    check(build().build_interpreter().unwrap());
+    check(build().build_tiered().unwrap());
+}
+
 /// A ref actual of an enumerated type is equivalent only to a formal of the
 /// same enumerated type (IEEE 1800-2023 6.22.2): not to its base type, nor
 /// to another enumeration of the same base and values.

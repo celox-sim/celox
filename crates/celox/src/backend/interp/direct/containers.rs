@@ -6,7 +6,154 @@ use celox_heap::{
     ops::{self, encode},
 };
 
+/// The object and index are evaluated once. The heap tracks a queue
+/// element across moves, and a dynamic array position across reordering.
+/// Replacing the sequence detaches the cell without destroying its value.
+pub(super) struct Cell {
+    receiver: Reference,
+    layout: u64,
+    pub(super) id: u32,
+    pub(super) field: celox_frontend_core::direct::Field,
+}
+
+/// A fixed array row retains its position in the array variable, even
+/// when a whole-array assignment replaces the backing sequence.
+pub(super) struct Row {
+    receiver: Reference,
+    layout: u64,
+    position: u64,
+}
+
 impl Eval<'_> {
+    pub(super) fn capture_cell(
+        &mut self,
+        width: usize,
+        layout: u64,
+        receiver: &Expr,
+        index: &Expr,
+    ) -> Exec<Reference> {
+        let receiver = self.capture_reference(receiver)?;
+        if matches!(
+            index.op,
+            Op::Container(ContainerMethod::Position { .. }, ..)
+        ) {
+            let position = self
+                .expr(index)?
+                .payload
+                .to_u64()
+                .ok_or(SimulatorErrorCode::InternalError)?;
+            return Ok(Reference::Row(std::rc::Rc::new(Row {
+                receiver,
+                layout,
+                position,
+            })));
+        }
+        let id = self.attach_cell(&receiver, layout, index)?;
+        Ok(Reference::Cell(std::rc::Rc::new(Cell {
+            receiver,
+            layout,
+            id,
+            field: celox_frontend_core::direct::Field {
+                offset: 0,
+                width,
+                four_state: layout & heap::TWO_STATE == 0,
+                nullable: false,
+            },
+        })))
+    }
+
+    fn attach_cell(&mut self, receiver: &Reference, layout: u64, index: &Expr) -> Exec<u32> {
+        let index = self.expr(index)?;
+        let key = index
+            .payload
+            .to_u64()
+            .ok_or(SimulatorErrorCode::InternalError)?;
+        let invalid = u64::from(!index.mask.is_zero());
+        let source = u64::from(objects::known(&self.read_reference(receiver, 32)));
+        let id = self
+            .backend
+            .heap
+            .call(encode(heap::REF_CELL, layout), source, key, invalid);
+        if invalid == 0 {
+            let updated = self
+                .backend
+                .heap
+                .call(encode(heap::REF_ATTACH, layout), source, key, id);
+            if updated != source {
+                // Attaching a cell preserves the observable value.
+                self.write_reference(receiver.clone(), SIRValue::new(updated), false);
+            }
+        }
+        Ok(id as u32)
+    }
+
+    pub(super) fn write_cell(&mut self, cell: &Cell, value: SIRValue, notify: bool) {
+        self.store_field(cell.id, &cell.field, &value);
+        let current = self.read_reference(&cell.receiver, 32);
+        let source = u64::from(objects::known(&current));
+        let index = self.backend.heap.call(
+            encode(heap::REF_INDEX, cell.layout),
+            source,
+            u64::from(cell.id),
+            0,
+        );
+        if index == u64::MAX {
+            return;
+        }
+        // Read back the value converted to the element's two or four states.
+        let value = self.load_field(cell.id, &cell.field);
+        self.store_element(&cell.receiver, cell.layout, source, index, value, notify);
+    }
+
+    pub(super) fn read_row(&mut self, row: &Row) -> SIRValue {
+        let source = u64::from(objects::known(&self.read_reference(&row.receiver, 32)));
+        let mut get = |op| {
+            self.backend
+                .heap
+                .call(encode(op, row.layout), source, row.position, 0)
+        };
+        SIRValue::new_four_state(get(heap::GET), get(heap::GET_MASK))
+    }
+
+    pub(super) fn write_row(&mut self, row: &Row, value: SIRValue, notify: bool) {
+        if row.position != u64::MAX {
+            let source = u64::from(objects::known(&self.read_reference(&row.receiver, 32)));
+            self.store_element(
+                &row.receiver,
+                row.layout,
+                source,
+                row.position,
+                value,
+                notify,
+            );
+        }
+    }
+
+    fn store_element(
+        &mut self,
+        receiver: &Reference,
+        layout: u64,
+        source: u64,
+        index: u64,
+        value: SIRValue,
+        notify: bool,
+    ) {
+        let word = |v: &BigUint| v.iter_u64_digits().next().unwrap_or_default();
+        let updated = self.backend.heap.call(
+            encode(heap::SET, layout),
+            source,
+            index,
+            word(&value.payload),
+        );
+        let updated = self.backend.heap.call(
+            encode(heap::SET_MASK, layout),
+            updated,
+            index,
+            word(&value.mask),
+        );
+        self.write_reference(receiver.clone(), SIRValue::new(updated), notify);
+    }
+
     // Convert the key to big-endian bytes. Sign extension fills the
     // unused bits of the high byte, then flipping its sign bit makes
     // lexical and signed numerical order agree.
@@ -457,6 +604,9 @@ impl Eval<'_> {
                 if matches!(opcode, heap::SET | heap::INSERT) {
                     id = call(heap::SET_MASK, id, key, cm);
                 }
+                if opcode == heap::SET {
+                    id = call(heap::REF_REFRESH, id, key, 0);
+                }
                 let mut updated = id;
                 for (param, key, mask, parent, _) in parents.into_iter().rev() {
                     if mask != 0 {
@@ -470,6 +620,10 @@ impl Eval<'_> {
                         self.backend
                             .heap
                             .call(encode(heap::SET_MASK, param), updated, key, 0);
+                    updated =
+                        self.backend
+                            .heap
+                            .call(encode(heap::REF_REFRESH, param), updated, key, 0);
                 }
                 let handle = SIRValue::new(updated);
                 if let Some((owner, field, counter)) = property {

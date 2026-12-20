@@ -288,47 +288,7 @@ impl Context<'_> {
             if !self.clocked {
                 self.process_random?;
             }
-            // The mutable root can be several indexed containers away.
-            // Retain every index in the expression for capture at execution.
-            let mut place = values.first()?;
-            let mut source = args.first()?.as_ref()?;
-            loop {
-                match &place.op {
-                    Op::Read(slot) => {
-                        let SourceExpr::Ident(name) = source else {
-                            return None;
-                        };
-                        self.target(name, Driver::Comb)?;
-                        if !self.clocked {
-                            self.calls.writes.push(*slot);
-                        }
-                        break;
-                    }
-                    Op::Object(method, _)
-                        if matches!(
-                            **method,
-                            celox_frontend_core::direct::ObjectMethod::Load(_)
-                        ) =>
-                    {
-                        break;
-                    }
-                    Op::Container(Method::Element, _, parts) => {
-                        let SourceExpr::Call { args, .. } = source else {
-                            return None;
-                        };
-                        source = args.first()?.as_ref()?;
-                        place = parts.first()?;
-                    }
-                    Op::Checked(_, _, inner) => {
-                        let SourceExpr::Call { args, .. } = source else {
-                            return None;
-                        };
-                        source = args.get(1)?.as_ref()?;
-                        place = inner;
-                    }
-                    _ => return None,
-                }
-            }
+            self.container_receiver(values.first()?, args.first()?.as_ref()?)?;
         }
         let constant = |n: u64| Expr {
             width: 64,
@@ -384,5 +344,49 @@ impl Context<'_> {
         } else {
             result
         })
+    }
+
+    pub(super) fn container_receiver(
+        &mut self,
+        mut place: &Expr,
+        mut source: &SourceExpr,
+    ) -> Option<()> {
+        // The mutable root can be several indexed containers away.
+        // Retain every index in the expression for capture at execution.
+        loop {
+            match &place.op {
+                Op::Read(slot) => {
+                    let SourceExpr::Ident(name) = source else {
+                        return None;
+                    };
+                    self.target(name, Driver::Comb)?;
+                    if !self.clocked {
+                        self.calls.writes.push(*slot);
+                    }
+                    break;
+                }
+                Op::Object(method, _)
+                    if matches!(**method, celox_frontend_core::direct::ObjectMethod::Load(_)) =>
+                {
+                    break;
+                }
+                Op::Container(Method::Element, _, parts) => {
+                    let SourceExpr::Call { args, .. } = source else {
+                        return None;
+                    };
+                    source = args.first()?.as_ref()?;
+                    place = parts.first()?;
+                }
+                Op::Checked(_, _, inner) => {
+                    let SourceExpr::Call { args, .. } = source else {
+                        return None;
+                    };
+                    source = args.get(1)?.as_ref()?;
+                    place = inner;
+                }
+                _ => return None,
+            }
+        }
+        Some(())
     }
 }
