@@ -1,0 +1,8 @@
+Revision history for #6563:
+
+rev 2 (content) 2026-12-20 05:29 UTC — Publish procedural force targets and key persistent random state by procedure when constructing the direct and native plans.  Reuse the indexed single-unit parse in a staged run, keep both projections on one elaboration and declare force aliases for each execution mode.
+rev 1 (initial) 2026-12-20 05:29 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6563,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"e70cb5df8c42868771ded1ccaa79c4b4355c8aae","timestamp_iso":"2026-12-20T05:29:24Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"e70cb5df8c42868771ded1ccaa79c4b4355c8aae","new_sha":"707287abab25750c4ec623f748d2c36335213e8e","timestamp_iso":"2026-12-20T05:29:24Z","reason":"Publish procedural force targets and key persistent random state by procedure when constructing the direct and native plans.\n\nReuse the indexed single-unit parse in a staged run, keep both projections on one elaboration and declare force aliases for each execution mode.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/e70cb5df8c42868771ded1ccaa79c4b4355c8aae...707287abab25750c4ec623f748d2c36335213e8e"}]} -->
+
+Handle the declared clocked histories from #6498 separately from procedure-allocated histories.
