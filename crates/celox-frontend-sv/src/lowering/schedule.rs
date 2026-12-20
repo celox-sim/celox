@@ -1008,6 +1008,35 @@ fn schedule_sources_collecting(
         }
         pending = deferred;
     }
+    // Check every elaborated declaration, including unused imports. C
+    // prototypes alone cannot distinguish [7:0] from [0:7] (35.5.4).
+    let mut linkage = HashMap::default();
+    for (module_id, ir) in analyses.iter().chain(&discovery_analyses) {
+        let key = keys[module_id];
+        let Some(module) = ir.modules().iter().find(|module| module.name() == key.name) else {
+            continue;
+        };
+        for import in module.dpi_imports() {
+            if let Some(previous) = linkage.insert(import.c_name(), import)
+                && !import.same_prototype(previous)
+            {
+                let describe = |decl: &sv::ir::DpiImport| {
+                    let property = if decl.is_context() { "context " } else { "" };
+                    format!(
+                        "{property}{} (packed bounds {:?})",
+                        procedural::dpi_function(decl),
+                        decl.packed_bounds().collect::<Vec<_>>()
+                    )
+                };
+                return Err(ParserError::ExternSignatureMismatch {
+                    name: import.c_name().into(),
+                    first: describe(previous),
+                    second: describe(import),
+                }
+                .into());
+            }
+        }
+    }
     // The variables and nets that `force` statements force through
     // hierarchical names (IEEE 1800-2023 10.6.2), by specialization: the
     // forcing module's companion controls denote their controls, which

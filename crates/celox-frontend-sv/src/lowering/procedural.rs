@@ -713,78 +713,7 @@ impl<'a> ProcModule<'a> {
 
 impl Externs {
     pub(super) fn extern_function(&mut self, import: &sv::ir::DpiImport) -> u32 {
-        let extern_type = |r#type: sv::ir::DpiType| match r#type {
-            sv::ir::DpiType::Bit => ExternType::Bit,
-            sv::ir::DpiType::Logic => ExternType::Logic,
-            sv::ir::DpiType::Integer { width, signed } => ExternType::Integer { width, signed },
-            sv::ir::DpiType::Real => ExternType::Real,
-            sv::ir::DpiType::Shortreal => ExternType::Shortreal,
-            sv::ir::DpiType::String => ExternType::String,
-            sv::ir::DpiType::BitVector { width, .. } => ExternType::BitVector { width },
-            sv::ir::DpiType::LogicVector { width, .. } => ExternType::LogicVector { width },
-            sv::ir::DpiType::Chandle => ExternType::Chandle,
-        };
-        let function = ExternFunction {
-            name: import.c_name().to_string(),
-            signature: ExternSignature {
-                pure: import.is_pure(),
-                result: import.return_type().map(extern_type),
-                arguments: import
-                    .arguments()
-                    .iter()
-                    .map(|argument| {
-                        if argument.is_array() || argument.structure().is_some() {
-                            ExternType::Aggregate {
-                                open: argument.is_open(),
-                                dimensions: argument.dimensions().len(),
-                                width: if argument.open_packed() {
-                                    0
-                                } else {
-                                    argument.r#type().width()
-                                },
-                                structure: argument.structure().is_some(),
-                                layout: fxhash::hash64(&(
-                                    argument.r#type(),
-                                    argument.dimensions(),
-                                    argument.structure(),
-                                )),
-                            }
-                        } else {
-                            extern_type(argument.r#type())
-                        }
-                    })
-                    .collect(),
-                directions: import
-                    .arguments()
-                    .iter()
-                    .map(|argument| match argument.direction() {
-                        sv::ir::DpiDirection::Input => ExternDirection::Input,
-                        sv::ir::DpiDirection::Output => ExternDirection::Output,
-                        sv::ir::DpiDirection::Inout => ExternDirection::Inout,
-                    })
-                    .collect(),
-            },
-            // Celox's own reporting functions stay opaque, and so does an
-            // argument the C code reaches through a pointer, which may be
-            // the design's storage (35.5.6).
-            isolated: !import.is_context()
-                && import.builtin().is_none()
-                && import.arguments().iter().all(|argument| {
-                    !argument.is_array()
-                        && argument.direction() == sv::ir::DpiDirection::Input
-                        && match argument.r#type() {
-                            sv::ir::DpiType::Bit
-                            | sv::ir::DpiType::Logic
-                            | sv::ir::DpiType::Real
-                            | sv::ir::DpiType::Shortreal
-                            | sv::ir::DpiType::Integer { .. }
-                            | sv::ir::DpiType::Chandle => true,
-                            sv::ir::DpiType::String
-                            | sv::ir::DpiType::BitVector { .. }
-                            | sv::ir::DpiType::LogicVector { .. } => false,
-                        }
-                }),
-        };
+        let function = dpi_function(import);
         let index = self
             .functions
             .iter()
@@ -794,6 +723,81 @@ impl Externs {
                 self.functions.len() - 1
             });
         u32::try_from(index).expect("extern function count fits u32")
+    }
+}
+
+pub(super) fn dpi_function(import: &sv::ir::DpiImport) -> ExternFunction {
+    let extern_type = |r#type: sv::ir::DpiType| match r#type {
+        sv::ir::DpiType::Bit => ExternType::Bit,
+        sv::ir::DpiType::Logic => ExternType::Logic,
+        sv::ir::DpiType::Integer { width, signed } => ExternType::Integer { width, signed },
+        sv::ir::DpiType::Real => ExternType::Real,
+        sv::ir::DpiType::Shortreal => ExternType::Shortreal,
+        sv::ir::DpiType::String => ExternType::String,
+        sv::ir::DpiType::BitVector { width, .. } => ExternType::BitVector { width },
+        sv::ir::DpiType::LogicVector { width, .. } => ExternType::LogicVector { width },
+        sv::ir::DpiType::Chandle => ExternType::Chandle,
+    };
+    ExternFunction {
+        name: import.c_name().to_string(),
+        signature: ExternSignature {
+            pure: import.is_pure(),
+            result: import.return_type().map(extern_type),
+            arguments: import
+                .arguments()
+                .iter()
+                .map(|argument| {
+                    if argument.is_array() || argument.structure().is_some() {
+                        ExternType::Aggregate {
+                            open: argument.is_open(),
+                            dimensions: argument.dimensions().len(),
+                            width: if argument.open_packed() {
+                                0
+                            } else {
+                                argument.r#type().width()
+                            },
+                            structure: argument.structure().is_some(),
+                            layout: fxhash::hash64(&(
+                                argument.r#type(),
+                                argument.dimensions(),
+                                argument.structure(),
+                            )),
+                        }
+                    } else {
+                        extern_type(argument.r#type())
+                    }
+                })
+                .collect(),
+            directions: import
+                .arguments()
+                .iter()
+                .map(|argument| match argument.direction() {
+                    sv::ir::DpiDirection::Input => ExternDirection::Input,
+                    sv::ir::DpiDirection::Output => ExternDirection::Output,
+                    sv::ir::DpiDirection::Inout => ExternDirection::Inout,
+                })
+                .collect(),
+        },
+        // Celox's own reporting functions stay opaque, and so does an
+        // argument the C code reaches through a pointer, which may be
+        // the design's storage (35.5.6).
+        isolated: !import.is_context()
+            && import.builtin().is_none()
+            && import.arguments().iter().all(|argument| {
+                !argument.is_array()
+                    && argument.direction() == sv::ir::DpiDirection::Input
+                    && match argument.r#type() {
+                        sv::ir::DpiType::Bit
+                        | sv::ir::DpiType::Logic
+                        | sv::ir::DpiType::Real
+                        | sv::ir::DpiType::Shortreal
+                        | sv::ir::DpiType::Integer { .. }
+                        | sv::ir::DpiType::Chandle => true,
+                        sv::ir::DpiType::String
+                        | sv::ir::DpiType::BitVector { .. }
+                        | sv::ir::DpiType::LogicVector { .. } => false,
+                    }
+            }),
     }
 }
 
