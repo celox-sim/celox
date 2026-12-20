@@ -555,7 +555,12 @@ pub(in crate::ast) fn initial_processes_of_classes(
                 system_functions::Body::Initial
             },
         );
-        let body = builder.native_body(&[procedure.body], &procedure.authored_statements)?;
+        builder.embedded = embedded::EmbeddedAssertions::of(procedure, tree.declarations());
+        let mut body = builder.native_body(&[procedure.body], &procedure.authored_statements)?;
+        let mut monitors = match builder.embedded.take() {
+            Some(embedded) => embedded.monitors(&mut body)?,
+            None => Vec::new(),
+        };
         let mut watchers = std::mem::take(&mut builder.disable_watchers);
         let mut finals = std::mem::take(&mut builder.assertion_finals);
         let mut validation_body = if is_final {
@@ -578,6 +583,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
             .iter_mut()
             .chain(&mut validation_body)
             .chain(watchers.iter_mut().flatten())
+            .chain(monitors.iter_mut().flatten())
             .chain(finals.iter_mut().flatten())
         {
             substitute_stmt_constants(tree, builder.session, stmt, &item.env, literals);
@@ -604,8 +610,17 @@ pub(in crate::ast) fn initial_processes_of_classes(
                 deadline: None,
             });
         }
-        // Resolve pending concurrent assertions when the simulation ends.
-        for body in finals {
+        // Procedure-local monitors and the end-of-simulation actions
+        // of concurrent assertions run separately from the issuing process.
+        for (body, kind) in monitors
+            .into_iter()
+            .map(|body| (body, celox_design::ProcessKind::Regular))
+            .chain(
+                finals
+                    .into_iter()
+                    .map(|body| (body, celox_design::ProcessKind::Final)),
+            )
+        {
             processes.push(InitialProcess {
                 creation_order,
                 site: process_site(
@@ -615,10 +630,10 @@ pub(in crate::ast) fn initial_processes_of_classes(
                 ),
                 condition: None,
                 body,
-                kind: celox_design::ProcessKind::Final,
+                kind,
                 validation_body: Vec::new(),
                 synthetic: true,
-                repeats: false,
+                repeats: kind == celox_design::ProcessKind::Regular,
                 assertion_actions: true,
                 deadline: None,
             });
