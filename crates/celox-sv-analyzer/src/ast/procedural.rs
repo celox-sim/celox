@@ -1583,32 +1583,30 @@ pub(crate) fn source_span(
     tree: &SyntaxTree,
 ) -> Option<crate::procedural::SourceSpan> {
     let native = tree.declarations();
-    let mut result: Option<crate::procedural::SourceSpan> = None;
-    for token in native
+    let mut spans = native
         .token_slice()
         .get_range(tokens.range())?
         .filter(|token| !token.is_trivia())
-    {
-        let span = native.sources.invocation(token.origin);
-        let path = native.sources.file(span.file).path.clone();
-        if let Some(current) = &mut result {
-            if current.path != path {
-                return None;
-            }
-            current.start = current.start.min(span.start);
-            current.end = current.end.max(span.end);
-        } else {
-            let (logical_path, line, _) = native.sources.logical_location(span);
-            result = Some(crate::procedural::SourceSpan {
-                logical_path: logical_path.to_owned(),
-                line,
-                path,
-                start: span.start,
-                end: span.end,
-            });
+        .map(|token| native.sources.invocation(token.origin));
+    let first = spans.next()?;
+    let path = &native.sources.file(first.file).path;
+    let (mut start, mut end) = (first.start, first.end);
+    for span in spans {
+        // Multiple inclusions can give the same source path different IDs.
+        if span.file != first.file && native.sources.file(span.file).path != *path {
+            return None;
         }
+        start = start.min(span.start);
+        end = end.max(span.end);
     }
-    result
+    let (logical_path, line, _) = native.sources.logical_location(first);
+    Some(crate::procedural::SourceSpan {
+        logical_path: logical_path.to_owned(),
+        line,
+        path: path.clone(),
+        start,
+        end,
+    })
 }
 
 /// A `logic` vector of `width` bits.
