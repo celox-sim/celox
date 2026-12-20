@@ -284,6 +284,16 @@ impl Builder {
             else {
                 unreachable!()
             };
+            // A standalone block is a compatibility extension only
+            // within an explicit generate region (27.3, A.4.2).
+            if !matches!(self.frames.first(), Some(Frame::Region { .. }))
+                && matches!(self.frames.last(), None | Some(Frame::Block { .. }))
+            {
+                return Err(parser.error_at(
+                    parser.range(start),
+                    "a generate block requires an if, case or for construct (IEEE 1800-2023 27.3)",
+                ));
+            }
             let end_label = parser.end_label(label.as_ref().or(leading.as_ref()))?;
             let id = Self::node(
                 parser,
@@ -618,6 +628,9 @@ impl Parser<'_> {
                     let statement = &self.statements[self.procedures[id.0].body.0];
                     let label = statement.block_name();
                     declared.extend(label.map(|label| (label.value(), item.tokens)));
+                }
+                BodyItemKind::Block { .. } => {
+                    blocks.push(self.generate_block_name(id).into_iter().collect());
                 }
                 BodyItemKind::Loop { body, .. } => {
                     blocks.push(self.generate_block_name(*body).into_iter().collect());

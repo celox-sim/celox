@@ -156,6 +156,8 @@ Rust の `.allow_inferred_latches(true)` と JavaScript の `allowInferredLatche
 
 `isunbounded_literal` は、`$isunbounded` に整数リテラルを渡したときの診断です。IEEE 1800-2023 §20.6.3 では値パラメータ名が必要です。`warn`（既定）または `allow` では整数リテラルに対して 0 を返し、`error`（strict モードの既定）では呼び出しを拒否します。
 
+`standalone_generate_block` は、明示的な `generate` 領域で `if`、`case`、`for` のいずれも伴わずに `begin` ブロックを書いたときの診断です（IEEE 1800-2023 §27.3）。`warn`（既定）または `allow` では、ブロックのスコープを保ったまま `if (1)` として展開します。`error`（strict モードの既定）では、このブロックを拒否します。
+
 `vector_strength_format` は、書式文字列リテラルの `%v` または `%V` にベクタを渡したときの診断です。IEEE 1800-2023 §21.2.1.4 ではスカラー参照が必要です。`warn`（既定）または `allow` では、最上位ビットから最下位ビットの順に各ビットの強度を `_` 区切りで表示します。`error`（strict モードの既定）ではベクタ引数を拒否します。
 
 `interface_array_query` の既定値は `warn`（strict mode では `error`）です。`warn` または `allow` で、固定長の interface 配列と添字で選択した部分配列に対する `$size` を互換拡張として許可します。IEEE 1800-2023 §20.7 の対象はデータ配列であり、interface インスタンスはデータオブジェクトではありません。省略可能な次元引数は既知の整数定数に限ります。この拡張によって interface ハンドルに packed 幅が付いたり、他の配列クエリが使えるようになったりすることはありません。
