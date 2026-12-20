@@ -54,38 +54,18 @@ fn module_block(native: &Declarations, tokens: TokenRange, module: &str, label: 
     if unit.kind != UnitKind::Module || unit.name.value() != module {
         return false;
     }
-    let within = |range: TokenRange| unit.body.start <= range.start && range.end <= unit.body.end;
-    let mut same_name = 0;
-    for statement in native.statements.iter().filter(|s| within(s.tokens)) {
-        if let Some(name) = statement.block_name() {
-            if name.value() == module {
-                return false;
-            }
-            same_name += usize::from(name.value() == label);
-        }
+    if !scope::module_name_unshadowed(native, unit) {
+        return false;
     }
-    if same_name != 1
-        || native
-            .body_items
-            .iter()
-            .filter(|i| within(i.tokens))
-            .any(|item| match &item.kind {
-                BodyItemKind::Instance(id) => native
-                    .instantiation(*id)
-                    .instances
-                    .iter()
-                    .any(|i| i.name.value() == module),
-                BodyItemKind::Subroutine(id) => native.subroutine(*id).name.value() == module,
-                BodyItemKind::Block {
-                    leading_label,
-                    label,
-                    ..
-                } => label
-                    .as_ref()
-                    .or(leading_label.as_ref())
-                    .is_some_and(|name| name.value() == module),
-                _ => false,
-            })
+    let within = |range: TokenRange| unit.body.start <= range.start && range.end <= unit.body.end;
+    if native
+        .statements
+        .iter()
+        .filter(|s| within(s.tokens))
+        .filter_map(|s| s.block_name())
+        .filter(|name| name.value() == label)
+        .count()
+        != 1
     {
         return false;
     }
