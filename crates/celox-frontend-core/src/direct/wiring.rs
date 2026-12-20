@@ -79,7 +79,7 @@ impl Plan {
         &mut self,
         driver: &[Option<usize>],
         degree: &[usize],
-        ordered_parts: &mut crate::HashSet<usize>,
+        ordered_parts: &mut HashMap<usize, usize>,
     ) -> bool {
         let mut rewrites = Vec::new();
         for (i, stmt) in self.comb.iter().enumerate() {
@@ -144,8 +144,32 @@ impl Plan {
                 // Generated prefix chains can propagate from either end.
                 // The stores cover disjoint constant ranges. Only serialize
                 // them if each read sees a fully defined range.
+                let Some(&Stmt::Store(dest, ..)) = parts.first() else {
+                    continue;
+                };
+                // Only these constant stores contribute to the current
+                // evaluation. Other lanes, for example a register feeding
+                // the head of a chain, are already available on entry.
                 let mut block = Stmt::Block(std::mem::take(parts));
-                if block.retains(&self.variables) {
+                let available = if self.allow_undriven_parts {
+                    written_mask(&block, &self.variables, dest).map(|written| {
+                        let all = (BigUint::from(1u8) << self.variables[dest].width) - 1u8;
+                        all ^ written
+                    })
+                } else {
+                    None
+                };
+                let ready = |block: &Stmt| {
+                    let Some(available) = &available else {
+                        return !block.retains(&self.variables);
+                    };
+                    let mut assigned = HashMap::default();
+                    assigned.insert(dest, available.clone());
+                    let mut reads = Vec::new();
+                    block.coverage(&self.variables, &mut assigned, &mut reads);
+                    !reads.contains(&dest)
+                };
+                if !ready(&block) {
                     let Stmt::Block(body) = &mut block else {
                         unreachable!()
                     };
@@ -157,14 +181,14 @@ impl Plan {
                         })
                     });
                     let candidate = Stmt::Block(descending);
-                    if candidate.retains(&self.variables) {
+                    if !ready(&candidate) {
                         *parts = std::mem::take(body);
                         continue;
                     }
                     block = candidate;
                 }
                 *stmt = block;
-                ordered_parts.insert(i);
+                ordered_parts.insert(i, dest);
                 changed = true;
             }
         }
