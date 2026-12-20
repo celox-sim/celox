@@ -807,6 +807,14 @@ impl ModuleDrivers {
             scan.body_in_loops(
                 &mut |lvalue, loops| {
                     let name = lvalue.name();
+                    // The analyzer promotes every local whose value can
+                    // persist across calls or escape through a hierarchical
+                    // reference to a signal. Remaining locals are scratch
+                    // storage of one activation, even in a static function.
+                    // A second caller cannot drive the first caller's copy.
+                    if locals.contains_key(name) {
+                        return;
+                    }
                     // The assertion control state of `$assertoff` and
                     // `$asserton` is simulator state, not a variable of the
                     // design: any processes may set it (IEEE 1800-2023
