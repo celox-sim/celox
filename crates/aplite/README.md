@@ -461,10 +461,10 @@ ordering. Timings cover the solver only.
 ### Adversarial SV constraints
 
 Use `--sv-adversarial` to compare finding a single assignment, proving
-infeasibility and sampling distinct tuples. These 28 synthetic cases have
+infeasibility and sampling distinct tuples. These 33 synthetic cases have
 [SystemVerilog classes](benches/survey/adversarial.sv) and equivalent
 [solver inputs](benches/survey/adversarial.rs). The benchmark runs the
-solver directly. The enable-only and first-row projections are Aplite
+solver directly. The enable, first-row and masked-output projections are Aplite
 queries. Calling SV `randomize()` on the whole object varies all fields.
 
 ```sh
@@ -480,8 +480,10 @@ cargo bench --locked -p aplite --bench constrained_random -- --sv-adversarial --
 | `sv_grants` | 4×4, 6×6, 8×8 | Each row and column must be half full. Increasing only the last column quota by one contradicts the sum of the row quotas. |
 | `sv_swap` | 64 bits | Eight slice equalities reverse byte order. Requiring different XOR parities is impossible. |
 | `sv_ring` | 32 queues of 16 bits | Each adjacent pair shares 65,535 credits. At the maximum total, every pair is full. One more credit makes the system inconsistent. |
+| `sv_masked` | 32 bits | Each result bit ANDs a reversed data bit with a mask bit. Every result is possible, but different results have different numbers of witnesses. |
+| `sv_weighted` | 8 queues of 12 bits | Queue costs run from 1 to 8. Compare a total of 65,000, a ceiling of 65,000 and a contradictory residue after tripling every cost. |
 
-To run the 22 whole-object cases in a SystemVerilog simulator, see
+To run the 26 whole-object cases in a SystemVerilog simulator, see
 [Comparing SystemVerilog constraint solvers](benches/survey/simulators.md).
 The harness checks returned assignments and measures both first calls
 and repeated draws.

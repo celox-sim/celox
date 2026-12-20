@@ -48,3 +48,15 @@ class credits;
         foreach (q[i]) int'(q[i]) + int'(q[(i+1)%32]) <= 65535;
     }
 endclass
+
+class masked_reverse;
+    rand bit [31:0] data, mask, result;
+    constraint flip {
+        foreach (result[i]) result[i] == (data[31-i] & mask[i]);
+    }
+endclass
+
+class weighted_credits;
+    rand bit [11:0] q[8];
+    // The probe supplies the relation and target as inline constraints.
+endclass
