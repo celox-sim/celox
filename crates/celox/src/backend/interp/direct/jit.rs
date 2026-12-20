@@ -352,22 +352,8 @@ impl DirectGroup {
 // host request by itself does not require saving a separate activation.
 // Keep every frame that can be shared by a child or used by a wait probe.
 pub(super) fn bind_static_frames(schema: &mut RuntimeSchema<AbsoluteAddr>, kernels: &[Kernel]) {
-    // Inlined automatic task calls in different roots can use the same
-    // slots. Account for every caller, including those that must keep a
-    // frame for another reason, before removing any of them.
-    let mut owners = crate::HashMap::default();
-    let mut shared = vec![false; schema.process_frames.len()];
-    for (index, frame) in schema.process_frames.iter().enumerate() {
-        let Some(frame) = frame else { continue };
-        for &slot in frame.locals.iter().chain(&frame.private) {
-            if let Some(other) = owners.insert(slot, index)
-                && other != index
-            {
-                shared[other] = true;
-                shared[index] = true;
-            }
-        }
-    }
+    let shared =
+        crate::scheduler::shared_process_frames(&schema.process_frames, std::convert::identity);
     for (index, k) in kernels.iter().enumerate() {
         let p = &k.process;
         let Some(frame) = &schema.process_frames[index] else {

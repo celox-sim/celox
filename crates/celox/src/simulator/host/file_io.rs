@@ -49,8 +49,9 @@ pub(super) fn formatted_file_write(
 // Read a fixed array at its logical bit offset. The input might be a
 // packed frame slot or a strided memory with a separately padded mask
 // plane. Keep the parent plane distance when narrowing the latter.
-fn memory_word<B: SimBackend>(
-    backend: &B,
+fn memory_word<'a>(
+    value: &impl Fn(SignalRef) -> Result<(BigUint, BigUint), RuntimeErrorCode>,
+    packed: &impl Fn(SignalRef) -> Option<&'a [u8]>,
     mut signal: SignalRef,
     bit: usize,
     width: usize,
@@ -70,14 +71,14 @@ fn memory_word<B: SimBackend>(
         signal.offset += first * array.element_stride;
         signal.width = array.element_count * array.element_width;
         signal.array_layout = Some(array);
-        let (data, unknown) = backend.get_four_state(signal);
+        let (data, unknown) = value(signal).ok()?;
         let shift = bit % array.element_width;
         if shift == 0 && signal.width == width {
             return Some((data, unknown));
         }
         return Some(((data >> shift) & mask, (unknown >> shift) & mask));
     }
-    let planes = celox_runtime::timing::planes(backend, signal)?;
+    let planes = packed(signal)?;
     let (data, unknown) = planes.split_at(signal.width.div_ceil(8));
     let lane = |plane: &[u8]| {
         if plane.is_empty() {
@@ -86,6 +87,178 @@ fn memory_word<B: SimBackend>(
         (BigUint::from_bytes_le(&plane[bit / 8..end.div_ceil(8)]) >> (bit % 8)) & mask
     };
     Some((lane(data), lane(unknown)))
+}
+
+/// Snapshot just the requested range while execution is paused. File I/O
+/// starts only after the last state and heap borrow has ended.
+pub(super) struct MemoryDump {
+    width: usize,
+    binary: bool,
+    words: Vec<(Option<u64>, BigUint, BigUint)>,
+}
+
+fn dump_error(message: String) -> RuntimeErrorCode {
+    RuntimeErrorCode::Runtime {
+        message,
+        signals: Vec::new(),
+    }
+}
+
+impl MemoryDump {
+    pub(super) fn read<'a>(
+        site: &HostRequestSite<SignalRef>,
+        heap: &celox_heap::Heap,
+        value: impl Fn(SignalRef) -> Result<(BigUint, BigUint), RuntimeErrorCode>,
+        packed: impl Fn(SignalRef) -> Option<&'a [u8]>,
+    ) -> Result<Self, RuntimeErrorCode> {
+        let address = |index: usize| -> Result<i128, RuntimeErrorCode> {
+            let arg = &site.args[index];
+            let (value, mask) = value(arg.id)?;
+            if mask != BigUint::default() {
+                return Err(dump_error("$writemem address contains X or Z".into()));
+            }
+            let mut value = num_bigint::BigInt::from(value);
+            if arg.signed && arg.width > 0 && value.bit(arg.width as u64 - 1) {
+                value -= num_bigint::BigInt::from(1u8) << arg.width;
+            }
+            value
+                .try_into()
+                .map_err(|_| dump_error("$writemem address exceeds supported range".into()))
+        };
+        let given_start = (site.args.len() > 2).then(|| address(2)).transpose()?;
+        let given_finish = (site.args.len() > 3).then(|| address(3)).transpose()?;
+        let metadata = || dump_error("invalid memory metadata".into());
+        let handle = || {
+            Ok::<_, RuntimeErrorCode>(
+                value(site.args[1].id)?
+                    .0
+                    .iter_u64_digits()
+                    .next()
+                    .unwrap_or(0) as celox_heap::Handle,
+            )
+        };
+        let (left, right, word_width, sequence, key_mask) = match site.strings.as_slice() {
+            [kind, width] if kind == "sequence" => (
+                0,
+                heap.sequence_len(handle()?) as i128 - 1,
+                width,
+                true,
+                None,
+            ),
+            [kind, left, right, width] if kind == "fixed" => (
+                left.parse().map_err(|_| metadata())?,
+                right.parse().map_err(|_| metadata())?,
+                width,
+                true,
+                None,
+            ),
+            [kind, key_width, signed, width] if kind == "associative" => {
+                let bits: u32 = key_width.parse().map_err(|_| metadata())?;
+                if !(1..=64).contains(&bits) {
+                    return Err(metadata());
+                }
+                let count = 1i128 << bits;
+                let low = if signed.parse().map_err(|_| metadata())? {
+                    -count / 2
+                } else {
+                    0
+                };
+                (low, low + count - 1, width, false, Some((count - 1) as u64))
+            }
+            [left, right, width] => (
+                left.parse().map_err(|_| metadata())?,
+                right.parse().map_err(|_| metadata())?,
+                width,
+                false,
+                None,
+            ),
+            _ => return Err(metadata()),
+        };
+        let width = word_width.parse().map_err(|_| metadata())?;
+        let empty = site.strings[0] == "sequence" && right < 0;
+        let low = left.min(right);
+        let high = left.max(right);
+        let start = given_start.unwrap_or(low);
+        let finish = given_finish.unwrap_or(high);
+        if empty && (given_start.is_some() || given_finish.is_some())
+            || !(low..=high).contains(&start)
+            || !(low..=high).contains(&finish)
+        {
+            return Err(dump_error("$writemem address outside array bounds".into()));
+        }
+        let words: Vec<_> = if empty {
+            Vec::new()
+        } else if sequence || key_mask.is_some() {
+            // Fixed array properties use their declared left bound at storage offset zero.
+            let (start, finish) = if sequence {
+                (start.abs_diff(left) as i128, finish.abs_diff(left) as i128)
+            } else {
+                (start, finish)
+            };
+            let mut words: Vec<_> = heap
+                .memory_words(handle()?, start.min(finish)..=start.max(finish))
+                .map(|(index, value, mask)| {
+                    (
+                        key_mask.map(|bits| index & bits),
+                        BigUint::from(value),
+                        BigUint::from(mask),
+                    )
+                })
+                .collect();
+            if start > finish {
+                words.reverse();
+            }
+            words
+        } else {
+            let mask = (BigUint::from(1u8) << width) - BigUint::from(1u8);
+            (0..=start.abs_diff(finish))
+                .map(|offset| {
+                    let index = if start <= finish {
+                        start + offset as i128
+                    } else {
+                        start - offset as i128
+                    };
+                    let element = usize::try_from(index.abs_diff(left)).map_err(|_| metadata())?;
+                    let bit = element.checked_mul(width).ok_or_else(metadata)?;
+                    let (data, unknown) =
+                        memory_word(&value, &packed, site.args[1].id, bit, width, &mask)
+                            .ok_or_else(metadata)?;
+                    Ok((None, data, unknown))
+                })
+                .collect::<Result<_, RuntimeErrorCode>>()?
+        };
+        Ok(Self {
+            width,
+            binary: site.operation == 5,
+            words,
+        })
+    }
+
+    pub(super) fn write(
+        self,
+        files: &mut celox_runtime::file_io::FileIo,
+        path: String,
+    ) -> Result<(), RuntimeErrorCode> {
+        files
+            .write_memory_entries(
+                path,
+                self.binary,
+                self.words.iter().map(|(index, value, mask)| {
+                    (
+                        *index,
+                        DisplayFormatArg {
+                            value,
+                            mask: Some(mask),
+                            width: self.width,
+                            signed: false,
+                            is_string: false,
+                            float_precision: None,
+                        },
+                    )
+                }),
+            )
+            .map_err(|err| dump_error(format!("$writemem: {err}")))
+    }
 }
 
 impl<B: SimBackend> Simulator<B> {
@@ -160,155 +333,6 @@ impl<B: SimBackend> Simulator<B> {
         self.backend.set(site.results[0].id, count);
         self.dirty = true;
         Ok(())
-    }
-
-    /// Snapshot the selected words and write them through this simulator's file system.
-    fn write_memory_file(
-        &mut self,
-        site: &HostRequestSite<SignalRef>,
-        path: String,
-    ) -> Result<(), Halt> {
-        let error = |message| {
-            Halt::Error(SimulatorErrorCode::Runtime {
-                message,
-                signals: Vec::new(),
-            })
-        };
-        let address = |index: usize| -> Result<i128, Halt> {
-            let arg = &site.args[index];
-            let (value, mask) = self.backend.get_four_state(arg.id);
-            if mask != BigUint::default() {
-                return Err(error("$writemem address contains X or Z".into()));
-            }
-            let mut value = num_bigint::BigInt::from(value);
-            if arg.signed && arg.width > 0 && value.bit(arg.width as u64 - 1) {
-                value -= num_bigint::BigInt::from(1u8) << arg.width;
-            }
-            value
-                .try_into()
-                .map_err(|_| error("$writemem address exceeds supported range".into()))
-        };
-        let given_start = (site.args.len() > 2).then(|| address(2)).transpose()?;
-        let given_finish = (site.args.len() > 3).then(|| address(3)).transpose()?;
-        let metadata = || error("invalid memory metadata".into());
-        let handle = || {
-            self.backend
-                .get(site.args[1].id)
-                .iter_u64_digits()
-                .next()
-                .unwrap_or(0) as celox_heap::Handle
-        };
-        let (left, right, word_width, sequence, key_mask) = match site.strings.as_slice() {
-            [kind, width] if kind == "sequence" => (
-                0,
-                self.backend.heap().sequence_len(handle()) as i128 - 1,
-                width,
-                true,
-                None,
-            ),
-            [kind, left, right, width] if kind == "fixed" => (
-                left.parse().map_err(|_| metadata())?,
-                right.parse().map_err(|_| metadata())?,
-                width,
-                true,
-                None,
-            ),
-            [kind, key_width, signed, width] if kind == "associative" => {
-                let bits: u32 = key_width.parse().map_err(|_| metadata())?;
-                if !(1..=64).contains(&bits) {
-                    return Err(metadata());
-                }
-                let count = 1i128 << bits;
-                let low = if signed.parse().map_err(|_| metadata())? {
-                    -count / 2
-                } else {
-                    0
-                };
-                (low, low + count - 1, width, false, Some((count - 1) as u64))
-            }
-            [left, right, width] => (
-                left.parse().map_err(|_| metadata())?,
-                right.parse().map_err(|_| metadata())?,
-                width,
-                false,
-                None,
-            ),
-            _ => return Err(metadata()),
-        };
-        let width = word_width.parse().map_err(|_| metadata())?;
-        let empty = site.strings[0] == "sequence" && right < 0;
-        let low = left.min(right);
-        let high = left.max(right);
-        let start = given_start.unwrap_or(low);
-        let finish = given_finish.unwrap_or(high);
-        if empty && (given_start.is_some() || given_finish.is_some())
-            || !(low..=high).contains(&start)
-            || !(low..=high).contains(&finish)
-        {
-            return Err(error("$writemem address outside array bounds".into()));
-        }
-        let words: Vec<_> = if empty {
-            Vec::new()
-        } else if sequence || key_mask.is_some() {
-            // Fixed array properties use their declared left bound at storage offset zero.
-            let (start, finish) = if sequence {
-                (start.abs_diff(left) as i128, finish.abs_diff(left) as i128)
-            } else {
-                (start, finish)
-            };
-            let mut words: Vec<_> = self
-                .backend
-                .heap()
-                .memory_words(handle(), start.min(finish)..=start.max(finish))
-                .map(|(index, value, mask)| {
-                    (
-                        key_mask.map(|bits| index & bits),
-                        BigUint::from(value),
-                        BigUint::from(mask),
-                    )
-                })
-                .collect();
-            if start > finish {
-                words.reverse();
-            }
-            words
-        } else {
-            let mask = (BigUint::from(1u8) << width) - BigUint::from(1u8);
-            (0..=start.abs_diff(finish))
-                .map(|offset| {
-                    let index = if start <= finish {
-                        start + offset as i128
-                    } else {
-                        start - offset as i128
-                    };
-                    let element = usize::try_from(index.abs_diff(left)).map_err(|_| metadata())?;
-                    let bit = element.checked_mul(width).ok_or_else(metadata)?;
-                    let (data, unknown) =
-                        memory_word(&self.backend, site.args[1].id, bit, width, &mask)
-                            .ok_or_else(metadata)?;
-                    Ok((None, data, unknown))
-                })
-                .collect::<Result<_, Halt>>()?
-        };
-        self.files_mut()
-            .write_memory_entries(
-                path,
-                site.operation == 5,
-                words.iter().map(|(index, value, mask)| {
-                    (
-                        *index,
-                        DisplayFormatArg {
-                            value,
-                            mask: Some(mask),
-                            width,
-                            signed: false,
-                            is_string: false,
-                            float_precision: None,
-                        },
-                    )
-                }),
-            )
-            .map_err(|err| error(format!("$writemem: {err}")))
     }
 
     pub(crate) fn run_file_io_request(
@@ -525,7 +549,13 @@ impl<B: SimBackend> Simulator<B> {
             }
             4 | 5 => {
                 let path = string(0)?;
-                self.write_memory_file(site, path)?;
+                let dump = MemoryDump::read(
+                    site,
+                    heap,
+                    |signal| Ok(self.backend.get_four_state(signal)),
+                    |signal| celox_runtime::timing::planes(&self.backend, signal),
+                )?;
+                dump.write(self.files_mut(), path)?;
             }
             _ => return Err(error("unknown file I/O request".into())),
         }
