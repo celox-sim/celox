@@ -339,7 +339,8 @@ pub fn schedule_symbolic_rtl_reporting_loops(
     } else {
         scheduler::CombGrouping::Whole
     };
-    let schedule = match scheduler::sort_with_unpacked_element_widths(
+    let mut cyclic_writes = Vec::new();
+    let schedule = match scheduler::sort_with_loop_members(
         logic.comb_blocks,
         &logic.global_arena,
         &ignored_loops,
@@ -349,15 +350,17 @@ pub fn schedule_symbolic_rtl_reporting_loops(
         &design.unpacked_element_widths,
         units.next_runtime_error_code,
         grouping,
+        &mut cyclic_writes,
     ) {
         Ok(schedule) => schedule,
         Err(error) => {
-            return Err(scheduler_error(
-                error,
-                &design,
-                &logic.global_arena,
-                loop_members,
-            )?);
+            loop_members.extend(cyclic_writes.into_iter().filter_map(|var| {
+                Some((
+                    *design.instance_modules.get(&var.id.instance_id)?,
+                    VarAtomBase::new(var.id.var_id, var.access.lsb, var.access.msb),
+                ))
+            }));
+            return Err(scheduler_error(error, &design, &logic.global_arena)?);
         }
     };
     let settle_partitions = schedule.partitions.clone();
