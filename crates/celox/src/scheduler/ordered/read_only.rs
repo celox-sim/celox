@@ -98,7 +98,7 @@ impl Plan<'_> {
             let one = g.constant(1, 64);
             g.arena_header_store(std::mem::offset_of!(ArenaHeader, waves), one);
             g.store(g.slots.exit_arg, self.event_bits, triggers);
-            g.for_selected_events(triggers, &monitors, |g, i| {
+            g.for_selected_events(triggers, &monitors, None, |g, i| {
                 let event = &self.events[i];
                 g.inline_event_writers(event, event.eval_only.as_ref().unwrap(), finish_exit);
             });
