@@ -1,0 +1,1 @@
+Exclude private working and trace storage from settle and differential checks after the large-image layout change (review on #6561).
