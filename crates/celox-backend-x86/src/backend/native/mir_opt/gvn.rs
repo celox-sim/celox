@@ -398,11 +398,11 @@ fn gvn_affected_memory_variables(
 fn gvn_dominance_frontiers(
     predecessors: &[Vec<usize>],
     idom: &[Option<usize>],
-) -> Option<Vec<BTreeSet<usize>>> {
+) -> Option<Vec<Vec<usize>>> {
     if predecessors.len() != idom.len() {
         return None;
     }
-    let mut frontiers = vec![BTreeSet::new(); predecessors.len()];
+    let mut frontiers = vec![Vec::new(); predecessors.len()];
     for (block, incoming) in predecessors.iter().enumerate() {
         if incoming.len() < 2 {
             continue;
@@ -412,7 +412,12 @@ fn gvn_dominance_frontiers(
             let mut runner = predecessor;
             let mut steps = 0usize;
             while runner != immediate {
-                frontiers.get_mut(runner)?.insert(block);
+                // Joins are visited in block order. Preserve a unique, sorted
+                // frontier even when several predecessors share an ancestor.
+                let frontier = frontiers.get_mut(runner)?;
+                if frontier.last() != Some(&block) {
+                    frontier.push(block);
+                }
                 runner = idom.get(runner).copied().flatten()?;
                 steps = steps.checked_add(1)?;
                 if steps > idom.len() {
@@ -422,6 +427,66 @@ fn gvn_dominance_frontiers(
         }
     }
     Some(frontiers)
+}
+
+#[derive(Default)]
+pub(super) struct MemoryBlocks {
+    pub(super) writes: Vec<usize>,
+    pub(super) reads: Vec<usize>,
+}
+
+/// An entry phi only affects the load-version walk if it is the nearest
+/// such phi on a load's dominator path. The walk never reads phi operands:
+/// their identity is the block and memory variable. Compute the complete
+/// iterated frontier, including joins without loads, but materialize at
+/// most one phi per reading block of each variable.
+pub(super) fn memory_phis(
+    accesses: HashMap<GvnMemoryVariable, MemoryBlocks>,
+    frontiers: &[Vec<usize>],
+    idom: &[Option<usize>],
+) -> Vec<Vec<GvnMemoryVariable>> {
+    let mut phis = vec![Vec::new(); frontiers.len()];
+    let mut variables = accesses.into_iter().collect::<Vec<_>>();
+    variables.sort_unstable_by_key(|(variable, _)| gvn_memory_variable_key(*variable));
+
+    // Reuse the reachability marks for adjacent bytes with the same
+    // writers. A new generation starts without clearing the entire CFG.
+    let mut placed = vec![0; frontiers.len()];
+    let mut visited = vec![0; frontiers.len()];
+    let mut generation = 0;
+    let mut writers = Vec::new();
+    let mut queue = Vec::new();
+    for (index, (variable, blocks)) in variables.into_iter().enumerate() {
+        if blocks.reads.is_empty() || blocks.writes.is_empty() {
+            continue;
+        }
+        let stamp = index + 1;
+        if blocks.writes != writers {
+            writers = blocks.writes;
+            generation = stamp;
+            queue.extend_from_slice(&writers);
+            while let Some(definition) = queue.pop() {
+                for &join in &frontiers[definition] {
+                    if join != 0 && placed[join] != generation {
+                        placed[join] = generation;
+                        queue.push(join);
+                    }
+                }
+            }
+        }
+        for mut block in blocks.reads {
+            while block != 0 && visited[block] != stamp {
+                visited[block] = stamp;
+                if placed[block] == generation {
+                    phis[block].push(variable);
+                    break;
+                }
+                let Some(parent) = idom[block] else { break };
+                block = parent;
+            }
+        }
+    }
+    phis
 }
 
 /// Build sparse byte-granular MemorySSA versions for every exact MIR load.
@@ -451,7 +516,7 @@ pub(super) fn compute_gvn_load_versions(
     }
 
     let frontiers = gvn_dominance_frontiers(predecessors, idom)?;
-    let mut definition_blocks = HashMap::<GvnMemoryVariable, BTreeSet<usize>>::default();
+    let mut accesses = HashMap::<GvnMemoryVariable, MemoryBlocks>::default();
     // A write's identity is its ordinal in the original instruction stream.
     // Keep one starting ordinal per block instead of repeating the full
     // version for every byte written by every instruction.
@@ -465,31 +530,40 @@ pub(super) fn compute_gvn_load_versions(
                 write_ordinal = write_ordinal.checked_add(1)?;
             }
             for variable in gvn_affected_memory_variables(&effect, &tracked)? {
-                definition_blocks.entry(variable).or_default().insert(block);
+                let writes = &mut accesses.entry(variable).or_default().writes;
+                if writes.last() != Some(&block) {
+                    writes.push(block);
+                }
             }
         }
     }
 
-    let mut phis_by_block = vec![Vec::<GvnMemoryVariable>::new(); func.blocks.len()];
-    for (variable, original_definitions) in definition_blocks {
-        let mut definitions = original_definitions;
-        let mut queue = definitions.iter().copied().collect::<VecDeque<_>>();
-        let mut placed = BTreeSet::<usize>::new();
-        while let Some(definition) = queue.pop_front() {
-            for &frontier in &frontiers[definition] {
-                if frontier == 0 || !placed.insert(frontier) {
-                    continue;
-                }
-                phis_by_block[frontier].push(variable);
-                if definitions.insert(frontier) {
-                    queue.push_back(frontier);
+    for (block, mir_block) in func.blocks.iter().enumerate() {
+        for inst in &mir_block.insts {
+            if let MInst::Load {
+                base, offset, size, ..
+            } = inst
+            {
+                let start = i64::from(*offset);
+                let end = start.checked_add(i64::from(size.bytes()))?;
+                for variable in [
+                    GvnMemoryVariable::UnknownAll,
+                    GvnMemoryVariable::UnknownBase(*base),
+                ]
+                .into_iter()
+                .chain((start..end).map(|byte| GvnMemoryVariable::Byte(*base, byte)))
+                {
+                    if let Some(access) = accesses.get_mut(&variable)
+                        && access.reads.last() != Some(&block)
+                    {
+                        access.reads.push(block);
+                    }
                 }
             }
         }
     }
-    for phis in &mut phis_by_block {
-        phis.sort_unstable_by_key(|variable| gvn_memory_variable_key(*variable));
-    }
+    let phis_by_block = memory_phis(accesses, &frontiers, idom);
+    drop(frontiers);
 
     let mut children = vec![Vec::<usize>::new(); func.blocks.len()];
     for (block, parent) in idom.iter().copied().enumerate().skip(1) {
