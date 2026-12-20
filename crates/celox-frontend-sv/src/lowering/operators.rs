@@ -517,6 +517,7 @@ pub(super) fn lower_bit_vector_function_slt<A: std::hash::Hash + Eq + Clone>(
         | SystemFunction::DelayTicks { .. }
         | SystemFunction::Timeunit
         | SystemFunction::Timeprecision
+        | SystemFunction::GetInitialRandomSeed
         | SystemFunction::Isunbounded
         | SystemFunction::Signed
         | SystemFunction::Unsigned

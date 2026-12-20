@@ -448,6 +448,9 @@ Celox intentionally accepts the following non-standard constructs and compatibil
 - **Vendor alias `$psprintf` (21.3.3).** Celox interprets it as `$sformatf`
   and emits `psprintf_alias` by default. Strict mode rejects the alias by
   default.
+- **Vendor query `$get_initial_random_seed`.** Returns the seed of the
+  initialization RNG (18.14.1) without advancing the random stream.
+  `initial_random_seed_query` warns by default and becomes an error in strict mode.
 
 ## Implementation-defined and unspecified behavior {#semantics-worth-knowing}
 

@@ -775,6 +775,13 @@ pub(super) fn finish_system_call(
     session: &mut Session,
     dimensions: &PackedDimensions,
 ) -> Converted<Expr> {
+    if function == SystemFunction::GetInitialRandomSeed {
+        return Ok(Expr::Literal(format_typed_parameter_literal(
+            i128::from(system_functions::INITIAL_RANDOM_SEED),
+            32,
+            false,
+        )));
+    }
     let mut operands = operands;
     // Bind selected string outputs as targets: the read path
     // wraps handles and folds invalid indices to empty strings.

@@ -15,6 +15,10 @@ use std::fmt;
 
 use crate::AnalyzerError;
 
+/// Implementation-defined seed of each initialization RNG (IEEE 1800-2023
+/// 18.14.1), also reported by the vendor query `$get_initial_random_seed`.
+pub const INITIAL_RANDOM_SEED: u32 = 0x4d59_5df4;
+
 /// A system function the frontend supports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SystemFunction {
@@ -143,6 +147,8 @@ pub enum SystemFunction {
     QFull,
     /// `$urandom` (18.13.1).
     Urandom,
+    /// Vendor query for the initial seed, folded during binding.
+    GetInitialRandomSeed,
     /// Scope randomization of packed variables, without constraints (18.12).
     ScopeRandomize,
     /// Internal scalar enum randomization: destination followed by legal values.
@@ -405,6 +411,7 @@ impl SystemFunction {
             Self::QFull => "$q_full",
             Self::ValuePlusargs => "$value$plusargs",
             Self::Urandom => "$urandom",
+            Self::GetInitialRandomSeed => "$get_initial_random_seed",
             Self::ScopeRandomize => "std::randomize",
             Self::ScopeRandomizeEnum => "$__celox_randomize_enum",
             Self::UrandomRange => "$urandom_range",
@@ -651,7 +658,11 @@ impl SystemFunction {
             | Self::Fscanf
             | Self::ScopedScan { .. }
             | Self::Feof => Some((32, true)),
-            Self::Urandom | Self::UrandomRange | Self::Stime | Self::Fopen => Some((32, false)),
+            Self::Urandom
+            | Self::UrandomRange
+            | Self::GetInitialRandomSeed
+            | Self::Stime
+            | Self::Fopen => Some((32, false)),
             Self::Rtoi => Some((32, true)),
             Self::Itor
             | Self::Bitstoreal
@@ -3294,6 +3305,8 @@ pub const SYSTEM_TFS: &[SystemTf] = &[
     // 18.13 Random number system functions and methods
     function(SystemFunction::Urandom, 0, Some(1)),
     function(SystemFunction::UrandomRange, 1, Some(2)),
+    // Vendor query for the initialization RNG seed.
+    function(SystemFunction::GetInitialRandomSeed, 0, Some(0)),
     // 32.9 Loading timing data from an SDF file
     task(SystemTask::SdfAnnotate, ProceduralAndInitial, 1, Some(7)),
     // Annex D Optional system tasks and system functions, which the standard
