@@ -1,0 +1,6 @@
+Revision history for #6619:
+
+rev 2 (content) 2026-12-20 11:07 UTC — Capture the receiver once for structure properties and copy the unboxed leaves on successful mailbox reads.
+rev 1 (initial) 2026-12-20 11:07 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6619,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"121bddc186b1153e94f78cb956c962e3bf12e4fa","timestamp_iso":"2026-12-20T11:07:44Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"121bddc186b1153e94f78cb956c962e3bf12e4fa","new_sha":"de60c35d39c7a31a8afa2cd28f2805e3d0c904dc","timestamp_iso":"2026-12-20T11:07:44Z","reason":"Capture the receiver once for structure properties and copy the unboxed leaves on successful mailbox reads.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/121bddc186b1153e94f78cb956c962e3bf12e4fa...de60c35d39c7a31a8afa2cd28f2805e3d0c904dc"}]} -->

@@ -1,0 +1,6 @@
+Revision history for #6622:
+
+rev 2 (content) 2026-12-20 11:07 UTC — Use element references for dynamic arrays of queues and capture the receiver of fixed rows.
+rev 1 (initial) 2026-12-20 11:07 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6622,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"b371ebd678269db597f055075041d28c9764e536","timestamp_iso":"2026-12-20T11:07:44Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"b371ebd678269db597f055075041d28c9764e536","new_sha":"900fca28aa91acbf44fb430058b7235fdfc1aefc","timestamp_iso":"2026-12-20T11:07:44Z","reason":"Use element references for dynamic arrays of queues and capture the receiver of fixed rows.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/b371ebd678269db597f055075041d28c9764e536...900fca28aa91acbf44fb430058b7235fdfc1aefc"}]} -->
