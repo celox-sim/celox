@@ -153,6 +153,7 @@ pub(super) struct FfEventRole {
 
 /// Storage shared by both execution paths, before adding the private
 /// slots and controls used by the scheduled kernels.
+#[derive(Clone)]
 pub(super) struct Declarations {
     pub(super) package_variables: Vec<(SourceVarId, String, String)>,
     pub(super) next_id: SourceVarId,
@@ -177,13 +178,10 @@ fn needs_default(variable: &SvVariable, net: bool, implicit_defaults: bool) -> b
     net || variable.union_default.is_some() || (!implicit_defaults && variable.is_4state)
 }
 
-/// A continuation inherits initial values from the direct image but
-/// binds force aliases through native port connections.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum DeclarationMode {
     Direct,
     Scheduled,
-    Continuation,
 }
 
 pub(super) fn declare_variables(
@@ -646,18 +644,29 @@ fn lower_module_with_overrides(
         mut name_to_id,
         port_order,
         mut initial_memory_values,
-    } = declare_variables(
-        module,
-        &constants,
-        &parameter_types,
-        reflected_paths,
-        if shared.retain_continuations {
-            DeclarationMode::Continuation
-        } else {
-            DeclarationMode::Scheduled
-        },
-        warnings,
-    )?;
+    } = if let Some(source) = shared.continuation {
+        // Only the connection of a foreign hold differs. Its storage
+        // remains a declaration of the forcing module in both programs.
+        let mut declarations = source.clone();
+        for var in declarations.variables.values_mut() {
+            if var
+                .force_control
+                .is_some_and(|slot| slot.foreign && matches!(slot.role, ForceSlotRole::Hold))
+            {
+                var.force_control = None;
+            }
+        }
+        declarations
+    } else {
+        declare_variables(
+            module,
+            &constants,
+            &parameter_types,
+            reflected_paths,
+            DeclarationMode::Scheduled,
+            warnings,
+        )?
+    };
 
     let forceable = variables
         .iter()
@@ -726,15 +735,16 @@ fn lower_module_with_overrides(
         }
     }
 
-    procedural::register_locals(
-        module,
-        &mut variables,
-        &mut name_to_id,
-        &mut next_id,
-        &constants,
-        &parameter_types,
-    )?;
-    let declaration_end = next_id;
+    if shared.continuation.is_none() {
+        procedural::register_locals(
+            module,
+            &mut variables,
+            &mut name_to_id,
+            &mut next_id,
+            &constants,
+            &parameter_types,
+        )?;
+    }
     // A state module names the package variables of the root's function
     // sites by its own variables of them (see `out_of_line::Home`).
     if let Some(link) = calls
@@ -830,7 +840,7 @@ fn lower_module_with_overrides(
             same_instance_aliased,
             same_instance_alias_groups,
             &mut repeated_ff_writes,
-            shared.retain_continuations.then_some(&mut edge_streams),
+            shared.continuation.is_some().then_some(&mut edge_streams),
         )?;
         (
             blocks,
@@ -865,7 +875,7 @@ fn lower_module_with_overrides(
         &mut extern_functions,
         warnings,
         calls,
-        shared.retain_continuations,
+        shared.continuation.is_some(),
     )?;
     // The delayed flip-flop updates are published by their domains' commit
     // units through timed nonblocking sites; one synthetic process groups
@@ -873,7 +883,7 @@ fn lower_module_with_overrides(
     if !delayed_sites.is_empty() {
         let index = processes.len();
         let publication = delayed_publication_process(&mut variables, index);
-        if shared.retain_continuations {
+        if shared.continuation.is_some() {
             kernels.push(staging::KernelOrigin {
                 streams: staging::Streams::default(),
                 resume: publication.slots.resume,
@@ -904,7 +914,6 @@ fn lower_module_with_overrides(
     let instances = lower_instances(module, &constants, &parameter_types, defparams)?;
 
     Ok(LoweredSvModule {
-        declaration_end,
         kernels,
         edge_streams,
         edge_schedule,
