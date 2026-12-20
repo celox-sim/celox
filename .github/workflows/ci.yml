@@ -601,7 +601,7 @@ jobs:
       - name: Build the Celox single-case driver
         run: cargo build --locked --release -p celox --example sv_tests
 
-      - name: Hand the driver to the shards
+      - name: Share the driver with the shards and upstream testbenches
         uses: actions/upload-artifact@v7
         with:
           name: sv-tests-driver
@@ -706,6 +706,43 @@ jobs:
             ${{ runner.temp }}/sv-tests-report.failures.json
             ${{ runner.temp }}/sv-tests-results
           if-no-files-found: ignore
+          retention-days: 14
+
+  upstream-uvm:
+    name: Upstream UVM testbenches
+    needs: [changes, sv-tests]
+    if: ${{ !cancelled() && needs.changes.outputs.full_validation == 'true' && needs.sv-tests.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.validation_ref || github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+
+      - name: Receive the driver
+        uses: actions/download-artifact@v8
+        with:
+          name: sv-tests-driver
+          path: ${{ runner.temp }}/driver
+
+      - name: Run pinned upstream UVM testbenches
+        run: >-
+          chmod +x "$RUNNER_TEMP/driver/sv_tests" &&
+          node scripts/run-upstream-uvm.mjs "$RUNNER_TEMP/driver/sv_tests"
+          "$RUNNER_TEMP/upstream-uvm-sources" "$RUNNER_TEMP/upstream-uvm-results"
+
+      - name: Retain upstream UVM logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: upstream-uvm-results
+          path: ${{ runner.temp }}/upstream-uvm-results
+          if-no-files-found: error
           retention-days: 14
 
   napi-linux:
@@ -1161,6 +1198,7 @@ jobs:
         rust-default-tests,
         sv-tests,
         sv-tests-shard,
+        upstream-uvm,
         common-cells,
         sv-out-of-line-calls,
         rtlmeter,
@@ -1200,6 +1238,7 @@ jobs:
         rust-default-tests,
         sv-tests,
         sv-tests-shard,
+        upstream-uvm,
         common-cells,
         sv-out-of-line-calls,
         rtlmeter,

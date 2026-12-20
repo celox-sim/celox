@@ -663,6 +663,24 @@ test("upstream SV TB runs on full CI and feeds failure reporting", () => {
   assert.match(job("report-full-validation"), /common-cells,/);
 });
 
+test("full CI runs upstream UVM testbenches with the release driver and retains failures", () => {
+  const upstream = job("upstream-uvm");
+  assert.match(upstream, /needs: \[changes, sv-tests\]/);
+  assert.match(upstream, /if: \$\{\{ !cancelled\(\) && needs\.changes\.outputs\.full_validation == 'true' && needs\.sv-tests\.result == 'success' \}\}/);
+  assert.doesNotMatch(upstream, /continue-on-error|cargo |rust-cache/);
+  assert.match(upstream, /persist-credentials: false/);
+  assert.match(upstream, /actions\/download-artifact@v8\s+with:\s+name: sv-tests-driver/);
+  assert.match(upstream, /chmod \+x "\$RUNNER_TEMP\/driver\/sv_tests" &&/);
+  assert.ok(upstream.replace(/\s+/g, " ").includes(
+    'node scripts/run-upstream-uvm.mjs "$RUNNER_TEMP/driver/sv_tests" "$RUNNER_TEMP/upstream-uvm-sources" "$RUNNER_TEMP/upstream-uvm-results"',
+  ));
+  assert.match(upstream, /if: always\(\)\s+uses: actions\/upload-artifact@v7/);
+  assert.match(upstream, /path: \$\{\{ runner\.temp \}\}\/upstream-uvm-results/);
+  assert.match(upstream, /retention-days: 14/);
+  assert.match(job("full-validation"), /upstream-uvm,/);
+  assert.match(job("report-full-validation"), /upstream-uvm,/);
+});
+
 test("rtlmeter qualification runs all pinned cases and verifies completion and cycles", () => {
   const rtlmeter = job("rtlmeter");
   assert.match(rtlmeter, /needs: changes/);
