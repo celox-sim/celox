@@ -280,16 +280,26 @@ fn probe_restores_all_slots_on_success_backend_error_and_unexpected_status() {
     activation.locals = vec![Some(0)];
     let cells = vec![(3u8.into(), 2u8.into())];
     let activation_before = activation.clone();
+    let mut storage = ProbeStorage::default();
     for outcome in [
         Some(celox_design::ProcessStatus::EventProbe),
         None,
         Some(celox_design::ProcessStatus::Yield),
     ] {
-        let before: Vec<_> = (0u8..7)
+        // Each probe observes a new resident image, even on a cache hit.
+        let base = outcome.map_or(16, |s| s.code());
+        let before: Vec<_> = (base..base + 7)
             .map(|value| (value.into(), (value + 8).into()))
             .collect();
         let mut backend = ProbeBackend::new(&before, outcome);
-        let result = event_probe(&mut backend, &refs, &activation, &cells, &probe);
+        let result = event_probe(
+            &mut storage,
+            &mut backend,
+            &refs,
+            &activation,
+            &cells,
+            &probe,
+        );
         if outcome == Some(celox_design::ProcessStatus::EventProbe) {
             assert_eq!(result.unwrap(), (42u8.into(), 4u8.into()));
         } else {
@@ -298,5 +308,47 @@ fn probe_restores_all_slots_on_success_backend_error_and_unexpected_status() {
         assert_eq!(backend.values(), before);
         assert_eq!(activation, activation_before);
         assert_eq!(cells, [(3u8.into(), 2u8.into())]);
+    }
+}
+
+#[test]
+fn probe_backup_spans_disjoint_array_planes_without_copying_neighbors() {
+    let values = (0u8..8)
+        .map(|i| (i.into(), (i + 16).into()))
+        .collect::<Vec<Value>>();
+    let mut backend = ProbeBackend::new(&values, None);
+    let array = SignalRef {
+        offset: 0,
+        width: 10,
+        is_4state: true,
+        array_layout: Some(crate::SignalArrayLayout {
+            element_width: 5,
+            element_count: 2,
+            element_stride: 2,
+            plane_size: 8,
+        }),
+    };
+    let mut bytes = Vec::new();
+    let before = backend.memory.clone();
+    for four_state in [true, false] {
+        backend.memory.copy_from_slice(&before);
+        backend.traced.clear();
+        // Layout order is independent of declaration order. Reuse the same
+        // scratch bytes for a smaller backup without replaying the old mask.
+        let runs = frame_image::ImageRuns::for_probe(vec![slot(7), array, slot(7)], four_state);
+        runs.save(&backend, &mut bytes);
+        backend.memory.fill(0xff);
+        runs.restore(&mut backend, &bytes);
+        let mut want = vec![0xff; before.len()];
+        want[..4].copy_from_slice(&before[..4]);
+        want[14] = before[14];
+        if four_state {
+            want[8..12].copy_from_slice(&before[8..12]);
+            want[15] = before[15];
+            assert_eq!(backend.traced, [(0, 4), (8, 4), (14, 2)]);
+        } else {
+            assert_eq!(backend.traced, [(0, 4), (14, 1)]);
+        }
+        assert_eq!(backend.memory, want);
     }
 }
