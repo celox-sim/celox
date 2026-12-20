@@ -976,6 +976,95 @@ fn optimized_array_address_arithmetic_executes_with_wrapping_and_narrow_inputs()
 }
 
 #[test]
+fn unsigned_power_of_two_division_preserves_full_width_offsets() {
+    use crate::native::{emit, jit_mem::JitCode, mir_legalize, regalloc};
+
+    let lower = |divisor| {
+        let mut vregs = VRegAllocator::new();
+        for _ in 0..4 {
+            vregs.alloc();
+        }
+        let mut func = MFunction::new(vregs, vec![SpillDesc::transient(); 4]);
+        let mut block = MBlock::new(BlockId(0));
+        let lhs = VReg(0);
+        let rhs = VReg(1);
+        block.push(MInst::Load {
+            dst: lhs,
+            base: BaseReg::SimState,
+            offset: 0,
+            size: OpSize::S64,
+        });
+        block.push(MInst::LoadImm {
+            dst: rhs,
+            value: divisor,
+        });
+        block.push(MInst::UDiv {
+            dst: VReg(2),
+            lhs,
+            rhs,
+        });
+        block.push(MInst::URem {
+            dst: VReg(3),
+            lhs,
+            rhs,
+        });
+        for (offset, src) in [(8, VReg(2)), (16, VReg(3))] {
+            block.push(MInst::Store {
+                base: BaseReg::SimState,
+                offset,
+                src,
+                size: OpSize::S64,
+            });
+        }
+        block.push(MInst::Return);
+        func.blocks.push(block);
+        fold(&mut func);
+        func
+    };
+    let divisions = |func: &MFunction| {
+        func.blocks[0]
+            .insts
+            .iter()
+            .filter(|i| matches!(i, MInst::UDiv { .. } | MInst::URem { .. }))
+            .count()
+    };
+    for divisor in [0, 3, 7, u64::MAX] {
+        assert_eq!(divisions(&lower(divisor)), 2);
+    }
+    for shift in 0..64 {
+        let divisor = 1u64 << shift;
+        let mut func = lower(divisor);
+        assert_eq!(divisions(&func), 0);
+        mir_legalize::legalize(&mut func);
+        optimize(&mut func);
+        let ra = regalloc::run_regalloc(&mut func).unwrap();
+        let emitted = emit::emit(&func, &ra.assignment, ra.spill_frame_size).unwrap();
+        let jit = JitCode::new(&emitted.code).unwrap();
+        let mut state = vec![0u8; (emitted.required_state_size as usize).max(24)];
+        for input in [
+            0,
+            1,
+            divisor - 1,
+            divisor,
+            divisor + 1,
+            0xfedc_ba98_7654_3210,
+            u64::MAX,
+        ] {
+            state[..8].copy_from_slice(&input.to_le_bytes());
+            assert_eq!(unsafe { jit.call(&mut state) }, 0);
+            assert_eq!(
+                u64::from_le_bytes(state[8..16].try_into().unwrap()),
+                input / divisor
+            );
+            assert_eq!(
+                u64::from_le_bytes(state[16..24].try_into().unwrap()),
+                input % divisor
+            );
+        }
+    }
+}
+
+#[test]
 fn straight_line_facts_need_no_dependency_graph() {
     let mut vregs = VRegAllocator::new();
     for _ in 0..128 {
