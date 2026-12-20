@@ -156,6 +156,7 @@ pub(super) fn emit_sparse_chunk_copy(
 }
 
 /// Static shape of one sparse region's dirty-word walk.
+#[derive(Clone, Copy)]
 pub(super) struct SparseDirtyWords {
     pub(super) src_offset: i32,
     pub(super) dst_offset: i32,
@@ -803,6 +804,47 @@ pub(super) fn emit_mem_fill(
     Ok(())
 }
 
+/// One nonempty word of an unrolled sparse commit. RAX carries the
+/// summary across the branch. The loop uses only the original commit's
+/// scratch registers and rejoins immediately after its own test.
+pub(super) struct SparseWrite {
+    entry: CodeLabel,
+    resume: CodeLabel,
+    summary_offset: i32,
+    summary_index: usize,
+    dirty_word_count: usize,
+    dirty: SparseDirtyWords,
+}
+
+pub(super) fn emit_sparse_writes(asm: &mut EmitAssembler) -> Result<(), IcedError> {
+    for mut write in std::mem::take(&mut asm.sparse_writes) {
+        let mut summary_loop = asm.create_label();
+        let mut summary_next = asm.create_label();
+        let summary_word = qword_ptr(mem_operand(
+            &asm.context,
+            BaseReg::SimState,
+            write.summary_offset,
+        ));
+        asm.set_label(&mut write.entry)?;
+        asm.mov(summary_word, 0i32)?;
+        asm.set_label(&mut summary_loop)?;
+        asm.bsf(rcx, rax)?;
+        asm.btr(rax, rcx)?;
+        asm.mov(rdx, rcx)?;
+        if write.summary_index != 0 {
+            asm.add(rdx, (write.summary_index * 64) as i32)?;
+        }
+        asm.cmp(rdx, write.dirty_word_count as i32)?;
+        asm.jae(summary_next)?;
+        emit_sparse_dirty_word(asm, &write.dirty, summary_next)?;
+        asm.set_label(&mut summary_next)?;
+        asm.test(rax, rax)?;
+        asm.jne(summary_loop)?;
+        asm.jmp(write.resume)?;
+    }
+    Ok(())
+}
+
 /// Emit `SparseCommit`: scan the summary words of a region and commit each
 /// dirty word. Returns whether the scan ends at `continuation_label`, which
 /// it then binds.
@@ -918,8 +960,6 @@ pub(super) fn emit_sparse_commit(
                 BaseReg::SimState,
                 *summary_words_offset + (summary_index * 8) as i32,
             ));
-            let mut summary_loop = asm.create_label();
-            let mut summary_next = asm.create_label();
             let final_summary = summary_index + 1 == *summary_word_count;
             let use_continuation = final_summary && continuation_label.is_some();
             let mut local_summary_done = asm.create_label();
@@ -933,22 +973,16 @@ pub(super) fn emit_sparse_commit(
             };
             asm.mov(rax, summary_word)?;
             asm.test(rax, rax)?;
-            asm.je(summary_done)?;
-            asm.mov(summary_word, 0i32)?;
-            asm.set_label(&mut summary_loop)?;
-            asm.bsf(rcx, rax)?;
-            asm.btr(rax, rcx)?;
-            asm.mov(rdx, rcx)?;
-            if summary_index != 0 {
-                asm.add(rdx, (summary_index * 64) as i32)?;
-            }
-            asm.cmp(rdx, *dirty_word_count as i32)?;
-            asm.jae(summary_next)?;
-
-            emit_sparse_dirty_word(asm, &dirty, summary_next)?;
-            asm.set_label(&mut summary_next)?;
-            asm.test(rax, rax)?;
-            asm.jne(summary_loop)?;
+            let entry = asm.create_label();
+            asm.jne(entry)?;
+            asm.sparse_writes.push(SparseWrite {
+                entry,
+                resume: summary_done,
+                summary_offset: *summary_words_offset + (summary_index * 8) as i32,
+                summary_index,
+                dirty_word_count: *dirty_word_count,
+                dirty,
+            });
             if use_continuation {
                 asm.set_label(
                     continuation_label
