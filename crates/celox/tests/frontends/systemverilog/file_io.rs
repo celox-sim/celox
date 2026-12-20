@@ -142,6 +142,31 @@ sv_backends! {
         assert_eq!(sim.get(sim.signal("ok")), BigUint::from(1u8));
     }
 
+    fn clocked_readmem_uses_the_property_owner_selected_by_the_bounds(sim) {
+        @setup {
+            let source = r#"module Top(input logic clk, output bit ok);
+                class Store;
+                    byte unsigned words[0:1];
+                endclass
+                Store first, second, selected;
+                int calls;
+                function automatic int select_second();
+                    calls++;
+                    selected=second;
+                    return 0;
+                endfunction
+                always_ff @(posedge clk) begin
+                    first=new; second=new; selected=first;
+                    $sreadmemh(selected.words, select_second(), 1, "1a 2b");
+                    ok <= calls==1 && first.words[0]==0 && second.words[0]=='h1a && second.words[1]=='h2b;
+                end
+            endmodule"#;
+        }
+        @build celox::Simulator::from_sv_sources(vec![(source, Path::new("clocked_owner.sv"))], "Top");
+        sim.tick(sim.event("clk")).unwrap();
+        assert_eq!(sim.get(sim.signal("ok")), BigUint::from(1u8));
+    }
+
     fn writemem_class_properties_keep_their_declared_bounds(sim) {
         @setup {
             let dir = tempfile::tempdir().unwrap();

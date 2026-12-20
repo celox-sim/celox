@@ -884,13 +884,16 @@ fn block(
                 site,
                 ..
             } => {
-                let value = context.memory_load(
+                let store = context.memory_load(
                     *format,
                     matches!(task, sv::ir::SystemTask::Sreadmem(_)),
                     args,
                     site.as_ref(),
                 )?;
-                file_io::load_memory(plan, process, value)?;
+                process.actions.push(match store {
+                    DirectStmt::Assign(dest, value) => Action::Assign(dest, value),
+                    stmt => Action::Execute(stmt),
+                });
             }
             Stmt::SystemTask {
                 task: sv::ir::SystemTask::Queue(op),

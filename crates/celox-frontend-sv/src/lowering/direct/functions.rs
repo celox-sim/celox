@@ -101,7 +101,7 @@ impl Context<'_> {
                                 }
                                 // Inlining a formal used twice would repeat a
                                 // nested call's copy-out. Bind such actuals once.
-                                self.index_function(sub)
+                                self.copy_out_function(sub)
                                     && (!pure
                                         || args.iter().flatten().any(|arg| {
                                             procedural::expr_calls(arg, &mut |callee| {

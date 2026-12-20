@@ -300,6 +300,18 @@ impl Context<'_> {
         runtime_select_width(msb, lsb, self.names, self.constants, self.parameters)
     }
 
+    /// Both a select position and the operands of a memory load evaluate
+    /// their calls once, in order, before accessing the selected storage.
+    pub(super) fn address_operand<T>(
+        &mut self,
+        bind: impl FnOnce(&mut Self) -> Option<T>,
+    ) -> Option<T> {
+        let outer = std::mem::replace(&mut self.calls.in_index, true);
+        let result = bind(self);
+        self.calls.in_index = outer;
+        result
+    }
+
     /// Bind repeated copies of one call using its analyzer site. Names
     /// exist only while sizing the index and never allocate design state.
     fn index_expression(&mut self, bound: &ConstExpr) -> Option<Expr> {
@@ -425,10 +437,7 @@ impl Context<'_> {
             if let Some(expr) = expr_from_select_position(lsb, self.constants, self.parameters) {
                 self.expr(&expr, None)?
             } else {
-                let outer = std::mem::replace(&mut self.calls.in_index, true);
-                let value = self.index_expression(lsb);
-                self.calls.in_index = outer;
-                value?
+                self.address_operand(|ctx| ctx.index_expression(lsb))?
             };
         fold_position(&mut index);
         simplify_array_address(&mut index);
