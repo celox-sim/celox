@@ -1,0 +1,1 @@
+Keep differential scheduler checks and instrumented vtests on their selected execution loop. Exercise the standalone handoff only when its compiler exists.
