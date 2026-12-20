@@ -123,13 +123,37 @@ fn select_transition(
     )
 }
 
+/// A contiguous part of an input port. A full connection observes the
+/// range as one value, even for a wide bus. Parallel paths watch one bit.
+#[derive(PartialEq, Eq)]
+pub(in crate::ast) struct PathInput {
+    pub(in crate::ast) name: String,
+    pub(in crate::ast) width: usize,
+    pub(in crate::ast) bounds: Option<(i128, i128)>,
+}
+
+impl PathInput {
+    fn value(&self) -> Expr {
+        let port = Expr::Ident(self.name.clone());
+        match self.bounds {
+            None => port,
+            Some((msb, lsb)) => Expr::Select {
+                expr: Box::new(port),
+                msb: parameters::const_expr_from_i128(msb),
+                lsb: parameters::const_expr_from_i128(lsb),
+                signed: false,
+            },
+        }
+    }
+}
+
 pub(in crate::ast) enum Paths {
     Shared(Box<PathChoices>),
     Individual(IndividualPaths),
 }
 
 pub(in crate::ast) struct IndividualPaths {
-    inputs: Vec<(String, PathChoices)>,
+    inputs: Vec<(PathInput, PathChoices)>,
     destination: String,
     sdf_scale: Option<(u64, u64)>,
     watch_inputs: bool,
@@ -137,7 +161,7 @@ pub(in crate::ast) struct IndividualPaths {
 
 impl Paths {
     pub(in crate::ast) fn new(
-        mut inputs: Vec<(String, PathChoices)>,
+        mut inputs: Vec<(PathInput, PathChoices)>,
         destination: &str,
         sdf_scale: Option<(u64, u64)>,
         covered: bool,
@@ -210,12 +234,19 @@ impl Sampling {
     fn active(
         &mut self,
         driver: &mut DelayedDriver<'_>,
-        input: &str,
+        input: &PathInput,
         edge: TimingEdge,
         now: &Expr,
     ) -> Expr {
         self.watch_inputs = true;
-        let saved = driver.storage_signal("source", Type::new(TypeKind::Logic));
+        let mut storage = Type::new(TypeKind::Logic);
+        if input.width > 1 {
+            storage.packed_ranges.push(PackedRange::new(
+                ConstExpr::Literal((input.width - 1).to_string()),
+                ConstExpr::Literal("0".into()),
+            ));
+        }
+        let saved = driver.storage_signal("source", storage);
         let last = driver.storage_signal(
             "changed",
             classes::unsigned_type(celox_design::PROCESS_DEADLINE_WIDTH),
@@ -223,11 +254,7 @@ impl Sampling {
         // A separate validity bit distinguishes a time-zero transition
         // from an input that has never changed.
         let stamp = Expr::Concat(vec![Expr::Literal("1'b1".into()), now.clone()]);
-        let change = binary(
-            Expr::Ident(input.into()),
-            BinaryOp::NeCase,
-            Expr::Ident(saved.clone()),
-        );
+        let change = binary(input.value(), BinaryOp::NeCase, Expr::Ident(saved.clone()));
         // A posedge starts at 0 or ends at 1, and a negedge starts
         // at 1 or ends at 0. A change between X and Z is neither.
         let transition = |from: &str, to: &str| {
@@ -238,11 +265,7 @@ impl Sampling {
                     Expr::Literal(from.into()),
                 ),
                 BinaryOp::LogicOr,
-                binary(
-                    Expr::Ident(input.into()),
-                    BinaryOp::EqCase,
-                    Expr::Literal(to.into()),
-                ),
+                binary(input.value(), BinaryOp::EqCase, Expr::Literal(to.into())),
             )
         };
         let mut capture = Vec::new();
@@ -263,7 +286,7 @@ impl Sampling {
                 else_body: vec![assign(&last, Expr::Literal("1'b0".into()))],
             },
         });
-        capture.push(assign(&saved, Expr::Ident(input.into())));
+        capture.push(assign(&saved, input.value()));
         self.changes.push(change.clone());
         self.capture.push(Stmt::If {
             condition: change,
@@ -333,7 +356,7 @@ impl Sampling {
                     let ticks = if let Some(scale) = paths.sdf_scale {
                         let table = self.table(
                             driver,
-                            input,
+                            &input.name,
                             &paths.destination,
                             choices.edge,
                             scale,

@@ -1,15 +1,18 @@
-//! Scalar module paths with an immediate combinational or edge-triggered driver.
+//! Module paths with an immediate combinational or edge-triggered driver.
 //! Each input can have its own delay. With default error/reject limits
 //! these drivers have full inertial behavior (30.7).
 mod driver;
 mod edge;
+mod terminal;
 use super::*;
 use celox_sv_syntax::{DimensionKind, ExprKind, ModulePathCondition, TimingEdge};
-use continuous_delays::{PathChoices, PathDelay, Paths};
+use continuous_delays::{DriverPaths, PathChoices, PathDelay, PathInput, Paths};
 use std::collections::{BTreeMap, BTreeSet};
+use terminal::Terminal;
 
 struct PathGroup<'a> {
-    sources: BTreeSet<&'a str>,
+    sources: BTreeSet<Terminal<'a>>,
+    parallel: bool,
     condition: Condition,
     edge: Option<TimingEdge>,
     ticks: PathDelay,
@@ -33,13 +36,13 @@ pub(super) fn collect(
     signals: &mut Vec<Signal>,
     ff: &mut [FfProcess],
     processes: &mut Vec<CombProcess>,
-) -> Converted<HashMap<usize, Paths>> {
+) -> Converted<HashMap<usize, DriverPaths>> {
     if !validation::Facts::has_specify_blocks(tree) {
         return Ok(HashMap::default());
     }
     let native = tree.declarations();
     let mut groups = Vec::new();
-    let mut outputs: BTreeMap<&str, BTreeSet<usize>> = BTreeMap::new();
+    let mut outputs: BTreeMap<&str, BTreeSet<(Terminal, usize)>> = BTreeMap::new();
     let mut guard_signals = None;
     let mut sdf_scale = None;
     let mut pending = tree.body_membership()?;
@@ -69,11 +72,34 @@ pub(super) fn collect(
             let sources = path
                 .sources
                 .iter()
-                .map(|name| terminal(name, true, ports, tree, dimensions))
-                .collect::<Converted<_>>()?;
+                .map(|t| terminal::bind(t, true, ports, tree, session, &block_paths.dimensions))
+                .collect::<Converted<BTreeSet<_>>>()?;
             for name in &path.destinations {
-                let destination = terminal(name, false, ports, tree, dimensions)?;
-                outputs.entry(destination).or_default().insert(groups.len());
+                let dest =
+                    terminal::bind(name, false, ports, tree, session, &block_paths.dimensions)?;
+                if path.parallel && (path.edge != TimingEdge::Any || path.data_source.is_some()) {
+                    let scalar = match &name.select {
+                        None => dimensions
+                            .get(dest.name)
+                            .is_some_and(|s| s.packed.is_empty()),
+                        Some(d) => matches!(d.kind, DimensionKind::Index(_)),
+                    };
+                    if !scalar || dest.len() != 1 {
+                        return Err(AnalyzerError::InvalidModulePathTerminal {
+                            name: dest.name.into(),
+                            reason: "parallel edge-sensitive paths require a scalar or bit-select destination",
+                        });
+                    }
+                }
+                if path.parallel && sources.first().unwrap().len() != dest.len() {
+                    return Err(AnalyzerError::Parse(
+                        "parallel module path terminals must have equal widths".into(),
+                    ));
+                }
+                outputs
+                    .entry(dest.name)
+                    .or_default()
+                    .insert((dest, groups.len()));
             }
             let condition = match path.condition {
                 ModulePathCondition::If(id) => Condition::If(bind_guard(
@@ -89,6 +115,7 @@ pub(super) fn collect(
                 ModulePathCondition::IfNone => Condition::IfNone,
             };
             groups.push(PathGroup {
+                parallel: path.parallel,
                 sources,
                 condition,
                 edge: (path.edge != TimingEdge::Any || path.data_source.is_some())
@@ -99,30 +126,24 @@ pub(super) fn collect(
     }
     let mut by_driver = HashMap::default();
     for (destination, incoming) in outputs {
-        // Full paths connect every input to every output (30.4.6). Expand
-        // only the current output, sharing the bound guards and delay tables.
-        let mut paths = BTreeMap::<_, Vec<_>>::new();
+        let mut sources = HashSet::default();
         let mut edges = Vec::new();
-        for index in incoming {
+        for &(_, index) in &incoming {
             let group = &groups[index];
-            for &source in &group.sources {
+            for source in &group.sources {
+                sources.insert(source.name);
                 if let Some(edge) = group.edge {
-                    edges.push((source.to_owned(), edge));
+                    edges.push((source.name.to_owned(), edge));
                 }
-                paths.entry((source, group.edge)).or_default().push(group);
             }
         }
-        let sources: HashSet<_> = paths.keys().map(|&(source, _)| source).collect();
-        let paths = paths
-            .into_iter()
-            .map(|((source, _), groups)| {
-                Ok((source.to_owned(), choices(source, destination, groups)?))
-            })
-            .collect::<Converted<Vec<_>>>()?;
+        let drives = |p: &CombProcess| p.assignments.iter().any(|a| a.lhs.name() == destination);
+        // A path on an undriven port is legal. It cannot generate a transition.
         let edge_driven = !edges.is_empty()
-            && !processes
+            && !processes.iter().any(drives)
+            && ff
                 .iter()
-                .any(|p| p.assignments.iter().any(|a| a.lhs.name() == destination));
+                .any(|p| procedural_forces::assigns(&p.body, destination, subroutines, false));
         if edge_driven {
             edge::prepare(
                 destination,
@@ -136,18 +157,6 @@ pub(super) fn collect(
                 processes,
             )?;
         }
-        let mut drivers = processes.iter().enumerate().filter(|(_, process)| {
-            process
-                .assignments
-                .iter()
-                .any(|a| a.lhs.name() == destination)
-        });
-        let direct = drivers.next();
-        if drivers.next().is_some() {
-            return Err(unsupported(
-                "module path destination with multiple drivers or a net delay",
-            ));
-        }
         // Hierarchy link directions are established later. A connected port
         // could act as an additional driver of the path destination.
         if driver::connected(instances, destination) {
@@ -159,13 +168,7 @@ pub(super) fn collect(
             .iter()
             .map(|p| &p.body)
             .chain(ff.iter().map(|p| &p.body))
-            .chain(
-                processes
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| Some(*i) != direct.map(|(index, _)| index))
-                    .map(|(_, p)| &p.body),
-            )
+            .chain(processes.iter().filter(|p| !drives(p)).map(|p| &p.body))
         {
             let mut writes = false;
             for stmt in body {
@@ -181,57 +184,129 @@ pub(super) fn collect(
                 ));
             }
         }
-        let Some((index, driver)) = direct else {
-            // No instance, procedural or continuous driver can change
-            // this output. A specify path delays transitions, it never
-            // generates one (30.4, 30.5.3).
-            continue;
-        };
-        let [
-            Stmt::Assign {
-                lhs: LValue::Ident(name),
-                rhs,
-                nonblocking: false,
-            },
-        ] = driver.body.as_slice()
-        else {
-            return Err(unsupported(
-                "module path destination without a whole continuous assignment",
-            ));
-        };
-        if driver.kind != CombProcessKind::ContinuousAssign
-            || name != destination
-            || driver.condition.is_some()
-        {
-            return Err(unsupported(
-                "module path destination without an unconditional continuous driver",
-            ));
+        let mut driven = BTreeSet::new();
+        let port = incoming.first().unwrap().0;
+        for (index, driver) in processes.iter().enumerate().filter(|(_, p)| drives(p)) {
+            let [
+                Stmt::Assign {
+                    lhs,
+                    rhs,
+                    nonblocking: false,
+                },
+            ] = driver.body.as_slice()
+            else {
+                return Err(unsupported(
+                    "module path destination without a single continuous assignment",
+                ));
+            };
+            if driver.kind != CombProcessKind::ContinuousAssign
+                || lhs.name() != destination
+                || driver.condition.is_some()
+            {
+                return Err(unsupported(
+                    "module path destination without an unconditional continuous driver",
+                ));
+            }
+            let range = terminal::driver_range(lhs, port, tree, dimensions)?;
+            if !range.clone().all(|bit| driven.insert(bit)) {
+                return Err(unsupported(
+                    "module path destination with overlapping drivers",
+                ));
+            }
+            if !incoming
+                .iter()
+                .any(|(d, _)| d.start < range.end && range.start < d.end)
+            {
+                continue;
+            }
+            if driver.delay.is_some() || driver.net_delay || driver.delay_initial.is_some() {
+                return Err(unsupported(
+                    "module path combined with a distributed driver delay",
+                ));
+            }
+            let covered = edge_driven
+                || driver::validate(
+                    rhs,
+                    &sources,
+                    &edges,
+                    ports,
+                    subroutines,
+                    initial,
+                    ff,
+                    processes,
+                    instances,
+                )?;
+            let paths = range
+                .map(|bit| per_bit(bit, &incoming, &groups, destination, sdf_scale, covered))
+                .collect::<Converted<_>>()?;
+            by_driver.insert(index, paths);
         }
-        if driver.delay.is_some() || driver.net_delay || driver.delay_initial.is_some() {
-            return Err(unsupported(
-                "module path combined with a distributed driver delay",
-            ));
-        }
-        if edge_driven {
-            // prepare checked the events that drive the intermediate.
-            by_driver.insert(index, Paths::new(paths, destination, sdf_scale, true));
-            continue;
-        }
-        let covered = driver::validate(
-            rhs,
-            &sources,
-            &edges,
-            ports,
-            subroutines,
-            initial,
-            ff,
-            processes,
-            instances,
-        )?;
-        let ticks = Paths::new(paths, destination, sdf_scale, covered);
-        by_driver.insert(index, ticks);
     }
     Ok(by_driver)
+}
+
+/// Group overlapping source ranges before choosing delays. A whole bus
+/// with a full connection needs one change detector per destination bit,
+/// not one detector per pair of bits (30.4.5). Edge tests are scalar.
+fn per_bit(
+    bit: usize,
+    incoming: &BTreeSet<(Terminal<'_>, usize)>,
+    groups: &[PathGroup<'_>],
+    destination: &str,
+    sdf_scale: Option<(u64, u64)>,
+    mut covered: bool,
+) -> Converted<Option<Paths>> {
+    let mut boundaries = BTreeMap::<_, BTreeSet<_>>::new();
+    let mut inputs = Vec::new();
+    for &(dest, index) in incoming {
+        // A different part of the output can have different source ports.
+        covered &= dest.width == 1;
+        if !(dest.start..dest.end).contains(&bit) {
+            continue;
+        }
+        let group = &groups[index];
+        for &source in &group.sources {
+            let range = if matches!(
+                group.edge,
+                Some(TimingEdge::Pos | TimingEdge::Neg | TimingEdge::Both)
+            ) {
+                // Edge detection on a vector uses its least significant
+                // bit, even with a full connection (30.4.3).
+                source.slice(source.start, source.start + 1)
+            } else if group.parallel {
+                let offset = source.start + (bit - dest.start);
+                source.slice(offset, offset + 1)
+            } else {
+                source
+            };
+            covered &= range.len() == range.width;
+            let cuts = boundaries.entry(range.name).or_default();
+            cuts.extend([range.start, range.end]);
+            inputs.push((range, index));
+        }
+    }
+    if inputs.is_empty() {
+        return Ok(None);
+    }
+    let mut paths = BTreeMap::<_, BTreeSet<_>>::new();
+    for (source, index) in inputs {
+        let mut start = source.start;
+        for &end in boundaries[source.name].range(source.start + 1..=source.end) {
+            paths
+                .entry((source.slice(start, end), groups[index].edge))
+                .or_default()
+                .insert(index);
+            start = end;
+        }
+    }
+    let paths = paths
+        .into_iter()
+        .map(|((source, _), indices)| {
+            let groups = indices.into_iter().map(|i| &groups[i]).collect();
+            Ok((source.input(), choices(source.name, destination, groups)?))
+        })
+        .collect::<Converted<Vec<_>>>()?;
+    Ok(Some(Paths::new(paths, destination, sdf_scale, covered)))
 }
 
 fn choices(source: &str, destination: &str, groups: Vec<&PathGroup<'_>>) -> Converted<PathChoices> {
@@ -425,48 +500,4 @@ fn integral_specparam_literal(name: &str, dimensions: &PackedDimensions) -> Opti
     Some(Expr::Literal(format_typed_parameter_literal(
         value, ty.width, ty.signed,
     )))
-}
-
-/// Resolve the authored identifier to the same canonical name as its port
-/// declaration and its continuous driver (IEEE 1800-2023 5.6.1).
-fn terminal<'a>(
-    ident: &celox_sv_syntax::Name,
-    input: bool,
-    ports: &'a [Port],
-    tree: &AnalysisContext<'_>,
-    dimensions: &PackedDimensions,
-) -> Converted<&'a str> {
-    let spelling = instances::normalize_identifier(&ident.spelling);
-    let name = spelling.as_str();
-    let invalid = |reason| AnalyzerError::InvalidModulePathTerminal {
-        name: name.into(),
-        reason,
-    };
-    let port = ports
-        .iter()
-        .find(|port| port.name() == name)
-        .ok_or_else(|| invalid("does not name a module port"))?;
-    if port.direction == PortDirection::Inout || port.expression.is_some() {
-        return Err(unsupported(
-            "module path with an inout or port-expression terminal",
-        ));
-    }
-    if input && (port.direction != PortDirection::Input || !port.is_net) {
-        return Err(invalid("source must be an input net"));
-    }
-    if !input && port.direction != PortDirection::Output {
-        return Err(invalid("destination must be an output"));
-    }
-    if !dimensions.get(name).is_some_and(|shape| {
-        shape.packed.is_empty()
-            && shape.unpacked.is_empty()
-            && !shape.real
-            && !shape.string
-            && shape.container().is_none()
-            && lvalue_expr_type(&tree.functions, &LValue::Ident(name.into()), dimensions)
-                .is_some_and(|ty| ty.width == 1)
-    }) {
-        return Err(unsupported("module path with a nonscalar terminal"));
-    }
-    Ok(port.name())
 }
