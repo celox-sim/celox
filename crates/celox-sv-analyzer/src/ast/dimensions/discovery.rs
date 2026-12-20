@@ -769,7 +769,12 @@ fn class_builtin_signatures(
     constructor: bool,
     session: &mut Session,
 ) -> Converted<()> {
-    for method in procedural::randomization::RANDOMIZATION_METHODS {
+    for method in procedural::randomization::builtin_methods(class.base.is_none(), |hook| {
+        class
+            .methods
+            .iter()
+            .any(|method| name(&tree.declarations().subroutine(method.subroutine).name) == hook)
+    }) {
         let mut formals = vec![(
             FunctionArgumentMetadata {
                 name: classes::THIS.into(),

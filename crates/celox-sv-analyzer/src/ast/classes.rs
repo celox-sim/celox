@@ -519,6 +519,8 @@ pub(super) fn unsigned_type(width: usize) -> Type {
     ty
 }
 
+pub(super) const RANDOMIZATION_HOOKS: [&str; 2] = ["pre_randomize", "post_randomize"];
+
 impl Class {
     /// The bits of the selection of a randomize call: whether it has
     /// arguments, then whether it names each property, then each static
@@ -683,7 +685,7 @@ impl Class {
                 ));
             }
         }
-        for hook in ["pre_randomize", "post_randomize"] {
+        for hook in RANDOMIZATION_HOOKS {
             if let Some(method) = self.method(hook) {
                 if !method.is_function
                     || !method.formals.is_empty()

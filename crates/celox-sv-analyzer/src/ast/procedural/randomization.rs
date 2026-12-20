@@ -69,7 +69,7 @@ fn lower_methods(
     let int = bound(session, int_type());
     let string = bound(session, string_type());
     let mut result = Vec::new();
-    for method in RANDOMIZATION_METHODS {
+    for method in builtin_methods(class.base.is_none(), |hook| class.method(hook).is_some()) {
         if inline.is_some() && method != "randomize" {
             continue;
         }
@@ -95,7 +95,6 @@ fn lower_methods(
             default: None,
             leaves: Vec::new(),
         }];
-        // `get_randstate` has no argument but the object.
         let argument = match randomization_method_argument(method, || class.selection_type()) {
             Some((argument, argument_type)) => {
                 let argument_type = bound(builder.session, argument_type);
@@ -177,6 +176,8 @@ fn lower_methods(
             )],
         }];
         let return_var = match method {
+            // The default hooks do nothing after checking their receiver.
+            "pre_randomize" | "post_randomize" => None,
             // The state of the object's RNG (IEEE 1800-2023 18.13.4, 18.13.5).
             "get_randstate" => {
                 let state = builder.declare("get_randstate", string.clone());
@@ -944,16 +945,27 @@ fn lower_methods(
     Ok(result)
 }
 
-/// The built-in methods of every class that randomizes its objects or
-/// controls their RNG (IEEE 1800-2023 18.6, 18.8, 18.13), which each class
-/// is given as subroutines.
-pub(in crate::ast) const RANDOMIZATION_METHODS: [&str; 5] = [
-    "randomize",
-    "srandom",
-    "rand_mode",
-    "get_randstate",
-    "set_randstate",
-];
+/// Built-in randomization methods emitted as subroutines (IEEE 1800-2023
+/// 18.6, 18.8, 18.13). A derived class inherits the nearest implementation
+/// of each hook. Only the root of the hierarchy needs an empty default.
+pub(in crate::ast) fn builtin_methods(
+    root: bool,
+    declared: impl Fn(&str) -> bool,
+) -> impl Iterator<Item = &'static str> {
+    [
+        "randomize",
+        "srandom",
+        "rand_mode",
+        "get_randstate",
+        "set_randstate",
+    ]
+    .into_iter()
+    .chain(
+        classes::RANDOMIZATION_HOOKS
+            .into_iter()
+            .filter(move |name| root && !declared(name)),
+    )
+}
 
 /// The argument of built-in method `method` besides the object, with its
 /// type; `selection` is the type of the selection of `randomize`.
@@ -965,7 +977,7 @@ pub(in crate::ast) fn randomization_method_argument(
         "randomize" => Some(("$selection", selection())),
         "srandom" => Some(("seed", int_type())),
         "set_randstate" => Some(("state", string_type())),
-        "get_randstate" => None,
+        "get_randstate" | "pre_randomize" | "post_randomize" => None,
         _ => Some(("on_off", classes::unsigned_type(1))),
     }
 }

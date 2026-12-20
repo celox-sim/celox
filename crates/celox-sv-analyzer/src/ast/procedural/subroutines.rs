@@ -439,7 +439,14 @@ fn class_argument_names(
             names.insert(name, formals.into_iter().map(|(name, ..)| name).collect());
         }
     }
-    for method in super::randomization::RANDOMIZATION_METHODS {
+    for method in super::randomization::builtin_methods(
+        layout.as_ref().is_some_and(|class| class.base.is_none()),
+        |hook| {
+            layout
+                .as_ref()
+                .is_some_and(|class| class.method(hook).is_some())
+        },
+    ) {
         let qualified = item.name(&classes::Class::subroutine_name(&class, method));
         let mut param_names = vec![classes::THIS.to_owned()];
         let mut param_shapes = vec![bound_dimensions_from_type(
