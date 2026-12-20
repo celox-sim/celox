@@ -14,6 +14,51 @@ struct Effects {
     dependencies: Vec<Expr>,
 }
 
+/// An automatic function that only computes its copy-outs can settle
+/// alongside the surrounding assignments. A task, an observable actual,
+/// or a store outside the call frame still needs its own activation.
+pub(super) fn combinational_copy_out(
+    module: &sv::ir::Module,
+    name: &str,
+    args: &[Option<SourceExpr>],
+) -> bool {
+    use ParamDirection::{Inout, Input, Output};
+    let Some(sub) = module.subroutines().iter().find(|s| s.name == name) else {
+        return false;
+    };
+    if sub.is_task
+        || sub.class_member
+        || !sub.automatic
+        || sub.return_var.is_some()
+        || !sub.persistent_locals.is_empty()
+        || !sub
+            .params
+            .iter()
+            .any(|p| matches!(p.direction, Output | Inout))
+        || sub.params.len() != args.len()
+        || !sub.params.iter().zip(args).all(|(p, arg)| {
+            matches!(p.direction, Input | Output | Inout)
+                && match arg {
+                    Some(SourceExpr::Ident(_)) => true,
+                    Some(SourceExpr::Literal(_)) => p.direction == Input,
+                    // The analyzer passes an unpacked record as its leaves.
+                    Some(SourceExpr::Concat(parts)) => {
+                        parts.iter().all(|e| matches!(e, SourceExpr::Ident(_)))
+                    }
+                    _ => false,
+                }
+        })
+        || !procedural::ProcModule::is_pure(&sub.body)
+    {
+        return false;
+    }
+    let mut writes = HashSet::default();
+    procedural::written_names(&sub.body, &mut writes);
+    writes
+        .iter()
+        .all(|name| sub.automatic_locals.contains(name))
+}
+
 #[derive(Default)]
 pub(super) struct Calls {
     pub(super) functions: HashMap<usize, Function>,
