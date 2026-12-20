@@ -67,10 +67,6 @@ pub(in crate::ast) struct Registry {
     /// name the package qualifies with its own (see `specialize`): its
     /// syntax and imports tell them, the same for every analysis.
     open: HashMap<String, Option<HashSet<String>>>,
-    /// What each scope of the analysis of the packages would hand over to
-    /// the specializations when it finishes, by scope, in the order the
-    /// scopes were first analyzed (see `keep_finish`).
-    kept: Vec<(Option<String>, Arc<ScopeSymbols>)>,
     /// Of each package that declares class templates, what its last
     /// analysis made of its classes (see [`record_facts`]).
     facts: HashMap<String, Arc<OwnerFacts>>,
@@ -1472,10 +1468,8 @@ pub(in crate::ast) fn finish(
     session: &mut Session,
     caller: &ScopeSymbols,
 ) -> Converted<()> {
-    let declarations =
-        specializations::export_declarations(tree, session, &caller.class_member_types);
+    record_declarations(tree, session, caller);
     let package_owner = package_owner(tree);
-    session.foreign.declarations.extend(declarations);
     record_symbols(session, caller, package_owner.as_deref());
     // A full analysis inside build_inner also finishes its scope here.
     // Other packages must be built by the outer completion loop, when
@@ -1490,30 +1484,23 @@ pub(in crate::ast) fn finish(
 /// Publish the class declarations as each package finishes. A specialization
 /// request from a later package can clear the session's local class tables
 /// before its derived methods bind inherited names (IEEE 1800-2023 8.13).
-/// Only the handover of argument symbols waits for [`finish_kept`].
-pub(in crate::ast) fn keep_finish(
+pub(in crate::ast) fn record_declarations(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     caller: &ScopeSymbols,
 ) {
     let declarations =
         specializations::export_declarations(tree, session, &caller.class_member_types);
-    let owner = package_owner(tree);
-    let kept = Arc::new(caller.clone());
-    let registry = &mut session.foreign;
-    registry.declarations.extend(declarations);
-    match registry.kept.iter_mut().find(|(known, _)| *known == owner) {
-        Some((_, known)) => *known = kept,
-        None => registry.kept.push((owner, kept)),
-    }
+    session.foreign.declarations.extend(declarations);
 }
 
-/// Hand over what the scopes of the analysis of the packages kept, in the
-/// order they were analyzed, and make the specializations still to be
-/// made, once for all of them (see [`keep_finish`]).
-pub(in crate::ast) fn finish_kept(
+/// Hand over the packages in analysis order after qualifying their symbols.
+/// A method supplied by a type argument resolves names in its declaring
+/// package, even when the template owner has an item of the same name.
+pub(in crate::ast) fn finish_packages<'a>(
     session: &mut Session,
     design: &packages::SharedDesignSubroutines,
+    packages: impl Iterator<Item = (&'a str, &'a ScopeSymbols)>,
 ) -> Converted<()> {
     // A type argument can override a method with one that calls a
     // routine from a package analyzed after the template owner. Refresh
@@ -1522,8 +1509,10 @@ pub(in crate::ast) fn finish_kept(
     for owner in session.foreign.owners.values_mut() {
         Arc::make_mut(owner).imports.design_subroutines = design.clone();
     }
-    for (owner, kept) in std::mem::take(&mut session.foreign.kept) {
-        record_symbols(session, &kept, owner.as_deref());
+    for (name, symbols) in packages {
+        if !symbols.declarations_only {
+            record_symbols(session, symbols, Some(name));
+        }
     }
     complete(session)
 }

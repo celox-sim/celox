@@ -164,14 +164,14 @@ impl Module {
             // A pass that made the declarations of specializations it asked
             // for is made again with them (see `classes::foreign::declare`).
             if session.foreign.revision() == revision {
-                // A package of the analysis of all keeps what the scope
-                // would hand over (see `Packages::analyze_packages`).
+                // Publish declarations now. The package pass hands over
+                // method bodies after qualifying their free names.
                 if session.foreign_batch {
                     if let Ok(module) = &result
                         && !declarations_only
                         && let Some(symbols) = &module.symbols
                     {
-                        classes::foreign::keep_finish(syntax_tree, session, symbols);
+                        classes::foreign::record_declarations(syntax_tree, session, symbols);
                     }
                     return result;
                 }

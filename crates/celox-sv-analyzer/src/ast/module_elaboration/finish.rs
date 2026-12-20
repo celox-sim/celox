@@ -292,10 +292,7 @@ impl ScopeElaboration<'_> {
                 // DPI imports, as an importing scope declares them.
                 let mut named = HashSet::default();
                 for name in names {
-                    let subroutine = &design.subroutines[name];
-                    foreign_locals.extend(subroutine_locals(subroutine));
-                    subroutine_names(subroutine, &mut named);
-                    missing.push(subroutine.clone());
+                    missing.push(design.subroutines[name].clone());
                 }
                 // So do the other package subroutines the scope has: its own
                 // copies, such as a dispatcher it completed (see
@@ -307,6 +304,9 @@ impl ScopeElaboration<'_> {
                     .iter()
                     .chain(missing.iter().map(|subroutine| &**subroutine))
                 {
+                    // A method handed over by a type argument can name state
+                    // and DPI functions in a package the template did not import.
+                    subroutine_names(subroutine, &mut named);
                     foreign_locals.extend(subroutine_locals(subroutine));
                 }
                 foreign_locals.retain(|local| design.locals.contains_key(local));
