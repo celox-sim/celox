@@ -1,1 +1,6 @@
-Keep inout binding on top of the selected terminal metadata in #6604 and current master.
+Revision history for #6605:
+
+rev 2 (content) 2026-12-20 17:04 UTC — Keep inout binding on top of the selected terminal metadata in #6604 and current master.
+rev 1 (initial) 2026-12-20 17:04 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6605,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"691d9f2142ec2fa587d4737b4ffb1a73c7f547c0","timestamp_iso":"2026-12-20T17:04:50Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"691d9f2142ec2fa587d4737b4ffb1a73c7f547c0","new_sha":"256a4366571979103d169a7889eb4a05865dfccc","timestamp_iso":"2026-12-20T17:04:50Z","reason":"Keep inout binding on top of the selected terminal metadata in #6604 and current master.","replay_sha":"d12bcc4915b77b4a52d6e79bfbb2b5ced2eea0db","compare_url":"https://github.com/celox-sim/celox/compare/691d9f2142ec2fa587d4737b4ffb1a73c7f547c0...d12bcc4915b77b4a52d6e79bfbb2b5ced2eea0db"}]} -->
