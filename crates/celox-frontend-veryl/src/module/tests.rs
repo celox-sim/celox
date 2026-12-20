@@ -594,3 +594,54 @@ fn direct_interpreter_function_returns_do_not_retain_local_values() {
         .expect("function binding");
     assert!(plan.schedule().is_some());
 }
+
+#[test]
+fn testbench_scheduling_imports_the_direct_declaration_ids() {
+    let module = parse_top_module(
+        r#"#[test(Top)] module Top {
+            inst clk: $tb::clock_gen;
+            var n: u32;
+            initial { n = 0; clk.next(1); n += 1; clk.next(2); $assert(n == 1); $finish(); }
+        }"#,
+    );
+    let top = module.name;
+    let ir = Ir {
+        components: vec![Component::Module(module)],
+    };
+    let config = crate::BuildConfig::default();
+    let mut instances = Vec::new();
+    let (plan, _) = crate::direct::interpret_testbench(&ir, &top, &config, &mut instances).unwrap();
+    let mut instances = crate::direct::InstanceBindings::bind(
+        instances,
+        plan.processes
+            .iter()
+            .enumerate()
+            .map(|(i, kernel)| crate::direct::Dispatch {
+                id: crate::direct::InitialId(i),
+                resume: kernel
+                    .continuations()
+                    .enumerate()
+                    .skip(1)
+                    .map(|(label, pc)| (pc, crate::direct::ResumeId(label as u16)))
+                    .collect(),
+            }),
+    );
+
+    // Give the same source a different bijection of dense IDs. Repeating
+    // the frontend's normal numbering would pass a declaration-count test.
+    let declarations = &mut instances[0].declarations;
+    let count = declarations.len() as u32;
+    assert!(count >= 2);
+    for (_, id) in declarations {
+        id.0 = count - 1 - id.0;
+    }
+    let parse = |entries: &[crate::direct::BoundInstance]| {
+        crate::hierarchy::parse_testbench(&ir, &Default::default(), &config, &top, entries)
+    };
+    let scheduled = parse(&instances).unwrap();
+    let map = &scheduled.source_id_maps[&celox_design::ModuleId(0)];
+    for &(analyzed, id) in &instances[0].declarations {
+        assert_eq!(map[&analyzed], id);
+    }
+    assert!(parse(&[]).is_err());
+}

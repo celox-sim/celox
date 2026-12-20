@@ -50,7 +50,9 @@ pub use source::{
     VerylComponentBinding, VerylComponentConnectionBinding, VerylComponentEventBinding,
     VerylComponentInputBinding, VerylIdMap, VerylScheduledRtlOutput, VerylTestbenchSource,
 };
-pub use testbench::{collect_testbench_observability, compile_semantic_testbench};
+pub use testbench::{
+    collect_testbench_observability, compile_semantic_testbench, compile_testbench,
+};
 
 pub(crate) use lowering::{bitaccess, bitslicer, case, context_width, ff, logic_tree, registry};
 pub(crate) use source::{function_call_arg, function_call_has_arg};

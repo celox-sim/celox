@@ -38,7 +38,7 @@ pub fn schedule_symbolic_rtl(
     let reset_wires = reset_wires(&symbolic);
     let root_id = symbolic.root_id;
     let root = module_ir.get(&root_id).copied();
-    let initial_block_lengths = root
+    let initial_block_lengths: Vec<usize> = root
         .map(|module| {
             module
                 .declarations
@@ -60,7 +60,7 @@ pub fn schedule_symbolic_rtl(
             })
             .flatten()
             .collect::<Vec<_>>();
-        (!statements.is_empty()).then_some(statements)
+        (!initial_block_lengths.is_empty()).then_some(statements)
     });
     let functions = root
         .map(|module| module.functions.clone())
@@ -236,7 +236,7 @@ pub fn schedule_symbolic_rtl(
                     _ => None,
                 })
                 .collect();
-            if blocks.iter().any(|block| !block.is_empty()) {
+            if !blocks.is_empty() {
                 child_sources.push(VerylTestbenchSource {
                     reset_type: config.reset_type,
                     constant_strings: constant_strings.clone(),
