@@ -8633,3 +8633,44 @@ endmodule
 "#)
   (top Top) (run_until 0)
   (assert_eq first 11) (assert_eq other_count 11) (assert_eq second 12))
+
+(case package_initializer_calls_later_override
+  (source "package_initializer_calls_later_override.sv" #"
+package objects;
+    class Base;
+        virtual function int val(); return 0; endfunction
+    endclass
+endpackage
+package registry;
+    import objects::*;
+    class Wrapper #(type T = int);
+        static function int run();
+            T item = new;
+            Base b = item;
+            return b.val();
+        endfunction
+        static int result = run();
+    endclass
+endpackage
+package helpers;
+    function automatic int compute(int x);
+        return x + 2;
+    endfunction
+endpackage
+package client;
+    import objects::*;
+    import registry::*;
+    import helpers::*;
+    class Item extends Base;
+        virtual function int val(); return compute(5); endfunction
+    endclass
+    Wrapper#(Item) w;
+endpackage
+module Top(output int result);
+    import registry::*;
+    import client::*;
+    initial result = Wrapper#(Item)::result;
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq result 7))
