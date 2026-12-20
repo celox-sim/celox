@@ -4344,6 +4344,37 @@ endmodule
 "#)
   (top Top) (run_until 5)
   (expect_output "reached 2 at 2\n"))
+(case inactive_property_writes_wake_level_waits
+  ; Both stores run in the inactive region. Each wait must resume in
+  ; the same time slot, even if no more timed processes are pending.
+  (source "class.sv" #"
+module Top(output int by_method, by_store);
+    class Counter;
+        int value;
+        function void bump();
+            value++;
+        endfunction
+    endclass
+    Counter a = new, b = new;
+    initial begin
+        wait (a.value != 0);
+        by_method = int'($time);
+    end
+    initial begin
+        wait (b.value != 0);
+        by_store = int'($time);
+    end
+    initial begin
+        #1;
+        #0;
+        a.bump();
+        b.value = 1;
+    end
+endmodule
+"#)
+  (top Top) (run_until 4)
+  (assert_eq by_method 1)
+  (assert_eq by_store 1))
 (case waits_on_instance_properties
   ; A level wait checks its condition again whenever a property it reads
   ; is stored, by any process and through any handle (IEEE 1800-2023 9.4.3):

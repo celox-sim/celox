@@ -1003,6 +1003,7 @@ pub(super) fn lower_with(
     context.clocked = false;
     for &key in shared_properties {
         let slot = context.lookup(&ff::property_changes(key))?;
+        plan.call_writes.push(slot);
         context.property_changes.insert(
             key,
             Expr {

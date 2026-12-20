@@ -743,6 +743,9 @@ reason = "the wasm backend's process function exceeds wasmtime's 50,000 locals (
 ignore = ["wasm"]
 reason = "the wasm backend's process function exceeds wasmtime's 50,000 locals (#4036)"
 
+[sv.cases."class::inactive_property_writes_wake_level_waits"]
+add = ["interpreter", "tiered"]
+
 [sv.cases."concurrent_assertions::sampled_history_gates_and_indices"]
 add = ["native-image"]
 
