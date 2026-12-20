@@ -428,16 +428,10 @@ impl Ff<'_, '_> {
             self.unit_flush_point();
             return Ok(());
         }
-        self.with_kernel(|kernel| -> Result<(), ProcessKernelError> {
-            kernel.suspend_wait(site)?;
-            let woken = kernel.builder().alloc_bit(1, false);
-            kernel
-                .builder()
-                .emit(SIRInstruction::Imm(woken, SIRValue::new(1u8)));
-            kernel.wake_if(woken);
-            Ok(())
-        })
-        .map_err(kernel_error)
+        let point = self.suspend_at(site, false)?;
+        let woken = self.b.alloc_bit(1, false);
+        self.b.emit(SIRInstruction::Imm(woken, SIRValue::new(1u8)));
+        self.wake_at(point, woken)
     }
 
     /// The signal whose least significant bit is the `iff` condition `iff`
@@ -588,6 +582,9 @@ impl Ff<'_, '_> {
             if let Some(width) = self.element_widths.get(&stable(id)).copied() {
                 self.element_widths.insert(stable(copy), width);
                 self.element_widths.insert(working(copy), width);
+            }
+            if self.sites.locations.enabled() {
+                self.sites.captures.push((self.m.declared(id), copy));
             }
             samples.push((copy_name.clone(), sv::ir::Expr::Ident(name.clone())));
             renames.insert(name, copy_name);

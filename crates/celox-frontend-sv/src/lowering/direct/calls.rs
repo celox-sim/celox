@@ -941,7 +941,7 @@ impl<'a> Context<'a> {
             return None;
         }
         if *signed_random {
-            if !self.clocked && self.process_random.is_none() {
+            if !self.clocked && !self.comb_random && self.process_random.is_none() {
                 return None;
             }
             self.signed_random = true;

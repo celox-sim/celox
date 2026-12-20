@@ -281,11 +281,7 @@ impl Context<'_> {
     fn element_window(&self, var: &SvVariable, lsb: &ConstExpr) -> Option<BitAccess> {
         // Structure member indices are already relative to the flat
         // allocation and carry the member's own window.
-        // Captured positions are absolute offsets into the full array,
-        // not variable bit indices into its first element.
-        if var.is_unpacked_struct
-            || matches!(lsb, ConstExpr::Ident(name) if self.array_positions.contains(name))
-        {
+        if var.is_unpacked_struct {
             return None;
         }
         runtime_select_window(

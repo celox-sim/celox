@@ -104,7 +104,10 @@ impl Ff<'_, '_> {
         // A unit that can suspend needs a caller that can: a process, or a
         // unit that can itself.
         let functions = self.m.out_of_line().expect("checked above");
-        if functions.functions[index].resume.is_some() && !self.can_request() {
+        // At a tier boundary the procedure owns its suspensions. Do not
+        // move a running call frame into a separate machine stack.
+        let retain = self.sites.locations.enabled() && !functions.recursive.contains(name);
+        if functions.functions[index].resume.is_some() && (retain || !self.can_request()) {
             self.record_outcome(name, Outcome::Inlined(Reason::HostRequest));
             return Ok(None);
         }

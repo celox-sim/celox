@@ -26,88 +26,11 @@ pub(super) fn mark_locals(stmt: &mut Stmt, vars: &HashMap<SourceVarId, SvVariabl
     }
 }
 
-pub(super) fn observed(process: &sv::ir::CombProcess) -> bool {
-    process.kind() == CombProcessKind::AlwaysLatch
-        || (process.kind() == CombProcessKind::AlwaysComb
-            || process.explicit_sensitivity().is_some())
-            && has_draw(process.body())
-}
-
-pub(super) fn lower(
-    ctx: &mut Context<'_>,
-    plan: &mut Plan,
-    process: &sv::ir::CombProcess,
-    mut inputs: Vec<(usize, usize, usize)>,
-    feedback: bool,
-    seed: impl FnOnce() -> Option<u32>,
-) -> Option<Stmt> {
-    // A charge-storage net has a separate conditional store for
-    // each bit. All stores run on the same input transition.
-    if process.kind() == CombProcessKind::AlwaysLatch
-        && !has_draw(process.body())
-        && !matches!(process.body(),[SourceStmt::If{then_body,..}] if has_draw(then_body))
-    {
-        let body = Stmt::Block(ctx.ordered_body(process.body(), Driver::Comb)?);
-        let mut self_read = false;
-        body.visit(&mut |_| {}, &mut |v| {
-            let before = inputs.len();
-            inputs.retain(|&(i, _, _)| i != v);
-            self_read |= before != inputs.len();
-        });
-        if self_read && !feedback {
-            return None;
-        }
-        return observer(plan, inputs, body);
-    }
-    let (enable, body) = if process.kind() == CombProcessKind::AlwaysLatch {
-        let [
-            SourceStmt::If {
-                condition,
-                then_body,
-                else_body,
-            },
-        ] = process.body()
-        else {
-            return None;
-        };
-        if !else_body.is_empty() {
-            return None;
-        }
-        (Some(ctx.condition(condition)?), then_body.as_slice())
-    } else {
-        (None, process.body())
-    };
-    let (name, _) = single_store(body)?;
-    let (target, _) = ctx.target(name, Driver::Comb)?;
-    if feedback && process.kind() == CombProcessKind::AlwaysLatch {
-        // The implicit event expression excludes variables written here.
-        inputs.retain(|&(id, _, _)| id != target);
-    } else if inputs.iter().any(|&(id, _, _)| id == target) {
-        return None;
-    }
-    let store = if has_draw(body) {
-        assignment(ctx, plan, body, seed()?)?
-    } else {
-        ctx.statement(&body[0], Driver::Comb)?
-    };
-    let body = match enable {
-        Some(cond) => Stmt::If(cond, vec![store], Vec::new()),
-        None => store,
-    };
-    if process.explicit_sensitivity().is_some() {
-        // The interpreter arms four-state @(...) at declaration values.
-        // Two-state mode runs it once at time zero.
-        return Some(Stmt::OnChange(inputs, vec![body], None));
-    }
-    observer(plan, inputs, body)
-}
-
 pub(super) fn observed_comb(
     ctx: &mut Context<'_>,
     plan: &mut Plan,
     process: &sv::ir::CombProcess,
-    body: Stmt,
-    seed: Option<u32>,
+    body: Vec<Stmt>,
 ) -> Option<Stmt> {
     let tables = procedural::ModuleTables::new(ctx.module, SharedAlways::default());
     let mut warnings = Vec::new();
@@ -133,15 +56,6 @@ pub(super) fn observed_comb(
         })
         .collect();
     inputs.sort_unstable();
-    let body = if seed.is_some() {
-        Stmt::RandomStream {
-            state: slot(plan, "urandom_state", 33, false)?,
-            seed,
-            body: vec![body],
-        }
-    } else {
-        body
-    };
     observer(plan, inputs, body)
 }
 
@@ -204,7 +118,7 @@ pub(super) fn partition(stmt: &Stmt) -> Option<Vec<Stmt>> {
 pub(super) fn observer(
     plan: &mut Plan,
     inputs: Vec<(usize, usize, usize)>,
-    body: Stmt,
+    body: Vec<Stmt>,
 ) -> Option<Stmt> {
     // A persistent observer runs at startup in either state mode. Each
     // input has a snapshot and two counters to retain intermediate pulses.
@@ -215,7 +129,7 @@ pub(super) fn observer(
         slot(plan, "comb_changes", EVENT_COUNTER_WIDTH, false)?;
         slot(plan, "comb_seen", EVENT_COUNTER_WIDTH, false)?;
     }
-    Some(Stmt::OnChange(inputs, vec![body], Some(base)))
+    Some(Stmt::OnChange(inputs, body, Some(base)))
 }
 
 pub(in crate::lowering) fn slot(
@@ -245,133 +159,35 @@ pub(in crate::lowering) fn slot(
     Some(index)
 }
 
-fn single_store(body: &[SourceStmt]) -> Option<(&str, &SourceExpr)> {
-    match body {
-        [
-            SourceStmt::Assign {
-                lhs: sv::ir::LValue::Ident(name),
-                rhs,
-                nonblocking: false,
-            },
-        ] => Some((name, rhs)),
-        _ => None,
-    }
-}
-
-// A single unconditional call per assignment, optionally added to one
-// identifier. Neither operand can short circuit or draw from the same stream.
-fn draw(rhs: &SourceExpr) -> Option<(&[Option<SourceExpr>], Option<&SourceExpr>)> {
-    let (call, addend) = match rhs {
-        SourceExpr::Binary {
-            left,
-            op: sv::ir::BinaryOp::Add,
-            right,
-        } => match (&**left, &**right) {
-            (id @ SourceExpr::Ident(_), call) | (call, id @ SourceExpr::Ident(_)) => {
-                (call, Some(id))
-            }
-            _ => return None,
-        },
-        _ => (rhs, None),
-    };
-    match call {
-        SourceExpr::Call {
-            callee: sv::ir::Callee::System(sv::ir::SystemFunction::UrandomRange),
-            args,
-            ..
-        } => Some((args, addend)),
-        _ => None,
-    }
-}
-
-pub(super) fn has_draw(body: &[SourceStmt]) -> bool {
-    single_store(body).is_some_and(|(_, rhs)| draw(rhs).is_some())
-}
-
-fn assignment(
+/// A clocked or combinational process has no activation frame. Give it
+/// one slot per stream it actually uses, just like a timed procedure.
+pub(super) fn streams(
     ctx: &mut Context<'_>,
     plan: &mut Plan,
-    body: &[SourceStmt],
-    seed: u32,
-) -> Option<Stmt> {
-    let (name, rhs) = single_store(body)?;
-    let (dest, width) = ctx.target(name, Driver::Comb)?;
-    let (args, addend) = draw(rhs)?;
-    let bound = |arg: &SourceExpr| {
-        let SourceExpr::Literal(literal) = arg else {
-            return None;
+    process: sv::ir::ProcessId,
+    mut body: Vec<Stmt>,
+    seed: impl FnOnce() -> u32,
+) -> Option<Vec<Stmt>> {
+    use staging::StreamKind;
+    let mut wrap = |kind, seed, body| {
+        let (name, width) = match kind {
+            StreamKind::Signed => ("random_seed", 32),
+            StreamKind::Unsigned => ("urandom_state", 33),
         };
-        let value = sv::typecheck::parse_integral_literal(literal)?;
-        if value.width != 32 || value.mask != BigUint::default() {
-            return None;
+        let state = slot(plan, name, width, false)?;
+        if ctx.diagnostic.staged {
+            ctx.streams
+                .insert((process, kind), plan.variables[state].id);
         }
-        u32::try_from(value.value).ok()
+        Some(vec![Stmt::RandomStream { state, seed, body }])
     };
-    let (max, min) = match args {
-        [Some(max)] => (bound(max)?, 0),
-        [Some(max), Some(min)] => (bound(max)?, bound(min)?),
-        _ => return None,
-    };
-    // An extra time-zero settle can change the visible sequence of a
-    // non-singleton range. Keep those calls on the full process scheduler.
-    if max != min {
-        return None;
+    if std::mem::take(&mut ctx.rtl_random) {
+        body = wrap(StreamKind::Unsigned, Some(seed()), body)?;
     }
-    let state = slot(plan, "urandom_state", 32, false)?;
-    plan.initial.push(InitialStateValue {
-        address: state,
-        data: InitialStateData::Packed {
-            value: seed.into(),
-            mask: BigUint::default(),
-            written_mask: u32::MAX.into(),
-        },
-    });
-    // As in ff/random.rs, advance the stream even for a singleton. Install
-    // the seed explicitly so that a draw of zero is never mistaken for it.
-    let read = Expr {
-        width: 32,
-        signed: false,
-        op: Op::Read(state),
-    };
-    let literal = |n: u64, width| Expr {
-        width,
-        signed: false,
-        op: Op::Const(n.into(), BigUint::default()),
-    };
-    let binary = |op, a: Expr, b: Expr| Expr {
-        width: a.width,
-        signed: false,
-        op: Op::Binary(op, Box::new(a), Box::new(b)),
-    };
-    let next = binary(
-        BinaryOp::Add,
-        binary(
-            BinaryOp::Mul,
-            read.clone(),
-            literal(URANDOM_MULTIPLIER.into(), 32),
-        ),
-        literal(URANDOM_INCREMENT.into(), 32),
-    );
-    let span = u64::from(max - min) + 1;
-    let scaled = binary(BinaryOp::Mul, resize(read, 64, false), literal(span, 64));
-    let offset = Expr {
-        width: 32,
-        signed: false,
-        op: Op::Select(Box::new(scaled), 32),
-    };
-    let mut result = binary(BinaryOp::Add, offset, literal(min.into(), 32));
-    if let Some(id) = addend {
-        let common = 32.max(width).max(ctx.natural(id)?.0);
-        result = binary(
-            BinaryOp::Add,
-            ctx.sized(id, common, false)?,
-            resize(result, common, false),
-        );
+    if std::mem::take(&mut ctx.signed_random) {
+        body = wrap(StreamKind::Signed, None, body)?;
     }
-    Some(Stmt::Block(vec![
-        Stmt::Assign(state, next),
-        Stmt::Assign(dest, resize(result, width, false)),
-    ]))
+    Some(body)
 }
 
 #[cfg(test)]
@@ -407,38 +223,46 @@ mod tests {
                       endmodule";
         for four_state in [false, true] {
             let child = plan(source, four_state).unwrap();
-            assert_eq!(child.processes.len(), 1);
-            assert_eq!(child.processes[0].kind, ProcessKind::Final);
-            assert_eq!(child.comb.len(), 3);
+            assert_eq!(child.processes.len(), 2);
+            let waiter = child
+                .processes
+                .iter()
+                .find(|p| p.kind == ProcessKind::Regular)
+                .unwrap();
+            assert_eq!(waiter.waits.len(), 1);
+            assert!(child.processes.iter().any(|p| p.kind == ProcessKind::Final));
+            assert_eq!(child.comb.len(), 2);
             let mut seeds = HashSet::default();
+            seeds.insert(waiter.frame.as_ref().unwrap().seed);
             for stmt in &child.comb {
-                let Stmt::OnChange(inputs, body, observer) = stmt else {
+                let Stmt::OnChange(inputs, body, Some(_)) = stmt else {
                     panic!()
                 };
-                let assignment = match body.as_slice() {
-                    [Stmt::If(_, yes, no)] if no.is_empty() => &yes[0],
-                    [store] => store,
-                    _ => panic!(),
-                };
-                let Stmt::Block(stores) = assignment else {
+                let [
+                    Stmt::RandomStream {
+                        state,
+                        seed: Some(seed),
+                        body,
+                    },
+                ] = body.as_slice()
+                else {
                     panic!()
                 };
-                let [Stmt::Assign(slot, next), Stmt::Assign(target, _)] = stores.as_slice() else {
-                    panic!()
-                };
-                assert_eq!(observer.is_none(), *target == 3);
-                assert_eq!(inputs.len(), if *target == 4 { 2 } else { 1 });
-                let mut reads = Vec::new();
-                next.reads(&mut |i| reads.push(i));
-                assert_eq!(reads, [*slot]);
-                let value = child.initial.iter().find(|v| v.address == *slot).unwrap();
-                let InitialStateData::Packed { value, .. } = &value.data else {
-                    panic!()
-                };
-                seeds.insert(value);
+                assert_eq!(
+                    inputs.len(),
+                    if matches!(body.as_slice(), [Stmt::If(..)]) {
+                        2
+                    } else {
+                        1
+                    }
+                );
+                assert_eq!(child.variables[*state].metadata.width, 33);
+                seeds.insert(*seed);
             }
             assert_eq!(seeds.len(), 3);
         }
-        assert!(plan(&source.replace("(0, 0)", "(3, 0)"), false).is_none());
+        for four in [false, true] {
+            assert!(plan(&source.replace("(0, 0)", "(3, 0)"), four).is_some());
+        }
     }
 }

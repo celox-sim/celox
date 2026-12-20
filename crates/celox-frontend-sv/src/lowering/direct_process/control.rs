@@ -325,6 +325,9 @@ impl Scope {
                 index
             };
             let (index, snapshot) = slot(plan, &generation(epoch), "disable_snapshot")?;
+            context
+                .locations
+                .disable(id, plan.variables[epoch].id, plan.variables[index].id);
             plan.variables[index].metadata.is_4state = false;
             if let Some(frame) = &mut process.frame {
                 frame.private.push(index);
@@ -722,6 +725,7 @@ pub(super) fn lower_loop(
                 init: Some(start),
             },
         ] = init
+        && (!context.locations.enabled() || ff::runs_without_others(body))
         && let Some(variable) = context.loop_values(init, condition, step, body)
     {
         let (id, value) = context.assignment(name, start, Driver::Comb)?;
@@ -750,6 +754,7 @@ pub(super) fn lower_loop(
             // count fails the comparison and executes no iterations.
             let count = context.repeat_count(count)?;
             let (index, read) = slot(plan, &count, "repeat")?;
+            context.locations.counter(kind, plan.variables[index].id);
             if let Some(frame) = &mut process.frame {
                 frame.private.push(index);
             }
@@ -777,14 +782,8 @@ pub(super) fn lower_loop(
         jumps.breaks.push(process.actions.len());
         process.actions.push(Action::IfFalse(condition, 0));
     }
-    scope.loops.push(jumps);
-    block(plan, context, body, process, scope)?;
-    let mut jumps = scope.loops.pop().expect("entered loop");
-    let next = process.actions.len();
-    for i in jumps.continues {
-        process.actions[i] = Action::Jump(next);
-    }
-    block(plan, context, step, process, scope)?;
+    // Both engines expose the remaining count at every suspension,
+    // excluding the iteration already in progress.
     if let Some((index, read)) = counter {
         let width = read.width;
         process.actions.push(Action::Assign(
@@ -796,6 +795,14 @@ pub(super) fn lower_loop(
             },
         ));
     }
+    scope.loops.push(jumps);
+    block(plan, context, body, process, scope)?;
+    let mut jumps = scope.loops.pop().expect("entered loop");
+    let next = process.actions.len();
+    for i in jumps.continues {
+        process.actions[i] = Action::Jump(next);
+    }
+    block(plan, context, step, process, scope)?;
     if post_test && let Some(expr) = condition {
         let condition = stage_test(plan, context, process, expr)?;
         jumps.breaks.push(process.actions.len());
