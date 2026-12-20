@@ -1445,17 +1445,50 @@ fn validate_scope(
             continue;
         };
         for id in [left, right] {
-            if constant_binding::expression(
-                id,
-                native,
-                syntax_tree,
-                session,
-                const_env,
-                type_aliases,
-            )?
-            .is_none()
-            {
-                return Err(unsupported("unsupported packed range"));
+            let bound = if matches!(native.expression(id).kind, ExprKind::Literal(_)) {
+                constant_binding::expression(
+                    id,
+                    native,
+                    syntax_tree,
+                    session,
+                    const_env,
+                    type_aliases,
+                )?
+            } else {
+                // Casts need the original four-state values of parameters,
+                // not just the integers in the numeric environment.
+                constant_binding::bind_in(id, native, syntax_tree, session, indexed_dimensions)?
+            }
+            .ok_or_else(|| unsupported("unsupported packed range"))?;
+            // Check the resulting value, including four-state parameters
+            // kept only as literals. Operations can mask an unknown bit.
+            let unknown = match &bound {
+                ConstExpr::Literal(text) => constants::literal_has_unknown_bits(text),
+                _ => selects::const_index_has_unknown_value(
+                    &constant_binding::with_wide_literals(bound, indexed_dimensions),
+                    indexed_dimensions,
+                ),
+            };
+            if unknown {
+                // This pass has the module or generate item's constants. A
+                // nested scope may bind a name in this bound differently.
+                let operands = spans.expressions.within(&[native.expression(id).tokens]);
+                if operands.into_iter().any(|operand| {
+                    facts.bare_value_name(native, operand).is_some_and(|name| {
+                        local_constant_shadow(
+                            syntax_tree,
+                            session,
+                            indexed_dimensions,
+                            name,
+                            operand,
+                        )
+                    })
+                }) {
+                    continue;
+                }
+                return Err(AnalyzerError::Parse(
+                    "packed range bound contains X or Z (IEEE 1800-2023 7.4.1)".into(),
+                ));
             }
         }
     }
@@ -1663,9 +1696,9 @@ fn dimension_expressions(
     }
 }
 
-/// Local declarations and formals can hide a timing constant, even in a
+/// Local declarations and formals can hide a constant, even in a
 /// subroutine written before the module declares the constant (6.20.5).
-fn local_specparam_shadow(
+fn local_constant_shadow(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     dimensions: &PackedDimensions,
@@ -1764,11 +1797,11 @@ fn local_specparam_shadow(
                     header.variables.iter().flatten().any(|index| index.value() == name),
                 _ => false,
             }
-    }) || class_shadows_specparam(tree, session, dimensions, name, id, enumerates)
+    }) || class_shadows_constant(tree, session, dimensions, name, id, enumerates)
 }
 
 /// Whether `name` belongs to a class containing this expression.
-fn class_shadows_specparam(
+fn class_shadows_constant(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     dimensions: &PackedDimensions,
@@ -1933,7 +1966,7 @@ fn validate_specparam_name(
     } else {
         return Ok(());
     };
-    if local_specparam_shadow(tree, session, dimensions, name, id) {
+    if local_constant_shadow(tree, session, dimensions, name, id) {
         return Ok(());
     }
     Err(AnalyzerError::InvalidSpecparamUse {
@@ -2474,6 +2507,60 @@ fn check_indexed_width(
 mod traversal_tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn packed_range_bounds_require_known_values_even_for_unused_parameters() {
+        for (bound, accepted) in [
+            ("32'b01x", false),
+            ("HI", false),
+            ("LO", false),
+            ("(HI & 0)", true),
+            ("(LO === 32'b01z)", true),
+            ("int'(HI)", true),
+        ] {
+            for range in [format!("[{bound}:0]"), format!("[0:{bound}]")] {
+                let source = format!(
+                    "module M; localparam integer HI=32'b01x, LO=32'b01z;
+                     localparam {range} P=1; endmodule"
+                );
+                let result = crate::analyze_source(&source, Path::new("packed-range.sv"));
+                if accepted {
+                    result.unwrap_or_else(|e| panic!("{range}: {e}"));
+                } else {
+                    let error = result.unwrap_err();
+                    assert!(
+                        error
+                            .to_string()
+                            .contains("packed range bound contains X or Z"),
+                        "{range}: {error}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn packed_range_bounds_respect_local_constant_shadowing() {
+        for body in [
+            "class C #(parameter int W=4); bit [W:0] data; endclass",
+            "initial begin : b localparam int W=4; logic [W-1:0] data; data='0; end",
+            "if (1) begin : g localparam int W=4; logic [0:W] data; end",
+        ] {
+            let source = format!("module M; localparam integer W=32'bx; {body} endmodule");
+            crate::analyze_source(&source, Path::new("packed-shadow.sv"))
+                .unwrap_or_else(|e| panic!("{source}: {e}"));
+        }
+        let source = "module M; localparam integer W=32'bx;
+                      class C #(parameter int W=4); bit [W:0] data; endclass
+                      class D; bit [W:0] data; endclass endmodule";
+        let error = crate::analyze_source(source, Path::new("packed-shadow.sv")).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("packed range bound contains X or Z"),
+            "{error}"
+        );
+    }
 
     #[test]
     fn validates_native_owners_without_visiting_inactive_generate_bodies() {
