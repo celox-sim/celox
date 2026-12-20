@@ -440,42 +440,27 @@ fn lower_module_with_overrides(
         module = std::borrow::Cow::Owned(
             module
                 .into_owned()
-                .run_comb_processes_as_processes(!four_state, |index, _| level.contains(&index)),
+                .run_comb_processes_as_processes(!four_state, |_, p| {
+                    level.contains(&p.process_id())
+                }),
         );
     }
     // The rewrites below change processes only. Use the same module tables
     // to identify observable writers and to publish their assignments.
     let tables = procedural::ModuleTables::new(&module, shared);
-    // The rewrite visits the edge processes in order, once each.
-    let sharing = edge_processes_sharing_variables(&module, &constants, &parameter_types);
-    let assertion_control = module
-        .signals()
-        .iter()
-        .any(|signal| signal.name() == sv::ASSERTIONS_OFF);
-    let character_targets = subroutine_character_targets(&module);
-    let fallbacks = module
-        .ff_processes()
-        .iter()
-        .enumerate()
-        .map(|(index, process)| {
-            runs_as_process(
-                &module,
-                process,
-                &character_targets,
-                &constants,
-                &parameter_types,
-            ) || shares_foreign_variable(&module, process, foreign_writes)
-                || sharing.contains(&index)
-                || tables.writes_armed_input(&module, process)
-                || (assertion_control && controls_assertions(&module, process))
-        })
-        .collect::<Vec<_>>();
-    if fallbacks.contains(&true) {
-        let mut fallbacks = fallbacks.into_iter();
+    let waits = waiting_edges(
+        &module,
+        &constants,
+        &parameter_types,
+        foreign_writes,
+        &tables,
+        EdgeStorage::Shared,
+    );
+    if !waits.is_empty() {
         module = std::borrow::Cow::Owned(
             module
                 .into_owned()
-                .run_edge_processes_as_processes(|_| fallbacks.next().unwrap_or(false)),
+                .run_edge_processes_as_processes(|p| waits.contains(&p.process_id())),
         );
     }
     let module: &sv::ir::Module = &module;

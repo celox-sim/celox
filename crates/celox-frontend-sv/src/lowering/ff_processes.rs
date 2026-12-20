@@ -833,7 +833,7 @@ pub(super) fn always_star_processes_sharing_edge_variables(
     constants: &HashMap<String, i128>,
     parameter_types: &HashMap<String, (usize, bool)>,
     foreign_writes: &HashMap<String, hierarchy::ForeignWrites>,
-) -> HashSet<usize> {
+) -> HashSet<sv::ir::ProcessId> {
     let comb = module.comb_processes();
     let ff = module.ff_processes();
     let mut sharing = HashSet::default();
@@ -873,11 +873,60 @@ pub(super) fn always_star_processes_sharing_edge_variables(
                         && net_driver_ranges_overlap(left_range, right_range)
                 })
             {
-                sharing.insert(left);
+                sharing.insert(comb[left].process_id());
             }
         }
     }
     sharing
+}
+
+/// The native flip-flop representation supports in-place stores to shared
+/// blocking variables and memory words. A direct clock driver needs
+/// exclusive write ranges. Both can use ordered process writes.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum EdgeStorage {
+    Exclusive,
+    Shared,
+}
+
+/// A wait is part of the procedure's state. Decide which procedures need
+/// one before either backend builds its drivers, including writes reached
+/// through static subroutines.
+pub(super) fn waiting_edges(
+    module: &sv::ir::Module,
+    constants: &HashMap<String, i128>,
+    parameter_types: &HashMap<String, (usize, bool)>,
+    foreign_writes: &HashMap<String, hierarchy::ForeignWrites>,
+    tables: &procedural::ModuleTables,
+    storage: EdgeStorage,
+) -> HashSet<sv::ir::ProcessId> {
+    if module.ff_processes().is_empty() {
+        return HashSet::default();
+    }
+    let sharing = edge_processes_sharing_variables(module, constants, parameter_types, storage);
+    let assertion_control = module
+        .signals()
+        .iter()
+        .any(|signal| signal.name() == sv::ASSERTIONS_OFF);
+    let character_targets = subroutine_character_targets(module);
+    module
+        .ff_processes()
+        .iter()
+        .enumerate()
+        .filter_map(|(index, process)| {
+            let waits = runs_as_process(
+                module,
+                process,
+                &character_targets,
+                constants,
+                parameter_types,
+            ) || shares_foreign_variable(module, process, foreign_writes)
+                || sharing.contains(&index)
+                || tables.writes_armed_input(module, process)
+                || (assertion_control && controls_assertions(module, process));
+            waits.then(|| process.process_id())
+        })
+        .collect()
 }
 
 /// The edge processes, by index, that are an edge-sensitive `always`
@@ -893,10 +942,11 @@ pub(super) fn always_star_processes_sharing_edge_variables(
 /// write must store into the variable as it executes, so the procedure runs
 /// as a process waiting on its events, as one writing a variable of another
 /// instance does (see `shares_foreign_variable`).
-pub(super) fn edge_processes_sharing_variables(
+fn edge_processes_sharing_variables(
     module: &sv::ir::Module,
     constants: &HashMap<String, i128>,
     parameter_types: &HashMap<String, (usize, bool)>,
+    storage: EdgeStorage,
 ) -> HashSet<usize> {
     let ff = module.ff_processes();
     let mut sharing = HashSet::default();
@@ -913,7 +963,11 @@ pub(super) fn edge_processes_sharing_variables(
         }
     };
     let drivers = ModuleDrivers::new(module, constants, parameter_types);
-    let flip_flop_shared = shared_edge_variables(module, &drivers);
+    let flip_flop_shared = if storage == EdgeStorage::Shared {
+        shared_edge_variables(module, &drivers)
+    } else {
+        HashSet::default()
+    };
     let memories = module
         .signals()
         .iter()
@@ -930,7 +984,9 @@ pub(super) fn edge_processes_sharing_variables(
         writers.dedup();
         let only_edges = writers.iter().all(|(driver, _)| edge.contains(driver));
         if writers.iter().all(|(driver, _)| *driver == writers[0].0)
-            || (only_edges && (flip_flop_shared.contains(name) || memories.contains(name.as_str())))
+            || (storage == EdgeStorage::Shared
+                && only_edges
+                && (flip_flop_shared.contains(name) || memories.contains(name.as_str())))
         {
             continue;
         }
