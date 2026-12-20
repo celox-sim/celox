@@ -1323,7 +1323,11 @@ impl Packages {
         // A package can request a specialization and then fail before
         // handing over its argument classes. If that prevents completion,
         // report the original error. Otherwise retry failed packages below.
-        classes::foreign::finish_kept(session, &analyzed.design_subroutines)
+        let exports = order.iter().filter_map(|&index| {
+            let name = declarations[index].0.as_str();
+            Some((name, &analyzed.get(name)?.symbols))
+        });
+        classes::foreign::finish_packages(session, &analyzed.design_subroutines, exports)
             .map_err(|error| first_error.unwrap_or(error))?;
         let mut packages = Self {
             timescales,
