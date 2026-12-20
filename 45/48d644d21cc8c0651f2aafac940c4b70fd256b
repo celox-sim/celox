@@ -1,0 +1,1 @@
+Address the review on #6663 by retaining a fixed row's position even if the entire array is assigned inside a function.
