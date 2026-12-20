@@ -1079,7 +1079,8 @@ fn build_inner(session: &mut Session, name: &str, caller: &ScopeSymbols) -> Conv
     registry
         .prepared
         .insert(name.into(), Arc::new(symbols.symbols));
-    registry.declared.remove(name);
+    // Keep the signatures, as build_from_facts does. A later request for
+    // this owner builds on the layouts already recorded in its facts.
     registry.complete.insert(name.into());
     if let Some(module) = symbols.state_module {
         registry.states.insert(name.into(), Arc::new(module));
@@ -1476,6 +1477,13 @@ pub(in crate::ast) fn finish(
     let package_owner = package_owner(tree);
     session.foreign.declarations.extend(declarations);
     record_symbols(session, caller, package_owner.as_deref());
+    // A full analysis inside build_inner also finishes its scope here.
+    // Other packages must be built by the outer completion loop, when
+    // the owner is visible again. Otherwise a nested request for another
+    // specialization of the active owner cannot see its declaration.
+    if !session.foreign.active.is_empty() {
+        return Ok(());
+    }
     complete(session)
 }
 
@@ -1532,18 +1540,43 @@ fn record_symbols(session: &mut Session, caller: &ScopeSymbols, package_owner: O
 /// Make the specializations no full analysis has made yet, with every
 /// symbol handed over.
 fn complete(session: &mut Session) -> Converted<()> {
-    let registry = &session.foreign;
-    let caller = Arc::clone(&registry.argument_symbols);
-    let names = registry
-        .requests
-        .keys()
-        .filter(|name| !registry.complete.contains(*name) && !registry.active.contains(*name))
-        .cloned()
-        .collect::<Vec<_>>();
-    for name in names {
-        build(session, &name, &caller)?;
+    let mut relink = HashSet::default();
+    loop {
+        let registry = &session.foreign;
+        let before = registry.request_count();
+        let caller = Arc::clone(&registry.argument_symbols);
+        let names = registry
+            .requests
+            .keys()
+            .filter(|name| !registry.complete.contains(*name) && !registry.active.contains(*name))
+            .cloned()
+            .collect::<Vec<_>>();
+        for name in names {
+            let requests = session.foreign.request_count();
+            build(session, &name, &caller)?;
+            if session.foreign.request_count() != requests
+                && session.foreign.states.contains_key(&name)
+            {
+                relink.insert(name);
+            }
+        }
+        // A method body can request a specialization of a package already
+        // visited in this pass. The request marks its owner incomplete.
+        // Finish those requests before the package linker takes its view
+        // of the classes, so virtual dispatch sees every implementation.
+        if session.foreign.request_count() != before {
+            continue;
+        }
+        // A specialized package state is linked as its methods are built.
+        // If its initializers called a new specialization, only declarations
+        // were available then. Refresh those states with the method bodies.
+        if relink.is_empty() {
+            return Ok(());
+        }
+        for name in relink.drain() {
+            session.foreign.complete.remove(&name);
+        }
     }
-    Ok(())
 }
 
 /// Add to `known`, the symbols a foreign specialization's lowering sees, those
