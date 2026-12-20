@@ -85,6 +85,42 @@ class PlotTests(unittest.TestCase):
                 [p.get("points") for p in stacked.iterfind(".//{*}polyline")],
             )
 
+    def test_late_rate_uses_the_whole_second_half_of_a_long_run(self):
+        row = copy.deepcopy(self.two["runs"][0])
+        clocks = plots.BENCH["milestones"](27_837_345, 100)
+
+        def stamp(c):
+            # The final quarter runs faster and the last interval is partial.
+            return 1_000_000 + c * 3000 - max(0, c - 20_800_000) * 2000
+
+        row["points"] = [[c, stamp(c)] for c in clocks]
+        row["elapsed_ns"] = stamp(clocks[-1]) + 1
+        rate = plots.metrics(row, 100)["late_hz"]
+        self.assertAlmostEqual(rate, 13_900_000 * 1e9 / (stamp(27_800_000) - stamp(13_900_000)))
+
+    def test_two_state_plot_uses_both_time_origins_for_the_same_runs(self):
+        table = plots.series(self.two, "two-state", {})["e906"]
+        for stacked in (False, True):
+            svg = plots.plot_two_state(
+                "e906", table, 1, 3, {"celox": "0.17", "verilator": "5.054"}, stacked=stacked
+            )
+            root = ElementTree.fromstring(svg)
+            labels = "".join(root.itertext())
+            self.assertIn("From launch", labels)
+            self.assertIn("From first clock", labels)
+            self.assertNotIn("xezim", labels)
+            paths = [p.get("points").split() for p in root.iterfind(".//{*}polyline")]
+            self.assertEqual(len(paths), 4)
+            for launched, active in zip(paths[:2], paths[2:], strict=True):
+                self.assertNotEqual(launched[0], launched[1])
+                self.assertEqual(active[0], active[1])
+                self.assertEqual(len(launched), len(active))
+        with self.assertRaises(ValueError):
+            plots.series(self.four, "two-state", {})
+        self.two["runs"].pop()
+        with self.assertRaises(ValueError):
+            plots.series(self.two, "two-state", {})
+
     def test_reject_consistently_wrong_firmware_output(self):
         for data in (self.two, self.four):
             for row in data["runs"]:
