@@ -7,6 +7,13 @@ spec = importlib.util.spec_from_file_location('rtlmeter', Path(__file__).parents
 bench = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bench)
 
+PENDING_REPORT = (
+    'CELOX_JIT_CONFIG mode=direct reason_json=null\n'
+    'CELOX_SCHEDULER phase=finished mode=Compiled total_slots=17 compiled_slots=0 '
+    'compiled_runs=0 reference_steps=17 native_service_calls=0\n'
+    'CELOX_SCHEDULER_JIT test=tb status=Pending after_slots=0 compile_ns=0 transfer_ns=0 reason_json=null\n'
+)
+
 
 class RtlmeterTests(unittest.TestCase):
     def test_success_requires_program_output_and_clock_count(self):
@@ -43,7 +50,7 @@ class RtlmeterTests(unittest.TestCase):
         spec = {'top': 'tb', 'includes': [], 'defines': {},
                 'diagnostics': ['mixed_timescale=allow']}
         binaries = {engine: engine for engine in bench.ENGINES}
-        for contract in ('rtlmeter-cold-process-v1', 'rtlmeter-steady-state-v1'):
+        for contract in ('rtlmeter-cold-process-v2', 'rtlmeter-steady-state-v1'):
             command = bench.commands('celox', 'two-state', spec, Path('/files.f'),
                                      Path('/build'), binaries, [], contract)[0]
             index = command.index('--diagnostic')
@@ -52,6 +59,33 @@ class RtlmeterTests(unittest.TestCase):
         command = bench.commands('celox', 'two-state', plain, Path('/files.f'),
                                  Path('/build'), binaries, [])[0]
         self.assertNotIn('--diagnostic', command)
+        self.assertNotIn('--jit', command)
+        self.assertIn('--report', command)
+        self.assertEqual(command[command.index('--backend') + 1], 'tiered')
+
+    def test_default_scheduler_records_short_and_promoted_runs(self):
+        pending = PENDING_REPORT
+        self.assertEqual(bench.scheduler_sample(pending), {
+            'status': 'Pending', 'afterSlots': 0, 'totalSlots': 17, 'compiledSlots': 0, 'referenceSteps': 17,
+        })
+        promoted = pending.replace('Pending after_slots=0', 'Promoted after_slots=5').replace(
+            'compiled_slots=0 compiled_runs=0 reference_steps=17', 'compiled_slots=12 compiled_runs=1 reference_steps=5')
+        self.assertEqual(bench.scheduler_sample(promoted), {
+            'status': 'Promoted', 'afterSlots': 5, 'totalSlots': 17, 'compiledSlots': 12, 'referenceSteps': 5,
+        })
+        for invalid in (
+            '', pending + pending, pending.replace('mode=direct', 'mode=hotspot'),
+            pending.replace('reason_json=null', 'reason_json="fallback"'),
+            pending.replace('Pending', 'Failed'), pending.replace('Pending', 'Disabled'),
+            pending.replace('after_slots=0', 'after_slots=1'),
+            promoted.replace('reference_steps=5', 'reference_steps=6'),
+            promoted.replace('compiled_slots=12', 'compiled_slots=-1'),
+            promoted.replace('total_slots=17', 'total_slots=17 total_slots=18'),
+            promoted.replace('after_slots=5', 'after_slots=4'),
+            promoted.replace('after_slots=5', 'after_slots=17'),
+        ):
+            with self.subTest(log=invalid), self.assertRaises(ValueError):
+                bench.scheduler_sample(invalid)
 
     def test_e203_uses_its_own_success_and_failure_markers(self):
         outcome = {'exitCode': 0, 'timedOut': False}
@@ -158,7 +192,7 @@ configurations:
         self.assertEqual(cmd_xezim[cmd_xezim.index('--max-time') + 1], '60s')
 
         cmd_xezim_cold = bench.commands('xezim', 'four-state', spec, Path('/files.f'), Path('/build'), binaries, [],
-                                        contract='rtlmeter-cold-process-v1')[0]
+                                        contract='rtlmeter-cold-process-v2')[0]
         self.assertNotIn('--verbose', cmd_xezim_cold)
         self.assertIn('--max-time', cmd_xezim_cold)
         self.assertEqual(cmd_xezim_cold[cmd_xezim_cold.index('--max-time') + 1], '1s')
@@ -295,17 +329,18 @@ execute:
             with patch.object(bench, 'verify_source'), patch('shutil.which', return_value='/bin/celox'):
                 def fake_run(cmds, work_dir, logs, timeout, cpu):
                     logs.mkdir(parents=True, exist_ok=True)
-                    (logs / '0.log').write_text('Hello Friend!\nTEST PASSED\n')
+                    (logs / '0.log').write_text('Hello Friend!\nTEST PASSED\n' + PENDING_REPORT)
                     (work_dir / '_rtlmeter_cycles.txt').write_text('9816\n')
                     return {'exitCode': 0, 'timedOut': False, 'elapsedNs': 1000}
                 with patch.object(bench, 'run_commands', side_effect=fake_run):
                     results = bench.check_case('e906', root, '/bin/celox', states=['two-state'])
                     self.assertEqual(len(results), 1)
                     self.assertEqual(results[0]['cycles'], 9816)
+                    self.assertEqual(results[0]['scheduler']['status'], 'Pending')
 
                 def fake_mismatch(cmds, work_dir, logs, timeout, cpu):
                     logs.mkdir(parents=True, exist_ok=True)
-                    (logs / '0.log').write_text('Hello Friend!\nTEST PASSED\n')
+                    (logs / '0.log').write_text('Hello Friend!\nTEST PASSED\n' + PENDING_REPORT)
                     (work_dir / '_rtlmeter_cycles.txt').write_text('9846\n')
                     return {'exitCode': 0, 'timedOut': False, 'elapsedNs': 1000}
                 with patch.object(bench, 'run_commands', side_effect=fake_mismatch):

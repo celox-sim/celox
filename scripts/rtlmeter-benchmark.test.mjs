@@ -21,7 +21,7 @@ function report(name = "e902") {
     xezimRelease: locked.original.ref, xezimRevision: locked.locked.rev,
     versions: { celox: 'celox 0.12.0', verilator: 'Verilator 5.054', xezim: `xezim version ${locked.original.ref.replace(/^v/, '')}\ngit unknown` },
     binarySha256: { celox: 'a'.repeat(64), verilator: 'b'.repeat(64), xezim: 'c'.repeat(64) },
-    configuration: { celox: 'tiered hotspot JIT O2; threads=1; cold source-to-finish',
+    configuration: { celox: 'tiered auto JIT O2; threads=1; cold source-to-finish',
       verilator: '--binary --timing --assert; -O3; C++ -O3; -j1; fresh Mdir',
       xezim: 'release default VM; persistent caches disabled; full four-state' },
     inputSha256, sourceSha256: createHash('sha256').update(JSON.stringify(inputSha256)).digest('hex'),
@@ -30,7 +30,12 @@ function report(name = "e902") {
       ...(engine === 'xezim' && stateModel === 'two-state' ? {
         status: 'unsupported', reason: 'No global two-state mode', samples: [],
       } : { status: 'passed', probe: 'passed', negativeControl: 'passed',
-        samples: [3e9, 1e9, 2e9].map(processNs => ({ status: 'passed', processNs, cycles: 5392 })) }),
+        samples: [3e9, 1e9, 2e9].map((processNs, i) => ({
+          status: 'passed', processNs, cycles: 5392,
+          ...(engine === 'celox' && { scheduler: i === 0
+            ? { status: 'Promoted', afterSlots: 3000, totalSlots: 13482, compiledSlots: 10482, referenceSteps: 3000 }
+            : { status: 'Pending', afterSlots: 0, totalSlots: 13482, compiledSlots: 0, referenceSteps: 13482 } }),
+        })) }),
     }))),
   };
 }
@@ -39,6 +44,7 @@ test('RTLMeter uses median cold totals with separate state identities', () => {
   const metrics = rtlmeterMetrics(report(), commit);
   assert.equal(metrics.length, 5);
   assert.ok(metrics.every(metric => metric.value === 2e6 && metric.unit === 'us'));
+  assert.equal(metrics.filter(metric => metric.name.startsWith('rtlmeter-celox-auto/')).length, 2);
   assert.ok(metrics.some(metric => metric.name.includes('_two-state_')));
   assert.ok(metrics.some(metric => metric.name.includes('_four-state_')));
   assert.ok(!metrics.some(metric => metric.name.startsWith('rtlmeter-xezim/') && metric.name.includes('_two-state_')));
@@ -61,6 +67,13 @@ test('publisher rejects stale, incomplete, warm, unqualified or inconsistent com
     r => { r.results[0].samples[0].processNs = 0; },
     r => { r.results[0].samples.forEach(s => { s.cycles += 10; }); },
     r => { r.configuration.verilator = 'prebuilt'; },
+    r => { r.contract = 'rtlmeter-cold-process-v1'; },
+    r => { r.configuration.celox = 'tiered hotspot JIT O2; threads=1; cold source-to-finish'; },
+    r => { delete r.results[0].samples[0].scheduler; },
+    r => { r.results[0].samples[0].scheduler.status = 'Disabled'; },
+    r => { r.results[0].samples[0].scheduler.compiledSlots--; },
+    r => { r.results[0].samples[0].scheduler.afterSlots--; },
+    r => { r.results[0].samples[1].scheduler.afterSlots = 1; },
     r => { r.maxCycles = 1; },
     r => { delete r.inputSha256['rtl/__rtlmeter_utils.sv']; },
   ]) {
