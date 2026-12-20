@@ -38,7 +38,8 @@ pub(super) fn lower<'a>(
                 signed: false,
                 op: Op::Const(0u8.into(), 0u8.into()),
             };
-            let (_, counter) = control::slot(plan, &zero, "property_changes")?;
+            let (slot, counter) = control::slot(plan, &zero, "property_changes")?;
+            plan.call_writes.push(slot);
             context.property_changes.insert(key, counter);
         }
     }
