@@ -128,6 +128,19 @@ impl PortFile {
 }
 
 impl PortStreams {
+    #[cfg(hotspot_jit)]
+    pub(crate) fn relocate(
+        &mut self,
+        resolve: impl Fn(SignalRef) -> Option<SignalRef>,
+    ) -> Option<()> {
+        for file in self.files.values_mut() {
+            for port in &mut file.ports {
+                port.signal = resolve(port.signal)?;
+            }
+        }
+        Some(())
+    }
+
     pub(crate) fn last_timestamp(&self) -> Option<u64> {
         self.files.values().filter_map(|file| file.timestamp).max()
     }

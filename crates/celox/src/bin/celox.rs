@@ -403,12 +403,26 @@ fn run_sv(arguments: RunConfig) -> Result<(), String> {
     };
     // `CELOX_PHASE_TIMING` (see `celox::diagnostics`).
     let phase_timing = std::env::var_os("CELOX_PHASE_TIMING").is_some_and(|value| value != "0");
+    let checkpoint = arguments
+        .save_state
+        .restore_checkpoint
+        .as_deref()
+        .map(system_checkpoint::read)
+        .transpose()?;
     macro_rules! execute {
-        ($build:ident $(, $report_hotspots:ident)?) => {{
+        ($build:ident $(, $report_hotspots:ident)?) => {
+            execute!($build => |_, _, _| Ok(u64::MAX) $(, $report_hotspots)?)
+        };
+        ($build:ident => $budget:expr $(, $report_hotspots:ident)? $(; $identify:path, $prepare:path)?) => {{
             let compile_start = std::time::Instant::now();
             let mut simulation = builder
                 .$build()
                 .map_err(|error| format!("compilation failed:\n{error}"))?;
+            $(
+                if let Some(saved) = checkpoint.as_ref() {
+                    $prepare(&mut simulation, saved)?;
+                }
+            )?
             let compile_elapsed = compile_start.elapsed();
             report_warnings(simulation.warnings())?;
             let mut execute_counts = None;
@@ -420,17 +434,16 @@ fn run_sv(arguments: RunConfig) -> Result<(), String> {
                     cdsp::serve(&mut simulation, max_steps, listener, &mut std::io::stdout());
                 (result, start.elapsed())
             } else {
-                let progress = if let Some(path) = &arguments.save_state.restore_checkpoint {
-                    Some(system_checkpoint::restore(&mut simulation, path)?)
-                } else {
-                    None
-                };
+                let progress = checkpoint
+                    .map(|saved| system_checkpoint::install(&mut simulation, saved))
+                    .transpose()?;
                 let mut saves = StateSaves::new(
                     &simulation,
                     arguments.design.signal_root(),
                     &arguments.save_state,
                     signal,
                 )?;
+                $(saves.identify = Some($identify);)?
                 if let Some(progress) = progress {
                     saves.restore_progress(&simulation, arguments.design.signal_root(), progress)?;
                 }
@@ -440,13 +453,14 @@ fn run_sv(arguments: RunConfig) -> Result<(), String> {
                     .then(counters::ExecuteCounters::start)
                     .flatten();
                 let start = std::time::Instant::now();
-                let result = simulate_sv(
+                let result = simulate_sv_with_budget(
                     &mut simulation,
                     max_steps,
                     saves,
                     &mut std::io::stdout(),
                     arguments.execution.report,
                     arguments.execution.backend(),
+                    $budget,
                 );
                 let elapsed = start.elapsed();
                 if phase_timing {
@@ -527,6 +541,16 @@ fn run_sv(arguments: RunConfig) -> Result<(), String> {
         runner::Backend::Interpreter => execute!(build_interpreter),
         #[cfg(feature = "wasm-runtime")]
         runner::Backend::Wasm => execute!(build_wasm),
+        #[cfg(hotspot_jit)]
+        runner::Backend::Tiered
+            if arguments.execution.automatic_jit()
+                && hotspot
+                && checkpoint.as_ref().is_none_or(|s| s.layout.is_some())
+                && arguments.cdsp.is_none() =>
+        {
+            execute!(build_tiered_run => celox::Simulation::native_run_budget, report_sv_hotspots;
+                system_checkpoint::identify, system_checkpoint::prepare)
+        }
         runner::Backend::Tiered => execute!(build_tiered, report_sv_hotspots),
     }
 }
@@ -601,15 +625,44 @@ fn write_coverage_report(path: &Path, report: &celox::CoverageReport) -> Result<
         .map_err(|e| error(&e))
 }
 
+#[cfg(test)]
 fn simulate_sv<B: celox::SimBackend>(
     simulation: &mut celox::Simulation<B>,
     max_steps: u64,
-    mut saves: StateSaves,
+    saves: StateSaves<B>,
     output: &mut (impl Write + Send),
     report: bool,
     backend: runner::Backend,
 ) -> Result<(), String> {
-    let result = simulate_sv_inner(simulation, max_steps, &mut saves, output, report, backend);
+    simulate_sv_with_budget(
+        simulation,
+        max_steps,
+        saves,
+        output,
+        report,
+        backend,
+        |_, _, _| Ok(u64::MAX),
+    )
+}
+
+type RunBudget<B> = for<'a> fn(
+    &'a mut celox::Simulation<B>,
+    u64,
+    &mut [celox::SignalRef],
+) -> Result<u64, &'a celox::SimulatorError>;
+
+fn simulate_sv_with_budget<B: celox::SimBackend>(
+    simulation: &mut celox::Simulation<B>,
+    max_steps: u64,
+    mut saves: StateSaves<B>,
+    output: &mut (impl Write + Send),
+    report: bool,
+    backend: runner::Backend,
+    budget: RunBudget<B>,
+) -> Result<(), String> {
+    let result = simulate_sv_inner(
+        simulation, max_steps, &mut saves, output, report, backend, budget,
+    );
     simulation
         .flush_vcd()
         .map_err(|error| format!("VCD flush failed: {error}"))?;
@@ -619,10 +672,11 @@ fn simulate_sv<B: celox::SimBackend>(
 fn simulate_sv_inner<B: celox::SimBackend>(
     simulation: &mut celox::Simulation<B>,
     max_steps: u64,
-    saves: &mut StateSaves,
+    saves: &mut StateSaves<B>,
     output: &mut (impl Write + Send),
     report: bool,
     backend: runner::Backend,
+    budget: RunBudget<B>,
 ) -> Result<(), String> {
     let initial = simulation.eval_comb();
     drain_sv_output(simulation, output, &mut saves.failed)?;
@@ -646,10 +700,17 @@ fn simulate_sv_inner<B: celox::SimBackend>(
         if steps == max_steps {
             return Err(format!("simulation exceeded --max-steps {}", max_steps));
         }
-        // Without state files to save at time steps, slots run in the
-        // compiled scheduler where it can.
+        // A scheduled checkpoint may require single-stepping through a
+        // clock edge. It must not prevent the scheduler from taking over.
+        let handles = saves
+            .counted
+            .as_mut()
+            .map_or(&mut [][..], |(_, signal)| std::slice::from_mut(signal));
+        let remaining = (max_steps - steps).min(
+            budget(simulation, steps, handles)
+                .map_err(|error| format!("native scheduler: {error}"))?,
+        );
         if (!starts_on_host || steps >= 8) && !saves.saves_at_steps() {
-            let remaining = max_steps - steps;
             // A process reporting every clock otherwise parks and wakes a
             // writer at every clock. Start the concurrent drain when the
             // scheduler can actually run across slot boundaries.
@@ -725,8 +786,10 @@ fn report_sv_scheduler<B: celox::SimBackend>(
 /// settle). Its file is saved right after that time step, with every region
 /// of the time done. A file for time `T` holds the state after everything
 /// due at times up to `T`, saved before the run advances past `T`.
-#[derive(Default)]
-struct StateSaves {
+struct StateSaves<B: celox::SimBackend> {
+    /// Query the live layout at capture time, even if it changed since
+    /// the last signal. Fixed-layout runs need no additional metadata.
+    identify: Option<system_checkpoint::LayoutQuery<B>>,
     counted: Option<(String, celox::SignalRef)>,
     /// The cycles still to save, in descending order.
     cycles: Vec<u64>,
@@ -754,7 +817,25 @@ struct SavedStateSaves {
     started: bool,
 }
 
-impl StateSaves {
+impl<B: celox::SimBackend> Default for StateSaves<B> {
+    fn default() -> Self {
+        Self {
+            identify: None,
+            counted: None,
+            cycles: Vec::new(),
+            count: 0,
+            high: false,
+            times: Vec::new(),
+            directory: PathBuf::new(),
+            signal: None,
+            signal_sequence: 0,
+            failed: false,
+            started: false,
+        }
+    }
+}
+
+impl<B: celox::SimBackend> StateSaves<B> {
     fn progress(&self) -> SavedStateSaves {
         SavedStateSaves {
             counted: self.counted.as_ref().map(|(name, _)| name.clone()),
@@ -768,7 +849,7 @@ impl StateSaves {
         }
     }
 
-    fn restore_progress<B: celox::SimBackend>(
+    fn restore_progress(
         &mut self,
         simulation: &celox::Simulation<B>,
         top: &str,
@@ -788,7 +869,7 @@ impl StateSaves {
         Ok(())
     }
 
-    fn new<B: celox::SimBackend>(
+    fn new(
         simulation: &celox::Simulation<B>,
         top: &str,
         arguments: &SaveStateArgs,
@@ -822,15 +903,11 @@ impl StateSaves {
         }
         Ok(Self {
             signal,
-            signal_sequence: 0,
-            failed: false,
-            started: false,
             counted,
             cycles: descending(&arguments.save_state_at),
-            count: 0,
-            high: false,
             times: descending(&arguments.save_state_at_time),
             directory,
+            ..Default::default()
         })
     }
 
@@ -840,15 +917,12 @@ impl StateSaves {
         !self.times.is_empty() || !self.cycles.is_empty()
     }
 
-    fn level<B: celox::SimBackend>(
-        simulation: &mut celox::Simulation<B>,
-        signal: celox::SignalRef,
-    ) -> bool {
+    fn level(simulation: &mut celox::Simulation<B>, signal: celox::SignalRef) -> bool {
         let (value, mask) = simulation.get_four_state(signal);
         value == 1u8.into() && mask == 0u8.into()
     }
 
-    fn start<B: celox::SimBackend>(&mut self, simulation: &mut celox::Simulation<B>) {
+    fn start(&mut self, simulation: &mut celox::Simulation<B>) {
         if !self.started {
             if let Some((_, signal)) = self.counted {
                 self.high = Self::level(simulation, signal);
@@ -858,11 +932,7 @@ impl StateSaves {
     }
 
     /// Save the times before `next`, the time the next step runs.
-    fn before<B: celox::SimBackend>(
-        &mut self,
-        simulation: &mut celox::Simulation<B>,
-        next: u64,
-    ) -> Result<(), String> {
+    fn before(&mut self, simulation: &mut celox::Simulation<B>, next: u64) -> Result<(), String> {
         self.service_signal(simulation);
         while let Some(&time) = self.times.last()
             && time < next
@@ -873,10 +943,7 @@ impl StateSaves {
         Ok(())
     }
 
-    fn after_step<B: celox::SimBackend>(
-        &mut self,
-        simulation: &mut celox::Simulation<B>,
-    ) -> Result<(), String> {
+    fn after_step(&mut self, simulation: &mut celox::Simulation<B>) -> Result<(), String> {
         let Some((name, signal)) = &self.counted else {
             self.service_signal(simulation);
             return Ok(());
@@ -898,10 +965,7 @@ impl StateSaves {
 
     /// After the run: nothing changes any more, so the state at a later
     /// time is the final one; a cycle not reached is an error.
-    fn finish<B: celox::SimBackend>(
-        &mut self,
-        simulation: &mut celox::Simulation<B>,
-    ) -> Result<(), String> {
+    fn finish(&mut self, simulation: &mut celox::Simulation<B>) -> Result<(), String> {
         self.before(simulation, u64::MAX)?;
         if let Some(cycle) = self.cycles.last() {
             let (name, _) = self.counted.as_ref().expect("cycles count a signal");
@@ -915,7 +979,7 @@ impl StateSaves {
 
     /// A signal request must never turn a diagnostic failure into loss of the
     /// ongoing run. Keep requests pending across `$stop` suspensions.
-    fn service_signal<B: celox::SimBackend>(&mut self, simulation: &mut celox::Simulation<B>) {
+    fn service_signal(&mut self, simulation: &mut celox::Simulation<B>) {
         if simulation.is_stopped()
             || !self
                 .signal
@@ -969,11 +1033,7 @@ impl StateSaves {
         };
     }
 
-    fn save<B: celox::SimBackend>(
-        &self,
-        simulation: &mut celox::Simulation<B>,
-        name: String,
-    ) -> Result<(), String> {
+    fn save(&self, simulation: &mut celox::Simulation<B>, name: String) -> Result<(), String> {
         let path = self.directory.join(name);
         let state = simulation
             .save_state()
@@ -1112,7 +1172,7 @@ impl SvOutput {
 fn run_sv_slots<B: celox::SimBackend>(
     simulation: &mut celox::Simulation<B>,
     max_steps: u64,
-    saves: &mut StateSaves,
+    saves: &mut StateSaves<B>,
     output: &mut (impl Write + Send),
 ) -> Result<Option<u64>, String> {
     let Some(mut drain) = simulation.runtime_event_drain() else {
@@ -1762,6 +1822,18 @@ fn report_sv_hotspots(_simulation: &celox::Simulation<celox::TieredBackend>, _te
     ))]
     if let Some(stats) = _simulation.hotspot_stats() {
         runner::print_hotspot_stats(_test, &stats);
+    }
+    #[cfg(hotspot_jit)]
+    {
+        let (status, error) = _simulation.native_run_status();
+        let (after, compile, transfer) = _simulation.native_run_timing().unwrap_or_default();
+        println!(
+            "CELOX_SCHEDULER_JIT test={} status={status:?} after_slots={after} compile_ns={} transfer_ns={} reason_json={}",
+            _test,
+            compile.as_nanos(),
+            transfer.as_nanos(),
+            serde_json::to_string(&error.map(ToString::to_string)).expect("serializable reason"),
+        );
     }
 }
 
