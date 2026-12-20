@@ -29,7 +29,7 @@ Measured conformance is published on the [verification page](/verification/).
 
 These constructs and clauses are not implemented and are always rejected at compile time:
 
-- **Verification and timing:** Procedural checker instances, edge-sensitive module paths, timing checks and pulse control.
+- **Verification and timing:** Procedural checker instances, timing checks and pulse control.
 - **Control flow:** Cross-instance targets of `disable`. A `fork` inside a declaration initializer, `final`, `always_comb`, or `always_ff` also requires a process scheduler that these contexts lack.
 - **Set membership (11.4.13)** supports fixed-size unpacked arrays of packed integral or string elements, including selected rows of multidimensional variables, in `inside` expressions and `case inside` items (up to 65,536 elements per array). Open ranges can use `[$:high]` or `[low:$]`. Dynamic arrays, queues, associative arrays, array properties and effectful array expressions are unsupported in these sets outside constraints.
 - **System tasks and functions:** Unsupported IEEE 1800-2023 and Annex D calls are diagnosed by name, including in unused code.
@@ -45,7 +45,7 @@ These constructs and clauses are not implemented and are always rejected at comp
 | **Nets with multiple drivers (6.6.1–6.6.3)** | Shared ports with width conversions, variable outputs, hierarchical writes, forces, or switch networks; drive strengths on `wand`, `triand`, `wor`, and `trior` with multiple drivers (28.12.4); pull or supply nets on ports or instance connections with several drivers; drivers calling a function with a data-dependent loop; in 2-state simulation, X literals and Z literals outside simple wire or tri drivers |
 | **Undriven nets and `inout` ports** | Top-module `inout` ports; internal nets without a driver ([#460](https://github.com/celox-sim/celox/issues/460)) except undriven bits of a net with an independent delay |
 | **Gate and switch primitives (Clause 28)** | Switches across input, inout or instance connections, independently delayed nets, three-state gate outputs, wired and user-defined resolution, dynamic selects and procedural force. Switch elaboration has a topology limit. Multiple drivers on three-state gates or MOS switches with delays, wired logic, concatenated targets or calls in their inputs (28.12.2). |
-| **Timing specifications (6.20.5, 30, 32)** | Real specparams in guards, edge-sensitive and vector paths, distributed delays, additional drivers, timing checks, explicit pulse controls, and SDF beyond simple IOPATH delays. Each driver input needs a path to the output. |
+| **Timing specifications (6.20.5, 30, 32)** | Real specparams in guards, vector paths, distributed delays, additional drivers, timing checks, pulse controls, and SDF beyond IOPATH delays. Paths must cover every driver input or triggering edge. Sequential outputs cannot feed back internally. |
 | **`defparam` assignments** | Paths starting at `$root` or outside the enclosing module, interface instances, and parameters of the statement's own scope |
 | **`let` declarations (11.12)** | `let` at compilation-unit scope or in packages, checkers, or clocking blocks; shadowed free names other than signals or scalar value parameters of the declaring module |
 

@@ -1375,9 +1375,7 @@ impl Parser<'_> {
                 "specparam" => self
                     .parameter_declaration()
                     .map(|id| block.declarations.push(id)),
-                "(" | "if" | "ifnone" => {
-                    self.simple_module_path().map(|path| block.paths.push(path))
-                }
+                "(" | "if" | "ifnone" => self.module_path().map(|path| block.paths.push(path)),
                 "pulsestyle_onevent"
                 | "pulsestyle_ondetect"
                 | "showcancelled"
@@ -1424,7 +1422,7 @@ impl Parser<'_> {
         }
     }
 
-    fn simple_module_path(&mut self) -> Result<ModulePath> {
+    fn module_path(&mut self) -> Result<ModulePath> {
         let condition = if self.eat("if") {
             self.expect("(")?;
             let condition = self.expression(0)?;
@@ -1436,9 +1434,15 @@ impl Parser<'_> {
             ModulePathCondition::Unconditional
         };
         self.expect("(")?;
-        if matches!(self.peek(), "posedge" | "negedge" | "edge") {
-            return Err(self.unsupported("specify block with an edge-sensitive module path"));
-        }
+        let edge = if self.eat("posedge") {
+            TimingEdge::Pos
+        } else if self.eat("negedge") {
+            TimingEdge::Neg
+        } else if self.eat("edge") {
+            TimingEdge::Both
+        } else {
+            TimingEdge::Any
+        };
         let mut sources = vec![self.name()?];
         while self.eat(",") {
             sources.push(self.name()?);
@@ -1455,8 +1459,10 @@ impl Parser<'_> {
         if !parallel {
             self.expect("*>")?;
         }
-        if self.peek() == "(" {
-            return Err(self.unsupported("specify block with an edge-sensitive module path"));
+        let has_data_source = self.eat("(");
+        if condition == ModulePathCondition::IfNone && (edge != TimingEdge::Any || has_data_source)
+        {
+            return Err(self.error("ifnone requires a simple module path"));
         }
         let mut destinations = vec![self.name()?];
         while self.eat(",") {
@@ -1468,6 +1474,23 @@ impl Parser<'_> {
         if parallel && (sources.len() != 1 || destinations.len() != 1) {
             return Err(self.error("parallel module paths require one source and one destination"));
         }
+        let data_source = if has_data_source {
+            // The optional polarity can be adjacent to the colon (30.4.3).
+            if !self.eat("+:") && !self.eat("-:") {
+                if matches!(self.peek(), "+" | "-") {
+                    self.at += 1;
+                }
+                self.expect(":")?;
+            }
+            if self.peek() == ")" {
+                return Err(self.error("expected a module path data source expression"));
+            }
+            let expression = self.expression(0)?;
+            self.expect(")")?;
+            Some(expression)
+        } else {
+            None
+        };
         self.expect(")")?;
         self.expect("=")?;
         // Parentheses around one expression are ordinary expression syntax.
@@ -1509,8 +1532,10 @@ impl Parser<'_> {
         self.expect(";")?;
         Ok(ModulePath {
             condition,
+            edge,
             sources,
             destinations,
+            data_source,
             delays,
         })
     }
