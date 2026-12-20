@@ -8,12 +8,15 @@ use num_bigint::BigUint;
 // cases.
 macro_rules! sv_backends {
     // Exercise the same stimulus and assertions on the direct plan, too.
-    (@direct $($cases:tt)*) => {
+    (@direct ($group:ident) $($cases:tt)*) => {
         sv_backends! { $($cases)* }
-        mod interpreter {
+        mod $group {
             use super::*;
             sv_backends! { @interpreter $($cases)* }
         }
+    };
+    (@direct $($cases:tt)*) => {
+        sv_backends! { @direct (interpreter) $($cases)* }
     };
     (@interpreter $(
         $(#[$attr:meta])*

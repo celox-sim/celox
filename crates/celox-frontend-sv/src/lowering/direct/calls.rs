@@ -489,6 +489,18 @@ impl<'a> Context<'a> {
         {
             return None;
         }
+        // A clocked call with reference inputs (including a generated
+        // covergroup sampler) needs the invocation's bindings. Copying
+        // just its value arguments would leave the references unbound.
+        if self.clocked
+            && !sub.is_task
+            && sub
+                .params
+                .iter()
+                .any(|p| p.direction == ParamDirection::ConstRef)
+        {
+            return Some(Stmt::Eval(self.invoke(name, args, order)?));
+        }
         self.active_tasks.push(&sub.name);
         let args = self.bind_arguments(sub, args, order)?;
         if !args.refs.is_empty() || !args.captures.is_empty() {
@@ -891,6 +903,13 @@ impl<'a> Context<'a> {
                 }
             }
             let private = |slot| locals.contains(&slot) || scratch.contains(&slot);
+            // Nested calls have already registered ref and copy-out destinations.
+            // Apply the same ownership test as for stores in the body, without
+            // touching writes issued earlier by the caller.
+            self.calls
+                .writes
+                .extract_if(writes.., |slot| private(*slot))
+                .for_each(drop);
             let mut owned = Vec::new();
             let mut signals = std::collections::BTreeSet::new();
             let mut time = false;
