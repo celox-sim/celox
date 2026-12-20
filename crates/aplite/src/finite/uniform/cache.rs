@@ -20,6 +20,7 @@ struct Entry {
     plan: Arc<Plan>,
     work: u64,
     has_definitions: bool,
+    addresses: Vec<offset::Address>,
 }
 
 // Preorder plus arity fully describes a tree. Bound expansion of shared
@@ -91,6 +92,7 @@ impl UniformCache {
                 projection: projection.clone(),
                 plan: Arc::clone(&entry.plan),
                 derived,
+                addresses: entry.addresses.clone(),
                 limits: limits.clone(),
                 preparation_work: entry.work,
             });
@@ -98,6 +100,9 @@ impl UniformCache {
         let sampler = UniformSampler::new(formula, projection, limits.clone())?;
         if let Some(key) = key
             && sampler.preparation_work <= 100_000
+            // The original DAG cannot rebuild definitions that refer to
+            // a narrower offset. Only cache those two paths separately.
+            && (sampler.addresses.is_empty() || sampler.derived.is_empty())
         {
             self.0 = Some(Arc::new(Entry {
                 key,
@@ -105,6 +110,7 @@ impl UniformCache {
                 plan: Arc::clone(&sampler.plan),
                 work: sampler.preparation_work,
                 has_definitions: !sampler.derived.is_empty(),
+                addresses: sampler.addresses.clone(),
             }));
         }
         Ok(sampler)
