@@ -213,6 +213,42 @@ pub(super) fn independent_parts(parts: &[Stmt]) -> bool {
     !feedback
 }
 
+// An element read by a generated procedure can have its own driver,
+// for example ready[i] = ready[i+1] || !valid[i+1]. Do not turn that
+// into a latch on the entire array. A dynamic select still needs the
+// whole source (IEEE 1800-2023 9.2.2.2.1).
+pub(super) fn independent_procedure(stmt: &Stmt) -> bool {
+    use celox_frontend_core::direct::Input;
+    let parts = match stmt {
+        Stmt::Block(body) => body.as_slice(),
+        _ => std::slice::from_ref(stmt),
+    };
+    let [Stmt::Store(dest, pos, width, rhs)] = parts else {
+        return parts.len() > 1
+            && parts.iter().any(|s| matches!(s, Stmt::Store(..)))
+            && independent_parts(parts);
+    };
+    let Op::Const(offset, mask) = &pos.op else {
+        return false;
+    };
+    let Ok(start) = usize::try_from(offset) else {
+        return false;
+    };
+    let Some(end) = start.checked_add(*width) else {
+        return false;
+    };
+    if mask.bits() != 0 || !stateful::pure(rhs) {
+        return false;
+    }
+    let mut retained = false;
+    rhs.input_ranges(&mut |input, range| {
+        if matches!(input, Input::Signal(v) if v == *dest) {
+            retained |= range.is_none_or(|(i, w)| i < end && start < i.saturating_add(w));
+        }
+    });
+    !retained
+}
+
 // A port concatenation may interleave fields of several packed structures.
 // Check the static ranges only when a destination occurs more than once.
 fn disjoint_parts(parts: &[Stmt]) -> bool {
@@ -1036,6 +1072,37 @@ mod tests {
             op: Op::Read(6),
         };
         assert!(matches!(select(input, 15, 4).op, Op::Select(_, 15)));
+    }
+
+    #[test]
+    fn procedural_lanes_require_provably_disjoint_reads() {
+        let bus = Expr {
+            op: Op::Read(1),
+            ..number(0, 12)
+        };
+        let window = |i| select(bus.clone(), i, 4);
+        let separate = |pos, rhs| independent_procedure(&Stmt::Store(1, pos, 4, rhs));
+        let mid = || number(4, 32);
+        assert!(separate(mid(), window(0)));
+        assert!(separate(mid(), window(8)));
+        assert!(!separate(mid(), window(1)));
+        assert!(!separate(mid(), window(7)));
+        assert!(!separate(mid(), bus.clone()));
+        assert!(!separate(bus.clone(), window(0)));
+        assert!(!separate(
+            mid(),
+            Expr {
+                op: Op::Slice(Box::new(bus.clone()), Box::new(bus.clone())),
+                ..number(0, 4)
+            }
+        ));
+        assert!(!separate(
+            mid(),
+            Expr {
+                op: Op::Error("observed"),
+                ..number(0, 4)
+            }
+        ));
     }
 
     #[test]
