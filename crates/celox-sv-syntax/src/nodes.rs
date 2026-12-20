@@ -828,14 +828,17 @@ pub struct GenerateCaseArm {
     pub body: BodyItemId,
 }
 
-/// A simple module path and its transition delay expressions (30.4.2, 30.5).
+/// A simple or edge-sensitive module path and its transition delays (30.4, 30.5).
 /// Both lists are nonempty. A parallel connection has one terminal on each
 /// side. Multiple terminals specify every source/destination pair (30.4.6).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ModulePath {
     pub condition: ModulePathCondition,
+    pub edge: TimingEdge,
     pub sources: Vec<Name>,
     pub destinations: Vec<Name>,
+    /// Describes the data flow, without driving the destination (30.4.3).
+    pub data_source: Option<ExprId>,
     pub delays: Vec<ExprId>,
 }
 
@@ -1016,7 +1019,7 @@ pub enum ProcedureKind {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct TimingControlId(pub(crate) usize);
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum TimingEdge {
     Any,
     Pos,

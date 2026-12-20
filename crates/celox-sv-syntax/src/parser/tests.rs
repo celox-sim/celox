@@ -3459,6 +3459,57 @@ fn full_module_path_keeps_the_authored_terminal_lists() {
 }
 
 #[test]
+fn edge_sensitive_module_paths_keep_their_trigger_and_data_source() {
+    let native = parse(
+        "module M; specify
+           if (en) (posedge c => (q +: d)) = (1,2);
+           (negedge rst => (q -: 1'b1)) = 3;
+           (edge c, rst *> (q, z - : en?d:alt)) = 4;
+           (c => (q : d)) = 5;
+           (posedge c => q) = 6;
+         endspecify endmodule",
+    );
+    let BodyItemKind::Specify(block) = &native.body_item(native.units[0].items[0]).kind else {
+        panic!("expected a specify block");
+    };
+    let [clk, reset, both, any, bare] = block.paths.as_slice() else {
+        panic!("expected five module paths");
+    };
+    assert!(matches!(clk.condition, ModulePathCondition::If(_)));
+    assert_eq!(both.sources.len(), 2);
+    assert_eq!(both.destinations.len(), 2);
+    for (path, edge, data) in [
+        (clk, TimingEdge::Pos, "d"),
+        (reset, TimingEdge::Neg, "1'b1"),
+        (both, TimingEdge::Both, "en?d:alt"),
+        (any, TimingEdge::Any, "d"),
+    ] {
+        assert_eq!(path.edge, edge);
+        let expression = native.expression(path.data_source.unwrap());
+        assert_eq!(native.token_text(expression.tokens), data);
+    }
+    assert_eq!(bare.edge, TimingEdge::Pos);
+    assert!(bare.data_source.is_none());
+}
+
+#[test]
+fn malformed_edge_sensitive_module_paths_are_errors() {
+    for path in [
+        "(posedge c => (q + d))",
+        "(negedge c => (q -: ))",
+        "(edge c => (q, z : d))",
+        "ifnone (posedge c => q)",
+        "ifnone (c => (q : d))",
+    ] {
+        let code = format!("module M; specify {path}=3; endspecify endmodule");
+        assert!(
+            Declarations::parse(&code, Path::new("path.sv")).is_err(),
+            "{path}"
+        );
+    }
+}
+
+#[test]
 fn simple_path_polarity_preserves_terminal_lists() {
     for path in [
         "a+=>y",

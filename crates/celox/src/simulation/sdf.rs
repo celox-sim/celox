@@ -18,6 +18,7 @@ type PathIndex = BTreeMap<Vec<String>, Vec<Path>>;
 struct Path {
     cell_type: String,
     input: String,
+    edge: Option<parser::Edge>,
     output: String,
     precision_fs: u64,
     tick_fs: u64,
@@ -116,13 +117,18 @@ impl<B: SimBackend> Simulator<B> {
             let Some(relative) = location.strip_prefix(scope.as_slice()) else {
                 continue;
             };
-            let [input, output, precision, tick] = entry.strings.as_slice() else {
+            let [input, output, precision, tick, edge @ ..] = entry.strings.as_slice() else {
                 return Err("malformed module path metadata".into());
             };
             let relative = relative.iter().map(component_name).collect();
             paths.entry(relative).or_default().push(Path {
                 cell_type: unescape(&instance.module_name).into(),
                 input: unescape(input).into(),
+                edge: match edge.first().map(String::as_str) {
+                    Some("posedge") => Some(parser::Edge::Posedge),
+                    Some("negedge") => Some(parser::Edge::Negedge),
+                    _ => None,
+                },
                 output: unescape(output).into(),
                 precision_fs: precision
                     .parse()
@@ -179,7 +185,10 @@ impl<B: SimBackend> Simulator<B> {
             for io in cell.paths {
                 let mut matched = false;
                 for (name, path) in &targets {
-                    if io.edge.is_some() || path.input != io.input || path.output != io.output {
+                    if io.edge.is_some() && io.edge != path.edge
+                        || path.input != io.input
+                        || path.output != io.output
+                    {
                         continue;
                     }
                     let (bits, _) = self.backend.get_four_state(path.table);

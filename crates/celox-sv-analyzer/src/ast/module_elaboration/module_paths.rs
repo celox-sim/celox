@@ -1,14 +1,16 @@
-//! Scalar simple module paths driven directly by one combinational assignment.
+//! Scalar module paths with an immediate combinational or edge-triggered driver.
 //! Each input can have its own delay. With default error/reject limits
 //! these drivers have full inertial behavior (30.7).
+mod edge;
 use super::*;
-use celox_sv_syntax::{DimensionKind, ExprKind, ModulePathCondition};
+use celox_sv_syntax::{DimensionKind, ExprKind, ModulePathCondition, TimingEdge};
 use continuous_delays::{PathChoices, PathDelay, Paths};
 use std::collections::{BTreeMap, BTreeSet};
 
 struct PathGroup<'a> {
     sources: BTreeSet<&'a str>,
     condition: Condition,
+    edge: Option<TimingEdge>,
     ticks: PathDelay,
 }
 
@@ -21,14 +23,15 @@ enum Condition {
 pub(super) fn collect(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
-    dimensions: &PackedDimensions,
+    dimensions: &mut PackedDimensions,
     ports: &[Port],
     implicit_nets: &[String],
     instances: &[Instance],
     subroutines: &[Subroutine],
     initial: &[InitialProcess],
-    ff: &[FfProcess],
-    processes: &[CombProcess],
+    signals: &mut Vec<Signal>,
+    ff: &mut [FfProcess],
+    processes: &mut Vec<CombProcess>,
 ) -> Converted<HashMap<usize, Paths>> {
     if !validation::Facts::has_specify_blocks(tree) {
         return Ok(HashMap::default());
@@ -57,6 +60,11 @@ pub(super) fn collect(
                     / timescales::precision_steps_per_tick(at, tree)?;
                 sdf_scale = Some((precision_fs, tick_fs));
             }
+            // Validate the description, but let the module logic itself
+            // compute the value that propagates to the output (30.4.3).
+            if let Some(data) = path.data_source {
+                expression_types::type_of(tree, session, data, native, &block_paths.dimensions)?;
+            }
             let sources = path
                 .sources
                 .iter()
@@ -82,6 +90,8 @@ pub(super) fn collect(
             groups.push(PathGroup {
                 sources,
                 condition,
+                edge: (path.edge != TimingEdge::Any || path.data_source.is_some())
+                    .then_some(path.edge),
                 ticks,
             });
         }
@@ -91,18 +101,41 @@ pub(super) fn collect(
         // Full paths connect every input to every output (30.4.6). Expand
         // only the current output, sharing the bound guards and delay tables.
         let mut paths = BTreeMap::<_, Vec<_>>::new();
+        let mut edges = Vec::new();
         for index in incoming {
             let group = &groups[index];
             for &source in &group.sources {
-                paths.entry(source).or_default().push(group);
+                if let Some(edge) = group.edge {
+                    edges.push((source.to_owned(), edge));
+                }
+                paths.entry((source, group.edge)).or_default().push(group);
             }
         }
-        let sources: HashSet<_> = paths.keys().copied().collect();
+        let sources: HashSet<_> = paths.keys().map(|&(source, _)| source).collect();
         let paths = paths
             .into_iter()
-            .map(|(source, groups)| Ok((source.to_owned(), choices(source, destination, groups)?)))
+            .map(|((source, _), groups)| {
+                Ok((source.to_owned(), choices(source, destination, groups)?))
+            })
             .collect::<Converted<Vec<_>>>()?;
         let ticks = Paths::new(paths, destination, sdf_scale);
+        let edge_driven = !edges.is_empty()
+            && !processes
+                .iter()
+                .any(|p| p.assignments.iter().any(|a| a.lhs.name() == destination));
+        if edge_driven {
+            edge::prepare(
+                destination,
+                &edges,
+                ports,
+                subroutines,
+                initial,
+                dimensions,
+                signals,
+                ff,
+                processes,
+            )?;
+        }
         let mut drivers = processes.iter().enumerate().filter(|(_, process)| {
             process
                 .assignments
@@ -195,6 +228,11 @@ pub(super) fn collect(
                 "module path combined with a distributed driver delay",
             ));
         }
+        if edge_driven {
+            // prepare checked the events that drive the intermediate.
+            by_driver.insert(index, ticks);
+            continue;
+        }
         let mut dependencies = HashSet::default();
         procedural_assigns::reads(rhs, &mut |name| {
             dependencies.insert(name.to_owned());
@@ -215,7 +253,10 @@ pub(super) fn collect(
 }
 
 fn choices(source: &str, destination: &str, groups: Vec<&PathGroup<'_>>) -> Converted<PathChoices> {
-    let mut choices = PathChoices::default();
+    let mut choices = PathChoices {
+        edge: groups[0].edge,
+        ..PathChoices::default()
+    };
     for group in groups {
         match &group.condition {
             Condition::If(guard) => {

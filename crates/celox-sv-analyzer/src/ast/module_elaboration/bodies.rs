@@ -298,14 +298,15 @@ impl ScopeElaboration<'_> {
             module_paths::collect(
                 syntax_tree,
                 session,
-                &self.packed_dimensions,
+                &mut self.packed_dimensions,
                 &self.ports,
                 implicit_nets,
                 &self.instances,
                 &self.subroutines,
                 &self.initial_processes,
-                &self.ff_processes,
-                &self.comb_processes,
+                &mut self.signals,
+                &mut self.ff_processes,
+                &mut self.comb_processes,
             )?
         } else {
             HashMap::default()

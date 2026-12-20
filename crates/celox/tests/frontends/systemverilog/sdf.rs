@@ -149,4 +149,73 @@ sv_backends! {
         let log = fs::read_to_string(log).unwrap();
         assert!(log.contains("IOPATH a y") && log.contains("IOPATH b y"), "{log}");
     }
+
+    fn edge_qualified_paths_delay_only_the_actual_driver_transition(sim) {
+        @setup {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("edges.sdf");
+            fs::write(&file, r#"(DELAYFILE (TIMESCALE 1ns)
+                (CELL (CELLTYPE "Flop") (INSTANCE ff)
+                  (DELAY (ABSOLUTE (IOPATH (posedge clk) q (1:2:4) (1:2:5))
+                                   (IOPATH clear_n q (2) (3)))))
+                (CELL (CELLTYPE "Buffer") (INSTANCE buf1)
+                  (DELAY (ABSOLUTE (IOPATH (posedge a) y (6))
+                                   (IOPATH (negedge a) y (7))))))"#).unwrap();
+            let source = format!(r#"
+                `timescale 1ns/1ns
+                module Flop(input wire clk, clear_n, d, output reg q);
+                    always @(posedge clk or negedge clear_n)
+                        if (!clear_n) q <= 0; else q <= d;
+                    specify
+                        if (clear_n) (posedge clk => (q +: d)) = 1;
+                        ifnone (clk => q) = 1;
+                        (negedge clear_n => (q +: 1'b0)) = 1;
+                    endspecify
+                endmodule
+                module Buffer(input wire a, output wire y);
+                    assign y = a;
+                    specify
+                        (posedge a => (y : a)) = 1;
+                        (negedge a => (y : a)) = 1;
+                    endspecify
+                endmodule
+                module Top(output wire q, y);
+                    logic clk = 0;
+                    bit d;
+                    bit clear_n = 1;
+                    Flop ff(clk, clear_n, d, q);
+                    Buffer buf1(clk, y);
+                    initial begin
+                        $sdf_annotate({file:?}, , , , "TOOL_CONTROL");
+                        #5 d = 1;
+                        #5 clk = 1;
+                        #1 d = 0;
+                        #9 clk = 0;
+                        #10 clear_n = 0;
+                        #10 clk = 1;
+                        #0 clk = 1'bx;
+                    end
+                endmodule"#);
+        }
+        @build Simulation::from_sv_sources(vec![(&source, Path::new("edges.sv"))], "Top").four_state(true);
+        sim.set_sdf_corner(celox::SdfCorner::Maximum);
+        let [q, y] = ["q", "y"].map(|name| sim.signal(name));
+        sim.run_until(13).unwrap();
+        assert_ne!(sim.get_four_state(q).1, 0u8.into());
+        // The NBA sampled d=1 at the clock edge. Later changes to d do
+        // not supply data to the path while it is awaiting delivery.
+        for (tick, signal, value) in [
+            (14, q, 1u8), (15, y, 0), (16, y, 1), (26, y, 1), (27, y, 0),
+            (32, q, 1), (33, q, 0)
+        ] {
+            sim.run_until(tick).unwrap();
+            assert_eq!(sim.get_four_state(signal), (value.into(), 0u8.into()), "tick {tick}");
+        }
+        // The last transition at 40 ns is a negedge. The earlier
+        // posedge in the same time slot must not shorten its delay.
+        sim.run_until(46).unwrap();
+        assert_eq!(sim.get_four_state(y), (0u8.into(), 0u8.into()));
+        sim.run_until(47).unwrap();
+        assert_ne!(sim.get_four_state(y).1, 0u8.into());
+    }
 }
