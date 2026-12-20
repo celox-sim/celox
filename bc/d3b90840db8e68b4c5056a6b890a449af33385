@@ -1,0 +1,1 @@
+Preserve host waveforms during checkpoint restore and verify random stream, force, and array state continuity across native installation.
