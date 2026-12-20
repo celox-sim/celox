@@ -1195,6 +1195,7 @@ pub(in crate::ast) fn validate_scope(
         .collect::<Vec<_>>();
     reject_circular_parameters(&prefix, tree)?;
     let variables = super::super::validation::element_variables(tree);
+    let mut declared = None;
     for (parameter, scope, is_prefix) in &values {
         // A parameter of the design element takes a constant value, which
         // reads no variable or net (IEEE 1800-2023 6.20.2, 11.2.1).
@@ -1241,7 +1242,35 @@ pub(in crate::ast) fn validate_scope(
                     .map(|other| instances::normalize_identifier(&other.name.spelling)),
             );
         }
-        validate_operators(tree, root, native)?;
+        // Folding may discard a conditional branch or a short-circuit
+        // operand. Every value reference in a plain initializer still has
+        // to resolve (6.20.2, 26.3). Queries, calls and scoped names need
+        // their own binding rules. A declared parameter can be symbolic.
+        let may_skip = validate_operators(tree, root, native)?;
+        if may_skip
+            && *is_prefix
+            && owner.is_none()
+            && let Some(names) = super::initializer_names(root, native)
+        {
+            for name in names {
+                if expressions::declared_value(tree, &name, dimensions)
+                    || dimensions
+                        .const_env
+                        .contains_key(&unbounded_parameter_marker(&name))
+                {
+                    continue;
+                }
+                if declared.is_none() {
+                    declared = Some(imports::scope_names(tree)?);
+                }
+                if !declared.as_ref().is_some_and(|names| names.contains(&name)) {
+                    return Err(AnalyzerError::UndeclaredIdentifier {
+                        name,
+                        context: format!("initializer of parameter `{}`", parameter.name.value()),
+                    });
+                }
+            }
+        }
         if super::super::validation::Facts::specparam_default(tree, native.expression(root).tokens)
         {
             super::validate_timing_value(root, scope, session, dimensions, &unavailable)?;
@@ -1567,11 +1596,13 @@ pub(in crate::ast) fn needs_selected(
     false
 }
 
+/// Return whether folding can discard a conditional operand.
 fn validate_operators(
     tree: &AnalysisContext<'_>,
     root: ExprId,
     native: &celox_sv_syntax::Declarations,
-) -> Converted<()> {
+) -> Converted<bool> {
+    let mut may_skip = false;
     let mut jobs = vec![root];
     while let Some(id) = jobs.pop() {
         // Data query operands contribute shape, not constant values. Their
@@ -1588,9 +1619,14 @@ fn validate_operators(
         {
             return Err(unsupported("empty parameter concatenation"));
         }
+        may_skip |= match &native.expression(id).kind {
+            ExprKind::Conditional { .. } => true,
+            ExprKind::Binary { operator, .. } => matches!(operator.as_str(), "&&" | "||" | "->"),
+            _ => false,
+        };
         jobs.extend(children(id, native));
     }
-    Ok(())
+    Ok(may_skip)
 }
 
 pub(in crate::ast) fn children(
@@ -1787,6 +1823,25 @@ mod tests {
     fn parse(source: &str) -> SyntaxTree {
         crate::source_tree::parse_scope_fixture(source, Path::new("native-skipped.sv")).unwrap()
     }
+    #[test]
+    fn ordinary_parameter_initializers_resolve_unselected_names() {
+        for value in ["Y ? A : missing", "!Y ? missing : A", "Y || missing"] {
+            let source =
+                format!("module M; parameter Y = 1, A = 0; parameter X = {value}; endmodule");
+            let error = crate::analyze_source(&source, Path::new("unselected.sv")).unwrap_err();
+            assert!(
+                matches!(error.source_error(), AnalyzerError::UndeclaredIdentifier { name, .. } if name == "missing"),
+                "{value}: {error}"
+            );
+        }
+        crate::analyze_source(
+            "package p; parameter A = 1; endpackage
+             module M; import p::*; parameter Y = 1; parameter X = Y ? 0 : A; endmodule",
+            Path::new("imported.sv"),
+        )
+        .unwrap();
+    }
+
     #[test]
     fn skipped_streaming_with_validates_ranges_without_lowering_arrays() {
         let session = &mut Session::default();

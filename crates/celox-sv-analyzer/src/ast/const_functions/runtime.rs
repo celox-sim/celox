@@ -99,7 +99,9 @@ impl<'a> RuntimeConstantFunctions<'a> {
                 )
             })
             .collect::<Vec<Subroutine>>();
-        let readers = simulation_state_readers(&subroutines);
+        // These calls are already bound. Only simulation-state reads
+        // disqualify a call graph here.
+        let readers = invalid_constant_functions(&subroutines, |_| true);
         let mut functions = ConstantFunctionTable::default();
         for subroutine in &subroutines {
             if subroutine.is_task
