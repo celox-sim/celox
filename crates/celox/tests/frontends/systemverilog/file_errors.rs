@@ -1,6 +1,7 @@
 use crate::*;
 
 sv_backends! {
+    @direct
 
     fn ferror_tracks_status_and_clears_outputs_on_success(sim) {
         @setup {
