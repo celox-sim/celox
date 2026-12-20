@@ -1,1 +1,6 @@
-Replay on the fixed function-reference implementation and cover propagation from a timed task into a function.
+Revision history for #6664:
+
+rev 2 (content) 2026-12-20 18:49 UTC — Replay on the fixed function-reference implementation and cover propagation from a timed task into a function.
+rev 1 (initial) 2026-12-20 18:49 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6664,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"75016921e753f36d2d3f324df860b0d817e89fb7","timestamp_iso":"2026-12-20T18:49:58Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"75016921e753f36d2d3f324df860b0d817e89fb7","new_sha":"c3ecc4b55b0af7469f67a697e06527178bba0d88","timestamp_iso":"2026-12-20T18:49:58Z","reason":"Replay on the fixed function-reference implementation and cover propagation from a timed task into a function.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/75016921e753f36d2d3f324df860b0d817e89fb7...c3ecc4b55b0af7469f67a697e06527178bba0d88"}]} -->
