@@ -1,6 +1,7 @@
 use super::*;
 
 sv_backends! {
+    @direct
     fn wide_real_payloads_preserve_low_bit_rounding_and_overflow(sim) {
         @setup { let source = r#"
             module Top(input bit [1099:0] a,

@@ -978,6 +978,8 @@ pub(super) fn lower_with(
             stmt.visit(&mut |_| {}, &mut |i| plan.procedural_outputs.push(i));
         }
         let draws = context.rtl_random || context.signed_random;
+        // Check retention on the original body. The observer guarding a
+        // stateful process deliberately keeps its outputs between activations.
         if draws || observable {
             // Run calls with externally visible effects once per activation.
             // A diagnostic site for a stalled loop has no such effect.
@@ -991,7 +993,9 @@ pub(super) fn lower_with(
                 vec![stmt],
                 seed,
             )?;
-            stmt = stateful::observed_comb(&mut context, &mut plan, process, body)?;
+            let observer = stateful::observed_comb(&mut context, &mut plan, process, body)?;
+            plan.comb.push(observer);
+            continue;
         }
         if inferred(process) && stateful::retains(&stmt, &plan.variables, &aliases) {
             warnings.push((
@@ -1040,7 +1044,12 @@ pub(super) fn lower_with(
         let clock = clock_event_from_ff_process(process)?;
         let clock_id = context.event(&mut plan, clock, false)?;
         context.sampling.select(true, index);
-        let body = context.ordered_body(process.body(), Driver::Ff)?;
+        let mut body = context.ordered_body(process.body(), Driver::Ff)?;
+        // Every activation supersedes this procedure's pending deferred
+        // actions, including a reset edge or an untaken assertion arm.
+        if let Some(flush) = context.flush_site.take() {
+            body.insert(0, Stmt::Emit(flush, Vec::new()));
+        }
         let body = stateful::streams(&mut context, &mut plan, process.process_id(), body, || {
             seeds
                 .get_or_insert_with(|| process_random_seeds(module))
@@ -1639,7 +1648,7 @@ impl<'module> Context<'module> {
         inline: bool,
         args: &[sv::ir::SystemTaskArg<SourceExpr>],
         site: Option<&sv::ir::SourceSpan>,
-    ) -> Option<Expr> {
+    ) -> Option<Stmt> {
         let source = if inline {
             Some(
                 procedural::StringMemoryLoad::from_args(sv::ir::SystemTask::Sreadmem(format), args)
@@ -1696,10 +1705,26 @@ impl<'module> Context<'module> {
                 four_state: self.four_state && !target.layout.two_state,
                 reports,
             };
-            return Some(Expr {
+            // Keep signal writes explicit for dependency tracking. A property
+            // receiver can change as the file and bounds are evaluated, so
+            // the reader captures it and stores through that same reference.
+            let slot = match &values.first()?.op {
+                Op::Read(slot) => Some(*slot),
+                Op::Object(method, _)
+                    if matches!(**method, celox_frontend_core::direct::ObjectMethod::Load(_)) =>
+                {
+                    None
+                }
+                _ => return None,
+            };
+            let value = Expr {
                 width: 32,
                 signed: false,
                 op: Op::ReadSequence(Box::new(sequence), values),
+            };
+            return Some(match slot {
+                Some(slot) => Stmt::Assign(slot, value),
+                None => Stmt::Eval(value),
             });
         }
         let (id, load) = pm.readmem_load(format, args, None, None, site).ok()?;
@@ -1736,7 +1761,7 @@ impl<'module> Context<'module> {
                 },
             });
         }
-        Some(Expr {
+        let value = Expr {
             width,
             signed: false,
             op: Op::ReadMemory(
@@ -1747,7 +1772,8 @@ impl<'module> Context<'module> {
                 }),
                 values,
             ),
-        })
+        };
+        Some(Stmt::Assign(dest, value))
     }
 
     pub(super) fn file_shape(&mut self, name: &str) -> Option<(bool, i128, i128, usize)> {
@@ -1968,11 +1994,12 @@ impl<'module> Context<'module> {
             // Elaboration folds scope and parameter queries to literals.
             SourceStmt::Eval(SourceExpr::Literal(_)) => Some(Stmt::Block(Vec::new())),
             SourceStmt::Eval(expr)
-                if driver == Driver::Ff
                 // Inlined calls lower their blocking body with Driver::Comb
                 // but still execute exactly once on the enclosing edge.
-                || self.clocked
-                || !procedural::tagged_actual_guards(expr).is_empty() =>
+                if driver == Driver::Ff
+                    || self.clocked
+                    || self.comb_random
+                    || !procedural::tagged_actual_guards(expr).is_empty() =>
             {
                 Some(Stmt::Eval(self.expr(expr, None)?))
             }
@@ -1982,7 +2009,7 @@ impl<'module> Context<'module> {
                 site,
                 home,
                 assertion: Some(assertion),
-            } if self.comb_random
+            } if (self.comb_random || driver == Driver::Ff)
                 && assertion.deferral != celox_design::AssertionDeferral::None =>
             {
                 let queue = *self.flush_site.get_or_insert_with(|| {
@@ -2013,26 +2040,53 @@ impl<'module> Context<'module> {
                     return None;
                 };
                 let condition = self.expr(test, None)?;
+                // The passing and failing branches each consume the same
+                // arguments once, including function output arguments.
+                let prior = std::mem::replace(&mut self.calls.in_report, true);
                 let celox_frontend_core::direct::Action::Emit(index, operands) =
                     super::direct_process::event(self, *task, args, site.as_ref(), home.as_ref())?
                 else {
                     return None;
                 };
-                // Both paths evaluate all message arguments in source order.
+                self.calls.in_report = prior;
+                self.calls.observable = true;
                 let pass = operands.iter().cloned().map(Stmt::Eval).collect();
                 Some(Stmt::If(condition, pass, vec![Stmt::Emit(index, operands)]))
             }
             SourceStmt::SystemTask {
                 task:
+                    task @ (sv::ir::SystemTask::Readmem(format) | sv::ir::SystemTask::Sreadmem(format)),
+                args,
+                site,
+                ..
+            } if driver == Driver::Ff || self.comb_random => {
+                let store = self.address_operand(|ctx| ctx.memory_load(
+                    *format,
+                    matches!(task, sv::ir::SystemTask::Sreadmem(_)),
+                    args,
+                    site.as_ref(),
+                ))?;
+                self.calls.observable = true;
+                // A memory load is a blocking write, including on an edge.
+                Some(if driver == Driver::Ff {
+                    Stmt::Active(Box::new(store))
+                } else {
+                    store
+                })
+            }
+            SourceStmt::SystemTask {
+                task:
                     task @ (sv::ir::SystemTask::Display(_)
                     | sv::ir::SystemTask::Write(_)
+                    | sv::ir::SystemTask::Severity(_)
                     | sv::ir::SystemTask::Finish
                     | sv::ir::SystemTask::Fatal),
                 args,
                 site,
-                assertion: None,
+                assertion,
                 home,
-            } if driver == Driver::Ff
+            } if self.comb_random
+                || driver == Driver::Ff
                 || matches!(task, sv::ir::SystemTask::Finish | sv::ir::SystemTask::Fatal) =>
             {
                 let celox_frontend_core::direct::Action::Emit(index, operands) =
@@ -2040,6 +2094,8 @@ impl<'module> Context<'module> {
                 else {
                     return None;
                 };
+                self.calls.observable = true;
+                self.sites[index].assertion = assertion.clone();
                 Some(Stmt::Emit(index, operands))
             }
             SourceStmt::Block { id, body } => {
