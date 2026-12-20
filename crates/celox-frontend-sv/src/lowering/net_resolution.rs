@@ -77,7 +77,7 @@ impl ResolvedNets {
             // Even one driver can have an explicit strength or produce
             // L or H. Those are lost once it is stored as a logic value.
             let wire = resolution == NetResolution::Wire || unresolved;
-            let report = wire && !continuous.is_empty() && observed(name);
+            let report = !continuous.is_empty() && observed(name);
             // A driver of high impedance for 0 or 1 drives z for it (28.11),
             // which its net resolves even when no other driver shares it.
             let high_impedance = continuous.iter().any(|driver| {
@@ -510,6 +510,7 @@ pub(super) fn join(
                     width,
                     planes,
                     strength_target.is_some(),
+                    resolution,
                 )?;
                 if let (Some(target), Some(expr)) = (strength_target, ranges) {
                     joined.push(path(target, expr, false));

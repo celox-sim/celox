@@ -13,6 +13,7 @@ struct Wire {
     width: usize,
     visible: SourceVarId,
     drive: SourceVarId,
+    resolution: sv::ast::NetResolution,
 }
 
 fn unsupported(detail: impl Into<String>) -> ParserError {
@@ -30,14 +31,14 @@ pub(in crate::lowering) fn resolve(
     modules: &mut HashMap<ModuleId, SimModule>,
     lowered: &HashMap<ModuleId, LoweredSvModule>,
     four_state: bool,
-    shared: &HashSet<Net>,
+    shared: &HashMap<Net, sv::ast::NetResolution>,
 ) -> Result<(), ParserError> {
     if shared.is_empty() {
         return Ok(());
     }
     let mut wires = HashMap::<ModuleId, Vec<Wire>>::default();
     let mut next = HashMap::default();
-    let mut nets: Vec<_> = shared.iter().copied().collect();
+    let mut nets: Vec<_> = shared.keys().copied().collect();
     nets.sort_unstable_by_key(|(m, v)| (m.0, v.0));
     for (owner, signal) in nets {
         let info = &lowered[&owner];
@@ -63,6 +64,7 @@ pub(in crate::lowering) fn resolve(
             width: var.width,
             visible,
             drive,
+            resolution: shared[&(owner, signal)],
         });
     }
 
@@ -77,7 +79,7 @@ pub(in crate::lowering) fn resolve(
                     keep.push(block);
                     continue;
                 };
-                if shared.contains(&(owner, target.id)) {
+                if shared.contains_key(&(owner, target.id)) {
                     // The corresponding strength path retains the full
                     // driver. Decode the logic once, after resolution.
                     continue;
@@ -193,7 +195,7 @@ fn join(
                 values.push((part.expr, low - a.lsb / 8));
             }
         }
-        let range = net_strength::combine_ranges(arena, &values, width)
+        let range = net_strength::combine_ranges(arena, &values, width, wire.resolution)
             .map_err(|e| unsupported(e.to_string()))?;
         let packed = |id| VarAtomBase::new(id, low * 8, end * 8 - 1);
         module
@@ -208,6 +210,7 @@ fn join(
             width,
             four_state,
             false,
+            wire.resolution,
         )
         .map_err(|e| unsupported(e.to_string()))?;
         module.comb_blocks.push(path(
