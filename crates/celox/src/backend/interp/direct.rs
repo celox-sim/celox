@@ -1661,9 +1661,11 @@ struct Window {
     width: usize,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Reference {
     Slot(usize),
+    Cell(std::rc::Rc<containers::Cell>),
+    Row(std::rc::Rc<containers::Row>),
     Element {
         array: usize,
         window: Option<Window>,
@@ -1764,13 +1766,16 @@ impl Eval<'_> {
         self.references
             .iter()
             .rev()
-            .find_map(|&(formal, actual)| (formal == slot).then_some(actual))
+            .find_map(|(formal, actual)| (*formal == slot).then(|| actual.clone()))
             .unwrap_or(Reference::Slot(slot))
     }
 
     fn capture_reference(&mut self, place: &Expr) -> Exec<Reference> {
         match &place.op {
             Op::Read(i) => Ok(self.reference(*i)),
+            Op::Container(celox_frontend_core::direct::ContainerMethod::Element, layout, args) => {
+                self.capture_cell(place.width, *layout, &args[0], &args[1])
+            }
             Op::Slice(base, _) | Op::Select(base, _) => {
                 let Op::Read(array) = base.op else {
                     return Err(SimulatorErrorCode::InternalError);
@@ -1815,8 +1820,15 @@ impl Eval<'_> {
         self.store_reference(self.reference(i), value)
     }
     fn store_reference(&mut self, reference: Reference, value: SIRValue) {
+        self.write_reference(reference, value, true);
+    }
+
+    fn write_reference(&mut self, reference: Reference, value: SIRValue, notify: bool) {
         let i = match reference {
+            Reference::Slot(i) if !notify => return self.store_signal(self.signals[i], value),
             Reference::Slot(i) => i,
+            Reference::Cell(cell) => return self.write_cell(&cell, value, notify),
+            Reference::Row(row) => return self.write_row(&row, value, notify),
             Reference::Element { array, window } => {
                 if let Some(w) = window {
                     self.apply(Write {
@@ -1837,7 +1849,7 @@ impl Eval<'_> {
                 counter,
             } => {
                 self.store_field(owner, &field, &value);
-                if let Some(i) = counter {
+                if notify && let Some(i) = counter {
                     self.bump_property(i);
                 }
                 return;
@@ -2006,12 +2018,14 @@ impl Eval<'_> {
     }
 
     fn read(&mut self, i: usize) -> SIRValue {
-        self.read_reference(self.reference(i), self.signals[i].width)
+        self.read_reference(&self.reference(i), self.signals[i].width)
     }
-    fn read_reference(&mut self, reference: Reference, width: usize) -> SIRValue {
-        let i = match reference {
+    fn read_reference(&mut self, reference: &Reference, width: usize) -> SIRValue {
+        let i = match *reference {
             Reference::Slot(i) => i,
             Reference::Property { owner, field, .. } => return self.load_field(owner, &field),
+            Reference::Cell(ref cell) => return self.load_field(cell.id, &cell.field),
+            Reference::Row(ref row) => return self.read_row(row),
             Reference::Element { array, window } => {
                 let value = window.map(|_| self.read(array));
                 return Self::selected(value, window, width, self.backend.four_state);

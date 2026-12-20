@@ -53,7 +53,7 @@ impl Eval<'_> {
             return Ok(SIRValue::new(value as u32));
         };
         let dest = self.capture_reference(target)?;
-        let original = self.read_reference(dest, target.width);
+        let original = self.read_reference(&dest, target.width);
         let mut word = known(&original);
         let width = target.width;
         if target.signed && width < 32 && word & (1 << (width - 1)) != 0 {

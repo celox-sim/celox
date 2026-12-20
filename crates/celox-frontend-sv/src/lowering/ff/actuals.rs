@@ -5,7 +5,7 @@ use super::*;
 
 /// A real element is read through a precision-specific decode around its
 /// heap access. Preserve the underlying location for output and inout arguments.
-pub(super) fn element_place(expr: &sv::ir::Expr) -> &sv::ir::Expr {
+pub(in crate::lowering) fn element_place(expr: &sv::ir::Expr) -> &sv::ir::Expr {
     use sv::ir::{Callee, ContainerOp, Expr, ObjectOp, SystemFunction};
     if let Expr::Call {
         callee: Callee::System(SystemFunction::Bitstoreal | SystemFunction::Bitstoshortreal),
