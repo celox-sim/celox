@@ -57,6 +57,10 @@ impl Parser<'_> {
         let Some(name) = self.declaration_name_cursor() else {
             return false;
         };
+        self.instance_arguments_follow(name)
+    }
+
+    fn instance_arguments_follow(&self, name: usize) -> bool {
         let word = |at: usize| {
             self.indices
                 .get(at)
@@ -78,6 +82,69 @@ impl Parser<'_> {
         }
         word(at) == "("
     }
+    /// A checker instantiation and a local variable declaration can start
+    /// with the same two names. Only the former has a port list following
+    /// the instance name and its optional unpacked dimensions (17.3).
+    pub(super) fn procedural_checker_start(&self) -> bool {
+        let scoped = self.nth(1) == "::";
+        let name = if scoped { 3 } else { 1 };
+        if !matches!(self.nth(name + 1), "(" | "[") {
+            return false;
+        }
+        let identifier = |offset: usize| {
+            self.indices.get(self.at + offset).is_some_and(|&index| {
+                let token = self.tokens.at(index);
+                matches!(
+                    token.kind,
+                    TokenKind::Identifier | TokenKind::EscapedIdentifier
+                ) && !self.reserved_identifier(token)
+            })
+        };
+        (identifier(0) || scoped && self.peek() == "$unit")
+            && (!scoped || identifier(2))
+            && identifier(name)
+            && self.instance_arguments_follow(self.at + name)
+    }
+
+    pub(super) fn procedural_checker(&mut self) -> Result<StatementKind> {
+        let start = self.at;
+        if self.eat("$unit") {
+            self.expect("::")?;
+        } else if self.nth(1) == "::" {
+            self.name()?;
+            self.expect("::")?;
+        }
+        self.name()?;
+        self.name()?;
+        let dimensions = self.dimensions()?;
+        self.validate_unpacked_dimensions(&dimensions)?;
+        let connections = self.instance_connections()?;
+        let mut wildcard = false;
+        for connection in connections {
+            if matches!(connection.kind, InstanceConnectionKind::Wildcard) {
+                if wildcard {
+                    return Err(self.error_at(
+                        connection.tokens,
+                        "repeated wildcard checker port connection",
+                    ));
+                }
+                wildcard = true;
+            }
+        }
+        self.expect(";")?;
+        let tokens = self.range(start);
+        // Execution needs a pending procedural assertion queue (17.3).
+        // A static checker expansion would monitor the wrong clock ticks.
+        if !self.syntax_only {
+            return Err(self.unsupported_at(tokens, "procedural checker instantiation"));
+        }
+        Ok(StatementKind::Unconverted {
+            category: "procedural checker instantiation".into(),
+            tokens,
+            items: Vec::new(),
+        })
+    }
+
     pub(super) fn instantiation(&mut self) -> Result<InstantiationId> {
         let start = self.at;
         let name = self.name()?;

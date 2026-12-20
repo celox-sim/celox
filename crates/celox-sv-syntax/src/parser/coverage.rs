@@ -187,19 +187,6 @@ impl Parser<'_> {
         Ok(Some(self.parenthesized_expression()?))
     }
 
-    /// An expression of the covergroup grammar that ends where `operand`
-    /// says (A.2.11).
-    pub(super) fn coverage_expression(
-        &mut self,
-        operand: CoverageOperand,
-        minimum: u8,
-    ) -> Result<ExprId> {
-        let outer = std::mem::replace(&mut self.coverage_operand, operand);
-        let value = self.expression(minimum);
-        self.coverage_operand = outer;
-        value
-    }
-
     /// A `cover_point` (19.5); `start` is where its attributes begin.
     fn coverpoint(&mut self, start: usize, in_element: bool) -> Result<Coverpoint> {
         let (label, data_type) = if self.peek() == "coverpoint" {
@@ -337,7 +324,7 @@ impl Parser<'_> {
             });
         }
         if self.eat("{") {
-            let ranges = self.coverage_ranges(CoverageOperand::None)?;
+            let ranges = self.coverage_ranges(ExpressionContext::None)?;
             self.expect("}")?;
             let with = if self.eat("with") {
                 Some(self.parenthesized_expression()?)
@@ -376,7 +363,7 @@ impl Parser<'_> {
 
     /// A `covergroup_range_list` without its braces; its values end where
     /// `operand` says.
-    fn coverage_ranges(&mut self, operand: CoverageOperand) -> Result<Vec<CoverageRange>> {
+    fn coverage_ranges(&mut self, operand: ExpressionContext) -> Result<Vec<CoverageRange>> {
         let mut ranges = Vec::new();
         loop {
             let start = self.at;
@@ -428,7 +415,7 @@ impl Parser<'_> {
                 self.expect("]")?;
                 kind
             } else {
-                CoverageRangeKind::Value(self.coverage_expression(operand, 0)?)
+                CoverageRangeKind::Value(self.expression_in(operand, 0)?)
             };
             ranges.push(CoverageRange {
                 kind,
@@ -474,7 +461,7 @@ impl Parser<'_> {
         let mut steps = Vec::new();
         loop {
             let step = self.at;
-            let ranges = self.coverage_ranges(CoverageOperand::Transition)?;
+            let ranges = self.coverage_ranges(ExpressionContext::Transition)?;
             let repeat = if self.peek() == "[" {
                 let repeat = self.repetition_range()?;
                 // A `repeat_range` is of covergroup expressions alone
@@ -656,7 +643,7 @@ impl Parser<'_> {
             self.expect(")")?;
             let intersect = if self.eat("intersect") {
                 self.expect("{")?;
-                let ranges = self.coverage_ranges(CoverageOperand::None)?;
+                let ranges = self.coverage_ranges(ExpressionContext::None)?;
                 self.expect("}")?;
                 Some(ranges)
             } else {
@@ -687,7 +674,7 @@ impl Parser<'_> {
         } else {
             // `&&` and `||` join select expressions, so the expression
             // takes the operators that bind tighter.
-            let value = self.coverage_expression(CoverageOperand::Select, 5)?;
+            let value = self.expression_in(ExpressionContext::Select, 5)?;
             let matches = self.select_matches()?;
             SelectKind::Expression { value, matches }
         };

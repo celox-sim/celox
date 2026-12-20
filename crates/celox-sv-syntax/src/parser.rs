@@ -270,7 +270,7 @@ impl Declarations {
             in_pattern_constant: false,
             sequence_depth: 0,
             timing_operand_start: None,
-            coverage_operand: CoverageOperand::None,
+            expression_context: ExpressionContext::None,
             source_items: Vec::new(),
             expressions: Vec::new(),
             types: Vec::new(),
@@ -604,15 +604,18 @@ impl Declarations {
 
 type Result<T> = std::result::Result<T, ParseError>;
 
-/// The covergroup operand an expression is parsed as (IEEE 1800-2023
-/// A.2.11), which decides where the expression ends.
+/// The grammar enclosing an expression can change where it ends and
+/// what kinds of arguments a call can take.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum CoverageOperand {
+enum ExpressionContext {
     /// An ordinary expression.
     None,
     /// A value of a `trans_range_list` (19.5.2): `[*`, `[->` and `[=` after
     /// it begin the repetition, not a select.
     Transition,
+    /// Start of a Boolean sequence term (16.7). Nested instances with
+    /// event arguments must be followed by a sequence method.
+    Sequence(usize),
     /// A leaf of a `select_expression` (19.6.1.2): `with (` after it filters
     /// the selection, unless it follows an array method.
     Select,
@@ -643,7 +646,7 @@ struct Parser<'a> {
     timing_operand_start: Option<usize>,
     /// Where an operand of the covergroup grammar being parsed ends
     /// (A.2.11).
-    coverage_operand: CoverageOperand,
+    expression_context: ExpressionContext,
     source_items: Vec<SourceItem>,
     expressions: Vec<Expr>,
     types: Vec<DataType>,

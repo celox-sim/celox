@@ -156,6 +156,12 @@ impl Parser<'_> {
         Ok(property)
     }
 
+    /// The enclosing assertion, declaration or checker instance consumes
+    /// the delimiter. An ordered checker actual can end at a comma (17.3).
+    fn property_ends_at(&self, offset: usize) -> bool {
+        matches!(self.nth(offset), ")" | "," | ";" | "endproperty")
+    }
+
     /// Count opening parentheses that enclose an implication (16.12).
     /// Parentheses closed before the operator belong to its antecedent,
     /// which can also contain sequence match items.
@@ -182,7 +188,7 @@ impl Parser<'_> {
             }
             at += 1;
         }
-        if implication == Some(groups) && matches!(self.nth(at), ")" | ";" | "endproperty") {
+        if implication == Some(groups) && self.property_ends_at(at) {
             groups
         } else {
             0
@@ -241,7 +247,7 @@ impl Parser<'_> {
             for _ in 0..wrappers {
                 self.expect(")")?;
             }
-            if !matches!(self.peek(), ")" | ";" | "endproperty") {
+            if !self.property_ends_at(0) {
                 return Err(self.unsupported("compound property with a negated operand"));
             }
             operand
@@ -443,7 +449,7 @@ impl Parser<'_> {
     /// An until property ends the property: it is no operand of another
     /// property operator here.
     fn until_ends(&self) -> Result<()> {
-        if matches!(self.peek(), ")" | ";") {
+        if self.property_ends_at(0) {
             return Ok(());
         }
         Err(self.unsupported("until property as an operand of a sequence or property operator"))
@@ -604,21 +610,18 @@ impl Parser<'_> {
             return Ok(group);
         }
         let start = self.at;
-        let (expression, items) = if self.peek() == "(" && self.match_items_follow() {
+        let has_items = self.peek() == "(" && self.match_items_follow();
+        if has_items {
             self.at += 1;
-            let expression = self.expression(0)?;
-            let mut items = Vec::new();
+        }
+        let expression = self.expression_in(ExpressionContext::Sequence(self.at), 0)?;
+        let mut items = Vec::new();
+        if has_items {
             while self.eat(",") {
                 items.push(self.match_item()?);
             }
             self.expect(")")?;
-            (expression, items)
-        } else {
-            (
-                self.coverage_expression(CoverageOperand::Transition, 0)?,
-                Vec::new(),
-            )
-        };
+        }
         Ok(SequenceExpr::Boolean(SequenceBoolean {
             expression,
             items,
@@ -705,29 +708,40 @@ impl Parser<'_> {
         Ok(CycleDelayBound::Expression(id))
     }
 
-    /// Whether the parenthesis at the cursor holds a cycle delay or a
-    /// sequence operator at its own level, as a parenthesized sequence does.
+    /// An end-point test on a sequence instance is a Boolean primary
+    /// (IEEE 1800-2023 16.9.11, 16.13.5, A.8.4).
+    pub(super) fn sequence_method_at(&self, offset: usize) -> bool {
+        self.nth(offset) == "." && matches!(self.nth(offset + 1), "triggered" | "matched")
+    }
+
+    /// Sequence syntax propagates out of nested delimiters, except from
+    /// arguments of a sequence whose end point is tested. For example,
+    /// `(p(posedge clk).triggered) && a` resumes the Boolean expression
+    /// after the group, whereas `(p(posedge clk))` groups a sequence.
     fn group_holds_sequence(&self) -> bool {
-        let mut depth = 0usize;
-        let mut offset = 0;
+        let mut parents = Vec::new();
+        let mut sequence = false;
+        let mut offset = 1; // Past the opening parenthesis.
         loop {
             match self.nth(offset) {
                 "" => return false,
-                "[" if depth > 0 && matches!(self.nth(offset + 1), "*" | "=" | "->") => {
-                    return true;
-                }
-                "(" | "[" | "{" => depth += 1,
-                ")" | "]" | "}" => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return false;
+                word @ ("(" | "[" | "{") => {
+                    if word == "[" && matches!(self.nth(offset + 1), "*" | "=" | "->") {
+                        sequence = true;
                     }
+                    parents.push(std::mem::take(&mut sequence));
                 }
-                // At any depth: a Boolean expression has no sequence
-                // operator or clocking event, also in its own parentheses,
-                // as `((a or b))` or `(@(posedge c) b)`.
-                word if depth >= 1 && (word == "##" || SEQUENCE_WORDS.contains(&word)) => {
-                    return true;
+                word @ (")" | "]" | "}") => {
+                    let Some(parent) = parents.pop() else {
+                        return sequence;
+                    };
+                    sequence = parent
+                        || (sequence && !(word == ")" && self.sequence_method_at(offset + 1)));
+                }
+                word if matches!(word, "##" | "posedge" | "negedge" | "edge")
+                    || SEQUENCE_WORDS.contains(&word) =>
+                {
+                    sequence = true;
                 }
                 _ => {}
             }
