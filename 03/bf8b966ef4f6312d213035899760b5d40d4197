@@ -1,0 +1,1 @@
+Decode four-state indexed fields, defer array ordering operands until sized, order overlapping packed selects, size conditional masks after context propagation, and rank soft preferences by loop iteration.
