@@ -2160,6 +2160,107 @@ mod tests {
     }
 
     #[test]
+    fn nested_foreign_specializations_reach_package_initializers() {
+        // Lowering Wrapper#(Config)::get requests Pool#(Config) after
+        // base may already have been visited for Pool#(bit). Leaf#(Config)
+        // is only named inside that pool's method. Its override belongs
+        // to the dispatcher the initializer calls (8.20, 8.25).
+        let source = "package base;
+                class Root;
+                    virtual function int val(); return 1; endfunction
+                endclass
+                class Leaf #(type T = int) extends Root;
+                    virtual function int val(); return 2; endfunction
+                endclass
+                class Pool #(type T = int) extends Root;
+                    static function int create();
+                        Leaf#(T) item = new;
+                        return item.val();
+                    endfunction
+                endclass
+            endpackage
+            package middle;
+                import base::*;
+                class Wrapper #(type U = int);
+                    static function int get(); return Pool#(U)::create(); endfunction
+                    static int initialized = get();
+                endclass
+                Root r = new;
+                int result = r.val();
+                Pool#(bit) other;
+            endpackage
+            package last;
+                import middle::*;
+                class Config; endclass
+                Wrapper#(Config) obj;
+            endpackage";
+        let path = Path::new("nested-foreign-specializations.sv");
+        let tree = crate::source_tree::parse_source(source, path).unwrap();
+        let packages = Packages::analyze(&[(&tree, path)]).unwrap();
+        let state = packages
+            .state_modules()
+            .find(|m| m.name() == "middle")
+            .unwrap();
+        assert!(
+            state
+                .subroutines()
+                .iter()
+                .any(|s| s.name == "base::Leaf#(T=last::Config)::val")
+        );
+        // Imported bodies can use the qualified names. Each is a
+        // reference to the variable this same state declared.
+        assert!(state.signals().iter().any(|s| {
+            s.name() == "middle::result" && s.package_variable() == Some(("middle", "result"))
+        }));
+        let specialized = packages.specialized_state_modules(&packages.design());
+        let middle = specialized.iter().find(|m| m.name() == "middle").unwrap();
+        assert!(
+            middle
+                .subroutines()
+                .iter()
+                .any(|s| s.name == "base::Pool#(T=last::Config)::create")
+        );
+    }
+
+    #[test]
+    fn foreign_specializations_keep_qualified_constant_initializers() {
+        // A specialization made for client brings labels' own constant
+        // back to the state of labels by its qualified name. A constant
+        // is copied with its initializer (see package_variables).
+        let source = r#"package lib;
+                class Token #(type T = int); endclass
+            endpackage
+            package labels;
+                const string LABEL = "proxy";
+                class Wrapper #(type U = int);
+                    static function string get(); return LABEL; endfunction
+                endclass
+                lib::Token#(bit) other;
+            endpackage
+            package client;
+                labels::Wrapper#(byte) obj;
+            endpackage"#;
+        let path = Path::new("foreign-constant-initializer.sv");
+        let tree = crate::source_tree::parse_source(source, path).unwrap();
+        let packages = Packages::analyze(&[(&tree, path)]).unwrap();
+        let state = packages
+            .state_modules()
+            .find(|m| m.name() == "labels")
+            .unwrap();
+        let name = "labels::LABEL";
+        assert!(state.signals().iter().any(|signal| signal.name() == name));
+        assert!(
+            state
+                .initial_processes()
+                .iter()
+                .flat_map(|p| p.body())
+                .any(|stmt| {
+                    matches!(stmt, crate::ir::Stmt::Assign { lhs, .. } if lhs.name() == name)
+                })
+        );
+    }
+
+    #[test]
     fn imported_specialized_methods_keep_their_static_locals_in_the_owner() {
         let source = "package lib;
                 class Registry #(type T = int);

@@ -47,6 +47,16 @@ impl Module {
         inline_randomizations: &[classes::constraints::InlineRequest],
         view: &scope::ScopeSymbols,
     ) -> Result<(), Unlinkable> {
+        // A later specialization can import a qualified copy of a package
+        // constant. Unlike state aliases, these signals require the original
+        // initializer in declaration order, before the scope's processes.
+        // Let the full analysis construct that order and resolve its calls.
+        if !view.signals.is_empty() {
+            let declared: HashSet<_> = self.signals.iter().map(Signal::name).collect();
+            if view.signals.iter().any(|s| !declared.contains(s.name())) {
+                return Err(Unlinkable("additional imported constants"));
+            }
+        }
         let (own_locals, own_subroutines) = self.imported_from;
         self.locals.truncate(own_locals);
         self.subroutines.truncate(own_subroutines);
@@ -60,7 +70,7 @@ impl Module {
         )?;
         self.imported_from.1 = self.subroutines.len();
         self.link_imported(view)?;
-        self.link_state_signals(session, tree, view);
+        self.link_state_signals(session, view);
         for import in &view.dpi_imports {
             if !self
                 .dpi_imports
@@ -621,20 +631,11 @@ impl Module {
         calls
     }
 
-    /// Declare the variables of other packages that `view` has and the
-    /// module does not (see `ScopeElaboration::ports_and_signals`).
-    fn link_state_signals(
-        &mut self,
-        session: &mut Session,
-        tree: &AnalysisContext<'_>,
-        view: &scope::ScopeSymbols,
-    ) {
-        let own_package = match tree.root_unit() {
-            Ok(unit) if unit.kind == celox_sv_syntax::UnitKind::Package => {
-                Some(instances::normalize_identifier(&unit.name.spelling))
-            }
-            _ => None,
-        };
+    /// As in `ScopeElaboration::ports_and_signals`, keep each imported
+    /// state name not already declared. A method of a foreign class can
+    /// refer to a local package variable by its qualified name. That name
+    /// is a reference back to the existing storage (`Signal::package_variable`).
+    fn link_state_signals(&mut self, session: &mut Session, view: &scope::ScopeSymbols) {
         let known: HashSet<String> = self
             .signals
             .iter()
@@ -644,14 +645,6 @@ impl Module {
             .state_signals
             .iter()
             .filter(|signal| !known.contains(&signal.name))
-            .filter(|signal| {
-                own_package.as_ref().is_none_or(|own| {
-                    signal
-                        .package_variable
-                        .as_ref()
-                        .is_none_or(|(package, _)| package != own)
-                })
-            })
             .cloned()
             .collect();
         let specialized = virtual_interfaces::specialization_signals(session, added.iter())

@@ -8434,3 +8434,40 @@ endmodule
   (top Top) (run_until 0)
   (assert_eq count 6) (assert_eq saved 6) (assert_eq row_values 55)
   (assert_eq bounds 33) (assert_eq skipped 321) (assert_eq equal_after_write 1))
+
+(case nested_package_specialization_storage
+  (source "nested_package_specialization_storage.sv" #"
+package base;
+    const int OFFSET = 10;
+    class Pool #(type T = int);
+        static int count;
+        static function int next();
+            count++;
+            return count + OFFSET;
+        endfunction
+    endclass
+endpackage
+package middle;
+    import base::*;
+    class Wrapper #(type U = int);
+        static function int get(); return Pool#(U)::next(); endfunction
+    endclass
+    Pool#(bit) other;
+endpackage
+package last;
+    import middle::*;
+    class Config; endclass
+    Wrapper#(Config) obj;
+endpackage
+module Top(output int first, other_count, second);
+    import middle::*;
+    import last::*;
+    initial begin
+        first = Wrapper#(Config)::get();
+        other_count = base::Pool#(bit)::next();
+        second = Wrapper#(Config)::get();
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq first 11) (assert_eq other_count 11) (assert_eq second 12))
