@@ -83,6 +83,40 @@ pub(super) fn literal_case<'a>(
     Some(default.unwrap_or_default())
 }
 
+/// An exact case has no unmatched path when constant labels cover
+/// every (value, mask) pair of the selector. Require the comparison
+/// width for each literal so extension cannot merge distinct labels.
+pub(super) fn covers_four_state_domain(items: &[sv::ir::CaseItem], width: usize) -> bool {
+    let Some(count) = u32::try_from(width)
+        .ok()
+        .and_then(|n| 4usize.checked_pow(n))
+    else {
+        return false;
+    };
+    if width == 0 || count > items.iter().map(|item| item.labels.len()).sum::<usize>() {
+        return false;
+    }
+    let mut labels = HashSet::default();
+    for label in items.iter().flat_map(|item| &item.labels) {
+        let sv::ir::CaseLabel::Value(value @ sv::ir::Expr::Literal(text)) = label else {
+            return false;
+        };
+        if unbased_fill_literal(text).is_none()
+            && sv::typecheck::integral_literal_type_metadata(text).is_none_or(|(w, _)| w != width)
+        {
+            return false;
+        }
+        let Some(literal) = value
+            .to_const()
+            .and_then(|expr| sv::typecheck::eval_integral_in_context(&expr, width, false))
+        else {
+            return false;
+        };
+        labels.insert((literal.value, literal.mask));
+    }
+    labels.len() == count
+}
+
 /// Upper bound on the iterations unrolled for one process, matching the
 /// generate-loop bound of the analyzer.
 pub(super) const MAX_UNROLLED_ITERATIONS: usize = 10_000;

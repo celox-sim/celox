@@ -610,9 +610,18 @@ impl Ff<'_, '_> {
         {
             return Err(unsupported("casez or casex on a real value"));
         }
+        let exhaustive = default.is_none()
+            && kind == sv::ir::CaseKind::Exact
+            && self.m.four_state
+            && self.m.expr_float_precision(&selector).is_none()
+            && !self.m.expr_is_string(&selector)
+            && self
+                .m
+                .comparison_width(&selector, &selector)
+                .is_some_and(|width| procedural::covers_four_state_domain(items, width));
         let join = self.b.new_block();
         let mut any_falls = false;
-        for item in items {
+        for (index, item) in items.iter().enumerate() {
             let mut terms = Vec::new();
             for label in &item.labels {
                 terms.push(match (kind, label) {
@@ -659,7 +668,13 @@ impl Ff<'_, '_> {
             // evaluated. Keep their continuation entries even if the
             // scheduled expression folds. The branch itself still folds
             // during ordinary optimization.
-            match constant.filter(|_| !self.sites.locations.enabled()) {
+            // A final exhaustive arm is unconditional even with staged
+            // locations. There is no default or later arm to skip.
+            let guaranteed = exhaustive && index + 1 == items.len();
+            match constant
+                .filter(|_| !self.sites.locations.enabled())
+                .or(guaranteed.then_some(true))
+            {
                 Some(false) => continue,
                 Some(true) => {
                     let falls = self.exec_block(&item.body)?;

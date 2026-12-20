@@ -3,7 +3,7 @@
 
 use super::{BigUint, Expr, HashMap, Op, Stmt};
 
-fn written_bits(offset: &Expr, width: usize, total: usize) -> Option<BigUint> {
+pub(super) fn written_bits(offset: &Expr, width: usize, total: usize) -> Option<BigUint> {
     let ones = |n| (BigUint::from(1u8) << n) - 1u8;
     if let Op::ElementOffset(_, stride, lane) = offset.op {
         if width == stride

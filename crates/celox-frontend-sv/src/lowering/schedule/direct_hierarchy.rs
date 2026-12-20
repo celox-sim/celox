@@ -11,6 +11,7 @@ pub(super) struct Hierarchy<'a> {
     pub resolved: &'a HashMap<ModuleId, sv::Ir>,
     pub references: &'a HashMap<ModuleId, Vec<hierarchy::HierarchicalReference>>,
     pub foreign_writes: &'a HashMap<ModuleId, HashMap<String, hierarchy::ForeignWrites>>,
+    pub alias_partitions: &'a HashMap<ModuleId, Vec<ref_ports::AliasPartition>>,
     pub virtual_references: &'a HashMap<ModuleId, Vec<hierarchy::HierarchicalReference>>,
     pub virtual_instances: Option<&'a virtual_interfaces::Instances>,
     pub site_homes: &'a celox_design::SiteHomes,
@@ -362,6 +363,7 @@ impl Hierarchy<'_> {
                     ..Default::default()
                 },
                 &HashMap::default(),
+                &[],
                 keys,
                 false,
                 None,
@@ -740,6 +742,7 @@ impl Hierarchy<'_> {
                 ..Default::default()
             },
             self.foreign_writes.get(&id).unwrap_or(&HashMap::default()),
+            self.alias_partitions.get(&id).map_or(&[], Vec::as_slice),
             keys,
             dump_ports,
             resolved,
