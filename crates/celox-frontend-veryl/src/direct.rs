@@ -141,6 +141,12 @@ pub fn interpret_testbench(
     };
     let result = interpret_inner(ir, top, config, false, &mut diagnostics)?;
     *instances = diagnostics.instances.unwrap();
+    // Child IDs index the plan in declaration order, before the scheduler
+    // groups the ports of repeated generate instances by name.
+    for (entry, child) in instances[1..].iter_mut().zip(&result.0.instances) {
+        entry.path = crate::InstancePath(child.path.clone());
+        entry.indexed = child.indexed;
+    }
     Ok(result)
 }
 
@@ -413,6 +419,8 @@ fn lower_module(
     let instance = diagnostics.instances.as_mut().map(|instances| {
         let id = instances.len();
         instances.push(InstanceBindings {
+            path: crate::InstancePath(Vec::new()),
+            indexed: false,
             declarations: ids
                 .iter()
                 .map(|(&id, &slot)| (id, plan.variables[slot].id))

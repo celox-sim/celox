@@ -24,23 +24,38 @@ impl BoundHierarchy {
         if children.len() != plan.instances.len() {
             return None;
         }
+        let root = (root.0, root.1, InstancePath(Vec::new()), false);
+        let children = children
+            .iter()
+            .zip(&plan.instances)
+            .map(|(&(id, module), child)| {
+                (id, module, InstancePath(child.path.clone()), child.indexed)
+            });
+        Self::from_instances(std::iter::once(root).chain(children), packages)
+    }
+
+    /// Bind each specialized module to the instance assigned by elaboration.
+    /// The order in which the compiler visits the modules is immaterial.
+    pub fn from_instances(
+        instances: impl IntoIterator<Item = (InstanceId, ModuleId, InstancePath, bool)>,
+        packages: &[(ModuleId, InstanceId)],
+    ) -> Option<Self> {
         let mut expanded = HashMap::default();
         let mut indexed_instances = HashSet::default();
-        expanded.insert(InstancePath(Vec::new()), root.0);
-        for (&(id, _), child) in children.iter().zip(&plan.instances) {
-            if expanded
-                .insert(InstancePath(child.path.clone()), id)
-                .is_some()
+        let mut instance_modules = HashMap::default();
+        for (id, module, path, indexed) in instances {
+            if expanded.insert(path, id).is_some() || instance_modules.insert(id, module).is_some()
             {
                 return None;
             }
-            if child.indexed {
+            if indexed {
                 indexed_instances.insert(id);
             }
         }
-        let instance_modules: HashMap<_, _> = instances.iter().copied().collect();
-        if instance_modules.len() != instances.len()
-            || instances.iter().any(|(id, _)| id.0 >= instances.len())
+        if expanded.get(&InstancePath(Vec::new())) != Some(&InstanceId(0))
+            || instance_modules
+                .keys()
+                .any(|id| id.0 >= instance_modules.len())
             || packages
                 .iter()
                 .any(|(module, id)| instance_modules.get(id) != Some(module))

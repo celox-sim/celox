@@ -44,7 +44,7 @@ pub use interface_captures::lower_interface_captures;
 pub use lowering::types::{resolve_dims, resolve_total_width};
 pub use module::external_port_formal_names;
 pub use portability_check::{check_array_literal_side_effects, check_function_output_aliases};
-pub use schedule::schedule_symbolic_rtl;
+pub use schedule::{schedule_symbolic_rtl, schedule_with_hierarchy};
 pub use source::{
     AbsoluteAddr, ModuleInitialMemoryValue, RegionedAbsoluteAddr, RegionedVarAddr,
     VerylComponentBinding, VerylComponentConnectionBinding, VerylComponentEventBinding,
