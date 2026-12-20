@@ -955,6 +955,37 @@ fn strength_format_monitors_resolved_strength_ranges() {
     );
 }
 
+#[test]
+fn switch_supply_terminals_can_control_their_own_network() {
+    let source = r#"`timescale 1ns/1ns
+      module Top;
+        supply0 gnd;
+        supply1 vdd;
+        wire a, b;
+        tranif1 (gnd, a, vdd);
+        tranif1 (a, b, vdd);
+        tranif1 (b, vdd, gnd);
+        initial #1 $display("%b %v %v %v %v", {a,b}, gnd, vdd, a, b);
+      endmodule"#;
+    for state in [false, true] {
+        assert_eq!(display(source, state), ["00 Su0 Su1 St0 St0"]);
+    }
+}
+
+#[test]
+fn switch_supply_terminals_still_resolve_other_local_drivers() {
+    let source = r#"`timescale 1ns/1ns
+      module Top;
+        supply1 vdd;
+        wire a;
+        assign (supply0, supply1) vdd = 1'b0;
+        assign a = 1'b1;
+        tranif1 (a, vdd, 1'b1);
+        initial #1 $display("%b %v", vdd, vdd);
+      endmodule"#;
+    assert_eq!(display(source, true), ["x SuX"]);
+}
+
 /// A non-resistive switch reduces supply to strong. Resistive switches
 /// attenuate the incoming drive, also when the enable is uncertain.
 #[test]

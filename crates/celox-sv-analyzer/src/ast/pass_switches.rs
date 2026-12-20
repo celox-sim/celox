@@ -427,6 +427,7 @@ pub(super) fn lower(
     let mut ids = HashMap::default();
     let mut terminals = Vec::new();
     let mut names = HashSet::default();
+    let mut supplies = HashSet::default();
     let mut edges = Vec::new();
     let mut circuit = Circuit {
         signals,
@@ -441,6 +442,11 @@ pub(super) fn lower(
                 let name = &terminal.name;
                 let port = ports.iter().find(|p| p.name() == name);
                 let signal = circuit.signals.iter().find(|s| s.name() == name);
+                if port.is_none()
+                    && signal.is_some_and(|s| matches!(s.net_drive(), NetDrive::Supply(_)))
+                {
+                    supplies.insert(name.clone());
+                }
                 if signal.is_some_and(|s| s.net_drive() == NetDrive::Charge) {
                     return Err(unsupported(
                         "trireg charge sharing through a bidirectional switch",
@@ -673,7 +679,17 @@ pub(super) fn lower(
                 values.push(value);
             }
         }
-        for (&node, mut results) in nodes.iter().zip(outcomes) {
+        for ((&node, mut results), local) in nodes.iter().zip(outcomes).zip(locals) {
+            // A local supply's implicit driver cannot be overridden through
+            // a switch (28.13–28.15). Resolve all its direct drivers but do
+            // not feed the enables back into a rail that may control them.
+            if supplies.contains(&terminals[node].name)
+                && let Some(range) = local
+            {
+                let value = decode(circuit.capture(&terminals[node], range));
+                circuit.drive(terminals[node].lvalue(), value, None);
+                continue;
+            }
             // For X/Z enables, merge the on and off solutions (4.9.5).
             for control in &controls {
                 results = results
