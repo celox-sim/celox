@@ -175,7 +175,9 @@ pub(super) fn bind(
         for (i, name) in source.into_iter().flat_map(|f| &f.locals) {
             design.name_frame_slot(addresses[*i], name.clone());
         }
-        let mut requests = source.into_iter().flat_map(|f| &f.requests);
+        let mut requests = source.into_iter().flat_map(|f| &f.requests).filter(|site| {
+            !(site.kind == celox_design::HostRequestKind::Sdf && site.operation == 1)
+        });
         for action in &p.actions {
             match action {
                 Action::Probe(i, _) => {
@@ -233,6 +235,7 @@ pub(super) fn bind(
                     let (arg_name, result_name) = match request.kind {
                         HostRequestKind::Format => ("format_arg", "format"),
                         HostRequestKind::Scan => ("scan_input", "scan_count"),
+                        HostRequestKind::Sdf => ("file_arg", "file_result"),
                         HostRequestKind::FileIo => (
                             "file_arg",
                             if request.operation == 0 {

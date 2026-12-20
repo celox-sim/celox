@@ -448,12 +448,6 @@ mod tests {
                 "if (en) (a=>y)=2; if (en) (en=>y)=2;",
                 "inputs outside its declared paths",
             ),
-            ("assign y=a|b;", "(a=>y)=2; (b=>y)=3;", "unequal delays"),
-            (
-                "assign y=a|b;",
-                "if (b) (a=>y)=2; (b=>y)=2;",
-                "conditional module paths from multiple sources",
-            ),
             (
                 "assign y=a;",
                 "if (a+b) (a=>y)=2;",
@@ -502,11 +496,8 @@ mod tests {
             );
         }
         analyze("(a,b *> y,z)=2; (b=>z)=3;").unwrap();
-        let err = analyze("(a,b *> y,z)=2; (b=>z)=1;").unwrap_err();
-        assert!(
-            matches!(err.source_error(), AnalyzerError::Unsupported(reason) if reason.contains("unequal delays")),
-            "{err}"
-        );
+        analyze("(a,b *> y,z)=2; (b=>z)=1;").unwrap();
+        analyze("if (b) (a=>y)=2; (b=>y)=2;").unwrap();
     }
 
     #[test]
@@ -529,7 +520,7 @@ mod tests {
     }
 
     #[test]
-    fn conditional_module_paths_require_matching_choices_for_every_source() {
+    fn conditional_module_paths_allow_distinct_choices_per_source() {
         for paths in [
             "if (en) (a=>y)=2; if (~en) (b=>y)=2;",
             "if (en) (a=>y)=(2,3); if (en) (b=>y)=(2,4);",
@@ -541,11 +532,7 @@ mod tests {
                 "module M(input wire a,b,en, output wire y); assign y=a^b;
                  specify {paths} endspecify endmodule"
             );
-            let err = crate::analyze_source(&code, Path::new("paths.sv")).unwrap_err();
-            assert!(
-                matches!(&err, AnalyzerError::Unsupported(text) if text.contains("different guards or delays")),
-                "{paths} {err}"
-            );
+            crate::analyze_source(&code, Path::new("paths.sv")).unwrap();
         }
     }
 

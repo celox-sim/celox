@@ -156,6 +156,8 @@ mod ref_ports;
 mod review_regressions;
 #[path = "frontends/systemverilog/scan.rs"]
 mod scan;
+#[path = "frontends/systemverilog/sdf.rs"]
+mod sdf;
 #[path = "frontends/systemverilog/streaming.rs"]
 mod streaming;
 #[path = "frontends/systemverilog/string.rs"]

@@ -4,6 +4,48 @@
 use super::*;
 
 impl Ff<'_, '_> {
+    fn sdf_task(
+        &mut self,
+        task: sv::ir::SystemTask,
+        args: &[sv::ir::SystemTaskArg<sv::ir::Expr>],
+    ) -> Result<(), sv::AnalyzerError> {
+        use celox_design::{HostRequestKind, HostRequestSite, SiteProcess};
+        if !self.can_request() {
+            return Err(unsupported("SDF annotation outside a scheduled process"));
+        }
+        let (first, strings) = sdf_arguments(args).ok_or_else(|| unsupported("SDF arguments"))?;
+        if task == sv::ir::SystemTask::SdfPath {
+            let sv::ir::SystemTaskArg::Expr(sv::ir::Expr::Ident(name)) = first else {
+                return Err(unsupported("SDF path delay table"));
+            };
+            let id = self
+                .m
+                .id(name)
+                .ok_or_else(|| unsupported("SDF path delay table"))?;
+            let site = sdf_path_site(self.sites.process, id, self.m.var(id).width, strings);
+            self.sites.host_request.push(site);
+            return Ok(());
+        }
+        let file = self.file_io_arg(first)?;
+        let site = self
+            .sites
+            .host_request
+            .iter()
+            .filter(|site| site.kind == HostRequestKind::Sdf)
+            .count() as u32;
+        self.sites.host_request.push(HostRequestSite {
+            process: SiteProcess::own(self.sites.process),
+            kind: HostRequestKind::Sdf,
+            operation: 0,
+            args: vec![file],
+            results: Vec::new(),
+            strings,
+            scope: None,
+            home: self.m.site_home.clone(),
+        });
+        self.request_host(HostRequestKind::Sdf, site)
+    }
+
     pub(super) fn vcd_task(
         &mut self,
         operation: sv::ir::VcdTask,
@@ -350,6 +392,13 @@ impl Ff<'_, '_> {
         }
         if let sv::ir::SystemTask::Vcd(operation) = task {
             self.vcd_task(operation, args)?;
+            return Ok(true);
+        }
+        if matches!(
+            task,
+            sv::ir::SystemTask::SdfAnnotate | sv::ir::SystemTask::SdfPath
+        ) {
+            self.sdf_task(task, args)?;
             return Ok(true);
         }
         if matches!(

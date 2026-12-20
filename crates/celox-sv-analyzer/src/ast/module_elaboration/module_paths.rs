@@ -1,11 +1,9 @@
 //! Scalar simple module paths driven directly by one combinational assignment.
-//! With an immediate combinational driver whose inputs all have the same
-//! path delay to the output, every active path selects that delay (30.5.3).
-//! Default error/reject limits then give the scalar driver full inertial
-//! behavior (30.7). Other sources or distributed delays break this equivalence.
+//! Each input can have its own delay. With default error/reject limits
+//! these drivers have full inertial behavior (30.7).
 use super::*;
 use celox_sv_syntax::{DimensionKind, ExprKind, ModulePathCondition};
-use continuous_delays::{PathChoices, PathDelay};
+use continuous_delays::{PathChoices, PathDelay, Paths};
 use std::collections::{BTreeMap, BTreeSet};
 
 struct PathGroup<'a> {
@@ -31,7 +29,7 @@ pub(super) fn collect(
     initial: &[InitialProcess],
     ff: &[FfProcess],
     processes: &[CombProcess],
-) -> Converted<HashMap<usize, PathChoices>> {
+) -> Converted<HashMap<usize, Paths>> {
     if !validation::Facts::has_specify_blocks(tree) {
         return Ok(HashMap::default());
     }
@@ -39,6 +37,7 @@ pub(super) fn collect(
     let mut groups = Vec::new();
     let mut outputs: BTreeMap<&str, BTreeSet<usize>> = BTreeMap::new();
     let mut guard_signals = None;
+    let mut sdf_scale = None;
     let mut pending = tree.body_membership()?;
     while let Some(id) = pending.pop() {
         let block = match &native.body_item(id).kind {
@@ -51,6 +50,13 @@ pub(super) fn collect(
         };
         let block_paths = parameters::specify_block_paths(block, tree, session, dimensions)?;
         for (path, ticks) in block_paths.paths {
+            if session.annotates_paths && sdf_scale.is_none() {
+                let at = path.delays[0];
+                let tick_fs = 10u64.pow((15 + timescales::tick_exponent(at, tree)?) as u32);
+                let precision_fs = tick_fs * timescales::precision_divisor(at, tree)?
+                    / timescales::precision_steps_per_tick(at, tree)?;
+                sdf_scale = Some((precision_fs, tick_fs));
+            }
             let sources = path
                 .sources
                 .iter()
@@ -92,37 +98,11 @@ pub(super) fn collect(
             }
         }
         let sources: HashSet<_> = paths.keys().copied().collect();
-        let mut paths = paths
+        let paths = paths
             .into_iter()
-            .map(|(source, groups)| choices(source, destination, groups));
-        let ticks = paths.next().expect("at least one declared path")?;
-        // The most recent source, or any tie between sources, selects
-        // the same delay if every source has the same choices (30.5.3).
-        // Guards are unique per source above, and their order is immaterial.
-        for other in paths {
-            let other = other?;
-            if ticks.conditions.is_empty() && other.conditions.is_empty() {
-                // Without conditions, ifnone is unconditional (30.4.4.4).
-                if ticks.unconditional.as_ref().or(ticks.ifnone.as_ref())
-                    != other.unconditional.as_ref().or(other.ifnone.as_ref())
-                {
-                    return Err(unsupported(
-                        "module paths with unequal delays to the same output",
-                    ));
-                }
-            } else if ticks.unconditional != other.unconditional
-                || ticks.ifnone != other.ifnone
-                || ticks.conditions.len() != other.conditions.len()
-                || !ticks
-                    .conditions
-                    .iter()
-                    .all(|pair| other.conditions.contains(pair))
-            {
-                return Err(unsupported(
-                    "conditional module paths from multiple sources with different guards or delays",
-                ));
-            }
-        }
+            .map(|(source, groups)| Ok((source.to_owned(), choices(source, destination, groups)?)))
+            .collect::<Converted<Vec<_>>>()?;
+        let ticks = Paths::new(paths, destination, sdf_scale);
         let mut drivers = processes.iter().enumerate().filter(|(_, process)| {
             process
                 .assignments
