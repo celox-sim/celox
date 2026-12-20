@@ -1,4 +1,4 @@
-//! Reorder the live functions of a projected circuit between propagation
+//! Reorder the live functions between gate evaluations or propagation
 //! rounds. Swapping two adjacent levels changes only those two layers.
 use super::*;
 
@@ -177,12 +177,12 @@ impl Layers {
     }
 }
 
-// Call after collecting exactly these roots. Only projected levels
-// occur in the live nodes. Hidden bits have no decision nodes here.
-pub(super) fn reorder(
+// Call after collecting exactly these roots. The labels track the original
+// variables as their levels move.
+pub(super) fn reorder<T: Copy>(
     builder: &mut Builder,
     roots: &mut [Option<usize>],
-    order: &mut [usize],
+    order: &mut [T],
     b: &mut Budget,
 ) -> Res<()> {
     b.tick((roots.len() + builder.nodes.len() + order.len()) as u64)?;
