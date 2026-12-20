@@ -52,63 +52,85 @@ impl BodyBuilder<'_, '_, '_> {
                     .map(|name| instances::normalize_identifier(&name.spelling))
             })
             .collect();
-        let fixed = container.as_ref().and_then(|ty| ty.fixed_type());
-        if let Some(container) = container.filter(|ty| ty.fixed.is_none()) {
+        if let Some(container) = &container
+            && (container.fixed.is_none() || container.mixed_dimensions())
+        {
             // A fixed suffix iterates its declared bounds, even when the
             // dynamic outer array is empty or its loop variable is omitted
             // (IEEE 1800-2023 12.7.3).
-            let mut dynamic = Vec::new();
+            let mut levels = Vec::new();
             let mut fixed_loops = None;
-            let mut next = Some(container);
+            let mut ty = container.as_ref();
             let count = variables
                 .iter()
                 .rposition(Option::is_some)
                 .map_or(0, |last| last + 1);
             for (position, variable) in variables[..count].iter().enumerate() {
-                let ty = next
-                    .take()
-                    .ok_or_else(|| unsupported("foreach index beyond the container dimensions"))?;
-                if let Some(fixed) = ty.fixed_type() {
-                    fixed_loops = Some((fixed, &variables[position..count]));
+                levels.push((ty, variable));
+                if position + 1 == count {
                     break;
                 }
-                next = ty.element.container().cloned();
-                dynamic.push((ty, variable));
+                if let Some(inner) = ty.element.container() {
+                    ty = inner;
+                } else if matches!(
+                    ty.element.kind(),
+                    TypeKind::Bit | TypeKind::Logic | TypeKind::Reg | TypeKind::Implicit
+                ) && ty.element.keyword.get().is_none()
+                {
+                    // Only declared packed dimensions contribute indices.
+                    // Neither a heap handle nor a predefined integer is
+                    // a packed array (IEEE 1800-2023 7.4.1).
+                    fixed_loops = Some((&ty.element, &variables[position + 1..count]));
+                    break;
+                } else {
+                    return Err(unsupported("foreach index beyond the container dimensions"));
+                }
             }
-            // An unnamed dynamic index is only needed to reach a later
-            // named dynamic dimension whose bounds depend on its parent.
-            while dynamic.last().is_some_and(|(_, name)| name.is_none()) {
-                dynamic.pop();
-            }
+            // Omitted indices are only needed to reach a later dynamic
+            // dimension whose bounds depend on its parent.
+            let last_dynamic = levels
+                .iter()
+                .rposition(|(ty, name)| ty.fixed.is_none() && name.is_some());
             let mut array = self.native_value(header.array)?;
             let mut loops = Vec::new();
-            for (container, variable) in dynamic {
-                if let Some(ForeachLoop::Container { layout, index, .. }) = loops.last() {
-                    array = containers::call(
-                        ContainerOp::Get,
-                        layout.clone(),
-                        vec![array, Expr::Ident(index.clone())],
-                    );
+            for (depth, (container, variable)) in levels.into_iter().enumerate() {
+                let select_child = last_dynamic.is_some_and(|last| depth < last);
+                if variable.is_none() && !select_child {
+                    continue;
                 }
                 if container.layout.kind.wildcard_index() {
                     return Err(unsupported(
                         "foreach on a wildcard associative array index (IEEE 1800-2023 7.8.1)",
                     ));
                 }
-                let (index_type, status) = self.container_index_type(&container);
+                let (index_type, status) = match container.fixed {
+                    Some((left, right)) => (loops::foreach_index_type(left, right), None),
+                    None => self.container_index_type(container),
+                };
                 let index = self.declare(
                     variable.as_deref().unwrap_or("$celox_foreach_index"),
                     index_type,
                 );
-                loops.push(ForeachLoop::Container {
-                    array: array.clone(),
-                    index,
-                    layout: container.layout.clone(),
-                    status,
+                loops.push(match container.fixed {
+                    Some((left, right)) => ForeachLoop::Static(index.clone(), left, right),
+                    None => ForeachLoop::Container {
+                        array: array.clone(),
+                        index: index.clone(),
+                        layout: container.layout.clone(),
+                        status,
+                    },
                 });
+                if select_child {
+                    let position = containers::fixed_position(container, Expr::Ident(index))?;
+                    array = containers::call(
+                        ContainerOp::Get,
+                        container.layout.clone(),
+                        vec![array, position],
+                    );
+                }
             }
             if let Some((fixed, variables)) = fixed_loops {
-                loops.extend(self.foreach_bound_indices(&dimensions_from_type(&fixed), variables)?);
+                loops.extend(self.foreach_bound_indices(&dimensions_from_type(fixed), variables)?);
             }
             return Ok(loops);
         }
@@ -138,8 +160,8 @@ impl BodyBuilder<'_, '_, '_> {
             );
             return Ok(vec![ForeachLoop::String { array, index }]);
         }
-        let dimensions = if let Some(ty) = &fixed {
-            dimensions_from_type(ty)
+        let dimensions = if let Some(ty) = container.and_then(|ty| ty.fixed_type()) {
+            dimensions_from_type(&ty)
         } else if let Some((property, _)) = expression_binding::object_property(
             &self.tree,
             self.session,
