@@ -1,7 +1,6 @@
 use super::*;
 
 sv_backends! {
-    @direct
     fn readmem_matches_wide_and_four_state_enum_members(sim) {
         @setup {
             let dir = tempfile::tempdir().unwrap();

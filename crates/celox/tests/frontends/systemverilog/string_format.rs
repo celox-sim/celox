@@ -59,7 +59,6 @@ fn string_parameter_methods_require_a_string_and_cannot_modify_a_constant() {
 }
 
 sv_backends! {
-    @direct
     fn string_parameter_methods_use_the_instance_value(sim) {
         @setup {
             let source = r#"

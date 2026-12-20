@@ -1,7 +1,6 @@
 use super::*;
 
 sv_backends! {
-    @direct
     fn fgets_line_boundaries_eof_and_aliases(sim) {
         @setup {
             let directory=tempfile::tempdir().unwrap();

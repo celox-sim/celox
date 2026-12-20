@@ -4,7 +4,6 @@ use celox::Simulation;
 use std::path::Path;
 
 sv_backends! {
-    @direct
     fn parent_force_reaches_a_driven_inout_and_its_delayed_readback(sim) {
         @setup {
             let source = r#"

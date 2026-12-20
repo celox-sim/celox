@@ -941,7 +941,6 @@ module top;
 endmodule"#;
 
 sv_backends! {
-    @direct
     fn procedural_force_at_publication(sim) {
         @setup {}
         @build simulation(PUBLICATION, false);

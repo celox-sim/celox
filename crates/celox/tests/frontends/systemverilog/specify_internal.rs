@@ -4,7 +4,6 @@ use celox::Simulation;
 use std::path::Path;
 
 sv_backends! {
-    @direct
     fn gate_chain_uses_the_changing_input_delay_once(sim) {
         @setup {
             let source = r#"

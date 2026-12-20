@@ -683,7 +683,6 @@ endmodule
 }
 
 sv_backends! {
-    @direct (interpreter_ff)
     /// The commonest way to sample: from clocked logic, here under the
     /// untimed `Simulator`, which constructs the covergroup in the clocked
     /// procedure. Each tick samples once, at every optimization level.
@@ -4801,7 +4800,6 @@ endmodule
 }
 
 sv_backends! {
-    @direct (interpreter_options)
     /// 19.7: the options of an instance and of its items assigned after
     /// the instance was constructed change its coverage from then on:
     /// `at_least` of the covergroup is that of every item that does not
@@ -6159,7 +6157,6 @@ endmodule
 }
 
 sv_backends! {
-    @direct (interpreter_clocking)
     /// IEEE 1800-2023 19.3 samples "the instant the clocking event takes
     /// place, as if the process triggering the event were to call the
     /// built-in sample() method". The sampler of a declaration is a process
@@ -6307,7 +6304,6 @@ endmodule
 }
 
 sv_backends! {
-    @direct (interpreter_host)
     /// The third difference from 19.3 from the host: a rising edge of an
     /// input that the host makes before the first `run_until`, before the
     /// sampler first waits, is missed; the later ones are samples.
@@ -6485,7 +6481,6 @@ sv_backends! {
 }
 
 sv_backends! {
-    @direct (interpreter_nba)
     /// A change event (`@(div)`), `edge`, an `or` list of edges, a named
     /// event triggered at an edge and a clock read through a virtual
     /// interface are waited for by a process,
@@ -7300,7 +7295,6 @@ endmodule
 }
 
 sv_backends! {
-    @direct (interpreter_lists)
     /// The instances that procedures construct are held by lists of the
     /// module instance: two instances of a module each sample theirs at
     /// their own clock, a type of a generate block samples at its event,
@@ -7964,7 +7958,6 @@ fn monitor_bins() -> Vec<(u64, Vec<String>)> {
 }
 
 sv_backends! {
-    @direct (interpreter_interfaces)
     /// 19.3: a covergroup declared in an interface is a type of the
     /// interface. Each instance of the interface constructs its own
     /// instances in its `initial`, and samples them in the action of its

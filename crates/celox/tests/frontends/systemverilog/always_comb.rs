@@ -77,7 +77,6 @@ sv_backends! {
 }
 
 sv_backends! {
-    @direct
     fn initial_host_input_wakes_a_wildcard_once_across_restore(sim) {
         @setup {
             let source = r#"module Top(input logic [72:0] data, output logic ran, high);

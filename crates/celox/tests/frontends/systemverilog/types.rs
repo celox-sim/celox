@@ -8,7 +8,6 @@ use super::*;
 // 4-state base's 'x for a value that is no member (IEEE 1800-2023 6.19.5.3,
 // 6.19.5.4, Table 6-7).
 sv_backends! {
-    @direct
     fn enum_methods_of_any_enum_expression(sim) {
         @setup {
             let source = r#"
