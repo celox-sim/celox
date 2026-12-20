@@ -45,7 +45,8 @@ test("each upstream sample uses pinned inputs, the UVM library and a full four-s
     assert.deepEqual(args.slice(0, 5), ["--mode", "simulation", "--state-mode", "4state", "--single-unit"]);
     assert.ok(!args.includes("--max-time"));
     assert.equal(args[args.indexOf("--") + 1], join(root, "uvm", "src", "uvm_pkg.sv"));
-    if (sample.plusarg) assert.equal(args[args.indexOf("--simvariant") + 1], sample.plusarg);
+    assert.ok(!args.includes("--simvariant"));
+    assert.deepEqual(args.flatMap((arg, i) => arg === "--plusarg" ? [args[i + 1]] : []), sample.plusargs ?? []);
     if (sample.monitor) {
       assert.ok(sample.completion);
       assert.equal(args.at(-1), resolve("conformance/upstream-uvm", sample.monitor));
@@ -55,6 +56,16 @@ test("each upstream sample uses pinned inputs, the UVM library and a full four-s
       assert.throws(() => verify(sample, log(sample).replace(marker, ""), recording), /occurrences/);
     }
   }
+});
+
+test("run both switches of the upstream write address delay case in one simulation", () => {
+  const sample = suite.cases.find(item => item.name === "tvip-axi-wvalid-first");
+  const args = driverArgs("sources", sample);
+  assert.deepEqual(args.slice(args.indexOf("--plusarg"), args.indexOf("--")),
+    ["--plusarg", "+ENABLE_READY_DELAY", "--plusarg", "+write_address_delay"]);
+  assert.throws(() => verify(sample, log(axi), recording), /enable_ready_delay/);
+  const missing = log(sample).replace("TVIP-AXI WVALID preceded the first AWVALID", "");
+  assert.throws(() => verify(sample, missing, recording), /WVALID/);
 });
 
 test("require a complete test, actual AXI traffic and an unambiguous clean report", () => {
