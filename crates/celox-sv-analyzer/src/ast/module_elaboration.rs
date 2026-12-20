@@ -11,6 +11,7 @@ mod implicit_nets;
 pub(in crate::ast) mod link;
 mod module_paths;
 mod reachable_imports;
+mod setup;
 pub(super) use reachable_imports::{stmt_calls, subroutine_calls};
 
 /// What a consumer of this scope needs in addition to the module itself.

@@ -898,7 +898,7 @@ pub(super) fn specify_block_paths<'a>(
         }
     }
     // Declaration-only blocks have already been validated.
-    if block.paths.is_empty() {
+    if block.paths.is_empty() && block.setup_checks.is_empty() {
         return Ok(SpecifyBlockPaths {
             paths: Vec::new(),
             dimensions: available,
@@ -907,6 +907,17 @@ pub(super) fn specify_block_paths<'a>(
     }
     available.const_env = env.constants.into();
     available.parameter_values.extend(env.literals);
+    // A timing check limit may use any constant expression (31.2).
+    // A module path delay has the narrower operand rules of 30.5.
+    for check in &block.setup_checks {
+        validate_timing_value(
+            check.limit,
+            &scoped,
+            session,
+            &available,
+            &HashSet::default(),
+        )?;
+    }
     let mut ticks = |delay| {
         let tokens = native.expression(delay).tokens;
         let invalid = |name| AnalyzerError::NonConstantExpression {
