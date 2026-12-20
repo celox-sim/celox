@@ -645,3 +645,105 @@ fn testbench_scheduling_imports_the_direct_declaration_ids() {
     }
     assert!(parse(&[]).is_err());
 }
+
+#[test]
+fn testbench_schedule_keeps_interleaved_children_of_reused_modules() {
+    use celox_design::InstanceId;
+
+    let module = parse_top_module(
+        r#"#[test(Leaf)] module Leaf {
+            initial { $assert(1 == 1); }
+        }
+        #[test(Group)] module Group {
+            for i in 0..3: copies {
+                inst left: Leaf;
+                inst right: Leaf;
+            }
+        }
+        #[test(Top)] module Top {
+            inst first: Group;
+            inst second: Group;
+        }"#,
+    );
+    let top = module.name;
+    let ir = Ir {
+        components: vec![Component::Module(module)],
+    };
+    let config = crate::BuildConfig::default();
+    let mut instances = Vec::new();
+    let (plan, _) = crate::direct::interpret_testbench(&ir, &top, &config, &mut instances).unwrap();
+    let mut instances = crate::direct::InstanceBindings::bind(
+        instances,
+        (0..plan.processes.len()).map(|id| crate::direct::Dispatch {
+            id: crate::direct::InitialId(id),
+            resume: Default::default(),
+        }),
+    );
+    assert_eq!(instances.len(), 15);
+    let schedule = |source, hierarchy| {
+        crate::schedule_with_hierarchy(
+            source,
+            hierarchy,
+            &config,
+            &[],
+            &[],
+            false,
+            &Default::default(),
+            &Default::default(),
+            None,
+        )
+        .unwrap()
+    };
+
+    // A standalone compilation and the direct plan assign the same IDs,
+    // even for interleaved unconnected children in reused modules.
+    let standalone = schedule(
+        crate::hierarchy::parse_ir(&ir, &config, &top).unwrap(),
+        None,
+    );
+    for (i, child) in plan.instances.iter().enumerate() {
+        let path = crate::InstancePath(child.path.clone());
+        assert_eq!(
+            standalone.scheduled.frontend_lookup.instance_ids[&path],
+            InstanceId(i + 1),
+            "{path:?}"
+        );
+    }
+
+    // Child procedures must also follow the order of the direct kernels.
+    // Sorting by path would group all the left blocks before the right ones.
+    let ids: Vec<_> = standalone
+        .testbench_source
+        .child_sources
+        .iter()
+        .map(|child| child.instance.unwrap().0)
+        .collect();
+    assert_eq!(ids, [2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14]);
+
+    // Use a different valid ID assignment, so a second traversal in
+    // declaration order could not accidentally satisfy the test.
+    instances.swap(2, 7);
+    instances[1].children.swap(0, 5);
+    let (source, hierarchy) = crate::hierarchy::parse_bound_testbench(
+        &ir,
+        &Default::default(),
+        &config,
+        &top,
+        &instances,
+    )
+    .unwrap();
+    let lookup = schedule(source, Some(hierarchy)).scheduled.frontend_lookup;
+    assert_eq!(lookup.instance_ids.len(), instances.len());
+    for (i, child) in plan.instances.iter().enumerate() {
+        let id = InstanceId(match i + 1 {
+            2 => 7,
+            7 => 2,
+            j => j,
+        });
+        assert_eq!(
+            lookup.instance_ids[&crate::InstancePath(child.path.clone())],
+            id
+        );
+        assert_eq!(lookup.indexed_instances.contains(&id), child.indexed);
+    }
+}

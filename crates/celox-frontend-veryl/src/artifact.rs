@@ -672,16 +672,9 @@ pub(crate) fn project_module_with_ids(
                     )
                 })
                 .collect(),
-            instances: module
-                .instances
-                .iter()
-                .map(|(name, children)| {
-                    (
-                        veryl_parser::resource_table::get_str_value(*name).unwrap_or_default(),
-                        children.clone(),
-                    )
-                })
-                .collect(),
+            // The hierarchy builder declares children from the analyzer's
+            // ordered instance sequence after projecting each module.
+            instances: HashMap::default(),
             instance_ports,
             indexed_instance_names: module
                 .indexed_instance_names
