@@ -13,6 +13,8 @@ struct Typed {
 #[derive(Clone)]
 enum Kind {
     Leaf(ConstraintExpr),
+    /// Replicate a one-bit predicate across the final arithmetic width.
+    SelectionMask(ConstraintExpr),
     Context(Box<Typed>),
     Unary(String, Box<Typed>),
     Binary(String, Box<Typed>, Box<Typed>),
@@ -21,7 +23,7 @@ enum Kind {
 /// class or a member of an object a handle property refers to.
 fn typed_reads(value: &Typed, variable: &mut impl FnMut(&ConstraintExpr) -> bool) -> bool {
     match &value.kind {
-        Kind::Leaf(expr) => reads(expr, variable),
+        Kind::Leaf(expr) | Kind::SelectionMask(expr) => reads(expr, variable),
         Kind::Context(child) | Kind::Unary(_, child) => typed_reads(child, variable),
         Kind::Binary(_, left, right) => typed_reads(left, variable) || typed_reads(right, variable),
     }
@@ -120,7 +122,7 @@ fn bounded_clone(value: &Typed, budget: &mut usize) -> Result<Typed, String> {
         match &value.kind {
             // A leaf is copied with the expression it holds, such as the
             // body of an array membership.
-            Kind::Leaf(expr) => {
+            Kind::Leaf(expr) | Kind::SelectionMask(expr) => {
                 let mut exhausted = false;
                 expr.any(&mut |_| {
                     exhausted = charge(budget).is_err();
@@ -277,6 +279,54 @@ fn comparison(op: &str) -> bool {
     matches!(op, "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||")
 }
 
+// An integral cast acts as an assignment (IEEE 1800-2023 6.24.1).
+// Widen arithmetic before evaluation and truncate afterwards. Its operands
+// retain their signedness regardless of the cast or the enclosing context.
+fn cast(value: Typed, target: casts::RuntimeCastTarget) -> Result<Typed, String> {
+    use casts::RuntimeCastTarget;
+    let (width, signed, two_state) = match target {
+        RuntimeCastTarget::Integral {
+            target,
+            numeric_size,
+            two_state,
+        } => (
+            target.width,
+            if numeric_size {
+                value.signed
+            } else {
+                target.signed
+            },
+            two_state,
+        ),
+        RuntimeCastTarget::Zero(target) => (target.width, target.signed, false),
+        RuntimeCastTarget::Signing(signed) => (value.width as usize, signed, false),
+        RuntimeCastTarget::Real { .. } | RuntimeCastTarget::String => {
+            return Err("non-integral cast in a constraint".into());
+        }
+    };
+    let width = u32::try_from(width).map_err(|_| "constraint cast width overflow")?;
+    let context = (width.max(value.width), value.signed);
+    let mut expr = emit(value, Some(context));
+    if context.0 > width {
+        expr = ConstraintExpr::Resize {
+            value: Box::new(expr),
+            width,
+            signed: context.1,
+        };
+    }
+    if two_state {
+        expr = ConstraintExpr::Unary {
+            op: "two_state".into(),
+            value: Box::new(expr),
+        };
+    }
+    Ok(Typed {
+        kind: Kind::Leaf(expr),
+        width,
+        signed,
+    })
+}
+
 // Apply context sizing before arithmetic evaluation (IEEE 1800-2023 11.8.2).
 // Keep operand types until this pass: eagerly extending signed children would
 // incorrectly sign-extend them before a wider unsigned parent is encountered.
@@ -284,6 +334,16 @@ fn emit(value: Typed, context: Option<(u32, bool)>) -> ConstraintExpr {
     let (width, signed) = context.unwrap_or((value.width, value.signed));
     let (expr, result_width) = match value.kind {
         Kind::Leaf(expr) => (expr, value.width),
+        // The predicate is self-determined. Both arms take the enclosing
+        // context, so the mask must cover that width even in unsigned math.
+        Kind::SelectionMask(predicate) => (
+            ConstraintExpr::Resize {
+                value: Box::new(predicate),
+                width,
+                signed: true,
+            },
+            width,
+        ),
         Kind::Context(child) => (emit(*child, Some((value.width, value.signed))), value.width),
         Kind::Unary(op, child) => {
             let logical = op == "!";
@@ -386,6 +446,56 @@ struct Loop {
     element: std::sync::Arc<ContainerType>,
 }
 
+// The heap walks storage positions in declaration order. A foreach variable
+// denotes the corresponding declared index (IEEE 1800-2023 12.7.3, 18.5.8.1).
+// Element reads via the loop itself already use its storage position.
+fn loop_index(level: usize, array: &ContainerType) -> ConstraintExpr {
+    let position = ConstraintExpr::Index {
+        level: level as u32,
+    };
+    match array.fixed {
+        Some((left, right)) if left != 0 || left > right => ConstraintExpr::Binary {
+            op: if left <= right { "+" } else { "-" }.into(),
+            left: Box::new(ConstraintExpr::Literal(32, left as u64)),
+            right: Box::new(position),
+            signed: true,
+        },
+        _ => position,
+    }
+}
+
+// A subscript has its own width (11.5.1). Convert the evaluated index to
+// a storage position relative to the left bound, also for a member reached
+// through a handle. A position outside the array reads the default (7.4.6).
+fn array_position(index: Typed, array: &ContainerType) -> ConstraintExpr {
+    let (width, signed) = (index.width, index.signed);
+    let mut index = emit(index, None);
+    if width != 64 {
+        index = ConstraintExpr::Resize {
+            value: Box::new(index),
+            width: 64,
+            signed,
+        };
+    }
+    match array.fixed {
+        Some((left, right)) if left != 0 || left > right => {
+            let start = ConstraintExpr::Literal(64, left as u64);
+            let (left, right) = if left <= right {
+                (index, start)
+            } else {
+                (start, index)
+            };
+            ConstraintExpr::Binary {
+                op: "-".into(),
+                left: Box::new(left),
+                right: Box::new(right),
+                signed: false,
+            }
+        }
+        _ => index,
+    }
+}
+
 /// Property `member` of an object of class `class`, which a constraint
 /// names through a handle, checked as a constraint variable: one of the
 /// class whose constraints are being bound is among `properties`.
@@ -434,6 +544,7 @@ enum PathHandle<'p> {
 
 struct HandleMember<'p> {
     root: PathHandle<'p>,
+    index: Option<ExprId>,
     through: Vec<u32>,
     random_path: bool,
     property: Property,
@@ -458,7 +569,7 @@ fn handle_member<'p>(
     let native = tree.declarations();
     let mut id = id;
     let mut members = Vec::new();
-    let (handle, lineage) = loop {
+    let (handle, lineage, index) = loop {
         let ExprKind::Member {
             expression,
             separator,
@@ -473,8 +584,19 @@ fn handle_member<'p>(
             return Ok(None);
         }
         members.push(instances::normalize_identifier(&name.spelling));
-        if let Some(root) = member_name(*expression, native, names, inputs, loops)? {
-            break root;
+        if let Some((root, lineage)) = member_name(*expression, native, names, inputs, loops)? {
+            break (root, lineage, None);
+        }
+        if let ExprKind::Select {
+            expression: array,
+            dimension,
+        } = &native
+            .expression(expression_binding::ungroup(*expression, native))
+            .kind
+            && let celox_sv_syntax::DimensionKind::Index(index) = dimension.kind
+            && let Some((root, lineage)) = member_name(*array, native, names, inputs, loops)?
+        {
+            break (root, lineage, Some(index));
         }
         id = *expression;
     };
@@ -486,17 +608,22 @@ fn handle_member<'p>(
         names.aggregates,
         names.statics,
     ) {
-        Some(super::Member::Instance(index)) => {
-            let property = &properties[index];
-            let class = property
-                .r#type
-                .class_in(&session.types)
-                .ok_or_else(other)?
-                .to_owned();
+        Some(super::Member::Instance(position)) => {
+            let property = &properties[position];
+            let class = if index.is_some() {
+                property
+                    .array_storage()
+                    .and_then(|array| array.element_class(&session.types))
+            } else if property.constraint_array() {
+                None
+            } else {
+                property.r#type.class_in(&session.types)
+            }
+            .ok_or_else(other)?;
             (PathHandle::Instance(property), class)
         }
-        Some(super::Member::Static(index)) => {
-            let property = &names.statics[index];
+        Some(super::Member::Static(position)) if index.is_none() => {
+            let property = &names.statics[position];
             let class = property
                 .r#type
                 .class_in(&session.types)
@@ -521,7 +648,8 @@ fn handle_member<'p>(
         _ => return Err(format!("constraint variable `{handle}`")),
     };
     let mut through = Vec::new();
-    let mut random_path = matches!(&root, PathHandle::Instance(p) if p.rand_object(&session.types));
+    let mut random_path = matches!(&root, PathHandle::Instance(p) if p.rand_object(&session.types)
+        || p.rand_object_array(&session.types));
     if let PathHandle::Instance(property) = &root {
         visible(property, tree, session, env)?;
     }
@@ -533,12 +661,103 @@ fn handle_member<'p>(
         random_path &= property.rand_object(&session.types);
     }
     let property = object_member(&class, leaf, tree, session, properties, env)?;
-    solver_holds(&property, tree, session, env)?;
     Ok(Some(HandleMember {
         root,
+        index,
         through,
         random_path,
         property,
+    }))
+}
+
+/// A constraint on a member of an array of handles or on an element of
+/// another object's array. Keep the subscripts until the call sees the
+/// objects that pre_randomize left in the array (IEEE 1800-2023 18.4, 18.6.2).
+#[allow(clippy::too_many_arguments)]
+fn indexed_member(
+    id: ExprId,
+    bind: &mut dyn FnMut(&mut Session, ExprId) -> Result<Typed, String>,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    properties: &[Property],
+    names: &Names<'_>,
+    env: &ConstEnv,
+    inputs: &HashMap<String, CallerInput>,
+    loops: &[Loop],
+) -> Result<Option<Typed>, String> {
+    let native = tree.declarations();
+    let (base, element) = match &native.expression(id).kind {
+        ExprKind::Select {
+            expression,
+            dimension,
+        } => {
+            let celox_sv_syntax::DimensionKind::Index(index) = dimension.kind else {
+                return Ok(None);
+            };
+            (*expression, Some(index))
+        }
+        ExprKind::Member { .. } => (id, None),
+        _ => return Ok(None),
+    };
+    // A qualified caller input (e.g. `this.x` in std::randomize) belongs
+    // to the caller, even when it aliases a selected variable. Leave it
+    // to the caller-input binding before looking for a handle path.
+    if caller_key(expression_binding::ungroup(base, native), native, true)
+        .is_some_and(|key| inputs.contains_key(&key))
+        || member_name(base, native, names, inputs, loops)?.is_some()
+        || array_method(base, native, properties, names, inputs, loops).is_some()
+    {
+        return Ok(None);
+    }
+    let Some(HandleMember {
+        root: PathHandle::Instance(root),
+        index,
+        through,
+        property,
+        ..
+    }) = handle_member(base, tree, session, properties, names, env, inputs, loops)?
+    else {
+        return Ok(None);
+    };
+    if index.is_none() && element.is_none() {
+        return Ok(None);
+    }
+    let mut subscript =
+        |session: &mut Session, id: ExprId, array: &ContainerType| -> Result<_, String> {
+            Ok(Box::new(array_position(bind(session, id)?, array)))
+        };
+    let (element, width, signed) = if let Some(id) = element {
+        let Some(array) = property.array_storage() else {
+            // A packed select is bound by the ordinary select path.
+            return Ok(None);
+        };
+        if !solver_element(array, tree, session, env) {
+            return Err("a constraint on a non-integral array member".into());
+        }
+        (
+            Some(subscript(session, id, array)?),
+            array.layout.width,
+            array.layout.signed,
+        )
+    } else {
+        solver_field(&property, tree, session, env)?;
+        (None, property.field.width, property.field.signed)
+    };
+    let index = index
+        .map(|id| subscript(session, id, root.array_storage().expect("array of handles")))
+        .transpose()?;
+    Ok(Some(Typed {
+        kind: Kind::Leaf(ConstraintExpr::IndexedMember {
+            handle: root.field.offset,
+            index,
+            through,
+            member: property.field.offset,
+            four_state: element.is_none() && property.field.four_state,
+            element,
+            width,
+        }),
+        width,
+        signed,
     }))
 }
 
@@ -614,12 +833,16 @@ fn element_member(
     };
     let class = loops[level]
         .element
-        .element
-        .class_in(&session.types)
+        .element_class(&session.types)
         .ok_or("a member of a constraint array element other than an object")?
         .to_owned();
     let member = instances::normalize_identifier(&name.spelling);
     let property = object_member(&class, &member, tree, session, properties, env)?;
+    // IndexedMember carries the layout needed to decode a state value.
+    // Use it for a four-state field even at the current foreach index.
+    if property.field.four_state {
+        return Ok(None);
+    }
     solver_holds(&property, tree, session, env)?;
     Ok(Some((level, property)))
 }
@@ -641,26 +864,39 @@ fn element(
         return Ok(None);
     }
     let native = tree.declarations();
-    let (level, member, width, signed) = match element_member(
-        id, tree, session, properties, names, env, inputs, loops,
-    )? {
-        Some((level, property)) => (
-            level,
-            Some(property.field.offset),
-            property.field.width,
-            property.field.signed,
-        ),
-        None => {
-            let Some(level) = loop_element(id, native, properties, names, inputs, loops)? else {
-                return Ok(None);
-            };
-            let element = &loops[level].element;
-            if !solver_element(element, tree, session, env) {
-                return Err("a constraint array element other than 2-state integral ones of at most 64 bits".into());
+    let (level, member, width, signed) =
+        match element_member(id, tree, session, properties, names, env, inputs, loops)? {
+            Some((level, property)) => (
+                level,
+                Some(property.field.offset),
+                property.field.width,
+                property.field.signed,
+            ),
+            None => {
+                let Some(level) = loop_element(id, native, properties, names, inputs, loops)?
+                else {
+                    return Ok(None);
+                };
+                let element = &loops[level].element;
+                let wide = random_record_width(element);
+                if wide != 0 {
+                    (
+                        level,
+                        None,
+                        wide,
+                        element.record.as_ref().expect("wide element").fields[0].signed,
+                    )
+                } else {
+                    if !solver_element(element, tree, session, env) {
+                        return Err(
+                        "a constraint array element other than integral ones of at most 64 bits"
+                            .into(),
+                    );
+                    }
+                    (level, None, element.layout.width, element.layout.signed)
+                }
             }
-            (level, None, element.layout.width, element.layout.signed)
-        }
-    };
+        };
     Ok(Some(Typed {
         kind: Kind::Leaf(ConstraintExpr::Element {
             level: level as u32,
@@ -709,25 +945,15 @@ fn element_at(
     };
     if (property.rand || property.randc) && !random_array(property, tree, session, env) {
         return Err(
-            "a constraint on an element of a rand array of elements other than 2-state integral ones of at most 64 bits"
+            "a constraint on an element of a rand array of elements other than integral ones of at most 64 bits"
                 .into(),
-        );
-    }
-    // The positions of a fixed-size array are its indices only from 0.
-    if property.storage.as_ref().is_some_and(|storage| {
-        storage
-            .fixed
-            .is_some_and(|(left, right)| left != 0 || left > right)
-    }) {
-        return Err(
-            "a constraint on an element of a fixed-size array whose range is not [0:N-1]".into(),
         );
     }
     visible(property, tree, session, env)?;
     let element = property.array_storage().expect("an array property").clone();
     if !solver_element(&element, tree, session, env) {
         return Err(
-            "a constraint array element other than 2-state integral ones of at most 64 bits".into(),
+            "a constraint array element other than integral ones of at most 64 bits".into(),
         );
     }
     let array = properties[..position]
@@ -735,11 +961,17 @@ fn element_at(
         .filter(|property| property.constraint_array())
         .count();
     let (width, signed) = (element.layout.width, element.layout.signed);
+    let position = match element.fixed {
+        Some((left, right)) if left <= right => index.checked_sub(left),
+        Some((left, _)) => left.checked_sub(index),
+        None => Some(index),
+    };
     Ok(Some(Typed {
         kind: Kind::Leaf(ConstraintExpr::ElementAt {
             array,
-            // A negative position is past the end too.
-            index: u64::try_from(index).unwrap_or(u64::MAX),
+            index: position
+                .and_then(|p| u64::try_from(p).ok())
+                .unwrap_or(u64::MAX),
             width,
         }),
         width,
@@ -783,40 +1015,18 @@ fn element_by(
     };
     if (property.rand || property.randc) && !random_array(property, tree, session, env) {
         return Err(
-            "a constraint on an element of a rand array of elements other than 2-state integral ones of at most 64 bits"
+            "a constraint on an element of a rand array of elements other than integral ones of at most 64 bits"
                 .into(),
-        );
-    }
-    if property.storage.as_ref().is_some_and(|storage| {
-        storage
-            .fixed
-            .is_some_and(|(left, right)| left != 0 || left > right)
-    }) {
-        return Err(
-            "a constraint on an element of a fixed-size array whose range is not [0:N-1]".into(),
         );
     }
     visible(property, tree, session, env)?;
     let element = property.array_storage().expect("an array property").clone();
     if !solver_element(&element, tree, session, env) {
         return Err(
-            "a constraint array element other than 2-state integral ones of at most 64 bits".into(),
+            "a constraint array element other than integral ones of at most 64 bits".into(),
         );
     }
-    let index = bind(session, index)?;
-    // The position, self-determined (11.5.1), as an unsigned 64-bit value,
-    // a negative one past the end (7.4.6).
-    let (index_width, signed) = (index.width, index.signed);
-    let index = emit(index, None);
-    let index = if index_width == 64 {
-        index
-    } else {
-        ConstraintExpr::Resize {
-            value: Box::new(index),
-            width: 64,
-            signed,
-        }
-    };
+    let index = array_position(bind(session, index)?, &element);
     let random = |array: usize| {
         properties
             .iter()
@@ -1100,6 +1310,8 @@ fn accessible(
 /// the rand ones it solves in the object's slots, and the class's lineage,
 /// which tells which of them a name denotes (see `classes::member`).
 pub(in crate::ast) struct Names<'a> {
+    /// The type names and parameters visible where the constraint is written.
+    pub dimensions: &'a PackedDimensions,
     pub lineage: &'a [String],
     /// The identifier that declares each class of the lineage (see
     /// `classes::scope_identifiers`), by which a class scope names it.
@@ -1439,23 +1651,32 @@ fn control_bit(
     Ok(if value & 1 == 1 { '1' } else { '0' })
 }
 
-/// Record the call of function `callee` of the class whose constraints are
-/// being bound, with `arguments` (IEEE 1800-2023 18.5.11): its index among
-/// the class's calls, and the width and signedness of its value. A function
-/// that is not of the class, with an argument other than an input, or in
-/// inline constraints is unsupported.
+/// The only values a function evaluated in the heap may read. Recursive
+/// calls, like other procedural bodies, require normal subroutine execution.
+struct FunctionInputs<'a> {
+    values: HashMap<String, &'a Typed>,
+    stack: Vec<celox_sv_syntax::SubroutineId>,
+}
+
+/// Bind a call of a method in a class constraint (IEEE 1800-2023 18.5.11).
 #[allow(clippy::too_many_arguments)]
 fn function_call(
     callee: ExprId,
     actuals: &[celox_sv_syntax::Argument],
-    bind: &mut dyn FnMut(&mut Session, ExprId) -> Result<Typed, String>,
+    bind: &mut dyn FnMut(
+        &mut Session,
+        ExprId,
+        Option<&FunctionInputs<'_>>,
+    ) -> Result<Typed, String>,
+    outer: Option<&FunctionInputs<'_>>,
+    properties: &[Property],
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     names: &Names<'_>,
     env: &ConstEnv,
     inputs: &HashMap<String, CallerInput>,
     loops: &[Loop],
-) -> Result<(usize, u32, bool), String> {
+) -> Result<Typed, String> {
     use celox_sv_syntax::Direction;
     let native = tree.declarations();
     // A method of the class, named as other constraint operands name a
@@ -1525,7 +1746,7 @@ fn function_call(
     let mut arguments = Vec::with_capacity(bound.len());
     for (actual, port) in bound.into_iter().zip(&ports) {
         arguments.push(match actual {
-            Some(actual) => Some(bind(session, actual)?),
+            Some(actual) => Some(bind(session, actual, outer)?),
             None if port.default.is_some() => None,
             None => {
                 return Err(unsupported(
@@ -1540,6 +1761,72 @@ fn function_call(
         .any(|argument| emit(argument.clone(), None).reads_input_from(RESULT_INPUTS))
     {
         return Err(unsupported("whose argument calls a function"));
+    }
+    // A single return over two-state inputs can travel with its object's
+    // program. This lets the heap evaluate it when a parent randomizes
+    // that object, without calling back into generated subroutines.
+    let direct = || -> Option<FunctionInputs<'_>> {
+        if method.is_virtual || four_state || names.lineage.first()? != &method.owner {
+            return None;
+        }
+        let mut stack = outer.map(|frame| frame.stack.clone()).unwrap_or_default();
+        if stack.contains(&method.native) {
+            return None;
+        }
+        stack.push(method.native);
+        let mut values = HashMap::default();
+        for ((port, name), value) in ports.iter().zip(formals).zip(&arguments) {
+            let value = value.as_ref()?;
+            let Kind::Leaf(ConstraintExpr::Field(index)) = value.kind else {
+                return None;
+            };
+            let field = &properties
+                .iter()
+                .filter(|property| constrainable(property))
+                .nth(index)?
+                .field;
+            let ty = native.data_type(port.data_type);
+            let celox_sv_syntax::DataTypeKind::Builtin(kind) = &ty.kind else {
+                return None;
+            };
+            let formal = type_binding::builtin_type(kind, ty.signed)?;
+            let shape = casts::expr_type_from_type(&tree.functions, &formal, env)?;
+            if field.four_state
+                || !matches!(formal.kind(), TypeKind::Bit)
+                || !port.dimensions.is_empty()
+                || !ty.packed_dimensions.is_empty()
+                || shape.width != value.width as usize
+                || shape.signed != value.signed
+            {
+                return None;
+            }
+            values.insert(name?, value);
+        }
+        Some(FunctionInputs { values, stack })
+    };
+    if let [statement] = subroutine.items.as_slice()
+        && let celox_sv_syntax::StatementKind::Return(Some(body)) = native.statement(*statement).kind
+        && let Some(frame) = direct()
+        && let Ok(value) = bind(session, body, Some(&frame))
+        && (value.width, value.signed) == (width, signed)
+        // Every variable in the arguments is solved first, even if a
+        // function ignores a formal. Keep such calls on the general path.
+        && frame.values.values().all(|argument| {
+            let Kind::Leaf(field) = &argument.kind else { return false };
+            typed_reads(&value, &mut |expr| expr == field)
+        })
+    {
+        if outer.is_some() {
+            return Ok(sized(value, width, signed));
+        }
+        return Ok(Typed {
+            kind: Kind::Leaf(ConstraintExpr::Function(Box::new(emit(value, None)))),
+            width,
+            signed,
+        });
+    }
+    if outer.is_some() {
+        return Err(unsupported("requiring procedural execution"));
     }
     // The guards it is made under, all of which must hold.
     let guard = session
@@ -1584,7 +1871,14 @@ fn function_call(
         .expect("the class's methods");
     calls.push(call);
     let index = calls.len() - 1;
-    Ok((index, width, signed))
+    Ok(Typed {
+        kind: Kind::Leaf(ConstraintExpr::Input {
+            index: RESULT_INPUTS + index,
+            width,
+        }),
+        width,
+        signed,
+    })
 }
 
 /// `expr` with each value of a call of a function (see [`RESULT_INPUTS`])
@@ -1753,20 +2047,7 @@ fn looped_array(
     // The elements of a rand array are solver variables (18.5.8.1), which
     // the solver holds as its scalars.
     if (property.rand || property.randc) && !random_array(property, tree, session, env) {
-        return Err(format!(
-            "{what} a rand array of elements other than 2-state integral ones of at most 64 bits"
-        ));
-    }
-    // The solver iterates positions: those of a fixed-size array are its
-    // indices only from 0 (18.5.8.1).
-    if property.storage.as_ref().is_some_and(|storage| {
-        storage
-            .fixed
-            .is_some_and(|(left, right)| left != 0 || left > right)
-    }) {
-        return Err(format!(
-            "{what} a fixed-size array whose range is not [0:N-1]"
-        ));
+        return Err(format!("{what} a rand array of unsupported element type"));
     }
     visible(property, tree, session, env)?;
     let array = properties[..index]
@@ -1793,8 +2074,7 @@ fn sum(
     let element = property.array_storage().expect("an array property");
     if !solver_element(element, tree, session, env) {
         return Err(
-            "sum of an array of elements other than 2-state integral ones of at most 64 bits"
-                .into(),
+            "sum of an array of elements other than integral ones of at most 64 bits".into(),
         );
     }
     visible(property, tree, session, env)?;
@@ -1921,7 +2201,7 @@ fn field_type(
 }
 
 /// Whether the solver holds the elements of container `container` as
-/// values: those of a type [`solver_type`] takes, an enumeration with its
+/// values: those of a type [`solver_field`] takes, an enumeration with its
 /// values.
 fn solver_element(
     container: &ContainerType,
@@ -1932,7 +2212,7 @@ fn solver_element(
     container.layout.handle.is_none()
         && container.record.is_none()
         && !container.element_enumeration(&session.types).unresolved()
-        && solver_type(&container.element, tree, session, env).is_ok()
+        && field_type(&container.element, true, tree, session, env).is_ok()
 }
 
 /// The value of member `name` of the class whose lineage, from the class
@@ -2012,6 +2292,211 @@ fn class_member(
     }
 }
 
+/// A distribution (IEEE 1800-2023 18.5.3). The solver tries items by
+/// weight, `:=` counting each value of a range and `:/` the entire range.
+/// Keep the temporary operands out of the recursive expression binder.
+#[allow(clippy::too_many_arguments)]
+fn distribution(
+    value: Typed,
+    items: &[celox_sv_syntax::DistItem],
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    properties: &[Property],
+    names: &Names<'_>,
+    env: &ConstEnv,
+    budget: &mut usize,
+    recurse: impl Fn(&mut Session, &mut usize, ExprId) -> Result<Typed, String>,
+) -> Result<Typed, String> {
+    let native = tree.declarations();
+    // A distribution shall not apply to a randc variable
+    // (18.5.3): to no operand that reads one, however it is
+    // named (`b`, `this.b`) or selected (`b[3:0]`, `b + 1`).
+    // That of a member of another object (18.5.9) too.
+    let mut members = Vec::new();
+    typed_reads(&value, &mut |leaf| {
+        if let ConstraintExpr::Member {
+            handle,
+            member,
+            input,
+            ..
+        }
+        | ConstraintExpr::ChainedMember {
+            handle,
+            member,
+            input,
+            ..
+        } = leaf
+        {
+            members.push((
+                *handle,
+                leaf.intermediate_handles().to_vec(),
+                *member,
+                *input,
+            ));
+        }
+        false
+    });
+    let mut randc = false;
+    for (handle, through, member, input) in members {
+        randc |= randc_member(
+            handle, &through, member, input, tree, session, properties, names, env,
+        )?;
+    }
+    randc |= typed_reads(&value, &mut |leaf| {
+        matches!(leaf, ConstraintExpr::Field(field) if properties
+            .iter()
+            .filter(|property| constrainable(property))
+            .nth(*field)
+            .is_some_and(|property| property.randc))
+    });
+    if randc {
+        return Err("a distribution of a randc variable (IEEE 1800-2023 18.5.3)".into());
+    }
+    let mut members = Vec::new();
+    let mut width = value.width;
+    let mut signed = value.signed;
+    // `$` as a bound of a range is the lowest or highest value
+    // of the type of the expression (11.4.13).
+    let extreme = |high: bool| -> Result<(Typed, Bound), String> {
+        let width = value.width;
+        if !(1..=64).contains(&width) {
+            return Err("`$` bound of a distribution over more than 64 bits".into());
+        }
+        let bound = match (value.signed, high) {
+            (true, false) => -(1i128 << (width - 1)),
+            (true, true) => (1i128 << (width - 1)) - 1,
+            (false, false) => 0,
+            (false, true) => (1i128 << width) - 1,
+        };
+        Ok((
+            Typed {
+                kind: Kind::Leaf(ConstraintExpr::Literal(
+                    width,
+                    bound as u64 & (u64::MAX >> (64 - width)),
+                )),
+                width,
+                signed: value.signed,
+            },
+            Bound::Value(bound),
+        ))
+    };
+    let unbounded = |id: ExprId| matches!(&native.expression(id).kind, ExprKind::Name(name) if name.spelling == "$");
+    for item in items {
+        use celox_sv_syntax::DimensionKind;
+        let (bounds, low, high) = match item.value.kind {
+            DimensionKind::Index(id) => {
+                ((Bound::Expr(id), None), recurse(session, budget, id)?, None)
+            }
+            DimensionKind::Range { left, right } => {
+                let (low, low_bound) = if unbounded(left) {
+                    extreme(false)?
+                } else {
+                    (recurse(session, budget, left)?, Bound::Expr(left))
+                };
+                let (high, high_bound) = if unbounded(right) {
+                    extreme(true)?
+                } else {
+                    (recurse(session, budget, right)?, Bound::Expr(right))
+                };
+                ((low_bound, Some(high_bound)), low, Some(high))
+            }
+            _ => return Err("distribution range".into()),
+        };
+        for operand in std::iter::once(&low).chain(high.iter()) {
+            width = width.max(operand.width);
+            signed &= operand.signed;
+        }
+        members.push((low, high, bounds, item.weight));
+    }
+    let value = sized(value, width, signed);
+    let mut alternatives = Vec::new();
+    let mut choices = Vec::new();
+    for (low, high, (low_id, high_id), specification) in members {
+        // Keep the bits of a constant weight at their declared
+        // width. A state expression is read afresh at each call.
+        let mut weight = num_bigint::BigUint::from(1u8);
+        let mut factor = None;
+        if let Some(specification) = specification {
+            let id = specification.value;
+            if let Some(bits) = constant_unsigned(id, tree, session, env).or_else(|| {
+                constant(id, tree, session, env)
+                    .and_then(|value| u128::try_from(value).ok())
+                    .map(num_bigint::BigUint::from)
+            }) {
+                weight = bits;
+            } else {
+                factor = Some(emit(recurse(session, budget, id)?, None));
+            }
+        }
+        if weight == num_bigint::BigUint::ZERO {
+            continue;
+        }
+        charge(budget)?;
+        let left = bounded_clone(&value, budget)?;
+        let low = sized(low, width, signed);
+        let mut bounds = None;
+        let predicate = if let Some(high) = high {
+            let high = sized(high, width, signed);
+            // A := range counts all its values in the common
+            // comparison type, even those other constraints exclude.
+            if !specification.is_some_and(|spec| spec.per_range) {
+                let bound = |id| {
+                    match id {
+                        Bound::Value(value) => Some(value),
+                        Bound::Expr(id) => constant(id, tree, session, env),
+                    }
+                    .map(|value| in_type(value, width, signed))
+                };
+                if let (Some(lo), Some(hi)) = (bound(low_id), bound(high_id.expect("a range"))) {
+                    if hi < lo {
+                        continue;
+                    }
+                    weight *= num_bigint::BigUint::from(hi.abs_diff(lo)) + 1u8;
+                } else {
+                    bounds = Some([
+                        emit(bounded_clone(&low, budget)?, None),
+                        emit(bounded_clone(&high, budget)?, None),
+                    ]);
+                }
+            }
+            relation(
+                "&&",
+                relation(">=", left, low),
+                relation("<=", bounded_clone(&value, budget)?, high),
+            )
+        } else {
+            relation("==", left, low)
+        };
+        let state = (factor.is_some() || bounds.is_some()).then(|| {
+            Box::new(celox_heap::randomization::DistState {
+                factor,
+                bounds,
+                signed,
+            })
+        });
+        choices.push(celox_heap::randomization::DistChoice {
+            predicate: emit(bounded_clone(&predicate, budget)?, None),
+            weight,
+            state,
+        });
+        alternatives.push(predicate);
+    }
+    // Every item of weight zero: no value is allowed.
+    let membership = balanced("||", alternatives).unwrap_or(Typed {
+        kind: Kind::Leaf(ConstraintExpr::Literal(1, 0)),
+        width: 1,
+        signed: false,
+    });
+    Ok(Typed {
+        kind: Kind::Leaf(ConstraintExpr::Dist {
+            membership: Box::new(emit(membership, None)),
+            choices,
+        }),
+        width: 1,
+        signed: false,
+    })
+}
+
 /// Constraint `id` of a class with `properties` and `names`, whose other
 /// names are the variables of a randomize call, input `index` of the
 /// program, of `width` bits and `signed`, by `inputs`.
@@ -2034,6 +2519,7 @@ pub(in crate::ast) fn bind_inputs(
         env: &ConstEnv,
         inputs: &HashMap<String, CallerInput>,
         loops: &[Loop],
+        frame: Option<&FunctionInputs<'_>>,
         depth: usize,
         budget: &mut usize,
     ) -> Result<Typed, String> {
@@ -2051,21 +2537,81 @@ pub(in crate::ast) fn bind_inputs(
                 env,
                 inputs,
                 loops,
+                frame,
                 depth + 1,
                 budget,
             )
         };
         let native = tree.declarations();
-        // A value the call computes and supplies (18.7), such as `req.rw`.
-        if let Some(input) = inputs.get(&expression_key(id, native)) {
-            return Ok(Typed {
-                kind: Kind::Leaf(ConstraintExpr::Input {
-                    index: input.index,
+        // Parentheses do not add operands. Peel them without another
+        // recursive frame, retaining caller inputs keyed by source range.
+        let mut id = id;
+        loop {
+            // A value the call computes and supplies (18.7), such as `req.rw`.
+            if let Some(input) = inputs.get(&expression_key(id, native)) {
+                return Ok(Typed {
+                    kind: Kind::Leaf(ConstraintExpr::Input {
+                        index: input.index,
+                        width: input.width,
+                    }),
                     width: input.width,
-                }),
-                width: input.width,
-                signed: input.signed,
-            });
+                    signed: input.signed,
+                });
+            }
+            let ExprKind::Group(inner) = native.expression(id).kind else {
+                break;
+            };
+            id = inner;
+        }
+        if let Some(frame) = frame {
+            match &native.expression(id).kind {
+                ExprKind::Name(name) => {
+                    let name = instances::normalize_identifier(&name.spelling);
+                    return bounded_clone(frame.values.get(&name).ok_or("not a formal")?, budget);
+                }
+                ExprKind::Conditional {
+                    condition,
+                    then_expression,
+                    else_expression,
+                } => {
+                    let condition = recurse(session, budget, *condition)?;
+                    let yes = recurse(session, budget, *then_expression)?;
+                    let no = recurse(session, budget, *else_expression)?;
+                    let (width, signed) = (yes.width.max(no.width), yes.signed && no.signed);
+                    // Both arms are side-effect free. Defer sizing the
+                    // selection mask until the enclosing expression is bound.
+                    let mask = Typed {
+                        kind: Kind::SelectionMask(ConstraintExpr::Unary {
+                            op: "!".into(),
+                            value: Box::new(emit(condition, None)),
+                        }),
+                        width,
+                        signed,
+                    };
+                    let inverse = Typed {
+                        kind: Kind::Unary("~".into(), Box::new(bounded_clone(&mask, budget)?)),
+                        width,
+                        signed,
+                    };
+                    let combine = |op: &str, a, b| Typed {
+                        kind: Kind::Binary(op.into(), Box::new(a), Box::new(b)),
+                        width,
+                        signed,
+                    };
+                    return Ok(combine(
+                        "|",
+                        combine("&", inverse, yes),
+                        combine("&", mask, no),
+                    ));
+                }
+                ExprKind::Group(_) | ExprKind::Literal(_) | ExprKind::Unary { .. } => {}
+                ExprKind::Binary { operator, .. }
+                    if !matches!(operator.as_str(), "inside" | "**") => {}
+                ExprKind::Call { expression, .. }
+                    if matches!(native.expression(*expression).kind, ExprKind::Name(_))
+                        && bit_vector_function(*expression, native).is_none() => {}
+                _ => return Err("function requires procedural execution".into()),
+            }
         }
         if let Some(element) = element_at(id, tree, session, properties, names, env, inputs, loops)?
         {
@@ -2073,6 +2619,19 @@ pub(in crate::ast) fn bind_inputs(
         }
         if let Some(element) = element(id, tree, session, properties, names, env, inputs, loops)? {
             return Ok(element);
+        }
+        if let Some(member) = indexed_member(
+            id,
+            &mut |session: &mut Session, index: ExprId| recurse(session, budget, index),
+            tree,
+            session,
+            properties,
+            names,
+            env,
+            inputs,
+            loops,
+        )? {
+            return Ok(member);
         }
         if let Some(element) = element_by(
             id,
@@ -2095,6 +2654,7 @@ pub(in crate::ast) fn bind_inputs(
             operator,
             right,
         } = &native.expression(id).kind
+            && frame.is_none()
             && matches!(operator.as_str(), "==" | "!=" | "===" | "!==")
             && let Some(a) =
                 handle_operand(*left, tree, session, properties, names, env, inputs, loops)?
@@ -2109,7 +2669,19 @@ pub(in crate::ast) fn bind_inputs(
             return Ok(relation(operator, a, b));
         }
         Ok(match &native.expression(id).kind {
-            ExprKind::Group(id) => return recurse(session, budget, *id),
+            ExprKind::Group(_) => unreachable!("parentheses were peeled above"),
+            ExprKind::Cast { target, expression } => {
+                let target = expression_binding::cast_target_native(
+                    *target,
+                    *expression,
+                    native,
+                    tree,
+                    session,
+                    names.dimensions,
+                )
+                .map_err(|error| error.to_string())?;
+                cast(recurse(session, budget, *expression)?, target)?
+            }
             // A loop over the elements of a state array (IEEE 1800-2023
             // 18.5.8.1), solved with the elements it has.
             ExprKind::ConstraintForeach {
@@ -2150,6 +2722,7 @@ pub(in crate::ast) fn bind_inputs(
                     env,
                     inputs,
                     &inner,
+                    frame,
                     depth + 1,
                     budget,
                 )?;
@@ -2173,9 +2746,7 @@ pub(in crate::ast) fn bind_inputs(
                     .rposition(|candidate| candidate.variable == name)
                     .expect("a loop variable");
                 Typed {
-                    kind: Kind::Leaf(ConstraintExpr::Index {
-                        level: level as u32,
-                    }),
+                    kind: Kind::Leaf(loop_index(level, &loops[level].element)),
                     width: 32,
                     signed: true,
                 }
@@ -2309,6 +2880,7 @@ pub(in crate::ast) fn bind_inputs(
                     ..
                 } = handle_member(id, tree, session, properties, names, env, inputs, loops)?
                     .expect("a handle member");
+                solver_holds(&property, tree, session, env)?;
                 // The handle is a member the constraint accesses, as the
                 // member of its object is (8.18).
                 let (handle, input) = match root {
@@ -2399,7 +2971,7 @@ pub(in crate::ast) fn bind_inputs(
                             looped_array(index, property, what, properties, tree, session, env)?;
                         if !solver_element(&element, tree, session, env) {
                             return Err(format!(
-                                "{what} an array of elements other than 2-state integral ones of at most 64 bits"
+                                "{what} an array of elements other than integral ones of at most 64 bits"
                             ));
                         }
                         let element = Typed {
@@ -2570,207 +3142,17 @@ pub(in crate::ast) fn bind_inputs(
                     signed: false,
                 })
             }
-            // A distribution (IEEE 1800-2023 18.5.3): the value is one of an
-            // item of nonzero weight, and the solver tries the items by their
-            // weights, `:=` counting each value of a range, `:/` the range.
-            ExprKind::Dist { expression, items } => {
-                let value = recurse(session, budget, *expression)?;
-                // A distribution shall not apply to a randc variable
-                // (18.5.3): to no operand that reads one, however it is
-                // named (`b`, `this.b`) or selected (`b[3:0]`, `b + 1`).
-                // That of a member of another object (18.5.9) too.
-                let mut members = Vec::new();
-                typed_reads(&value, &mut |leaf| {
-                    if let ConstraintExpr::Member {
-                        handle,
-                        member,
-                        input,
-                        ..
-                    }
-                    | ConstraintExpr::ChainedMember {
-                        handle,
-                        member,
-                        input,
-                        ..
-                    } = leaf
-                    {
-                        members.push((
-                            *handle,
-                            leaf.intermediate_handles().to_vec(),
-                            *member,
-                            *input,
-                        ));
-                    }
-                    false
-                });
-                let mut randc = false;
-                for (handle, through, member, input) in members {
-                    randc |= randc_member(
-                        handle, &through, member, input, tree, session, properties, names, env,
-                    )?;
-                }
-                randc |= typed_reads(&value, &mut |leaf| {
-                    matches!(leaf, ConstraintExpr::Field(field) if properties
-                        .iter()
-                        .filter(|property| constrainable(property))
-                        .nth(*field)
-                        .is_some_and(|property| property.randc))
-                });
-                if randc {
-                    return Err("a distribution of a randc variable (IEEE 1800-2023 18.5.3)".into());
-                }
-                let mut members = Vec::new();
-                let mut width = value.width;
-                let mut signed = value.signed;
-                // `$` as a bound of a range is the lowest or highest value
-                // of the type of the expression (11.4.13).
-                let extreme = |high: bool| -> Result<(Typed, Bound), String> {
-                    let width = value.width;
-                    if !(1..=64).contains(&width) {
-                        return Err("`$` bound of a distribution over more than 64 bits".into());
-                    }
-                    let bound = match (value.signed, high) {
-                        (true, false) => -(1i128 << (width - 1)),
-                        (true, true) => (1i128 << (width - 1)) - 1,
-                        (false, false) => 0,
-                        (false, true) => (1i128 << width) - 1,
-                    };
-                    Ok((
-                        Typed {
-                            kind: Kind::Leaf(ConstraintExpr::Literal(
-                                width,
-                                bound as u64 & (u64::MAX >> (64 - width)),
-                            )),
-                            width,
-                            signed: value.signed,
-                        },
-                        Bound::Value(bound),
-                    ))
-                };
-                let unbounded = |id: ExprId| matches!(&native.expression(id).kind, ExprKind::Name(name) if name.spelling == "$");
-                for item in items {
-                    use celox_sv_syntax::DimensionKind;
-                    let (bounds, low, high) = match item.value.kind {
-                        DimensionKind::Index(id) => {
-                            ((Bound::Expr(id), None), recurse(session, budget, id)?, None)
-                        }
-                        DimensionKind::Range { left, right } => {
-                            let (low, low_bound) = if unbounded(left) {
-                                extreme(false)?
-                            } else {
-                                (recurse(session, budget, left)?, Bound::Expr(left))
-                            };
-                            let (high, high_bound) = if unbounded(right) {
-                                extreme(true)?
-                            } else {
-                                (recurse(session, budget, right)?, Bound::Expr(right))
-                            };
-                            ((low_bound, Some(high_bound)), low, Some(high))
-                        }
-                        _ => return Err("distribution range".into()),
-                    };
-                    for operand in std::iter::once(&low).chain(high.iter()) {
-                        width = width.max(operand.width);
-                        signed &= operand.signed;
-                    }
-                    members.push((low, high, bounds, item.weight));
-                }
-                // The weights, and the bounds of ranges weighted per value,
-                // are constant expressions; a weight is unsigned (18.5.3),
-                // a bound of the type the items compare in.
-                let mut weighted = Vec::new();
-                for (low, high, (low_id, high_id), weight) in members {
-                    let weight = match weight {
-                        None => (num_bigint::BigUint::from(1u8), false),
-                        Some(weight) => {
-                            // A weight is read as unsigned (18.5.3), every
-                            // bit of its type kept.
-                            let value = constant_unsigned(weight.value, tree, session, env)
-                                .or_else(|| {
-                                    // The numeric value of a form the typed
-                                    // evaluation does not take, which is
-                                    // its bits when it is not negative.
-                                    constant(weight.value, tree, session, env)
-                                        .and_then(|value| u128::try_from(value).ok())
-                                        .map(num_bigint::BigUint::from)
-                                })
-                                .ok_or("distribution weight other than a constant")?;
-                            (value, weight.per_range)
-                        }
-                    };
-                    let weight = match (high_id, weight) {
-                        (Some(high_id), (weight, false)) => {
-                            let bound = |session: &mut Session, bound| {
-                                match bound {
-                                Bound::Value(value) => Ok(in_type(value, width, signed)),
-                                Bound::Expr(id) => constant(id, tree, session, env)
-                                    .map(|value| in_type(value, width, signed))
-                                    .ok_or(
-                                        "distribution range with nonconstant bounds weighted per value",
-                                    ),
-                            }
-                            };
-                            let low = bound(session, low_id)?;
-                            let high = bound(session, high_id)?;
-                            // A range whose low bound is above its high one
-                            // is empty (11.4.13).
-                            let count = if high >= low {
-                                num_bigint::BigUint::from(high.abs_diff(low)) + 1u8
-                            } else {
-                                num_bigint::BigUint::ZERO
-                            };
-                            weight * count
-                        }
-                        (_, (weight, _)) => weight,
-                    };
-                    weighted.push((low, high, weight));
-                }
-                let members = weighted;
-                let value = sized(value, width, signed);
-                let mut alternatives = Vec::new();
-                let mut choices = Vec::new();
-                for (low, high, weight) in members {
-                    // A value of total weight zero is excluded (18.5.3).
-                    if weight == num_bigint::BigUint::ZERO {
-                        continue;
-                    }
-                    charge(budget)?;
-                    let left = bounded_clone(&value, budget)?;
-                    let low = sized(low, width, signed);
-                    let predicate = if let Some(high) = high {
-                        relation(
-                            "&&",
-                            relation(">=", left, low),
-                            relation(
-                                "<=",
-                                bounded_clone(&value, budget)?,
-                                sized(high, width, signed),
-                            ),
-                        )
-                    } else {
-                        relation("==", left, low)
-                    };
-                    choices.push(celox_heap::randomization::DistChoice {
-                        predicate: emit(bounded_clone(&predicate, budget)?, None),
-                        weight,
-                    });
-                    alternatives.push(predicate);
-                }
-                // Every item of weight zero: no value is allowed.
-                let membership = balanced("||", alternatives).unwrap_or(Typed {
-                    kind: Kind::Leaf(ConstraintExpr::Literal(1, 0)),
-                    width: 1,
-                    signed: false,
-                });
-                Typed {
-                    kind: Kind::Leaf(ConstraintExpr::Dist {
-                        membership: Box::new(emit(membership, None)),
-                        choices,
-                    }),
-                    width: 1,
-                    signed: false,
-                }
-            }
+            ExprKind::Dist { expression, items } => distribution(
+                recurse(session, budget, *expression)?,
+                items,
+                tree,
+                session,
+                properties,
+                names,
+                env,
+                budget,
+                recurse,
+            )?,
             // A shift has the type of its left operand; the right operand
             // is self-determined, of its own type, and its value is read as
             // unsigned (IEEE 1800-2023 11.4.10, 11.6.1). A power likewise,
@@ -2796,6 +3178,7 @@ pub(in crate::ast) fn bind_inputs(
                 operator.as_str(),
                 "+" | "-"
                     | "*"
+                    | "/"
                     | "&"
                     | "|"
                     | "^"
@@ -2831,6 +3214,13 @@ pub(in crate::ast) fn bind_inputs(
                 let b = b?;
                 let width = a.width.max(b.width);
                 let signed = a.signed && b.signed;
+                if operator == "/"
+                    && !matches!(&b.kind,
+                    Kind::Leaf(ConstraintExpr::Literal(bits, n)) if n.is_power_of_two()
+                        && (!signed || n.trailing_zeros() + 1 < *bits))
+                {
+                    return Err("constraint division by other than a positive power of two".into());
+                }
                 let comparison =
                     logical || matches!(operator.as_str(), "==" | "!=" | "<" | "<=" | ">" | ">=");
                 Typed {
@@ -2919,25 +3309,33 @@ pub(in crate::ast) fn bind_inputs(
                 if !loops.is_empty() {
                     return Err("a function call in a constraint loop".into());
                 }
-                let (index, width, signed) = function_call(
+                function_call(
                     *callee,
                     arguments,
-                    &mut |session: &mut Session, value: ExprId| recurse(session, budget, value),
+                    &mut |session, value, inputs_frame| {
+                        expression(
+                            value,
+                            tree,
+                            session,
+                            properties,
+                            names,
+                            env,
+                            inputs,
+                            loops,
+                            inputs_frame,
+                            depth + 1,
+                            budget,
+                        )
+                    },
+                    frame,
+                    properties,
                     tree,
                     session,
                     names,
                     env,
                     inputs,
                     loops,
-                )?;
-                Typed {
-                    kind: Kind::Leaf(ConstraintExpr::Input {
-                        index: RESULT_INPUTS + index,
-                        width,
-                    }),
-                    width,
-                    signed,
-                }
+                )?
             }
             // An element of an array of the caller at a position the
             // caller gives, a value the call supplies (18.7): not one at the
@@ -3015,7 +3413,6 @@ pub(in crate::ast) fn bind_inputs(
             | ExprKind::RandomizeWith { .. }
             | ExprKind::Parameterized { .. }
             | ExprKind::Select { .. }
-            | ExprKind::Cast { .. }
             | ExprKind::Concatenation(_)
             | ExprKind::Replication { .. }
             | ExprKind::Pattern { .. }
@@ -3025,8 +3422,22 @@ pub(in crate::ast) fn bind_inputs(
             | ExprKind::StreamSelect { .. } => {
                 return Err("unsupported scalar constraint expression".into());
             }
-            ExprKind::SoftConstraint { .. } | ExprKind::DisableSoft { .. } => {
-                return Err("soft constraint in a constraint loop".into());
+            ExprKind::SoftConstraint { expression } => {
+                let value = emit(recurse(session, budget, *expression)?, None);
+                if names_randc(&value, properties) {
+                    return Err("a soft constraint on a randc variable".into());
+                }
+                Typed {
+                    kind: Kind::Leaf(ConstraintExpr::Soft {
+                        priority: 0,
+                        value: Box::new(value),
+                    }),
+                    width: 1,
+                    signed: false,
+                }
+            }
+            ExprKind::DisableSoft { .. } => {
+                return Err("disable soft in a constraint loop".into());
             }
             ExprKind::SolveBefore { .. } => {
                 return Err("solve before inside a constraint expression".into());
@@ -3047,7 +3458,28 @@ pub(in crate::ast) fn bind_inputs(
             .iter()
             .chain(after)
             .map(|&variable| {
-                self::random_member(variable, tree, session, properties, names, env, inputs)
+                let member =
+                    self::random_member(variable, tree, session, properties, names, env, inputs)?;
+                let array = array_property(
+                    variable,
+                    tree.declarations(),
+                    properties,
+                    names,
+                    inputs,
+                    &[],
+                )?
+                .filter(|(_, property)| property.rand && !property.randc)
+                .map(|(index, property)| {
+                    visible(property, tree, session, env)?;
+                    Ok::<_, String>(
+                        properties[..index]
+                            .iter()
+                            .filter(|p| p.constraint_array())
+                            .count(),
+                    )
+                })
+                .transpose()?;
+                Ok::<_, String>((member, array))
             })
             .collect::<Result<Vec<_>, _>>()?,
         _ => Vec::new(),
@@ -3062,6 +3494,7 @@ pub(in crate::ast) fn bind_inputs(
             env,
             inputs,
             &[],
+            None,
             0,
             &mut 16_384,
         )
@@ -3070,18 +3503,6 @@ pub(in crate::ast) fn bind_inputs(
     // A soft constraint and `disable soft` take the priority of their place
     // among the constraints of the class (see [`prioritize`]).
     match tree.declarations().expression(id).kind {
-        ExprKind::SoftConstraint { expression } => {
-            let value = bound(expression)?;
-            // Soft constraints may not be specified for randc variables
-            // (18.5.13.1).
-            if names_randc(&value, properties) {
-                return Err("a soft constraint on a randc variable".into());
-            }
-            Ok(ConstraintExpr::Soft {
-                priority: 0,
-                value: Box::new(value),
-            })
-        }
         ExprKind::DisableSoft {
             variable,
             condition,
@@ -3112,9 +3533,22 @@ pub(in crate::ast) fn bind_inputs(
             ref after,
         } => {
             let mut operands = Vec::with_capacity(before.len() + after.len());
-            for (&variable, member) in before.iter().chain(after).zip(ordered_members) {
+            let mut split = 0;
+            for (position, (&variable, (member, array))) in
+                before.iter().chain(after).zip(ordered_members).enumerate()
+            {
+                if position == before.len() {
+                    split = operands.len();
+                }
                 // The variable it names, a select of one too (Syntax 18-8),
                 // as the constraint's other expressions name it.
+                // An order on an entire array includes its size and every
+                // element. The size can itself be a solver variable.
+                if let Some(array) = array {
+                    operands.push(ConstraintExpr::Size(array));
+                    operands.push(ConstraintExpr::OrderedElements(array));
+                    continue;
+                }
                 let operand = bound(variable)?;
                 let mut variables = Vec::new();
                 operand_variables(&operand, properties, member, &mut variables);
@@ -3126,7 +3560,7 @@ pub(in crate::ast) fn bind_inputs(
                 }
                 operands.push(operand);
             }
-            let after = operands.split_off(before.len());
+            let after = operands.split_off(split);
             Ok(ConstraintExpr::SolveBefore {
                 before: operands,
                 after,
@@ -3263,20 +3697,13 @@ fn selected_variable(expr: ConstraintExpr) -> ConstraintExpr {
 
 /// The soft constraint or `disable soft` `constraint` with priority
 /// `priority` (IEEE 1800-2023 18.5.13.1); another constraint as it is.
-pub(in crate::ast) fn prioritize(constraint: ConstraintExpr, priority: u64) -> ConstraintExpr {
-    match constraint {
-        ConstraintExpr::Soft { value, .. } => ConstraintExpr::Soft { priority, value },
-        ConstraintExpr::DisableSoft {
-            variable,
-            condition,
-            ..
-        } => ConstraintExpr::DisableSoft {
-            priority,
-            variable,
-            condition,
-        },
-        constraint => constraint,
-    }
+pub(in crate::ast) fn prioritize(mut constraint: ConstraintExpr, priority: u64) -> ConstraintExpr {
+    constraint.rewrite(&mut |expr| match expr {
+        ConstraintExpr::Soft { priority: rank, .. }
+        | ConstraintExpr::DisableSoft { priority: rank, .. } => *rank = priority,
+        _ => {}
+    });
+    constraint
 }
 
 /// The priority of the constraint at `expression` of block `block` of a
@@ -3325,6 +3752,9 @@ impl Class {
                 continue;
             }
             if property.constraint_array() {
+                if property.rand_object_array(&session.types) {
+                    handles.push(property.field.offset);
+                }
                 arrays.push(array(property, tree, session, env)?);
                 continue;
             }
@@ -3486,7 +3916,7 @@ impl Class {
 }
 
 /// Whether the solver can randomize array property `property`, a dynamic
-/// array or queue or a fixed-size array: one of 2-state integral elements,
+/// array or queue or a fixed-size array: one of integral elements,
 /// which are its variables (see [`solver_element`]) unless they are wider
 /// than 64 bits (see [`random_record_width`]).
 pub(in crate::ast) fn random_array(
@@ -3496,21 +3926,21 @@ pub(in crate::ast) fn random_array(
     env: &ConstEnv,
 ) -> bool {
     property.array_storage().is_some_and(|container| {
-        solver_element(container, tree, session, env) || random_record_width(container) != 0
+        property.rand_object_array(&session.types)
+            || solver_element(container, tree, session, env)
+            || random_record_width(container) != 0
     })
 }
 
-/// The width of the elements of `container` when they are 2-state integral
-/// values wider than 64 bits, each held in a record: a random array gets
-/// random ones, as no constraint can name them (IEEE 1800-2023 18.4). 0
-/// for others.
+/// A wide integral element occupies a single-field record. Its width
+/// determines the solver words for each iteration of a constraint loop.
+/// Other layouts use the scalar or object path and return zero here.
 fn random_record_width(container: &ContainerType) -> u32 {
     match container.record.as_ref().map(|record| &record.fields[..]) {
         Some([field])
             if container.element.unpacked_struct().is_none()
                 && container.element.enum_domain().is_none()
                 && field.handle.is_none()
-                && !field.four_state
                 && !field.real =>
         {
             field.width
@@ -3530,14 +3960,16 @@ pub(in crate::ast) fn array(
 ) -> Converted<Array> {
     let container = property.array_storage().expect("an array property");
     let layout = &container.layout.clone();
-    let random = property.rand || property.randc;
+    // Fixed handle arrays contribute their referenced objects instead of
+    // drawing new handles (IEEE 1800-2023 18.4).
+    let random = (property.rand || property.randc) && !property.rand_object_array(&session.types);
     if random {
         if property.randc {
             return Err(unsupported("a randc dynamic array or queue"));
         }
         if !random_array(property, tree, session, env) {
             return Err(unsupported(
-                "rand dynamic arrays and queues currently require 2-state integral elements",
+                "rand dynamic arrays and queues currently require integral elements",
             ));
         }
     }
@@ -3578,6 +4010,10 @@ pub(in crate::ast) fn array(
             })
             .unwrap_or_default(),
         record_width: random_record_width(container),
+        record_four_state: container
+            .record
+            .as_ref()
+            .is_some_and(|r| r.fields.iter().any(|field| field.four_state)),
     })
 }
 
