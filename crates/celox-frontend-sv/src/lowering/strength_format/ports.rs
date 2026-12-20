@@ -107,10 +107,10 @@ pub(in crate::lowering) fn propagate<'a>(
     ids: &HashMap<LoweredSvModuleKey, ModuleId>,
     modules: &mut HashMap<ModuleId, LoweredSvModule>,
     references: impl Iterator<Item = (&'a ModuleId, &'a Vec<hierarchy::HierarchicalReference>)>,
-    shared: &HashSet<(ModuleId, SourceVarId)>,
+    shared: &HashMap<(ModuleId, SourceVarId), sv::ast::NetResolution>,
 ) -> Result<(), sv::AnalyzerError> {
     let mut next_ids = HashMap::default();
-    let mut shared: Vec<_> = shared.iter().copied().collect();
+    let mut shared: Vec<_> = shared.keys().copied().collect();
     shared.sort_unstable_by_key(|(owner, id)| (owner.0, id.0));
     for (owner, id) in shared {
         let module = modules.get_mut(&owner).unwrap();
@@ -287,6 +287,7 @@ fn strong(
         width,
         four_state,
         true,
+        sv::ast::NetResolution::Wire,
     )
     .map(|(_, v)| v.expect("observed strength"))
     .map_err(|e| {
@@ -392,7 +393,7 @@ pub(in crate::lowering) fn complete(
     modules: &mut HashMap<ModuleId, SimModule>,
     lowered: &HashMap<ModuleId, LoweredSvModule>,
     four_state: bool,
-    shared: &HashSet<(ModuleId, SourceVarId)>,
+    shared: &HashMap<(ModuleId, SourceVarId), sv::ast::NetResolution>,
 ) -> Result<(), ParserError> {
     for (owner, module) in modules.iter_mut() {
         let info = &lowered[owner];
@@ -465,7 +466,7 @@ pub(in crate::lowering) fn complete(
             // Shared wires get HiZ for missing drives when the contributions
             // from all connected ports are joined. Reading their visible
             // value here would feed the resolved bus back into itself.
-            if shared.contains(&(*owner, id)) {
+            if shared.contains_key(&(*owner, id)) {
                 continue;
             }
             let name = &info.variables[&id].path[0];
