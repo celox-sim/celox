@@ -106,7 +106,24 @@ pub(in crate::ast) fn hierarchical_function_name(
     native: &Declarations,
     dimensions: &PackedDimensions,
 ) -> Option<String> {
-    let path = hierarchical_callee(tree, session, id, native, dimensions)?.join(".");
+    let parts = hierarchical_callee(tree, session, id, native, dimensions)?;
+    // A task or function of the calling module may be qualified by the
+    // module name (23.8). Bind the original declaration, preserving its
+    // storage and call graph instead of importing a copy of the module.
+    if let [module, member] = &parts[..]
+        && let Ok(unit) = tree.root_unit()
+        && unit.kind == celox_sv_syntax::UnitKind::Module
+        && unit.name.value() == module
+        && unit.items.iter().any(|&item| {
+            matches!(native.body_item(item).kind,
+                celox_sv_syntax::BodyItemKind::Subroutine(sub)
+                if native.subroutine(sub).name.value() == member)
+        })
+        && scope::module_name_unshadowed(native, unit)
+    {
+        return Some(member.clone());
+    }
+    let path = parts.join(".");
     // A function in an elaborated generate block is declared by this
     // design element under the block's hierarchical name (27.3).
     if dimensions.subroutine_param_names.contains_key(&path)
