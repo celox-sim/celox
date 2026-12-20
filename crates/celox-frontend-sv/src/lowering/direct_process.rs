@@ -705,22 +705,8 @@ fn block(
                     .collect();
                 control::event_wait_with_terms(plan, context, &events.selected, process, terms)?;
             }
-            Stmt::Wait(sv::ir::Expr::Call {
-                callee:
-                    sv::ir::Callee::System(sv::ir::SystemFunction::Process(
-                        celox_design::ProcessOp::Triggered,
-                    )),
-                args,
-                ..
-            }) if !context.locations.enabled() => {
-                synchronization::request(
-                    plan,
-                    context,
-                    process,
-                    celox_design::ProcessOp::WaitTriggered,
-                    args,
-                )?;
-            }
+            // A level wait on e.triggered observes the variable as well
+            // as the event. Re-evaluate if e is rebound while suspended.
             Stmt::Wait(condition) if requests::host_expression(context, condition) => {
                 context
                     .locations

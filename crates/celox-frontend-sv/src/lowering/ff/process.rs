@@ -166,16 +166,7 @@ impl Ff<'_, '_> {
         ) {
             self.flush_if_suspended(id);
         }
-        // `triggered` is a one-bit value in its expression (IEEE 1800-2023
-        // 15.5.3), whatever the width of the result the scheduler writes.
-        if op == ProcessOp::Triggered {
-            return Ok(sv::ir::Expr::Resize {
-                expr: Box::new(sv::ir::Expr::Ident(name)),
-                width: 1,
-                signed: false,
-            });
-        }
-        Ok(sv::ir::Expr::Ident(name))
+        Ok(result_expression(op, sv::ir::Expr::Ident(name)))
     }
 
     /// Reach a flush point of the process's deferred assertions when
@@ -514,6 +505,20 @@ fn mailbox_properties(message: &sv::ir::Expr) -> Option<(&sv::ir::Expr, Vec<sv::
         fields.push(field);
     }
     Some((object, fields))
+}
+
+/// The scheduler writes a full word, but `triggered` occupies one bit
+/// in the surrounding expression (IEEE 1800-2023 15.5.3).
+pub(in crate::lowering) fn result_expression(op: ProcessOp, result: sv::ir::Expr) -> sv::ir::Expr {
+    if op == ProcessOp::Triggered {
+        sv::ir::Expr::Resize {
+            expr: Box::new(result),
+            width: 1,
+            signed: false,
+        }
+    } else {
+        result
+    }
 }
 
 /// Whether `op` is a method of a process handle, its first argument (IEEE
