@@ -1,0 +1,6 @@
+Revision history for #6526:
+
+rev 2 (content) 2026-12-19 23:24 UTC — PR #6526 failed its WASI build because PassOptions was unused with native workers compiled out. Keep the single-worker WASM path and type-check the native branch on all targets.
+rev 1 (initial) 2026-12-19 23:24 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6526,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"7aeb289ede510b96ecb1cac7ab61c5465ee98559","timestamp_iso":"2026-12-19T23:24:00Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"7aeb289ede510b96ecb1cac7ab61c5465ee98559","new_sha":"3d0144647dec209753dcdf0c80d690f293c4b663","timestamp_iso":"2026-12-19T23:24:00Z","reason":"PR #6526 failed its WASI build because PassOptions was unused with native workers compiled out. Keep the single-worker WASM path and type-check the native branch on all targets.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/7aeb289ede510b96ecb1cac7ab61c5465ee98559...3d0144647dec209753dcdf0c80d690f293c4b663"}]} -->
