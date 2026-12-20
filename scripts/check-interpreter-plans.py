@@ -35,11 +35,20 @@ def plans(result):
     return suite, VTEST["pair_id"](result), route, direct, scheduled, result["status"]
 
 
+def transitions(result):
+    """Count each timed SV build, including cases with more than one simulation."""
+    output = result["output"]
+    return tuple(output.count(f"celox::interpreter: native scheduler {state}")
+                 for state in ("prepared", "requested", "installed"))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--executor", help="use an existing vtest-exec binary")
     parser.add_argument("--tiered", action="store_true",
                         help="check the same designs with default tiered execution")
+    parser.add_argument("--promote-after", type=int, metavar="N",
+                        help="switch after N timed SV boundaries, including host settles, with --tiered (default 1)")
     parser.add_argument("--all-sv", action="store_true",
                         help="also run SV cases outside the manifest's interpreter selection")
     parser.add_argument("--output", type=Path, help="write case and build counts as TSV")
@@ -47,22 +56,47 @@ def main():
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("jobs must be positive")
+    env = dict(os.environ, RUST_LOG="celox::interpreter=debug")
+    if args.promote_after is not None:
+        if not args.tiered or args.promote_after < 1:
+            parser.error("--promote-after requires --tiered and a positive slot count")
+        env["CELOX_VTEST_NATIVE_AFTER"] = str(args.promote_after)
     executor = args.executor or VTEST["build_executor"](dict(os.environ))
     pairs = inventory(executor, args.all_sv, args.tiered)
     results = VTEST["run"](executor, pairs, jobs=args.jobs, timeout=600, fail_fast=False,
-                           verbose=False, env=dict(os.environ, RUST_LOG="celox::interpreter=debug"))
+                           verbose=False, env=env)
+    stages = [transitions(r) for r in results] if args.tiered else []
+    if args.tiered:
+        prepared = sum(p for p, _, _ in stages)
+        promoted = sum(s for _, _, s in stages)
+        print(f"Timed SV runs entering the native scheduler: {promoted} of {prepared}")
+        if args.promote_after is not None and not promoted:
+            print("No native scheduler transitions observed.", file=sys.stderr)
+            return 2
     rows = [plans(result) for result in results]
     if args.output:
         with args.output.open("w", newline="") as out:
             writer = csv.writer(out, delimiter="\t", lineterminator="\n")
-            writer.writerow(["suite", "case", "route", "direct_builds", "scheduled_builds", "status"])
-            writer.writerows(rows)
+            header = ["suite", "case", "route", "direct_builds", "scheduled_builds", "status"]
+            if stages:
+                writer.writerow(header + ["prepared", "requested", "installed"])
+                writer.writerows(row + counts for row, counts in zip(rows, stages))
+            else:
+                writer.writerow(header)
+                writer.writerows(rows)
     counts = Counter((suite, route, status) for suite, _, route, _, _, status in rows)
     for key, count in sorted(counts.items()):
         print(*key, count)
     if not any(d or s for _, _, _, d, s, _ in rows):
         print("No interpreter builds observed. Check the executor's tracing support.", file=sys.stderr)
         return 2
+    # A short run may finish before the selected boundary. Once a run
+    # reaches that boundary, every request must install a scheduler.
+    missing = [row[1] for row, (prepared, asked, done) in zip(rows, stages)
+               if asked > prepared or asked != done]
+    if missing:
+        print(f"Incomplete scheduler transitions: {', '.join(missing)}", file=sys.stderr)
+        return 1
     return int(any(s or status != "pass" for _, _, _, _, s, status in rows))
 
 
