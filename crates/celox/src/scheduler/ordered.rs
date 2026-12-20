@@ -110,7 +110,7 @@ impl Ordered {
         });
     }
 
-    fn push(&self, g: &mut Generator<'_>, event: usize) {
+    fn push(&self, g: &mut Generator<'_>, event_word: RegisterId) {
         let count = g.arena_header_load(std::mem::offset_of!(ArenaHeader, record_len));
         let limit = g.constant((u64::MAX - (self.events * 2) as u64) / 2 - 1, 64);
         let fits = g.binary(1, count, BinaryOp::LtU, limit);
@@ -118,7 +118,6 @@ impl Ordered {
         let required = self.record_word(g, count, 2);
         self.reserve(g, false, required);
         let pointer = g.arena_header_load(std::mem::offset_of!(ArenaHeader, records));
-        let event_word = g.constant(event as u64, 64);
         let previous = g.arena_load(pointer, event_word);
         let missing = g.constant(u64::MAX, 64);
         let present = g.binary(1, previous, BinaryOp::Ne, missing);
@@ -161,12 +160,21 @@ impl Generator<'_> {
         &mut self,
         mask: RegisterId,
         events: &[usize],
+        enqueue: Option<(Ordered, RegisterId)>,
         mut emit: impl FnMut(&mut Self, usize),
     ) {
         for chunk in events.chunk_by(|a, b| a / 64 == b / 64) {
             if chunk.len() < 8 {
                 for &event in chunk {
-                    self.if_bit(mask, event, |g| emit(g, event));
+                    self.if_bit(mask, event, |g| {
+                        if let Some((queue, enabled)) = enqueue {
+                            g.if_bit(enabled, 0, |g| {
+                                let id = g.constant(event as u64, 64);
+                                queue.push(g, id);
+                            });
+                        }
+                        emit(g, event);
+                    });
                 }
                 continue;
             }
@@ -198,6 +206,16 @@ impl Generator<'_> {
                 UnaryOp::CountTrailingZeros,
                 remaining,
             ));
+            // The mask contains only tracked events. Queue the selected
+            // event before evaluating it, sharing the capacity check and
+            // snapshot loop across all cases in this word.
+            if let Some((queue, enabled)) = enqueue {
+                self.if_bit(enabled, 0, |g| {
+                    let base = g.constant(start as u64, 64);
+                    let id = g.binary(64, base, BinaryOp::Add, lowest);
+                    queue.push(g, id);
+                });
+            }
             let bit = self.b.alloc_bit(8, false);
             self.b.emit(SIRInstruction::Slice(bit, lowest, 0, 8));
             let one = self.constant(1, width);
@@ -553,11 +571,8 @@ impl Plan<'_> {
         } else {
             g.constant(0, 1)
         };
-        let enqueue = g.equals(direct, 0);
-        g.for_selected_events(ready_mask, tracked, |g, event| {
-            if !single_wave {
-                g.if_bit(enqueue, 0, |g| ordered.push(g, event));
-            }
+        let enqueue = (!single_wave).then(|| (ordered, g.equals(direct, 0)));
+        g.for_selected_events(ready_mask, tracked, enqueue, |g, event| {
             g.inline_event_writers(
                 &self.events[event],
                 self.events[event]
@@ -654,7 +669,7 @@ impl Plan<'_> {
         let queued = g.equals(publish_mask, 0);
         let direct = g.equals(queued, 0);
         g.if_bit(direct, 0, |g| {
-            g.for_selected_events(publish_mask, tracked, |g, event| {
+            g.for_selected_events(publish_mask, tracked, None, |g, event| {
                 let event = &self.events[event];
                 g.inline_event_writers(
                     event,
@@ -1057,12 +1072,17 @@ endmodule"#;
 
     #[test]
     fn native_ordered_domains_cross_mask_words() {
-        const DOMAINS: usize = 65;
+        // Two dispatch loops, including one whose event IDs start at 64.
+        // Only some gates rise twice during the first wave. Aliasing the
+        // second word to the first changes the queued publications.
+        const DOMAINS: usize = 76;
+        let pulses = |i: usize| if i.is_multiple_of(3) { 1u8 } else { 2u8 };
         let mut source =
             String::from("`timescale 1ns/1ns\nmodule Top; bit clk=0; always #1 clk=!clk;\n");
         for i in 0..DOMAINS {
+            let initial = if pulses(i) == 1 { "0" } else { "x" };
             source.push_str(&format!(
-                "logic en{i}=1'bx; bit [7:0] count{i}=0; bit q{i}=0; wire g{i}=clk & en{i};\n"
+                "logic en{i}=1'b{initial}; bit [7:0] count{i}=0; bit q{i}=0; wire g{i}=clk & en{i};\n"
             ));
             source.push_str(&format!("always @(posedge clk) en{i}=1; always @(posedge g{i}) begin count{i}=count{i}+1; q{i}<=count{i}[0]; end\n"));
             source.push_str(&format!(
@@ -1086,18 +1106,18 @@ endmodule"#;
                 .unwrap()
                 .events
                 .len()
-                > 64
+                >= DOMAINS
         );
         sim.run_until(2).unwrap();
         for i in 0..DOMAINS {
             assert_eq!(
                 sim.get(sim.signal(&format!("count{i}"))),
-                2u8.into(),
+                pulses(i).into(),
                 "domain {i}"
             );
             assert_eq!(
                 sim.get(sim.signal(&format!("q{i}"))),
-                0u8.into(),
+                (pulses(i) & 1).into(),
                 "domain {i}"
             );
         }
@@ -1107,12 +1127,12 @@ endmodule"#;
         for i in 0..DOMAINS {
             assert_eq!(
                 sim.get(sim.signal(&format!("count{i}"))),
-                3u8.into(),
+                (pulses(i) + 1).into(),
                 "domain {i}"
             );
             assert_eq!(
                 sim.get(sim.signal(&format!("q{i}"))),
-                1u8.into(),
+                ((pulses(i) + 1) & 1).into(),
                 "domain {i}"
             );
         }
