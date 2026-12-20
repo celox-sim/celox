@@ -1,6 +1,1 @@
-Revision history for #6636:
-
-rev 2 (content) 2026-12-20 12:25 UTC — Skip omitted fixed indices when a deeper queue is not visited, and iterate a declared packed vector suffix instead of its storage representation.
-rev 1 (initial) 2026-12-20 12:25 UTC
-
-<!-- mergify-revision-data: {"schema_version":1,"pull_number":6636,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"ed2bf71f339e2ec7671b30857ee671e601b9588c","timestamp_iso":"2026-12-20T12:25:37Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"ed2bf71f339e2ec7671b30857ee671e601b9588c","new_sha":"c214e67617594c9af619862a02851c65c71ab79f","timestamp_iso":"2026-12-20T12:25:37Z","reason":"Skip omitted fixed indices when a deeper queue is not visited, and iterate a declared packed vector suffix instead of its storage representation.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/ed2bf71f339e2ec7671b30857ee671e601b9588c...c214e67617594c9af619862a02851c65c71ab79f"}]} -->
+Rebase the dependent change after the first four PRs landed and the native image version conflict on master was resolved.
