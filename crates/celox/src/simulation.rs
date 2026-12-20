@@ -15,6 +15,26 @@ mod checkpoint_file;
 pub use checkpoint_file::CheckpointFileError;
 mod differential;
 mod sdf;
+
+/// The SDF min:typ:max member selected by the simulator (IEEE 1800-2023 32.9).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SdfCorner {
+    Minimum,
+    #[default]
+    Typical,
+    Maximum,
+}
+
+impl<B: SimBackend> Simulation<B> {
+    /// Select the delay used by subsequent `$sdf_annotate` calls that omit
+    /// `mtm_spec` or specify `"TOOL_CONTROL"`. The default is typical.
+    pub fn set_sdf_corner(&mut self, corner: SdfCorner) {
+        self.simulator.sdf_corner = corner;
+        if let Some(shadow) = &mut self.shadow {
+            shadow.simulator.sdf_corner = corner;
+        }
+    }
+}
 mod vcd_tasks;
 pub(crate) use vcd_tasks::ports::PortStreams;
 mod waveform_state;
