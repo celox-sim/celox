@@ -2516,6 +2516,89 @@ fn partitioned_host_clock_glue_invalidates_its_comb_readers() {
     }
 }
 
+#[cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
+#[test]
+fn partitioned_commits_publish_changes_to_either_logic_plane() {
+    use std::fmt::Write as _;
+    let mut source = String::from(
+        r#"`timescale 1ns/1ns
+module Top(output wire [12:0] is_x, is_z, output bit side);
+    bit clk;
+    bit [1:0] step;
+    wire symbol = (step == 0) ? 1'b0 : (step == 1) ? 1'bx : (step == 2) ? 1'bz : 1'b1;
+    always #1 clk = !clk;
+    always @(posedge clk) step <= step + 1;
+    always @(negedge clk) side <= !side;
+"#,
+    );
+    // Transitions between 0 and X or 1 and Z can change only the mask.
+    // Mix widths so the two planes can also straddle a word boundary.
+    for i in 0..13 {
+        let high = if i % 3 == 0 { 17 } else { 4 };
+        writeln!(
+            source,
+            "logic [{high}:0] q{i};
+            always @(posedge clk) q{i} <= {{({high}+1){{symbol}}}};
+            assign is_x[{i}] = q{i} === 'x;
+            assign is_z[{i}] = q{i} === 'z;"
+        )
+        .unwrap();
+    }
+    source.push_str("endmodule");
+    let build = || {
+        crate::Simulation::from_sv_sources(
+            vec![(&source, std::path::Path::new("logic-commits.sv"))],
+            "Top",
+        )
+        .four_state(true)
+        .opt_level(crate::OptLevel::O2)
+    };
+    let partitioned = || build().settle_partition(crate::SettlePartition::Always);
+    let (program, ..) = partitioned()
+        .emit_triggers()
+        .into_laid_out_program(crate::MemoryLayoutMode::ElementStrided, true, true)
+        .unwrap();
+    assert!(
+        program
+            .sir
+            .updates
+            .groups(celox_sir::UpdateEntry::Publish)
+            .flat_map(|(_, units)| units)
+            .flat_map(|u| u.blocks.values())
+            .flat_map(|b| &b.instructions)
+            .any(crate::settle::is_wide_commit_access)
+    );
+    let mut reference = build()
+        .scheduler_mode(crate::SchedulerMode::Reference)
+        .build_native()
+        .unwrap();
+    let mut compiled = partitioned().build_native().unwrap();
+    for time in 1..=18 {
+        reference.run_until(time).unwrap();
+        compiled.run_until(time).unwrap();
+        for (name, phase) in [("is_x", 1), ("is_z", 2)] {
+            let expected = if (time - 1) / 2 % 4 == phase {
+                0x1fffu16
+            } else {
+                0
+            };
+            assert_eq!(
+                compiled.peek_four_state(compiled.signal(name)),
+                (expected.into(), 0u8.into()),
+                "{name} at {time}"
+            );
+        }
+        for name in ["side", "q0", "q5", "q12"] {
+            assert_eq!(
+                compiled.peek_four_state(compiled.signal(name)),
+                reference.peek_four_state(reference.signal(name)),
+                "{name} at {time}"
+            );
+        }
+    }
+    assert!(compiled.scheduler_stats().compiled_slots > 0);
+}
+
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 #[test]
 fn partitioned_compiled_run_marks_native_nbas() {
