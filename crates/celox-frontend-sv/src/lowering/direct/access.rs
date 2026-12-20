@@ -775,24 +775,47 @@ impl Context<'_> {
         value: Expr,
         precision: Option<celox_design::FloatPrecision>,
     ) -> Option<Stmt> {
-        let parts = procedural::lvalue_from_expr(expr)?;
-        for part in &parts {
-            if let LValue::Select { msb, lsb, .. } = part {
+        let parts = map_output_lvalues(expr, |part, two_state| {
+            let [lhs]: [LValue; 1] = procedural::lvalue_from_expr(part)?.try_into().ok()?;
+            if let LValue::Select { msb, lsb, .. } = &lhs {
                 self.constant(msb)?;
                 self.constant(lsb)?;
             }
-        }
-        let width = self.concat_width(&parts)?;
+            let width = self.target_width(&lhs)?;
+            Some((lhs, width, two_state))
+        })?;
+        let width = parts.iter().try_fold(0usize, |n, p| n.checked_add(p.1))?;
         let value = match (precision, self.precision(expr)) {
             (from, Some(to)) => real::convert(value, from, to),
             (Some(from), None) => real::integer(value, from, width, true, true),
             (None, None) => value,
         };
-        if let [lhs] = parts.as_slice() {
-            return self.write(lhs, value, Driver::Continuous);
-        }
+        // Extend with the formal's signedness before splitting the output
+        // and clearing X/Z in the two-state destinations.
         let signed = value.signed;
-        self.split_concat(&parts, resize(value, width, signed), Driver::Continuous)
+        let value = resize(value, width, signed);
+        let mut write = |lhs: &LValue, part: Expr, two_state| {
+            let part = if two_state {
+                Expr {
+                    width: part.width,
+                    signed: part.signed,
+                    op: Op::Unary(UnaryOp::ToTwoState, Box::new(part)),
+                }
+            } else {
+                part
+            };
+            self.write(lhs, part, Driver::Continuous)
+        };
+        if let [(lhs, _, two_state)] = parts.as_slice() {
+            return write(lhs, value, *two_state);
+        }
+        let mut high = width;
+        let mut writes = Vec::with_capacity(parts.len());
+        for (lhs, bits, two_state) in parts {
+            high = high.checked_sub(bits)?;
+            writes.push(write(&lhs, select(value.clone(), high, bits), two_state)?);
+        }
+        Some(Stmt::Parallel(writes))
     }
 
     fn concat_width(&self, parts: &[LValue]) -> Option<usize> {
