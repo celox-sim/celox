@@ -1,0 +1,1 @@
+Rebase the struct array support after the callback binding fixes and merge of #5668.
