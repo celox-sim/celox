@@ -1,1 +1,7 @@
-Resolve the collision with the started-clock format on master. Use native image version 84 and test rejection of version 83.
+Revision history for #6615:
+
+rev 3 (content) 2026-12-20 13:54 UTC — Resolve the collision with the started-clock format on master. Use native image version 84 and test rejection of version 83.
+rev 2 (content) 2026-12-20 11:31 UTC — Build the heap fault converter only with its host runtime callers. Verify the WASI addon build and playground tests.
+rev 1 (initial) 2026-12-20 11:31 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6615,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"c4436c6bb1db00bb201a13427c06ca22883fabb1","timestamp_iso":"2026-12-20T11:31:02Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"c4436c6bb1db00bb201a13427c06ca22883fabb1","new_sha":"67745ec3366e27353e7c685ea091ce912abb6e17","timestamp_iso":"2026-12-20T11:31:02Z","reason":"Build the heap fault converter only with its host runtime callers. Verify the WASI addon build and playground tests.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/c4436c6bb1db00bb201a13427c06ca22883fabb1...67745ec3366e27353e7c685ea091ce912abb6e17"},{"number":3,"change_type":"content","old_sha":"67745ec3366e27353e7c685ea091ce912abb6e17","new_sha":"e78634cecbf3b44e6952998febcfed46dbb325dd","timestamp_iso":"2026-12-20T13:54:09Z","reason":"Resolve the collision with the started-clock format on master. Use native image version 84 and test rejection of version 83.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/67745ec3366e27353e7c685ea091ce912abb6e17...e78634cecbf3b44e6952998febcfed46dbb325dd"}]} -->
