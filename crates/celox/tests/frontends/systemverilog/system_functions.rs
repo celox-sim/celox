@@ -2747,6 +2747,35 @@ fn urandom_rejects_invalid_seeds_and_constant_value_contexts() {
 }
 
 #[test]
+fn initial_random_seed_query_reproduces_the_first_process_stream() {
+    let mut sim = initial_simulation(
+        r#"
+        module Top(output int unsigned seed, queried, draw, replay, process_seed);
+            initial begin
+                seed = $get_initial_random_seed;
+                draw = $urandom;
+                process_seed = $urandom(seed);
+                queried = $get_initial_random_seed();
+                replay = $urandom;
+            end
+        endmodule
+        "#,
+    );
+    sim.step().unwrap();
+    let mut read = |name| sim.get(sim.signal(name));
+    // The initialization RNG's first draw seeds the first static process
+    // (18.14.1). Querying the seed does not advance either stream.
+    assert_eq!(read("seed"), read("queried"));
+    assert_ne!(read("seed"), read("process_seed"));
+    assert_eq!(read("draw"), read("replay"));
+
+    let error = build_error(
+        "module Top(output int value); initial value = $get_initial_random_seed(1); endmodule",
+    );
+    assert!(error.contains("$get_initial_random_seed"), "{error}");
+}
+
+#[test]
 fn urandom_default_seeds_follow_mixed_static_process_order() {
     fn draws(extra: &str) -> Vec<BigUint> {
         let source = format!(

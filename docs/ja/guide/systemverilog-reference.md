@@ -421,6 +421,9 @@ Celox が意図的に受理している標準外構文および互換拡張で�
   `forced_array` 診断も出ることがあります。
 - **ベンダー拡張の別名 `$psprintf`（21.3.3）。** Celox は `$sformatf` として扱い、既定で
   `psprintf_alias` を警告します。strict モードでは既定で拒否します。
+- **ベンダー拡張の `$get_initial_random_seed`。** 乱数列を進めずに初期化用乱数生成器の
+  シード（18.14.1）を返します。`initial_random_seed_query` は既定で警告、
+  strict モードではエラーになります。
 
 ## 処理系定義・順序未規定の挙動 {#semantics-worth-knowing}
 

@@ -284,7 +284,7 @@ pub(super) fn system_result(name: &str) -> Option<SystemResult> {
         // 20.15, 20.16, 18.13
         "$random" | "$dist_uniform" | "$dist_normal" | "$dist_exponential" | "$dist_poisson"
         | "$dist_chi_square" | "$dist_t" | "$dist_erlang" | "$q_full" => INTEGER,
-        "$urandom" | "$urandom_range" => Integral {
+        "$urandom" | "$urandom_range" | "$get_initial_random_seed" => Integral {
             width: 32,
             signed: false,
             four_state: false,
