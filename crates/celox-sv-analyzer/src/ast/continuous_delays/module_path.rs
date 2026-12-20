@@ -1,5 +1,6 @@
 //! Module path transitions, IEEE 1800-2023 Tables 30-2 and 30-3.
 use super::*;
+use celox_sv_syntax::TimingEdge;
 
 /// Rows select the old sample, columns the new, both in 0, 1, Z, X order.
 /// Diagonal entries are never scheduled and repeat a neighboring delay.
@@ -52,6 +53,7 @@ impl PathDelay {
 /// if every condition is false, even if it would be the shorter delay.
 #[derive(Default)]
 pub(in crate::ast) struct PathChoices {
+    pub(in crate::ast) edge: Option<TimingEdge>,
     pub(in crate::ast) unconditional: Option<PathDelay>,
     pub(in crate::ast) ifnone: Option<PathDelay>,
     pub(in crate::ast) conditions: Vec<(Expr, PathDelay)>,
@@ -142,6 +144,7 @@ impl Paths {
         // change them independently later (including a declared zero).
         let first = &inputs[0].1;
         if sdf_scale.is_none()
+            && inputs.iter().all(|(_, path)| path.edge.is_none())
             && inputs.iter().skip(1).all(|(_, other)| {
                 first.unconditional == other.unconditional
                     && first.ifnone == other.ifnone
@@ -198,25 +201,70 @@ impl Sampling {
     // Input changes that leave the output unchanged still participate in
     // ties within the same time slot (30.5.3). Observe the input even if
     // the continuous driver has not yet propagated its new value.
-    fn active(&mut self, driver: &mut DelayedDriver<'_>, input: &str, now: &Expr) -> Expr {
+    fn active(
+        &mut self,
+        driver: &mut DelayedDriver<'_>,
+        input: &str,
+        edge: TimingEdge,
+        now: &Expr,
+    ) -> Expr {
         self.watch_inputs = true;
         let saved = driver.storage_signal("source", Type::new(TypeKind::Logic));
-        let last = driver.storage_signal("changed", classes::unsigned_type(64));
+        let last = driver.storage_signal(
+            "changed",
+            classes::unsigned_type(celox_design::PROCESS_DEADLINE_WIDTH),
+        );
+        // A separate validity bit distinguishes a time-zero transition
+        // from an input that has never changed.
+        let stamp = Expr::Concat(vec![Expr::Literal("1'b1".into()), now.clone()]);
         let change = binary(
             Expr::Ident(input.into()),
             BinaryOp::NeCase,
             Expr::Ident(saved.clone()),
         );
+        // A posedge starts at 0 or ends at 1, and a negedge starts
+        // at 1 or ends at 0. A change between X and Z is neither.
+        let transition = |from: &str, to: &str| {
+            binary(
+                binary(
+                    Expr::Ident(saved.clone()),
+                    BinaryOp::EqCase,
+                    Expr::Literal(from.into()),
+                ),
+                BinaryOp::LogicOr,
+                binary(
+                    Expr::Ident(input.into()),
+                    BinaryOp::EqCase,
+                    Expr::Literal(to.into()),
+                ),
+            )
+        };
+        let mut capture = Vec::new();
+        let record = assign(&last, stamp.clone());
+        let pos = || transition("1'b0", "1'b1");
+        let neg = || transition("1'b1", "1'b0");
+        capture.push(match edge {
+            TimingEdge::Any => record,
+            _ => Stmt::If {
+                condition: match edge {
+                    TimingEdge::Pos => pos(),
+                    TimingEdge::Neg => neg(),
+                    _ => binary(pos(), BinaryOp::LogicOr, neg()),
+                },
+                then_body: vec![record],
+                // A later delta can change this same input in the opposite
+                // direction without advancing the simulation clock.
+                else_body: vec![assign(&last, Expr::Literal("1'b0".into()))],
+            },
+        });
+        capture.push(assign(&saved, Expr::Ident(input.into())));
         self.changes.push(change.clone());
         self.capture.push(Stmt::If {
             condition: change,
-            then_body: vec![
-                assign(&saved, Expr::Ident(input.into())),
-                assign(&last, now.clone()),
-            ],
+            then_body: capture,
             else_body: Vec::new(),
         });
-        binary(Expr::Ident(last), BinaryOp::Eq, now.clone())
+        binary(Expr::Ident(last), BinaryOp::Eq, stamp)
     }
 
     pub(super) fn select(
@@ -232,71 +280,94 @@ impl Sampling {
         let found = driver.storage_signal("active", classes::unsigned_type(1));
         schedule.push(assign(&selected, Expr::Literal("64'd0".into())));
         schedule.push(assign(&found, Expr::Literal("1'b0".into())));
-        for (input, choices) in &paths.inputs {
-            let active = if paths.inputs.len() == 1 {
-                Expr::Literal("1'b1".into())
-            } else {
-                self.active(driver, input, now)
-            };
-            let fallback = choices
-                .conditions
+        // The input/edge pairs are in source order from the BTreeMap.
+        // An ifnone path is simple, but the conditions that disable it
+        // may be edge-sensitive (30.4.4.4). Group by terminal first.
+        for group in paths.inputs.chunk_by(|a, b| a.0 == b.0) {
+            let inputs = group
                 .iter()
-                .map(|(guard, _)| guard.clone())
+                .map(|(input, choices)| {
+                    let active = if paths.inputs.len() == 1 && choices.edge.is_none() {
+                        Expr::Literal("1'b1".into())
+                    } else {
+                        self.active(driver, input, choices.edge.unwrap_or(TimingEdge::Any), now)
+                    };
+                    (input, choices, active)
+                })
+                .collect::<Vec<_>>();
+            let fallback = inputs
+                .iter()
+                .flat_map(|(_, choices, active)| {
+                    choices.conditions.iter().map(move |(guard, _)| {
+                        binary(active.clone(), BinaryOp::LogicAnd, guard.clone())
+                    })
+                })
                 .reduce(|a, b| binary(a, BinaryOp::LogicOr, b))
                 .map(|guard| Expr::Unary {
                     op: UnaryOp::LogicNot,
                     expr: Box::new(guard),
                 });
-            let paths_for_input = choices
-                .conditions
-                .iter()
-                .map(|(guard, delay)| (Some(guard), delay))
-                .chain(choices.unconditional.iter().map(|delay| (None, delay)))
-                .chain(
-                    choices
-                        .ifnone
-                        .iter()
-                        .map(|delay| (fallback.as_ref(), delay)),
-                );
-            for (guard, delay) in paths_for_input {
-                let condition = match guard {
-                    Some(guard) => binary(active.clone(), BinaryOp::LogicAnd, guard.clone()),
-                    None => active.clone(),
-                };
-                let ticks = if let Some(scale) = paths.sdf_scale {
-                    let table = self.table(driver, input, &paths.destination, scale, delay);
-                    select_transition(previous, sample, |old, new| table_entry(&table, old, new))
-                } else {
-                    select_transition(previous, sample, |old, new| {
-                        Expr::Literal(format!("64'd{}", delay.0[old][new]))
-                    })
-                };
-                let candidate = driver.storage_signal("candidate", classes::unsigned_type(64));
-                let earlier = binary(
-                    Expr::Ident(candidate.clone()),
-                    BinaryOp::Lt,
-                    Expr::Ident(selected.clone()),
-                );
-                let first = binary(
-                    Expr::Ident(found.clone()),
-                    BinaryOp::Eq,
-                    Expr::Literal("1'b0".into()),
-                );
-                schedule.push(Stmt::If {
-                    condition,
-                    then_body: vec![
-                        assign(&candidate, ticks),
-                        Stmt::If {
-                            condition: binary(first, BinaryOp::LogicOr, earlier),
-                            then_body: vec![
-                                assign(&selected, Expr::Ident(candidate)),
-                                assign(&found, Expr::Literal("1'b1".into())),
-                            ],
-                            else_body: Vec::new(),
-                        },
-                    ],
-                    else_body: Vec::new(),
-                });
+            for (input, choices, active) in inputs {
+                let paths_for_input = choices
+                    .conditions
+                    .iter()
+                    .map(|(guard, delay)| (Some(guard), delay))
+                    .chain(choices.unconditional.iter().map(|delay| (None, delay)))
+                    .chain(
+                        choices
+                            .ifnone
+                            .iter()
+                            .map(|delay| (fallback.as_ref(), delay)),
+                    );
+                for (guard, delay) in paths_for_input {
+                    let condition = match guard {
+                        Some(guard) => binary(active.clone(), BinaryOp::LogicAnd, guard.clone()),
+                        None => active.clone(),
+                    };
+                    let ticks = if let Some(scale) = paths.sdf_scale {
+                        let table = self.table(
+                            driver,
+                            input,
+                            &paths.destination,
+                            choices.edge,
+                            scale,
+                            delay,
+                        );
+                        select_transition(previous, sample, |old, new| {
+                            table_entry(&table, old, new)
+                        })
+                    } else {
+                        select_transition(previous, sample, |old, new| {
+                            Expr::Literal(format!("64'd{}", delay.0[old][new]))
+                        })
+                    };
+                    let candidate = driver.storage_signal("candidate", classes::unsigned_type(64));
+                    let earlier = binary(
+                        Expr::Ident(candidate.clone()),
+                        BinaryOp::Lt,
+                        Expr::Ident(selected.clone()),
+                    );
+                    let first = binary(
+                        Expr::Ident(found.clone()),
+                        BinaryOp::Eq,
+                        Expr::Literal("1'b0".into()),
+                    );
+                    schedule.push(Stmt::If {
+                        condition,
+                        then_body: vec![
+                            assign(&candidate, ticks),
+                            Stmt::If {
+                                condition: binary(first, BinaryOp::LogicOr, earlier),
+                                then_body: vec![
+                                    assign(&selected, Expr::Ident(candidate)),
+                                    assign(&found, Expr::Literal("1'b1".into())),
+                                ],
+                                else_body: Vec::new(),
+                            },
+                        ],
+                        else_body: Vec::new(),
+                    });
+                }
             }
         }
         Expr::Ident(selected)
@@ -309,6 +380,7 @@ impl Sampling {
         driver: &mut DelayedDriver<'_>,
         input: &str,
         output: &str,
+        edge: Option<TimingEdge>,
         (precision, tick): (u64, u64),
         delay: &PathDelay,
     ) -> String {
@@ -339,6 +411,13 @@ impl Sampling {
                 Str(output.into()),
                 Str(precision.to_string()),
                 Str(tick.to_string()),
+                Str(match edge {
+                    Some(TimingEdge::Pos) => "posedge",
+                    Some(TimingEdge::Neg) => "negedge",
+                    Some(TimingEdge::Both) => "edge",
+                    _ => "",
+                }
+                .into()),
             ],
             site: None,
             assertion: None,
