@@ -26,9 +26,8 @@ pub(crate) struct Session {
     pub(super) foreign_error: Option<AnalyzerError>,
     /// Whether the packages are analyzed all at once, before the full
     /// analyses of the specializations they request (see
-    /// `Packages::analyze_packages`): a scope analysis keeps what it would
-    /// hand over to the specializations (see
-    /// [`classes::foreign::keep_finish`]).
+    /// `Packages::analyze_packages`). Publish class declarations before
+    /// handing over qualified method bodies in [`classes::foreign::finish_packages`].
     pub(super) foreign_batch: bool,
     /// The facts of the bodies of the imported subroutines that classifying
     /// processes reads (see `procedural::timed_tasks::classify`), kept
