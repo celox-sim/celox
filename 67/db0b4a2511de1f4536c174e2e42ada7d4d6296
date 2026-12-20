@@ -1,0 +1,1 @@
+Preserve unknown masks after shifting wide elements and defer constraints on child elements until their sizes are known.
