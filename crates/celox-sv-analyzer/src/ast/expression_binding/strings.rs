@@ -578,9 +578,23 @@ pub(in crate::ast) fn method(
     else {
         return None;
     };
-    if separator != "." || !native_string(tree, session, *expression, native, dimensions) {
+    if separator != "." {
         return None;
     }
     let (op, _) = StringOp::method(&name.spelling)?;
+    if !native_string(tree, session, *expression, native, dimensions) {
+        // A string parameter retains its declared type (6.20.2), even
+        // though its constant value is stored as packed bytes. The normal
+        // string operand conversion handles those bytes at the call.
+        if op.updates_receiver() {
+            return None;
+        }
+        let ty = expression_types::constant_binding(tree, session, *expression, native, dimensions)
+            .ok()??
+            .type_id(&mut session.types)?;
+        if !matches!(session.types.data(ty), semantic_types::TyData::String) {
+            return None;
+        }
+    }
     Some((op, *expression))
 }
