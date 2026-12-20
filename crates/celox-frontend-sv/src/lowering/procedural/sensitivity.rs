@@ -86,7 +86,7 @@ impl ProcModule<'_> {
         if bits(&listed) == bits(&reads) {
             return true;
         }
-        if !self.is_pure(body) {
+        if !Self::is_pure(body) {
             return false;
         }
         let mut written = HashSet::default();

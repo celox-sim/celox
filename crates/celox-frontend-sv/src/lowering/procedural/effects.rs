@@ -220,7 +220,7 @@ impl ProcModule<'_> {
 
     /// Whether the statement tree computes blocking assignments from
     /// its inputs without timing controls or other observable effects.
-    pub(super) fn is_pure(&self, body: &[sv::ir::Stmt]) -> bool {
+    pub(in crate::lowering) fn is_pure(body: &[sv::ir::Stmt]) -> bool {
         let mut pure = true;
         let mut calls = Vec::new();
         for stmt in body {

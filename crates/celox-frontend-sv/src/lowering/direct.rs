@@ -291,7 +291,11 @@ pub(super) fn lower_with(
                             assertion: None,
                             ..
                         } => false,
-                        SourceStmt::Call { .. } | SourceStmt::SystemTask { .. } => true,
+                        SourceStmt::Call { name, args, .. } => {
+                            p.kind() != CombProcessKind::AlwaysComb
+                                || !calls::combinational_copy_out(module, name, args)
+                        }
+                        SourceStmt::SystemTask { .. } => true,
                         _ => false,
                     };
                 });
