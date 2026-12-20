@@ -34,18 +34,18 @@ pub(crate) fn layout(
     runtime_layout(&program.runtime.runtime_schema, layout)
 }
 
+/// The value plane and, for logic objects in four-state mode, its adjacent
+/// X/Z plane. Both planes are part of one observable update.
+fn object_bytes(layout: &crate::backend::MemoryLayout, address: &crate::ir::AbsoluteAddr) -> usize {
+    let logic = layout.four_state && layout.is_4states.get(address).copied().unwrap_or(false);
+    layout.plane_size(address) * if logic { 2 } else { 1 }
+}
+
 pub(crate) fn runtime_layout(
     schema: &celox_design::RuntimeSchema<crate::ir::AbsoluteAddr>,
     layout: &crate::backend::MemoryLayout,
 ) -> Option<SettleLayout> {
     let settle = schema.settle_partitions.as_ref()?;
-    let planes = |address| {
-        if layout.four_state && layout.is_4states.get(address).copied().unwrap_or(false) {
-            2
-        } else {
-            1
-        }
-    };
     let read_bits: crate::HashMap<_, _> = settle
         .read_bits
         .iter()
@@ -56,7 +56,7 @@ pub(crate) fn runtime_layout(
         let Some(&start) = layout.offsets.get(address) else {
             continue;
         };
-        let end = start + layout.plane_size(address) * planes(address);
+        let end = start + object_bytes(layout, address);
         objects.push(SettleObject {
             start,
             end,
@@ -264,8 +264,7 @@ pub(crate) fn instrument_ff_units(program: &mut LaidOutProgram, wide_commits: bo
         return;
     };
     marker.predicates = predicates;
-    // Four-state objects have a second plane elsewhere.
-    marker.wide = wide_commits && !layout.four_state;
+    marker.wide = wide_commits;
     if marker.wide {
         marker.collect_homes();
         // The frontend splits the commits of a trigger over many small
@@ -378,7 +377,14 @@ fn straight_instructions(
 fn merge_straight_units(units: &mut Vec<ExecutionUnit<RegionedAbsoluteAddr>>) {
     let straight: Vec<Option<Vec<SIRInstruction<RegionedAbsoluteAddr>>>> =
         units.iter().map(straight_instructions).collect();
-    if straight.iter().filter(|unit| unit.is_some()).count() < 2 {
+    // A single publication can already contain one block per register.
+    // Flatten that chain too, so the word planner sees adjacent commits.
+    if straight.iter().flatten().take(2).count() < 2
+        && !units
+            .iter()
+            .zip(&straight)
+            .any(|(unit, body)| unit.blocks.len() > 1 && body.is_some())
+    {
         return;
     }
     let mut merged: Vec<ExecutionUnit<RegionedAbsoluteAddr>> = Vec::new();
@@ -520,7 +526,7 @@ pub(crate) fn without_shadow_commits(
 }
 
 /// A whole, triggerless scalar copy between the working and stable regions.
-/// In a two-state layout its bytes can be copied together with adjacent copies.
+/// The word transfer includes the mask plane of a four-state register.
 pub(crate) struct CommitRange {
     pub(crate) destination: RegionedAbsoluteAddr,
     pub(crate) stable: usize,
@@ -549,7 +555,7 @@ pub(crate) fn sparse_destination(
         return None;
     }
     let start = layout.offsets[&addr];
-    Some(start..start + layout.plane_size(&addr))
+    Some(start..start + object_bytes(layout, &addr))
 }
 
 impl CommitRange {
@@ -582,6 +588,8 @@ impl CommitRange {
         })
     }
 
+    // The packed host scheduler handles two-state scalar images only.
+    #[cfg(feature = "host-runtime")]
     pub(crate) fn bytes(&self) -> usize {
         celox_state_layout::get_byte_size(self.width)
     }
@@ -597,7 +605,10 @@ fn order_publications(
 ) {
     let extent = |inst: &SIRInstruction<RegionedAbsoluteAddr>| {
         if let Some(copy) = CommitRange::of(layout, inst) {
-            Some((false, copy.stable..copy.stable + copy.bytes()))
+            Some((
+                false,
+                copy.stable..copy.stable + object_bytes(layout, &copy.destination.absolute_addr()),
+            ))
         } else {
             sparse_destination(layout, inst).map(|range| (true, range))
         }
@@ -1024,36 +1035,14 @@ impl<'a> Marker<'a> {
 
     /// Fill [`Self::homes`], which only the wide commits need.
     fn collect_homes(&mut self) {
-        let planes = |address| {
-            if self.layout.four_state
-                && self
-                    .layout
-                    .is_4states
-                    .get(address)
-                    .copied()
-                    .unwrap_or(false)
-            {
-                2
-            } else {
-                1
-            }
-        };
         let mut homes: Vec<(usize, usize)> = self
             .layout
             .offsets
             .iter()
-            .map(|(address, &start)| {
-                (
-                    start,
-                    start + self.layout.plane_size(address) * planes(address),
-                )
-            })
+            .map(|(address, &start)| (start, start + object_bytes(self.layout, address)))
             .chain(self.layout.working_offsets.iter().map(|(address, &start)| {
                 let start = self.layout.working_base_offset + start;
-                (
-                    start,
-                    start + self.layout.plane_size(address) * planes(address),
-                )
+                (start, start + object_bytes(self.layout, address))
             }))
             .filter(|(start, end)| start < end)
             .collect();
@@ -1547,7 +1536,7 @@ impl<'a> Marker<'a> {
                 commit: instruction.clone(),
                 stable,
                 working,
-                bytes: range.bytes(),
+                bytes: object_bytes(self.layout, &range.destination.absolute_addr()),
                 readers: self.readers(&range.destination),
             });
         }
