@@ -917,12 +917,28 @@ fn block(
             Stmt::SystemTask {
                 task,
                 args,
-                home: None,
+                home,
                 assertion: None,
                 site,
             } if file_io::task(*task) => {
                 let args = requests::arguments(plan, context, process, args)?;
-                file_io::execute(plan, context, process, *task, &args, site.as_ref())?;
+                // Argument requests have their own scopes. A postponed task
+                // can emit both a registration and a later display request.
+                let first = process.frame.as_ref()?.requests.len();
+                file_io::execute(
+                    plan,
+                    context,
+                    process,
+                    *task,
+                    &args,
+                    site.as_ref(),
+                    home.as_ref(),
+                )?;
+                if let Some(home) = home {
+                    for request in &mut process.frame.as_mut()?.requests[first..] {
+                        request.home = Some(home.clone());
+                    }
+                }
             }
             Stmt::SystemTask {
                 task: sv::ir::SystemTask::Stop,

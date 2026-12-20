@@ -85,6 +85,7 @@ pub(super) fn execute(
     task: T,
     args: &[SystemTaskArg<SourceExpr>],
     site: Option<&sv::ir::SourceSpan>,
+    home: Option<&celox_design::SiteHome>,
 ) -> Option<()> {
     let mut values = Vec::new();
     let mut strings = Vec::new();
@@ -293,11 +294,19 @@ pub(super) fn execute(
             let pc = process.actions.len();
             process.actions.push(Action::Postponed(0));
             if file {
-                execute(plan, context, process, T::Fdisplay(radix), &args, site)?;
+                execute(
+                    plan,
+                    context,
+                    process,
+                    T::Fdisplay(radix),
+                    &args,
+                    site,
+                    home,
+                )?;
             } else {
                 process
                     .actions
-                    .push(event(context, T::Display(radix), &args, site, None)?);
+                    .push(event(context, T::Display(radix), &args, site, home)?);
             }
             process.actions.push(Action::EndPostponed);
             process.actions[pc] = Action::Postponed(process.actions.len());
