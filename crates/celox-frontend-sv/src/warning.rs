@@ -143,6 +143,8 @@ pub enum FrontendWarningKind {
     VectorStrengthFormat,
     #[error("`$psprintf` is a vendor alias for the standard system function `$sformatf`")]
     PsprintfAlias,
+    #[error("`$get_initial_random_seed` is a vendor extension")]
+    InitialRandomSeedQuery,
     /// A call of `$set_coverage_db_name` or `$load_coverage_db` (`task`):
     /// there is no coverage database, so nothing is saved or loaded (IEEE
     /// 1800-2023 19.9).
@@ -283,6 +285,9 @@ pub(crate) fn analyzer_warnings(
         celox_sv_analyzer::ir::AnalyzerWarning::PsprintfAlias { site } => {
             (FrontendWarningKind::PsprintfAlias, site.clone())
         }
+        celox_sv_analyzer::ir::AnalyzerWarning::InitialRandomSeedQuery { site } => {
+            (FrontendWarningKind::InitialRandomSeedQuery, site.clone())
+        }
         celox_sv_analyzer::ir::AnalyzerWarning::NoCoverageDatabase { task, site } => (
             FrontendWarningKind::NoCoverageDatabase { task },
             site.clone(),
@@ -366,6 +371,7 @@ impl miette::Diagnostic for FrontendWarning {
             FrontendWarningKind::StandaloneGenerateBlock => "standalone_generate_block",
             FrontendWarningKind::VectorStrengthFormat => "vector_strength_format",
             FrontendWarningKind::PsprintfAlias => "psprintf_alias",
+            FrontendWarningKind::InitialRandomSeedQuery => "initial_random_seed_query",
             FrontendWarningKind::ForcedSpecialization { .. } => "forced_specialization",
             FrontendWarningKind::ForcedArray { .. } => "forced_array",
             FrontendWarningKind::NoCoverageDatabase { .. } => "no_coverage_database",
@@ -443,6 +449,9 @@ impl miette::Diagnostic for FrontendWarning {
             }
             FrontendWarningKind::PsprintfAlias => {
                 "use `$sformatf` as defined by IEEE 1800-2023 21.3.3"
+            }
+            FrontendWarningKind::InitialRandomSeedQuery => {
+                "the query returns the implementation-defined seed of the initialization RNG (IEEE 1800-2023 18.14.1)"
             }
             FrontendWarningKind::NoCoverageDatabase { .. } => {
                 "the argument is evaluated and nothing is saved or loaded (IEEE 1800-2023 19.9; tracking issue #4294); read the coverage of the covergroups from the simulation instead"

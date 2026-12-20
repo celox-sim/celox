@@ -44,6 +44,8 @@ pub enum AnalyzerWarning {
     IsunboundedLiteral { site: Option<SourceSpan> },
     /// The vendor alias of the standard formatting function (21.3.3).
     PsprintfAlias { site: Option<SourceSpan> },
+    /// The vendor query for the initialization RNG seed.
+    InitialRandomSeedQuery { site: Option<SourceSpan> },
     /// A call of `$set_coverage_db_name` or `$load_coverage_db` (`task`),
     /// which saves or loads nothing: there is no coverage database (IEEE
     /// 1800-2023 19.9).
@@ -186,6 +188,9 @@ fn system_function_warnings(
             };
             match token.text {
                 "$psprintf" => Some(AnalyzerWarning::PsprintfAlias {
+                    site: procedural::source_span(word, tree),
+                }),
+                "$get_initial_random_seed" => Some(AnalyzerWarning::InitialRandomSeedQuery {
                     site: procedural::source_span(word, tree),
                 }),
                 "$isunbounded" => tree
