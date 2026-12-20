@@ -1,4 +1,5 @@
-use celox_design::ModuleId;
+use celox_design::{InstanceId, ModuleId};
+use celox_frontend_core::symbolic::assembly::BoundHierarchy;
 #[expect(
     clippy::disallowed_types,
     reason = "cross-thread: the scoped module-lowering worker threads claim module tasks from this shared counter"
@@ -51,16 +52,34 @@ pub fn parse_testbench<'a>(
     top: &StrId,
     instances: &[crate::direct::BoundInstance],
 ) -> Result<VerylSymbolicRtl<'a>, ParserError> {
-    parse_external_hierarchy(
+    parse_bound_testbench(ir, loop_provenance, config, top, instances).map(|(rtl, _)| rtl)
+}
+
+/// Keep the instance IDs of the running testbench when scheduling its modules.
+pub fn parse_bound_testbench<'a>(
+    ir: &'a veryl_analyzer::ir::Ir,
+    loop_provenance: &LoopProvenance,
+    config: &BuildConfig,
+    top: &StrId,
+    instances: &[crate::direct::BoundInstance],
+) -> Result<(VerylSymbolicRtl<'a>, BoundHierarchy), ParserError> {
+    let mut entries = Vec::with_capacity(instances.len());
+    let rtl = parse_external_hierarchy(
         ir,
         loop_provenance,
         &EMPTY_EXTERNAL_HIERARCHY,
         config,
         top,
         None,
-        Some(instances),
-    )
+        Some((instances, &mut entries)),
+    )?;
+    let hierarchy = BoundHierarchy::from_instances(entries, &[]).ok_or_else(|| {
+        ParserError::illegal_context("invalid testbench instance table", top.to_string(), None)
+    })?;
+    Ok((rtl, hierarchy))
 }
+
+type BoundEntry = (InstanceId, ModuleId, crate::InstancePath, bool);
 
 pub fn parse_ir_with_external_hierarchy<'a>(
     ir: &'a veryl_analyzer::ir::Ir,
@@ -102,7 +121,7 @@ fn parse_external_hierarchy<'a>(
     config: &BuildConfig,
     top: &StrId,
     native_modules: Option<&HashMap<String, usize>>,
-    instances: Option<&[crate::direct::BoundInstance]>,
+    instances: Option<(&[crate::direct::BoundInstance], &mut Vec<BoundEntry>)>,
 ) -> Result<VerylSymbolicRtl<'a>, ParserError> {
     // Token-to-scope resolution uses process-global analyzer state and is not
     // safe while independent compilations run on other test threads. Snapshot
@@ -407,7 +426,7 @@ fn parse_external_hierarchy<'a>(
         })?
     };
     let mut source_id_maps = HashMap::default();
-    if let Some(instances) = instances {
+    if let Some((instances, entries)) = instances {
         // The child tables and instance declarations both index the same
         // analyzer nodes. Reused module bodies need only one declaration map.
         let invalid = || {
@@ -417,19 +436,31 @@ fn parse_external_hierarchy<'a>(
                 None,
             )
         };
-        let mut pending = vec![(root_id, instances.first().ok_or_else(invalid)?)];
-        while let Some((module, instance)) = pending.pop() {
-            if source_id_maps.contains_key(&module) {
-                continue;
-            }
-            source_id_maps.insert(module, instance.declarations.iter().copied().collect());
+        let mut pending = vec![(root_id, InstanceId(0))];
+        while let Some((module, id)) = pending.pop() {
+            let instance = instances.get(id.0).ok_or_else(invalid)?;
+            // Shared bodies have one declaration map but distinct instances,
+            // including all of their descendants.
+            entries.push((id, module, instance.path.clone(), instance.indexed));
+            source_id_maps
+                .entry(module)
+                .or_insert_with(|| instance.declarations.iter().copied().collect());
             let children = &inst_sequences[&module];
             if children.len() != instance.children.len() {
                 return Err(invalid());
             }
-            for (&child, id) in children.iter().zip(&instance.children).rev() {
-                pending.push((child, instances.get(id.0).ok_or_else(invalid)?));
-            }
+            // Pop children in declaration order. With shared module bodies,
+            // the same instance must supply the template in both compilers.
+            pending.extend(
+                children
+                    .iter()
+                    .copied()
+                    .zip(instance.children.iter().copied())
+                    .rev(),
+            );
+        }
+        if entries.len() != instances.len() {
+            return Err(invalid());
         }
     } else {
         for (&id, module) in &module_ir {
@@ -471,8 +502,18 @@ fn parse_external_hierarchy<'a>(
                 .collect();
         }
         let id_map = source_id_maps[&module_id].clone();
-        let (sim_module, id_map, diagnostics) =
+        let (mut sim_module, id_map, diagnostics) =
             project_module_with_ids(&sim_module, ir_module, config, id_map, &source_id_maps)?;
+        // The analyzer's declaration sequence also supplies the direct plan's
+        // instance IDs. Grouping children by name loses the order of interleaved
+        // generate iterations, including children without any port connections.
+        let children = ir_module.declarations.iter().filter_map(|decl| match decl {
+            Declaration::Inst(inst) => Some(inst.name),
+            _ => None,
+        });
+        for (name, &child) in children.zip(&inst_sequences[&module_id]) {
+            sim_module.declare_instance(&name.to_string(), child);
+        }
         for diagnostic in diagnostics {
             if !inferred_latch_diagnostics
                 .iter()

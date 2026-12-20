@@ -64,7 +64,7 @@ pub struct VerylTestbenchSource {
     pub initial_block_lengths: Vec<usize>,
     /// Instance owning these statements; None selects the design root.
     pub instance: Option<InstanceId>,
-    /// Flat list of initial procedures in all child instances, in instance-path order.
+    /// Flat list of initial procedures in all child instances, in instance ID order.
     pub child_sources: Vec<VerylTestbenchSource>,
     /// Function temporaries need process-private storage across clock waits.
     pub function_locals: Vec<VarId>,
