@@ -718,8 +718,8 @@ pub fn parse_sv(
     warnings: &mut Vec<celox_frontend_sv::FrontendWarning>,
     force_signals: &[String],
     tops: &[String],
-    interpretation: celox_frontend_core::direct::Interpretation,
-) -> Result<celox_frontend_core::direct::Lowered<crate::ir::OptimizedSir>, ParserError> {
+    execution: Option<celox_frontend_core::direct::Interpretation>,
+) -> Result<Option<celox_frontend_core::direct::Lowered<crate::ir::OptimizedSir>>, ParserError> {
     use celox_frontend_core::direct::Lowered;
     let mut analysis_options = celox_frontend_sv::AnalysisOptions {
         recursion_report: diagnostics
@@ -814,7 +814,7 @@ pub fn parse_sv(
         schedule_options
     };
     let frontend_start = diagnostics.phase_timing.then(crate::timing::now);
-    let scheduled = celox_frontend_sv::lower_sources(
+    let scheduled = celox_frontend_sv::elaborate_sources(
         sources,
         top,
         parameter_overrides,
@@ -828,7 +828,7 @@ pub fn parse_sv(
         warnings,
         analysis_options,
         force_signals,
-        interpretation,
+        execution,
     )
     .map_err(|error| match error {
         celox_frontend_sv::FrontendError::Lowering(error) => error.into(),
@@ -841,8 +841,9 @@ pub fn parse_sv(
         trace.absorb_frontend(frontend_trace);
     }
     let scheduled = match scheduled {
-        Lowered::Direct(plan) => return Ok(Lowered::Direct(plan)),
-        Lowered::Scheduled(scheduled) => scheduled,
+        None => return Ok(None),
+        Some(Lowered::Direct(plan)) => return Ok(Some(Lowered::Direct(plan))),
+        Some(Lowered::Scheduled(scheduled)) => scheduled,
     };
     let mut program = finalize_scheduled_rtl(
         scheduled,
@@ -858,7 +859,7 @@ pub fn parse_sv(
         component_file_base,
     )?;
     set_sv_reflection_paths(&mut program.runtime.design);
-    Ok(Lowered::Scheduled(program))
+    Ok(Some(Lowered::Scheduled(program)))
 }
 
 /// SV generate scopes can share a display path component with their child
