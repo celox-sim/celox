@@ -4,14 +4,14 @@ from types import SimpleNamespace
 from tempfile import TemporaryDirectory
 import sys
 
-from compare_sv import CASES, check, run
+from compare_sv import CASES, check, negative_case, run
 from cvc5_verilator import normalize
 
 
 class ProbeTests(unittest.TestCase):
     def test_whole_objects_only(self):
-        self.assertEqual(len(set(CASES)), 18)
-        self.assertEqual(sum("_over_" in c for c in CASES), 6)
+        self.assertEqual(len(set(CASES)), 22)
+        self.assertEqual(sum(negative_case(c) for c in CASES), 8)
         self.assertFalse(any("enable" in c or "first" in c for c in CASES))
 
     def test_legal_routes_and_idle(self):
@@ -38,6 +38,15 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(check(case, 1, "diagnostic only")[0], "incomplete")
         self.assertEqual(check(case, 1, "SV_DRAW x 0")[0], "malformed")
         self.assertEqual(check("sv_banks_tight_4", 1, "SV_DRAW 0 0")[0], "randomize_failed")
+
+    def test_swaps_and_tight_credits(self):
+        for y, status in [(1 << 56, "ok"), (1, "invalid")]:
+            self.assertEqual(check("sv_swap_64", 1, f"SV_DRAW 1 0 1 {y}")[0], status)
+        self.assertEqual(check("sv_swap_bad_parity_64", 1, "SV_DRAW 0 0")[0], "rejected")
+        row = "SV_DRAW 1 0" + " 0 65535" * 16
+        self.assertEqual(check("sv_ring_tight_32", 1, row)[0], "ok")
+        bad = row.replace("0 65535 0 65535", "0 0 65535 65535", 1)
+        self.assertEqual(check("sv_ring_tight_32", 1, bad)[0], "invalid")
 
     def test_process_errors_and_timeout(self):
         with TemporaryDirectory() as tmp:
