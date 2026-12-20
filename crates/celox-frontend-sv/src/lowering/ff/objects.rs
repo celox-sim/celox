@@ -184,6 +184,13 @@ impl Ff<'_, '_> {
                     };
                     self.heap_call(op, &[object, program, inputs])
                 };
+                // A solver fault also returns zero through the heap ABI.
+                // Stop before exposing it as an ordinary UNSAT result, even
+                // when the caller uses the result in another expression.
+                let fault = self.heap_call(ops::HAS_FAULT, &[]);
+                let failed = self.b.alloc_bit(1, false);
+                self.b.emit(SIRInstruction::Slice(failed, fault, 0, 1));
+                self.fail_if(failed, ops::FAULT_MESSAGE.into());
                 if !arguments {
                     self.properties_randomized();
                 }

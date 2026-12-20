@@ -149,7 +149,7 @@ impl<B: SimBackend> std::fmt::Debug for Simulator<B> {
 
 // ── Generic methods available for any backend ────────────────────────
 impl<B: SimBackend> Simulator<B> {
-    pub(crate) fn decorate_runtime_error(&self, err: RuntimeErrorCode) -> RuntimeErrorCode {
+    pub(crate) fn decorate_runtime_error(&mut self, err: RuntimeErrorCode) -> RuntimeErrorCode {
         match err {
             RuntimeErrorCode::DetectedTrueLoopCode(code) => {
                 if self.comb_fatal_site(code).is_some() {
@@ -161,6 +161,11 @@ impl<B: SimBackend> Simulator<B> {
                 let Some(info) = self.program.runtime_schema.runtime_errors.get(&code) else {
                     return RuntimeErrorCode::DetectedTrueLoop;
                 };
+                if info.message == celox_heap::ops::FAULT_MESSAGE
+                    && let Err(fault) = crate::backend::take_heap_fault(self.backend.heap_mut())
+                {
+                    return fault;
+                }
                 let signals = info
                     .signals
                     .iter()

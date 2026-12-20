@@ -126,7 +126,7 @@ impl<B: SimBackend> SlotObservation<B> {
 
 impl<B: SimBackend> Simulator<B> {
     pub(super) fn check_comb_backend_result(
-        &self,
+        &mut self,
         result: Result<(), RuntimeErrorCode>,
     ) -> Result<(), RuntimeErrorCode> {
         // The status itself identifies a fatal capture even when its
@@ -326,7 +326,7 @@ impl<B: SimBackend> Simulator<B> {
     /// Keep a fatal report distinct from ordinary runtime faults before its
     /// backend status is decorated into a diagnostic.
     pub(super) fn checked_kernel_result(
-        &self,
+        &mut self,
         result: Result<(), RuntimeErrorCode>,
         start: Option<u64>,
     ) -> Result<(), RuntimeErrorCode> {

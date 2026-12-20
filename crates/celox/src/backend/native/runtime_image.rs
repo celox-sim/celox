@@ -411,15 +411,26 @@ impl NativeProgramInstance {
     }
 
     fn decorate_runtime_error(
-        &self,
+        &mut self,
         error: celox_runtime::SimulatorErrorCode,
     ) -> celox_runtime::SimulatorErrorCode {
         let celox_runtime::SimulatorErrorCode::DetectedTrueLoopCode(code) = error else {
             return error;
         };
-        let Some(info) = self.runtime_schema().runtime_errors.get(&code) else {
+        let Some(info) = self
+            .shared
+            .program_image()
+            .runtime_schema()
+            .runtime_errors
+            .get(&code)
+        else {
             return celox_runtime::SimulatorErrorCode::DetectedTrueLoop;
         };
+        if info.message == celox_heap::ops::FAULT_MESSAGE
+            && let Err(fault) = crate::backend::take_heap_fault(self.backend.heap_mut())
+        {
+            return fault;
+        }
         let signals = info
             .signals
             .iter()
@@ -442,7 +453,7 @@ impl NativeProgramInstance {
     }
 
     fn decorate_runtime_error_since(
-        &self,
+        &mut self,
         error: celox_runtime::SimulatorErrorCode,
         start_seq: Option<u64>,
         context: RuntimeFormatContext<'_>,

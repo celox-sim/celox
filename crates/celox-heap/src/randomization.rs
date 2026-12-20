@@ -1126,19 +1126,31 @@ fn width_of(term: &Term) -> u32 {
     width
 }
 
-/// Whether a value with X or Z bits `mask` has a truth value that they
-/// decide: no known bit is 1 and some bit is X (IEEE 1800-2023 11.4.7, 12.4).
-fn x_truth(value: &Term, mask: &Term) -> Term {
+/// Converting a four-state value to two-state maps X and Z to zero.
+fn known_bits(value: &Term, mask: &Term) -> Term {
     let width = width_of(mask);
-    let known = node(
+    node(
         Sort::Bv(width),
         "bvand",
         vec![
             value.clone(),
             node(Sort::Bv(width), "bvnot", vec![mask.clone()]),
         ],
-    );
-    and(eq(known, bv(width, 0)), not(eq(mask.clone(), bv(width, 0))))
+    )
+}
+
+/// Whether a value with X or Z bits `mask` has a truth value that they
+/// decide: no known bit is 1 and some bit is X (IEEE 1800-2023 11.4.7, 12.4).
+fn x_truth(value: &Term, mask: &Term) -> Term {
+    let width = width_of(mask);
+    // On a scalar the mask alone decides this. Depending on the data
+    // plane too would defer a known X comparison until a model exists,
+    // losing the diagnostic if the masked payload makes it unsatisfiable.
+    if width == 1 {
+        return not_zero(mask);
+    }
+    let known = known_bits(value, mask);
+    and(eq(known, bv(width, 0)), not_zero(mask))
 }
 
 /// The truth of a known value, its width, value and mask of X and Z bits:
@@ -3751,12 +3763,14 @@ mod tests {
             limits,
             SolveMode::Uniform(&mut Heap::random_object)
         ));
+        assert_eq!(heap.call(crate::ops::HAS_FAULT, 0, 0, 0), 1);
         assert!(matches!(
             heap.take_fault(),
             Some(Fault::ConstraintRandomization(_))
         ));
         program.fields[0].domain = vec![4, 5];
         assert!(!heap.randomize_object_uniform(object, &program));
+        assert_eq!(heap.call(crate::ops::HAS_FAULT, 0, 0, 0), 0);
         assert_eq!(heap.take_fault(), None);
         assert_eq!(heap.load(object, 0, 1), 9);
         assert_eq!(heap.random_object(object), before.random_object(object));
