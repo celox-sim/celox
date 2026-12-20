@@ -1,0 +1,8 @@
+Revision history for #6488:
+
+rev 2 (content) 2026-12-19 20:07 UTC — Count a combinational process once during elaboration even when both its imperative and symbolic forms are available. Regression found in the full Yosys run.
+rev 1 (initial) 2026-12-19 20:07 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6488,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"47624a3bcef6ad6edb5bdeb56a1c3b481d206fa0","timestamp_iso":"2026-12-19T20:07:12Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"47624a3bcef6ad6edb5bdeb56a1c3b481d206fa0","new_sha":"9996620e690b5bcaff5cf3699089d11d445d8af0","timestamp_iso":"2026-12-19T20:07:12Z","reason":"Count a combinational process once during elaboration even when both its imperative and symbolic forms are available. Regression found in the full Yosys run.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/47624a3bcef6ad6edb5bdeb56a1c3b481d206fa0...9996620e690b5bcaff5cf3699089d11d445d8af0"}]} -->
+
+Rebase #6488 onto master and reconcile the elaboration and simulation root rules with source path deduplication in the sv-tests guide.
