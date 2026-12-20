@@ -1,0 +1,6 @@
+Revision history for #6626:
+
+rev 2 (content) 2026-12-20 11:31 UTC — Update the local runtime benchmark's explicit hotspot control to consume the new automatic RTLMeter command.
+rev 1 (initial) 2026-12-20 11:31 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6626,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"84c7dec0af854846404e571cd101c8c4731c2602","timestamp_iso":"2026-12-20T11:31:18Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"84c7dec0af854846404e571cd101c8c4731c2602","new_sha":"da708c9cfc0ff2989c5d55b20a9d51826d2f60b3","timestamp_iso":"2026-12-20T11:31:18Z","reason":"Update the local runtime benchmark's explicit hotspot control to consume the new automatic RTLMeter command.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/84c7dec0af854846404e571cd101c8c4731c2602...da708c9cfc0ff2989c5d55b20a9d51826d2f60b3"}]} -->
