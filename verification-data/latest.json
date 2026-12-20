@@ -10,18 +10,18 @@
   "groups": {
     "imported": {
       "2state": {
-        "passed": 3317,
-        "failed": 132,
+        "passed": 3363,
+        "failed": 86,
         "skipped": 0,
         "executed": 3449,
         "upstream_input_issues": 0,
-        "pass_percent": 96.17,
-        "tags_passed": 4,
+        "pass_percent": 97.51,
+        "tags_passed": 7,
         "tags_tested": 8,
         "skipped_by_tag": {},
         "by_tag": {
           "basejump": {
-            "passed": 358,
+            "passed": 360,
             "executed": 360
           },
           "hdlconv": {
@@ -33,11 +33,11 @@
             "executed": 20
           },
           "hdlconv_std2017": {
-            "passed": 133,
+            "passed": 138,
             "executed": 138
           },
           "ivtest": {
-            "passed": 2445,
+            "passed": 2473,
             "executed": 2559
           },
           "projf-explore": {
@@ -49,45 +49,43 @@
             "executed": 127
           },
           "yosys": {
-            "passed": 205,
+            "passed": 216,
             "executed": 216
           }
         },
         "by_execution_mode": {
           "elaboration": {
-            "pass": 563,
-            "fail": 13
+            "pass": 576
           },
           "parsing": {
-            "pass": 309,
-            "fail": 5
+            "pass": 314
           },
           "simulation": {
-            "pass": 2445,
-            "fail": 114
+            "pass": 2473,
+            "fail": 86
           }
         },
         "by_failure_category": {
-          "compile_error": 15,
-          "runtime_error": 2,
-          "unclassified": 11,
-          "unexpected_success": 13,
-          "unsupported": 91
+          "compile_error": 4,
+          "runtime_error": 1,
+          "unclassified": 4,
+          "unexpected_success": 7,
+          "unsupported": 70
         }
       },
       "4state": {
-        "passed": 3318,
-        "failed": 131,
+        "passed": 3363,
+        "failed": 86,
         "skipped": 0,
         "executed": 3449,
         "upstream_input_issues": 0,
-        "pass_percent": 96.2,
-        "tags_passed": 4,
+        "pass_percent": 97.51,
+        "tags_passed": 7,
         "tags_tested": 8,
         "skipped_by_tag": {},
         "by_tag": {
           "basejump": {
-            "passed": 358,
+            "passed": 360,
             "executed": 360
           },
           "hdlconv": {
@@ -99,11 +97,11 @@
             "executed": 20
           },
           "hdlconv_std2017": {
-            "passed": 133,
+            "passed": 138,
             "executed": 138
           },
           "ivtest": {
-            "passed": 2446,
+            "passed": 2473,
             "executed": 2559
           },
           "projf-explore": {
@@ -115,37 +113,35 @@
             "executed": 127
           },
           "yosys": {
-            "passed": 205,
+            "passed": 216,
             "executed": 216
           }
         },
         "by_execution_mode": {
           "elaboration": {
-            "pass": 563,
-            "fail": 13
+            "pass": 576
           },
           "parsing": {
-            "pass": 309,
-            "fail": 5
+            "pass": 314
           },
           "simulation": {
-            "pass": 2446,
-            "fail": 113
+            "pass": 2473,
+            "fail": 86
           }
         },
         "by_failure_category": {
-          "compile_error": 15,
+          "compile_error": 4,
           "runtime_error": 1,
-          "unclassified": 11,
-          "unexpected_success": 13,
-          "unsupported": 91
+          "unclassified": 4,
+          "unexpected_success": 7,
+          "unsupported": 70
         }
       }
     }
   },
   "cases": [],
   "driver_profile": "release",
-  "measured_at": "2026-12-19T10:54:07.203528+00:00",
-  "celox_revision": "be3e3ca0e1c6d476a1b8367ba6ccf764a76faa9c",
-  "run_url": "https://github.com/celox-sim/celox/actions/runs/50474741851"
+  "measured_at": "2026-12-20T10:57:22.153237+00:00",
+  "celox_revision": "7ed844d7e64ce676c596207f3c607f7d19b1c64e",
+  "run_url": "https://github.com/celox-sim/celox/actions/runs/50612217853"
 }

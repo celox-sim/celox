@@ -153,7 +153,7 @@
       "mode": "elaboration",
       "tags": "ariane cva6",
       "failure_category": "compile_error",
-      "diagnostic": "illegal_context",
+      "diagnostic": "parse_error",
       "input_issue": ""
     },
     {
@@ -163,7 +163,7 @@
       "mode": "elaboration",
       "tags": "ariane cva6",
       "failure_category": "compile_error",
-      "diagnostic": "illegal_context",
+      "diagnostic": "parse_error",
       "input_issue": ""
     },
     {
@@ -173,7 +173,7 @@
       "mode": "elaboration",
       "tags": "ariane cva6",
       "failure_category": "compile_error",
-      "diagnostic": "illegal_context",
+      "diagnostic": "parse_error",
       "input_issue": ""
     },
     {
@@ -183,7 +183,7 @@
       "mode": "elaboration",
       "tags": "ariane cva6",
       "failure_category": "compile_error",
-      "diagnostic": "illegal_context",
+      "diagnostic": "parse_error",
       "input_issue": ""
     },
     {
@@ -193,7 +193,7 @@
       "mode": "elaboration",
       "tags": "ariane cva6",
       "failure_category": "compile_error",
-      "diagnostic": "illegal_context",
+      "diagnostic": "parse_error",
       "input_issue": ""
     },
     {
@@ -203,7 +203,7 @@
       "mode": "elaboration",
       "tags": "ariane cva6",
       "failure_category": "compile_error",
-      "diagnostic": "illegal_context",
+      "diagnostic": "parse_error",
       "input_issue": ""
     },
     {
@@ -213,7 +213,7 @@
       "mode": "elaboration",
       "tags": "ariane cva6",
       "failure_category": "compile_error",
-      "diagnostic": "illegal_context",
+      "diagnostic": "parse_error",
       "input_issue": ""
     },
     {
@@ -223,7 +223,7 @@
       "mode": "elaboration",
       "tags": "ariane cva6",
       "failure_category": "compile_error",
-      "diagnostic": "illegal_context",
+      "diagnostic": "parse_error",
       "input_issue": ""
     },
     {
@@ -548,7 +548,7 @@
     }
   ],
   "driver_profile": "release",
-  "measured_at": "2026-12-19T11:16:34.464981+00:00",
-  "celox_revision": "be3e3ca0e1c6d476a1b8367ba6ccf764a76faa9c",
-  "run_url": "https://github.com/celox-sim/celox/actions/runs/50474741851"
+  "measured_at": "2026-12-20T10:50:18.199487+00:00",
+  "celox_revision": "7ed844d7e64ce676c596207f3c607f7d19b1c64e",
+  "run_url": "https://github.com/celox-sim/celox/actions/runs/50612217853"
 }
