@@ -127,6 +127,7 @@ pub(super) fn compile(
         clauses -= local.clauses.len() - 1;
         let (nodes, words) = match &plan {
             Plan::Bits { diagram, .. } => diagram.storage(),
+            Plan::Affine(a) => a.storage(),
             Plan::Sum(sum) => sum.storage(),
             Plan::Quotas(table) => table.storage(),
             Plan::Matching(m) => m.storage(),
