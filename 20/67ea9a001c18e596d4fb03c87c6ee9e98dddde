@@ -1,0 +1,9 @@
+Revision history for #5671:
+
+rev 3 (content) 2026-12-13 18:02 UTC — Respect inactive and implicit generate scopes during callback collection.
+rev 2 (rebase) 2026-12-13 17:09 UTC
+rev 1 (initial) 2026-12-13 17:09 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5671,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"e720fb1d5492752ecf6aac5e30f66b4d6c7f85cb","timestamp_iso":"2026-12-13T17:09:27Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"e720fb1d5492752ecf6aac5e30f66b4d6c7f85cb","new_sha":"be2f376e6e633e568ab3a09f3bc00d0d888d09e3","timestamp_iso":"2026-12-13T17:09:27Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/e720fb1d5492752ecf6aac5e30f66b4d6c7f85cb...be2f376e6e633e568ab3a09f3bc00d0d888d09e3"},{"number":3,"change_type":"content","old_sha":"be2f376e6e633e568ab3a09f3bc00d0d888d09e3","new_sha":"81b64f85bd4776daa348af8f779cc23d52bd6651","timestamp_iso":"2026-12-13T18:02:36Z","reason":"Respect inactive and implicit generate scopes during callback collection.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/be2f376e6e633e568ab3a09f3bc00d0d888d09e3...81b64f85bd4776daa348af8f779cc23d52bd6651"}]} -->
+
+Rebase the DPI-C stack onto current master and reconcile frontend and generate elaboration changes.

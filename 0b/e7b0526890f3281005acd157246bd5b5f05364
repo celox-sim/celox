@@ -1,0 +1,9 @@
+Revision history for #5669:
+
+rev 3 (content) 2026-12-13 18:02 UTC — Bind callback constant functions and non-ANSI formals, check specialized bounds, and count words per array element.
+rev 2 (rebase) 2026-12-13 17:09 UTC
+rev 1 (initial) 2026-12-13 17:09 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":5669,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"154fdeea3664374478f2a26915942428b2f11f46","timestamp_iso":"2026-12-13T17:09:27Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"154fdeea3664374478f2a26915942428b2f11f46","new_sha":"760ffadf30958ae47b2c787178e12b62209a93fd","timestamp_iso":"2026-12-13T17:09:27Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/154fdeea3664374478f2a26915942428b2f11f46...760ffadf30958ae47b2c787178e12b62209a93fd"},{"number":3,"change_type":"content","old_sha":"760ffadf30958ae47b2c787178e12b62209a93fd","new_sha":"596472f4665d9aa4b0b259ec3a1e2c2153d6eabc","timestamp_iso":"2026-12-13T18:02:36Z","reason":"Bind callback constant functions and non-ANSI formals, check specialized bounds, and count words per array element.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/760ffadf30958ae47b2c787178e12b62209a93fd...596472f4665d9aa4b0b259ec3a1e2c2153d6eabc"}]} -->
+
+Rebase the DPI-C stack onto current master and reconcile frontend and generate elaboration changes.
