@@ -713,7 +713,8 @@ jobs:
     needs: [changes, sv-tests]
     if: ${{ !cancelled() && needs.changes.outputs.full_validation == 'true' && needs.sv-tests.result == 'success' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # Match the serial UVM shards. The seven AXI configurations run separately.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
         with:

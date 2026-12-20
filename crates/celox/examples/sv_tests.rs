@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! sv_tests --mode preprocessing|parsing|elaboration|plan|simulation --state-mode 2state|4state \
-//!     [--single-unit] [--source-encoding utf8|non-utf8-comments] [--top NAME] [--define NAME[=VALUE]] [--include DIR] [--sdf-corner min|typ|max] [--simvariant ARG] [--dpi-source FILE.c] -- FILE...
+//!     [--single-unit] [--source-encoding utf8|non-utf8-comments] [--top NAME] [--define NAME[=VALUE]] [--include DIR] [--sdf-corner min|typ|max] [--plusarg ARG] [--simvariant ARG] [--dpi-source FILE.c] -- FILE...
 //! ```
 
 #![allow(clippy::disallowed_methods)] // This binary is the process environment boundary.
@@ -38,6 +38,7 @@ struct Options {
     top: Option<String>,
     defines: Vec<(String, Option<String>)>,
     includes: Vec<PathBuf>,
+    plusargs: Vec<String>,
     simvariants: Vec<String>,
     sdf_corner: celox::SdfCorner,
     files: Vec<PathBuf>,
@@ -55,6 +56,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
     let mut top = None;
     let mut defines = Vec::new();
     let mut includes = Vec::new();
+    let mut plusargs = Vec::new();
     let mut simvariants = Vec::new();
     let mut sdf_corner = None;
     let mut files = Vec::new();
@@ -133,6 +135,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                     _ => return Err(format!("invalid SDF corner: {value}")),
                 });
             }
+            "--plusarg" => plusargs.push(value.clone()),
             "--simvariant" => simvariants.push(value.clone()),
             "--max-time" if max_time.is_none() => {
                 max_time = Some(
@@ -154,6 +157,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         single_unit,
         defines,
         includes,
+        plusargs,
         simvariants,
         sdf_corner: sdf_corner.unwrap_or_default(),
         files,
@@ -316,14 +320,19 @@ fn run(options: &Options) -> Result<(), String> {
         }
         Mode::Simulation => {
             let top = &tops[0];
-            // Upstream simvariants are separate runs, each with one plusarg.
+            // Each upstream simvariant starts a fresh run. Explicit plusargs
+            // apply together in every run, including the default one.
             let variants: Vec<Vec<String>> = if options.simvariants.is_empty() {
-                vec![Vec::new()]
+                vec![options.plusargs.clone()]
             } else {
                 options
                     .simvariants
                     .iter()
-                    .map(|arg| vec![arg.clone()])
+                    .map(|arg| {
+                        let mut args = options.plusargs.clone();
+                        args.push(arg.clone());
+                        args
+                    })
                     .collect()
             };
             if let [plusargs] = variants.as_slice() {
@@ -636,7 +645,7 @@ fn main() -> ExitCode {
         Ok(options) => options,
         Err(error) => {
             eprintln!(
-                "{error}\nusage: sv_tests --mode preprocessing|parsing|elaboration|plan|simulation --state-mode 2state|4state [--single-unit] [--source-encoding utf8|non-utf8-comments] [--top NAME] [--define NAME[=VALUE]] [--include DIR] [--sdf-corner min|typ|max] [--simvariant ARG] [--dpi-source FILE.c] -- FILE..."
+                "{error}\nusage: sv_tests --mode preprocessing|parsing|elaboration|plan|simulation --state-mode 2state|4state [--single-unit] [--source-encoding utf8|non-utf8-comments] [--top NAME] [--define NAME[=VALUE]] [--include DIR] [--sdf-corner min|typ|max] [--plusarg ARG] [--simvariant ARG] [--dpi-source FILE.c] -- FILE..."
             );
             return ExitCode::from(2);
         }
@@ -779,6 +788,7 @@ mod tests {
             top: None,
             defines: Vec::new(),
             includes: Vec::new(),
+            plusargs: Vec::new(),
             simvariants: Vec::new(),
             sdf_corner: celox::SdfCorner::default(),
             native: Vec::new(),
@@ -1531,6 +1541,47 @@ void illegal(void) { delay(); }"#;
             "module Top; initial begin $warning(\"w\"); $info(\"i\"); end endmodule",
         );
         run(&fixture_options(vec![path], Mode::Simulation)).unwrap();
+    }
+
+    #[test]
+    fn simulation_passes_all_common_plusargs_to_each_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = fixture(
+            dir.path(),
+            "combined.sv",
+            r#"
+module Top;
+    initial begin
+        if (!$test$plusargs("enable") || !$test$plusargs("delay"))
+            $fatal(1, "missing option");
+        if ($test$plusargs("first") && $test$plusargs("second"))
+            $fatal(1, "combined distinct variants");
+        $finish;
+    end
+endmodule
+"#,
+        );
+        let mut opts = options(&[
+            "--mode",
+            "simulation",
+            "--state-mode",
+            "4state",
+            "--plusarg",
+            "+enable",
+            "--sdf-corner",
+            "max",
+            "--plusarg",
+            "+delay",
+            "--",
+            path.to_str().unwrap(),
+        ])
+        .unwrap();
+        assert_eq!(opts.sdf_corner, celox::SdfCorner::Maximum);
+        run(&opts).unwrap();
+        opts.simvariants = vec!["first".into(), "second".into()];
+        run(&opts).unwrap();
+        opts.plusargs.pop();
+        assert!(run(&opts).is_err());
     }
 
     #[test]

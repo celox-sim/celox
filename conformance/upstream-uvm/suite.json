@@ -42,18 +42,43 @@
       "streams": ["tvip_axi_sample_write_read_sequence", "tvip_axi_slave_default_sequence"],
       "variants": [
         {
+          "name": "tvip-axi-request-delay",
+          "plusargs": ["+ENABLE_REQUEST_START_DELAY", "+ENABLE_WRITE_DATA_DELAY"],
+          "observations": {
+            "enable_write_data_delay integral 1 'b1": 1,
+            "max_delay integral 32 'd10": 2
+          }
+        },
+        {
+          "name": "tvip-axi-response-delay",
+          "plusargs": ["+ENABLE_RESPONSE_START_DELAY", "+ENABLE_RESPONSE_DELAY"],
+          "observations": {
+            "enable_response_start_delay integral 1 'b1": 1,
+            "enable_response_delay integral 1 'b1": 1,
+            "max_delay integral 32 'd10": 2
+          }
+        },
+        {
+          "name": "tvip-axi-wvalid-first",
+          "plusargs": ["+ENABLE_READY_DELAY", "+write_address_delay"],
+          "observations": {
+            "enable_ready_delay integral 1 'b1": 1,
+            "TVIP-AXI WVALID preceded the first AWVALID": 1
+          }
+        },
+        {
           "name": "tvip-axi-ready-delay",
-          "plusarg": "+ENABLE_READY_DELAY",
+          "plusargs": ["+ENABLE_READY_DELAY"],
           "observations": { "enable_ready_delay integral 1 'b1": 1 }
         },
         {
           "name": "tvip-axi-out-of-order",
-          "plusarg": "+ENABLE_OUT_OF_ORDER_RESPONSE",
+          "plusargs": ["+ENABLE_OUT_OF_ORDER_RESPONSE"],
           "observations": { "enable_out_of_order_response integral 1 'b1": 1 }
         },
         {
           "name": "tvip-axi-read-interleave",
-          "plusarg": "+ENABLE_READ_INTERLEAVE",
+          "plusargs": ["+ENABLE_READ_INTERLEAVE"],
           "observations": { "enable_read_interleave integral 1 'b1": 1 }
         }
       ]
@@ -136,7 +161,7 @@
       ],
       "test": "init_vseq_from_test",
       "top": "top_tb",
-      "plusarg": "+UVM_TESTNAME=init_vseq_from_test",
+      "plusargs": ["+UVM_TESTNAME=init_vseq_from_test"],
       "message": "[** UVM TEST PASSED **] All transactions delivered correctly"
     },
     {
@@ -148,7 +173,7 @@
     },
     {
       "name": "arbitration",
-      "plusarg": "+ARB_TYPE=SEQ_ARB_STRICT_FIFO",
+      "plusargs": ["+ARB_TYPE=SEQ_ARB_STRICT_FIFO"],
       "observations": { "[RCVD]": 16 },
       "directory": "uvm-examples/uvm_priority_arbitration",
       "files": ["top.sv"],
@@ -157,7 +182,7 @@
     },
     {
       "name": "grab-lock",
-      "plusarg": "+ARB_TYPE=SEQ_ARB_USER",
+      "plusargs": ["+ARB_TYPE=SEQ_ARB_USER"],
       "observations": { "[RCVD]": 45 },
       "directory": "uvm-examples/uvm_priority_grab_lock",
       "files": ["top.sv"],
@@ -178,7 +203,7 @@
       "includes": ["."],
       "files": ["b.sv", "a.sv", "c.sv", "abc_layering.sv", "env.sv", "test.sv"],
       "test": "test",
-      "plusarg": "+UVM_TESTNAME=test",
+      "plusargs": ["+UVM_TESTNAME=test"],
       "observations": {
         "Terminating A_seq ": 1
       },

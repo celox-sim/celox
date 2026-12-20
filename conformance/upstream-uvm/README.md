@@ -18,6 +18,8 @@ about the legacy configuration API. Any other UVM warning fails the case.
 | --- | --- |
 | `tvip-axi` | The [TVIP-AXI](https://github.com/taichi-ishitani/tvip-axi) default sample randomizes its configuration and runs both master and slave sequences. Its own data comparisons must pass. A [passive monitor](tvip_axi_monitor.sv) counts 60 write responses and 60 final read beats accepted by the master across the three scenarios. |
 | `tvip-axi-ready-delay`, `tvip-axi-out-of-order`, `tvip-axi-read-interleave` | Each run must also show that the configuration switch from the corresponding upstream `test.f` took effect. |
+| `tvip-axi-request-delay`, `tvip-axi-response-delay` | Each test enables both upstream switches for its path. The configuration must show both maximum delays set to ten cycles. |
+| `tvip-axi-wvalid-first` | With ready and write address delays enabled, the monitor must see write data valid before the first valid write address at the slave. |
 | `bidir-get-put`, `bidir-item-done` | Each bidirectional bus sequence reports 40 transactions and no readback mismatches. |
 | `adpcm` | The unidirectional driver sends all ten frames. |
 | `pipelined-get-put`, `pipelined-item-done` | Both MBUS tests start all four sequences and report successful readback checks. |
@@ -31,7 +33,10 @@ The bus, sequence and arbitration examples come from
 [uvm-examples](https://github.com/antmicro/uvm-examples).
 The TVIP-AXI file order follows the upstream `sample/work/makefile` and its
 `compile.f` lists. The spelling of `UVM_OBJECT_MUST_HAVE_CONSTRUCTO` comes
-from `sample/work/vcs.mk`. The monitor instantiates the upstream top without
+from `sample/work/vcs.mk`. All seven upstream make targets run separately.
+The flags from one target's `test.f` go to the same simulation through
+repeated `--plusarg` options. Each `--simvariant` starts a separate run in
+the sv-tests driver. The monitor instantiates the upstream top without
 modifying the checkout or driving any signals.
 
 ## Reproduce a run
