@@ -57,6 +57,111 @@ sv_backends! {
         }
     }
 
+    fn selected_iopath_changes_only_the_named_bit(sim) {
+        @setup {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("selected.sdf");
+            fs::write(&file, r#"(DELAYFILE (TIMESCALE 1ns)
+                (CELL (CELLTYPE "Buffer") (INSTANCE dut)
+                    (DELAY (ABSOLUTE (IOPATH a[0] y[0] (7))))))"#).unwrap();
+            let source = format!(r#"
+                `timescale 1ns/1ns
+                module Buffer(input wire [1:0] a, output wire [1:0] y);
+                    assign y = a;
+                    specify
+                        (a[0] => y[0]) = 3;
+                        (a[1] => y[1]) = 3;
+                    endspecify
+                endmodule
+                module Top(output wire [1:0] y);
+                    bit [1:0] a;
+                    Buffer dut(a, y);
+                    initial begin
+                        $sdf_annotate({file:?});
+                        #10 a = 3;
+                    end
+                endmodule"#);
+        }
+        @build Simulation::from_sv_sources(vec![(&source, Path::new("selected.sv"))], "Top").four_state(true);
+        let y = sim.signal("y");
+        for (tick, bus) in [(12, 0u8), (13, 2), (16, 2), (17, 3)] {
+            sim.run_until(tick).unwrap();
+            assert_eq!(sim.get_four_state(y), (bus.into(), 0u8.into()), "tick {tick}");
+        }
+        assert!(!sim.drain_runtime_events().into_iter().any(|event|
+            matches!(event, RuntimeEvent::Report(report) if report.severity == Severity::Warning)
+        ));
+    }
+
+    fn part_select_annotates_only_the_vector_paths_in_range(sim) {
+        @setup {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("range.sdf");
+            fs::write(&file, r#"(DELAYFILE (TIMESCALE 1ns)
+                (CELL (CELLTYPE "Buffer") (INSTANCE dut)
+                    (DELAY (ABSOLUTE (IOPATH a[1:0] y[1:0] (7))))))"#).unwrap();
+            let source = format!(r#"
+                `timescale 1ns/1ns
+                module Buffer(input wire [2:0] a, output wire [2:0] y);
+                    assign y = a;
+                    specify (a[2:0] => y[2:0]) = 3; endspecify
+                endmodule
+                module Top(output wire [2:0] y);
+                    bit [2:0] a;
+                    Buffer dut(a, y);
+                    initial begin
+                        $sdf_annotate({file:?});
+                        #10 a = 7;
+                    end
+                endmodule"#);
+        }
+        @build Simulation::from_sv_sources(vec![(&source, Path::new("range.sv"))], "Top").four_state(true);
+        let y = sim.signal("y");
+        for (tick, bus) in [(12, 0u8), (13, 4), (16, 4), (17, 7)] {
+            sim.run_until(tick).unwrap();
+            assert_eq!(sim.get_four_state(y), (bus.into(), 0u8.into()), "tick {tick}");
+        }
+        assert!(!sim.drain_runtime_events().into_iter().any(|event|
+            matches!(event, RuntimeEvent::Report(report) if report.severity == Severity::Warning)
+        ));
+    }
+
+    fn full_path_annotation_is_specific_to_both_bit_indices(sim) {
+        @setup {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("full.sdf");
+            fs::write(&file, r#"(DELAYFILE (TIMESCALE 1ns)
+                (CELL (CELLTYPE "Gate") (INSTANCE dut)
+                    (DELAY (ABSOLUTE (IOPATH a[0] y[0] (7))))))"#).unwrap();
+            let source = format!(r#"
+                `timescale 1ns/1ns
+                module Gate(input wire [1:0] a, output wire [1:0] y);
+                    assign y = {{^a, ^a}};
+                    specify (a *> y) = 3; endspecify
+                endmodule
+                module Top(output wire [1:0] y);
+                    bit [1:0] a;
+                    Gate dut(a, y);
+                    initial begin
+                        $sdf_annotate({file:?});
+                        #10 a = 1;
+                        #10 a = 3;
+                    end
+                endmodule"#);
+        }
+        @build Simulation::from_sv_sources(vec![(&source, Path::new("full.sv"))], "Top").four_state(true);
+        let y = sim.signal("y");
+        // Both bits respond to a[0], but only y[0] is delayed by seven.
+        // When a[1] changes, both bits retain the original delay of three.
+        for (tick, bus) in [(12, 0u8), (13, 2), (16, 2), (17, 3), (22, 3), (23, 0)] {
+            sim.run_until(tick).unwrap();
+            assert_eq!(sim.get_four_state(y), (bus.into(), 0u8.into()), "tick {tick}");
+        }
+        assert!(!sim.drain_runtime_events().into_iter().any(|event|
+            matches!(event, RuntimeEvent::Report(report) if report.severity == Severity::Warning)
+        ));
+    }
+
     fn literal_brackets_do_not_select_an_instance_array_element(sim) {
         @setup {
             let dir = tempfile::tempdir().unwrap();
