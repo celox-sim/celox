@@ -132,6 +132,7 @@ pub(in crate::ast) struct IndividualPaths {
     inputs: Vec<(String, PathChoices)>,
     destination: String,
     sdf_scale: Option<(u64, u64)>,
+    watch_inputs: bool,
 }
 
 impl Paths {
@@ -139,11 +140,13 @@ impl Paths {
         mut inputs: Vec<(String, PathChoices)>,
         destination: &str,
         sdf_scale: Option<(u64, u64)>,
+        covered: bool,
     ) -> Self {
         // Equal paths need no source tracking, unless annotation can
         // change them independently later (including a declared zero).
         let first = &inputs[0].1;
-        if sdf_scale.is_none()
+        if covered
+            && sdf_scale.is_none()
             && inputs.iter().all(|(_, path)| path.edge.is_none())
             && inputs.iter().skip(1).all(|(_, other)| {
                 first.unconditional == other.unconditional
@@ -158,6 +161,9 @@ impl Paths {
             Self::Shared(Box::new(inputs.swap_remove(0).1))
         } else {
             Self::Individual(IndividualPaths {
+                // An uncovered input can change the output on its own. A
+                // lone declared path must still be active to apply its delay.
+                watch_inputs: !covered || inputs.len() != 1 || first.edge.is_some(),
                 inputs,
                 destination: destination.into(),
                 sdf_scale,
@@ -287,7 +293,7 @@ impl Sampling {
             let inputs = group
                 .iter()
                 .map(|(input, choices)| {
-                    let active = if paths.inputs.len() == 1 && choices.edge.is_none() {
+                    let active = if !paths.watch_inputs {
                         Expr::Literal("1'b1".into())
                     } else {
                         self.active(driver, input, choices.edge.unwrap_or(TimingEdge::Any), now)

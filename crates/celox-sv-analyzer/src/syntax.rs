@@ -436,16 +436,6 @@ mod tests {
     fn module_paths_reject_drivers_requiring_additional_timing_rules() {
         for (driver, paths, reason) in [
             (
-                "assign y=a|b;",
-                "(a=>y)=2;",
-                "inputs outside its declared paths",
-            ),
-            (
-                "assign y=a|b;",
-                "if (en) (a=>y)=2; if (en) (en=>y)=2;",
-                "inputs outside its declared paths",
-            ),
-            (
                 "assign y=a;",
                 "if (a+b) (a=>y)=2;",
                 "conditional module path guard",
@@ -519,6 +509,8 @@ mod tests {
     #[test]
     fn conditional_module_paths_allow_distinct_choices_per_source() {
         for paths in [
+            "(a=>y)=2;",
+            "if (en) (a=>y)=2; if (en) (en=>y)=2;",
             "if (en) (a=>y)=2; if (~en) (b=>y)=2;",
             "if (en) (a=>y)=(2,3); if (en) (b=>y)=(2,4);",
             "if (en) (a=>y)=2; if (en) (b=>y)=2; if (~en) (b=>y)=4;",
