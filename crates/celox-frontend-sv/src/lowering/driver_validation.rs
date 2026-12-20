@@ -195,6 +195,9 @@ pub(super) fn validate_specialized_instance_net_drivers(
         let drivers =
             ModuleDrivers::new(&module.source, &module.constants, &module.parameter_types);
         let children = child_output_drivers(module, module_ids, modules);
+        if allow_shared {
+            shared::forced_inouts(owner, module_ids, modules, &mut shared_nets);
+        }
         // Table 10-1 permits procedural writes only to variables. Include
         // suspended processes and writes made by their called subroutines;
         // declaration initializers of nets remain continuous drivers.

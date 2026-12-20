@@ -158,6 +158,8 @@ mod review_regressions;
 mod scan;
 #[path = "frontends/systemverilog/sdf.rs"]
 mod sdf;
+#[path = "frontends/systemverilog/specify_inout.rs"]
+mod specify_inout;
 #[path = "frontends/systemverilog/specify_internal.rs"]
 mod specify_internal;
 #[path = "frontends/systemverilog/specify_vectors.rs"]

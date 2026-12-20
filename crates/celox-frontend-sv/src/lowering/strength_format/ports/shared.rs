@@ -129,7 +129,8 @@ pub(in crate::lowering) fn resolve(
             }
             module.comb_blocks = keep;
             for &wire in own {
-                join(module, wire, &drivers[&wire.visible], four_state)?;
+                let controls = force_controls(&lowered[&owner], wire.signal);
+                join(module, wire, &drivers[&wire.visible], four_state, controls)?;
             }
         }
         // Different instances of the same specialization can be wired
@@ -171,6 +172,7 @@ fn join(
     wire: Wire,
     drivers: &[Path],
     four_state: bool,
+    controls: Option<(SourceVarId, SourceVarId)>,
 ) -> Result<(), ParserError> {
     let arena = &mut module.arena;
     let access = |p: &Path| p.target.var().unwrap().access;
@@ -196,9 +198,13 @@ fn join(
         let range = net_strength::combine_ranges(arena, &values, width)
             .map_err(|e| unsupported(e.to_string()))?;
         let packed = |id| VarAtomBase::new(id, low * 8, end * 8 - 1);
-        module
-            .comb_blocks
-            .push(path(packed(wire.drive), range, sources, false));
+        let mut drive = path(packed(wire.drive), range, sources, false);
+        // Apply the override once to the whole resolved net. The ordinary
+        // drivers remain live underneath it, including on release.
+        if let Some(controls) = controls {
+            apply_force(arena, &mut drive, controls, four_state)?;
+        }
+        module.comb_blocks.push(drive);
         let src = packed(wire.visible);
         let node = read(arena, src)?;
         let (value, _) = net_strength::resolve(
