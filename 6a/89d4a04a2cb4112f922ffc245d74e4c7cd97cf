@@ -1,0 +1,3 @@
+Integrate #6498 before landing. The new clocked continuous history must use its declared identity and retain its initial sampled source. Test simultaneous procedural and continuous histories through a forced native switch.
+
+Transfer clocked and combinational random sequences through their original process identities, keep timed level lists as event waits, and compare advancing outputs on both sides of the switch. Refresh the base for the merged SV analyzer fixes.
