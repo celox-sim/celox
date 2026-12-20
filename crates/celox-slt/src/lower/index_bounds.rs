@@ -73,6 +73,10 @@ fn bounds<A: Hash + Eq + Clone>(
                 (lo, hi)
             }
         }
+        SLTNode::Unary(UnaryOp::LogicNot, inner) => {
+            let (lo, hi) = bounds(arena, *inner, budget)?;
+            (u64::from(hi == 0), u64::from(lo == 0))
+        }
         SLTNode::Concat(parts) => {
             let (mut lo, mut hi) = (0u128, 0u128);
             for &(part, bits) in parts {
@@ -102,6 +106,12 @@ fn bounds<A: Hash + Eq + Clone>(
         }
         SLTNode::Binary(left, op, right) => {
             let (a, b) = bounds(arena, *left, budget)?;
+            // Index direction and validity can carry one-bit knownness
+            // tests around each mux. Avoid revisiting a shared predicate
+            // when the first operand already proves the result.
+            if matches!(op, BinaryOp::Or | BinaryOp::LogicOr) && width == 1 && a != 0 {
+                return Some((1, 1));
+            }
             let (c, d) = bounds(arena, *right, budget)?;
             match op {
                 BinaryOp::Add | BinaryOp::Mul | BinaryOp::Sub
@@ -116,6 +126,9 @@ fn bounds<A: Hash + Eq + Clone>(
                 }
                 BinaryOp::DivU if c == d && c > 0 => (a / c, b / c),
                 BinaryOp::LogicAnd => (u64::from(a > 0 && c > 0), u64::from(b > 0 && d > 0)),
+                BinaryOp::Or | BinaryOp::LogicOr if width == 1 => {
+                    (u64::from(a > 0 || c > 0), u64::from(b > 0 || d > 0))
+                }
                 BinaryOp::GeU => (u64::from(a >= d), u64::from(b >= c)),
                 BinaryOp::LeU => (u64::from(b <= c), u64::from(a <= d)),
                 BinaryOp::GeS | BinaryOp::LeS => {

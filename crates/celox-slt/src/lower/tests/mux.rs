@@ -359,6 +359,65 @@ fn two_state_array_read_guards_require_the_entire_index_range_to_fit() {
 }
 
 #[test]
+fn descending_ram_bounds_survive_mux_knownness_tests() {
+    let mut arena = SLTNodeArena::new();
+    let addr = input(&mut arena, 0, 10);
+    let pad = constant(&mut arena, 0, 22);
+    let addr = arena
+        .alloc(SLTNode::Concat(vec![(pad, 22), (addr, 10)]))
+        .unwrap();
+    let last = constant(&mut arena, 1023, 32);
+    let end = constant(&mut arena, 1024, 32);
+    let valid = arena
+        .alloc(SLTNode::Binary(addr, BinaryOp::LeU, last))
+        .unwrap();
+    let reversed = arena
+        .alloc(SLTNode::Binary(last, BinaryOp::Sub, addr))
+        .unwrap();
+    let known = arena
+        .alloc(SLTNode::Unary(UnaryOp::ToTwoState, addr))
+        .unwrap();
+    let known = arena
+        .alloc(SLTNode::Binary(addr, BinaryOp::EqCase, known))
+        .unwrap();
+    let mut two = SLTToSIRLowerer::new(false);
+    let mut four = SLTToSIRLowerer::new(true);
+    let never = constant(&mut arena, 0, 1);
+    let unknown = input(&mut arena, 1, 1);
+    for (left, right, expected) in [
+        (valid, valid, Some(true)),
+        (never, never, Some(true)),
+        (never, valid, None),
+        (unknown, valid, None),
+    ] {
+        let negated = arena
+            .alloc(SLTNode::Unary(UnaryOp::LogicNot, right))
+            .unwrap();
+        let flag = arena
+            .alloc(SLTNode::Binary(left, BinaryOp::Or, negated))
+            .unwrap();
+        let flag = arena
+            .alloc(SLTNode::Unary(UnaryOp::ToTwoState, flag))
+            .unwrap();
+        let index = arena
+            .alloc(SLTNode::Mux {
+                cond: flag,
+                then_expr: reversed,
+                else_expr: end,
+            })
+            .unwrap();
+        let inside = arena
+            .alloc(SLTNode::Binary(index, BinaryOp::LtU, end))
+            .unwrap();
+        let guard = arena
+            .alloc(SLTNode::Binary(inside, BinaryOp::LogicAnd, known))
+            .unwrap();
+        assert_eq!(two.constant_condition(guard, &arena), expected);
+        assert_eq!(four.constant_condition(guard, &arena), None);
+    }
+}
+
+#[test]
 fn ram_write_validity_keeps_knownness_and_checks_partial_depths() {
     let mut arena = SLTNodeArena::new();
     let offset = input(&mut arena, 0, 8);
