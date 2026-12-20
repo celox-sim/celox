@@ -1,1 +1,3 @@
 Freeze forced-bit masks at the same selection as a blocking mailbox output.
+
+Integrate the output-port conversion and out-of-range host write fixes on master. Keep deferred selectors frozen before constructing force masks.
