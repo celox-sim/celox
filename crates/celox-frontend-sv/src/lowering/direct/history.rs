@@ -97,7 +97,12 @@ impl Sampling {
                     return None;
                 }
             }
-            let (mut chains, _) = ff::sampled::allocate_history(pm, body, true).ok()?;
+            let process = if key.0 {
+                module.ff_processes()[key.1].process_id()
+            } else {
+                module.initial_processes()[key.1].process_id()
+            };
+            let (mut chains, _) = ff::sampled::allocate_history(pm, process, body, true).ok()?;
             for chain in &mut chains {
                 let src = pm.id(&chain.name)?.0 as usize;
                 for register in &chain.chain {

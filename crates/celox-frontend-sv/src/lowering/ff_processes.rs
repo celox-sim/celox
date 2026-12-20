@@ -196,6 +196,7 @@ pub(super) fn lower_ff_processes(
     same_instance_aliased: &HashSet<String>,
     same_instance_alias_groups: &[Vec<String>],
     repeated_writes: &mut Vec<FfWriteStream>,
+    mut streams: Option<&mut Vec<(sv::ir::ProcessId, staging::Streams)>>,
 ) -> Result<SvFfBlocks, sv::AnalyzerError> {
     let mut parallel_ff_parts = HashMap::<_, Vec<_>>::default();
     let mut event_bodies = EventBodies::default();
@@ -372,7 +373,7 @@ pub(super) fn lower_ff_processes(
                 .with_sparse_candidates(&edge_memories)
                 .with_window_writes(&window_writes)
                 .with_inferred_clock(clock)
-                .lower_process(body)?;
+                .lower_process(process.process_id(), body)?;
             if let Some(report) = &mut next_state {
                 report.attempt(
                     pm,
@@ -421,6 +422,7 @@ pub(super) fn lower_ff_processes(
             &mut nba_ff_blocks,
         );
         let ff::FfProcessUnits {
+            streams: slots,
             eval: eval_only,
             apply,
             active,
@@ -431,6 +433,11 @@ pub(super) fn lower_ff_processes(
             alias_work,
             delayed_sites,
         } = lower_procedural(pm, body)?;
+        if (slots.signed.is_some() || slots.unsigned.is_some())
+            && let Some(streams) = &mut streams
+        {
+            streams.push((process.process_id(), slots));
+        }
         all_delayed_sites.extend(delayed_sites);
         repeated_writes.extend(repeated_ff_writes(&eval_only, &staged, &alias_work));
         let work_to_target: HashMap<SourceVarId, SourceVarId> = alias_work

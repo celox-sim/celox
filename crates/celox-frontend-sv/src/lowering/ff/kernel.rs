@@ -19,6 +19,9 @@ pub(super) struct Activation {
 /// kernel hands over when it is finished.
 #[derive(Default)]
 pub(super) struct Sites {
+    pub(super) locations: staging::Locations,
+    pub(super) captures: Vec<(SourceVarId, SourceVarId)>,
+    pub(super) event_entry: Option<(usize, usize, bool)>,
     /// The registers of the kernel holding the number of its own wait
     /// sites, which the sites of the units it calls follow (see
     /// `Ff::function_wait_word`), set when the kernel is finished.
@@ -40,7 +43,7 @@ pub(super) struct Sites {
     pub(super) call_resumes: Vec<celox_design::CallResume>,
 }
 
-impl Ff<'_, '_> {
+impl<'p> Ff<'p, '_> {
     /// The variables the sites of the process name, which the runtime reads
     /// or writes in the frame of a suspended activation.
     fn site_operands(&self) -> HashSet<SourceVarId> {
@@ -79,16 +82,17 @@ impl Ff<'_, '_> {
     /// zero, reading and writing stable state directly.
     pub fn lower_initial_kernel(
         mut self,
-        body: &[sv::ir::Stmt],
+        body: &'p [sv::ir::Stmt],
         slots: ProcessSlots<SourceVarId>,
         process: usize,
-        final_process: bool,
+        source: &sv::ir::InitialProcess,
+        retain_continuations: bool,
     ) -> Result<KernelUnit, sv::AnalyzerError> {
         self.sites.process = process;
         let monitored;
         let body = if let Some(clock) = concurrent_monitor_clock(body) {
             self.assertions.inferred_clock = Some(clock);
-            self.declare_history(body)?;
+            self.declare_history(source.process_id(), body)?;
             if self.assertions.history.is_empty() {
                 body
             } else {
@@ -132,6 +136,9 @@ impl Ff<'_, '_> {
         } else {
             body
         };
+        if retain_continuations {
+            self.sites.locations = staging::Locations::of(body);
+        }
         let starts_with_event_wait = slots.requires_timed_simulation;
         let first_created = self.m.created.len();
         fn needs_frame(
@@ -297,7 +304,7 @@ impl Ff<'_, '_> {
         );
         // Finals share one process RNG even when a particular body only
         // draws random values and never exposes process::self().
-        self.activation.forked |= self.activation.process_control || final_process;
+        self.activation.forked |= self.activation.process_control || source.is_final();
         // Forks reached through inlined tasks also need per-activation random state.
         if self.activation.forked {
             self.urandom_state();
@@ -424,6 +431,9 @@ impl Ff<'_, '_> {
             }
         });
         Ok(KernelUnit {
+            streams: self.rng.streams(),
+            captures: self.sites.captures,
+            suspensions: self.sites.locations.compiled(),
             frame,
             unit,
             slots,
@@ -438,6 +448,9 @@ impl Ff<'_, '_> {
 
 /// The kernel of a process and its wait and nonblocking assignment sites.
 pub(in crate::lowering) struct KernelUnit {
+    pub streams: staging::Streams,
+    pub captures: Vec<(SourceVarId, SourceVarId)>,
+    pub suspensions: Vec<staging::Point>,
     pub unit: ExecutionUnit<Addr>,
     pub slots: ProcessSlots<SourceVarId>,
     pub frame: Option<celox_design::ProcessFrame<SourceVarId>>,

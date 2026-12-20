@@ -42,33 +42,7 @@ pub(super) fn package_states(
     for state in &mut states {
         state.expand_instances(instances);
     }
-    // The change counts of the watched class properties (see
-    // `ff::property_changes`), shared by every module and package, whose
-    // initializers may store the properties too.
-    if !properties.is_empty() {
-        let names = property_change_names(properties);
-        states = states
-            .into_iter()
-            .map(|state| {
-                state.with_shared_variables(
-                    ff::PROPERTY_CHANGES,
-                    &names,
-                    ff::PROPERTY_CHANGES_WIDTH,
-                )
-            })
-            .collect();
-        states.push(sv::ir::Module::shared_variables(
-            ff::PROPERTY_CHANGES,
-            &names,
-            ff::PROPERTY_CHANGES_WIDTH,
-        ));
-    }
-    // The format of `%t` of a design that calls `$timeformat` (see
-    // `ff::TIME_FORMAT`), which the packages' sites read too.
-    if time_format {
-        states = share_time_format(states);
-    }
-    states.sort_by(|left, right| left.name().cmp(right.name()));
+    let states = shared_package_states(states, &property_change_names(properties), time_format);
     PackageStates {
         states: states
             .into_iter()
@@ -347,6 +321,38 @@ pub(super) fn share_time_format(mut states: Vec<sv::ir::Module>) -> Vec<sv::ir::
         &names,
         width,
     ));
+    states
+}
+
+/// Construct the same ordered package scopes (including implicit state)
+/// before either execution plan assigns the instance and declaration IDs.
+pub(super) fn shared_package_states(
+    mut states: Vec<sv::ir::Module>,
+    names: &[String],
+    time_format: bool,
+) -> Vec<sv::ir::Module> {
+    // The change counts of the watched class properties (see
+    // `ff::property_changes`), shared by every module and package, whose
+    // initializers may store the properties too.
+    if !names.is_empty() {
+        states = states
+            .into_iter()
+            .map(|state| {
+                state.with_shared_variables(ff::PROPERTY_CHANGES, names, ff::PROPERTY_CHANGES_WIDTH)
+            })
+            .collect();
+        states.push(sv::ir::Module::shared_variables(
+            ff::PROPERTY_CHANGES,
+            names,
+            ff::PROPERTY_CHANGES_WIDTH,
+        ));
+    }
+    // The format of `%t` of a design that calls `$timeformat` (see
+    // `ff::TIME_FORMAT`), which the packages' sites read too.
+    if time_format {
+        states = share_time_format(states);
+    }
+    states.sort_by(|left, right| left.name().cmp(right.name()));
     states
 }
 

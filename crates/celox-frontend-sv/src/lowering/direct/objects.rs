@@ -301,7 +301,7 @@ impl Context<'_> {
             for bound in bounds {
                 operands.push(self.expr(bound.as_ref()?, Some(32))?);
             }
-        } else if self.clocked || self.process_random.is_some() {
+        } else if self.clocked || self.comb_random || self.process_random.is_some() {
             self.signed_random = true;
         } else {
             return None;
