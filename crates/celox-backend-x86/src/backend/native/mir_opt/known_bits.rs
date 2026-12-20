@@ -147,6 +147,13 @@ impl KnownBits {
         }
     }
 
+    fn sub(self, other: Self) -> Self {
+        // a - b = !(!a + b) modulo 2^64. Track the borrow in one carry
+        // chain. Computing a + !b first loses correlations with the +1,
+        // e.g. the high zeros of (2^n - 1) minus an n-bit index.
+        self.not().add(other).not()
+    }
+
     fn mul(self, other: Self) -> Self {
         // Split each operand into a fixed low part and an unknown multiple
         // of a power of two. All three terms involving an unknown part are
@@ -262,11 +269,8 @@ fn instruction_bits(inst: &MInst, facts: &[KnownBits]) -> KnownBits {
         MInst::Add { lhs, rhs, .. } => bits(*lhs).add(bits(*rhs)),
         MInst::Add32 { lhs, rhs, .. } => bits(*lhs).add(bits(*rhs)).truncate(low32),
         MInst::AddImm { src, imm, .. } => bits(*src).add(KnownBits::constant(*imm as u64)),
-        MInst::Sub { lhs, rhs, .. } => bits(*lhs).add(bits(*rhs).not()).add(KnownBits::constant(1)),
-        MInst::Sub32 { lhs, rhs, .. } => bits(*lhs)
-            .add(bits(*rhs).not())
-            .add(KnownBits::constant(1))
-            .truncate(low32),
+        MInst::Sub { lhs, rhs, .. } => bits(*lhs).sub(bits(*rhs)),
+        MInst::Sub32 { lhs, rhs, .. } => bits(*lhs).sub(bits(*rhs)).truncate(low32),
         MInst::SubImm { src, imm, .. } => {
             bits(*src).add(KnownBits::constant((*imm as u64).wrapping_neg()))
         }
