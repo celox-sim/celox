@@ -468,8 +468,8 @@ run_one celox-tiered integration_tiered >/dev/null \
     || fail "run_one rejected a fixture tiered pass"
 [[ " ${FIXTURE_RUN_ARGS[*]} " == *" --backend tiered "* ]] \
     || fail "tiered runner did not select the tiered backend"
-[[ " ${FIXTURE_RUN_ARGS[*]} " == *" --jit hotspot "* && " ${FIXTURE_RUN_ARGS[*]} " == *" --threads 1 "* ]] \
-    || fail "tiered runner did not request single-threaded hotspot JIT"
+[[ " ${FIXTURE_RUN_ARGS[*]} " != *" --jit"* && " ${FIXTURE_RUN_ARGS[*]} " == *" --threads 1 "* ]] \
+    || fail "tiered runner did not use the single-threaded default JIT"
 [[ " ${FIXTURE_RUN_ARGS[*]} " == *" run "* && " ${FIXTURE_RUN_ARGS[*]} " == *" --top integration_tiered "* ]] \
     || fail "tiered runner did not use the normal CLI"
 for flag in --report --unlimited --require-compiled; do
@@ -502,8 +502,8 @@ assert_eq "${FIXTURE_RUN_ARGS[0]}" qemu-aarch64 "tiered execution prefix command
 assert_eq "${FIXTURE_RUN_ARGS[1]}" -L "tiered execution prefix option"
 assert_eq "${FIXTURE_RUN_ARGS[2]}" /fixture-sysroot "tiered execution prefix argument"
 assert_eq "${FIXTURE_RUN_ARGS[3]}" "$CELOX_RUNNER_BIN" "tiered target runner"
-[[ " ${FIXTURE_RUN_ARGS[*]} " == *" --jit hotspot "* && " ${FIXTURE_RUN_ARGS[*]} " == *" --threads 1 "* ]] \
-    || fail "ARM tiered runner did not request single-threaded hotspot JIT"
+[[ " ${FIXTURE_RUN_ARGS[*]} " != *" --jit"* && " ${FIXTURE_RUN_ARGS[*]} " == *" --threads 1 "* ]] \
+    || fail "ARM tiered runner did not use the single-threaded default JIT"
 
 FIXTURE_RESULT_LINE=$'CELOX_TEST_TIMING test=integration_qemu_interpreter compile_ns=8 execute_ns=55 jit_execute_ns=NA\nCELOX_TEST_RESULT test=integration_qemu_interpreter status=pass elapsed_ns=65'
 run_one celox-interpreter integration_qemu_interpreter >/dev/null \
