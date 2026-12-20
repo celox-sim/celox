@@ -584,29 +584,34 @@ pub(super) fn plan_settle_partitions<Addr: Clone + Eq + Ord + Hash + Debug + Cop
                 // The unit may read more than its listed sources, such as
                 // force controls. It runs at its process's first projection
                 // and writes every output there.
+                let mut read = |address: Addr, range| {
+                    reads[partition].insert(address);
+                    note_read_bits(&mut read_bits[partition], address, range);
+                };
                 let mut unit_writes = Vec::new();
                 let mut unknown = false;
                 for block in unit.blocks.values() {
                     for instruction in &block.instructions {
                         match instruction {
-                            SIRInstruction::Load(_, address, ..) => {
-                                reads[partition].insert(*address);
-                                note_read_bits(&mut read_bits[partition], *address, None);
+                            SIRInstruction::Load(_, address, offset, width) => {
+                                read(*address, static_access_range(offset, *width));
                             }
                             SIRInstruction::Store(address, offset, width, ..) => {
                                 writes[partition].insert(*address);
-                                unit_writes.push((*address, static_written_range(offset, *width)));
+                                unit_writes.push((*address, static_access_range(offset, *width)));
                             }
                             SIRInstruction::Commit(source, target, offset, width, _) => {
-                                reads[partition].insert(*source);
-                                note_read_bits(&mut read_bits[partition], *source, None);
+                                read(*source, None);
                                 writes[partition].insert(*target);
-                                unit_writes.push((*target, static_written_range(offset, *width)));
+                                unit_writes.push((*target, static_access_range(offset, *width)));
                             }
                             _ => {}
                         }
-                        // A callee's writes have no range here.
+                        // A callee's accesses have no range here.
                         if let Some(effects) = instruction.call_effects() {
+                            for &address in &effects.reads {
+                                read(address, None);
+                            }
                             unit_writes
                                 .extend(effects.writes.iter().map(|address| (*address, None)));
                         }
@@ -620,22 +625,23 @@ pub(super) fn plan_settle_partitions<Addr: Clone + Eq + Ord + Hash + Debug + Cop
                         range.filter(|_| !unknown),
                     );
                 }
-                let mut whole = Vec::new();
+                // Guard snapshots read the selected bits of a signal, not
+                // every lane on the same bus. Counters and saved values
+                // remain separate, whole-object dependencies.
                 for (atom, counter) in sensitivity_counters {
-                    whole.extend([atom.id, *counter]);
+                    read(atom.id, Some((atom.access.lsb, atom.access.msb)));
+                    read(*counter, None);
                 }
                 if let Some(startup) = startup {
-                    whole.push(startup.initialized);
+                    read(startup.initialized, None);
                     for (atom, slot) in &startup.inputs {
-                        whole.extend([atom.id, *slot]);
+                        read(atom.id, Some((atom.access.lsb, atom.access.msb)));
+                        read(*slot, None);
                     }
                     for (counter, slot) in &startup.counters {
-                        whole.extend([*counter, *slot]);
+                        read(*counter, None);
+                        read(*slot, None);
                     }
-                }
-                for address in whole {
-                    reads[partition].insert(address);
-                    note_read_bits(&mut read_bits[partition], address, None);
                 }
             }
             previous[partition].extend(path.previous_sources.iter().map(|atom| atom.id));
@@ -848,19 +854,11 @@ pub(super) fn plan_settle_partitions<Addr: Clone + Eq + Ord + Hash + Debug + Cop
     ))
 }
 
-/// The inclusive bit range a store of `width` bits at `offset` writes, if
-/// the offset is static.
-pub(super) fn static_written_range(offset: &SIROffset, width: usize) -> Option<(usize, usize)> {
-    let lsb = match offset {
-        SIROffset::Static(bit)
-        | SIROffset::PackedElements {
-            bit_offset: bit, ..
-        } => *bit,
-        SIROffset::Dynamic(_) | SIROffset::Element { .. } | SIROffset::ElementRun { .. } => {
-            return None;
-        }
-    };
-    Some((lsb, lsb + width.max(1) - 1))
+/// Reads and writes use the same logical bit coordinates, even across
+/// unpacked elements. An indexed access can touch any part of the object.
+fn static_access_range(offset: &SIROffset, width: usize) -> Option<(usize, usize)> {
+    let lsb = offset.constant_bit_offset()?;
+    Some((lsb, lsb.checked_add(width.checked_sub(1)?)?))
 }
 
 /// Record a write of `range` (`None` when its bits are unknown) to `addr`.
