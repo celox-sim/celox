@@ -11,8 +11,8 @@
 //! - a net nothing reads is dropped with its driver, and so is whatever
 //!   only dropped nets read;
 //! - a net one path reads becomes part of that path's expression;
-//! - a net several paths read does too when its expression is small enough
-//!   to evaluate once per reader.
+//! - a net several paths read does too when the additional copies together
+//!   fit the duplication budget.
 //!
 //! The caller says which nets must stay ([`inline_nets`]'s `pinned`): the
 //! ones anything but a combinational path reads or writes, and the ones
@@ -31,10 +31,39 @@ use crate::{
     SLTNodeFactsError,
 };
 
-/// The cost limit for copying an expression into several readers. A plain
+/// Maximum cost of one copy of a net used on several paths. A plain
 /// wire or slice can replace a load for free. Gathering distinct state
 /// inputs into a word costs the additional reads in each copy.
 pub const DUPLICATED_NET_OPERATORS: usize = 2;
+
+/// Count the work added across all readers as well. Allow up to three
+/// extra copies at the per-copy limit, or twice as many single operators.
+/// The first evaluation replaces the existing driver.
+const EXTRA_OPERATORS: usize = 3 * DUPLICATED_NET_OPERATORS;
+
+/// Distinct paths that would evaluate a net after substitution. One evaluation
+/// replaces the driver. Once we have one more than the largest affordable set,
+/// only a free wire can be copied, regardless of further fanout.
+#[derive(Default)]
+struct Readers {
+    paths: [usize; EXTRA_OPERATORS + 2],
+    len: usize,
+}
+
+impl Readers {
+    fn insert(&mut self, path: usize) {
+        if self.len < self.paths.len() && !self.paths[..self.len].contains(&path) {
+            self.paths[self.len] = path;
+            self.len += 1;
+        }
+    }
+
+    fn can_inline(&self, cost: usize) -> bool {
+        debug_assert!(self.len > 0);
+        self.len == 1
+            || (cost <= DUPLICATED_NET_OPERATORS && cost * (self.len - 1) <= EXTRA_OPERATORS)
+    }
+}
 
 /// What [`inline_nets`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -651,39 +680,40 @@ pub fn inline_nets_with_arrays<A: Copy + Eq + Hash + Ord + Debug + Display>(
                 .sum::<usize>();
         copy_cost.insert(*var, cost);
     }
-    // Readers first, the paths that end up evaluating each net's
-    // expression: one for a path that stays, and for a reading net its own
-    // such paths when it is substituted, or its paths that read this one
-    // when it stays. A net evaluated once joins its reader whole; one
-    // evaluated in several places does when a copy of it is small.
+    // Visit readers first. Follow substituted paths to their destinations,
+    // stopping at each store that stays in the program.
     let piece_of: HashMap<usize, A> = candidates
         .iter()
         .flat_map(|(var, candidate)| candidate.pieces.iter().map(|piece| (piece.path, *var)))
         .collect();
     // A diamond can reach the same surviving path through several nets.
     // Its shared SLT node is evaluated once in that path.
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum Readers {
-        One(usize),
-        Several,
-    }
     let mut evaluations: HashMap<A, Readers> = HashMap::default();
     let mut inlined: HashSet<A> = HashSet::default();
     for var in order.iter().rev() {
-        let destinations = readers[var]
-            .iter()
-            .filter(|p| !dead_paths.contains(p))
-            .map(|p| match piece_of.get(p) {
-                Some(net) if inlined.contains(net) => evaluations[net],
-                _ => Readers::One(*p),
-            });
-        let destination = destinations
-            .reduce(|a, b| if a == b { a } else { Readers::Several })
-            .expect("a live candidate has a live reader");
-        evaluations.insert(*var, destination);
-        if destination != Readers::Several || copy_cost[var] <= DUPLICATED_NET_OPERATORS {
+        let mut destinations = Readers::default();
+        for &path in &readers[var] {
+            if dead_paths.contains(&path) {
+                continue;
+            }
+            if let Some(net) = piece_of.get(&path)
+                && inlined.contains(net)
+            {
+                let next = &evaluations[net];
+                for &reader in &next.paths[..next.len] {
+                    destinations.insert(reader);
+                }
+            } else {
+                destinations.insert(path);
+            }
+            if destinations.len == destinations.paths.len() {
+                break;
+            }
+        }
+        if destinations.can_inline(copy_cost[var]) {
             inlined.insert(*var);
         }
+        evaluations.insert(*var, destinations);
     }
     if inlined.is_empty() && dead.is_empty() {
         return Ok(report);
@@ -755,7 +785,7 @@ pub fn inline_nets_with_arrays<A: Copy + Eq + Hash + Ord + Debug + Display>(
     }
     report.inlined = inlined
         .iter()
-        .filter(|var| evaluations[*var] != Readers::Several)
+        .filter(|var| evaluations[*var].len == 1)
         .count();
     report.duplicated = inlined.len() - report.inlined;
     let mut removed: HashSet<usize> = inlined
@@ -1450,7 +1480,71 @@ mod tests {
         assert_eq!(targets(&paths), vec![20]);
     }
 
-    /// Several readers each take a copy of a small expression; a larger
+    #[test]
+    fn fanout_budget_counts_additional_evaluations() {
+        for (operators, readers, duplicate) in [
+            (0, 12, true),
+            (1, 7, true),
+            (1, 8, false),
+            (2, 4, true),
+            (2, 5, false),
+            (3, 2, false),
+        ] {
+            let mut arena = SLTNodeArena::new();
+            let mut value = input(&mut arena, 1, 0, 7);
+            let mut operands = vec![1];
+            for variable in 2..=operators + 1 {
+                let rhs = input(&mut arena, variable, 0, 7);
+                value = and(&mut arena, value, rhs);
+                operands.push(variable);
+            }
+            let shared = input(&mut arena, 20, 0, 7);
+            let mut paths = vec![path(20, 0, 7, value, &operands)];
+            let outputs: Vec<_> = (30..30 + readers).collect();
+            paths.extend(outputs.iter().map(|&out| path(out, 0, 7, shared, &[20])));
+            let report = inline_nets(&mut paths, &mut arena, &pinned(&outputs)).unwrap();
+            assert_eq!(
+                report.duplicated,
+                usize::from(duplicate),
+                "{operators} operators with {readers} readers"
+            );
+            assert_eq!(targets(&paths).contains(&20), !duplicate);
+            for reader in paths.iter().filter(|p| p.target.var().unwrap().id != 20) {
+                assert_eq!(reader.expr, if duplicate { value } else { shared });
+            }
+        }
+    }
+
+    #[test]
+    fn fanout_budget_follows_aliases_to_distinct_surviving_paths() {
+        for reconverge in [false, true] {
+            let mut arena = SLTNodeArena::new();
+            let a = input(&mut arena, 1, 0, 7);
+            let b = input(&mut arena, 2, 0, 7);
+            let data = and(&mut arena, a, b);
+            let net = input(&mut arena, 10, 0, 7);
+            let left = input(&mut arena, 11, 0, 7);
+            let right = input(&mut arena, 12, 0, 7);
+            let mut paths = vec![
+                path(10, 0, 7, data, &[1, 2]),
+                path(11, 0, 7, net, &[10]),
+                path(12, 0, 7, net, &[10]),
+            ];
+            if reconverge {
+                let both = and(&mut arena, left, right);
+                paths.extend((20..24).map(|i| path(i, 0, 7, both, &[11, 12])));
+            } else {
+                paths.extend((20..24).map(|i| path(i, 0, 7, left, &[11])));
+                paths.extend((24..28).map(|i| path(i, 0, 7, right, &[12])));
+            }
+            let outputs: Vec<_> = (20..28).collect();
+            let report = inline_nets(&mut paths, &mut arena, &pinned(&outputs)).unwrap();
+            assert_eq!(report.duplicated, if reconverge { 3 } else { 2 });
+            assert_eq!(targets(&paths).contains(&10), !reconverge);
+        }
+    }
+
+    /// Several readers each take a copy of a small expression. A larger
     /// one stays in state for them to load.
     #[test]
     fn several_readers_copy_only_a_small_net() {
