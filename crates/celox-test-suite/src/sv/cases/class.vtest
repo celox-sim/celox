@@ -8674,3 +8674,33 @@ endmodule
 "#)
   (top Top) (run_until 0)
   (assert_eq result 7))
+
+(case type_argument_method_keeps_package_bindings
+  (source "type_argument_method_keeps_package_bindings.sv" #"
+package registry;
+    int saved;
+    function automatic int value(); return 104; endfunction
+    class Wrapper #(type T = int);
+        static int result = T::read();
+    endclass
+endpackage
+package client;
+    int saved;
+    function automatic int value(); return 7; endfunction
+    class Item;
+        static function int read();
+            saved = value();
+            return saved;
+        endfunction
+    endclass
+endpackage
+module Top(output int result, output int owner, output int caller);
+    initial begin
+        result = registry::Wrapper#(client::Item)::result;
+        owner = registry::saved;
+        caller = client::saved;
+    end
+endmodule
+"#)
+  (top Top) (run_until 0)
+  (assert_eq result 7) (assert_eq owner 0) (assert_eq caller 7))

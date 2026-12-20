@@ -459,12 +459,12 @@ impl Module {
             names.sort_unstable();
             let mut named = HashSet::default();
             for name in names {
-                let subroutine = &design.subroutines[name];
-                foreign_locals.extend(subroutine_locals(subroutine));
-                subroutine_names(subroutine, &mut named);
-                missing.push(subroutine.clone());
+                missing.push(design.subroutines[name].clone());
             }
             for subroutine in self.subroutines.iter().chain(&missing) {
+                // A method handed over by a type argument can name state
+                // and DPI functions in a package the template did not import.
+                subroutine_names(subroutine, &mut named);
                 foreign_locals.extend(subroutine_locals(subroutine));
             }
             foreign_locals.retain(|local| design.locals.contains_key(local));
