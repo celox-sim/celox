@@ -407,6 +407,85 @@ fn block_is_empty_fallthrough(
             .all(|inst| instruction_emits_no_code(inst, assignment))
 }
 
+/// Leave an indexed read next to its continuation when a branch chooses
+/// between reading an array and updating it. A write may also have to copy
+/// a chunk into working storage and update multiple dirty maps. Keep that
+/// code out of the read path, including any spill blocks on the write edge.
+/// This is only a placement hint. Both paths and their edge copies remain.
+fn place_array_reads(
+    func: &MFunction,
+    cfg: &ForwardControlFlowGraph,
+    order: &mut Vec<usize>,
+    cold: &mut [bool],
+) {
+    struct Arm {
+        join: usize,
+        reads: bool,
+        writes: bool,
+    }
+
+    // Each internal block has one predecessor and one forward jump. No
+    // other branch can trace it, so the walks together are linear.
+    let trace = |mut prev: usize, start: usize| {
+        let mut at = start;
+        let mut reads = false;
+        let mut writes = false;
+        while cfg.predecessors[at].as_slice() == [prev] {
+            let block = &func.blocks[at];
+            if at <= prev || !matches!(block.terminator(), Some(MInst::Jump { .. })) {
+                return None;
+            }
+            for inst in &block.insts {
+                match inst {
+                    MInst::LoadIndexed { .. } => reads = true,
+                    MInst::StoreIndexed { .. } | MInst::OrStoreIndexed { .. } => writes = true,
+                    _ => {}
+                }
+            }
+            prev = at;
+            at = *cfg.successors[at].first()?;
+        }
+        (at > prev && at != start).then_some(Arm {
+            join: at,
+            reads,
+            writes,
+        })
+    };
+
+    cold.fill(false);
+    for (i, block) in func.blocks.iter().enumerate() {
+        let &[a, b] = cfg.successors[i].as_slice() else {
+            continue;
+        };
+        if block.terminator().and_then(MInst::branch_targets).is_none() {
+            continue;
+        }
+        let Some(left) = trace(i, a) else { continue };
+        let Some(right) = trace(i, b) else { continue };
+        if left.join != right.join {
+            continue;
+        }
+        let mut writer = match (left.writes, right.writes) {
+            (true, false) if right.reads => a,
+            (false, true) if left.reads => b,
+            _ => continue,
+        };
+        while writer != left.join {
+            cold[writer] = true;
+            writer = cfg.successors[writer][0];
+        }
+    }
+
+    let mut writes = Vec::new();
+    order.retain(|&index| {
+        if cold[index] {
+            writes.push(index);
+        }
+        !cold[index]
+    });
+    order.extend(writes);
+}
+
 /// Choose physical block order after allocation without changing MIR or its
 /// SSA edge identities. RPO deliberately places a backedge-only successor
 /// late: DFS finishes that edge before walking the loop exit and reversing
@@ -522,6 +601,7 @@ pub(super) fn emission_block_order(func: &MFunction) -> Vec<usize> {
         }
     }
     debug_assert_eq!(order.len(), func.blocks.len());
+    place_array_reads(func, &cfg, &mut order, &mut placed);
     super::settle_layout::cluster_clean_guards(func, order)
 }
 
