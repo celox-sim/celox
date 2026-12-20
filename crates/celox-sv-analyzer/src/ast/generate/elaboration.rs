@@ -625,6 +625,32 @@ impl<'a, 'b> Elaborator<'a, 'b> {
                 };
             }
         }
+        // A true literal or a bare constant other than the genvar cannot
+        // change. Check the syntax before folding: even a type operand
+        // of an expression can depend on the current index.
+        if control.iterations == 0
+            && match &self.tree.declarations().expression(*condition).kind {
+                ExprKind::Literal(_) => true,
+                ExprKind::Name(id) => instances::normalize_identifier(&id.spelling) != name,
+                _ => false,
+            }
+        {
+            return Err(AnalyzerError::Parse(format!(
+                "loop-generate condition for `{name}` is always true (IEEE 1800-2023 27.4)"
+            )));
+        }
+        // A repeated index is an error (27.4). The next index depends only
+        // on this one, so Brent's cycle detection needs just one checkpoint,
+        // even for a long, sparse or nonmonotonic sequence of valid indices.
+        if control.iterations != 0 && control.checkpoint == value as i32 {
+            return Err(AnalyzerError::Parse(format!(
+                "genvar `{name}` repeats value {value} (IEEE 1800-2023 27.4)"
+            )));
+        }
+        control.iterations += 1;
+        if control.iterations.is_power_of_two() {
+            control.checkpoint = value as i32;
+        }
         self.remaining = self
             .remaining
             .checked_sub(1)
@@ -791,6 +817,8 @@ impl<'a, 'b> Elaborator<'a, 'b> {
 // other instances may have different bounds for the very same syntax.
 #[derive(Default)]
 struct LoopControl {
+    iterations: usize,
+    checkpoint: i32,
     range: Option<std::ops::RangeInclusive<i32>>,
     delta: Option<i32>,
 }
@@ -897,6 +925,26 @@ fn next_assignment(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_nonterminating_generate_loops() {
+        for (control, reason) in [
+            ("i = -1; i <= 2; i = -1", "repeats value -1"),
+            ("i = 0; i >= 0; i = i == 1 ? 0 : i + 1", "repeats value"),
+            ("i = 0; i < 8; i = i == 6 ? 3 : i + 1", "repeats value"),
+            ("i = 0; 1'b1; i++", "always true"),
+            ("i = 0; ENABLE; i++", "always true"),
+        ] {
+            let text = format!(
+                "module Top; localparam bit ENABLE = 1; for (genvar {control}) begin : g end endmodule"
+            );
+            let error = crate::analyze_source(&text, Path::new("genvar_cycle.sv")).unwrap_err();
+            assert!(error.to_string().contains(reason), "{control}: {error}");
+        }
+        let text = "module Top; for (genvar i=3; i; i--) begin : g end endmodule";
+        crate::analyze_source(text, Path::new("count_down.sv")).unwrap();
+    }
+
     #[test]
     fn genvar_controls_agree_with_per_iteration_binding() {
         for (source, cached) in [
