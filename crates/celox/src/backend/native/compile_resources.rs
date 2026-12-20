@@ -43,15 +43,56 @@ const MIN_TASK_MEMORY: u64 = 128 * 1024 * 1024;
 /// one worker.
 const ASSUMED_BUDGET: u64 = 2 * 1024 * 1024 * 1024;
 
-/// How many of `threads` (the compile threads of the options, see
-/// `OptimizeOptions::compile_threads`) compile `tasks` tasks of at most
-/// `blocks` blocks and `instructions` instructions.
-pub(super) fn workers(threads: usize, blocks: usize, instructions: usize, tasks: usize) -> usize {
-    workers_with_state(threads, blocks, instructions, tasks, 0)
+/// Each eager task can be active at most once. Budget the largest
+/// simultaneously active tasks, even if the queue is not in cost order.
+/// A single large scheduler can then compile alongside small kernels.
+pub(super) fn workers(threads: usize, sizes: &[(usize, usize)], state: u64) -> usize {
+    workers_for_sizes(sizes, cpus(threads), available_memory(), state)
 }
 
-/// [`workers`] for tasks that each worker compiles with state of its own,
-/// such as a copy of the layout, of `state` bytes.
+fn workers_for_sizes(
+    sizes: &[(usize, usize)],
+    cpus: usize,
+    available: Option<u64>,
+    state: u64,
+) -> usize {
+    let maximum = MAX_WORKERS.min(cpus).min(sizes.len());
+    if maximum <= 1 {
+        return 1;
+    }
+    let Some(available) = available else {
+        // Preserve the conservative policy on hosts without a memory estimate.
+        return choose_workers_with_state(
+            sizes.iter().map(|s| s.0).max().unwrap(),
+            sizes.iter().map(|s| s.1).max().unwrap(),
+            sizes.len(),
+            cpus,
+            None,
+            state,
+        );
+    };
+    let mut largest = [0u64; MAX_WORKERS];
+    for &(blocks, instructions) in sizes {
+        let mut cost = estimated_memory(blocks, instructions).saturating_add(state);
+        for slot in &mut largest[..maximum] {
+            if cost > *slot {
+                std::mem::swap(slot, &mut cost);
+            }
+        }
+    }
+    let mut remaining = available - available / 5;
+    for (count, &cost) in largest[..maximum].iter().enumerate() {
+        let Some(rest) = remaining.checked_sub(cost) else {
+            return count.max(1);
+        };
+        remaining = rest;
+    }
+    maximum
+}
+
+/// A pool with only an upper bound on each task size, including a
+/// private copy of `state` bytes per worker.
+#[cfg(lazy_native_functions)]
 pub(super) fn workers_with_state(
     threads: usize,
     blocks: usize,
@@ -302,6 +343,46 @@ mod tests {
     use super::*;
 
     const GIB: u64 = 1024 * 1024 * 1024;
+
+    #[test]
+    fn eager_tasks_charge_each_large_unit_once() {
+        let small = (1, 1);
+        let big = (1, 3 * 1024 * 1024); // 12 GiB
+        let cfg = (1 << 18, 1); // 6 GiB
+        let limit = Some(20 * GIB); // 16 GiB usable
+        let sizes = [small, big, small, small, small];
+        assert_eq!(workers_for_sizes(&sizes, 8, limit, 0), 4);
+        assert_eq!(workers_for_sizes(&sizes, 8, limit, GIB), 3);
+        assert_eq!(workers_for_sizes(&sizes, 2, limit, 0), 2);
+        assert_eq!(workers_for_sizes(&[big, small], 8, limit, 0), 2);
+        // A later large task can overlap the first even when they are
+        // separated in dispatch order. Repeated sizes count separately.
+        assert_eq!(workers_for_sizes(&[small, big, small, cfg], 8, limit, 0), 1);
+        assert_eq!(workers_for_sizes(&[big, small, big], 8, limit, 0), 1);
+        assert_eq!(workers_for_sizes(&[cfg, small, small], 8, None, 0), 1);
+        assert_eq!(workers_for_sizes(&sizes, 0, limit, 0), 1);
+        assert_eq!(workers_for_sizes(&[], 8, limit, 0), 1);
+        assert_eq!(workers_for_sizes(&sizes, 8, limit, u64::MAX), 1);
+    }
+
+    #[test]
+    fn eager_workers_fit_every_possible_active_set() {
+        let cases = [(1, 1), (1, 1 << 18), (1 << 17, 1), (1, 1 << 20)];
+        for mut code in 0..cases.len().pow(5) {
+            let sizes = std::array::from_fn::<_, 5, _>(|_| {
+                let size = cases[code % cases.len()];
+                code /= cases.len();
+                size
+            });
+            let mut costs = sizes.map(|(b, i)| estimated_memory(b, i) + MIN_TASK_MEMORY);
+            costs.sort_unstable_by(|a, b| b.cmp(a));
+            let available = 10 * GIB;
+            let budget = available - available / 5;
+            let workers = workers_for_sizes(&sizes, 8, Some(available), MIN_TASK_MEMORY);
+            assert!(costs[..workers].iter().sum::<u64>() <= budget);
+            assert!(workers == MAX_WORKERS || costs[..=workers].iter().sum::<u64>() > budget);
+        }
+    }
 
     #[test]
     fn per_worker_state_counts_against_the_memory_budget() {
