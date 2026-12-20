@@ -280,6 +280,7 @@ pub(super) struct Scope {
     pub returns: Option<Vec<usize>>,
     pub result: Option<String>,
     blocks: Vec<Block>,
+    combinational: bool,
 }
 
 struct Block {
@@ -297,6 +298,19 @@ fn generation(epoch: usize) -> Expr {
 }
 
 impl Scope {
+    pub(super) fn for_body(body: &[Stmt]) -> Self {
+        Self {
+            combinational: matches!(
+                body.last(),
+                Some(Stmt::WaitImplicit {
+                    always_comb: true,
+                    ..
+                })
+            ),
+            ..Self::default()
+        }
+    }
+
     pub fn enter(
         &mut self,
         plan: &mut Plan,
@@ -692,7 +706,16 @@ pub(super) fn lower_loop(
     step: &[Stmt],
     body: &[Stmt],
 ) -> Option<()> {
-    if matches!(kind, LoopKind::For)
+    // A combinational body moved to an event control needs the same
+    // statically selected slices as an ordinary combinational body.
+    // Otherwise the activation check sees a possible zero-trip path.
+    let indexed = if matches!(kind, LoopKind::For)
+        && scope.combinational
+        && (!context.locations.enabled() || ff::runs_without_others(body))
+        && !procedural::stmts_may_jump(body, false)
+    {
+        context.loop_values(init, condition, step, body)
+    } else if matches!(kind, LoopKind::For)
         && process.repeats
         && process.frame.is_none()
         && process.program.is_none()
@@ -703,10 +726,13 @@ pub(super) fn lower_loop(
         && context.pending_forks == 0
         && scope.loops.is_empty()
         && scope.blocks.is_empty()
-        && let Some(variable) =
-            indexed_nba_loop(context, init, condition, step, body, &process.actions)
     {
-        context.unrolled += variable.values.len();
+        indexed_nba_loop(context, init, condition, step, body, &process.actions)
+            .inspect(|v| context.unrolled += v.values.len())
+    } else {
+        None
+    };
+    if let Some(variable) = indexed {
         block(plan, context, init, process, scope)?;
         for &v in &variable.values {
             context

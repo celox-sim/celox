@@ -1,6 +1,7 @@
 use super::*;
 
 sv_backends! {
+    @direct
     fn ref_ports_support_ansi_non_ansi_chaining_and_always_ff_clk(sim) {
         @setup {
             let source = r#"
@@ -1724,6 +1725,220 @@ sv_backends! {
 }
 
 #[test]
+fn aliased_comb_controls_with_reports_keep_their_activation() {
+    let source = r#"
+        module Child(ref int a, const ref int b, input int step, output int y);
+            always_comb begin
+                a = b + step;
+                $display("%0d", a);
+                y = a;
+            end
+        endmodule
+        module Top(input int step, output int y);
+            int x;
+            Child u(.a(x), .b(x), .step(step), .y(y));
+        endmodule
+    "#;
+    let build = || {
+        celox::Simulation::from_sv_sources(vec![(source, Path::new("alias_report.sv"))], "Top")
+            .four_state(false)
+    };
+    fn check<B: celox::SimBackend>(mut sim: celox::Simulation<B>) {
+        assert_eq!(sim.warnings().len(), 1, "{:?}", sim.warnings());
+        let step = sim.signal("step");
+        let y = sim.signal("y");
+        for (time, delta, value) in [(1, 2u8, 2u8), (2, 3, 5)] {
+            sim.modify(|io| io.set(step, delta)).unwrap();
+            sim.run_until(time).unwrap();
+            assert_eq!(sim.get(y), value.into());
+        }
+    }
+    check(build().build_cranelift().unwrap());
+    check(build().build_interpreter().unwrap());
+    check(build().build_tiered().unwrap());
+}
+
+#[test]
+fn aliased_activation_checks_each_concatenated_output_separately() {
+    let source = r#"module Child(ref logic [7:0] a, const ref logic [7:0] b, output logic [3:0] y);
+        always_comb {a[3:0], y} = {b[7:4],4'b0};
+    endmodule
+    module Top(output logic [3:0] y);
+        logic [7:0] x;
+        Child u(.a(x), .b(x), .y(y));
+    endmodule"#;
+    let build = || {
+        celox::Simulation::from_sv_sources(vec![(source, Path::new("parts.sv"))], "Top")
+            .four_state(true)
+            .strict(true)
+    };
+    assert!(build().build_cranelift().unwrap().warnings().is_empty());
+    assert!(build().build_interpreter().unwrap().warnings().is_empty());
+    assert!(build().build_tiered().unwrap().warnings().is_empty());
+}
+
+#[test]
+fn aliased_activations_keep_static_loop_coverage() {
+    for (guard, retained) in [("", false), ("if (sel)", true)] {
+        let source = format!(
+            r#"module Child(ref logic a, const ref logic b, input bit sel, output logic y, output logic [3:0] q);
+                always_comb begin
+                    a = 0;
+                    y = b;
+                    for (int i = 0; i < 4; i++) {guard} q[i] = 1'b1;
+                end
+            endmodule
+            module Top(input bit sel, output logic y, output logic [3:0] q);
+                logic x;
+                Child u(.a(x), .b(x), .sel(sel), .y(y), .q(q));
+            endmodule"#
+        );
+        for four_state in [true, false] {
+            let build = || {
+                celox::Simulation::from_sv_sources(
+                    vec![(&source, Path::new("alias_loop.sv"))],
+                    "Top",
+                )
+                .four_state(four_state)
+                .strict(true)
+            };
+            fn check<B: celox::SimBackend>(
+                result: Result<celox::Simulation<B>, impl std::fmt::Display>,
+                retained: bool,
+            ) {
+                match result {
+                    Err(err) => {
+                        assert!(
+                            retained && err.to_string().contains("latch inference"),
+                            "{err}"
+                        );
+                    }
+                    Ok(mut sim) => {
+                        assert!(!retained);
+                        sim.run_until(0).unwrap();
+                        assert_eq!(sim.get(sim.signal("q")), BigUint::from(15u8));
+                    }
+                }
+            }
+            check(build().build_cranelift(), retained);
+            check(build().build_interpreter(), retained);
+            check(build().build_tiered(), retained);
+        }
+    }
+}
+
+#[test]
+fn exhaustive_cases_in_aliased_activations_preserve_strict_policy() {
+    for (last, retained) in [("1'bz: q=3;", false), ("", true)] {
+        let source = format!(
+            r#"module Child(ref logic a, const ref logic b, input logic sel, output logic y, output int q);
+            always_comb begin
+                a = 0;
+                y = b;
+                case(sel)
+                    1'b0: q=0;
+                    1'b1: q=1;
+                    1'bx: q=2;
+                    {last}
+                endcase
+            end
+        endmodule
+        module Top(input logic sel, output logic y, output int q);
+            logic x;
+            Child u(.a(x), .b(x), .sel(sel), .y(y), .q(q));
+        endmodule"#
+        );
+        let build = || {
+            celox::Simulation::from_sv_sources(vec![(&source, Path::new("exhaustive.sv"))], "Top")
+                .four_state(true)
+                .strict(true)
+        };
+        assert_eq!(build().build_cranelift().is_err(), retained);
+        assert_eq!(build().build_interpreter().is_err(), retained);
+        assert_eq!(build().build_tiered().is_err(), retained);
+    }
+}
+
+#[test]
+fn disjoint_ref_bits_only_warn_on_incomplete_outputs() {
+    for (otherwise, warnings) in [("else y = 0;", 0), ("", 1)] {
+        let source = format!(
+            r#"
+            module Child(ref logic [7:0] a, const ref logic [7:0] b, input bit sel, output int y);
+                always_comb begin
+                    a[3:0] = b[7:4];
+                    if (sel) y = 1; {otherwise}
+                end
+            endmodule
+            module Top(input bit sel, output int y);
+                logic [7:0] x;
+                Child u(.a(x), .b(x), .sel(sel), .y(y));
+            endmodule
+        "#
+        );
+        let build = || {
+            celox::Simulation::from_sv_sources(
+                vec![(source.as_str(), Path::new("disjoint_ref.sv"))],
+                "Top",
+            )
+        };
+        assert_eq!(
+            build().build_cranelift().unwrap().warnings().len(),
+            warnings
+        );
+        assert_eq!(
+            build().build_interpreter().unwrap().warnings().len(),
+            warnings
+        );
+        assert_eq!(build().build_tiered().unwrap().warnings().len(), warnings);
+        assert_eq!(
+            build().strict(true).build_cranelift().is_err(),
+            warnings != 0
+        );
+        assert_eq!(
+            build().strict(true).build_interpreter().is_err(),
+            warnings != 0
+        );
+        assert_eq!(build().strict(true).build_tiered().is_err(), warnings != 0);
+    }
+}
+
+#[test]
+fn a_read_through_a_ref_alias_preserves_unrelated_latch_diagnostics() {
+    let source = r#"
+        module Child(ref int a, const ref int b, input bit sel, output int y);
+            always_comb begin
+                a = b;
+                if (sel) y = 1;
+            end
+        endmodule
+        module Top(input bit sel, output int y);
+            int x;
+            Child u(.a(x), .b(x), .sel(sel), .y(y));
+        endmodule
+    "#;
+    let build = || {
+        celox::Simulation::from_sv_sources(vec![(source, Path::new("alias_and_latch.sv"))], "Top")
+    };
+    fn check<B: celox::SimBackend>(mut sim: celox::Simulation<B>) {
+        assert_eq!(sim.warnings().len(), 1, "{:?}", sim.warnings());
+        let sel = sim.signal("sel");
+        let y = sim.signal("y");
+        for level in [1u8, 0] {
+            sim.modify(|io| io.set(sel, level)).unwrap();
+            sim.run_until(0).unwrap();
+            assert_eq!(sim.get(y), 1u8.into());
+        }
+    }
+    check(build().build_cranelift().unwrap());
+    check(build().build_interpreter().unwrap());
+    check(build().build_tiered().unwrap());
+    assert!(build().strict(true).build_cranelift().is_err());
+    assert!(build().strict(true).build_interpreter().is_err());
+    assert!(build().strict(true).build_tiered().is_err());
+}
+
+#[test]
 fn ref_ports_keep_unaliased_instance_latch_diagnostics() {
     let source = r#"
         module Child(ref int a, ref int b, input logic sel);
@@ -1750,42 +1965,48 @@ fn ref_ports_keep_unaliased_instance_latch_diagnostics() {
         endmodule
     "#;
 
-    let err = match celox::Simulation::from_sv_sources(
-        vec![(source, Path::new("ref_comb_mixed_latch.sv"))],
-        "Top",
-    )
-    .strict(true)
-    .build_cranelift()
-    {
+    let build = || {
+        celox::Simulation::from_sv_sources(
+            vec![(source, Path::new("ref_comb_mixed_latch.sv"))],
+            "Top",
+        )
+    };
+    let err = match build().strict(true).build_cranelift() {
         Ok(_) => panic!("expected unaliased instance latch to fail under strict mode"),
         Err(err) => err.to_string(),
     };
     assert!(err.contains("latch inference inside always_comb"), "{err}");
+    assert!(build().strict(true).build_interpreter().is_err());
 
-    let mut sim = celox::Simulation::from_sv_sources(
-        vec![(source, Path::new("ref_comb_mixed_latch.sv"))],
-        "Top",
-    )
-    .build_cranelift()
-    .unwrap();
-    assert_eq!(sim.warnings().len(), 1, "{:?}", sim.warnings());
-    let sel = sim.signal("sel");
-    let x_out = sim.signal("x_out");
-    let p_out = sim.signal("p_out");
-    let q_out = sim.signal("q_out");
+    fn check<B: celox::SimBackend>(mut sim: celox::Simulation<B>) {
+        assert_eq!(sim.warnings().len(), 1, "{:?}", sim.warnings());
+        let sel = sim.signal("sel");
+        let x_out = sim.signal("x_out");
+        let p_out = sim.signal("p_out");
+        let q_out = sim.signal("q_out");
 
-    sim.modify(|io| io.set(sel, 1u8)).unwrap();
-    assert_eq!(sim.get(x_out), 20u32.into());
-    assert_eq!(sim.get(p_out), 10u32.into());
-    assert_eq!(sim.get(q_out), 20u32.into());
+        sim.modify(|io| io.set(sel, 1u8)).unwrap();
+        assert_eq!(sim.get(x_out), 20u32.into());
+        assert_eq!(sim.get(p_out), 10u32.into());
+        assert_eq!(sim.get(q_out), 20u32.into());
 
-    sim.modify(|io| io.set(sel, 0u8)).unwrap();
-    assert_eq!(sim.get(x_out), 10u32.into());
-    assert_eq!(sim.get(p_out), 10u32.into());
-    assert_eq!(sim.get(q_out), 20u32.into());
+        sim.modify(|io| io.set(sel, 0u8)).unwrap();
+        assert_eq!(sim.get(x_out), 10u32.into());
+        assert_eq!(sim.get(p_out), 10u32.into());
+        assert_eq!(sim.get(q_out), 20u32.into());
+    }
+    check(build().build_cranelift().unwrap());
+    check(build().build_interpreter().unwrap());
+    check(build().build_tiered().unwrap());
 }
 
 fn assert_sv_rejected(source: &str, expected_substring: &str) {
+    assert!(
+        celox::Simulation::from_sv_sources(vec![(source, Path::new("bad_ref.sv"))], "Top")
+            .build_interpreter()
+            .is_err(),
+        "direct execution accepted {source}"
+    );
     let raw =
         match celox::Simulation::from_sv_sources(vec![(source, Path::new("bad_ref.sv"))], "Top")
             .build_cranelift()
@@ -1800,6 +2021,32 @@ fn assert_sv_rejected(source: &str, expected_substring: &str) {
         err.contains(expected_substring),
         "expected `{expected_substring}` in error:\n{err}\nsource:\n{source}"
     );
+}
+
+#[test]
+fn ordinary_const_variables_cannot_receive_output_or_inout_connections() {
+    for direction in ["output", "inout"] {
+        let source = format!(
+            "module Child({direction} wire p); endmodule
+             module Top; const logic value=0; Child child(.p(value)); endmodule"
+        );
+        let build = || {
+            celox::Simulation::from_sv_sources(vec![(&source, Path::new("const_driver.sv"))], "Top")
+        };
+        let expected = format!("cannot connect to {direction} port");
+        for error in [
+            build().build_interpreter().err(),
+            build().build_cranelift().err(),
+            build().build_tiered().err(),
+        ] {
+            let error = error.expect("a const variable cannot be driven by a child");
+            let text = error
+                .to_string()
+                .replace("-\n  │ ", "-")
+                .replace("\n  │ ", " ");
+            assert!(text.contains(&expected), "{direction} {error}");
+        }
+    }
 }
 
 #[test]

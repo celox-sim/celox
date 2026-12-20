@@ -70,6 +70,49 @@ pub(super) fn pure(expr: &Expr) -> bool {
     }
 }
 
+pub(super) type Aliases = Vec<Vec<usize>>;
+
+pub(super) fn bound_slots(len: usize, groups: &Aliases) -> Vec<usize> {
+    let mut slots: Vec<_> = (0..len).collect();
+    for group in groups {
+        for &i in &group[1..] {
+            slots[i] = group[0];
+        }
+    }
+    slots
+}
+
+/// A conditional write retains state only if an actual instance still
+/// needs the old bits after its port connections are applied.
+pub(super) fn retains(stmt: &Stmt, vars: &[VariableInfo], aliases: &[Aliases]) -> bool {
+    stmt.retains(vars)
+        && (aliases.is_empty()
+            || aliases.iter().any(|groups| {
+                if groups.is_empty() {
+                    return true;
+                }
+                let slots = bound_slots(vars.len(), groups);
+                stmt.retains_after_binding(vars, &slots)
+            }))
+}
+
+pub(super) fn writes_aliases(stmt: &Stmt, aliases: &[Aliases]) -> bool {
+    if aliases.is_empty() {
+        return false;
+    }
+    let mut writes = HashSet::default();
+    stmt.visit(&mut |_| {}, &mut |v| {
+        writes.insert(v);
+    });
+    aliases.iter().flatten().any(|group| {
+        group
+            .iter()
+            .filter(|i| writes.contains(*i))
+            .nth(1)
+            .is_some()
+    })
+}
+
 // Independent outputs can feed different points of the same combinational
 // graph. Project only pure assignment trees, never duplicate calls or split
 // a read after a procedural write.

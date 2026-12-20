@@ -216,7 +216,7 @@ pub(super) fn lower<'a>(
                 context.locations = staging::Locations::of(body);
             }
         }
-        let mut scope = Scope::default();
+        let mut scope = Scope::for_body(body);
         for (index, statement) in body.iter().enumerate() {
             block(
                 plan,
@@ -842,8 +842,13 @@ fn block(
                 // A label may change a variable used by the selector. Capture
                 // the selector before the first label, including its side effects.
                 let string = context.is_string(selector);
+                let exact = context.four_state
+                    && default.is_none()
+                    && *kind == sv::ir::CaseKind::Exact
+                    && context.precision(selector).is_none();
+                let start = process.actions.len();
                 let conditions =
-                    context.case_conditions(*kind, selector, items, false, |value| {
+                    context.case_conditions(*kind, selector, items, exact, |value| {
                         let (slot, read) = control::slot(plan, &value, "selector")?;
                         if string {
                             plan.variables[slot].metadata.value_kind =
@@ -853,13 +858,30 @@ fn block(
                         process.actions.push(Action::Assign(slot, value));
                         Some(read)
                     })?;
-                for (item, condition) in items.iter().zip(conditions) {
+                let guaranteed = if exact
+                    && let Some(Action::Assign(_, selector)) = process.actions.get(start)
+                {
+                    if !string && procedural::covers_four_state_domain(items, selector.width) {
+                        items.len().checked_sub(1)
+                    } else {
+                        context.guaranteed_match(&conditions, Some(selector), None)
+                    }
+                } else {
+                    None
+                };
+                for (index, (item, condition)) in items.iter().zip(conditions).enumerate() {
                     let test = process.actions.len();
                     process.actions.push(Action::Jump(0));
                     block(plan, context, &item.body, process, scope)?;
                     exits.push(process.actions.len());
                     process.actions.push(Action::Jump(0));
-                    process.actions[test] = Action::IfFalse(condition, process.actions.len());
+                    // An exhaustive last comparison cannot miss. Keep all
+                    // earlier tests in source order and the same action slots.
+                    process.actions[test] = if guaranteed == Some(index) {
+                        Action::Jump(test + 1)
+                    } else {
+                        Action::IfFalse(condition, process.actions.len())
+                    };
                 }
                 if let Some(otherwise) = default {
                     block(plan, context, otherwise, process, scope)?;

@@ -200,6 +200,21 @@ impl Expr {
 }
 
 impl Stmt {
+    /// Check whether this procedure needs prior state with the given
+    /// canonical storage slots, before scheduling the full hierarchy.
+    pub fn retains_after_binding(
+        &self,
+        variables: &[super::VariableInfo],
+        aliases: &[usize],
+    ) -> bool {
+        let mut bound = self.clone();
+        bound.relocate(&mut Relocation {
+            aliases,
+            ..Default::default()
+        });
+        bound.retains(variables)
+    }
+
     fn relocate(&mut self, base: &mut Relocation<'_>) {
         match self {
             Self::Assign(i, rhs) => {
