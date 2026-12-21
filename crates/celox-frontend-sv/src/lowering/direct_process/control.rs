@@ -343,9 +343,7 @@ impl Scope {
                 .locations
                 .disable(id, plan.variables[epoch].id, plan.variables[index].id);
             plan.variables[index].metadata.is_4state = false;
-            if let Some(frame) = &mut process.frame {
-                frame.private.push(index);
-            }
+            persistent(plan, context, process, index)?;
             process
                 .actions
                 .push(Action::Assign(index, generation(epoch)));
@@ -789,9 +787,7 @@ pub(super) fn lower_loop(
             let count = context.repeat_count(count)?;
             let (index, read) = slot(plan, &count, "repeat")?;
             context.locations.counter(kind, plan.variables[index].id);
-            if let Some(frame) = &mut process.frame {
-                frame.private.push(index);
-            }
+            persistent(plan, context, process, index)?;
             process.actions.push(Action::Assign(index, count));
             counter = Some((index, read.clone()));
             Some(positive_count(read))
@@ -875,8 +871,51 @@ pub(super) fn integer(width: usize, value: u8) -> Expr {
     }
 }
 
-/// Keep private repeat counters and event samples in the state image so
-/// a suspended continuation can be restored from a checkpoint.
+/// Retain a value across a suspension, including the case where a
+/// recursive call runs the same statement before this one continues.
+fn persistent(plan: &Plan, context: &Context<'_>, process: &mut Process, id: usize) -> Option<()> {
+    let Some(frame) = &mut process.frame else {
+        return Some(());
+    };
+    if context
+        .active_tasks
+        .iter()
+        .any(|id| context.recursive_calls.contains(id))
+    {
+        process.actions.push(Action::Local(frame.locals.len()));
+        frame
+            .locals
+            .push((id, plan.variables[id].path.first()?.clone()));
+    } else {
+        frame.private.push(id);
+    }
+    Some(())
+}
+
+/// A scratch value live across a call may be shadowed when that call
+/// re-enters its caller. Keep its cell in the caller's activation.
+pub(super) fn operand(
+    plan: &mut Plan,
+    context: &Context<'_>,
+    process: &mut Process,
+    value: &Expr,
+    kind: celox_design::ValueKind,
+) -> Option<(usize, Expr)> {
+    let (id, read) = slot(plan, value, "operand")?;
+    plan.variables[id].metadata.value_kind = kind;
+    if let Some(frame) = process.frame.as_mut() {
+        if tasks::private(context) {
+            frame.private.push(id);
+            return Some((id, read));
+        }
+        process.actions.push(Action::Local(frame.locals.len()));
+        frame
+            .locals
+            .push((id, plan.variables[id].path.first()?.clone()));
+    }
+    Some((id, read))
+}
+
 pub(in crate::lowering) fn slot(
     plan: &mut Plan,
     value: &Expr,

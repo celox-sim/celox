@@ -10,6 +10,9 @@ mod requests;
 mod scan;
 mod synchronization;
 mod tasks;
+pub(super) struct CallBody {
+    entry: usize,
+}
 
 use super::direct::{Context, Driver};
 use super::*;
@@ -147,6 +150,7 @@ pub(super) fn lower<'a>(
                 .copied()
                 .unwrap_or(UNSEEDED_PROCESS),
         };
+        context.host_units.clear();
         let mut process = Process {
             sv_index: Some(index),
             assertion: source.runs_assertion_actions(),
@@ -231,6 +235,7 @@ pub(super) fn lower<'a>(
                 None
             })?;
         }
+
         if let Some(reads) = trailing_wait {
             control::implicit_wait(reads, &mut process, context.flush_site);
         }
@@ -247,6 +252,8 @@ pub(super) fn lower<'a>(
             process.frame.get_or_insert_with(make_frame).signed_random = Some(slot);
         }
         if let Some(frame) = &mut process.frame {
+            let mut seen = HashSet::default();
+            frame.private.retain(|id| seen.insert(*id));
             for (_, name) in &mut frame.locals {
                 // Bound traversal temporaries already carry unique names.
                 if let Some(local) = module.locals().iter().find(|local| local.name == *name) {
@@ -490,7 +497,7 @@ fn block(
                     !sub.params.is_empty()
                         || sub.return_var.is_some()
                         || !sub.automatic_locals.is_empty()
-                }) && !context.host_functions.contains(name.as_str())
+                }) && !context.host_function(name)
                     && !args
                         .iter()
                         .flatten()
@@ -814,7 +821,7 @@ fn block(
                     let mut selector=selector.clone();
                     requests::stage(plan,context,process,&mut selector)?;
                     let mut value=context.expr(&sv::ir::Expr::Resize{width,signed,expr:Box::new(selector)},None)?;
-                    detached::capture(plan,process,&mut value)?;
+                    requests::capture(plan,context,process,&mut value)?;
                     let saved=context.temporary(plan,value,None)?;
                     let mut exits=Vec::new();
                     // Enter a label's requests only after all preceding labels

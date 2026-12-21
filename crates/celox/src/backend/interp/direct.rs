@@ -4518,3 +4518,31 @@ fn wide_fields_replace_both_planes_without_touching_neighboring_bits() {
         }
     }
 }
+
+#[test]
+fn returning_recursive_calls_charge_the_slot_budget() {
+    // Bound the source loop too, so a missing scheduler charge gives
+    // a test failure instead of hanging this test.
+    let source = r#"
+        module Top(output int count);
+            task automatic visit(input int n);
+                if (n) visit(n - 1);
+                else count++;
+            endtask
+            initial repeat (32) visit(1);
+        endmodule"#;
+    let mut sim = crate::Simulation::from_sv_sources(
+        vec![(source, std::path::Path::new("call_budget.sv"))],
+        "Top",
+    )
+    .build_interpreter()
+    .unwrap();
+    sim.state.set_slot_budgets(256, 20);
+    let error = sim.run_until(0).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("does not suspend within one time slot"),
+        "{error}"
+    );
+}

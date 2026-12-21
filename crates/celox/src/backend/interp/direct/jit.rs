@@ -373,6 +373,9 @@ pub(super) fn bind_static_frames(schema: &mut RuntimeSchema<AbsoluteAddr>, kerne
             && !p.waits.is_empty()
             && !p.assertion
             && frame.event_probes.is_empty()
+            // Return addresses and shadowed locals live in the
+            // activation even when the root itself is unshared.
+            && frame.call_returns.is_empty()
             && (private || frame.locals.is_empty() && !source.requests.is_empty())
             && source
                 .requests
