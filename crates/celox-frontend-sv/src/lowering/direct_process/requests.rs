@@ -1,7 +1,7 @@
 //! Preserve expression evaluation order across scheduler requests.
 use super::*;
 use celox_design::ValueKind;
-use ff::locators::Traversal;
+use ff::locators::{Queries, Traversal};
 use sv::ir::{Callee, Expr as SourceExpr, StringOp, SystemFunction};
 use synchronization::{format_call, request};
 
@@ -299,6 +299,27 @@ pub(super) fn stage(
                     process,
                 };
                 match op.as_ref() {
+                    ObjectOp::Locator(locator)
+                        if args
+                            .iter()
+                            .flatten()
+                            .any(|e| host_expression(traversal.context, e)) =>
+                    {
+                        *expr = traversal.locator(locator.clone(), args).ok()?;
+                        return Some(());
+                    }
+                    ObjectOp::ProjectedReduction {
+                        source, op, width, ..
+                    } if args
+                        .iter()
+                        .flatten()
+                        .any(|e| host_expression(traversal.context, e)) =>
+                    {
+                        *expr = traversal
+                            .projected_reduction(source.clone(), *op, *width, args)
+                            .ok()?;
+                        return Some(());
+                    }
                     ObjectOp::RecordArrayBits(size) => {
                         *expr = traversal
                             .record_array_bits(size, args.first()?.as_ref()?)
@@ -744,18 +765,70 @@ struct ArrayLoop<'a, 'm> {
     process: &'a mut Process,
 }
 
-impl Traversal for ArrayLoop<'_, '_> {
-    fn scratch(&mut self, name: &str, width: usize, signed: bool, kind: ValueKind) -> String {
+impl Queries for ArrayLoop<'_, '_> {
+    fn four_state(&self) -> bool {
+        self.context.four_state
+    }
+    fn key_slot(
+        &mut self,
+        width: usize,
+        signed: bool,
+        four_state: bool,
+        kind: ValueKind,
+    ) -> String {
+        self.typed_slot("locator_key", width, signed, four_state, kind)
+    }
+    fn locator_copy(&mut self, name: &str) -> Result<String, sv::AnalyzerError> {
+        let slot = self
+            .context
+            .lookup(name)
+            .ok_or_else(|| procedural::unsupported("array locator local"))?;
+        let v = &self.plan.variables[slot];
+        let mut var = self.context.variables[&v.id].clone();
+        let name = self.typed_slot(
+            "locator_chosen",
+            v.width,
+            v.signed,
+            v.is_4state,
+            v.value_kind,
+        );
+        let slot = self
+            .context
+            .lookup(&name)
+            .ok_or_else(|| procedural::unsupported("array locator result"))?;
+        let v = &self.plan.variables[slot];
+        var.path = v.path.clone();
+        var.activation_scratch = true;
+        self.context.variables.insert(v.id, var);
+        Ok(name)
+    }
+}
+
+impl ArrayLoop<'_, '_> {
+    fn typed_slot(
+        &mut self,
+        name: &str,
+        width: usize,
+        signed: bool,
+        four_state: bool,
+        kind: ValueKind,
+    ) -> String {
         let mut shape = control::integer(width, 0);
         shape.signed = signed;
         let (slot, read) = control::slot(self.plan, &shape, name).expect("array scratch slot");
         let meta = &mut self.plan.variables[slot].metadata;
         meta.value_kind = kind;
-        meta.is_4state = false;
+        meta.is_4state = four_state;
         let Some(SourceExpr::Ident(name)) = self.context.temporary(self.plan, read, None) else {
             unreachable!()
         };
         name
+    }
+}
+
+impl Traversal for ArrayLoop<'_, '_> {
+    fn scratch(&mut self, name: &str, width: usize, signed: bool, kind: ValueKind) -> String {
+        self.typed_slot(name, width, signed, false, kind)
     }
     fn run_traversal(&mut self, stmts: &[Stmt]) -> Result<bool, sv::AnalyzerError> {
         Ok(block(
