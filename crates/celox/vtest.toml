@@ -878,6 +878,9 @@ omit = ["native-image"]
 [sv.cases."timing::iff_conditions_read_automatic_task_arguments"]
 add = ["tiered"]
 
+[sv.cases."timing::inout_element_is_assigned_at_return"]
+add = ["interpreter", "tiered"]
+
 [sv.cases."timing::monitor_reports_changes_of_expression_arguments"]
 add = ["tiered"]
 
