@@ -1,8 +1,11 @@
 import importlib.util
+import itertools
 import sys
 import tempfile
 import unittest
+from collections import Counter
 from pathlib import Path
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location('rtlmeter', Path(__file__).parents[1] / 'run-rtlmeter-bench.py')
 bench = importlib.util.module_from_spec(spec)
@@ -506,6 +509,92 @@ class ClockProgressTests(unittest.TestCase):
                 with self.assertRaises(subprocess.CalledProcessError) as error:
                     self.clock.capture(folder, build, cmd, None)
                 self.assertEqual(error.exception.returncode, 9)
+
+
+class ShortBenchTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        path = Path(__file__).parents[1] / "bench-rtl-short.py"
+        module = importlib.util.spec_from_file_location("short", path)
+        cls.short = importlib.util.module_from_spec(module)
+        module.loader.exec_module(cls.short)
+
+    def test_order_balances_position_and_previous_engine(self):
+        orders = [self.short.order(trial) for trial in range(8)]
+        names = set(self.short.MODES)
+        self.assertEqual(len(names), 4)
+        for order in orders:
+            self.assertEqual(set(order), names)
+        for column in zip(*orders):
+            self.assertEqual(Counter(column), {key: 2 for key in names})
+        pairs = Counter(pair for order in orders for pair in itertools.pairwise(order))
+        self.assertEqual(pairs, {pair: 2 for pair in itertools.permutations(names, 2)})
+
+    def test_uses_four_state_input_and_disables_reporting(self):
+        source = Path("source with spaces.sv")
+        spec = dict(top="tb", sources=[source], files=[], args=[], includes=[], defines={}, maxCycles=1)
+        with tempfile.TemporaryDirectory() as tmp:
+            for engine, mode in self.short.MODES.items():
+                cmd = self.short.command("servant", spec, Path(tmp), "binary", engine)
+                self.assertNotIn("--report", cmd)
+                self.assertNotIn("--jit", cmd)
+                self.assertEqual(cmd[-1], "+max_cycles=1")
+                if engine == "xezim":
+                    self.assertIn(str(source), cmd)
+                    self.assertIn("--relax-use-before-decl", cmd)
+                    self.assertIn("--error-exit", cmd)
+                else:
+                    self.assertIn("--four-state", cmd)
+                    self.assertEqual(cmd[cmd.index("--backend") + 1], mode)
+
+    def test_one_cycle_requires_limit_without_success(self):
+        first = "RTLMeter: +max_cycles reached, exiting\n"
+        validate = self.short.validate
+        self.assertEqual(validate({}, "first", first, "1\n"), 1)
+        for output, count in [(first, "2"), ("", "1"), (first + "TEST PASSED", "1"), (first + "$fatal", "1")]:
+            with self.subTest(output=output, count=count), self.assertRaises(ValueError):
+                validate({}, "first", output, count)
+
+    def test_full_run_checks_firmware_and_mode_specific_cycles(self):
+        spec = dict(
+            expectedCycles={"two-state": 4, "four-state": 6}, payload="ok", successMarker="done", iterations=32
+        )
+        text = "ok\ndone\nIterations: 32\n"
+        validate = self.short.validate
+        self.assertEqual(validate(spec, "full", text, "6"), 6)
+        for output, count in [
+            (text, "4"), (text, "0"), (text[3:], "6"), (text + "done", "6"),
+            (text.replace("32", "1"), "6"), (text + "TEST FAILED", "6"),
+        ]:
+            with self.subTest(output=output, count=count), self.assertRaises(ValueError):
+                validate(spec, "full", output, count)
+
+    def test_reject_failure_and_preserve_diagnostics(self):
+        def fail(folder, build, cmd, env):
+            (folder / "warnings.log").write_text("failed")
+            raise TimeoutError()
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(self.short.CLOCK, capture=fail):
+            dest = Path(tmp) / "sample"
+            spec = dict(top="tb", sources=[], files=[], args=[], includes=[], defines={}, maxCycles=1)
+            with self.assertRaises(TimeoutError):
+                self.short.measure(dest, "servant", spec, "first", "tiered", "celox", {})
+            self.assertEqual((dest / "warnings.log").read_text(), "failed")
+            self.assertFalse((dest / "result.json").exists())
+
+    def test_summary_separates_phases_and_engines(self):
+        full = dict(case="test", engine="tiered", phase="full", cycles=5, rss=2048, ns=5_000_000)
+        rows = [
+            full, dict(full, ns=1_000_000), dict(full, phase="first", cycles=1),
+            dict(full, engine="xezim", ns=10_000_000),
+        ]
+        summary = self.short.summarize(rows)["test"]
+        self.assertEqual(summary["tiered"]["full_ms"], 3.0)
+        self.assertEqual(summary["tiered"]["first_cycles"], 1)
+        self.assertEqual(summary["tiered"]["full_mib"], 2.0)
+        self.assertEqual(summary["xezim"]["full_ms"], 10.0)
+        with self.assertRaises(ValueError):
+            self.short.summarize([*rows, dict(full, cycles=4)])
 
 
 if __name__ == '__main__':
