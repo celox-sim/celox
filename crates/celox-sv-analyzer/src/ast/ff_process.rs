@@ -30,7 +30,7 @@ pub(super) fn ff_processes_from_scope(
             procedure,
             syntax_tree,
             session,
-            &item.env,
+            item,
             literals,
             dimensions,
             state,
@@ -63,7 +63,7 @@ fn ff_process_from_procedure(
     procedure: &celox_sv_syntax::Procedure,
     syntax_tree: &AnalysisContext<'_>,
     session: &mut Session,
-    const_env: &ConstEnv,
+    item: &generate::Item,
     parameter_literals: &HashMap<String, Expr>,
     packed_dimensions: &PackedDimensions,
     state: &mut procedural::BodyState<'_>,
@@ -84,7 +84,7 @@ fn ff_process_from_procedure(
         return Ok(None);
     };
     let mut local_dimensions = packed_dimensions.clone();
-    local_dimensions.const_env = const_env.clone().into();
+    local_dimensions.const_env = item.env.clone();
     let mut builder = procedural::BodyBuilder::new(
         syntax_tree,
         session,
@@ -92,13 +92,13 @@ fn ff_process_from_procedure(
         state,
         system_functions::Body::Always,
     );
-    let mut body = builder.native_body(&[body], &procedure.authored_statements)?;
+    let mut body = builder.process_body(body, procedure, item, parameter_literals)?;
     for stmt in &mut body {
         procedural::substitute_stmt_constants(
             syntax_tree,
             builder.session,
             stmt,
-            const_env,
+            &item.env,
             parameter_literals,
         );
     }

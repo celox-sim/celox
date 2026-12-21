@@ -327,28 +327,30 @@ fn native_body_assignment_mode_controls_initial_process_lowering() {
 
 #[test]
 fn body_membership_rejects_repeated_or_cyclic_children() {
-    for cycle in [false, true] {
-        let mut tree = parse_source(
-            "module M(output logic y);initial begin y=1;end endmodule",
-            Path::new("native-body-membership.sv"),
-        )
-        .unwrap();
-        let root = tree.declarations.procedures[0].body;
-        let tokens = tree.declarations.statement(root).tokens;
-        let StatementKind::Block { items, .. } = &mut tree
-            .declarations
-            .statements
-            .iter_mut()
-            .find(|s| s.tokens == tokens)
-            .unwrap()
-            .kind
-        else {
-            unreachable!()
-        };
-        items.push(if cycle { root } else { items[0] });
-        assert!(matches!(
-            crate::ast::Source::from_syntax(&tree),
-            Err(AnalyzerError::Parse(_))
-        ));
+    for block in ["begin y=1;end", "begin : b static bit x; y=x;end"] {
+        for cycle in [false, true] {
+            let mut tree = parse_source(
+                &format!("module M(output logic y);initial {block} endmodule"),
+                Path::new("native-body-membership.sv"),
+            )
+            .unwrap();
+            let root = tree.declarations.procedures[0].body;
+            let tokens = tree.declarations.statement(root).tokens;
+            let StatementKind::Block { items, .. } = &mut tree
+                .declarations
+                .statements
+                .iter_mut()
+                .find(|s| s.tokens == tokens)
+                .unwrap()
+                .kind
+            else {
+                unreachable!()
+            };
+            items.push(if cycle { root } else { items[0] });
+            assert!(matches!(
+                crate::ast::Source::from_syntax(&tree),
+                Err(AnalyzerError::Parse(_))
+            ));
+        }
     }
 }

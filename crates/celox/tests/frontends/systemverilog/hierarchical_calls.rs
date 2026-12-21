@@ -31,6 +31,33 @@ fn build_error(source: &str) -> String {
 }
 
 #[test]
+fn hierarchical_functions_keep_realtime_locals_and_shortreal_signals() {
+    let source = r#"
+        timeunit 1ps / 1ps;
+        module Child;
+            shortreal value;
+            function bit check();
+                realtime t;
+                t = 0.5ps;
+                value = t + 1.0;
+                return t == 0.5;
+            endfunction
+        endmodule
+        module Top;
+            Child c();
+            initial begin
+                bit ok;
+                ok = c.check();
+                $display("%b %b", ok, c.value == 1.5);
+            end
+        endmodule
+    "#;
+    for four_state in [false, true] {
+        assert_eq!(displays(source, four_state, 0), ["1 1"]);
+    }
+}
+
+#[test]
 fn hierarchical_tasks_without_parentheses_resolve_on_the_callee() {
     let source = r#"
         module Child;

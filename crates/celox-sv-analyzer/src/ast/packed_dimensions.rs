@@ -10,6 +10,8 @@ pub(super) struct PackedDimensions {
     /// Paths from the module to the scopes declaring visible generate blocks.
     pub(super) generate_blocks: SharedMap<Arc<[String]>>,
     pub(super) generated_subroutines: Arc<generate::SubroutineInstances>,
+    /// Declarators already allocated as named-block signals (6.21, 23.6).
+    pub(super) block_statics: Arc<HashSet<usize>>,
     pub(super) const_env: SharedEnv,
     pub(super) type_aliases: SharedAliases,
     /// The names of every type visible in the scope of a typedef being
@@ -159,6 +161,7 @@ impl PackedDimensions {
             generate_shadowed: None,
             generate_blocks: empty.generate_blocks.clone(),
             generated_subroutines: empty.generated_subroutines.clone(),
+            block_statics: empty.block_statics.clone(),
             type_aliases: type_aliases.to_shared(),
             type_declarations: None,
             function_return_types: empty.function_return_types.clone(),

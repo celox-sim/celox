@@ -86,6 +86,10 @@ struct Scope {
     time_items_end: usize,
     specified: (bool, bool),
     instances: HashMap<String, (interface_binding::InstanceKey, String)>,
+    // Nested modules in different parents can have the same name (23.4).
+    // Point at the lexical scope in its own unit rather than a global name.
+    implicit_instances: HashMap<String, (crate::source_tree::SourceText, usize)>,
+    nested: bool,
     /// Celox generated the source that declares the scope (see
     /// [`generated_source`]).
     generated: bool,
@@ -249,6 +253,64 @@ fn merge(
 
 /// Scope positions are native token indices, shared by all native expression
 /// and declaration IDs, including macro expansions.
+/// An uninstantiated portless nested module has one implicit instance
+/// in its parent (IEEE 1800-2023 23.4). An explicit instantiation must name
+/// this lexical declaration, not another module with the same spelling.
+fn implicit_modules(
+    native: &celox_sv_syntax::Declarations,
+) -> Result<HashSet<usize>, AnalyzerError> {
+    let mut implicit = HashSet::default();
+    if native.nested_units.is_empty() {
+        return Ok(implicit);
+    }
+    for parent in native.all_units().filter(|unit| !unit.children.is_empty()) {
+        let mut names = HashSet::default();
+        for &id in &parent.children {
+            let child = native.unit(id);
+            if child.kind != celox_sv_syntax::UnitKind::Module || child.external {
+                continue;
+            }
+            let name = normalize_identifier(&child.name.spelling);
+            if !names.insert(name.clone()) {
+                return Err(AnalyzerError::DuplicateModule { name });
+            }
+            if child.ports.is_empty() {
+                implicit.insert(child.tokens.start);
+            }
+        }
+    }
+    for instance in &native.instantiations {
+        let name = normalize_identifier(&instance.name.spelling);
+        if let Some(child) = crate::source_tree::visible_nested_unit(native, &name, instance.tokens)
+        {
+            implicit.remove(&child.tokens.start);
+        }
+    }
+    Ok(implicit)
+}
+
+/// An implicit instance containing only time declarations has no objects
+/// or processes to elaborate. Keep the lexical time scope without exporting
+/// it as a separately selectable root in the global module namespace.
+pub(super) fn time_only_modules(
+    native: &celox_sv_syntax::Declarations,
+) -> Result<HashSet<usize>, AnalyzerError> {
+    let mut implicit = implicit_modules(native)?;
+    for child in &native.nested_units {
+        if child.parameters.is_some()
+            || !child.items.iter().all(|id| {
+                matches!(
+                    native.body_item(*id).kind,
+                    celox_sv_syntax::BodyItemKind::Time(_)
+                )
+            })
+        {
+            implicit.remove(&child.tokens.start);
+        }
+    }
+    Ok(implicit)
+}
+
 fn scope_node(unit: &celox_sv_syntax::Unit, native: &celox_sv_syntax::Declarations) -> Scope {
     Scope {
         name: normalize_identifier(&unit.name.spelling),
@@ -269,6 +331,8 @@ fn scope_node(unit: &celox_sv_syntax::Unit, native: &celox_sv_syntax::Declaratio
         specified: (false, false),
         generated: false,
         instances: HashMap::default(),
+        implicit_instances: HashMap::default(),
+        nested: false,
     }
 }
 
@@ -586,6 +650,9 @@ impl Timescales {
     }
 
     fn is_root(&self, name: &str) -> bool {
+        if self.definitions.get(name).is_some_and(|scope| scope.nested) {
+            return false;
+        }
         self.roots.as_ref().map_or_else(
             || !self.instantiated.contains(name),
             |roots| roots.contains(name),
@@ -718,6 +785,7 @@ impl Timescales {
                     .instantiated
                     .insert(normalize_identifier(&instance.name.spelling));
             }
+            let implicit = implicit_modules(native)?;
             for unit in native.all_units() {
                 let Some(i) = scopes
                     .binary_search_by_key(&unit.tokens.start, |scope| scope.start)
@@ -725,6 +793,18 @@ impl Timescales {
                 else {
                     continue;
                 };
+                for &child in &unit.children {
+                    let child = native.unit(child);
+                    if implicit.contains(&child.tokens.start)
+                        && let Ok(index) =
+                            scopes.binary_search_by_key(&child.tokens.start, |s| s.start)
+                    {
+                        scopes[i].implicit_instances.insert(
+                            normalize_identifier(&child.name.spelling),
+                            (key(tree), index),
+                        );
+                    }
+                }
                 let mut items = unit.items.clone();
                 while let Some(id) = items.pop() {
                     match &native.body_item(id).kind {
@@ -788,11 +868,14 @@ impl Timescales {
                 if scopes[i].scale.precision > scopes[i].scale.unit {
                     return Err(unsupported("timeprecision coarser than timeunit"));
                 }
-                match scopes[i].kind {
+                scopes[i].nested = parents[i].is_some();
+                let table = match scopes[i].kind {
                     ScopeKind::Definition => &mut design.definitions,
                     ScopeKind::Package => &mut design.packages,
+                };
+                if !scopes[i].nested || !table.contains_key(&scopes[i].name) {
+                    table.insert(scopes[i].name.clone(), scopes[i].clone());
                 }
-                .insert(scopes[i].name.clone(), scopes[i].clone());
             }
             design.units.insert(
                 key(tree),
@@ -930,7 +1013,11 @@ impl Timescales {
                     {
                         display = DisplayScope::Relative(path.join("."));
                         (target, 1)
-                    } else if !absolute && current.is_some_and(|s| s.instances.contains_key(first))
+                    } else if !absolute
+                        && current.is_some_and(|s| {
+                            s.instances.contains_key(first)
+                                || s.implicit_instances.contains_key(first)
+                        })
                     {
                         display = DisplayScope::Relative(path.join("."));
                         (current.unwrap(), 0)
@@ -980,6 +1067,10 @@ impl Timescales {
                         )
                     };
                     for part in &path[start..] {
+                        if let Some((source, index)) = target.implicit_instances.get(part) {
+                            target = &self.units[source].scopes[*index];
+                            continue;
+                        }
                         let (_, module) = target.instances.get(part).ok_or_else(|| {
                             unsupported(format!("unknown timescale query design element `{part}`"))
                         })?;
@@ -1668,6 +1759,53 @@ mod tests {
         assert!(design.definitions["Deep"].instances.is_empty());
         let after = &design.packages["After"];
         assert_eq!((after.scale.unit, after.scale.precision), (-9, -12));
+    }
+
+    #[test]
+    fn nested_module_timescales_follow_implicit_instances() {
+        let source = "timeunit 1ns / 1ps;
+            module A;
+                module Child; timeunit 100us / 1us; endmodule
+                localparam U = $timeunit(Child);
+            endmodule
+            module B;
+                module Child; timeunit 10ns / 10ps; endmodule
+            endmodule
+            module Top;
+                localparam P = $timeprecision(A.Child);
+                localparam U = $timeunit(B.Child);
+                initial $printtimescale(A.Child);
+            endmodule";
+        let path = Path::new("nested.sv");
+        let parsed = crate::ParsedSource::parse(source, path).unwrap();
+        assert_eq!(parsed.module_names(), ["A", "B", "Top"]);
+        crate::analyze_source(source, path).unwrap();
+        let syntax = crate::source_tree::parse_source(source, path).unwrap();
+        let design = Arc::new(Timescales::collect(&[(&syntax, Path::new("nested.sv"))]).unwrap());
+        let tree = AnalysisContext::unspecialized(&syntax);
+        let tree = AnalysisContext {
+            timescale: for_tree(design, &tree).unwrap(),
+            ..tree.clone()
+        };
+        let calls = native_calls(&tree);
+        assert_eq!(query(calls[0], &tree).unwrap(), -4);
+        assert_eq!(query(calls[1], &tree).unwrap(), -6);
+        assert_eq!(query(calls[2], &tree).unwrap(), -8);
+    }
+
+    #[test]
+    fn explicitly_instantiated_or_ported_nested_modules_have_no_implicit_instance() {
+        for items in [
+            "module Child; endmodule Child c();",
+            "module Child(input bit x); endmodule",
+        ] {
+            let code =
+                format!("module Top; {items} localparam P=$timeprecision(Top.Child); endmodule");
+            assert!(
+                crate::analyze_source(&code, Path::new("nested.sv")).is_err(),
+                "{items}"
+            );
+        }
     }
 
     #[test]

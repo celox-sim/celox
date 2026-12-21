@@ -55,12 +55,13 @@ impl Source {
         };
         let syntax_tree = &timed;
         let mut modules = Vec::new();
+        let time_scopes = timescales::time_only_modules(syntax_tree.declarations())?;
         for handle in syntax_tree.root_scopes()? {
             let scoped = syntax_tree.scoped(handle)?;
             let scoped_context = timed.child(&scoped, &parameter_overrides);
             let syntax_tree = &scoped_context;
             let unit = syntax_tree.root_unit()?;
-            if !unit.kind.is_module_like() {
+            if !unit.kind.is_module_like() || time_scopes.contains(&unit.tokens.start) {
                 continue;
             }
             match unit.port_style {

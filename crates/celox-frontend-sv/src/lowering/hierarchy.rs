@@ -1787,6 +1787,8 @@ fn resolved_type(module: &ElaboratedModule, r#type: &sv::ir::Type) -> Option<sv:
         sv::ir::TypeKind::Reg => sv::ast::TypeKind::Reg,
         sv::ir::TypeKind::Implicit => sv::ast::TypeKind::Implicit,
         sv::ir::TypeKind::String => sv::ast::TypeKind::String,
+        sv::ir::TypeKind::Real => sv::ast::TypeKind::Real,
+        sv::ir::TypeKind::Shortreal => sv::ast::TypeKind::Shortreal,
         sv::ir::TypeKind::Event => sv::ast::TypeKind::Event,
         _ => return None,
     };
