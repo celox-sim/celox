@@ -39,15 +39,16 @@ pub use reflection::{
 };
 pub use schedule::{ResolvedSchedule, host_watch};
 pub use simulation::{
-    Activation, CompiledSlots, EventInfo, FrameImage, HostBoundary, ImageLayout, KernelSchedule,
-    PersistedSimulationSnapshot, ProcessControl, ProcessEntry, ProcessStop, SavedCalls,
-    ScheduleKey, ScheduleParts, SchedulerMode, SchedulerStats, SimulationExecutor,
+    Activation, ActivationCall, CompiledSlots, EventInfo, FrameImage, HostBoundary, ImageLayout,
+    KernelSchedule, PersistedSimulationSnapshot, ProcessControl, ProcessEntry, ProcessStop,
+    SavedCalls, ScheduleKey, ScheduleParts, SchedulerMode, SchedulerStats, SimulationExecutor,
     SimulationSnapshot, SimulationState, StepObserver, SuspendedProcess, UnitExecutor,
 };
 pub use state_file::{
-    ActivationRecord, BaselineRecord, BoxRecord, CallStackRecord, FrameValueKind, FrameValueRecord,
-    NbaRecord, ProcessRecord, ProcessRef, ScheduleRecord, ScheduledEvent, StateDifference,
-    StateFile, StateFileError, StateObject, StateRole, WaiterRecord, format_state_value,
+    ActivationCallRecord, ActivationRecord, BaselineRecord, BoxRecord, CallStackRecord,
+    FrameValueKind, FrameValueRecord, NbaRecord, ProcessRecord, ProcessRef, ScheduleRecord,
+    ScheduledEvent, StateDifference, StateFile, StateFileError, StateObject, StateRole,
+    WaiterRecord, format_state_value,
 };
 pub use testbench::bind_testbench_program;
 pub use timing::{

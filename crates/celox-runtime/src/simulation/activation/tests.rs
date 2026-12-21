@@ -278,6 +278,7 @@ fn probe_restores_all_slots_on_success_backend_error_and_unexpected_status() {
     let mut refs = crate::timing::ProcessRefs::new(slot(1), slot(2));
     refs.resume = slot(0);
     refs.frame = Some(celox_design::ProcessFrame {
+        call_returns: Vec::new(),
         resume_count: 13,
         private: private.clone(),
         locals: vec![slot(4), slot(8)],
@@ -378,6 +379,7 @@ fn probe_backup_spans_disjoint_array_planes_without_copying_neighbors() {
 fn wait_lookup_follows_rebinding_and_recycled_activations() {
     let mut refs = crate::timing::ProcessRefs::new(slot(0), slot(1));
     refs.frame = Some(celox_design::ProcessFrame {
+        call_returns: Vec::new(),
         resume_count: 1,
         private: vec![slot(0), slot(1)],
         locals: vec![slot(3), slot(4)],
@@ -412,4 +414,116 @@ fn wait_lookup_follows_rebinding_and_recycled_activations() {
     refs.frame.as_mut().unwrap().locals = vec![slot(5), slot(3)];
     assert_eq!(read(&refs, &activation, slot(5)), Some(cells[1].clone()));
     assert_eq!(read(&refs, &activation, slot(3)), Some(cells[0].clone()));
+}
+
+#[test]
+fn first_shadow_keeps_the_current_four_state_value() {
+    // The prior save predates a side effect in an actual expression.
+    let current: Value = (7u8.into(), 2u8.into());
+    let mut backend = ProbeBackend::new(std::slice::from_ref(&current), None);
+    let mut call = ActivationCall {
+        resume: 11,
+        shadowed: Vec::new(),
+    };
+    let mut cells = vec![Value::default(), Value::default()];
+    call.shadow(&backend, &[slot(0)], 0, Some(0), &mut cells);
+    backend.put(slot(0), &(9u8.into(), 0u8.into()));
+    call.shadow(&backend, &[slot(0)], 0, Some(1), &mut cells);
+    assert_eq!(cells[0], current);
+    assert_eq!(call.shadowed, [(0, Some(0))]);
+}
+
+#[test]
+fn borrowed_cells_can_move_and_swap_on_recursive_entry() {
+    use celox_design::CallReference;
+    let a: Value = (11u8.into(), 4u8.into());
+    let b: Value = (39u8.into(), 8u8.into());
+    let mut backend = ProbeBackend::new(&[a.clone(), b.clone(), Value::default()], None);
+    let slots = [slot(0), slot(1), slot(2)];
+    let mut cells = vec![Value::default(); 2];
+    let mut locals = [Some(0), Some(1), None];
+    let mut call = ActivationCall {
+        resume: 7,
+        shadowed: Vec::new(),
+    };
+    call.bind_references(
+        &mut backend,
+        &slots,
+        &mut locals,
+        &mut cells,
+        &[
+            CallReference {
+                actual: 0,
+                formal: 1,
+            },
+            CallReference {
+                actual: 1,
+                formal: 0,
+            },
+        ],
+    )
+    .unwrap();
+    assert_eq!(locals, [Some(1), Some(0), None]);
+    assert_eq!(backend.value(slot(1)), a);
+    assert_eq!(backend.value(slot(0)), b);
+
+    let mut inner = ActivationCall {
+        resume: 16,
+        shadowed: Vec::new(),
+    };
+    inner
+        .bind_references(
+            &mut backend,
+            &slots,
+            &mut locals,
+            &mut cells,
+            &[CallReference {
+                actual: 1,
+                formal: 2,
+            }],
+        )
+        .unwrap();
+    assert_eq!(locals, [Some(1), None, Some(0)]);
+    assert_eq!(backend.value(slot(2)), a);
+    assert_eq!(inner.shadowed, [(1, Some(0)), (2, None)]);
+}
+
+#[test]
+fn invalid_borrow_sets_leave_the_callers_bindings_intact() {
+    use celox_design::CallReference;
+    let values: [Value; 4] = [11u8, 19, 23, 37].map(|v| (v.into(), 0u8.into()));
+    let slots = [0, 1, 2, 3].map(slot);
+    let first = CallReference {
+        actual: 0,
+        formal: 2,
+    };
+    for (actual, formal, second) in [
+        (0, 3, Some(1)), // Two formals for one source.
+        (1, 3, Some(0)), // Distinct sources that name the same cell.
+        (1, 2, Some(1)), // Two sources for one formal.
+        (1, 3, None),    // Unbound actual.
+        (1, 3, Some(2)), // Missing cell.
+        (1, 4, Some(1)), // Missing formal.
+    ] {
+        let mut backend = ProbeBackend::new(&values, None);
+        let before = [Some(0), second, None, None];
+        let mut locals = before;
+        let mut cells = vec![Value::default(); 2];
+        let mut call = ActivationCall {
+            resume: 7,
+            shadowed: Vec::new(),
+        };
+        let result = call.bind_references(
+            &mut backend,
+            &slots,
+            &mut locals,
+            &mut cells,
+            &[first, CallReference { actual, formal }],
+        );
+        assert!(result.is_err());
+        assert!(call.shadowed.is_empty());
+        assert_eq!(locals, before);
+        assert_eq!(cells, vec![Value::default(); 2]);
+        assert_eq!(backend.values(), values);
+    }
 }

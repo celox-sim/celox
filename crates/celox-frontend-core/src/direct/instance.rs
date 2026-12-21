@@ -494,6 +494,9 @@ impl Process {
                 | Action::Postponed(_)
                 | Action::EndPostponed
                 | Action::EndChild
+                | Action::EnterCall(_)
+                | Action::ReturnCall
+                | Action::LeaveCall
                 | Action::Local(_)
                 | Action::WaitFork
                 | Action::DisableFork

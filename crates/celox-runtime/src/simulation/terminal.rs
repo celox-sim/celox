@@ -46,10 +46,13 @@ impl<B: SimBackend> SimulationState<B> {
         // Release shared automatic cells as well as their last materialized
         // values. A suspended task may still hold a class handle in both.
         // Keep private control slots and the activation graph for checkpoints.
+        // A suspended caller also owns the cells hidden by each callee.
+        // Even an empty frame can still have return points.
+        for activation in &mut self.process_state.activations {
+            activation.calls.clear();
+            activation.locals.fill(None);
+        }
         if !self.process_state.cells.is_empty() {
-            for activation in &mut self.process_state.activations {
-                activation.locals.fill(None);
-            }
             self.process_state.cells.clear();
             let backend = executor.backend_mut();
             for process in &self.model.processes {
@@ -159,6 +162,14 @@ impl<B: SimBackend> SimulationState<B> {
                     // and no queued events run afterward (9.2.3). Resume only the
                     // parent; the kernel already recorded its continuation.
                 }
+                Some(
+                    action @ (ProcessStatus::EnterCall
+                    | ProcessStatus::ReturnCall
+                    | ProcessStatus::LeaveCall
+                    | ProcessStatus::Local),
+                ) => {
+                    self.advance_frame(executor.backend_mut(), index, action)?;
+                }
                 Some(ProcessStatus::HostRequest) => {
                     let encoded: u64 = executor.backend().get_as(process.delay);
                     let (kind, site) = HostRequestKind::decode(encoded)
@@ -185,7 +196,6 @@ impl<B: SimBackend> SimulationState<B> {
                     ProcessStatus::Yield
                     | ProcessStatus::PublishOutput
                     | ProcessStatus::Nba
-                    | ProcessStatus::Local
                     | ProcessStatus::DisableFork,
                 ) => {}
                 _ => {

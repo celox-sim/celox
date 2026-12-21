@@ -420,7 +420,8 @@ impl Transfer {
         for &(src, driver) in &self.retired {
             match stops[src] {
                 ProcessStop::Done => {}
-                ProcessStop::Event { resume, site, .. } if driver == Some((resume, site)) => {}
+                ProcessStop::Event { resume, site, .. }
+                    if driver.map(|(pc, site)| (u32::from(pc), site)) == Some((resume, site)) => {}
                 _ => return Err(failure("inconsistent state of retired procedure")),
             }
         }
@@ -472,7 +473,7 @@ impl Kernel {
         };
         let next = self
             .resume
-            .get(usize::from(pc))
+            .get(pc as usize)
             .and_then(|entry| *entry)
             .ok_or_else(|| {
                 failure(&format!(
@@ -480,7 +481,7 @@ impl Kernel {
                     self.source
                 ))
             })?;
-        let resume = next.pc;
+        let resume = u32::from(next.pc);
         Ok(match (stop, next.source, next.target) {
             (ProcessStop::Join { .. }, Join, Join) => ProcessStop::Join { resume },
             (

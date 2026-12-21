@@ -191,12 +191,7 @@ fn take_staged_sites(memory: &mut MemoryImage, delay: SignalRef) -> u64 {
 #[cfg(target_arch = "x86_64")]
 impl Kernel {
     fn at_staged_wait(&self, image: &[u64]) -> bool {
-        read_lane_plane(
-            image,
-            self.resume.offset,
-            0,
-            celox_design::PROCESS_RESUME_WIDTH,
-        ) == 1
+        read_lane_plane(image, self.resume.offset, 0, self.resume.width) == 1
             && read_lane_plane(
                 image,
                 self.status.offset,
@@ -2119,10 +2114,14 @@ impl Compiler<'_> {
         Some(())
     }
 
-    // SIR switches accept an eight-bit selector. Page the continuation
-    // table to retain all sixteen bits of the process ABI.
+    // A SIR switch consumes one byte. Only dispatch the bytes that
+    // address the continuation table, from the most significant down.
     fn switch(&mut self, resume: RegisterId, entries: &[celox_sir::BlockId]) {
-        let pages: Vec<_> = entries.chunks(256).map(|_| self.b.new_block()).collect();
+        let shift = (entries.len() - 1).checked_ilog2().unwrap_or(0) as usize / 8 * 8;
+        self.switch_byte(resume, entries, shift);
+    }
+
+    fn switch_byte(&mut self, resume: RegisterId, entries: &[celox_sir::BlockId], shift: usize) {
         let table = |selector, targets: &[celox_sir::BlockId]| Term::Switch {
             selector,
             default: targets[0],
@@ -2136,14 +2135,18 @@ impl Compiler<'_> {
                 })
                 .collect(),
         };
-        let high = self.reg(8, false);
-        self.b.emit(I::Slice(high, resume, 8, 8));
-        self.b.seal_block(table(high, &pages));
-        for (page, targets) in pages.into_iter().zip(entries.chunks(256)) {
+        let byte = self.reg(8, false);
+        self.b.emit(I::Slice(byte, resume, shift, 8));
+        if shift == 0 {
+            self.b.seal_block(table(byte, entries));
+            return;
+        }
+        let size = 1usize << shift;
+        let pages: Vec<_> = entries.chunks(size).map(|_| self.b.new_block()).collect();
+        self.b.seal_block(table(byte, &pages));
+        for (page, targets) in pages.into_iter().zip(entries.chunks(size)) {
             self.b.switch_to_block(page);
-            let low = self.reg(8, false);
-            self.b.emit(I::Slice(low, resume, 0, 8));
-            self.b.seal_block(table(low, targets));
+            self.switch_byte(resume, targets, shift - 8);
         }
     }
 
@@ -2378,13 +2381,23 @@ impl Compiler<'_> {
                     self.put(slots.resume, first + u64::from(*count))?;
                     self.put(
                         slots.delay,
-                        first | (u64::from(*count) << 16) | (mode << 32),
+                        (first & 0xffff) | (u64::from(*count) << 16) | (mode << 32),
                     )?;
                     Some(if *join == celox_design::ForkJoin::Arm {
                         ProcessStatus::Arm
                     } else {
                         ProcessStatus::Fork
                     })
+                }
+                Action::EnterCall(_) => {
+                    self.put(slots.resume, k.entry(pc + 2) as u64)?;
+                    self.put(slots.delay, k.entry(pc + 1) as u64)?;
+                    Some(ProcessStatus::EnterCall)
+                }
+                Action::ReturnCall => Some(ProcessStatus::ReturnCall),
+                Action::LeaveCall => {
+                    self.put(slots.resume, k.entry(pc + 1) as u64)?;
+                    Some(ProcessStatus::LeaveCall)
                 }
                 // allocate_local also does nothing for a root without a frame.
                 Action::Local(_) if schema.process_frames[id].is_none() => None,

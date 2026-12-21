@@ -19,21 +19,21 @@ pub enum ProcessStop {
     Final,
     Done,
     Request {
-        resume: u16,
+        resume: u32,
         site: u32,
     },
     Join {
-        resume: u16,
+        resume: u32,
     },
     Timer {
-        resume: u16,
+        resume: u32,
         status: ProcessStatus,
         delay: u64,
         // A suspended activation keeps its deadline off the live queue.
         at: Option<u64>,
     },
     Event {
-        resume: u16,
+        resume: u32,
         sample: Option<u16>,
         site: usize,
         level: bool,
@@ -108,7 +108,10 @@ impl<B: SimBackend> SimulationState<B> {
             || !state.re_nba_queue.is_empty()
             || !state.nba_events.is_empty()
             || !state.call_stacks.is_empty()
-            || state.activations.iter().any(|a| !a.pending.is_empty())
+            || state
+                .activations
+                .iter()
+                .any(|a| !a.pending.is_empty() || !a.calls.is_empty())
         {
             return None;
         }
@@ -130,8 +133,8 @@ impl<B: SimBackend> SimulationState<B> {
                     .map(|(value, _)| value.iter_u64_digits().next().unwrap_or(0))
             };
             let resume = saved(refs.resume)
-                .map(|v| v as u16)
-                .unwrap_or_else(|| backend.get_scheduler_slot::<u16>(refs.resume));
+                .map(|v| v as u32)
+                .unwrap_or_else(|| backend.get_scheduler_slot::<u32>(refs.resume));
             let status = if activation.is_some_and(|a| !a.live) {
                 Some(ProcessStatus::Done)
             } else {
