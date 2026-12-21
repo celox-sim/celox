@@ -123,11 +123,24 @@ impl Ff<'_, '_> {
         }
         Ok(ident(&sum))
     }
+}
 
+/// Locators and reductions evaluate their projection in the loop body.
+/// A projection can issue a host request and suspend the enclosing process.
+pub(in crate::lowering) trait Queries: Traversal {
+    fn four_state(&self) -> bool;
+    fn locator_copy(&mut self, name: &str) -> Result<String, sv::AnalyzerError>;
+    fn key_slot(
+        &mut self,
+        width: usize,
+        signed: bool,
+        four_state: bool,
+        kind: celox_design::ValueKind,
+    ) -> String;
     /// The queue that locator call `locator` returns, as a temporary. The
     /// arguments are the array, the `with` expression, and the element and
     /// index locals it reads.
-    pub(super) fn locator(
+    fn locator(
         &mut self,
         locator: Locator,
         args: &[Option<Expr>],
@@ -145,9 +158,7 @@ impl Ff<'_, '_> {
         };
         let method = locator.method;
         let handle = |this: &mut Self, purpose: &str| {
-            let (id, name) = this.m.temp(purpose, 32, false, false);
-            this.m.variables.get_mut(&id).unwrap().value_kind = celox_design::ValueKind::ObjRef;
-            name
+            this.scratch(purpose, 32, false, celox_design::ValueKind::ObjRef)
         };
         let mut stmts = row_selectors(captures)?;
         let result = handle(self, "locator");
@@ -191,11 +202,12 @@ impl Ff<'_, '_> {
                 });
             }
             Some(key) => {
-                let value = self.locator_key(key)?;
+                let value = self.locator_key(key);
                 body.push(local(&value, Some(with.clone())));
                 if matches!(method, LocatorMethod::Min | LocatorMethod::Max) {
-                    let (_, flag) = self.m.temp("locator_found", 1, false, false);
-                    let best = self.locator_key(key)?;
+                    let flag =
+                        self.scratch("locator_found", 1, false, celox_design::ValueKind::Bits);
+                    let best = self.locator_key(key);
                     let chosen = self.locator_copy(found)?;
                     stmts.push(local(&flag, Some(literal("1'b0"))));
                     stmts.push(local(&best, None));
@@ -245,7 +257,7 @@ impl Ff<'_, '_> {
                         else_body: Vec::new(),
                     });
                 } else if let LocatorKey::Integral { width, signed } = key
-                    && (self.m.four_state || locator.seen_record.is_some())
+                    && (self.four_state() || locator.seen_record.is_some())
                 {
                     // Case equality distinguishes X/Z bits. Wide keys are stored as
                     // immutable records in the queue and compared at their full width.
@@ -266,8 +278,14 @@ impl Ff<'_, '_> {
                         fixed_elements: None,
                     };
                     let seen = handle(self, "locator_seen");
-                    let (_, position) = self.m.temp("locator_seen_index", 32, true, false);
-                    let (_, repeated) = self.m.temp("locator_repeated", 1, false, false);
+                    let position = self.scratch(
+                        "locator_seen_index",
+                        32,
+                        true,
+                        celox_design::ValueKind::Bits,
+                    );
+                    let repeated =
+                        self.scratch("locator_repeated", 1, false, celox_design::ValueKind::Bits);
                     stmts.push(local(
                         &seen,
                         Some(container(
@@ -414,13 +432,13 @@ impl Ff<'_, '_> {
             body,
         });
         stmts.extend(after);
-        if !self.exec_block(&stmts)? {
+        if !self.run_traversal(&stmts)? {
             return Err(unsupported("array locator method that does not complete"));
         }
         Ok(ident(&result))
     }
 
-    pub(super) fn projected_reduction(
+    fn projected_reduction(
         &mut self,
         source: LocatorSource,
         op: ContainerOp,
@@ -483,7 +501,7 @@ impl Ff<'_, '_> {
             step,
             body,
         });
-        if !self.exec_block(&stmts)? {
+        if !self.run_traversal(&stmts)? {
             return Err(unsupported("array reduction that does not complete"));
         }
         Ok(ident(acc))
@@ -491,22 +509,34 @@ impl Ff<'_, '_> {
 
     /// A temporary for a value of the `with` expression of `min`, `max` or
     /// `unique`.
-    fn locator_key(&mut self, key: LocatorKey) -> Result<String, sv::AnalyzerError> {
-        Ok(match key {
-            LocatorKey::Real => self.m.temp("locator_key", 64, false, false).1,
+    fn locator_key(&mut self, key: LocatorKey) -> String {
+        use celox_design::ValueKind;
+        match key {
+            LocatorKey::Real => self.key_slot(64, false, false, ValueKind::Bits),
             LocatorKey::Integral { width, signed } => {
-                self.m
-                    .temp("locator_key", width as usize, signed, self.m.four_state)
-                    .1
+                self.key_slot(width as usize, signed, self.four_state(), ValueKind::Bits)
             }
             LocatorKey::String => {
-                let (id, name) =
-                    self.m
-                        .temp("locator_key", celox_design::HANDLE_WIDTH, false, false);
-                self.m.variables.get_mut(&id).unwrap().value_kind = celox_design::ValueKind::StrRef;
-                name
+                self.key_slot(celox_design::HANDLE_WIDTH, false, false, ValueKind::StrRef)
             }
-        })
+        }
+    }
+}
+
+impl Queries for Ff<'_, '_> {
+    fn four_state(&self) -> bool {
+        self.m.four_state
+    }
+    fn key_slot(
+        &mut self,
+        width: usize,
+        signed: bool,
+        four_state: bool,
+        kind: celox_design::ValueKind,
+    ) -> String {
+        let (id, name) = self.m.temp("locator_key", width, signed, four_state);
+        self.m.variables.get_mut(&id).unwrap().value_kind = kind;
+        name
     }
 
     /// A temporary of the type of local `name`.
@@ -532,7 +562,8 @@ impl Ff<'_, '_> {
         );
         Ok(copy_name)
     }
-
+}
+impl Ff<'_, '_> {
     pub(super) fn container_concat(
         &mut self,
         concat: &sv::ir::ContainerConcat,
