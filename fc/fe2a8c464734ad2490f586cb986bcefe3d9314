@@ -1,0 +1,6 @@
+Revision history for #6770:
+
+rev 2 (rebase) 2026-12-21 10:47 UTC — Replay atop the fixes for #6769. Trace explicit level drivers, reference aliases, and shared property counters across modules.
+rev 1 (initial) 2026-12-21 10:47 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6770,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"ab196a9a7eb11b62d50a58108402a3b4254566ab","timestamp_iso":"2026-12-21T10:47:00Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"ab196a9a7eb11b62d50a58108402a3b4254566ab","new_sha":"403f0690bab3376b6d718e8919cc0f852a189e46","timestamp_iso":"2026-12-21T10:47:00Z","reason":"Replay atop the fixes for #6769. Trace explicit level drivers, reference aliases, and shared property counters across modules.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/ab196a9a7eb11b62d50a58108402a3b4254566ab...403f0690bab3376b6d718e8919cc0f852a189e46"}]} -->
