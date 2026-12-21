@@ -274,6 +274,36 @@ pub(in crate::lowering) fn copy(
     Ok(())
 }
 
+fn strength_error(error: sv::AnalyzerError) -> ParserError {
+    ParserError::unsupported(
+        sv::SV_FRONTEND_TRACKING_ISSUE,
+        LoweringPhase::SimulatorParser,
+        "net strength",
+        error.to_string(),
+        None,
+    )
+}
+
+/// A wider inout has no incoming drive above the connected low bits.
+/// Keep HiZ even if the logic representation has already lost Z.
+pub(in crate::lowering) fn floating(
+    arena: &mut SLTNodeArena<SourceVarId>,
+    paths: &mut Vec<LogicPath<SourceVarId>>,
+    target: SourceVarId,
+    offset: usize,
+    width: usize,
+) -> Result<(), ParserError> {
+    let range = net_strength::combine_ranges(arena, &[], width, sv::ast::NetResolution::Wire)
+        .map_err(strength_error)?;
+    paths.push(path(
+        VarAtomBase::new(target, offset * 8, (offset + width) * 8 - 1),
+        range,
+        HashSet::default(),
+        false,
+    ));
+    Ok(())
+}
+
 fn strong(
     arena: &mut SLTNodeArena<SourceVarId>,
     node: NodeId,
@@ -290,15 +320,7 @@ fn strong(
         sv::ast::NetResolution::Wire,
     )
     .map(|(_, v)| v.expect("observed strength"))
-    .map_err(|e| {
-        ParserError::unsupported(
-            sv::SV_FRONTEND_TRACKING_ISSUE,
-            LoweringPhase::SimulatorParser,
-            "net strength",
-            e.to_string(),
-            None,
-        )
-    })
+    .map_err(strength_error)
 }
 
 pub(in crate::lowering) fn input(
@@ -308,6 +330,7 @@ pub(in crate::lowering) fn input(
     parts: &[OutputLvalueAccess],
     strength: impl Fn(SourceVarId) -> Option<SourceVarId>,
     width: usize,
+    inout: bool,
     four_state: bool,
 ) -> Result<(), ParserError> {
     let ordinary = paths.len() - 1;
@@ -335,10 +358,11 @@ pub(in crate::lowering) fn input(
         Ok(())
     };
     let size = |part: &OutputLvalueAccess| part.access.msb - part.access.lsb + 1;
-    if parts
-        .iter()
-        .try_fold(0usize, |n, part| n.checked_add(size(part)))
-        != Some(width)
+    if !inout
+        && parts
+            .iter()
+            .try_fold(0usize, |n, part| n.checked_add(size(part)))
+            != Some(width)
     {
         return default_drive(arena, paths, 0, width);
     }
@@ -346,13 +370,19 @@ pub(in crate::lowering) fn input(
     // members have no net strength and get their own default drive.
     let mut offset = 0;
     for part in parts.iter().rev() {
-        let width = size(part);
-        if let Some(source) = strength(part.signal) {
-            copy(arena, paths, target, offset, source, part.access.lsb, width)?;
-        } else {
-            default_drive(arena, paths, offset, width)?;
+        if offset == width {
+            break;
         }
-        offset += width;
+        let size = size(part).min(width - offset);
+        if let Some(source) = strength(part.signal) {
+            copy(arena, paths, target, offset, source, part.access.lsb, size)?;
+        } else {
+            default_drive(arena, paths, offset, size)?;
+        }
+        offset += size;
+    }
+    if offset < width {
+        floating(arena, paths, target, offset, width - offset)?;
     }
     Ok(())
 }
