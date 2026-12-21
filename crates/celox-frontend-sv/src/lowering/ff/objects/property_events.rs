@@ -112,9 +112,19 @@ impl Ff<'_, '_> {
         // member through a virtual interface a class property holds does,
         // is waited on the same way: a store of the property may retarget
         // it while the process waits (IEEE 1800-2023 9.4.2, 25.9).
-        if !exprs
-            .iter()
-            .any(|expr| self.watched_property(expr).is_some())
+        // Named events can read a property only in a gate. Test it
+        // at the trigger, without subscribing to changes of the gate.
+        let named_reads_heap =
+            named_items
+                .iter()
+                .filter_map(|item| item.iff.as_ref())
+                .any(|gate| {
+                    !heap_reads(|name| self.m.subroutine(name), &self.propagate(gate)).is_empty()
+                });
+        if !named_reads_heap
+            && !exprs
+                .iter()
+                .any(|expr| self.watched_property(expr).is_some())
             && !items.iter().zip(&exprs).any(|(item, expr)| {
                 self.reads_watched_property(expr)
                     || item
@@ -409,8 +419,6 @@ impl Ff<'_, '_> {
                 });
             }
         }
-        let probe = self.unit_sample_entry()?;
-        self.sample_watched(&watched)?;
         terms.sort_unstable();
         terms.dedup();
         let mut gates: Vec<_> = terms.iter().map(|_| None).collect();
@@ -418,8 +426,21 @@ impl Ff<'_, '_> {
             terms.push(term);
             gates.push(Some(gate));
         }
+        let first_named = terms.len();
         let mut samples = Vec::new();
-        let named = self.named_terms(named_items, &mut terms, &mut gates, &mut samples)?;
+        let sample_gates = named_reads_heap || self.kernel.is_none();
+        let named = self.named_terms(
+            named_items,
+            &mut terms,
+            &mut gates,
+            &mut samples,
+            sample_gates,
+        )?;
+        if self.kernel.is_none() {
+            self.unit_samples(std::mem::take(&mut samples))?;
+        }
+        let probe = self.unit_sample_entry()?;
+        self.sample_watched(&watched)?;
         for (target, sample) in samples {
             self.assign(&sv::ir::LValue::Ident(target), &sample)?;
         }
@@ -427,12 +448,13 @@ impl Ff<'_, '_> {
             gates.clear();
         }
         let has_named = !named.is_empty();
-        let sampled = watched
-            .iter()
-            .any(|w| matches!(w, Watched::Expression { .. }))
-            && terms
+        let sampled = (has_named && sample_gates)
+            || watched
                 .iter()
-                .any(|(id, _)| self.m.armed_inputs.contains(&self.m.var(*id).path[0]));
+                .any(|w| matches!(w, Watched::Expression { .. }))
+                && terms
+                    .iter()
+                    .any(|(id, _)| self.m.armed_inputs.contains(&self.m.var(*id).path[0]));
         let site = self.wait_event_site(terms, gates, named);
         if sampled {
             let sites = if self.kernel.is_none() {
@@ -458,7 +480,12 @@ impl Ff<'_, '_> {
             self.sites.locations.sample(site, entry as u16);
         }
         let point = self.suspend_at(site, false)?;
-        let mut occurred = if has_named {
+        let mut occurred = if sample_gates {
+            let matched = self.sampled_named_occurrence(named_items, first_named)?;
+            matched
+                .map(|m| self.eval(&m, Some((1, false))))
+                .transpose()?
+        } else if has_named {
             let matched = self.process_call(celox_design::ProcessOp::NamedWaitMatched, &[])?;
             Some(self.eval(&matched, Some((1, false)))?)
         } else {

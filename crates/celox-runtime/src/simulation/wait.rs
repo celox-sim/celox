@@ -63,6 +63,16 @@ impl<B: SimBackend> SimulationState<B> {
         process: usize,
         site: usize,
     ) -> Result<(), Halt> {
+        self.arm_waiter(backend, process, site, false)
+    }
+
+    pub(super) fn arm_waiter(
+        &mut self,
+        backend: &mut B,
+        process: usize,
+        site: usize,
+        pending: bool,
+    ) -> Result<(), Halt> {
         let terms = self.model.processes[process]
             .wait_sites
             .get(site)
@@ -131,6 +141,11 @@ impl<B: SimBackend> SimulationState<B> {
                         .extend(terms.iter().map(|_| Baseline::Value(Value::default())));
                 }
                 for (term, baseline) in terms.iter().zip(&mut waiter.baselines) {
+                    // Rechecking the same event expression takes a fresh
+                    // value sample, but retains every original event handle.
+                    if term.named && pending && reuse {
+                        continue;
+                    }
                     if term.named
                         || frame.as_ref().is_some_and(|frame| {
                             frame.locals.contains(&term.signal)
@@ -463,7 +478,7 @@ impl<B: SimBackend> SimulationState<B> {
         } = &mut self.process_state;
         let all_gates = &self.model.wait_gates;
         let mut error = None;
-        waiters.retain(driven_only, |process, waiter| {
+        waiters.retain_for_trigger(driven_only, named, |process, waiter| {
             if error.is_some() {
                 return true;
             }
@@ -955,6 +970,10 @@ pub struct Waiters {
     driven: Vec<bool>,
     count: usize,
     driven_count: usize,
+    /// A sampled wait may have several gated named sources, including
+    /// aliases. Preserve the trigger until the frame tests its gates.
+    #[serde(default)]
+    named_triggers: fxhash::FxHashMap<usize, u32>,
     /// Waiting processes whose inputs require a settle between NBA
     /// writes. Local to this layout and rebuilt from the armed sites.
     #[serde(skip)]
@@ -1054,6 +1073,9 @@ impl Waiters {
 
     /// Process `process` no longer waits.
     pub fn remove(&mut self, process: usize) {
+        if !self.named_triggers.is_empty() {
+            self.named_triggers.remove(&process);
+        }
         if self.waiting.get(process).copied().unwrap_or(false) {
             if !self.combinational.is_empty() {
                 self.combinational.remove(&process);
@@ -1077,13 +1099,36 @@ impl Waiters {
     /// with `driven_only`, consider only those with a term on a driven
     /// signal.
     #[inline]
-    pub fn retain(&mut self, driven_only: bool, mut keep: impl FnMut(usize, &mut Waiter) -> bool) {
+    pub fn retain(&mut self, driven_only: bool, keep: impl FnMut(usize, &mut Waiter) -> bool) {
+        self.retain_for_trigger(driven_only, None, keep);
+    }
+
+    /// The event variable can already point elsewhere. Compare the
+    /// trigger with the handle saved on entering this particular wait.
+    pub(super) fn named_term_matched(&self, process: usize, term: usize) -> bool {
+        let Some(&handle) = self.named_triggers.get(&process) else {
+            return false;
+        };
+        matches!(self.slots[process].baselines.get(term),
+            Some(Baseline::Value((saved, _))) if saved.iter_u32_digits().next() == Some(handle))
+    }
+
+    #[inline]
+    fn retain_for_trigger(
+        &mut self,
+        driven_only: bool,
+        named: Option<u32>,
+        mut keep: impl FnMut(usize, &mut Waiter) -> bool,
+    ) {
         for process in 0..self.slots.len() {
             if self.waiting[process]
                 && (!driven_only || self.driven[process])
                 && !keep(process, &mut self.slots[process])
             {
                 self.remove(process);
+                if let Some(handle) = named {
+                    self.named_triggers.insert(process, handle);
+                }
             }
         }
     }
