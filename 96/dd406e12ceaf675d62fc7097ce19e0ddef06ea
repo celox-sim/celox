@@ -1,0 +1,1 @@
+Resolve the overlapping bits of resized inouts before two-state conversion and feed the resolved value back to all readers. Cover both polarities, selected and reverse-driven ports and clocked sampling.
