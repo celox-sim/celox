@@ -13,7 +13,7 @@ pub(in crate::lowering) struct Checkpoint {
     pub(super) function_host_request_sites: usize,
     pub(super) function_wait_sites: usize,
     pub(super) event_assignments: usize,
-    pub(super) activation_copies: usize,
+    pub(super) activation_bindings: usize,
     pub(super) box_changes: usize,
     pub(super) function_nba_sites: usize,
     pub(super) runtime_errors: usize,
@@ -90,7 +90,7 @@ impl ProcModule<'_> {
             calls,
             // Facts of subroutines, the same whatever was lowered.
             requesting_subroutines: _,
-            activation_copies,
+            activation_bindings,
         } = self;
         Checkpoint {
             next_id: *next_id,
@@ -102,7 +102,7 @@ impl ProcModule<'_> {
             function_wait_sites: function_wait_sites.len(),
             function_nba_sites: function_nba_sites.len(),
             event_assignments: event_assignments.len(),
-            activation_copies: activation_copies.len(),
+            activation_bindings: activation_bindings.len(),
             box_changes: box_changes.len(),
             runtime_errors: runtime_errors.len(),
             extern_functions: extern_functions.len(),
@@ -128,7 +128,7 @@ impl ProcModule<'_> {
             function_wait_sites,
             function_nba_sites,
             event_assignments,
-            activation_copies,
+            activation_bindings,
             box_changes,
             runtime_errors,
             extern_functions,
@@ -166,7 +166,7 @@ impl ProcModule<'_> {
             .truncate(function_host_request_sites);
         self.function_sites.wait.truncate(function_wait_sites);
         self.event_assignments.truncate(event_assignments);
-        self.activation_copies.truncate(activation_copies);
+        self.activation_bindings.truncate(activation_bindings);
         self.function_sites.nba.truncate(function_nba_sites);
         // Codes are numbered from one in registration order.
         self.runtime

@@ -312,7 +312,7 @@ impl Ff<'_, '_> {
                 four_state: variable.is_4state,
                 nullable: false,
                 real: variable.float.is_some(),
-                key: self.box_changes(),
+                key: self.box_changes(self.m.declared(id)),
             };
             let (handle_id, handle) = self.m.temp(
                 super::super::references::BOX_TEMP,
@@ -386,23 +386,36 @@ impl Ff<'_, '_> {
     /// so a child's write wakes the parent waiting on their shared variable.
     /// The count is a module variable, which the unit and the units it
     /// passes the box to write (see `ProcModule::box_changes`).
-    pub(super) fn box_changes(&mut self) -> sv::ir::ChangeKey {
-        let (counter, _) = self.m.module_temp(
-            "box_changes",
-            super::super::super::ff::PROPERTY_CHANGES_WIDTH,
-            false,
-            false,
-        );
-        // Observed as #3284's counts are: not one of a process's hidden
-        // variables, whose changes nothing counts.
-        self.m
-            .variables
-            .get_mut(&counter)
-            .expect("a box count")
-            .hidden = false;
-        // The box's own namespace: no class property's count, and nothing
-        // that counts every property's stores, such as `randomize`.
-        self.m.box_changes.push(counter);
+    pub(super) fn box_changes(&mut self, declaration: SourceVarId) -> sv::ir::ChangeKey {
+        // The change key is part of a ref argument's static place. Making
+        // one per lowered body would generate another specialization with
+        // every recursive call that passes a fork-shared local.
+        let counter = if let Some(&(_, counter)) = self
+            .m
+            .box_changes
+            .iter()
+            .find(|&&(id, _)| id == declaration)
+        {
+            counter
+        } else {
+            let (counter, _) = self.m.module_temp(
+                "box_changes",
+                super::super::super::ff::PROPERTY_CHANGES_WIDTH,
+                false,
+                false,
+            );
+            // Observed as #3284's counts are: not one of a process's hidden
+            // variables, whose changes nothing counts.
+            self.m
+                .variables
+                .get_mut(&counter)
+                .expect("a box count")
+                .hidden = false;
+            // The box's own namespace: no class property's count, and nothing
+            // that counts every property's stores, such as `randomize`.
+            self.m.box_changes.push((declaration, counter));
+            counter
+        };
         if let Some(resume) = self.resume_frame() {
             resume.staging.insert(counter);
         }
