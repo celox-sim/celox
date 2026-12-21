@@ -1,0 +1,1 @@
+Keep simulator-owned time formatting and property wakeup counters out of the exclusive-writer check for scheduled always processes. Fix the shared time_format_in_combinational_processes regression.
