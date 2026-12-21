@@ -1,0 +1,1 @@
+Allow delayed NBAs alongside procedural drivers, exclude scheduler control signals from writer checks and retain warning-location coverage with illegal delays.
