@@ -4161,11 +4161,32 @@ mod virtual_instances {
             if found {
                 break;
             }
+            let mut indexed_target = false;
             stmt.visit(
                 &mut |expr| found |= expr.reads_any(&placeholder),
-                &mut |_| {},
+                &mut |lhs| {
+                    if let LValue::Select {
+                        msb,
+                        lsb,
+                        array_slice_width,
+                        window,
+                        ..
+                    } = lhs
+                    {
+                        indexed_target |= msb.reads_any(&placeholder)
+                            || lsb.reads_any(&placeholder)
+                            || array_slice_width
+                                .as_ref()
+                                .is_some_and(|width| width.reads_any(&placeholder))
+                            || window
+                                .as_ref()
+                                .and_then(|w| w.at.as_ref())
+                                .is_some_and(|at| at.reads_any(&placeholder));
+                    }
+                },
                 &mut |_| {},
             );
+            found |= indexed_target;
         }
         found
     }
@@ -4304,6 +4325,16 @@ mod virtual_instances {
         if let Some(renamed) = member_name(name, interface, id) {
             *name = renamed;
         }
+        map_bounds(lvalue, |expr| {
+            *expr = const_for_instance(
+                std::mem::replace(expr, ConstExpr::Literal(String::new())),
+                interface,
+                id,
+            );
+        });
+    }
+
+    fn map_bounds(lvalue: &mut LValue, mut map: impl FnMut(&mut ConstExpr)) {
         if let LValue::Select {
             msb,
             lsb,
@@ -4312,20 +4343,13 @@ mod virtual_instances {
             ..
         } = lvalue
         {
-            let rename = |expr: &mut ConstExpr| {
-                *expr = const_for_instance(
-                    std::mem::replace(expr, ConstExpr::Literal(String::new())),
-                    interface,
-                    id,
-                );
-            };
-            rename(msb);
-            rename(lsb);
+            map(msb);
+            map(lsb);
             if let Some(width) = array_slice_width {
-                rename(width);
+                map(width);
             }
             if let Some(at) = window.as_mut().and_then(|window| window.at.as_mut()) {
-                rename(at);
+                map(at);
             }
         }
     }
@@ -4349,11 +4373,65 @@ mod virtual_instances {
         stmt
     }
 
+    /// A run-time index is stored as a ConstExpr. Expand its virtual
+    /// interface reads in place, preserving the sites of calls that the
+    /// bounds of a flattened selection share.
+    fn expand_bound(bound: &mut ConstExpr, ids: &HashMap<DefinitionId, Vec<u32>>) {
+        bound.rewrite(&mut |node| {
+            if let ConstExpr::Mux {
+                condition,
+                then_expr,
+                else_expr,
+            } = node
+                && let ConstExpr::Binary {
+                    op: BinaryOp::Eq,
+                    right,
+                    ..
+                } = &**condition
+                && let ConstExpr::Ident(name) = &**right
+                && let Some(VirtualInterfaceSignal::Instance { definition }) =
+                    VirtualInterfaceSignal::of(name)
+            {
+                expand_bound(condition, ids);
+                expand_bound(then_expr, ids);
+                expand_bound(else_expr, ids);
+                let mut value =
+                    std::mem::replace(&mut **else_expr, ConstExpr::Literal(String::new()));
+                for &id in ids.get(&definition).into_iter().flatten().rev() {
+                    value = ConstExpr::Mux {
+                        condition: Box::new(const_for_instance(
+                            (**condition).clone(),
+                            definition,
+                            id,
+                        )),
+                        then_expr: Box::new(const_for_instance(
+                            (**then_expr).clone(),
+                            definition,
+                            id,
+                        )),
+                        else_expr: Box::new(value),
+                    };
+                }
+                *node = value;
+                return true;
+            }
+            false
+        });
+    }
+
+    pub(super) fn expand_lvalue(lhs: &mut LValue, ids: &HashMap<DefinitionId, Vec<u32>>) {
+        map_bounds(lhs, |bound| expand_bound(bound, ids));
+    }
+
     /// `expr` with each selection arm that compares a handle with the id
     /// placeholder of an interface repeated for each of its instances in
     /// `ids`, in id order.
     pub(super) fn expand_expr(expr: Expr, ids: &HashMap<DefinitionId, Vec<u32>>) -> Expr {
-        let expr = map_operands(expr, &mut |child| expand_expr(child, ids));
+        let mut expr = map_operands(expr, &mut |child| expand_expr(child, ids));
+        if let Expr::Select { msb, lsb, .. } = &mut expr {
+            expand_bound(msb, ids);
+            expand_bound(lsb, ids);
+        }
         let Expr::Mux {
             condition,
             then_expr,
@@ -4403,7 +4481,7 @@ mod virtual_instances {
             &mut |expr| {
                 *expr = expand_expr(std::mem::replace(expr, Expr::Literal(String::new())), ids);
             },
-            &mut |_| {},
+            &mut |lhs| expand_lvalue(lhs, ids),
             &mut |_| {},
         );
         stmt.walk_mut(&mut |stmt| match stmt {
@@ -4555,6 +4633,7 @@ impl Module {
         for process in &mut self.comb_processes {
             for assignment in Arc::make_mut(&mut process.assignments).make_mut() {
                 expand(&mut assignment.rhs);
+                virtual_instances::expand_lvalue(&mut assignment.lhs, ids);
             }
             expand_stmts(Arc::make_mut(&mut process.body).as_mut_slice(), ids);
             expand_stmts(&mut process.sensitivity_body, ids);
