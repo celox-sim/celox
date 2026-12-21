@@ -436,6 +436,11 @@ impl<B: SimBackend> Simulator<B> {
                     .map(|(kind, ids)| (*kind, ids.iter().map(|&id| id as u64).collect())),
             });
         }
+        // Edges name explicit IDs, so the order of the child records
+        // can carry their relative priority without storing an epoch.
+        record
+            .activations
+            .sort_unstable_by_key(|a| (state.activations[a.id as usize].control.spawn_order, a.id));
         Ok(())
     }
 
@@ -741,10 +746,14 @@ impl<B: SimBackend> Simulator<B> {
         if used_cells.len() != record.cells.len() {
             return Err(bad("unreferenced shared cell"));
         }
-        let activations = decoded
+        let mut activations = decoded
             .into_iter()
             .collect::<Option<Vec<_>>>()
             .ok_or_else(|| bad("incomplete activation map"))?;
+        // The decoder assigns non-root indices in record order.
+        for (index, child) in activations[kernel_count..].iter_mut().enumerate() {
+            child.control.spawn_order = index as u64 + 1;
+        }
         let cells = record
             .cells
             .iter()

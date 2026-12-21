@@ -152,6 +152,7 @@ pub struct ScheduleRecord {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ProcessRecord {
     /// File-local activation graph; static kernels and frame slots are named.
+    /// Child records occur in spawn order. All edges refer to IDs.
     pub activations: Vec<ActivationRecord>,
     /// Values shared by automatic locals across activations.
     pub cells: Vec<FrameValueRecord>,
