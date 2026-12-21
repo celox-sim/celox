@@ -853,8 +853,62 @@ pub(super) fn activation_value<'a>(
 /// buffer before installing the waiting activation.
 #[derive(Default)]
 pub(super) struct ProbeStorage {
-    kernels: fxhash::FxHashMap<usize, frame_image::ImageRuns>,
+    kernels: fxhash::FxHashMap<(usize, Option<u32>), ProbePlan>,
     bytes: Vec<u8>,
+}
+
+struct ProbePlan {
+    backup: frame_image::ImageRuns,
+    inputs: Option<ProbeInputs>,
+}
+
+#[derive(Default)]
+struct ProbeInputs {
+    locals: Vec<(usize, SignalRef)>,
+    private: Vec<SignalRef>,
+}
+
+impl ProbePlan {
+    fn new(
+        refs: &crate::timing::ProcessRefs,
+        frame: &celox_design::ProcessFrame<SignalRef>,
+        explicit: Option<&celox_design::ProcessEventProbe<SignalRef>>,
+        four_state: bool,
+    ) -> Self {
+        let mut slots = vec![refs.resume, refs.status, refs.delay];
+        let inputs = if let Some(site) = explicit {
+            slots.push(site.result);
+            slots.extend_from_slice(&site.scratch);
+            let mut inputs = ProbeInputs::default();
+            let mut seen = fxhash::FxHashSet::default();
+            for &signal in &site.inputs {
+                if !seen.insert(signal) {
+                    continue;
+                }
+                if let Some(index) = frame.locals.iter().position(|&s| s == signal) {
+                    inputs.locals.push((index, signal));
+                    slots.push(signal);
+                }
+                if frame.private.contains(&signal) {
+                    inputs.private.push(signal);
+                    slots.push(signal);
+                }
+            }
+            Some(inputs)
+        } else {
+            slots.extend_from_slice(&frame.private);
+            slots.extend_from_slice(&frame.locals);
+            for site in &frame.event_probes {
+                slots.push(site.result);
+                slots.extend_from_slice(&site.scratch);
+            }
+            None
+        };
+        Self {
+            backup: frame_image::ImageRuns::for_probe(slots, four_state),
+            inputs,
+        }
+    }
 }
 
 /// Evaluate one pure dispatch entry without exposing another activation's
@@ -871,21 +925,35 @@ pub(super) fn event_probe<B: SimBackend>(
         .frame
         .as_ref()
         .ok_or(SimulatorErrorCode::InternalError)?;
-    let backup = storage.kernels.entry(activation.kernel).or_insert_with(|| {
-        let mut slots = frame.private.clone();
-        slots.extend_from_slice(&frame.locals);
-        slots.extend([refs.resume, refs.status, refs.delay]);
-        for site in &frame.event_probes {
-            slots.push(site.result);
-            slots.extend_from_slice(&site.scratch);
-        }
-        frame_image::ImageRuns::for_probe(slots, backend.layout().four_state)
+    let explicit = backend.event_probe_has_explicit_access(activation.kernel, probe.resume);
+    let key = (activation.kernel, explicit.then_some(probe.resume));
+    let plan = storage.kernels.entry(key).or_insert_with(|| {
+        ProbePlan::new(
+            refs,
+            frame,
+            explicit.then_some(probe),
+            backend.layout().four_state,
+        )
     });
+    let backup = &plan.backup;
     backup.save(backend, &mut storage.bytes);
-    activation.private.restore(backend);
-    for (&slot, cell) in frame.locals.iter().zip(&activation.locals) {
-        if let Some(cell) = cell {
-            write(backend, slot, &cells[*cell]);
+    if let Some(inputs) = &plan.inputs {
+        for &slot in &inputs.private {
+            if let Some(value) = activation.private.value_of(slot) {
+                write(backend, slot, &value);
+            }
+        }
+        for &(index, slot) in &inputs.locals {
+            if let Some(&Some(cell)) = activation.locals.get(index) {
+                write(backend, slot, &cells[cell]);
+            }
+        }
+    } else {
+        activation.private.restore(backend);
+        for (&slot, cell) in frame.locals.iter().zip(&activation.locals) {
+            if let Some(cell) = cell {
+                write(backend, slot, &cells[*cell]);
+            }
         }
     }
     backend.set(refs.resume, probe.resume);

@@ -2902,6 +2902,12 @@ impl SimBackend for InterpBackend {
             .is_some_and(|p| p.rearms_after_initial_delay(index))
     }
 
+    fn event_probe_has_explicit_access(&self, kernel: usize, resume: u32) -> bool {
+        self.direct
+            .as_ref()
+            .is_some_and(|p| p.explicit_probe(kernel, resume))
+    }
+
     fn process_active_writes(&self, index: usize) -> Option<Vec<SignalRef>> {
         self.direct.as_ref()?.active_writes(index)
     }

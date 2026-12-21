@@ -51,8 +51,9 @@ fn slot(index: usize) -> SignalRef {
 /// A deliberately destructive kernel: even a failing call overwrites all
 /// rebound slots. This exercises cleanup after backend errors and after
 /// an unexpected terminal status without relying on a particular JIT. Its
-/// state is seven slots (see [`slot`]).
+/// last two slots are outside the explicit entry (see [`slot`]).
 struct ProbeBackend {
+    explicit: bool,
     writes: usize,
     traced: Vec<(usize, usize)>,
     memory: Vec<u8>,
@@ -62,6 +63,7 @@ struct ProbeBackend {
 impl ProbeBackend {
     fn new(values: &[Value], outcome: Option<celox_design::ProcessStatus>) -> Self {
         let mut backend = Self {
+            explicit: false,
             writes: 0,
             traced: Vec::new(),
             memory: vec![0; 2 * values.len()],
@@ -96,12 +98,26 @@ impl ProbeBackend {
 }
 impl SimBackend for ProbeBackend {
     type Event = NoEvent;
+    fn event_probe_has_explicit_access(&self, kernel: usize, resume: u32) -> bool {
+        self.explicit && kernel == 9 && resume == 12
+    }
     fn run_process(&mut self, kernel: usize) -> Result<(), SimulatorErrorCode> {
         assert_eq!(kernel, 9);
         assert_eq!(self.value(slot(0)).0, 12u8.into());
         assert_eq!(self.value(slot(3)).0, 103u8.into());
         assert_eq!(self.value(slot(4)), (3u8.into(), 2u8.into()));
-        self.memory.fill(255);
+        if self.explicit {
+            // Neither the unrelated private slot nor the unrelated local
+            // should have been rebound for this entry.
+            assert_eq!(self.value(slot(7)).0, 7u8.into());
+            assert_eq!(self.value(slot(8)).0, 8u8.into());
+            self.memory[..6].fill(255);
+            self.memory[10..14].fill(255);
+        } else {
+            assert_eq!(self.value(slot(7)).0, 107u8.into());
+            assert_eq!(self.value(slot(8)), (3u8.into(), 2u8.into()));
+            self.memory.fill(255);
+        }
         match self.outcome {
             Some(status) => {
                 self.put(slot(1), &(status.code().into(), 0u8.into()));
@@ -252,11 +268,11 @@ fn restore_writes_and_traces_only_changed_private_runs() {
 
 #[test]
 fn probe_restores_all_slots_on_success_backend_error_and_unexpected_status() {
-    let private: Vec<_> = [0, 1, 2, 3, 5].into_iter().map(slot).collect();
+    let private: Vec<_> = [0, 1, 2, 3, 5, 7].into_iter().map(slot).collect();
     let probe = celox_design::ProcessEventProbe {
         result: slot(5),
         resume: 12,
-        inputs: vec![slot(4)],
+        inputs: vec![slot(4), slot(3), slot(4)],
         scratch: vec![slot(5), slot(6)],
     };
     let mut refs = crate::timing::ProcessRefs::new(slot(1), slot(2));
@@ -264,7 +280,7 @@ fn probe_restores_all_slots_on_success_backend_error_and_unexpected_status() {
     refs.frame = Some(celox_design::ProcessFrame {
         resume_count: 13,
         private: private.clone(),
-        locals: vec![slot(4)],
+        locals: vec![slot(4), slot(8)],
         random: slot(3),
         seed: 1,
         starts_with_event_wait: false,
@@ -272,42 +288,47 @@ fn probe_restores_all_slots_on_success_backend_error_and_unexpected_status() {
     });
     let mut activation = Activation::root(9);
     let layout = Arc::new(ImageLayout::new(&private, true));
-    let values: Vec<Value> = [0u64, 1, 2, 3, 5]
+    let values: Vec<Value> = [0u64, 1, 2, 3, 5, 7]
         .into_iter()
         .map(|index| ((100 + index).into(), 0u8.into()))
         .collect();
     activation.private = FrameImage::from_values(&layout, &values);
-    activation.locals = vec![Some(0)];
+    activation.locals = vec![Some(0), Some(0)];
     let cells = vec![(3u8.into(), 2u8.into())];
     let activation_before = activation.clone();
     let mut storage = ProbeStorage::default();
-    for outcome in [
-        Some(celox_design::ProcessStatus::EventProbe),
-        None,
-        Some(celox_design::ProcessStatus::Yield),
-    ] {
-        // Each probe observes a new resident image, even on a cache hit.
-        let base = outcome.map_or(16, |s| s.code());
-        let before: Vec<_> = (base..base + 7)
-            .map(|value| (value.into(), (value + 8).into()))
-            .collect();
-        let mut backend = ProbeBackend::new(&before, outcome);
-        let result = event_probe(
-            &mut storage,
-            &mut backend,
-            &refs,
-            &activation,
-            &cells,
-            &probe,
-        );
-        if outcome == Some(celox_design::ProcessStatus::EventProbe) {
-            assert_eq!(result.unwrap(), (42u8.into(), 4u8.into()));
-        } else {
-            assert!(result.is_err());
+    for explicit in [true, false] {
+        for outcome in [
+            Some(celox_design::ProcessStatus::EventProbe),
+            None,
+            Some(celox_design::ProcessStatus::Yield),
+        ] {
+            // Each probe observes a new resident image, even on a cache hit.
+            let base = outcome.map_or(16, |s| s.code());
+            let before: Vec<_> = (base..base + 7)
+                .chain([7, 8])
+                .map(|value| (value.into(), (value + 8).into()))
+                .collect();
+            let mut backend = ProbeBackend::new(&before, outcome);
+            backend.explicit = explicit;
+            let result = event_probe(
+                &mut storage,
+                &mut backend,
+                &refs,
+                &activation,
+                &cells,
+                &probe,
+            );
+            if outcome == Some(celox_design::ProcessStatus::EventProbe) {
+                assert_eq!(result.unwrap(), (42u8.into(), 4u8.into()));
+            } else {
+                assert!(result.is_err());
+            }
+            assert_eq!(backend.values(), before);
+            assert_eq!(activation, activation_before);
+            assert_eq!(cells, [(3u8.into(), 2u8.into())]);
         }
-        assert_eq!(backend.values(), before);
-        assert_eq!(activation, activation_before);
-        assert_eq!(cells, [(3u8.into(), 2u8.into())]);
+        assert_eq!(storage.bytes.len(), if explicit { 14 } else { 18 });
     }
 }
 

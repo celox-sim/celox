@@ -252,6 +252,15 @@ pub trait SimBackend {
         None
     }
 
+    /// Whether this event probe uses only its declared inputs, result and
+    /// scratch plus the kernel's control slots. The guarantee must include
+    /// errors and remain valid through the next dispatch. An opaque entry
+    /// gets the complete waiting frame, including implicit callees.
+    #[doc(hidden)]
+    fn event_probe_has_explicit_access(&self, _kernel: usize, _resume: u32) -> bool {
+        false
+    }
+
     /// Run process kernel `index` until it suspends or ends. The kernel
     /// reports how it returned in its control slots. Backends without
     /// process kernels reject the call.
