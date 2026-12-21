@@ -2696,6 +2696,18 @@ fn tracks_default_nettype_state_for_each_module() {
 fn rejects_default_nettype_state_changes_inside_modules() {
     for source in [
         r#"
+            `default_nettype wand
+            module Top();
+                `default_nettype wor
+            endmodule
+        "#,
+        r#"
+            `default_nettype tri1
+            module Top();
+                `resetall
+            endmodule
+        "#,
+        r#"
             `default_nettype wire
             module Top();
                 `default_nettype none
@@ -2802,18 +2814,24 @@ fn declares_implicit_nets_of_port_connections() {
 }
 
 #[test]
-fn rejects_unsupported_default_net_types() {
-    for net_type in ["tri0", "wand", "wor"] {
+fn permits_implicit_nets_for_every_default_net_type() {
+    for net_type in [
+        "wire", "tri", "tri0", "tri1", "wand", "triand", "wor", "trior", "trireg", "uwire",
+    ] {
         let source = format!("`default_nettype {net_type}\nmodule Top(); endmodule");
-        let error = source_module_implicit_net_permissions(&source, Path::new("nettype.sv"))
-            .expect_err("unsupported default net type should be rejected");
-        assert!(
-            error
-                .to_string()
-                .contains(&format!("`default_nettype {net_type}`")),
-            "unexpected error: {error}"
+        assert_eq!(
+            source_module_implicit_net_permissions(&source, Path::new("nettype.sv")).unwrap(),
+            [("Top".to_owned(), true)],
+            "{net_type}"
         );
     }
+    assert!(
+        source_module_implicit_net_permissions(
+            "`default_nettype supply0\nmodule Top(); endmodule",
+            Path::new("nettype.sv")
+        )
+        .is_err()
+    );
 }
 
 #[test]

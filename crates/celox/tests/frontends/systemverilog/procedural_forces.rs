@@ -941,6 +941,60 @@ module top;
 endmodule"#;
 
 sv_backends! {
+    fn forced_switch_terminal_overrides_before_forwarding(sim) {
+        @setup {
+            let source = r#"
+            `timescale 1ns/1ns
+            module top;
+              logic d = 1;
+              wire a, b, invert;
+              assign invert = ~d;
+              assign (weak0, weak1) a = (d === 1'b1) ? 1'b0 : 1'b1;
+              assign b = d;
+              tran (a, b);
+              initial begin
+                #1 $display("A %b %b", a, b);
+                force a = invert;
+                #1 $display("B %b %b", a, b);
+                d = 0;
+                #1 $display("C %b %b", a, b);
+                release a;
+                #1 $display("D %b %b", a, b);
+                d = 1'bz;
+                #1 $display("E %b %b", a, b);
+              end
+            endmodule"#;
+        }
+        @build simulation(source, true);
+        sim.run_until(6).unwrap();
+        assert_eq!(display_lines(&mut sim), ["A 1 1", "B 0 x", "C 1 x", "D 0 0", "E 1 1"]);
+    }
+
+    fn forces_alone_can_drive_selected_switch_terminals(sim) {
+        @setup {
+            let source = r#"
+            `timescale 1ns/1ns
+            module top;
+              wire [4:5] a, b;
+              tran ch[1:0](a,b);
+              initial begin
+                #1 $display("A %b %b", a, b);
+                force a[4] = 1'b0;
+                #1 $display("B %b %b", a, b);
+                force a[5] = 1'b1;
+                #1 $display("C %b %b", a, b);
+                release a[4];
+                #1 $display("D %b %b", a, b);
+                release a[5];
+                #1 $display("E %b %b", a, b);
+              end
+            endmodule"#;
+        }
+        @build simulation(source, true);
+        sim.run_until(6).unwrap();
+        assert_eq!(display_lines(&mut sim), ["A zz zz", "B 0z 0z", "C 01 01", "D z1 z1", "E zz zz"]);
+    }
+
     fn procedural_force_at_publication(sim) {
         @setup {}
         @build simulation(PUBLICATION, false);
