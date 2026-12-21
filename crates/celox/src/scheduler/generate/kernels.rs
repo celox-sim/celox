@@ -35,7 +35,12 @@ impl Plan<'_> {
         // A pass of the process phase: the lowest ready kernel runs, and
         // the waits see its writes before the next one while kernels remain
         // ready (`run_ready`); then combinational logic settles.
-        g.b.switch_to_block(pick);
+        let normal = if cx.samples.is_empty() {
+            pick
+        } else {
+            g.b.new_block()
+        };
+        g.b.switch_to_block(normal);
         let pass_end = g.b.new_block();
         let idle_region = if assertions {
             g.b.new_block()
@@ -119,6 +124,46 @@ impl Plan<'_> {
             );
             g.b.seal_block(SIRTerminator::Jump(pass_end, Vec::new()));
         }
+        if !cx.samples.is_empty() {
+            // Only the generated event comparison runs at the write.
+            // It re-arms or defers the user continuation to Active, so
+            // the issuing writer resumes before ordinary ready work.
+            g.b.switch_to_block(pick);
+            let mut dispatch = |index: usize, site: Option<usize>| {
+                let process = &cx.schema.processes[index];
+                let ordinal = cx.ordinals[index];
+                let ready = g.load_at(slots.ready, ordinal, 1);
+                let matches = if site.is_some() {
+                    // A comparison that did not match rearmed the same
+                    // site with Pending (ProcessKernelBuilder::wake_if).
+                    let first = g.equals_at(process.status, ProcessStatus::Wait);
+                    let again = g.equals_at(process.status, ProcessStatus::Pending);
+                    g.binary(1, first, BinaryOp::Or, again)
+                } else {
+                    g.equals_at(process.status, ProcessStatus::PublishOutput)
+                };
+                let mut test = g.binary(1, ready, BinaryOp::And, matches);
+                if let Some(site) = site {
+                    let delay = g.load(process.delay, celox_design::PROCESS_DELAY_WIDTH);
+                    let same = g.equals(delay, site as u64);
+                    test = g.binary(1, test, BinaryOp::And, same);
+                }
+                let next = g.b.new_block();
+                g.b.seal_block(SIRTerminator::Branch {
+                    cond: test,
+                    true_block: (runs[ordinal].1, Vec::new()),
+                    false_block: (next, Vec::new()),
+                });
+                g.b.switch_to_block(next);
+            };
+            for &(index, site) in cx.samples {
+                dispatch(index, Some(site));
+            }
+            for &index in cx.publishers {
+                dispatch(index, None);
+            }
+            g.b.seal_block(SIRTerminator::Jump(normal, Vec::new()));
+        }
         (pass_end, runs)
     }
 
@@ -184,6 +229,7 @@ impl Plan<'_> {
                 guards,
                 index,
                 run,
+                pick,
                 kernel,
                 process,
                 time,
@@ -266,6 +312,7 @@ impl Plan<'_> {
                 &mut guards,
                 index,
                 run,
+                pick,
                 kernel,
                 process,
                 time,
@@ -369,6 +416,7 @@ impl Plan<'_> {
         guards: &mut Option<ordered::Guards>,
         index: usize,
         run: celox_sir::BlockId,
+        pick: celox_sir::BlockId,
         kernel: &Kernel,
         process: &celox_design::ProcessSlots<AbsoluteAddr>,
         time: RegisterId,
@@ -393,6 +441,19 @@ impl Plan<'_> {
         }
         let current = g.constant(index as u64, SCHEDULER_TIME_WIDTH);
         g.store(slots.current, SCHEDULER_TIME_WIDTH, current);
+        // Resuming a publisher completes the same charged activation.
+        let resume_publication = cx.publishers.binary_search(&index).is_ok().then(|| {
+            let resume = g.b.new_block();
+            let start = g.b.new_block();
+            let publish = g.equals_at(process.status, ProcessStatus::PublishOutput);
+            g.b.seal_block(SIRTerminator::Branch {
+                cond: publish,
+                true_block: (resume, Vec::new()),
+                false_block: (start, Vec::new()),
+            });
+            g.b.switch_to_block(start);
+            resume
+        });
         // The work budget bounds zero-time loops. A kernel that only
         // suspends for positive constant delays runs once in the slot it
         // is due in and cannot take part in one, so it is not charged.
@@ -429,6 +490,13 @@ impl Plan<'_> {
             .map(|_| vec![g.constant(1, 64)])
             .unwrap_or_default();
         g.b.seal_block(SIRTerminator::Jump(enter, enter_args));
+        if let Some(resume) = resume_publication {
+            g.b.switch_to_block(resume);
+            let args = first_host
+                .map(|_| vec![g.constant(0, 64)])
+                .unwrap_or_default();
+            g.b.seal_block(SIRTerminator::Jump(enter, args));
+        }
         g.b.switch_to_block(enter);
         g.count(ActivationKind::Kernel, "runs", |program| {
             profile::kernel_name(program, index)
@@ -608,8 +676,14 @@ impl Plan<'_> {
                 g.settle_then("process output: before event checks", settled);
                 g.b.switch_to_block(settled);
                 g.check_slot_waits(cx.checks, true);
-                let resumed = g.constant(0, 64);
-                g.b.seal_block(SIRTerminator::Jump(enter, vec![resumed]));
+                if !cx.samples.is_empty() {
+                    let ready = g.constant(1, 1);
+                    g.store_at(slots.ready, ordinals[index], 1, ready);
+                    g.b.seal_block(SIRTerminator::Jump(pick, Vec::new()));
+                } else {
+                    let resumed = g.constant(0, 64);
+                    g.b.seal_block(SIRTerminator::Jump(enter, vec![resumed]));
+                }
                 g.b.switch_to_block(check);
             }
             // The reference observes the writes on either side of a host
