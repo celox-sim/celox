@@ -2686,6 +2686,52 @@ endmodule
 }
 
 #[test]
+fn recursive_task_fork_copies_shared_formals_at_return() {
+    let source = r#"`timescale 1ns/1ns
+module Top(output int a, b, ta, tb);
+    task automatic factorial(input int n, output int f, inout int elapsed);
+        int t;
+        fork
+            begin
+                if (n > 1) factorial(n - 1, t, elapsed);
+                else t = 1;
+                #1 f = n * t;
+            end
+            begin
+                @f elapsed = elapsed + 1;
+            end
+        join
+        return;
+    endtask
+    initial begin
+        ta=10;
+        tb=20;
+        fork
+            factorial(3, a, ta);
+            factorial(5, b, tb);
+        join
+    end
+endmodule
+"#;
+    for four_state in [false, true] {
+        for backend in backends() {
+            assert_eq!(
+                simulate(
+                    source,
+                    four_state,
+                    true,
+                    backend,
+                    6,
+                    &["a", "b", "ta", "tb"]
+                ),
+                Ok(vec![value(6), value(120), value(13), value(25)]),
+                "{backend}, four-state {four_state}"
+            );
+        }
+    }
+}
+
+#[test]
 fn recursive_tasks_wait_at_every_level() {
     // Each activation waits before and after its recursive call, while a
     // second process runs the same task: both chains stay suspended inside

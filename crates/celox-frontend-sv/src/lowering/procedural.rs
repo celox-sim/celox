@@ -342,10 +342,13 @@ pub(super) struct ModuleTables {
 }
 
 impl ModuleTables {
-    /// The local variables read by an independent event control (9.4.5).
+    /// The variables whose writes must be visible to an independent
+    /// event control or an activation's indexed event expression (9.4).
     pub(super) fn armed_inputs(module: &sv::ir::Module) -> HashSet<String> {
         let mut armed_inputs = HashSet::default();
         let mut callees = None;
+        let mut memories = None;
+        let mut locals = None;
         for stmt in module
             .initial_processes()
             .iter()
@@ -355,6 +358,43 @@ impl ModuleTables {
             .chain(module.subroutines().iter().flat_map(|sub| &sub.body))
         {
             stmt.walk(&mut |stmt| {
+                if let sv::ir::Stmt::WaitEvent(items) = stmt {
+                    for item in items {
+                        if let Some(name) = super::ff::events::selected_variable(&item.expr)
+                            && memories
+                                .get_or_insert_with(|| {
+                                    module
+                                        .signals()
+                                        .iter()
+                                        .filter(|signal| {
+                                            !signal.r#type().unpacked_ranges().is_empty()
+                                        })
+                                        .map(|signal| signal.name())
+                                        .collect::<HashSet<_>>()
+                                })
+                                .contains(name)
+                        {
+                            let locals = locals.get_or_insert_with(|| {
+                                module
+                                    .locals()
+                                    .iter()
+                                    .map(|local| &local.name)
+                                    .chain(
+                                        module
+                                            .subroutines()
+                                            .iter()
+                                            .flat_map(|sub| &sub.automatic_locals),
+                                    )
+                                    .collect::<HashSet<_>>()
+                            });
+                            let mut names = HashSet::default();
+                            expr_idents(&item.expr, &mut names);
+                            if names.iter().any(|index| locals.contains(index)) {
+                                armed_inputs.insert(name.to_owned());
+                            }
+                        }
+                    }
+                }
                 if let sv::ir::Stmt::Fork {
                     join: celox_design::ForkJoin::Arm,
                     branches,

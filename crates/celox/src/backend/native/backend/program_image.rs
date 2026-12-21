@@ -600,7 +600,14 @@ impl NativeProgramImage {
                         .scratch
                         .iter()
                         .any(|slot| !frame.private.contains(slot))
-                    || probe.inputs.iter().any(|slot| !frame.locals.contains(slot))
+                    // An indexed probe may also observe a shared memory.
+                    // Its storage stays outside the activation image.
+                    || probe.inputs.iter().any(|slot| {
+                        !frame.locals.contains(slot)
+                            && (frame.private.contains(slot)
+                                || self.design.state_objects.get(slot)
+                                    .is_none_or(|variable| variable.array_dims.is_empty()))
+                    })
                     || probe.inputs.iter().collect::<HashSet<_>>().len() != probe.inputs.len()
                 {
                     return Err("invalid process event-expression probe".into());
