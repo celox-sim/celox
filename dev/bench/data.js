@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797825312645,
+  "lastUpdate": 1797827720986,
   "repoUrl": "https://github.com/celox-sim/celox",
   "entries": {
     "Rust Benchmarks": [
@@ -491057,6 +491057,37 @@ window.BENCHMARK_DATA = {
             "name": "heliodor-celox-tiered/heliodor_suite_smp_linux_boot_4hart_end_to_end",
             "unit": "ms",
             "value": 3002359.251509
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "mergify[bot]",
+            "email": "37929162+mergify[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "email": "noreply@github.com"
+          },
+          "id": "014ff7f0f4983bfc7aa9024c1270f7d7d61668f0",
+          "message": "perf(slt): bound duplicated operators across net readers (#6591)",
+          "timestamp": "2026-12-20T08:37:10Z",
+          "url": "https://github.com/celox-sim/celox/commit/014ff7f0f4983bfc7aa9024c1270f7d7d61668f0"
+        },
+        "date": 1797827720986,
+        "cpu": "AMD EPYC 9V74",
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "heliodor-veryl-cc-x86_64/heliodor_suite_smp_linux_boot_8hart_compilation",
+            "unit": "ms",
+            "value": 181166.832135
+          },
+          {
+            "name": "heliodor-veryl-cc-x86_64/heliodor_suite_smp_linux_boot_8hart_execution",
+            "unit": "ms",
+            "value": 7145765.540961
           }
         ]
       }
