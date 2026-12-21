@@ -1,0 +1,1 @@
+Treat a class parameter accessed through a handle as a constant in attributes and retain rejection of dynamic property reads.
