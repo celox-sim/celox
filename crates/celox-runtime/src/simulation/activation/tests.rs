@@ -442,6 +442,7 @@ fn borrowed_cells_can_move_and_swap_on_recursive_entry() {
     let slots = [slot(0), slot(1), slot(2)];
     let mut cells = vec![Value::default(); 2];
     let mut locals = [Some(0), Some(1), None];
+    let mut live = LiveLocals::from_slots(&locals);
     let mut call = ActivationCall {
         resume: 7,
         shadowed: Vec::new(),
@@ -450,6 +451,7 @@ fn borrowed_cells_can_move_and_swap_on_recursive_entry() {
         &mut backend,
         &slots,
         &mut locals,
+        &mut live,
         &mut cells,
         &[
             CallReference {
@@ -464,6 +466,7 @@ fn borrowed_cells_can_move_and_swap_on_recursive_entry() {
     )
     .unwrap();
     assert_eq!(locals, [Some(1), Some(0), None]);
+    assert_eq!(live.bindings(&locals).collect::<Vec<_>>(), [(0, 1), (1, 0)]);
     assert_eq!(backend.value(slot(1)), a);
     assert_eq!(backend.value(slot(0)), b);
 
@@ -476,6 +479,7 @@ fn borrowed_cells_can_move_and_swap_on_recursive_entry() {
             &mut backend,
             &slots,
             &mut locals,
+            &mut live,
             &mut cells,
             &[CallReference {
                 actual: 1,
@@ -484,6 +488,7 @@ fn borrowed_cells_can_move_and_swap_on_recursive_entry() {
         )
         .unwrap();
     assert_eq!(locals, [Some(1), None, Some(0)]);
+    assert_eq!(live.bindings(&locals).collect::<Vec<_>>(), [(0, 1), (2, 0)]);
     assert_eq!(backend.value(slot(2)), a);
     assert_eq!(inner.shadowed, [(1, Some(0)), (2, None)]);
 }
@@ -513,17 +518,47 @@ fn invalid_borrow_sets_leave_the_callers_bindings_intact() {
             resume: 7,
             shadowed: Vec::new(),
         };
+        let mut live = LiveLocals::from_slots(&locals);
         let result = call.bind_references(
             &mut backend,
             &slots,
             &mut locals,
+            &mut live,
             &mut cells,
             &[first, CallReference { actual, formal }],
         );
         assert!(result.is_err());
         assert!(call.shadowed.is_empty());
         assert_eq!(locals, before);
+        assert_eq!(live.0, LiveLocals::from_slots(&before).0);
         assert_eq!(cells, vec![Value::default(); 2]);
         assert_eq!(backend.values(), values);
     }
+}
+
+#[test]
+fn live_slots_keep_frame_order_after_collection_and_rebinding() {
+    let mut slots = vec![None; 2049];
+    slots[2048] = Some(131);
+    slots[64] = Some(25);
+    let mut live = LiveLocals::from_slots(&slots);
+    live.bind(&mut slots, 63, Some(117));
+    live.bind(&mut slots, 64, None);
+    // Collection changes cell IDs in place. The order and the bindings of
+    // a forked sibling must be independent of later changes in its parent.
+    slots[2048] = Some(1);
+    slots[63] = Some(0);
+    let child = (live.clone(), slots.clone());
+    live.bind(&mut slots, 0, Some(4));
+    live.bind(&mut slots, 63, None);
+    assert_eq!(
+        live.bindings(&slots).collect::<Vec<_>>(),
+        [(0, 4), (2048, 1)]
+    );
+    assert_eq!(
+        child.0.bindings(&child.1).collect::<Vec<_>>(),
+        [(63, 0), (2048, 1)]
+    );
+    let restored = LiveLocals::from_slots(&slots);
+    assert!(restored.bindings(&slots).eq(live.bindings(&slots)));
 }

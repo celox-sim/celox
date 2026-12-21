@@ -12,6 +12,41 @@ use std::{cmp::Reverse, sync::Arc};
 
 pub mod frame_image;
 
+/// A kernel can have thousands of local declarations but only a few live
+/// at a time. Index the occupied slots, in frame order, without caching
+/// cell IDs. Collection renumbers the cells without moving their bindings.
+#[derive(Clone, Default)]
+pub(super) struct LiveLocals(bit_set::BitSet<u64>);
+
+impl LiveLocals {
+    fn from_slots(locals: &[Option<usize>]) -> Self {
+        Self(
+            locals
+                .iter()
+                .enumerate()
+                .filter_map(|(i, c)| c.map(|_| i))
+                .collect(),
+        )
+    }
+
+    fn bind(&mut self, slots: &mut [Option<usize>], index: usize, cell: Option<usize>) {
+        slots[index] = cell;
+        if cell.is_some() {
+            self.0.insert(index);
+        } else {
+            self.0.remove(index);
+        }
+    }
+
+    fn bindings<'a>(
+        &'a self,
+        locals: &'a [Option<usize>],
+    ) -> impl Iterator<Item = (usize, usize)> + 'a {
+        debug_assert_eq!(self.0, Self::from_slots(locals).0);
+        self.0.iter().map(|i| (i, locals[i].expect("live cell")))
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProcessControl {
     /// Stable ordering of concurrent children. Root kernels use zero.
@@ -100,6 +135,7 @@ impl ActivationCall {
         backend: &mut B,
         slots: &[SignalRef],
         locals: &mut [Option<usize>],
+        live: &mut LiveLocals,
         cells: &mut [Value],
         references: &[celox_design::CallReference],
     ) -> Result<(), Halt> {
@@ -131,7 +167,7 @@ impl ActivationCall {
         for binding in references {
             // Never save a stale copy from the caller's slot over an
             // update made through the formal, even before a suspension.
-            locals[binding.actual] = None;
+            live.bind(locals, binding.actual, None);
         }
         for binding in references {
             let cell = self
@@ -140,7 +176,7 @@ impl ActivationCall {
                 .find(|(i, _)| *i == binding.actual)
                 .and_then(|(_, cell)| *cell)
                 .ok_or(SimulatorErrorCode::InternalError)?;
-            locals[binding.formal] = Some(cell);
+            live.bind(locals, binding.formal, Some(cell));
             write(backend, slots[binding.formal], &cells[cell]);
         }
         Ok(())
@@ -300,10 +336,12 @@ impl<B: SimBackend> SimulationState<B> {
                 activation.private.restore(backend);
             }
             debug_assert_frame(backend, &frame.private, &activation.private);
-            for (&slot, cell) in frame.locals.iter().zip(&activation.locals) {
-                if let Some(cell) = cell {
-                    write(backend, slot, &self.process_state.cells[*cell]);
-                }
+            for (index, cell) in self.live_locals[process].bindings(&activation.locals) {
+                write(
+                    backend,
+                    frame.locals[index],
+                    &self.process_state.cells[cell],
+                );
             }
         }
         activation.kernel
@@ -328,10 +366,8 @@ impl<B: SimBackend> SimulationState<B> {
             return;
         };
         let activation = &self.process_state.activations[process];
-        for (&slot, cell) in frame.locals.iter().zip(&activation.locals) {
-            if let Some(cell) = cell {
-                self.process_state.cells[*cell] = read(backend, slot);
-            }
+        for (index, cell) in self.live_locals[process].bindings(&activation.locals) {
+            self.process_state.cells[cell] = read(backend, frame.locals[index]);
         }
     }
 
@@ -351,9 +387,7 @@ impl<B: SimBackend> SimulationState<B> {
         }
         let activation = &mut self.process_state.activations[process];
         let locals = &mut activation.locals;
-        let target = locals
-            .get_mut(index)
-            .ok_or(SimulatorErrorCode::InternalError)?;
+        let target = locals.get(index).ok_or(SimulatorErrorCode::InternalError)?;
         if let Some(call) = activation.calls.last_mut() {
             let frame = self.model.processes[process]
                 .frame
@@ -367,7 +401,7 @@ impl<B: SimBackend> SimulationState<B> {
                 &mut self.process_state.cells,
             );
         }
-        *target = Some(self.process_state.cells.len());
+        self.live_locals[process].bind(locals, index, Some(self.process_state.cells.len()));
         self.process_state.cells.push(Value::default());
         Ok(())
     }
@@ -413,6 +447,7 @@ impl<B: SimBackend> SimulationState<B> {
                     backend,
                     &frame.locals,
                     &mut activation.locals,
+                    &mut self.live_locals[process],
                     &mut self.process_state.cells,
                     &frame.call_returns[site].references,
                 )?;
@@ -452,7 +487,7 @@ impl<B: SimBackend> SimulationState<B> {
             if let Some(old) = previous {
                 write(backend, frame.locals[index], &self.process_state.cells[old]);
             }
-            activation.locals[index] = previous;
+            self.live_locals[process].bind(&mut activation.locals, index, previous);
         }
         Ok(())
     }
@@ -575,12 +610,14 @@ impl<B: SimBackend> SimulationState<B> {
                 Some(id) => {
                     self.set_parent(id, None);
                     self.process_state.activations[id] = child;
+                    self.live_locals[id] = self.live_locals[process].clone();
                     self.model.processes[id] = self.model.processes[process].clone();
                     id
                 }
                 None => {
                     self.process_state.activations.push(child);
                     self.activation_children.push(0);
+                    self.live_locals.push(self.live_locals[process].clone());
                     self.model
                         .processes
                         .push(self.model.processes[process].clone());
@@ -787,6 +824,7 @@ impl<B: SimBackend> SimulationState<B> {
             activation.private.clear();
             activation.calls.clear();
             activation.locals.clear();
+            self.live_locals[id] = LiveLocals::default();
             if has_children {
                 break;
             }
@@ -1038,6 +1076,12 @@ impl<B: SimBackend> SimulationState<B> {
     /// each ended one was released (see [`Self::release_for_reuse`]) before.
     pub(super) fn rebuild_activation_reuse(&mut self) {
         self.activation_children = self.count_children();
+        self.live_locals = self
+            .process_state
+            .activations
+            .iter()
+            .map(|a| LiveLocals::from_slots(&a.locals))
+            .collect();
         self.reusable_activations.clear();
         for id in self.kernel_count..self.process_state.activations.len() {
             if self.activation_reusable(id) {
