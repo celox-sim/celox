@@ -1270,9 +1270,9 @@ fn unwrap_stmts(
             Stmt::DelayedNonblocking {
                 control,
                 assignment,
-                re_nba,
+                drive,
             } => Stmt::DelayedNonblocking {
-                re_nba,
+                drive,
                 control: Box::new(
                     unwrap_stmts(vec![*control], unwanted, disables)
                         .into_iter()

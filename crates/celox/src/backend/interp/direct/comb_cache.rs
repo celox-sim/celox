@@ -2722,7 +2722,7 @@ mod tests {
                 get.clone(),
                 Sample::Fixed(0),
                 None,
-                false,
+                None,
             ),
         ];
         let mut outputs = kernel_outputs(&actions, &functions).unwrap();

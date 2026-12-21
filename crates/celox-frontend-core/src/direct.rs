@@ -307,7 +307,7 @@ pub enum Action {
     Pause(Expr, bool),
     /// Destination, bit position, width, value, delay in ticks and
     /// optional character index for byte updates on a string. The final
-    /// flag directs clocking drives to the Re-NBA region.
+    /// field records synchronous drives in the Re-NBA region.
     Nonblocking(
         usize,
         Sample<usize>,
@@ -315,7 +315,7 @@ pub enum Action {
         Expr,
         Sample<u64>,
         Option<Box<Expr>>,
-        bool,
+        Option<celox_design::ClockingDrive>,
     ),
     Finish,
     Stop,
@@ -1674,7 +1674,7 @@ impl Plan {
                 self.name
             ));
         }
-        for (index, p) in self.processes.iter().enumerate() {
+        for (index, p) in self.processes.iter_mut().enumerate() {
             if p.sv_index.is_some() && p.origin.construct == "always_ff" {
                 for action in &p.actions {
                     driven
@@ -1690,7 +1690,7 @@ impl Plan {
                 continue;
             }
             let mut startup = !p.repeats && p.kind == ProcessKind::Regular;
-            for a in &p.actions {
+            for a in &mut p.actions {
                 // SV one-shot initial blocks can deposit values even
                 // after suspension. They are not repeating edge drivers.
                 startup &=
@@ -1713,7 +1713,7 @@ impl Plan {
                         && p.kind != ProcessKind::Callable
                         && driven.contains(v))
                 };
-                match a {
+                match &*a {
                     Action::Assign(v, _) | Action::NewEvent(v) | Action::Nonblocking(v, ..) => {
                         check(*v)
                     }
@@ -1745,6 +1745,25 @@ impl Plan {
                         check(v)
                     }),
                     _ => {}
+                }
+                // A virtual clocking drive dispatches to the interface
+                // captured at the point of issue. A different instance
+                // can be driven from a port. Diagnose a conflict only
+                // when the process actually selects that destination.
+                if conflict
+                    && let Action::Nonblocking(
+                        _,
+                        _,
+                        _,
+                        value,
+                        _,
+                        _,
+                        Some(celox_design::ClockingDrive::Virtual),
+                    ) = a
+                {
+                    value.op =
+                        Op::Error("clocking drive selects a signal driven by another process");
+                    continue;
                 }
                 if conflict {
                     return Err(format!(
