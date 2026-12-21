@@ -542,9 +542,9 @@ pub(super) fn lower(
                 if !names.contains(lhs.name()) {
                     return Ok(());
                 }
-                if process.net_delay || (process.three_state_gate && process.delay.is_some()) {
+                if process.net_delay {
                     return Err(unsupported(
-                        "bidirectional switch on an independently delayed net or a delayed three-state gate output",
+                        "bidirectional switch on an independently delayed net",
                     ));
                 }
                 let (left, right) = bounds(lhs, tree, circuit.dims)?;

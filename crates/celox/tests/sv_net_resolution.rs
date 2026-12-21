@@ -1404,6 +1404,69 @@ fn mos_array_keeps_weak_drives_beside_expression_inputs() {
     }
 }
 
+/// The scheduled strength changes even when the logic stays X (L to H),
+/// or stays zero (strong to pull). A pulse shorter than the gate delay
+/// cannot release the active driver.
+#[test]
+fn strength_format_delayed_gates() {
+    let source = r#"`timescale 1ns/1ns
+      module Top;
+        reg en, d;
+        wire x, y;
+        supply1 vdd;
+        supply0 gnd;
+        nmos #2 (x, gnd, en);
+        pmos #2 (x, vdd, en);
+        bufif1 (pull0, pull1) #2 (y, d, en);
+        bufif0 #2 (y, d, en);
+        initial begin
+          d = 0; en = 0; #3 $display("%b %v %v", x, x, y);
+          en = 1; #1 $display("%b %v %v", x, x, y);
+          #2 $display("%b %v %v", x, x, y);
+          en = 0; #1 en = 1;
+          #3 $display("%b %v %v", x, x, y);
+          en = 1'bx; #3 $display("%b %v %v", x, x, y);
+          d = 1; #3 $display("%b %v %v", x, x, y);
+        end
+      endmodule"#;
+    assert_eq!(
+        display(source, true),
+        [
+            "1 St1 St0",
+            "1 St1 St0",
+            "0 St0 Pu0",
+            "0 St0 Pu0",
+            "x StX StL",
+            "x StX StH"
+        ]
+    );
+}
+
+#[test]
+fn strength_format_delayed_gates_on_switch() {
+    let source = r#"`timescale 1ns/1ns
+      module Top;
+        reg [1:0] en;
+        wire [1:0] a;
+        wire b;
+        tran (b, a[1]);
+        pullup (weak1) (b);
+        bufif1 #2 g[1:0](a, 2'b00, en);
+        initial begin
+          en = 0; #3 $display("%v %v %v", a[0], a[1], b);
+          en = 3; #1 en = 2;
+          #3 $display("%v %v %v", a[0], a[1], b);
+          en = 0; #3 $display("%v %v %v", a[0], a[1], b);
+        end
+      endmodule"#;
+    for state in [true, false] {
+        assert_eq!(
+            display(source, state),
+            ["HiZ We1 We1", "HiZ St0 St0", "HiZ We1 We1"]
+        );
+    }
+}
+
 /// What the resolution does not cover keeps the single-driver rule.
 #[test]
 fn other_drivers_stay_rejected() {
@@ -1423,15 +1486,6 @@ fn other_drivers_stay_rejected() {
         // Wired logic with drive strengths (28.12.4) is not modelled.
         (
             "module Top(input logic a, b, output wand y); assign (pull1, pull0) y = a; assign y = b; endmodule",
-            "multiple net drivers",
-        ),
-        // Delayed outputs already encode H/L as X.
-        (
-            "module Top(input logic a, b, e, output wire y); nmos #1 (y, a, e); assign y = b; endmodule",
-            "multiple net drivers",
-        ),
-        (
-            "module Top(input logic a, b, e, output wire y); bufif0 #1 (y, a, e); assign y = b; endmodule",
             "multiple net drivers",
         ),
         // Splitting a gate must not duplicate calls.

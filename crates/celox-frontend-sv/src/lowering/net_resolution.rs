@@ -36,8 +36,7 @@ impl ResolvedNets {
     /// single-driver rule (and its "multiple net drivers" error) when a
     /// driver is not a plain continuous assignment or assigns a bit twice
     /// by itself, or when one of several drivers of a `wand`, `wor`,
-    /// `triand` or `trior` states a drive strength (10.3.4, 28.12.4), or
-    /// when a delayed gate has lost the distinction between L, H and X.
+    /// `triand` or `trior` states a drive strength (10.3.4, 28.12.4).
     /// Separate the polarities of undelayed buffers, inverters and MOS
     /// switches, and of literal Z bits in two-state wire drivers.
     pub(super) fn of(
@@ -120,6 +119,9 @@ impl ResolvedNets {
                         if !(several || report) || !wire {
                             return false;
                         }
+                        if delayed_gate_range(process).is_some() {
+                            return true;
+                        }
                         let Some(gate) = split_gate(process, four_state) else {
                             return false;
                         };
@@ -152,9 +154,10 @@ impl ResolvedNets {
             }
             if report
                 || !split.is_empty()
-                || participants
-                    .iter()
-                    .any(|&process| processes[process].has_drive_strength())
+                || participants.iter().any(|&process| {
+                    processes[process].has_drive_strength()
+                        || processes[process].is_three_state_gate()
+                })
             {
                 resolved.strengths.insert(name.to_string());
             }
@@ -190,6 +193,40 @@ impl ResolvedNets {
 
     pub(super) fn names(&self) -> impl Iterator<Item = &str> {
         self.nets.keys().map(String::as_str)
+    }
+}
+
+/// Each delayed gate lane reads bit zero of the scheduled payload.
+/// Its upper byte is the strength range captured before the delay by
+/// continuous_delays::schedule_gate. Undelayed gates use a mux instead.
+pub(super) fn delayed_gate_range(process: &sv::ir::CombProcess) -> Option<sv::ir::Expr> {
+    use sv::ir::{ConstExpr, Expr, Stmt};
+    if !process.is_three_state_gate() {
+        return None;
+    }
+    let [Stmt::Assign { rhs, .. }] = process.body() else {
+        return None;
+    };
+    let lane = |value: &Expr| {
+        let Expr::Select { expr, msb, lsb, .. } = value else {
+            return None;
+        };
+        if msb != lsb
+            || !matches!(lsb, ConstExpr::Literal(index) if index == "0")
+            || !matches!(&**expr, Expr::Ident(_))
+        {
+            return None;
+        }
+        Some(Expr::Select {
+            expr: expr.clone(),
+            msb: ConstExpr::Literal("8".into()),
+            lsb: ConstExpr::Literal("1".into()),
+            signed: false,
+        })
+    };
+    match rhs {
+        Expr::Concat(parts) => Some(Expr::Concat(parts.iter().map(lane).collect::<Option<_>>()?)),
+        _ => lane(rhs),
     }
 }
 
