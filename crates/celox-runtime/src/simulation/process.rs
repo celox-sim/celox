@@ -502,7 +502,12 @@ impl<B: SimBackend> SimulationState<B> {
                         activation.control.level_wait =
                             word & celox_design::PROCESS_LEVEL_WAIT != 0;
                     }
-                    self.register_waiter(executor.backend_mut(), process, site)?;
+                    self.arm_waiter(
+                        executor.backend_mut(),
+                        process,
+                        site,
+                        status == ProcessStatus::Pending.code(),
+                    )?;
                     // A wait that also ends at a time resumes the process
                     // then, unless a change resumes it first. An earlier
                     // time is one that overflowed.

@@ -1137,6 +1137,8 @@ pub enum ProcessOp {
     /// the listed events. Arguments are the repeat count, target and sources.
     TriggerOnEvent = 30,
     /// Whether a named-event trigger satisfied the latest mixed wait.
+    /// With a term index, query that captured handle independently of
+    /// the others, without consuming the result.
     NamedWaitMatched,
 }
 impl ProcessOp {
