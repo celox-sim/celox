@@ -7,9 +7,51 @@ use super::{
     activation::frame_image::{FrameImage, ImageLayout},
     process::deadline_time,
 };
+use crate::timing::Value;
 use crate::{SignalRef, backend::SimBackend, timing::ProcessState};
 use celox_design::{ProcessKind, ProcessStatus};
+use fxhash::FxHashMap;
 use std::sync::Arc;
+
+fn positions(slots: &[SignalRef]) -> FxHashMap<SignalRef, usize> {
+    slots
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(i, slot)| (slot, i))
+        .collect()
+}
+
+/// Values visible to one invocation, before exposing its caller's bindings.
+#[doc(hidden)]
+pub struct CallBindings<'a> {
+    positions: &'a FxHashMap<SignalRef, usize>,
+    locals: &'a [Option<usize>],
+    cells: &'a [Value],
+    private: &'a FrameImage,
+}
+
+impl CallBindings<'_> {
+    /// A fork shares this particular cell with its parent and siblings.
+    /// An automatic declaration that has not run yet has no live cell.
+    pub fn cell(&self, slot: SignalRef) -> Option<(usize, &Value)> {
+        let i = self.positions.get(&slot)?;
+        let id = self.locals[*i]?;
+        Some((id, &self.cells[id]))
+    }
+
+    /// Return None for a module variable, which the backend owns.
+    pub fn value(&self, slot: SignalRef) -> Option<std::borrow::Cow<'_, Value>> {
+        use std::borrow::Cow;
+        if let Some(&i) = self.positions.get(&slot) {
+            return Some(match self.locals[i] {
+                Some(id) => Cow::Borrowed(&self.cells[id]),
+                None => Cow::Owned(Value::default()),
+            });
+        }
+        self.private.value_of(slot).map(Cow::Owned)
+    }
+}
 
 /// The only stops for which the activation is fully represented by the
 /// design variables and the following scheduling data.
@@ -78,6 +120,46 @@ impl<B: SimBackend> SimulationState<B> {
         )
     }
 
+    /// Inspect a suspended chain from its innermost call out. Each call's
+    /// first binding of a lexical local saved the previous cell, so each
+    /// visitor sees the bindings visible at that depth, even for recursion.
+    #[doc(hidden)]
+    pub fn visit_calls<E>(
+        &self,
+        index: usize,
+        mut visit: impl FnMut(u32, &CallBindings<'_>) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let state = &self.process_state;
+        let Some(root) = state
+            .activations
+            .get(index)
+            .filter(|a| a.live && !a.calls.is_empty())
+        else {
+            return Ok(());
+        };
+        let frame = self.model.processes[index]
+            .frame
+            .as_ref()
+            .expect("calls require a frame");
+        let positions = positions(&frame.locals);
+        let mut locals = root.locals.clone();
+        for call in root.calls.iter().rev() {
+            visit(
+                call.resume,
+                &CallBindings {
+                    positions: &positions,
+                    locals: &locals,
+                    cells: &state.cells,
+                    private: &root.private,
+                },
+            )?;
+            for &(i, outer) in &call.shadowed {
+                locals[i] = outer;
+            }
+        }
+        Ok(())
+    }
+
     /// Read between time slots. Never discard a queued transaction, a
     /// paused call, a dynamic activation, or a host-scheduled event.
     #[doc(hidden)]
@@ -108,10 +190,7 @@ impl<B: SimBackend> SimulationState<B> {
             || !state.re_nba_queue.is_empty()
             || !state.nba_events.is_empty()
             || !state.call_stacks.is_empty()
-            || state
-                .activations
-                .iter()
-                .any(|a| !a.pending.is_empty() || !a.calls.is_empty())
+            || state.activations.iter().any(|a| !a.pending.is_empty())
         {
             return None;
         }
@@ -215,6 +294,20 @@ impl<B: SimBackend> SimulationState<B> {
         entries: &[ProcessEntry],
         previous: &Self,
         variables: &[(SignalRef, SignalRef)],
+    ) -> bool {
+        self.resume_processes_with_calls(backend, entries, previous, variables, Default::default())
+    }
+
+    /// Install the saved native frames at their destination activation
+    /// indices. A chain and its outer entry are committed together.
+    #[doc(hidden)]
+    pub fn resume_processes_with_calls(
+        &mut self,
+        backend: &mut B,
+        entries: &[ProcessEntry],
+        previous: &Self,
+        variables: &[(SignalRef, SignalRef)],
+        mut calls: std::collections::BTreeMap<usize, super::SavedCalls>,
     ) -> bool {
         if entries.len() < self.kernel_count
             || self.native.is_some()
@@ -323,6 +416,25 @@ impl<B: SimBackend> SimulationState<B> {
                 }
                 _ => return false,
             };
+            let active = source
+                .and_then(|i| old.activations.get(i))
+                .is_some_and(|a| a.live && !a.calls.is_empty());
+            let resume = match (active, calls.remove(&index)) {
+                (false, None) => resume,
+                (true, Some(saved))
+                    if refs.call_top.is_some() && !saved.stack.is_empty() && resume != 0 =>
+                {
+                    let Ok(entry) = u32::try_from(saved.resume) else {
+                        return false;
+                    };
+                    if entry == 0 {
+                        return false;
+                    }
+                    state.call_stacks.insert(index, saved);
+                    entry
+                }
+                _ => return false,
+            };
             backend.set_scheduler_slot(refs.resume, resume);
             backend.set_scheduler_slot(refs.status, status.code());
             backend.set_scheduler_slot(refs.delay, word);
@@ -375,11 +487,14 @@ impl<B: SimBackend> SimulationState<B> {
                         && let Some(frame) = &refs.frame
                     {
                         let prior = previous.model.processes[src].frame.as_ref();
-                        let layout = layouts[kernel].get_or_insert_with(|| {
-                            Arc::new(ImageLayout::new(
-                                &frame.private,
-                                backend.layout().four_state,
-                            ))
+                        let (layout, local_positions) = layouts[kernel].get_or_insert_with(|| {
+                            (
+                                Arc::new(ImageLayout::new(
+                                    &frame.private,
+                                    backend.layout().four_state,
+                                )),
+                                positions(&frame.locals),
+                            )
                         });
                         target.private = FrameImage::capture(layout, backend);
                         target.locals.resize(frame.locals.len(), None);
@@ -391,21 +506,44 @@ impl<B: SimBackend> SimulationState<B> {
                                 if let Some(&after) = mapping.get(&slot)
                                     && let Some(value) = root.private.value_of(slot)
                                 {
-                                    target.private.set_value_of(after, &value);
+                                    // An unshared automatic can have private
+                                    // storage in a direct process and a local
+                                    // cell in the compiled kernel. Give each
+                                    // such activation its own cell.
+                                    if !target.private.set_value_of(after, &value)
+                                        && let Some(&i) = local_positions.get(&after)
+                                    {
+                                        target.locals[i] = Some(state.cells.len());
+                                        state.cells.push(value);
+                                    }
                                 }
                             }
-                            for (&slot, &cell) in before.locals.iter().zip(&root.locals) {
+                            // The kernel owns the cells visible before its
+                            // outermost call. The others now live in the stack.
+                            let mut locals = std::borrow::Cow::Borrowed(&root.locals);
+                            for call in root.calls.iter().rev() {
+                                for &(i, outer) in &call.shadowed {
+                                    locals.to_mut()[i] = outer;
+                                }
+                            }
+                            for (&slot, &cell) in before.locals.iter().zip(locals.iter()) {
                                 if let Some(cell) = cell
                                     && let Some(after) = mapping.get(&slot)
-                                    && let Some(i) = frame.locals.iter().position(|s| s == after)
                                 {
-                                    target.locals[i] = Some(cell);
+                                    if let Some(&i) = local_positions.get(after) {
+                                        target.locals[i] = Some(cell);
+                                    } else {
+                                        target.private.set_value_of(*after, &state.cells[cell]);
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
+        }
+        if !calls.is_empty() {
+            return false;
         }
         self.import_schedule(parts);
         self.synchronize_event_values(backend);
@@ -420,17 +558,41 @@ impl<B: SimBackend> SimulationState<B> {
                 if self.model.processes[index].frame.is_some() {
                     self.restore_activation(backend, index);
                 }
+                let mut site = site;
                 if let Some(probe) = sample {
-                    let refs = &self.model.processes[index];
-                    backend.set_scheduler_slot(refs.resume, probe);
-                    if backend.run_process(entry.kernel).is_err()
-                        || backend.get_scheduler_slot::<u8>(refs.status)
-                            != ProcessStatus::EventProbe.code()
-                    {
-                        return false;
+                    if self.process_state.call_stacks.contains_key(&index) {
+                        // The innermost frame enters its sampling code.
+                        // The original suspension saves the continuation
+                        // and selects the active event site for this frame.
+                        self.restore_call_stack(backend, index);
+                        let refs = &self.model.processes[index];
+                        if backend.run_process(entry.kernel).is_err()
+                            || backend.get_scheduler_slot::<u8>(refs.status)
+                                != ProcessStatus::Wait.code()
+                        {
+                            return false;
+                        }
+                        let word = backend.get_scheduler_slot::<u64>(refs.delay);
+                        site = (word & !celox_design::PROCESS_LEVEL_WAIT) as usize;
+                        if site >= refs.wait_sites.len() {
+                            return false;
+                        }
+                        self.save_call_stack(backend, index);
+                        if !self.process_state.call_stacks.contains_key(&index) {
+                            return false;
+                        }
+                    } else {
+                        let refs = &self.model.processes[index];
+                        backend.set_scheduler_slot(refs.resume, probe);
+                        if backend.run_process(entry.kernel).is_err()
+                            || backend.get_scheduler_slot::<u8>(refs.status)
+                                != ProcessStatus::EventProbe.code()
+                        {
+                            return false;
+                        }
+                        backend.set_scheduler_slot(refs.resume, resume);
+                        backend.set_scheduler_slot(refs.status, ProcessStatus::Wait.code());
                     }
-                    backend.set_scheduler_slot(refs.resume, resume);
-                    backend.set_scheduler_slot(refs.status, ProcessStatus::Wait.code());
                     self.save_activation(backend, index);
                 }
                 // Suspended waits are rearmed by process::resume, at

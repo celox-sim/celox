@@ -65,13 +65,18 @@ impl Ff<'_, '_> {
     // A function using unbounded machine recursion can create children
     // which outlive the stack frame. Use the same explicit loops as its
     // direct counterpart when that representation is available.
-    fn expand_recursive(&mut self, sub: &mut sv::ir::Subroutine) -> bool {
+    fn expand_recursive(
+        &mut self,
+        declaration: crate::lowering::procedural::SubroutineId,
+        sub: &mut sv::ir::Subroutine,
+    ) -> bool {
         use sv::ir::{Expr, LValue, Stmt};
         if !self.sites.locations.enabled()
-            || !self
-                .m
-                .out_of_line()
-                .is_some_and(|functions| functions.recursive.contains(&sub.name))
+            || !self.m.out_of_line().is_some_and(|functions| {
+                functions.retained.contains(&declaration)
+                    && !functions.framed.contains(&declaration)
+                    && functions.recursive.contains(&sub.name)
+            })
         {
             return false;
         }
@@ -259,10 +264,17 @@ impl Ff<'_, '_> {
         // place (see `out_of_line::Place`), whose static part selects the
         // function.
         let places = self.ref_places(&subroutine, &references, &aliases, &actual_names);
-        let out_of_line = if self.expand_recursive(&mut subroutine) {
+        let out_of_line = if self.expand_recursive(declaration, &mut subroutine) {
             None
         } else {
-            self.out_of_line_callee(name, &subroutine, args, places.as_deref())?
+            self.out_of_line_callee(
+                declaration,
+                name,
+                &subroutine,
+                args,
+                places.as_deref(),
+                !aliases.is_empty(),
+            )?
         };
         if out_of_line.is_none()
             && self
@@ -559,7 +571,9 @@ impl Ff<'_, '_> {
             }
         }
         let called = match out_of_line {
-            Some(index) => Some(self.call_out_of_line(index, &subroutine, inputs, &copies)?),
+            Some(index) => {
+                Some(self.call_out_of_line(index, declaration, &subroutine, inputs, &copies)?)
+            }
             None => {
                 for (id, value) in inputs {
                     let value = match value {
@@ -870,22 +884,28 @@ impl Ff<'_, '_> {
                 let [Some(object)] = args.as_slice() else {
                     return Err(unsupported("class property receiver"));
                 };
-                let (handle, handle_name) = self.m.temp(references::OBJECT_TEMP, 32, false, false);
-                self.m.variables.get_mut(&handle).unwrap().value_kind =
-                    celox_design::ValueKind::ObjRef;
-                // The receiver itself is a value private to this call.
-                // A staged kernel inherits the captured value in its frame.
-                if self.sites.locations.enabled() {
-                    let formal = self.m.id(&param.name).expect("a formal");
-                    self.sites.locations.reference(formal, handle);
-                } else if self.activation.forked {
-                    let slot = self.activation.frame_locals.len();
-                    self.activation.frame_locals.push(handle);
-                    self.with_kernel(|kernel| kernel.local(slot))
-                        .map_err(kernel_error)?;
-                }
-                let object = self.handle(object)?;
-                self.store(handle, SIROffset::Static(0), 32, object);
+                let handle_name = if let Some(handle) = self.fork_box(object) {
+                    handle.to_string()
+                } else {
+                    let (handle, handle_name) =
+                        self.m.temp(references::OBJECT_TEMP, 32, false, false);
+                    self.m.variables.get_mut(&handle).unwrap().value_kind =
+                        celox_design::ValueKind::ObjRef;
+                    // The receiver itself is a value private to this call.
+                    // A staged kernel inherits the captured value in its frame.
+                    if self.sites.locations.enabled() {
+                        let formal = self.m.id(&param.name).expect("a formal");
+                        self.sites.locations.reference(formal, handle);
+                    } else if self.activation.forked {
+                        let slot = self.activation.frame_locals.len();
+                        self.activation.frame_locals.push(handle);
+                        self.with_kernel(|kernel| kernel.local(slot))
+                            .map_err(kernel_error)?;
+                    }
+                    let object = self.handle(object)?;
+                    self.store(handle, SIROffset::Static(0), 32, object);
+                    handle_name
+                };
                 Ok(Reference::Alias(Box::new(references::Alias {
                     formal: param.name.clone(),
                     source_name: param.source_name.clone(),

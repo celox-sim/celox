@@ -1574,7 +1574,7 @@ fn schedule_sources_collecting(
                         shared: SharedAlways {
                             continuation: identities
                                 .as_ref()
-                                .map(|ids| ids.declarations(module_id))
+                                .map(|ids| ids.published(module_id))
                                 .transpose()?,
                             temporaries: analysis_options.shared_always_temporaries,
                             foreign_references: foreign_references
@@ -1718,6 +1718,7 @@ fn schedule_sources_collecting(
         let mut home = None;
         let mut assignment_origins = HashMap::default();
         let mut guards = HashMap::default();
+        let mut bodies = HashMap::default();
         for (key, &module_id) in &module_ids {
             // The elaborated modules take the lowered modules' symbolic
             // modules and calls instead of copies.
@@ -1780,6 +1781,9 @@ fn schedule_sources_collecting(
             assignment_origins.insert(module_id, elaborated?);
             // Port expressions and processes share the module's call graph.
             if let Some(functions) = calls.as_ref().and_then(|graph| graph.out_of_line.as_ref()) {
+                if *published && !functions.bodies.is_empty() {
+                    bodies.insert(module_id, staging::bodies(functions));
+                }
                 let kept = out_of_line::attach_functions(&mut sim_module, functions);
                 // The state modules of the packages may call the root's
                 // functions instead of lowering their own.
@@ -1900,7 +1904,12 @@ fn schedule_sources_collecting(
         )?;
         validate_package_variable_drivers([&root_key], &module_ids, &lowered_modules)?;
         let mut packages = Vec::new();
-        for (name, module_id, lowered) in &package_states {
+        for (name, module_id, lowered) in &mut package_states {
+            if let Some(functions) = lowered.calls.take().and_then(|graph| graph.out_of_line)
+                && !functions.bodies.is_empty()
+            {
+                bodies.insert(*module_id, staging::bodies(&functions));
+            }
             module_names.insert(*module_id, name.clone());
             modules.insert(*module_id, lowered.sim_module.clone());
             packages.push((name.clone(), *module_id));
@@ -1952,6 +1961,7 @@ fn schedule_sources_collecting(
                         staging::ScheduledModule::take(
                             module,
                             guards.remove(&id).unwrap_or_default(),
+                            bodies.remove(&id).unwrap_or_default(),
                         ),
                     )
                 })

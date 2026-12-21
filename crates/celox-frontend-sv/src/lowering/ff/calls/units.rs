@@ -55,6 +55,7 @@ impl Ff<'_, '_> {
         name: &str,
         key: &str,
         places: &[Place],
+        record: bool,
     ) -> Result<usize, Reason> {
         let subroutine = self
             .m
@@ -63,7 +64,7 @@ impl Ff<'_, '_> {
             .ok_or_else(|| Reason::Other(format!("no subroutine `{name}`")))?;
         let checkpoint = self.m.checkpoint();
         let names = self.m.declare_names();
-        let lowered = self.lower_function_from(&subroutine, key, places);
+        let lowered = self.lower_function_from(&subroutine, key, places, record);
         self.m.restore_names(names);
         match lowered {
             Ok(index) => {
@@ -86,6 +87,7 @@ impl Ff<'_, '_> {
         subroutine: &sv::ir::Subroutine,
         key: &str,
         places: &[Place],
+        record: bool,
     ) -> Result<usize, Reason> {
         let process = self.m.process_state(&subroutine.name);
         // The simulation time is a module variable, which the unit reads.
@@ -312,6 +314,7 @@ impl Ff<'_, '_> {
         functions.by_name.insert(key.to_string(), index);
         functions.lowering += 1;
         let frame = FrameContext {
+            boxes: HashMap::default(),
             function: index,
             base,
             depth,
@@ -326,7 +329,8 @@ impl Ff<'_, '_> {
             single,
             omitted,
         };
-        let lowered = Ff::new(&mut *self.m, 0).lower_function_unit(subroutine, frame);
+        let record = record && frame.resume.is_some();
+        let lowered = Ff::new(&mut *self.m, 0).lower_function_unit(subroutine, frame, record);
         let functions = self.m.out_of_line().expect("lowering out of line");
         functions.lowering -= 1;
         let (unit, size_patches, staging, calls) =
@@ -369,6 +373,7 @@ impl Ff<'_, '_> {
         mut self,
         subroutine: &sv::ir::Subroutine,
         frame: FrameContext,
+        record: bool,
     ) -> Result<
         (
             ExecutionUnit<Addr>,
@@ -420,27 +425,9 @@ impl Ff<'_, '_> {
             .unwrap_or_default();
         let mut body = subroutine.body.clone();
         // A formal the call omits takes its default, evaluated here.
-        if let Some((mask, positions)) = self.frame.as_mut().and_then(|frame| frame.omitted.take())
-        {
-            let prologue = positions.into_iter().map(|position| {
-                let param = &subroutine.params[position];
-                let bit = sv::ir::ConstExpr::Literal(position.to_string());
-                sv::ir::Stmt::If {
-                    condition: sv::ir::Expr::Select {
-                        expr: Box::new(sv::ir::Expr::Ident(mask.clone())),
-                        msb: bit.clone(),
-                        lsb: bit,
-                        signed: false,
-                    },
-                    then_body: vec![sv::ir::Stmt::Assign {
-                        lhs: sv::ir::LValue::Ident(param.name.clone()),
-                        rhs: param.default.clone().expect("a defaulted formal"),
-                        nonblocking: false,
-                    }],
-                    else_body: Vec::new(),
-                }
-            });
-            body.splice(0..0, prologue);
+        let omitted = self.frame.as_mut().and_then(|frame| frame.omitted.take());
+        if let Some((mask, positions)) = &omitted {
+            crate::lowering::procedural::prepend_defaults(&mut body, subroutine, mask, positions);
         }
         let (constants, parameter_types) = (self.m.constants, self.m.parameter_types);
         let constant = |position: &sv::ir::ConstExpr| {
@@ -457,6 +444,13 @@ impl Ff<'_, '_> {
             .map(|(formal, target)| (formal.clone(), self.m.bind_name(formal.clone(), *target)))
             .collect();
         self.call_stack.active_calls.push(subroutine.name.clone());
+        if record {
+            self.sites.locations = crate::lowering::staging::Locations::of(&body);
+            if let Some((mask, _)) = omitted {
+                let id = self.m.id(&mask).expect("allocated default argument mask");
+                self.sites.locations.omitted(id);
+            }
+        }
         let falls = self.exec_block(&body);
         self.call_stack
             .shared_boxes
@@ -527,6 +521,15 @@ impl Ff<'_, '_> {
             .resume
             .map(|resume| (resume.staging, resume.calls))
             .unwrap_or_default();
+        if record {
+            self.m.out_of_line().expect("function unit").bodies.insert(
+                frame.function,
+                crate::lowering::staging::BodySource {
+                    points: self.sites.locations.compiled(),
+                    boxes: frame.boxes,
+                },
+            );
+        }
         Ok((unit, frame.size_patches, staging, calls))
     }
 

@@ -511,6 +511,7 @@ pub(super) fn lower_initial_processes(
             }
             if retain_continuations {
                 origins.push(staging::KernelOrigin {
+                    wait_base: kernel.wait_sites.len(),
                     resume: kernel.slots.resume,
                     process: Some(process.process_id()),
                     // Final procedures share a stream at shutdown. Their

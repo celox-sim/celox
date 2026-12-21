@@ -9,12 +9,25 @@ impl Ff<'_, '_> {
     /// with its `ref` formals bound to `places`.
     pub(in crate::lowering::ff) fn out_of_line_callee(
         &mut self,
+        declaration: crate::lowering::procedural::SubroutineId,
         name: &str,
         subroutine: &sv::ir::Subroutine,
         args: &[Option<sv::ir::Expr>],
         places: Option<&[Place]>,
+        capture: bool,
     ) -> Result<Option<usize>, sv::AnalyzerError> {
-        if !self.m.out_of_line_policy(name) {
+        let Some(functions) = self.m.out_of_line() else {
+            return Ok(None);
+        };
+        let record = functions.framed.contains(&declaration);
+        if self.sites.locations.enabled()
+            && functions.retained.contains(&declaration)
+            && (!record || capture)
+        {
+            self.record_outcome(name, Outcome::Inlined(Reason::HostRequest));
+            return Ok(None);
+        }
+        if !record && !self.m.out_of_line_policy(name) {
             return Ok(None);
         }
         if let Some(reason) = self.m.out_of_line_reason(name) {
@@ -62,7 +75,8 @@ impl Ff<'_, '_> {
         // A call of a subroutine on a cycle of the call graph, or over the
         // size threshold, goes out of line whatever its arguments: neither
         // folds by inlining.
-        if !recursive
+        if !record
+            && !recursive
             && !self.m.out_of_line_whatever_arguments(name)
             && self.m.constant_arguments(subroutine, args)
         {
@@ -89,11 +103,14 @@ impl Ff<'_, '_> {
         // of lowering one (see `out_of_line::Home`).
         let process = self.kernel.is_some() || self.frame.is_some();
         let index = match known.or_else(|| {
+            if record {
+                return None;
+            }
             self.m
                 .import_function(name, subroutine, &key, places, process)
         }) {
             Some(index) => index,
-            None => match self.lower_function(name, &key, places) {
+            None => match self.lower_function(name, &key, places, record) {
                 Ok(index) => index,
                 Err(reason) => {
                     self.record_outcome(name, Outcome::Inlined(reason));
@@ -104,10 +121,7 @@ impl Ff<'_, '_> {
         // A unit that can suspend needs a caller that can: a process, or a
         // unit that can itself.
         let functions = self.m.out_of_line().expect("checked above");
-        // At a tier boundary the procedure owns its suspensions. Do not
-        // move a running call frame into a separate machine stack.
-        let retain = self.sites.locations.enabled() && !functions.recursive.contains(name);
-        if functions.functions[index].resume.is_some() && (retain || !self.can_request()) {
+        if functions.functions[index].resume.is_some() && !self.can_request() {
             self.record_outcome(name, Outcome::Inlined(Reason::HostRequest));
             return Ok(None);
         }
@@ -445,6 +459,7 @@ impl Ff<'_, '_> {
     pub(in crate::lowering::ff) fn call_out_of_line(
         &mut self,
         index: usize,
+        declaration: crate::lowering::procedural::SubroutineId,
         subroutine: &sv::ir::Subroutine,
         inputs: Vec<(SourceVarId, Result<RegisterId, String>)>,
         copies: &[(SourceVarId, SourceVarId)],
@@ -580,12 +595,18 @@ impl Ff<'_, '_> {
                 let point = self
                     .with_kernel(|kernel| kernel.suspend_in_call(code, word, end, call_top))
                     .map_err(kernel_error)?;
+                self.sites
+                    .locations
+                    .call(declaration, point as usize, index);
                 self.sites.call_resumes.push(celox_design::CallResume {
                     point,
                     function: index as u32,
                 });
             } else {
                 let point = self.suspend_unit(code, word, Some(end))?;
+                self.sites
+                    .locations
+                    .call(declaration, point as usize, index);
                 self.resume_frame()
                     .expect("a unit that suspends is resumable")
                     .calls

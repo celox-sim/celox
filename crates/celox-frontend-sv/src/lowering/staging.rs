@@ -32,11 +32,41 @@ pub(super) struct Streams {
     pub unsigned: Option<SourceVarId>,
 }
 
+/// One declaration or persistent temporary in a native call frame.
+/// Offsets are relative to the base of this particular invocation.
+#[derive(Clone, Copy, Debug)]
+pub struct CallSlot {
+    pub id: SourceVarId,
+    pub offset: usize,
+    pub width: usize,
+    pub four_state: bool,
+    /// When shared, this slot holds a box handle. Its payload has the
+    /// source declaration's width, planes and value kind.
+    pub boxed: Option<celox_design::ValueKind>,
+}
+
+#[derive(Clone, Debug)]
+pub struct CallFrame {
+    pub size: usize,
+    pub resume: usize,
+    pub slots: Vec<CallSlot>,
+}
+
+/// A call site identifies both its caller's continuation and its
+/// callee's storage, including when both belong to the same routine.
+#[derive(Clone, Debug)]
+pub struct CallTarget {
+    pub point: u16,
+    pub frame: std::sync::Arc<CallFrame>,
+}
+
 /// The point at which a running direct procedure can enter a compiled kernel.
 #[derive(Clone, Debug)]
 pub struct Continuation {
     pub procedure: ProcedureId,
     pub entries: Vec<Option<Resume>>,
+    /// Keyed by the saved return entry of a direct invocation.
+    pub calls: HashMap<u32, CallTarget>,
     /// File I/O site numbers of the same source monitor registration.
     pub monitors: Vec<(u32, u32)>,
     /// Storage for an automatic variable or a sampled operand that
@@ -87,6 +117,7 @@ pub trait TieredCompilation {
 
 #[derive(Clone)]
 pub(super) struct KernelOrigin {
+    pub wait_base: usize,
     pub resume: SourceVarId,
     pub streams: Streams,
     pub process: Option<ProcessId>,
@@ -130,7 +161,75 @@ pub(crate) struct CombGuard {
     pub inputs: Vec<(VarAtomBase<SourceVarId>, SourceVarId)>,
 }
 
+#[derive(Debug, Clone)]
+pub(super) struct BodySource {
+    pub points: Vec<Point>,
+    pub boxes: HashMap<SourceVarId, (SourceVarId, sv::ir::ObjectField)>,
+}
+
+pub(super) struct Body {
+    points: Vec<Point>,
+    frame: CallFrame,
+}
+
+/// Retain the ABI computed by the same lowering that emitted the calls.
+/// Unit indices are only used within this module, before dead unit removal.
+pub(super) fn bodies(functions: &out_of_line::OutOfLine) -> HashMap<usize, Body> {
+    functions
+        .bodies
+        .iter()
+        .map(|(&index, BodySource { points, boxes })| {
+            let function = &functions.functions[index];
+            let resume = function
+                .resume
+                .expect("only resumable units have continuations");
+            let slots = function
+                .slots
+                .iter()
+                .zip(&function.offsets)
+                .map(|(slot, &offset)| {
+                    if let Some(&(id, field)) = boxes.get(&slot.id) {
+                        use celox_design::ValueKind;
+                        use sv::ir::HandleProperty;
+                        CallSlot {
+                            id,
+                            offset,
+                            width: field.width as usize,
+                            four_state: field.four_state,
+                            boxed: Some(match field.handle {
+                                Some(HandleProperty::String) => ValueKind::StrRef,
+                                Some(HandleProperty::Object) => ValueKind::ObjRef,
+                                None => ValueKind::Bits,
+                            }),
+                        }
+                    } else {
+                        CallSlot {
+                            id: slot.id,
+                            offset,
+                            width: slot.width,
+                            four_state: slot.four_state,
+                            boxed: None,
+                        }
+                    }
+                })
+                .collect();
+            (
+                index,
+                Body {
+                    points: points.clone(),
+                    frame: CallFrame {
+                        size: function.size,
+                        resume: function.offsets[resume],
+                        slots,
+                    },
+                },
+            )
+        })
+        .collect()
+}
+
 pub(super) struct ScheduledModule {
+    bodies: HashMap<usize, Body>,
     guards: Vec<CombGuard>,
     edge_streams: Vec<(ProcessId, Streams)>,
     histories: HashMap<HistoryId, SourceVarId>,
@@ -139,7 +238,11 @@ pub(super) struct ScheduledModule {
 }
 
 impl ScheduledModule {
-    pub fn take(module: &mut LoweredSvModule, guards: Vec<CombGuard>) -> Self {
+    pub fn take(
+        module: &mut LoweredSvModule,
+        guards: Vec<CombGuard>,
+        bodies: HashMap<usize, Body>,
+    ) -> Self {
         let drivers = module
             .source
             .comb_processes()
@@ -148,6 +251,7 @@ impl ScheduledModule {
             .chain(module.source.ff_processes().iter().map(|p| p.process_id()))
             .collect();
         Self {
+            bodies,
             guards,
             histories: histories(&module.variables),
             edge_streams: std::mem::take(&mut module.edge_streams),
@@ -165,12 +269,18 @@ struct ModuleLayout {
     points: HashMap<ProcessId, Vec<Point>>,
 }
 
+pub(super) struct Published {
+    pub declarations: Declarations,
+    pub retained: HashSet<procedural::SubroutineId>,
+    pub framed: HashSet<procedural::SubroutineId>,
+}
+
 #[derive(Default)]
 pub(super) struct Identities {
     instances: Vec<(InstanceId, ModuleId)>,
     pub packages: Vec<(ModuleId, InstanceId)>,
     modules: HashMap<ModuleId, ModuleLayout>,
-    sources: HashMap<ModuleId, Declarations>,
+    sources: HashMap<ModuleId, Published>,
     pub procedures: Vec<Option<ProcedureId>>,
 }
 
@@ -191,13 +301,25 @@ impl<'a> Recording<'a> {
         use std::collections::hash_map::Entry;
         let source = match self.identities.sources.entry(self.body) {
             Entry::Occupied(e) => e.into_mut(),
-            Entry::Vacant(e) => e.insert(create()?),
+            Entry::Vacant(e) => e.insert(Published {
+                declarations: create()?,
+                retained: HashSet::default(),
+                framed: HashSet::default(),
+            }),
         };
-        Some(source.clone())
+        Some(source.declarations.clone())
     }
 
     pub fn finish(self, context: &mut direct::Context<'_>, plan: &Plan) -> &'a mut Identities {
-        let end = self.identities.sources[&self.body].next_id;
+        let published = self
+            .identities
+            .sources
+            .get_mut(&self.body)
+            .expect("published declarations");
+        for points in context.points.values() {
+            locations::retained(points, &mut published.retained, &mut published.framed);
+        }
+        let end = published.declarations.next_id;
         let instance = self.identities.record(self.module, end, context, plan);
         if self.package {
             self.identities.packages.push((self.module, instance));
@@ -268,7 +390,7 @@ impl Identities {
         .ok_or_else(|| sv::AnalyzerError::Unsupported("inconsistent direct instance table".into()))
     }
 
-    pub fn declarations(&self, body: ModuleId) -> Result<&Declarations, sv::AnalyzerError> {
+    pub fn published(&self, body: ModuleId) -> Result<&Published, sv::AnalyzerError> {
         self.sources.get(&body).ok_or_else(|| {
             sv::AnalyzerError::Unsupported(format!("missing source declarations for {body:?}"))
         })
@@ -402,7 +524,17 @@ impl Identities {
                     publications.insert(resume);
                     continue;
                 };
-                let mut monitors = Vec::new();
+                let links = locations::link(
+                    direct.points.get(&process).map_or(&[], Vec::as_slice),
+                    kernel,
+                    &scheduled.bodies,
+                    direct.end,
+                    |from, to| {
+                        if let Some(target) = lookup.state_address(&address(to)) {
+                            locals.push((address(from), target));
+                        }
+                    },
+                );
                 continuations.insert(
                     resume,
                     Continuation {
@@ -416,17 +548,9 @@ impl Identities {
                                     .map(|slot| (address(from), slot))
                             })
                             .collect(),
-                        entries: locations::link(
-                            direct.points.get(&process).map_or(&[], Vec::as_slice),
-                            &kernel.suspensions,
-                            |from, to| {
-                                if let Some(target) = lookup.state_address(&address(to)) {
-                                    locals.push((address(from), target));
-                                }
-                            },
-                            &mut monitors,
-                        ),
-                        monitors,
+                        entries: links.entries,
+                        monitors: links.monitors,
+                        calls: links.calls,
                     },
                 );
             }
@@ -614,7 +738,7 @@ mod tests {
             .recording(body, ModuleId(8))
             .declare(|| panic!("redeclared"))
             .unwrap();
-        let source = ids.declarations(body).unwrap();
+        let source = &ids.published(body).unwrap().declarations;
         assert_eq!(source.next_id, SourceVarId(7));
         assert_eq!(source.port_order, [SourceVarId(5), SourceVarId(0)]);
         assert_eq!(other.port_order, source.port_order);

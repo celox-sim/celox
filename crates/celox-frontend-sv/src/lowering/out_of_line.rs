@@ -406,6 +406,9 @@ impl Function {
 /// The out-of-line functions of a module.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct OutOfLine {
+    pub(super) retained: HashSet<procedural::SubroutineId>,
+    pub(super) framed: HashSet<procedural::SubroutineId>,
+    pub(super) bodies: HashMap<usize, staging::BodySource>,
     /// By the module-local `FunctionId` their calls name.
     pub(super) functions: Vec<Function>,
     pub(super) by_name: HashMap<String, usize>,
@@ -503,6 +506,9 @@ impl OutOfLine {
 
     /// Forget the functions from `len` on, which a discarded lowering made.
     pub(super) fn truncate(&mut self, len: usize) {
+        if len < self.functions.len() {
+            self.bodies.retain(|&id, _| id < len);
+        }
         for function in self.functions.drain(len.min(self.functions.len())..) {
             self.by_name.remove(&function.key);
         }
