@@ -57,14 +57,39 @@ pub(super) fn group_masks<B: crate::backend::SimBackend>(
     masks
 }
 
-#[derive(Default)]
 pub(super) struct Queues {
+    last_spawn: u64,
     pub(super) ready: ReadySet,
     pub(super) observed: ReadySet,
     pub(super) reactive: ReadySet,
 }
 
 impl Queues {
+    pub(super) fn new(kernels: usize) -> Self {
+        Self {
+            last_spawn: 0,
+            ready: ReadySet::new(kernels),
+            observed: ReadySet::new(kernels),
+            reactive: ReadySet::new(kernels),
+        }
+    }
+
+    /// Reclamation depends on when handles are collected. Reusing a
+    /// physical slot must not let a younger sibling jump the queue.
+    pub(super) fn spawn(&mut self, id: usize) -> Option<u64> {
+        self.last_spawn = self.last_spawn.checked_add(1)?;
+        for queue in [&mut self.ready, &mut self.observed, &mut self.reactive] {
+            debug_assert!(!queue.contains(&id));
+            let index = id - queue.kernels;
+            if index == queue.spawn_order.len() {
+                queue.spawn_order.push(self.last_spawn);
+            } else {
+                queue.spawn_order[index] = self.last_spawn;
+            }
+        }
+        Some(self.last_spawn)
+    }
+
     // The live queues are authoritative while running. Keep the public
     // schedule, checkpoint and state-file representation as ordered sets.
     pub(super) fn capture(&self, state: &ProcessState) -> ProcessState {
@@ -80,12 +105,26 @@ impl Queues {
     }
 
     pub(super) fn restore(&mut self, state: &mut ProcessState) {
+        self.last_spawn = state
+            .activations
+            .iter()
+            .map(|a| a.control.spawn_order)
+            .max()
+            .unwrap_or(0);
         for (queue, saved) in [
             (&mut self.ready, &mut state.ready),
             (&mut self.observed, &mut state.observed),
             (&mut self.reactive, &mut state.reactive),
         ] {
             queue.clear();
+            queue.spawn_order.clear();
+            queue.spawn_order.extend(
+                state
+                    .activations
+                    .iter()
+                    .skip(queue.kernels)
+                    .map(|a| a.control.spawn_order),
+            );
             queue.extend(std::mem::take(saved));
         }
     }
@@ -93,17 +132,41 @@ impl Queues {
 
 /// Each occupied word has one bit in `blocks`. This bounds the bitmap at
 /// 4096 IDs (512 bytes) and makes selecting the least ID constant time.
-/// Larger IDs follow it in the same order, without expanding to the
-/// largest dynamic ID ever used.
+/// Higher kernel IDs retain their numeric order. Dynamic processes
+/// follow them by creation order, independent of the placement of
+/// recycled slots and the order in which wait probes woke them.
 #[derive(Default)]
 pub(super) struct ReadySet {
     blocks: u64,
     words: Vec<u64>,
     count: usize,
-    overflow: BTreeSet<usize>,
+    dense_end: usize,
+    kernels: usize,
+    spawn_order: Vec<u64>,
+    overflow: BTreeSet<(u64, usize)>,
 }
 
 impl ReadySet {
+    fn new(kernels: usize) -> Self {
+        Self {
+            dense_end: kernels.min(4096),
+            kernels,
+            ..Self::default()
+        }
+    }
+
+    fn key(&self, id: usize) -> (u64, usize) {
+        let order = if id < self.kernels {
+            0
+        } else {
+            self.spawn_order
+                .get(id - self.kernels)
+                .copied()
+                .unwrap_or(0)
+        };
+        (order, id)
+    }
+
     #[inline]
     pub(super) fn is_empty(&self) -> bool {
         self.count == 0
@@ -124,8 +187,8 @@ impl ReadySet {
     #[inline]
     pub(super) fn insert(&mut self, id: usize) -> bool {
         let slot = id / 64;
-        if slot >= 64 {
-            if !self.overflow.insert(id) {
+        if id >= self.dense_end {
+            if !self.overflow.insert(self.key(id)) {
                 return false;
             }
         } else {
@@ -152,8 +215,8 @@ impl ReadySet {
     #[inline]
     pub(super) fn contains(&self, id: &usize) -> bool {
         let slot = *id / 64;
-        if slot >= 64 {
-            return self.overflow.contains(id);
+        if *id >= self.dense_end {
+            return self.overflow.contains(&self.key(*id));
         }
         self.words
             .get(slot)
@@ -163,8 +226,8 @@ impl ReadySet {
     #[inline]
     pub(super) fn remove(&mut self, id: &usize) -> bool {
         let slot = *id / 64;
-        if slot >= 64 {
-            if !self.overflow.remove(id) {
+        if *id >= self.dense_end {
+            if !self.overflow.remove(&self.key(*id)) {
                 return false;
             }
         } else {
@@ -211,7 +274,7 @@ impl ReadySet {
     #[inline]
     pub(super) fn pop_first(&mut self) -> Option<usize> {
         let id = if self.blocks == 0 {
-            self.overflow.pop_first()?
+            self.overflow.pop_first()?.1
         } else {
             let slot = self.blocks.trailing_zeros() as usize;
             let word = &mut self.words[slot];
@@ -239,7 +302,7 @@ impl ReadySet {
         }
         bits(self.blocks)
             .flat_map(|slot| bits(self.words[slot]).map(move |bit| slot * 64 + bit))
-            .chain(self.overflow.iter().copied())
+            .chain(self.overflow.iter().map(|&(_, id)| id))
     }
 }
 
@@ -249,7 +312,7 @@ mod tests {
 
     #[test]
     fn ready_order_survives_wakes_during_a_drain() {
-        let mut queue = ReadySet::default();
+        let mut queue = ReadySet::new(usize::MAX);
         let mut reference = BTreeSet::new();
         let ids = [usize::MAX, 4096, 63, 64, 4095, 0, 65, 128, 8192, 63, 4097];
         for id in ids.into_iter().chain((0..4200).step_by(7).rev()) {
@@ -274,9 +337,36 @@ mod tests {
     }
 
     #[test]
+    fn ready_children_follow_birth_order_across_slot_reuse() {
+        for roots in [2, 4095, 4096, 4100] {
+            let mut queues = Queues::new(roots);
+            for id in [roots, roots + 1, roots + 2, roots] {
+                queues.spawn(id).unwrap();
+            }
+            for queue in [
+                &mut queues.ready,
+                &mut queues.observed,
+                &mut queues.reactive,
+            ] {
+                queue.extend([roots, roots + 2, 1, roots + 1, roots - 1, 1, roots]);
+                let mut expected = vec![1, roots - 1, roots + 1, roots + 2, roots];
+                expected.dedup();
+                assert!(queue.iter().eq(expected.iter().copied()));
+                assert!(queue.remove(&(roots + 2)));
+                assert!(!queue.contains(&(roots + 2)));
+                assert!(queue.insert(roots + 2));
+                for id in expected {
+                    assert_eq!(queue.pop_first(), Some(id));
+                }
+                assert!(queue.is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn checkpoint_replaces_all_three_regions() {
         let mut state = ProcessState::default();
-        let mut queues = Queues::default();
+        let mut queues = Queues::new(usize::MAX);
         queues.ready.extend([4096, 2, 64]);
         queues.observed.extend([4095, 65, 66]);
         queues.reactive.extend([8192, 0]);
@@ -294,7 +384,7 @@ mod tests {
 
     #[test]
     fn prefix_stops_before_a_ready_barrier_and_consumes_only_the_executed_bits() {
-        let mut ready = ReadySet::default();
+        let mut ready = ReadySet::new(usize::MAX);
         ready.extend([64, 66, 68, 69, 127, 128, 4096]);
         let first = ready.pop_first().unwrap();
         let mask = ready.prefix(first, !(1 << 5));

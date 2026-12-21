@@ -328,9 +328,9 @@ impl<B: SimBackend> SimulationState<B> {
             } else {
                 wait::WaitScan::default()
             },
+            queues: ready::Queues::new(model.processes.len()),
             model,
             process_state,
-            queues: ready::Queues::default(),
             group_masks,
             activation_children: Vec::new(),
             reusable_activations: BinaryHeap::new(),
