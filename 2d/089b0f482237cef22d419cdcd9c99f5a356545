@@ -1,0 +1,1 @@
+Exclude only shared force, release, assign and deassign control state from process writer checks. Retain overlap checks on the source variables.

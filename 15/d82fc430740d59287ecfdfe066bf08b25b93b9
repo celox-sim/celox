@@ -1,0 +1,1 @@
+Sample the full sized expression once before writing procedural assignment concatenations, including overlapping reads and four-state values.
