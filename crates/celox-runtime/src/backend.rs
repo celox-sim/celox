@@ -334,6 +334,14 @@ pub trait SimBackend {
         self.mark_settle_range(offset, bytes.len());
     }
 
+    /// The next immediate continuation of the same process can reuse its
+    /// live stack bytes. The guarantee covers backend changes at dispatch.
+    /// The runtime still saves before another process or probe can run.
+    #[doc(hidden)]
+    fn retains_call_stack(&self) -> bool {
+        false
+    }
+
     /// Append the first `len` bytes of the call stack to `into`: the frames
     /// of the calls a process suspended inside (see
     /// [`celox_design::ProcessSlots::call_top`]).

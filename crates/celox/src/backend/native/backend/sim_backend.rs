@@ -161,6 +161,10 @@ impl super::super::super::SimBackend for NativeBackend {
         self.call_func_timed(event.func)
     }
 
+    fn retains_call_stack(&self) -> bool {
+        true
+    }
+
     fn run_process(&mut self, index: usize) -> Result<(), SimulatorErrorCode> {
         let func = *self
             .compiled
