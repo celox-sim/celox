@@ -356,11 +356,10 @@ pub(super) struct ModuleTables {
 
 impl ModuleTables {
     /// The variables whose writes must be visible to an independent
-    /// event control or an activation's indexed event expression (9.4).
+    /// event control or an expression with automatic operands (9.4).
     pub(super) fn armed_inputs(module: &sv::ir::Module) -> HashSet<String> {
         let mut armed_inputs = HashSet::default();
         let mut callees = None;
-        let mut memories = None;
         let mut locals = None;
         for stmt in module
             .initial_processes()
@@ -372,38 +371,37 @@ impl ModuleTables {
         {
             stmt.walk(&mut |stmt| {
                 if let sv::ir::Stmt::WaitEvent(items) = stmt {
+                    // An event list can combine module signals with operands
+                    // in the current frame. A frame comparison samples the
+                    // whole list at each change, including the plain items.
+                    let mut reads = HashSet::default();
                     for item in items {
-                        if let Some(name) = super::ff::events::selected_variable(&item.expr)
-                            && memories
-                                .get_or_insert_with(|| {
+                        if !matches!(item.expr, sv::ir::Expr::Ident(_)) {
+                            expr_idents(&item.expr, &mut reads);
+                        }
+                    }
+                    if !reads.is_empty() {
+                        let locals = locals.get_or_insert_with(|| {
+                            module
+                                .locals()
+                                .iter()
+                                .map(|local| &local.name)
+                                .chain(
                                     module
-                                        .signals()
+                                        .subroutines()
                                         .iter()
-                                        .filter(|signal| {
-                                            !signal.r#type().unpacked_ranges().is_empty()
-                                        })
-                                        .map(|signal| signal.name())
-                                        .collect::<HashSet<_>>()
-                                })
-                                .contains(name)
-                        {
-                            let locals = locals.get_or_insert_with(|| {
-                                module
-                                    .locals()
-                                    .iter()
-                                    .map(|local| &local.name)
-                                    .chain(
-                                        module
-                                            .subroutines()
-                                            .iter()
-                                            .flat_map(|sub| &sub.automatic_locals),
-                                    )
-                                    .collect::<HashSet<_>>()
-                            });
-                            let mut names = HashSet::default();
-                            expr_idents(&item.expr, &mut names);
-                            if names.iter().any(|index| locals.contains(index)) {
-                                armed_inputs.insert(name.to_owned());
+                                        .flat_map(|sub| &sub.automatic_locals),
+                                )
+                                .collect::<HashSet<_>>()
+                        });
+                        if reads.iter().any(|name| locals.contains(name)) {
+                            let callees = callees.get_or_insert_with(|| Subroutines::of(module));
+                            for item in items {
+                                super::ff::collect_level_reads(
+                                    &item.expr,
+                                    &mut armed_inputs,
+                                    |name| callees.get(name).map(Arc::as_ref),
+                                );
                             }
                         }
                     }
@@ -439,6 +437,33 @@ impl ModuleTables {
                     }
                 }
             });
+        }
+        // A continuous assignment is sensitive to its source expression
+        // (IEEE 1800-2023 4.9.1). Follow its inputs back to the writers
+        // so an intermediate pulse reaches a sampled expression too.
+        if !armed_inputs.is_empty() && !module.assignments().is_empty() {
+            let mut drivers = HashMap::<&str, Vec<_>>::default();
+            for assign in module.assignments() {
+                drivers.entry(assign.lhs()).or_default().push(assign.rhs());
+            }
+            let mut pending: Vec<_> = armed_inputs.iter().cloned().collect();
+            while let Some(name) = pending.pop() {
+                let Some(expressions) = drivers.remove(name.as_str()) else {
+                    continue;
+                };
+                let callees = callees.get_or_insert_with(|| Subroutines::of(module));
+                let mut reads = HashSet::default();
+                for expr in expressions {
+                    super::ff::collect_level_reads(expr, &mut reads, |name| {
+                        callees.get(name).map(Arc::as_ref)
+                    });
+                }
+                for read in reads {
+                    if armed_inputs.insert(read.clone()) {
+                        pending.push(read);
+                    }
+                }
+            }
         }
         armed_inputs
     }

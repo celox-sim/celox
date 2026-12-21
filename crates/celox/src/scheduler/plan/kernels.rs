@@ -50,7 +50,7 @@ impl PlanBuilder<'_, '_> {
             .iter()
             .zip(&sir.processes)
             .enumerate()
-            .filter(|(_, (slots, unit))| returns_status(unit, slots.status, ProcessStatus::Yield))
+            .filter(|(_, (slots, unit))| yielding_status(unit, slots.status))
             .map(|(index, _)| index)
             .collect();
         let service_processes: HashSet<usize> = model

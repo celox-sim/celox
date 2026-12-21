@@ -4506,6 +4506,67 @@ endmodule
 }
 
 #[test]
+fn an_indexed_event_samples_its_gate_before_the_next_statement() {
+    let source = r#"`timescale 1ns/1ns
+module Top(output int observed);
+    bit [1:0] bus;
+    bit en;
+    int index = 0;
+    task automatic watch(int i);
+        @(posedge bus[i] iff en);
+        observed = $time;
+    endtask
+    initial watch(index);
+    initial begin
+        #5; bus[0] = 1; en = 1;
+        #5; bus[0] = 0;
+        #5; bus[0] = 1; en = 0;
+    end
+endmodule"#;
+    for four in [false, true] {
+        for backend in backends() {
+            let observed = simulate(source, four, false, backend, 20, &["observed"]).unwrap();
+            assert_eq!(observed, [value(15)], "{backend} four={four}");
+        }
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        {
+            let mut sim =
+                Simulation::from_sv_sources(vec![(source, Path::new("publish.sv"))], "Top")
+                    .four_state(four)
+                    .build_native()
+                    .unwrap();
+            sim.run_until(20).unwrap();
+            assert!(sim.scheduler_stats().compiled_slots > 0);
+        }
+    }
+}
+
+#[test]
+fn forked_event_probes_read_shared_scalars_and_local_masks() {
+    let source = r#"`timescale 1ns/1ns
+module Top(output int rises, falls);
+    bit flag;
+    task automatic watch(input bit mask, ref int seen);
+        repeat (3) begin
+            @(posedge (flag ^ mask));
+            seen++;
+        end
+    endtask
+    initial fork
+        watch(0, rises);
+        watch(1, falls);
+    join
+    initial repeat (3) begin #5; flag = 1; flag = 0; end
+endmodule"#;
+    for four in [false, true] {
+        for backend in backends() {
+            let result = simulate(source, four, false, backend, 20, &["rises", "falls"]).unwrap();
+            assert_eq!(result, [value(3), value(3)], "{backend} four={four}");
+        }
+    }
+}
+
+#[test]
 fn iff_gates_of_unit_waits_hold_at_the_occurrence() {
     // An occurrence of `posedge bus[i] iff ...` counts only if the gate holds
     // when it happens (IEEE 1800-2023 9.4.2.3), which a comparison at the
@@ -4541,10 +4602,20 @@ endmodule
 "#;
     let names = ["a", "b", "c"];
     same_as_inlined(source, 1, 30, &names);
-    assert_eq!(
-        simulate(source, false, true, "interpreter", 30, &names),
-        Ok(vec![value(5), value(5), value(0)])
-    );
+    // Order the writes in one process to make the expected time
+    // independent of the order of the two initial blocks above.
+    let source = source.replace("initial #5 en = 1;", "");
+    for (writes, expected) in [
+        ("en = 1; bus[0] = 1; en = 0;", 5),
+        ("bus[0] = 1; en = 1;", 15),
+    ] {
+        let ordered = source.replacen("#5 bus[0] = 1;", &format!("#5; {writes}"), 1);
+        same_as_inlined(&ordered, 1, 30, &names);
+        assert_eq!(
+            simulate(&ordered, false, true, "interpreter", 30, &names),
+            Ok(vec![value(expected), value(5), value(0)])
+        );
+    }
 }
 
 #[test]

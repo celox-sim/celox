@@ -235,7 +235,15 @@ impl Plan<'_> {
             .outlined
             .as_ref()
             .is_some_and(|outlines| outlines.inline_budget.is_some());
-        if !callees {
+        // A publication jumps to the scheduler's shared settle block.
+        // Its continuation belongs to that unit's control-flow graph.
+        if !callees
+            || returns_status(
+                &cx.program.sir.processes[index],
+                process.status,
+                ProcessStatus::PublishOutput,
+            )
+        {
             return None;
         }
         let inlined = g.inlined_instructions;
@@ -464,6 +472,8 @@ impl Plan<'_> {
         // Preserve the phase guard in the shared scan for assertions, and
         // keep the full scan when a host request or call can write outside
         // the unit's explicit stores.
+        let publishes =
+            service && returns_status(unit, process.status, ProcessStatus::PublishOutput);
         let full_scan = instructions(unit).any(makes_extern_calls)
             || service
                 && (cx.assertions
@@ -472,8 +482,15 @@ impl Plan<'_> {
                     }));
         if service {
             let host = g.equals(status, code(ProcessStatus::HostRequest));
-            let yielded = yielding_status(&program.sir.processes[index], process.status)
-                .then(|| g.equals(status, code(ProcessStatus::Yield)));
+            let yielded = yielding_status(unit, process.status).then(|| {
+                let checkpoint = g.equals(status, code(ProcessStatus::Yield));
+                if publishes {
+                    let publish = g.equals(status, code(ProcessStatus::PublishOutput));
+                    g.binary(1, checkpoint, BinaryOp::Or, publish)
+                } else {
+                    checkpoint
+                }
+            });
             let mut service =
                 yielded.map_or(host, |yielded| g.binary(1, host, BinaryOp::Or, yielded));
             let nba = self
@@ -573,6 +590,28 @@ impl Plan<'_> {
                 false_block: (internal_exit, Vec::new()),
             });
             g.b.switch_to_block(resume);
+            // A write to an event expression's input must reach its
+            // combinational proxy before the next statement can undo it.
+            // Return through the same wait scan as a host continuation.
+            if publishes && !cx.checks.is_empty() {
+                let status = g.load(process.status, celox_design::PROCESS_STATUS_WIDTH);
+                let publish = g.equals(status, code(ProcessStatus::PublishOutput));
+                let settle = g.b.new_block();
+                let check = g.b.new_block();
+                g.b.seal_block(SIRTerminator::Branch {
+                    cond: publish,
+                    true_block: (settle, Vec::new()),
+                    false_block: (check, Vec::new()),
+                });
+                g.b.switch_to_block(settle);
+                let settled = g.b.new_block();
+                g.settle_then("process output: before event checks", settled);
+                g.b.switch_to_block(settled);
+                g.check_slot_waits(cx.checks, true);
+                let resumed = g.constant(0, 64);
+                g.b.seal_block(SIRTerminator::Jump(enter, vec![resumed]));
+                g.b.switch_to_block(check);
+            }
             // The reference observes the writes on either side of a host
             // request before continuing the same process. A direct call
             // keeps that boundary without leaving the native scheduler.

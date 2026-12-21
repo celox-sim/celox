@@ -330,7 +330,7 @@ const DEFERRED_ACTIVE_BIT: usize = 40;
 
 const ACTIVE_COMMIT: &str = "the process drives or waits for a clock whose domain commits blocking results in the active region";
 
-const DELAY_STATUSES: [ProcessStatus; 7] = [
+const DELAY_STATUSES: [ProcessStatus; 8] = [
     ProcessStatus::Nba,
     ProcessStatus::Delay,
     ProcessStatus::InactiveDelay,
@@ -338,9 +338,10 @@ const DELAY_STATUSES: [ProcessStatus; 7] = [
     ProcessStatus::Finish,
     ProcessStatus::HostRequest,
     ProcessStatus::Yield,
+    ProcessStatus::PublishOutput,
 ];
 
-const WAIT_STATUSES: [ProcessStatus; 10] = [
+const WAIT_STATUSES: [ProcessStatus; 11] = [
     ProcessStatus::Wait,
     ProcessStatus::Pending,
     ProcessStatus::AssertionObserved,
@@ -351,10 +352,11 @@ const WAIT_STATUSES: [ProcessStatus; 10] = [
     ProcessStatus::Finish,
     ProcessStatus::HostRequest,
     ProcessStatus::Yield,
+    ProcessStatus::PublishOutput,
 ];
 
 /// The statuses of a kernel that both waits and delays.
-const MIXED_STATUSES: [ProcessStatus; 12] = [
+const MIXED_STATUSES: [ProcessStatus; 13] = [
     ProcessStatus::Wait,
     ProcessStatus::Pending,
     ProcessStatus::AssertionObserved,
@@ -367,6 +369,7 @@ const MIXED_STATUSES: [ProcessStatus; 12] = [
     ProcessStatus::Finish,
     ProcessStatus::HostRequest,
     ProcessStatus::Yield,
+    ProcessStatus::PublishOutput,
 ];
 
 /// Whether an activation must share its scratch or locals with any
@@ -407,7 +410,7 @@ pub(crate) fn enable_native_services(program: &mut LaidOutProgram) {
             .processes
             .iter()
             .zip(&program.sir.processes)
-            .any(|(slots, unit)| returns_status(unit, slots.status, ProcessStatus::Yield));
+            .any(|(slots, unit)| yielding_status(unit, slots.status));
     if needs_service {
         require_native_services(program);
     }

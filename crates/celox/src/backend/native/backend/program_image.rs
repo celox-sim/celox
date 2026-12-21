@@ -570,6 +570,7 @@ impl NativeProgramImage {
         if self.runtime_schema.process_frames.len() != self.runtime_schema.processes.len() {
             return Err("process kernels and their activation frames disagree".into());
         }
+        let mut activation_slots = None;
         for (slots, frame) in self
             .runtime_schema
             .processes
@@ -600,13 +601,17 @@ impl NativeProgramImage {
                         .scratch
                         .iter()
                         .any(|slot| !frame.private.contains(slot))
-                    // An indexed probe may also observe a shared memory.
-                    // Its storage stays outside the activation image.
+                    // A probe can mix a local with shared scalars or
+                    // memories. Shared operands must exist independently
+                    // of every activation, including another kernel's.
                     || probe.inputs.iter().any(|slot| {
                         !frame.locals.contains(slot)
-                            && (frame.private.contains(slot)
-                                || self.design.state_objects.get(slot)
-                                    .is_none_or(|variable| variable.array_dims.is_empty()))
+                            && (!self.design.state_objects.contains_key(slot)
+                                || activation_slots.get_or_insert_with(|| {
+                                    self.runtime_schema.process_frames.iter().flatten()
+                                      .flat_map(|frame| frame.private.iter().chain(&frame.locals))
+                                      .copied().collect::<HashSet<_>>()
+                                }).contains(slot))
                     })
                     || probe.inputs.iter().collect::<HashSet<_>>().len() != probe.inputs.len()
                 {
