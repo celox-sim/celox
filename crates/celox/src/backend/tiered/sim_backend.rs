@@ -314,6 +314,16 @@ impl SimBackend for TieredBackend {
         matches!(&self.phase, Phase::Interpreting(Some(i)) if i.process_rearms_after_initial_delay(index))
     }
 
+    fn event_probe_has_explicit_access(&self, kernel: usize, resume: u32) -> bool {
+        // Ordinary promotion and upgrades can change the dispatch inside
+        // run_process. A staged plan can only switch between time slots.
+        if matches!(self.promotion, Promotion::Pending(_)) || self.upgrade_receiver.is_some() {
+            return false;
+        }
+        matches!(&self.phase, Phase::Interpreting(Some(interp))
+            if interp.event_probe_has_explicit_access(kernel, resume))
+    }
+
     fn process_active_writes(&self, index: usize) -> Option<Vec<SignalRef>> {
         match &self.phase {
             Phase::Interpreting(Some(interp)) => interp.process_active_writes(index),

@@ -4117,6 +4117,18 @@ impl Program {
             .is_some()
     }
 
+    pub(super) fn explicit_probe(&self, index: usize, resume: u32) -> bool {
+        let Some(kernel) = self.kernels.get(index) else {
+            return false;
+        };
+        let action = kernel
+            .continuations
+            .get(resume as usize)
+            .and_then(|pc| pc.checked_sub(1))
+            .and_then(|pc| kernel.process.actions.get(pc));
+        matches!(action, Some(Action::Probe(_, expr)) if comb_cache::explicit_probe(expr))
+    }
+
     pub(super) fn active_writes(&self, index: usize) -> Option<Vec<SignalRef>> {
         // The scheduler also needs to cover the effects of host requests
         // and local allocation before the process resumes.
