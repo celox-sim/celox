@@ -2032,6 +2032,47 @@ mod tests {
         }
     }
 
+    #[test]
+    fn disabled_blocks_share_a_generation_across_suspended_callers() {
+        let source = r#"
+            `timescale 1fs/1fs
+            module Top(output int a,b,c);
+                task automatic leaf(input int key, output int seen);
+                    seen = 0;
+                    begin : work
+                        #11;
+                        seen = key;
+                        disable work;
+                        seen = 99;
+                    end
+                endtask
+                task automatic caller(input int depth);
+                    if (depth > 0) begin caller(depth-1); #1; end
+                    else leaf(11,a);
+                endtask
+                int n = 2;
+                initial caller(n);
+                initial #1 leaf(12,b);
+                initial #13 leaf(13,c);
+            endmodule"#;
+        for four in [false, true] {
+            for boundary in [0, 2, 10, 11, 14] {
+                let mut sim = run(source, four);
+                sim.run_until(boundary).unwrap();
+                compile(&mut sim);
+                adopt(&mut sim);
+                sim.run_until(25).unwrap();
+                for (name, expected) in [("a", 11u8), ("b", 0), ("c", 13)] {
+                    assert_eq!(
+                        sim.get(sim.signal(name)),
+                        expected.into(),
+                        "{name} four={four} at {boundary}"
+                    );
+                }
+            }
+        }
+    }
+
     fn restore_wait(sim: &mut Run) {
         let bytes = sim.checkpoint().unwrap().to_bytes().unwrap();
         // SAFETY: these are the unmodified bytes from this simulation.
