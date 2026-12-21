@@ -517,7 +517,9 @@ pub(super) fn observed_drives(
                         .into(),
                 )
             };
-            if let Some((enable, data)) = net_resolution::mos_inputs(process).next() {
+            if let Some(delayed) = net_resolution::delayed_gate_range(process) {
+                terms.push(delayed);
+            } else if let Some((enable, data)) = net_resolution::mos_inputs(process).next() {
                 let range = strength_format::mos_range(pm, data)
                     .map(Into::into)
                     .unwrap_or_else(|| {
