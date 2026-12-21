@@ -1593,27 +1593,29 @@ pub(super) fn collect_foreign_writes(
     let mut deferred = HashSet::default();
     let mut repeatedly = HashSet::default();
     let mut always_ff = HashSet::default();
+    let mut combinational = HashSet::default();
     let mut exclusive = HashSet::default();
     for process in module.initial_processes() {
-        // An `always_ff` that runs as a process is still one (IEEE
-        // 1800-2023 9.2.2.4): its variables are those of an `always_ff`.
-        let ordinary = process
-            .site()
-            .is_none_or(|site| site.construct != "always_ff");
+        // Specialized always procedures retain their single-writer
+        // restrictions even when lowered as processes (9.2.2).
         let written = if !process.repeats() {
             if module.is_program() || !immediate_initializer(process) {
                 &mut deferred
             } else {
                 &mut once
             }
-        } else if ordinary {
-            &mut repeatedly
-        } else {
+        } else if super::scheduled_comb(process) {
+            &mut combinational
+        } else if process
+            .site()
+            .is_some_and(|site| site.construct == "always_ff")
+        {
             &mut always_ff
+        } else {
+            &mut repeatedly
         };
         super::procedural::written_names_with_calls(module, process.body(), written);
     }
-    let mut combinational = HashSet::default();
     for process in module.comb_processes() {
         super::procedural::written_names_with_calls(module, process.body(), &mut combinational);
     }

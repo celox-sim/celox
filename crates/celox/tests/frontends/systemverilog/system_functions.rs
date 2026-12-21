@@ -1756,7 +1756,7 @@ fn package_warnings_survive_a_failing_module() {
           localparam int Q = g();
         endpackage
         module Top(output int y);
-          always_comb y <= P::Q;
+          always_comb #1 y = P::Q;
         endmodule
     "#;
     let Err(error) = Simulator::from_sv_sources(vec![(source, Path::new("package.sv"))], "Top")
@@ -3377,7 +3377,7 @@ fn exit_warnings_survive_analyzer_errors() {
         r#"module Top(output int y);
             function automatic int f(); $exit; return 2; endfunction
             localparam int N = f();
-            always_comb y <= N;
+            always_comb #1 y = N;
         endmodule"#,
         r#"package P;
             function automatic int f(); $exit; return 2; endfunction

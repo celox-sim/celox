@@ -149,7 +149,12 @@ pub(super) fn comb_processes_from_scope(
             process.creation_order = creation_order;
             let tokens = syntax_tree.declarations().body_item(item.id).tokens;
             process.site = procedural::source_span(tokens, syntax_tree);
-            process.process_site = procedural::process_site("always", tokens, syntax_tree);
+            let construct = match process.kind {
+                CombProcessKind::AlwaysComb => "always_comb",
+                CombProcessKind::AlwaysLatch => "always_latch",
+                _ => "always",
+            };
+            process.process_site = procedural::process_site(construct, tokens, syntax_tree);
             if let Some(delay) = &mut process.delay {
                 delay.qualify(item);
             }

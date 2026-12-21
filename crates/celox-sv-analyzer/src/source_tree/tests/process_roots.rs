@@ -171,9 +171,16 @@ fn native_selected_process_graph_owns_nonblocking_and_event_qualifiers() {
     assert!(
         error
             .to_string()
-            .contains("nonblocking assignment inside always_comb"),
+            .contains("native assignment operator mode disagrees"),
         "{error}"
     );
+    let tree = parsed("always_comb y<=a;");
+    let source = Source::from_syntax(&tree).unwrap();
+    let module = &source.modules()[0];
+    assert!(module.comb_processes().is_empty());
+    assert!(module.initial_processes().iter().any(|process| matches!(process.body(),
+        [Stmt::DeferActive, Stmt::Loop { body, .. }] if matches!(body.as_slice(),
+            [Stmt::Assign { nonblocking: true, .. }, Stmt::WaitImplicit { always_comb: true, .. }]))));
     let mut tree = parsed("always_comb begin y<=a;y=2;end");
     tree.declarations.procedures[0].body = selected_body(&tree);
     let source = Source::from_syntax(&tree).unwrap();
@@ -205,8 +212,8 @@ fn native_direct_nested_unit_restrictions_are_preserved_for_selected_parent() {
     for (process, expected) in [
         ("final #1;", "timing control in a final procedure"),
         (
-            "always_comb begin int y;y<=1;end",
-            "nonblocking assignment inside always_comb",
+            "always_comb begin int y;@(y)y=1;end",
+            "event control in an always_comb or always_ff body",
         ),
     ] {
         let tree = parse_source(
@@ -226,8 +233,8 @@ fn unconverted_checker_processes_retain_existing_restriction_diagnostics() {
     for (process, expected) in [
         ("final #1;", "timing control in a final procedure"),
         (
-            "always_comb begin int y;y<=1;end",
-            "nonblocking assignment inside always_comb",
+            "always_comb begin int y;@(y)y=1;end",
+            "event control in an always_comb or always_ff body",
         ),
     ] {
         let tree = parse_source(
@@ -288,11 +295,11 @@ fn captured_checker_headers_preserve_compiler_directives_and_following_items() {
 }
 
 #[test]
-fn opaque_checker_process_payloads_retain_nonblocking_and_event_restrictions() {
+fn opaque_checker_process_payloads_retain_event_restrictions() {
     for (process, expected) in [
         (
-            "always_comb randsequence(main) main:{x<=1;};endsequence",
-            "nonblocking assignment inside always_comb",
+            "always_comb randsequence(main) main:{@(x)x=1;};endsequence",
+            "event control in an always_comb or always_ff body",
         ),
         (
             "always_ff @(posedge clk) x<=@(posedge clk iff a)1;",

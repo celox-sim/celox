@@ -28,6 +28,34 @@ pub(super) fn always_kind(
     use celox_sv_syntax::{
         EventControl, ProcedureKind, StatementKind, TimingControlKind, TimingEdge,
     };
+    // Procedural drivers outlive the activation which installed them.
+    // Lower their statements in a process so subsequent updates still
+    // observe assign/deassign and force/release (10.6).
+    if matches!(
+        procedure.kind,
+        ProcedureKind::AlwaysComb | ProcedureKind::AlwaysLatch | ProcedureKind::AlwaysFf
+    ) && procedure.authored_statements.iter().any(|id| {
+        matches!(
+            native.statement(*id).kind,
+            StatementKind::ProceduralAssign(_)
+                | StatementKind::ProceduralDeassign(_)
+                | StatementKind::ProceduralForce(_)
+                | StatementKind::ProceduralRelease(_)
+        )
+    }) {
+        if procedure.kind != ProcedureKind::AlwaysFf {
+            return Ok(AlwaysKind::Process);
+        }
+        if let StatementKind::Timing { control, .. } = native.statement(procedure.body).kind
+            && matches!(
+                native.timing_control(control).kind,
+                TimingControlKind::Event(EventControl::Items(_))
+            )
+            && !always_ff_body_suspends(procedure, native)
+        {
+            return Ok(AlwaysKind::Process);
+        }
+    }
     Ok(match procedure.kind {
         ProcedureKind::AlwaysComb | ProcedureKind::AlwaysLatch => AlwaysKind::Comb,
         // The one event control of an `always_ff` need not name an edge
@@ -225,7 +253,7 @@ fn validate_procedure(
     native: &celox_sv_syntax::Declarations,
 ) -> Converted<()> {
     use celox_sv_syntax::{ProcedureKind, StatementKind, TimingControlKind};
-    let kind = match procedure.kind {
+    match procedure.kind {
         ProcedureKind::Initial => return Ok(()),
         ProcedureKind::Final => return validate_final(procedure.body, native),
         _ => always_kind(procedure, native)?,
@@ -234,20 +262,14 @@ fn validate_procedure(
     while let Some(id) = pending.pop() {
         let statement = native.statement(id);
         match &statement.kind {
-            // A plain `always @*` that calls a timed task runs as a process,
-            // which may assign nonblocking; timed task classification
-            // rejects the assignment in one that stays combinational.
-            StatementKind::Assignment {
-                nonblocking: true, ..
-            } if kind == AlwaysKind::Comb && procedure.kind == ProcedureKind::AlwaysComb => {
-                return Err(unsupported("nonblocking assignment inside always_comb"));
-            }
             StatementKind::Timing { control, .. }
             | StatementKind::Assignment {
                 timing_control: Some(control),
                 ..
-            } if procedure.kind == ProcedureKind::AlwaysFf
-                && id != procedure.body
+            } if (matches!(
+                procedure.kind,
+                ProcedureKind::AlwaysComb | ProcedureKind::AlwaysLatch
+            ) || procedure.kind == ProcedureKind::AlwaysFf && id != procedure.body)
                 && matches!(
                     native.timing_control(*control).kind,
                     TimingControlKind::Event(_)
@@ -2650,7 +2672,8 @@ mod traversal_tests {
                 true,
             ),
             ("logic visible; always_latch visible <= 1;", true),
-            ("logic visible; always_comb visible <= 1;", false),
+            ("logic visible; always_comb visible <= 1;", true),
+            ("logic visible; always_comb @(visible) visible = 1;", false),
             (
                 "logic visible; if (1) begin : active always_latch visible <= 1; end",
                 true,
@@ -2673,9 +2696,10 @@ mod traversal_tests {
             if accepted {
                 result.unwrap();
             } else {
-                assert!(
-                    matches!(result, Err(AnalyzerError::Unsupported(ref reason)) if reason == "nonblocking assignment inside always_comb")
-                );
+                assert!(matches!(
+                    result,
+                    Err(AnalyzerError::TimingControlOutsideProcess { .. })
+                ));
             }
         }
     }
