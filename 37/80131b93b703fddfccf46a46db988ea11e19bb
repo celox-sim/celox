@@ -1,0 +1,3 @@
+Carry the revised call bindings through native stack transfer and test suspended aliases (#6750).
+
+Check a borrowed automatic at the exact point a native frame replaces the suspended caller.
