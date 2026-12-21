@@ -1,1 +1,6 @@
-Slice instance array connections before tracing passive links and resolve intermediate supply drives before attenuation.
+Revision history for #6725:
+
+rev 2 (content) 2026-12-21 01:23 UTC — Slice instance array connections before tracing passive links and resolve intermediate supply drives before attenuation.
+rev 1 (initial) 2026-12-21 01:23 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6725,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"f7b8695c101375e1fc2849e76eb015f33d0bc565","timestamp_iso":"2026-12-21T01:23:33Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"f7b8695c101375e1fc2849e76eb015f33d0bc565","new_sha":"7edcf2552f4294835f1a1ec65bdcfdf89805de84","timestamp_iso":"2026-12-21T01:23:33Z","reason":"Slice instance array connections before tracing passive links and resolve intermediate supply drives before attenuation.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/f7b8695c101375e1fc2849e76eb015f33d0bc565...7edcf2552f4294835f1a1ec65bdcfdf89805de84"}]} -->
