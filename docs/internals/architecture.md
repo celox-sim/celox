@@ -36,6 +36,33 @@ not leak into optimization or code generation, and target-specific IR does not
 leak back into SIR. See [Compiler Components](./compiler-crate-architecture.md)
 for the crate and artifact boundaries.
 
+## Tiered execution in the CLI
+
+On x86-64 and AArch64, `celox run` uses `--backend tiered --jit auto` by
+default. An eligible single-threaded Veryl or timed SystemVerilog testbench
+starts directly from the bound frontend plan. A short test can finish before
+any compilation is needed. During a longer run, hot entries can execute
+generated code while a worker builds the native scheduler and the design.
+
+The direct interpreter skips SLT and SIR. The background compiler uses both.
+It consumes the original instance and declaration IDs, so sibling instances
+and generated scopes keep their identities across layouts. Live processes
+resume using the IDs of their suspension points. The worker prepares the
+mapping before it needs access to the running simulation.
+
+At a completed time slot, the runtime copies live state and restores the
+scheduler's pending work. The native layout can give a register and a wire
+driven by it the same physical location. Both retain a signal binding, but
+only the register supplies its value. The runtime recomputes combinational
+values, reestablishes the event baseline and continues at the same time.
+It preserves the open waveform and host resources.
+
+In `--report`, check `CELOX_SCHEDULER_JIT` for timed SystemVerilog or
+`CELOX_TIERED_STATS` and `CELOX_TIERED_TIMELINE` for Veryl. A count of
+compiled hotspot calls alone cannot tell you whether the design has
+switched to native execution. See the [CLI guide](../guide/cocotb.md) for explicit execution
+modes and options that select compilation up front.
+
 ## Direct interpretation
 
 `SimulatorBuilder::build_interpreter` and the timed simulation builder
@@ -67,8 +94,12 @@ interpreter folds a leading sequence of constant assignments into the
 initial memory image. Once an initializer needs runtime evaluation, later
 stores stay in order so they cannot change what that initializer reads.
 
-A direct function call evaluates arguments in source order, including
-named arguments. It saves automatic locals before binding the formals.
+A direct call captures the caller's inputs and reference targets before
+rebinding the callee's arguments. In recursive calls, the caller keeps
+its partially evaluated inputs in its own activation. For calls with
+captured references, the shared direct body and native code both capture
+the reference addresses before evaluating input values. SystemVerilog
+leaves argument evaluation order unspecified (IEEE 1800-2023 §13.5).
 Static locals keep their values across calls. On return, the interpreter
 captures the result and output arguments, restores the locals and copies
 the outputs to the caller. A wait on a function observes the signals read by
@@ -136,13 +167,43 @@ to terminate the right processes on `$exit`. A deferred assertion captures
 its arguments when issued. Each child owns its pending reports, so a wait
 that resumes in one child leaves its siblings' reports alone.
 
-The direct plan must cover the whole design. If binding or scheduling cannot
-represent it, the builder still compiles it for the SIR interpreter. Examples
-include non-tail-recursive tasks, bidirectional ports and mixed-language
-designs. Builds that request SIR diagnostics or transformations require
-the scheduled path as well. Tiered execution uses the SIR program for
-migration to native code. Check `sim.backend_ref().is_direct()` on an
-interpreter simulator, or set `RUST_LOG=celox::interpreter=debug` when using the CLI.
+A direct build either binds the whole design or reports the binding error.
+The builder selects compiler-backed modes such as mixed-language linking
+and scheduled IR diagnostics before it starts lowering. Check
+`sim.backend_ref().is_direct()` in Rust or look for
+`interpreter plan direct=true` with `RUST_LOG=celox::interpreter=debug`
+in the CLI.
+
+### Switching during a suspended call
+
+Consider a recursive task that passes an automatic local by reference and
+then waits on a timer. Each invocation owns a distinct cell for the same
+declaration. The return point identifies the call site. The direct runtime
+keeps the caller's previous bindings in the suspended activation so a
+nested call can update the original cell.
+
+At a time-slot boundary, the runner follows the call chain from the
+innermost frame outwards. It uses declaration and call-site IDs to fill
+the corresponding native frames. Forked children that share a cell receive
+the same heap handle. This preserves writes made by a sibling during a wait.
+When sibling processes become runnable together, the runtime uses their
+creation order even if it recycles a process slot.
+
+For example, in `@(posedge bus[i] iff enabled)` the waiting task can hold
+a private index while other processes drive the bus and the gate. Each
+invocation keeps its own previous value of `bus[i]`. The simulator tests
+`enabled` when the edge occurs, before the task continues. Changing
+`enabled` alone cannot satisfy this wait.
+
+For SystemVerilog on x86-64, the promoted scheduler can compile individual
+functions on demand. A caller waits for machine code on the first call
+if the function is still compiling. Subsequent calls reuse that code.
+Dynamic UVM processes can continue to use the runtime event loop after
+the switch. In that case `status=Promoted` and `compiled_slots=0` can both
+appear in the same report. The first describes the transfer to native
+code. The second counts time slots the compiled scheduler ran by itself. See the [CLI report fields](../guide/cocotb.md#select-execution-and-collect-measurements).
+
+### Checking direct plans
 
 Run `python3 scripts/check-interpreter-plans.py` to check the interpreter
 cases selected by `crates/celox/vtest.toml`. Add `--all-sv` to include the

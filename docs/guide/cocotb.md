@@ -125,8 +125,13 @@ celox run tb.sv --top tb --coverage-report coverage.json
 
 ## Select execution and collect measurements
 
-`celox run` accepts `--threads N` (1–64, default 1) and `--four-state` for both
-languages. Use `--backend native|tiered|interpreter|cranelift|wasm` to select a backend.
+For both languages, `--threads N` sets the number of simulation lanes
+(1–64, default 1). Compilation can use multiple cores even with a single
+simulation lane. Celox chooses the compiler parallelism from the CPUs
+available to the process. Use `--compile-threads N` to cap it separately.
+
+Use `--four-state` to preserve X and Z. Choose a backend with
+`--backend native|tiered|interpreter|cranelift|wasm`.
 The default is `tiered`. Options that require native artifacts, such as
 `--compile-only`, native image I/O, `--build-cache-dir` and IR dumps, select
 `native` by default.
@@ -144,9 +149,15 @@ build up front.
 Use `--report` to check which code actually ran.
 
 - For timed SystemVerilog, look for `status=Promoted` in `CELOX_SCHEDULER_JIT`.
-  The `after_slots` field gives the point of transfer. The final
-  `CELOX_SCHEDULER` record counts compiled slots, including work before
-  the transfer.
+  The `after_slots` field counts time slots completed before the switch.
+  For example, a value of 128 means that native execution starts after
+  slot 128. A short test can finish before the switch with
+  `status=Pending`. For `status=Failed`, check `reason_json`.
+  The final `CELOX_SCHEDULER` record counts slots run by the compiled
+  scheduler loop in `compiled_slots`. That count can stay at zero after
+  promotion when the runtime dispatches dynamic UVM processes. For
+  examples of the checks on AXI transfers and UVM reports, see the
+  [upstream UVM suite](https://github.com/celox-sim/celox/tree/master/conformance/upstream-uvm).
 - For Veryl, look for `tier=compiled promotion=promoted` in
   `CELOX_TIERED_STATS`. The `promoted_tick` field in `CELOX_TIERED_TIMELINE`
   gives the tick at which the native scheduler took over.
@@ -165,6 +176,10 @@ celox run test/Top.sv --top Top --backend tiered --threads 4
 ```
 
 ### Signal checkpoints
+
+Celox 0.17.0 changes the layout of suspended tasks and event controls.
+Rebuild native images and create new checkpoints when upgrading from 0.16.1.
+To finish a saved run, use the original Celox build, sources and options.
 
 On Unix, `celox run` installs a `SIGUSR1` handler by default for SystemVerilog.
 After the `SIGUSR1 checkpoint ready` message, request a checkpoint with:
