@@ -1,7 +1,1 @@
-Revision history for #6729:
-
-rev 3 (rebase) 2026-12-21 01:48 UTC
-rev 2 (content) 2026-12-21 01:23 UTC — Allow delayed NBAs alongside procedural drivers, exclude scheduler control signals from writer checks and retain warning-location coverage with illegal delays.
-rev 1 (initial) 2026-12-21 01:23 UTC
-
-<!-- mergify-revision-data: {"schema_version":1,"pull_number":6729,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"0d9a94afddc685c2eb8458e1fbc3c591b0a5aa75","timestamp_iso":"2026-12-21T01:23:33Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"0d9a94afddc685c2eb8458e1fbc3c591b0a5aa75","new_sha":"3dc2d28cf503e85b08795afe874b4fcd1a5b5c40","timestamp_iso":"2026-12-21T01:23:33Z","reason":"Allow delayed NBAs alongside procedural drivers, exclude scheduler control signals from writer checks and retain warning-location coverage with illegal delays.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/0d9a94afddc685c2eb8458e1fbc3c591b0a5aa75...3dc2d28cf503e85b08795afe874b4fcd1a5b5c40"},{"number":3,"change_type":"rebase","old_sha":"3dc2d28cf503e85b08795afe874b4fcd1a5b5c40","new_sha":"60cc0e8136c67b824010a6a7279774d417e37fde","timestamp_iso":"2026-12-21T01:48:57Z","reason":"","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/3dc2d28cf503e85b08795afe874b4fcd1a5b5c40...60cc0e8136c67b824010a6a7279774d417e37fde"}]} -->
+Exclude only shared force, release, assign and deassign control state from process writer checks. Retain overlap checks on the source variables.
