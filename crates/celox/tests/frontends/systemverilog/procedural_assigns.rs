@@ -153,6 +153,90 @@ module top;
 endmodule"#;
 
 sv_backends! {
+    fn static_task_assigns_keep_formals_and_locals_after_return(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+                module top;
+                    int from_local, from_input, result;
+                    task static drive(input int n, input int mode, output int value);
+                        int held;
+                        held = 2*n;
+                        if (mode == 1) begin
+                            assign value = held;
+                            assign from_local = held;
+                            assign from_input = n;
+                        end else if (mode == 2) begin
+                            deassign value;
+                            deassign from_local;
+                            deassign from_input;
+                            value = 9;
+                        end
+                    endtask
+                    initial begin
+                        drive(3, 1, result);
+                        #1 $display("%0d %0d %0d", result, from_local, from_input);
+                        drive(5, 0, result);
+                        #1 $display("%0d %0d", from_local, from_input);
+                        drive(5, 2, result);
+                        from_local = 11;
+                        from_input = 12;
+                        #1 $display("%0d %0d %0d", result, from_local, from_input);
+                    end
+                endmodule"#;
+        }
+        @build simulation(source, true);
+        sim.run_until(4).unwrap();
+        assert_eq!(display_lines(&mut sim), ["6 6 3", "10 5", "9 11 12"]);
+    }
+    fn concatenated_assignments_keep_independent_variable_drivers(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+                module top;
+                    logic [2:0] a;
+                    logic [1:0] b;
+                    bit c;
+                    logic signed [3:0] d = -3;
+                    initial begin
+                        assign {a, {b, c}} = d;
+                        #1 $display("%b%b%b", a, b, c);
+                        deassign b;
+                        b = 2'b01;
+                        d = 4'bx0z1;
+                        #1 $display("%b%b%b", a, b, c);
+                        deassign {a, c};
+                        d = 0;
+                        #1 $display("%b%b%b", a, b, c);
+                    end
+                endmodule"#;
+        }
+        @build simulation(source, true);
+        sim.run_until(3).unwrap();
+        assert_eq!(display_lines(&mut sim), ["111101", "xxx011", "xxx011"]);
+    }
+
+    fn concatenated_procedural_assignment_samples_before_the_first_write(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+                module top;
+                    bit a, b;
+                    logic [1:0] x, y;
+                    initial begin
+                        assign {a, b} = {1'b1, a};
+                        deassign {a, b};
+                        $display("%b%b", a, b);
+                        x = 2'bxz;
+                        y = 2'b01;
+                        assign {x, y} = {y, x};
+                        deassign {x, y};
+                        $display("%b%b", x, y);
+                    end
+                endmodule"#;
+        }
+        @build simulation(source, true);
+        sim.run_until(1).unwrap();
+        assert_eq!(display_lines(&mut sim), ["10", "01xz"]);
+    }
+
     fn real_procedural_assignment(sim) {
         @setup {}
         @build simulation(REAL_ASSIGN, false);
@@ -244,6 +328,14 @@ fn rejected_procedural_continuous_assignments_name_their_reason() {
             "reads a variable of a procedural block",
         ),
         (
+            "logic v; task static t(); automatic logic a; assign v = a; endtask initial t();",
+            "reads a variable of a procedural block",
+        ),
+        (
+            "task static t(); automatic logic a; assign a = 1; endtask initial t();",
+            "to a variable of a procedural block",
+        ),
+        (
             "initial begin static logic v; assign v = 1'b1; end",
             "to a variable of a procedural block",
         ),
@@ -288,8 +380,8 @@ fn rejected_procedural_continuous_assignments_name_their_reason() {
             "procedural continuous assignment of an expression",
         ),
         (
-            "logic a, b; initial assign {a, b} = 2'b01;",
-            "to a concatenation",
+            "logic [1:0] a; logic b; initial assign {a[0], b} = 2'b01;",
+            "bit-select or part-select",
         ),
         // A `deassign` without an `assign` names a valid target too.
         ("wire w; initial deassign w;", "net `w`"),

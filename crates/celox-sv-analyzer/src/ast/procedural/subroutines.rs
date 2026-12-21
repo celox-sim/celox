@@ -1474,11 +1474,28 @@ pub(in crate::ast) fn lower_subroutine(
     // that overlap in time (IEEE 1800-2023 6.21, 13.3.1): another call may
     // write one between the declaration and a read, so each keeps its value.
     let mut suspends = false;
+    let mut driver_storage = HashSet::default();
+    let mut driver_targets = HashSet::default();
     if subroutine.is_task {
         for stmt in &subroutine.body {
             // Blocking scheduler operations, such as `semaphore.get()`, are
             // evaluated calls.
             stmt.walk(&mut |stmt| {
+                // A procedural driver continues reading and overriding the
+                // task's static storage after the call returns (10.6.1).
+                match stmt {
+                    Stmt::ProceduralAssign { lhs, rhs } => {
+                        driver_targets.insert(lhs.name().to_owned());
+                        driver_storage.insert(lhs.name().to_owned());
+                        procedural_assigns::reads(rhs, &mut |name| {
+                            driver_storage.insert(name.to_owned());
+                        });
+                    }
+                    Stmt::Deassign { lhs } => {
+                        driver_storage.insert(lhs.name().to_owned());
+                    }
+                    _ => {}
+                }
                 suspends |= events::blocks(stmt)
                     || matches!(
                         stmt,
@@ -1526,6 +1543,7 @@ pub(in crate::ast) fn lower_subroutine(
             .filter(|(name, _)| {
                 suspends
                     || referenced.contains(*name)
+                    || driver_storage.contains(*name)
                     || lifetimes::check_subroutine_statics(
                         tree,
                         builder.session,
@@ -1558,19 +1576,20 @@ pub(in crate::ast) fn lower_subroutine(
             &formals,
             // A static that a hierarchical name reaches keeps its value even
             // where the subroutine does not read it.
-            suspends || !referenced.is_empty(),
+            suspends || !referenced.is_empty() || !driver_storage.is_empty(),
         )?;
         if retain_result {
             kept.extend(subroutine.return_var.clone());
         }
         for param in &subroutine.params {
-            if param.direction == ParamDirection::Output
-                && !subroutine.automatic_locals.contains(&param.name)
-                && lifetimes::output_retains_value(
-                    &subroutine,
-                    &param.name,
-                    builder.state.subroutine_directions,
-                )
+            if !subroutine.automatic_locals.contains(&param.name)
+                && (driver_storage.contains(&param.name)
+                    || (param.direction == ParamDirection::Output
+                        && lifetimes::output_retains_value(
+                            &subroutine,
+                            &param.name,
+                            builder.state.subroutine_directions,
+                        )))
             {
                 kept.push(param.name.clone());
             }
@@ -1658,6 +1677,42 @@ pub(in crate::ast) fn lower_subroutine(
             builder.state.statics.push((name.clone(), ty.clone()));
         }
         subroutine.persistent_locals = kept;
+
+        // A procedural continuous assignment overrides copy-in too (10.6.1,
+        // 13.5.1). Pass the evaluated actual or default through a temporary
+        // so the write to the shared formal goes through the same guard as
+        // an ordinary assignment, for both inline and out-of-line calls.
+        if !builder.automatic && !driver_targets.is_empty() {
+            let mut copy_in = Vec::new();
+            let mut copy_out = Vec::new();
+            builder.push_scope();
+            for param in &mut subroutine.params {
+                if !param.direction.is_read() || !driver_targets.contains(&param.name) {
+                    continue;
+                }
+                let temp = builder.declare("%copy_in", formal_types[&param.name].clone());
+                subroutine.automatic_locals.push(temp.clone());
+                let storage = std::mem::replace(&mut param.name, temp.clone());
+                copy_in.push(Stmt::Assign {
+                    lhs: LValue::Ident(storage.clone()),
+                    rhs: Expr::Ident(temp.clone()),
+                    nonblocking: false,
+                });
+                if param.direction.is_written() {
+                    copy_out.push(Stmt::Assign {
+                        lhs: LValue::Ident(temp),
+                        rhs: Expr::Ident(storage),
+                        nonblocking: false,
+                    });
+                }
+            }
+            builder.pop_scope();
+            subroutine.body.splice(..0, copy_in);
+            if !copy_out.is_empty() {
+                before_returns(&mut subroutine.body, &copy_out, None);
+                subroutine.body.extend(copy_out);
+            }
+        }
     }
     Ok(subroutine)
 }
