@@ -1,0 +1,1 @@
+Stage addresses and inputs consistently on initial and recursive entry, in the native compiler's evaluation order (#6751).
