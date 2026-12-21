@@ -957,6 +957,43 @@ impl Module {
         &self.ports
     }
 
+    /// Coerce net ports used in the opposite direction by a continuous
+    /// driver of an input (IEEE 1800-2023 23.3.3.1). The instance must
+    /// still connect each such port to a net, as for an explicit inout.
+    pub fn coerce_driven_input_nets(&self) -> Option<Self> {
+        let inputs = self
+            .ports
+            .iter()
+            .filter(|p| p.is_net && p.direction == PortDirection::Input)
+            .map(Port::name)
+            .collect::<fxhash::FxHashSet<_>>();
+        if inputs.is_empty() {
+            return None;
+        }
+        let drivers = self
+            .comb_processes
+            .iter()
+            .filter(|p| p.kind == CombProcessKind::ContinuousAssign)
+            .flat_map(CombProcess::assignments)
+            .filter(|a| inputs.contains(a.lhs()))
+            .collect::<Vec<_>>();
+        if drivers.is_empty() {
+            return None;
+        }
+        let mut module = self.clone();
+        for port in module.ports.iter_mut().filter(|p| p.is_net) {
+            let reverse = match port.direction {
+                PortDirection::Input => drivers.iter().any(|a| a.lhs() == port.name()),
+                PortDirection::Output => drivers.iter().any(|a| a.rhs().reads(port.name())),
+                _ => false,
+            };
+            if reverse {
+                port.direction = PortDirection::Inout;
+            }
+        }
+        Some(module)
+    }
+
     pub fn signals(&self) -> &[Signal] {
         &self.signals
     }

@@ -433,6 +433,14 @@ fn lower_specialized(
     warnings: &mut Vec<crate::warning::PendingWarning>,
     report: &mut Option<Vec<String>>,
 ) -> Result<LoweredSvModule, sv::AnalyzerError> {
+    // Coercion applies to connections between nets, never to a host input.
+    let specialized = if !hierarchical.home
+        && let Some(coerced) = specialized.coerce_driven_input_nets()
+    {
+        std::borrow::Cow::Owned(coerced)
+    } else {
+        specialized
+    };
     // Each module may store or wait on a watched property.
     let own;
     let properties = if matches!(hierarchical.instances, Instances::Discovery) {

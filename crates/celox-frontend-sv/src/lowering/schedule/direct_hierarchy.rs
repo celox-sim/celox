@@ -367,6 +367,7 @@ impl Hierarchy<'_> {
                 keys,
                 false,
                 None,
+                || Some(HashSet::default()),
                 &HashMap::default(),
                 diagnostic,
                 identities.as_mut().map(|ids| {
@@ -616,6 +617,43 @@ impl Hierarchy<'_> {
             .find(|m| m.name() == key.name)
     }
 
+    // A lone local drive can meet other drivers on either side of an
+    // inout. Split its polarities before a two-state assignment loses Z.
+    fn inout_nets<'a>(
+        &self,
+        module: &'a sv::ir::Module,
+        children: &'a [LoweredSvInstance],
+    ) -> Option<HashSet<&'a str>> {
+        use sv::ir::PortDirection::Inout;
+
+        let mut names: HashSet<_> = module
+            .ports()
+            .iter()
+            .filter(|p| p.direction() == Inout)
+            .map(|p| p.name())
+            .collect();
+        for instance in children {
+            let source = self.source(&LoweredSvModuleKey::instance_key(instance))?;
+            // Match the effective directions used when lowering the child.
+            let coerced = source.coerce_driven_input_nets();
+            let child = coerced.as_ref().unwrap_or(source);
+            let ports: HashSet<_> = child
+                .ports()
+                .iter()
+                .filter(|p| p.direction() == Inout)
+                .map(|p| p.name())
+                .collect();
+            for connection in &instance.port_connections {
+                if ports.contains(connection.formal.as_str())
+                    && let Some(sv::ir::Expr::Ident(name)) = &connection.actual_expr
+                {
+                    names.insert(name.as_str());
+                }
+            }
+        }
+        Some(names)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn instance(
         &self,
@@ -658,6 +696,10 @@ impl Hierarchy<'_> {
         }
         let warnings = diagnostic.warnings.len();
         let module = self.source(key)?;
+        let coerced = (depth != 0)
+            .then(|| module.coerce_driven_input_nets())
+            .flatten();
+        let module = coerced.as_ref().unwrap_or(module);
         if depth == 0
             && module
                 .ports()
@@ -727,6 +769,7 @@ impl Hierarchy<'_> {
         } else {
             module
         };
+        let mut resized_nets = std::collections::BTreeMap::new();
         let mut plan = direct::lower_with(
             module,
             self.four_state,
@@ -746,6 +789,7 @@ impl Hierarchy<'_> {
             keys,
             dump_ports,
             resolved,
+            || self.inout_nets(module, children),
             &self.modules[&key.name].interface_member_paths,
             diagnostic,
             identities.map(|ids| ids.recording(id, nets.get(key).map_or(id, |(id, _)| *id))),
@@ -798,16 +842,24 @@ impl Hierarchy<'_> {
                         ctx.diagnostic,
                         identities.as_deref_mut(),
                     )?;
-                    connect(ctx, plan, child, source, &connections, instance, index).or_else(
-                        || {
-                            ctx.diagnostic.failure = Some(format!(
-                                "port connection on `{}.{}`",
-                                module.name(),
-                                instance.instance_name
-                            ));
-                            None
-                        },
-                    )?;
+                    connect(
+                        ctx,
+                        plan,
+                        child,
+                        source,
+                        &connections,
+                        instance,
+                        index,
+                        &mut resized_nets,
+                    )
+                    .or_else(|| {
+                        ctx.diagnostic.failure = Some(format!(
+                            "port connection on `{}.{}`",
+                            module.name(),
+                            instance.instance_name
+                        ));
+                        None
+                    })?;
                 }
                 Some(())
             },
@@ -818,6 +870,9 @@ impl Hierarchy<'_> {
             });
             None
         })?;
+        if !resized_nets.is_empty() {
+            join_inouts(&mut plan, resized_nets, self.four_state)?;
+        }
         let base = self.modules.get(&key.name)?;
         plan.scale = super::super::specialize::scope_time_scale(&base.packages, &base.name).ok()?;
         // Emit diagnostics for every instance, including repeated warnings.
@@ -835,6 +890,143 @@ impl Hierarchy<'_> {
     }
 }
 
+/// A driver which crosses the end of the connected range supplies both
+/// the actual and the private high bits. Evaluate its expression once.
+fn split_drive(plan: &mut Plan, value: Expr, low: usize, four_state: bool) -> Option<(Expr, Expr)> {
+    let width = value.width;
+    let source = if matches!(value.op, Op::Read(_) | Op::Const(..)) {
+        value
+    } else {
+        let slot = direct::stateful::slot(plan, "inout_drive", width, four_state)?;
+        plan.comb.push(Stmt::Assign(slot, value));
+        Expr {
+            width,
+            signed: false,
+            op: Op::Read(slot),
+        }
+    };
+    Some((
+        Expr {
+            width: low,
+            signed: false,
+            op: Op::Select(Box::new(source.clone()), 0),
+        },
+        Expr {
+            width: width - low,
+            signed: false,
+            op: Op::Select(Box::new(source), low),
+        },
+    ))
+}
+
+/// Move each formal's raw drives to the matching range of the actual
+/// (23.3.3). A wider formal resolves its unconnected bits locally.
+fn join_inouts(
+    plan: &mut Plan,
+    ports: std::collections::BTreeMap<usize, (usize, usize)>,
+    four_state: bool,
+) -> Option<()> {
+    let nets: HashMap<_, _> = ports
+        .values()
+        .map(|&(id, _)| (id, sv::ast::NetResolution::Wire))
+        .collect();
+    let mut private = HashMap::default();
+    for stmt in std::mem::take(&mut plan.comb) {
+        let (slot, start, value) = match stmt {
+            Stmt::Assign(id, value) if ports.contains_key(&id) => (id, 0, value),
+            Stmt::Store(id, pos, width, value)
+                if ports.contains_key(&id) || nets.contains_key(&id) =>
+            {
+                let Op::Const(offset, mask) = pos.op else {
+                    return None;
+                };
+                let offset = usize::try_from(&offset).ok()?;
+                if mask.bits() != 0
+                    || value.width != width
+                    || offset.checked_add(width)? > plan.variables[id].width
+                {
+                    return None;
+                }
+                (id, offset, value)
+            }
+            stmt => {
+                plan.comb.push(stmt);
+                continue;
+            }
+        };
+        let (target, base) = ports.get(&slot).copied().unwrap_or((slot, 0));
+        let width = plan.variables[target].width;
+        let (drives, inputs) = if let Op::Resolve(drives, inputs) = value.op {
+            (drives, inputs)
+        } else {
+            let strong = sv::ir::DriveStrength::STRONG;
+            (vec![(0, strong.zero, strong.one)], vec![value])
+        };
+        let mut shared = Vec::new();
+        let mut values = Vec::new();
+        for ((bit, zero, one), input) in drives.into_iter().zip(inputs) {
+            let offset = base + start + bit;
+            let overlap = width.saturating_sub(offset);
+            if input.width <= overlap {
+                shared.push((offset, zero, one));
+                values.push(input);
+                continue;
+            }
+            let high = if overlap == 0 {
+                input
+            } else {
+                let (low, high) = split_drive(plan, input, overlap, four_state)?;
+                shared.push((offset, zero, one));
+                values.push(low);
+                high
+            };
+            let (ranges, values) = private
+                .entry(slot)
+                .or_insert_with(|| (Vec::new(), Vec::new()));
+            ranges.push((offset.saturating_sub(width), zero, one));
+            values.push(high);
+        }
+        plan.comb.push(Stmt::Assign(
+            target,
+            Expr {
+                width,
+                signed: false,
+                op: Op::Resolve(shared, values),
+            },
+        ));
+    }
+    direct::join_references(plan, &nets, four_state)?;
+    for (id, (actual, offset)) in ports {
+        let width = plan.variables[id].width;
+        let connected = plan.variables[actual].width;
+        let bus = Expr {
+            width: connected,
+            signed: false,
+            op: Op::Read(actual),
+        };
+        let op = if width < connected {
+            Op::Select(Box::new(bus), offset)
+        } else {
+            let (drives, values) = private.remove(&id).unwrap_or_default();
+            let high = Expr {
+                width: width - connected,
+                signed: false,
+                op: Op::Resolve(drives, values),
+            };
+            Op::Concat(vec![high, bus])
+        };
+        plan.comb.push(Stmt::Assign(
+            id,
+            Expr {
+                width,
+                signed: false,
+                op,
+            },
+        ));
+    }
+    Some(())
+}
+
 fn connect(
     ctx: &mut direct::Context<'_>,
     parent: &mut Plan,
@@ -843,6 +1035,7 @@ fn connect(
     connections: &[LoweredSvPortConnection],
     instance: &LoweredSvInstance,
     element: usize,
+    resized_nets: &mut std::collections::BTreeMap<usize, (usize, usize)>,
 ) -> Option<()> {
     let first_child = child
         .instances
@@ -899,11 +1092,68 @@ fn connect(
                 {
                     let actual = ctx.lookup(name)?;
                     let net = &parent.variables[actual];
-                    if net.width != port.width
-                        || !net.array_dims.is_empty()
-                        || !port.array_dims.is_empty()
-                    {
+                    if !net.array_dims.is_empty() || !port.array_dims.is_empty() {
                         return None;
+                    }
+                    if net.width != port.width {
+                        // A distributed instance array selects its element
+                        // before ordinary inout sizing (23.3.3.5).
+                        let offset = if let Some((position, count)) = instance.array_element {
+                            if port.width.checked_mul(count)? != net.width {
+                                return None;
+                            }
+                            super::super::instances::element_lsb(
+                                &net.array_dims,
+                                &net.packed_ranges,
+                                position,
+                                count,
+                                port.width,
+                            )?
+                        } else {
+                            0
+                        };
+                        if parent.bindings.values().any(|v| *v == base + index) {
+                            return None;
+                        }
+                        let mut driven = false;
+                        for stmt in &child.comb {
+                            stmt.visit(&mut |_| {}, &mut |i| driven |= i == index);
+                        }
+                        if driven {
+                            ctx.target(name, direct::Driver::Continuous)?;
+                            if child.forces.iter().any(|force| force.target == index) {
+                                return None;
+                            }
+                            resized_nets.insert(base + index, (actual, offset));
+                            continue;
+                        }
+                        let (src, dst, from, to) = (actual, base + index, net.width, port.width);
+                        let value = Expr {
+                            width: from,
+                            signed: false,
+                            op: Op::Read(src),
+                        };
+                        let rhs = if from > to {
+                            Expr {
+                                width: to,
+                                signed: false,
+                                op: Op::Select(Box::new(value), offset),
+                            }
+                        } else {
+                            let mask = (BigUint::from(1u8) << (to - from)) - 1u8;
+                            let high = Expr {
+                                width: to - from,
+                                signed: false,
+                                op: Op::Const(BigUint::default(), mask),
+                            };
+                            Expr {
+                                width: to,
+                                signed: false,
+                                op: Op::Concat(vec![high, value]),
+                            }
+                        };
+                        direct::push_continuous(&mut parent.comb, Stmt::Assign(dst, rhs));
+                        continue;
                     }
                     parent.bindings.insert(base + index, actual);
                     continue;
