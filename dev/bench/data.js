@@ -539439,6 +539439,259 @@ window.BENCHMARK_DATA = {
           "xezimRelease": "0.11.7",
           "run": "https://github.com/celox-sim/celox/actions/runs/50798438629"
         }
+      },
+      {
+        "commit": {
+          "id": "51fb46fbff74b920497d88284a7561e29b339ef5",
+          "author": {
+            "name": "mergify[bot]",
+            "email": "37929162+mergify[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "email": "noreply@github.com"
+          },
+          "message": "chore(deps): update rust toolchain to eb3ba25 (#6774)",
+          "timestamp": "2026-12-21T12:08:09Z",
+          "url": "https://github.com/celox-sim/celox/commit/51fb46fbff74b920497d88284a7561e29b339ef5"
+        },
+        "date": 1797858282384,
+        "cpu": "AMD EPYC 9V74",
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "rtlmeter-celox-auto/rtlmeter_e906_hello_v1_x64_two-state_total",
+            "unit": "us",
+            "value": 11094454.72,
+            "extra": "{\"caseSpec\":{\"design\":\"XuanTie-E906\",\"test\":\"hello\",\"payload\":\"Hello Friend!\",\"expectedCycles\":9816,\"maxCycles\":32768},\"contract\":\"rtlmeter-cold-process-v2\",\"rtlmeter\":\"4fdd6c3fd154e9b99d3a9d713cf3f4977e284f94\",\"state\":\"two-state\",\"cycles\":9816,\"maxCycles\":32768,\"samples\":[11028084462,11094454720,11662541133],\"simSamples\":[9914208986,10006722976,10510999465],\"cyclesPerSec\":980.94,\"throughputKhz\":0.98,\"configuration\":{\"celox\":\"tiered auto JIT O2; threads=1; cold source-to-finish\",\"verilator\":\"--binary --timing --assert; -O3; C++ -O3; -j1; fresh Mdir\",\"xezim\":\"release default VM; persistent caches disabled; full four-state\"},\"versions\":{\"celox\":\"celox 0.16.1\",\"verilator\":\"Verilator 5.054 2026-11-01 rev vUNKNOWN-built20261221-bbb60a4\",\"xezim\":\"xezim version 0.11.7\\ngit unknown (unknown)\\ntag unknown\"},\"binarySha256\":{\"celox\":\"53655c9cbf4c5d4e8f7ba13a2b28e7caadf365fb2dc8703e6ddcefc5fa750321\",\"verilator\":\"d74a5f9cbe9665135fcdcfe2415894e26951d98eb5f01621c38955e6845003d9\",\"xezim\":\"1b687d8d71dc64d33baf4c02e82dade4131b07c770bab898847aca70a821541b\"},\"sourceSha256\":\"8eb96c9b8a96d56cb54a56792aca002258f1496e246a2afc5af44bc8262fde0c\",\"run\":\"https://github.com/celox-sim/celox/actions/runs/50798438629\"}"
+          },
+          {
+            "name": "rtlmeter-verilator/rtlmeter_e906_hello_v1_x64_two-state_total",
+            "unit": "us",
+            "value": 66644623.008,
+            "extra": "{\"caseSpec\":{\"design\":\"XuanTie-E906\",\"test\":\"hello\",\"payload\":\"Hello Friend!\",\"expectedCycles\":9816,\"maxCycles\":32768},\"contract\":\"rtlmeter-cold-process-v2\",\"rtlmeter\":\"4fdd6c3fd154e9b99d3a9d713cf3f4977e284f94\",\"state\":\"two-state\",\"cycles\":9817,\"maxCycles\":32768,\"samples\":[64258941306,66644623008,68530621070],\"simSamples\":[89455677,89596616,94675755],\"cyclesPerSec\":109568.87,\"throughputKhz\":109.57,\"configuration\":{\"celox\":\"tiered auto JIT O2; threads=1; cold source-to-finish\",\"verilator\":\"--binary --timing --assert; -O3; C++ -O3; -j1; fresh Mdir\",\"xezim\":\"release default VM; persistent caches disabled; full four-state\"},\"versions\":{\"celox\":\"celox 0.16.1\",\"verilator\":\"Verilator 5.054 2026-11-01 rev vUNKNOWN-built20261221-bbb60a4\",\"xezim\":\"xezim version 0.11.7\\ngit unknown (unknown)\\ntag unknown\"},\"binarySha256\":{\"celox\":\"53655c9cbf4c5d4e8f7ba13a2b28e7caadf365fb2dc8703e6ddcefc5fa750321\",\"verilator\":\"d74a5f9cbe9665135fcdcfe2415894e26951d98eb5f01621c38955e6845003d9\",\"xezim\":\"1b687d8d71dc64d33baf4c02e82dade4131b07c770bab898847aca70a821541b\"},\"sourceSha256\":\"8eb96c9b8a96d56cb54a56792aca002258f1496e246a2afc5af44bc8262fde0c\",\"run\":\"https://github.com/celox-sim/celox/actions/runs/50798438629\"}"
+          },
+          {
+            "name": "rtlmeter-celox-auto/rtlmeter_e906_hello_v1_x64_four-state_total",
+            "unit": "us",
+            "value": 2327606.093,
+            "extra": "{\"caseSpec\":{\"design\":\"XuanTie-E906\",\"test\":\"hello\",\"payload\":\"Hello Friend!\",\"expectedCycles\":9816,\"maxCycles\":32768},\"contract\":\"rtlmeter-cold-process-v2\",\"rtlmeter\":\"4fdd6c3fd154e9b99d3a9d713cf3f4977e284f94\",\"state\":\"four-state\",\"cycles\":9816,\"maxCycles\":32768,\"samples\":[2309112682,2327606093,2446211767],\"simSamples\":[1200146806,1200868793,1257891123],\"cyclesPerSec\":8174.08,\"throughputKhz\":8.17,\"configuration\":{\"celox\":\"tiered auto JIT O2; threads=1; cold source-to-finish\",\"verilator\":\"--binary --timing --assert; -O3; C++ -O3; -j1; fresh Mdir\",\"xezim\":\"release default VM; persistent caches disabled; full four-state\"},\"versions\":{\"celox\":\"celox 0.16.1\",\"verilator\":\"Verilator 5.054 2026-11-01 rev vUNKNOWN-built20261221-bbb60a4\",\"xezim\":\"xezim version 0.11.7\\ngit unknown (unknown)\\ntag unknown\"},\"binarySha256\":{\"celox\":\"53655c9cbf4c5d4e8f7ba13a2b28e7caadf365fb2dc8703e6ddcefc5fa750321\",\"verilator\":\"d74a5f9cbe9665135fcdcfe2415894e26951d98eb5f01621c38955e6845003d9\",\"xezim\":\"1b687d8d71dc64d33baf4c02e82dade4131b07c770bab898847aca70a821541b\"},\"sourceSha256\":\"8eb96c9b8a96d56cb54a56792aca002258f1496e246a2afc5af44bc8262fde0c\",\"run\":\"https://github.com/celox-sim/celox/actions/runs/50798438629\"}"
+          },
+          {
+            "name": "rtlmeter-xezim/rtlmeter_e906_hello_v1_x64_four-state_total",
+            "unit": "us",
+            "value": 2088379.122,
+            "extra": "{\"caseSpec\":{\"design\":\"XuanTie-E906\",\"test\":\"hello\",\"payload\":\"Hello Friend!\",\"expectedCycles\":9816,\"maxCycles\":32768},\"contract\":\"rtlmeter-cold-process-v2\",\"rtlmeter\":\"4fdd6c3fd154e9b99d3a9d713cf3f4977e284f94\",\"state\":\"four-state\",\"cycles\":9816,\"maxCycles\":32768,\"samples\":[2052838930,2088379122,2185962070],\"simSamples\":[2052838930,2088379122,2185962070],\"cyclesPerSec\":4700.3,\"throughputKhz\":4.7,\"configuration\":{\"celox\":\"tiered auto JIT O2; threads=1; cold source-to-finish\",\"verilator\":\"--binary --timing --assert; -O3; C++ -O3; -j1; fresh Mdir\",\"xezim\":\"release default VM; persistent caches disabled; full four-state\"},\"versions\":{\"celox\":\"celox 0.16.1\",\"verilator\":\"Verilator 5.054 2026-11-01 rev vUNKNOWN-built20261221-bbb60a4\",\"xezim\":\"xezim version 0.11.7\\ngit unknown (unknown)\\ntag unknown\"},\"binarySha256\":{\"celox\":\"53655c9cbf4c5d4e8f7ba13a2b28e7caadf365fb2dc8703e6ddcefc5fa750321\",\"verilator\":\"d74a5f9cbe9665135fcdcfe2415894e26951d98eb5f01621c38955e6845003d9\",\"xezim\":\"1b687d8d71dc64d33baf4c02e82dade4131b07c770bab898847aca70a821541b\"},\"sourceSha256\":\"8eb96c9b8a96d56cb54a56792aca002258f1496e246a2afc5af44bc8262fde0c\",\"run\":\"https://github.com/celox-sim/celox/actions/runs/50798438629\"}"
+          }
+        ],
+        "rtlmeter": {
+          "case": "e906",
+          "contract": "rtlmeter-cold-process-v2",
+          "results": [
+            {
+              "engine": "celox",
+              "stateModel": "two-state",
+              "status": "passed",
+              "samples": [
+                {
+                  "status": "passed",
+                  "processNs": 11662541133,
+                  "scheduler": {
+                    "status": "Pending",
+                    "afterSlots": 0,
+                    "totalSlots": 24542,
+                    "compiledSlots": 0,
+                    "referenceSteps": 24542
+                  },
+                  "simNs": 10510999465,
+                  "cycles": 9816,
+                  "cyclesPerSec": 933.88,
+                  "throughputKhz": 0.93
+                },
+                {
+                  "status": "passed",
+                  "processNs": 11028084462,
+                  "scheduler": {
+                    "status": "Pending",
+                    "afterSlots": 0,
+                    "totalSlots": 24542,
+                    "compiledSlots": 0,
+                    "referenceSteps": 24542
+                  },
+                  "simNs": 9914208986,
+                  "cycles": 9816,
+                  "cyclesPerSec": 990.09,
+                  "throughputKhz": 0.99
+                },
+                {
+                  "status": "passed",
+                  "processNs": 11094454720,
+                  "scheduler": {
+                    "status": "Pending",
+                    "afterSlots": 0,
+                    "totalSlots": 24542,
+                    "compiledSlots": 0,
+                    "referenceSteps": 24542
+                  },
+                  "simNs": 10006722976,
+                  "cycles": 9816,
+                  "cyclesPerSec": 980.94,
+                  "throughputKhz": 0.98
+                }
+              ],
+              "experimental": false,
+              "probe": "passed",
+              "negativeControl": "passed"
+            },
+            {
+              "engine": "verilator",
+              "stateModel": "two-state",
+              "status": "passed",
+              "samples": [
+                {
+                  "status": "passed",
+                  "processNs": 68530621070,
+                  "simNs": 89455677,
+                  "cycles": 9817,
+                  "cyclesPerSec": 109741.5,
+                  "throughputKhz": 109.74
+                },
+                {
+                  "status": "passed",
+                  "processNs": 66644623008,
+                  "simNs": 94675755,
+                  "cycles": 9817,
+                  "cyclesPerSec": 103690.75,
+                  "throughputKhz": 103.69
+                },
+                {
+                  "status": "passed",
+                  "processNs": 64258941306,
+                  "simNs": 89596616,
+                  "cycles": 9817,
+                  "cyclesPerSec": 109568.87,
+                  "throughputKhz": 109.57
+                }
+              ],
+              "experimental": false,
+              "probe": "passed",
+              "negativeControl": "passed"
+            },
+            {
+              "engine": "xezim",
+              "stateModel": "two-state",
+              "status": "unsupported",
+              "samples": [],
+              "experimental": false,
+              "reason": "No global two-state mode; XEZIM_INIT_ZERO only changes initialization"
+            },
+            {
+              "engine": "celox",
+              "stateModel": "four-state",
+              "status": "passed",
+              "samples": [
+                {
+                  "status": "passed",
+                  "processNs": 2446211767,
+                  "scheduler": {
+                    "status": "Pending",
+                    "afterSlots": 0,
+                    "totalSlots": 24542,
+                    "compiledSlots": 0,
+                    "referenceSteps": 24542
+                  },
+                  "simNs": 1257891123,
+                  "cycles": 9816,
+                  "cyclesPerSec": 7803.54,
+                  "throughputKhz": 7.8
+                },
+                {
+                  "status": "passed",
+                  "processNs": 2327606093,
+                  "scheduler": {
+                    "status": "Pending",
+                    "afterSlots": 0,
+                    "totalSlots": 24542,
+                    "compiledSlots": 0,
+                    "referenceSteps": 24542
+                  },
+                  "simNs": 1200146806,
+                  "cycles": 9816,
+                  "cyclesPerSec": 8179,
+                  "throughputKhz": 8.18
+                },
+                {
+                  "status": "passed",
+                  "processNs": 2309112682,
+                  "scheduler": {
+                    "status": "Pending",
+                    "afterSlots": 0,
+                    "totalSlots": 24542,
+                    "compiledSlots": 0,
+                    "referenceSteps": 24542
+                  },
+                  "simNs": 1200868793,
+                  "cycles": 9816,
+                  "cyclesPerSec": 8174.08,
+                  "throughputKhz": 8.17
+                }
+              ],
+              "experimental": false,
+              "probe": "passed",
+              "negativeControl": "passed"
+            },
+            {
+              "engine": "verilator",
+              "stateModel": "four-state",
+              "status": "failed",
+              "samples": [],
+              "experimental": true,
+              "probe": "failed",
+              "reason": "State-model probe failed; see probe logs"
+            },
+            {
+              "engine": "xezim",
+              "stateModel": "four-state",
+              "status": "passed",
+              "samples": [
+                {
+                  "status": "passed",
+                  "processNs": 2185962070,
+                  "simNs": 2185962070,
+                  "cycles": 9816,
+                  "cyclesPerSec": 4490.47,
+                  "throughputKhz": 4.49
+                },
+                {
+                  "status": "passed",
+                  "processNs": 2088379122,
+                  "simNs": 2088379122,
+                  "cycles": 9816,
+                  "cyclesPerSec": 4700.3,
+                  "throughputKhz": 4.7
+                },
+                {
+                  "status": "passed",
+                  "processNs": 2052838930,
+                  "simNs": 2052838930,
+                  "cycles": 9816,
+                  "cyclesPerSec": 4781.67,
+                  "throughputKhz": 4.78
+                }
+              ],
+              "experimental": false,
+              "probe": "passed",
+              "negativeControl": "passed"
+            }
+          ],
+          "versions": {
+            "celox": "celox 0.16.1",
+            "verilator": "Verilator 5.054 2026-11-01 rev vUNKNOWN-built20261221-bbb60a4",
+            "xezim": "xezim version 0.11.7\ngit unknown (unknown)\ntag unknown"
+          },
+          "xezimRelease": "0.11.7",
+          "run": "https://github.com/celox-sim/celox/actions/runs/50798438629"
+        }
       }
     ]
   }
