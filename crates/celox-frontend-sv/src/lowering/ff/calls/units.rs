@@ -68,7 +68,7 @@ impl Ff<'_, '_> {
         match lowered {
             Ok(index) => {
                 let functions = self.m.out_of_line().expect("lowering out of line");
-                functions.patch_sizes();
+                functions.patch_sizes(index);
                 Ok(index)
             }
             Err(reason) => {
