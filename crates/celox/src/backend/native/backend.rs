@@ -316,6 +316,31 @@ impl SharedNativeCode {
         unsafe { Self::from_image_parts(program_image, dpi, None) }
     }
 
+    /// Build a native scheduler in this process. Its call stubs can
+    /// compile functions as they are reached, including calls resumed
+    /// from a suspended frame. The first caller waits for machine code.
+    #[cfg(hotspot_jit)]
+    pub(crate) fn for_promotion(
+        program: LaidOutProgram,
+        options: &SimulatorOptions,
+        cancel: &CompileCancel,
+    ) -> Result<(Self, crate::ir::RuntimeProgram), SimulatorError> {
+        #[cfg(lazy_native_functions)]
+        if let Some(units) = function_options(&program, options)? {
+            let image = compile_program_without_functions(&program, options, Some(cancel))?;
+            let (functions, runtime) =
+                LazyFunctions::for_promotion(program, units, image.native_memory_size);
+            // Safety: the image and its functions came from this program.
+            let code =
+                unsafe { Self::from_image_parts(image, &options.dpi, Some(Arc::new(functions)))? };
+            return Ok((code, runtime));
+        }
+        let image = NativeBackend::compile_image_with_cancel(&program, options, cancel)?;
+        // Safety: the compiler in this process produced the image.
+        let code = unsafe { Self::from_image_with_dpi(image, &options.dpi)? };
+        Ok((code, program.into_runtime()))
+    }
+
     /// Compile `laid_out` without its function units and load the image,
     /// which compiles each unit at its first call.
     #[cfg(lazy_native_functions)]
@@ -355,15 +380,7 @@ impl SharedNativeCode {
         functions: Option<&Arc<LazyFunctions>>,
         cancel: &CompileCancel,
     ) -> Result<(Self, Arc<LazyFunctions>), SimulatorError> {
-        let (image, _) = compile_program::compile_program_with_outlining_threshold(
-            stage,
-            options,
-            false,
-            Some(cancel),
-            32_768,
-            true,
-            UNIT_SPLIT_INSTRUCTIONS,
-        )?;
+        let image = compile_program_without_functions(stage, options, Some(cancel))?;
         let functions =
             match functions.filter(|functions| functions.attach(image.native_memory_size)) {
                 Some(functions) => Arc::clone(functions),
@@ -395,7 +412,7 @@ impl SharedNativeCode {
         laid_out: &Arc<LaidOutProgram>,
         options: &SimulatorOptions,
     ) -> Result<(NativeProgramImage, LazyFunctions), SimulatorError> {
-        let image = compile_program_without_functions(laid_out, options)?;
+        let image = compile_program_without_functions(laid_out, options, None)?;
         let function_options = function_options(laid_out, options)?
             .ok_or_else(|| codegen_message("no function units to compile lazily"))?;
         let functions = LazyFunctions::new(

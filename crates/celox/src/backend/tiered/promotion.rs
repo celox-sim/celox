@@ -205,14 +205,9 @@ impl<T: Send + 'static> Worker<T> {
                     .take()
                     .ok_or_else(|| failure("missing published runtime"))?;
                 let transfer = link(direct, &program, compiler)?;
-                let image = NativeBackend::compile_image_with_cancel(&program, &options, &stop)?;
-                // Safety: only the compiler in this process produces the image.
-                let code = unsafe { SharedNativeCode::from_image_with_dpi(image, &options.dpi)? };
-                // This image has compiled every function. Release the graphs,
-                // codegen temporaries and compiler-only metadata on this thread.
-                // Only the runtime schema needs to survive installation.
                 let profile = DesignProfile::analyze(&program);
-                let runtime = Arc::new(program.into_runtime());
+                let (code, runtime) = SharedNativeCode::for_promotion(program, &options, &stop)?;
+                let runtime = Arc::new(runtime);
                 Ok(Some(Image {
                     runtime,
                     profile,
@@ -615,6 +610,44 @@ mod tests {
                 assert_eq!(next.get(home), 13762u32.into());
                 entries.reverse();
             }
+        }
+    }
+
+    #[cfg(lazy_native_functions)]
+    #[test]
+    fn promoted_callers_compile_native_functions_on_demand() {
+        let source = r#"
+            `timescale 1fs/1fs
+            module Top(output int result);
+                function automatic int fact(int n);
+                    if (n <= 1) return 1;
+                    return n * fact(n - 1);
+                endfunction
+                initial begin
+                    result = 5;
+                    #10 result = fact(result);
+                    #10 result = fact(result / 20);
+                end
+            endmodule"#;
+        for four in [false, true] {
+            let mut sim = run(source, four);
+            sim.run_until(5).unwrap();
+            compile(&mut sim);
+            adopt(&mut sim);
+            let Phase::Compiled(CompiledTier::Native(native)) = &sim.simulator.backend.phase else {
+                panic!("expected native code");
+            };
+            let code = native.shared_code();
+            let units = code
+                .lazy_functions()
+                .expect("the recursive function is out of line");
+            assert_eq!(units.compiled(), 0);
+            sim.run_until(10).unwrap();
+            assert_eq!(sim.get(sim.signal("result")), 120u32.into());
+            assert!(units.compiled() > 0);
+            sim.run_until(20).unwrap();
+            assert_eq!(sim.get(sim.signal("result")), 720u32.into());
+            assert_eq!(units.interpreted_calls(), 0);
         }
     }
 
