@@ -1,5 +1,65 @@
 use super::*;
 
+#[test]
+fn virtual_interface_members_index_arrays_and_packed_vectors() {
+    let source = r#"
+        interface bus_if;
+            logic idx;
+        endinterface
+        package monitors;
+            const string labels[2] = '{"a", "b"};
+            class Monitor;
+                virtual bus_if bus;
+                function string label();
+                    return labels[bus.idx];
+                endfunction
+            endclass
+        endpackage
+        module Top;
+            import monitors::*;
+            bus_if a(), b();
+            Monitor m;
+            int words[2];
+            logic [1:0] flags;
+            task automatic put(virtual bus_if v, int value);
+                words[v.idx] = value;
+                flags[v.idx] = 1;
+            endtask
+            initial begin
+                a.idx = 1;
+                b.idx = 0;
+                flags = 0;
+                m = new;
+                m.bus = a;
+                put(a, 7);
+                $display("%s %0d %b", m.label(), words[1], flags);
+                m.bus = b;
+                put(b, 9);
+                $display("%s %0d %b", m.label(), words[0], flags[m.bus.idx]);
+            end
+        endmodule
+    "#;
+    for four_state in [false, true] {
+        let mut sim =
+            celox::Simulation::from_sv_sources(vec![(source, Path::new("vif.sv"))], "Top")
+                .four_state(four_state)
+                .build()
+                .unwrap();
+        sim.run_until(0).unwrap();
+        assert_eq!(
+            sim.drain_runtime_events(),
+            [
+                celox::RuntimeEvent::Display {
+                    message: b"b 7 10".to_vec()
+                },
+                celox::RuntimeEvent::Display {
+                    message: b"a 9 1".to_vec()
+                },
+            ]
+        );
+    }
+}
+
 /// A `wait` through a handle that an automatic variable or an argument
 /// holds, directly or as a class property of an object one holds, would
 /// have to follow changes of the handle while its condition is evaluated
