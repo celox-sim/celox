@@ -101,6 +101,7 @@ impl CallTarget<'_> {
             formals: subroutine
                 .params
                 .iter()
+                .filter(|param| self.call.receiver.is_none() || param.source_name != "this")
                 .map(|param| {
                     Ok(sv::ast::HierarchicalFormal {
                         name: param.source_name.clone(),
@@ -571,7 +572,19 @@ impl Aliases<'_, '_> {
                 )
             })
         };
-        let r#type = resolved_type(self.elaborated, ir_type).ok_or_else(unsupported_type)?;
+        let r#type = if self.call.receiver.as_deref() == Some(name) && ir_type.class().is_some() {
+            // This is an internal alias of the receiver. The already-bound
+            // IR below retains its declaring class and object layout.
+            sv::ast::Type::resolved(
+                sv::ast::TypeKind::Object,
+                false,
+                None,
+                ir_type.packed_bounds().unwrap_or_default(),
+                &[],
+            )
+        } else {
+            resolved_type(self.elaborated, ir_type).ok_or_else(unsupported_type)?
+        };
         let ir_type = ir_type
             .with_literal_bounds(&|expr| self.bound(expr))
             .ok_or_else(unsupported_type)?;
@@ -639,6 +652,9 @@ pub(in crate::lowering) fn import(
         .map_or(call.written.as_str(), |(prefix, _)| prefix);
     let scoped = |name: &str| format!("{prefix}.{name}");
     let mut names = Names::default();
+    if let Some(receiver) = &call.receiver {
+        names.identifiers.insert(receiver.clone());
+    }
     for subroutine in &subroutines {
         names.subroutine(subroutine);
     }
@@ -661,11 +677,28 @@ pub(in crate::lowering) fn import(
                 .collect::<Vec<_>>()
         })
         .collect();
+    // Calls within the method body pass an explicit receiver. If that
+    // closure calls the entry method again, retain its original signature
+    // under an internal name as well as the public, receiver-bound entry.
+    let recursive_method = call.receiver.is_some()
+        && names.callees.iter().any(|name| name == target)
+        && callee
+            .target()?
+            .params
+            .first()
+            .is_some_and(|p| p.source_name == "this");
+    let package_item = |subroutine: &sv::ir::Subroutine| {
+        subroutine.name.contains("::") && !(call.receiver.is_some() && subroutine.class_member)
+    };
     let mut renames = HashMap::default();
     for subroutine in &subroutines {
         let renamed = if subroutine.name == target {
-            call.written.clone()
-        } else if subroutine.name.contains("::") {
+            if recursive_method {
+                scoped(target)
+            } else {
+                call.written.clone()
+            }
+        } else if package_item(subroutine) {
             // A package subroutine, which the caller calls by its name.
             if !caller
                 .subroutines()
@@ -846,12 +879,36 @@ pub(in crate::lowering) fn import(
         });
     };
     for subroutine in subroutines {
-        if subroutine.name.contains("::") {
+        if package_item(subroutine) {
             continue;
         }
+        let entry = subroutine.name == target;
         let mut subroutine = renames.subroutine(subroutine.clone());
         sv::procedural::visit_site_homes(&mut subroutine.body, &mut rehome);
         sv::procedural::visit_site_homes(&mut subroutine.sensitivity_body, &mut rehome);
+        if entry
+            && let Some(receiver) = &call.receiver
+            && subroutine
+                .params
+                .first()
+                .is_some_and(|param| param.source_name == "this")
+        {
+            if recursive_method {
+                imported.subroutines.push(subroutine.clone());
+                subroutine.name.clone_from(&call.written);
+            }
+            // Snapshot the handle at call entry, just as for an ordinary
+            // method's implicit first input parameter (8.6).
+            let this = subroutine.params.remove(0);
+            subroutine.automatic_locals.push(this.name.clone());
+            let bind = sv::ir::Stmt::Local {
+                name: this.name,
+                init: Some(Expr::Ident(scoped(receiver))),
+            };
+            subroutine.body.insert(0, bind.clone());
+            subroutine.sensitivity_body.insert(0, bind);
+            subroutine.class_member = false;
+        }
         imported.subroutines.push(subroutine);
     }
     Ok(())

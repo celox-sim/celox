@@ -386,6 +386,7 @@ pub struct Module {
     /// The classes of a module, whose overrides other scopes may call (see
     /// `module_overrides`).
     module_classes: Option<crate::ir::ModuleClasses>,
+    pub(crate) module_methods: crate::ir::ModuleMethods,
     /// The symbols of a package, for the scopes that use it.
     symbols: Option<scope::ScopeSymbols>,
 }
