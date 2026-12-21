@@ -1,0 +1,5 @@
+Carry the revised call bindings through native stack transfer and test suspended aliases (#6750).
+
+Check a borrowed automatic at the exact point a native frame replaces the suspended caller.
+
+Align default argument calls with native callee frames and keep recursive call edges in resumable units. Two shared designs exposed mismatched wait owners when promotion was forced after the first slot.
