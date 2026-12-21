@@ -58,8 +58,33 @@ impl BodyBuilder<'_, '_, '_> {
         let mut target_effects = self.effects(&[left])?;
         self.prepare_pattern_values(left)?;
         target_effects.append(&mut self.pattern_prelude);
-        let shape = dimensions::operand_shape(left, &self.tree, self.session, &self.dims)?
-            .ok_or_else(|| unsupported("intra-assignment target type"))?;
+        let shape = if let Some(shape) =
+            dimensions::operand_shape(left, &self.tree, self.session, &self.dims)?
+        {
+            shape
+        } else if matches!(
+            self.syntax()
+                .declarations()
+                .expression(expression_binding::ungroup(
+                    left,
+                    self.syntax().declarations()
+                ))
+                .kind,
+            celox_sv_syntax::ExprKind::Concatenation(_)
+        ) {
+            // A dynamic unpacked index need not have a static shape. The
+            // packed concatenation still determines the sampled value type.
+            let native = self.syntax().declarations();
+            let ty = expression_types::type_of(&self.tree, self.session, left, native, &self.dims)?;
+            let semantic_types::TyData::Packed(packed) = self.session.types.data(ty) else {
+                return Err(unsupported("nonintegral intra-assignment concatenation"));
+            };
+            let width = usize::try_from(packed.bits())
+                .map_err(|_| unsupported("intra-assignment concatenation width"))?;
+            dimensions_from_type(&vector_type(width, false))
+        } else {
+            return Err(unsupported("intra-assignment target type"));
+        };
         let target_type = shape
             .type_id(
                 &mut self.session.types,

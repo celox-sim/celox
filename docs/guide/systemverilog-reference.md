@@ -112,7 +112,7 @@ A bind directive binds once however many instances of the module holding it the 
 | Construct | Not supported |
 | --- | --- |
 | **Procedural `force` / `release` (10.6.2) — placement and targets** | In functions, `final`, `always_comb`, `always_latch`, or `always_ff`; concatenations; selects with non-constant bounds; unpacked array slices; `string`, handle, or unpacked-struct targets; top-module input ports; targets also forced by host `Simulator::force`; interface members written by another instance through an interface port; unpacked arrays written by several edge-triggered processes; variables written by delayed NBAs; targets read and written by the same `always_comb`/`always_latch`/`always @*` block or assigned whole by an `always_comb` running as a process; overlapping forced parts when one force RHS reads a variable |
-| **Procedural `force` / `release` — RHS expressions** | Expressions with side effects, subroutine calls, or system functions other than `$urandom`/`$urandom_range` with constant arguments; expressions reading procedural block locals or automatic task variables |
+| **Procedural `force` / `release` — RHS expressions** | Side effects, functions other than single expressions of input arguments, and system calls other than numeric conversions and constant-argument `$urandom`/`$urandom_range`. Expressions reading procedural block locals or automatic task variables |
 | **Procedural `assign` / `deassign` (10.6.1)** | In subroutines, `final`, `always_comb`, `always_latch`, or `always_ff`; concatenations, `string`, handle, unpacked, or procedural-block-local targets; targets also assigned by `always @*`; RHS with side effects, subroutine/system-function calls, or reads of procedural block locals |
 
 Forcing an instance's input port forces that port rather than the connected net; a write to a forced target through a hierarchical name from a module that does not force it is not overridden; and a run-time-indexed write to a forced unpacked array preserves the forced bits of that element.
@@ -122,7 +122,7 @@ Forcing an instance's input port forces that port rather than the connected net;
 | Form | Not supported |
 | --- | --- |
 | **Intra-assignment timing (10.4.2)** | Targets other than packed integrals or scalar `real`, `shortreal`, `realtime`, and `string` variables. [Event control restrictions](#timing-controls) also apply. |
-| **Continuous assignment delays (`assign #d`, `wire #d w = expr`)** ([#444](https://github.com/celox-sim/celox/issues/444)) | Negative amounts; unpacked aggregate destinations; dynamic destination selects; non-integral destinations; RHS containing subroutine calls |
+| **Continuous assignment delays (`assign #d`, `wire #d w = expr`)** ([#444](https://github.com/celox-sim/celox/issues/444)) | Negative amounts; unpacked aggregate destinations; dynamic destination selects; non-integral destinations; RHS functions other than single expressions of input arguments |
 | **Independent net delays (`wire #d w;`)** | Delayed nets in instance port connections; delayed `input` or `inout` ports; unpacked or non-integral delayed nets; drivers with dynamic destination selects |
 
 ### Event controls and waits {#timing-controls}

@@ -337,6 +337,7 @@ impl ScopeElaboration<'_> {
             syntax_tree,
             &session.types,
             &self.packed_dimensions,
+            &self.subroutines,
             &mut self.signals,
             &mut self.comb_processes,
             &mut self.initial_processes,
