@@ -1,5 +1,34 @@
 use super::*;
 
+#[test]
+fn nested_programs_share_their_enclosing_instances_design_signals() {
+    let source = r#"
+        module Top;
+            bit [7:0] shared;
+            wire [7:0] inverse = ~shared;
+            initial shared = 'h13;
+            program Writer;
+                initial begin
+                    $display("initial %h", shared);
+                    shared <= 'h55;
+                    #1;
+                end
+            endprogram
+            program Observer;
+                bit [7:0] local_copy;
+                final begin
+                    local_copy = ~shared;
+                    $display("final %h %h %h", shared, inverse, local_copy);
+                end
+            endprogram
+        endmodule
+    "#;
+    assert_eq!(
+        super::hierarchical_references::displayed(source),
+        ["initial 13", "final 55 aa aa"]
+    );
+}
+
 sv_backends! {
 
     fn simulates_veryl_generated_countones_sv(sim) {

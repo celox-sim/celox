@@ -34,6 +34,31 @@ pub(super) fn instances_from_scope(
     let type_aliases = packed_dimensions.type_aliases.clone();
     let active = generate::items(syntax_tree, session, const_env, &type_aliases)?;
     let mut instances = Vec::new();
+    // A portless nested program is an instance of the enclosing module,
+    // with the name of its declaration (IEEE 1800-2023 24.3). Keep it a
+    // program so that its procedures execute in the reactive region.
+    if let Ok(unit) = syntax_tree.root_unit() {
+        let native = syntax_tree.declarations();
+        for &child in &unit.children {
+            let child = native.unit(child);
+            if child.kind == celox_sv_syntax::UnitKind::Program
+                && !child.external
+                && child.ports.is_empty()
+            {
+                let name = normalize_identifier(&child.name.spelling);
+                instances.push(Instance::new(
+                    name.clone(),
+                    name,
+                    Vec::new(),
+                    Vec::new(),
+                    None,
+                    Vec::new(),
+                    Vec::new(),
+                    None,
+                ));
+            }
+        }
+    }
     let mut views = generate::ScopeViews::new(packed_dimensions);
     let mut defparams = Vec::new();
     let mut configured_values = HashMap::default();

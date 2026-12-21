@@ -345,6 +345,20 @@ impl ParsedSource {
     /// Module and interface names referenced by instantiations and ports.
     pub fn component_references(&self) -> fxhash::FxHashSet<String> {
         let mut references = ast::interfaces::body_component_references(&self.tree);
+        // Portless nested programs have implicit instances (24.3), so they
+        // are not additional top-level programs.
+        references.extend(
+            self.tree
+                .declarations()
+                .nested_units
+                .iter()
+                .filter(|child| {
+                    child.kind == celox_sv_syntax::UnitKind::Program
+                        && !child.external
+                        && child.ports.is_empty()
+                })
+                .map(|child| child.name.spelling.clone()),
+        );
         for unit in self.tree.declarations().all_units() {
             references.extend(
                 unit.interface_references(self.tree.declarations())
@@ -601,6 +615,8 @@ impl ParsedSource {
     /// than the last stays part of it, as in `u[1]`. Callers decide which
     /// names denote another instance's signal. A specialization of a module
     /// with generic interface ports is scanned in its authored module.
+    /// In a nested program a one-component candidate may name a signal of
+    /// the enclosing module (24.3).
     pub fn hierarchical_names(&self, module_name: &str, packages: &Packages) -> Vec<Vec<String>> {
         self.scan_hierarchical_names(module_name, packages, false)
     }
@@ -638,6 +654,23 @@ impl ParsedSource {
             let Ok(unit) = scope.root_unit() else {
                 continue;
             };
+            if !patterns
+                && unit.kind == celox_sv_syntax::UnitKind::Program
+                && matches!(scope.scope_handle(), source_tree::ScopeHandle::Unit(_))
+            {
+                let mut seen = fxhash::FxHashSet::default();
+                for expr in &scope.declarations().expressions {
+                    if unit.body.start <= expr.tokens.start
+                        && expr.tokens.end <= unit.body.end
+                        && let celox_sv_syntax::ExprKind::Name(name) = &expr.kind
+                    {
+                        let name = ast::normalize_identifier(&name.spelling);
+                        if seen.insert(name.clone()) {
+                            names.push(vec![name]);
+                        }
+                    }
+                }
+            }
             let significant: Vec<_> = scope
                 .declarations()
                 .token_slice()

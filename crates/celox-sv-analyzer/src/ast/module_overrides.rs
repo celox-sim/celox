@@ -62,26 +62,27 @@ pub(super) fn needs_instance(
     !classes::declared_in_scope(tree, session, &base.name)
 }
 
-/// The classes a module declares, for the exports of their overrides (see
-/// [`crate::ir::ModuleClasses`]), or `None` for a scope other than a module
-/// or a module that declares no class.
+/// The classes a module declares, for the exports of their overrides, and
+/// the methods a hierarchical call through a handle can reach.
 pub(super) fn module_classes(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     env: &ConstEnv,
     name: &str,
     parameters: &[Parameter],
-) -> Option<crate::ir::ModuleClasses> {
+    signals: &[Signal],
+) -> (Option<crate::ir::ModuleClasses>, crate::ir::ModuleMethods) {
     if !tree
         .root_unit()
         .is_ok_and(|unit| unit.kind == celox_sv_syntax::UnitKind::Module)
     {
-        return None;
+        return Default::default();
     }
     let classes = classes::scope_classes(tree, session, env);
     if classes.is_empty() {
-        return None;
+        return Default::default();
     }
+    let methods = module_methods(&classes, signals);
     let instance_fields = classes
         .iter()
         .filter_map(|class| {
@@ -97,11 +98,51 @@ pub(super) fn module_classes(
         format!("{parameters:?}").hash(&mut hasher);
         format!("{name}#{:016x}", hasher.finish())
     };
-    Some(crate::ir::ModuleClasses {
+    let exports = crate::ir::ModuleClasses {
         key,
         classes: classes.iter().map(|class| class.name.clone()).collect(),
         instance_fields,
-    })
+    };
+    (Some(exports), methods)
+}
+
+fn module_methods(classes: &[classes::Class], signals: &[Signal]) -> crate::ir::ModuleMethods {
+    use classes::Class;
+
+    let mut exposed = HashSet::default();
+    for signal in signals {
+        if let Some(class) = signal.r#type.binding.retained_class()
+            && signal.package_variable().is_none()
+            && signal.hierarchical().is_none()
+            // Procedural storage is named `variable@site` internally.
+            && (signal.name().starts_with('\\') || !signal.name().contains('@'))
+        {
+            exposed.insert(class.as_ref());
+        }
+    }
+    let mut methods = HashMap::default();
+    for class in classes
+        .iter()
+        .filter(|class| exposed.contains(class.name.as_str()))
+    {
+        let mut targets = HashMap::default();
+        for method in &class.methods {
+            // A constructor and local or protected methods are not visible
+            // to a hierarchical caller (IEEE 1800-2023 8.7, 8.18).
+            if method.name == "new" || method.qualifiers.local || method.qualifiers.protected {
+                continue;
+            }
+            // An override need not repeat the virtual qualifier (8.20).
+            let target = if method.is_virtual {
+                Class::dispatcher_name(&method.owner, &method.name)
+            } else {
+                Class::subroutine_name(&method.owner, &method.name)
+            };
+            targets.insert(method.name.clone(), target);
+        }
+        methods.insert(class.name.clone(), targets);
+    }
+    crate::ir::ModuleMethods(Arc::new(methods))
 }
 
 /// The signal that holds the id of the module instance, which the

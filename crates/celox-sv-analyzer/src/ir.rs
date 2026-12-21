@@ -6,7 +6,7 @@ use std::sync::Arc;
 pub(crate) mod flat;
 mod overrides;
 pub use crate::ast::module_overrides::MODULE_HANDLE;
-pub use overrides::{ExportedOverride, ModuleClasses, OverrideArm, merge_overrides};
+pub use overrides::{ExportedOverride, ModuleClasses, ModuleMethods, OverrideArm, merge_overrides};
 
 /// What expanding the instances of an elaborated design repeats analyzed
 /// accesses for (see [`Module::expand_instances`]).
@@ -323,6 +323,7 @@ pub struct Module {
     home_handles: Vec<InterfaceHandle>,
     /// The overrides of the module's classes that other scopes call.
     exported_overrides: Vec<ExportedOverride>,
+    pub(crate) module_methods: ModuleMethods,
     program: bool,
     /// The subroutines the module does not carry, as nothing it runs reaches
     /// them, in name order (see [`Self::pruned`]).
@@ -681,6 +682,7 @@ impl Module {
             interface_handles: Vec::new(),
             home_handles: Vec::new(),
             exported_overrides: Vec::new(),
+            module_methods: ModuleMethods::default(),
             pruned_subroutines: Arc::default(),
             pruned_locals: Arc::default(),
         }
