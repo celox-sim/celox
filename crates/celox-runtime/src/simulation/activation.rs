@@ -14,6 +14,10 @@ pub mod frame_image;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProcessControl {
+    /// Stable ordering of concurrent children. Root kernels use zero.
+    /// A scheduler slot can serve many successive children.
+    #[serde(default)]
+    pub spawn_order: u64,
     /// Whether a process handle names the activation: then it is
     /// [`Self::handle`], a key of
     /// [`crate::timing::ProcessState::process_handles`].
@@ -374,6 +378,10 @@ impl<B: SimBackend> SimulationState<B> {
                     self.process_state.activations.len() - 1
                 }
             };
+            self.process_state.activations[id].control.spawn_order = self
+                .queues
+                .spawn(id)
+                .ok_or(SimulatorErrorCode::InternalError)?;
             self.set_parent(id, (!unseeded).then_some(process));
             if let Some((stack, resume)) = &frames {
                 let mut stack = stack.clone();

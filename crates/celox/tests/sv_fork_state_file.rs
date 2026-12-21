@@ -33,6 +33,52 @@ fn saved() -> StateFile {
     bytes(&sim.save_state().unwrap())
 }
 #[test]
+fn reused_child_slots_keep_spawn_order_after_restore() {
+    // The first child retires while the second waits. The third can
+    // reuse that earlier slot. A child created after restore must
+    // still run after both older siblings when all three wake together.
+    let source = r#"
+        `timescale 1ns/1ns
+        module Top(output int q);
+            bit go;
+            initial begin
+                fork
+                    begin #1; end
+                    begin @(posedge go); q=10*q+1; end
+                join_none
+                #2;
+                fork
+                    begin @(posedge go); q=10*q+2; end
+                join_none
+                #4;
+                fork
+                    begin @(posedge go); q=10*q+3; end
+                join_none
+                #3 go=1;
+                wait fork;
+            end
+        endmodule
+    "#;
+    fn check<B: SimBackend>(sim: &mut Simulation<B>) {
+        sim.run_until(10).unwrap();
+        assert_eq!(sim.get(sim.signal("q")), 123u8.into());
+    }
+    let build = || Simulation::from_sv_sources(vec![(source, Path::new("order.sv"))], "Top");
+    let mut direct = build().build_interpreter().unwrap();
+    direct.run_until(5).unwrap();
+    let checkpoint = direct.checkpoint().unwrap();
+    let file = bytes(&direct.save_state().unwrap());
+    check(&mut direct);
+    direct.restore(&checkpoint).unwrap();
+    check(&mut direct);
+    let mut other = build().build_interpreter().unwrap();
+    other.load_state(&file).unwrap();
+    check(&mut other);
+    let mut native = build().build_native().unwrap();
+    check(&mut native);
+}
+
+#[test]
 fn suspended_memory_dumps_preserve_the_frame_across_backends() {
     suspended_dump("", "");
 }
