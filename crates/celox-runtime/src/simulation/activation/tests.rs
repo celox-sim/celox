@@ -373,3 +373,43 @@ fn probe_backup_spans_disjoint_array_planes_without_copying_neighbors() {
         assert_eq!(backend.memory, want);
     }
 }
+
+#[test]
+fn wait_lookup_follows_rebinding_and_recycled_activations() {
+    let mut refs = crate::timing::ProcessRefs::new(slot(0), slot(1));
+    refs.frame = Some(celox_design::ProcessFrame {
+        resume_count: 1,
+        private: vec![slot(0), slot(1)],
+        locals: vec![slot(3), slot(4)],
+        random: slot(2),
+        seed: 1,
+        starts_with_event_wait: false,
+        event_probes: Vec::new(),
+    });
+    let mut activation = Activation::root(6);
+    activation.locals = vec![Some(0), None];
+    let cells = vec![(7u8.into(), 2u8.into()), (9u8.into(), 1u8.into())];
+    let mut cache = WaitLocals::default();
+    let mut read = |refs: &crate::timing::ProcessRefs, activation: &Activation, slot| {
+        activation_value(
+            Some(&mut cache),
+            std::slice::from_ref(activation),
+            &cells,
+            refs,
+            0,
+            slot,
+        )
+        .map(std::borrow::Cow::into_owned)
+    };
+    assert_eq!(read(&refs, &activation, slot(3)), Some(cells[0].clone()));
+    assert_eq!(read(&refs, &activation, slot(4)), None);
+    assert_eq!(read(&refs, &activation, slot(5)), None);
+    activation.locals.swap(0, 1);
+    assert_eq!(read(&refs, &activation, slot(3)), None);
+    assert_eq!(read(&refs, &activation, slot(4)), Some(cells[0].clone()));
+    activation.kernel = 8;
+    activation.locals[0] = Some(1);
+    refs.frame.as_mut().unwrap().locals = vec![slot(5), slot(3)];
+    assert_eq!(read(&refs, &activation, slot(5)), Some(cells[1].clone()));
+    assert_eq!(read(&refs, &activation, slot(3)), Some(cells[0].clone()));
+}
