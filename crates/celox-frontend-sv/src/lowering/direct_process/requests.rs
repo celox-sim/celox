@@ -65,9 +65,12 @@ fn any_call<'a>(expr: &'a SourceExpr, test: &mut impl FnMut(&'a Callee) -> bool)
 /// Functions containing a scheduler request must execute in their caller's
 /// activation. Propagate that property through calls, including defaults.
 pub(super) fn classify(context: &mut Context<'_>) {
-    let mut callers: HashMap<&str, Vec<&str>> = HashMap::default();
+    let mut callers = HashMap::<procedural::SubroutineId, Vec<procedural::SubroutineId>>::default();
     let mut pending = Vec::new();
-    for sub in context.module.subroutines().iter().filter(|s| !s.is_task) {
+    let mut calls = Vec::with_capacity(context.module.subroutines().len());
+    let mut uses_timing = Vec::new();
+    let mut parents = HashMap::<procedural::SubroutineId, Vec<procedural::SubroutineId>>::default();
+    for (caller, sub) in procedural::declarations(context.module) {
         let mut uses_host = sub.class_member
             && sub.params.first().is_some_and(|this| {
                 this.source_name == "this"
@@ -84,12 +87,23 @@ pub(super) fn classify(context: &mut Context<'_>) {
                     )
             });
         let mut callees = Vec::new();
+        let mut blocking = false;
+        let mut suspends = false;
+        let mut forks = false;
         let mut inspect = |expr| {
-            uses_host |= any_call(expr, &mut |callee| {
-                if let Callee::Subroutine(name) = callee {
-                    callees.push(name.as_str());
+            any_call(expr, &mut |callee| {
+                if let Callee::Subroutine(name) = callee
+                    && let Some((id, _)) = context.declaration(name)
+                {
+                    callees.push(id);
                 }
-                host(callee) || builtin(context, callee) == Some(sv::ir::DpiBuiltin::HdlRead)
+                uses_host |=
+                    host(callee) || builtin(context, callee) == Some(sv::ir::DpiBuiltin::HdlRead);
+                if let Callee::System(SystemFunction::Process(op)) = callee {
+                    blocking |= celox_frontend_core::direct::SuspensionKind::blocking(*op);
+                }
+                // Recursion can pass through a nested argument of a host call.
+                false
             });
         };
         for param in &sub.params {
@@ -97,10 +111,37 @@ pub(super) fn classify(context: &mut Context<'_>) {
                 inspect(expr);
             }
         }
-        for stmt in &sub.body {
+        // Analyze the same body that will execute. An eliminated tail call
+        // does not require a reentrant frame.
+        let body = if sub.is_task {
+            procedural::recursion::task_body(sub, None)
+        } else {
+            None
+        };
+        let mut statements = Vec::new();
+        for stmt in body.as_deref().unwrap_or(&sub.body) {
             stmt.visit(&mut inspect, &mut |_| {}, &mut |name| {
-                callers.entry(name).or_default().push(&sub.name);
+                if let Some((id, _)) = context.declaration(name) {
+                    statements.push(id);
+                }
             });
+            stmt.walk(&mut |s| {
+                if matches!(s, Stmt::Fork { .. }) {
+                    forks = true;
+                }
+                suspends |= matches!(
+                    s,
+                    Stmt::Delay { .. }
+                        | Stmt::Wait(_)
+                        | Stmt::WaitEvent(_)
+                        | Stmt::WaitImplicit { .. }
+                        | Stmt::WaitFork
+                        | Stmt::Fork { .. }
+                );
+            });
+            if sub.is_task {
+                continue;
+            }
             stmt.walk(&mut |s| {
                 if matches!(
                     s,
@@ -118,21 +159,53 @@ pub(super) fn classify(context: &mut Context<'_>) {
                         }
                 ) || matches!(s, Stmt::SystemTask { task,.. } if file_io::task(*task))
                 {
-                    pending.push(sub.name.as_str());
+                    pending.push(caller);
                 }
             });
         }
-        if uses_host {
-            pending.push(sub.name.as_str());
-        } else {
-            for name in callees {
-                callers.entry(name).or_default().push(&sub.name);
+        callees.extend(statements);
+        // A callee can pass a reference on to a fork. Its children
+        // write the caller's cell even when the caller itself has no fork.
+        if forks
+            || callees.iter().any(|id| {
+                id.resolve(context.module)
+                    .params
+                    .iter()
+                    .any(|p| p.direction.is_reference())
+            })
+        {
+            context.shared_locals.insert(caller);
+        }
+        if !sub.is_task {
+            if uses_host {
+                pending.push(caller);
+            } else {
+                for &id in &callees {
+                    callers.entry(id).or_default().push(caller);
+                }
             }
         }
+        if sub.is_task {
+            if blocking || suspends {
+                uses_timing.push(caller);
+            }
+            for &callee in &callees {
+                parents.entry(callee).or_default().push(caller);
+            }
+        }
+        calls.push(callees);
     }
-    while let Some(name) = pending.pop() {
-        if context.host_functions.insert(name)
-            && let Some(users) = callers.remove(name)
+    while let Some(id) = uses_timing.pop() {
+        if context.timed_calls.insert(id)
+            && let Some(edges) = parents.remove(&id)
+        {
+            uses_timing.extend(edges);
+        }
+    }
+    context.recursive_calls = procedural::recursive_subroutines(calls);
+    while let Some(id) = pending.pop() {
+        if context.host_functions.insert(id)
+            && let Some(users) = callers.remove(&id)
         {
             pending.extend(users);
         }
@@ -162,14 +235,40 @@ pub(super) fn host_expression(context: &Context<'_>, expr: &SourceExpr) -> bool 
                         | sv::ir::DpiBuiltin::ReCompExecFree
                 )
             )
-            || matches!(callee, Callee::Subroutine(name) if context.host_functions.contains(name.as_str()))
+            || matches!(callee, Callee::Subroutine(name) if context.host_function(name))
     })
+}
+
+/// Save any operand that stays live while a later expression runs.
+/// The same statement can be reached again by a recursive invocation
+/// in an argument, a conditional arm or a case label.
+pub(super) fn capture(
+    plan: &mut Plan,
+    context: &Context<'_>,
+    process: &mut Process,
+    value: &mut Expr,
+) -> Option<()> {
+    if matches!(value.op, Op::Const(..)) {
+        return Some(());
+    }
+    if context.active_tasks.is_empty() {
+        return detached::capture(plan, process, value);
+    }
+    let kind = match value.op {
+        Op::Read(id) => plan.variables[id].value_kind,
+        _ => ValueKind::Bits,
+    };
+    let (id, read) = control::operand(plan, context, process, value, kind)?;
+    process
+        .actions
+        .push(Action::Assign(id, std::mem::replace(value, read)));
+    Some(())
 }
 
 /// A later argument can write variables read by an earlier one. Save
 /// self-determined values before issuing that request, retaining the type
 /// used by the formatter and by subsequent expression binding.
-fn snapshot(
+pub(super) fn snapshot(
     plan: &mut Plan,
     context: &mut Context<'_>,
     process: &mut Process,
@@ -184,7 +283,7 @@ fn snapshot(
         return Some(());
     }
     let string = context.is_string(expr);
-    detached::capture(plan, process, &mut value)?;
+    capture(plan, context, process, &mut value)?;
     let Op::Read(id) = value.op else { return None };
     let meta = &mut plan.variables[id].metadata;
     if string {
@@ -193,6 +292,70 @@ fn snapshot(
     meta.is_4state = precision.is_none() && meta.value_kind == ValueKind::Bits;
     *expr = context.temporary(plan, value, precision)?;
     Some(())
+}
+
+fn capture_key(
+    plan: &mut Plan,
+    context: &mut Context<'_>,
+    process: &mut Process,
+    key: &mut SourceExpr,
+    layout: &sv::ir::ContainerLayout,
+    op: sv::ir::ContainerOp,
+) -> Option<()> {
+    if !context.is_string(key) {
+        let (width, signed) = ff::containers::key_context(layout.kind, op)?;
+        *key = SourceExpr::Resize {
+            expr: Box::new(key.clone()),
+            width,
+            signed,
+        };
+    }
+    snapshot(plan, context, process, key)
+}
+
+/// Preserve the location while a later operand can suspend. Capture the
+/// root object and selectors in order, leaving every container live.
+pub(super) fn capture_receiver(
+    plan: &mut Plan,
+    context: &mut Context<'_>,
+    process: &mut Process,
+    receiver: &mut SourceExpr,
+) -> Option<()> {
+    use sv::ir::{ContainerOp, ObjectOp};
+    match receiver {
+        SourceExpr::Ident(_) => Some(()),
+        SourceExpr::Call {
+            callee: Callee::Object(operation),
+            args,
+            ..
+        } => match operation.as_ref() {
+            ObjectOp::Load(_) => {
+                let owner = args.first_mut()?.as_mut()?;
+                let value = context.expr(owner, Some(32))?;
+                let (slot, read) =
+                    control::operand(plan, context, process, &value, ValueKind::ObjRef)?;
+                process.actions.push(Action::Assign(slot, value));
+                *owner = context.temporary(plan, read, None)?;
+                Some(())
+            }
+            ObjectOp::Container {
+                op: ContainerOp::Get,
+                layout,
+            } => {
+                let [Some(parent), Some(key)] = args.as_mut_slice() else {
+                    return None;
+                };
+                capture_receiver(plan, context, process, parent)?;
+                capture_key(plan, context, process, key, layout, ContainerOp::Get)
+            }
+            ObjectOp::Container {
+                op: ContainerOp::RefValue,
+                ..
+            } => Some(()),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 pub(super) fn needs_stage(context: &Context<'_>, arg: &SystemTaskArg<SourceExpr>) -> bool {
@@ -341,7 +504,7 @@ pub(super) fn stage(
                             let mut actual = actual.clone();
                             stage(plan, context, process, &mut actual)?;
                             let mut value = context.expr(&actual, Some(*width))?;
-                            detached::capture(plan, process, &mut value)?;
+                            capture(plan, context, process, &mut value)?;
                             let temp = context.temporary(plan, value, None)?;
                             result = ff::containers::replace_expr(
                                 &result,
@@ -470,16 +633,11 @@ pub(super) fn stage(
                     .dpi_imports()
                     .iter()
                     .any(|i| i.name() == name)
-                && (context.host_functions.contains(name.as_str())
+                && (context.host_function(name)
                     || args.iter().flatten().any(|e| host_expression(context, e)))
             {
-                let sub = context.function_decl(name)?;
-                let result = sub.return_var.as_ref()?;
-                tasks::call(plan, context, process, name, args, arg_order)?;
-                // Another invocation may open a new cell for the same return
-                // variable before the surrounding expression consumes it.
-                *expr = SourceExpr::Ident(result.clone());
-                return snapshot(plan, context, process, expr);
+                *expr = tasks::call(plan, context, process, name, args, arg_order)??;
+                return Some(());
             }
             if !arg_order.is_sorted() {
                 return None;
@@ -522,14 +680,14 @@ pub(super) fn stage(
                                     if i == 0 =>
                                 {
                                     let owner = context.expr(arg, Some(32))?;
-                                    let (cell, read) = host::cell(
+                                    let (id, read) = control::operand(
                                         plan,
+                                        context,
                                         process,
-                                        "host_owner",
                                         &owner,
                                         ValueKind::ObjRef,
                                     )?;
-                                    process.actions.push(Action::Assign(cell.id, owner));
+                                    process.actions.push(Action::Assign(id, owner));
                                     *arg = context.temporary(plan, read, None)?;
                                 }
                                 ObjectOp::Container {
@@ -542,34 +700,13 @@ pub(super) fn stage(
                                 } => {
                                     // Keep the writable receiver. Capture a key at the
                                     // index type's width before evaluating the value.
-                                    if i == 0 && matches!(arg, SourceExpr::Ident(_)) {
-                                        continue;
-                                    }
-                                    if i == 0
-                                        && let SourceExpr::Call {
-                                            callee: Callee::Object(field),
-                                            args,
-                                            ..
-                                        } = arg
-                                        && matches!(field.as_ref(), ObjectOp::Load(_))
-                                    {
-                                        let owner = args.first_mut()?.as_mut()?;
-                                        snapshot(plan, context, process, owner)?;
-                                        continue;
-                                    }
-                                    if i != 1 || count != 3 {
+                                    if i == 0 {
+                                        capture_receiver(plan, context, process, arg)?;
+                                    } else if i == 1 && count == 3 {
+                                        capture_key(plan, context, process, arg, layout, *op)?;
+                                    } else {
                                         return None;
                                     }
-                                    if !context.is_string(arg) {
-                                        let (width, signed) =
-                                            ff::containers::key_context(layout.kind, *op)?;
-                                        *arg = SourceExpr::Resize {
-                                            expr: Box::new(arg.clone()),
-                                            width,
-                                            signed,
-                                        };
-                                    }
-                                    snapshot(plan, context, process, arg)?;
                                 }
                                 _ => return None,
                             }
@@ -725,7 +862,7 @@ fn truth(
         signed: false,
         op: Op::Unary(UnaryOp::Or, Box::new(value)),
     };
-    detached::capture(plan, process, &mut test)?;
+    capture(plan, context, process, &mut test)?;
     *condition = context.temporary(plan, test.clone(), None)?;
     Some(test)
 }
