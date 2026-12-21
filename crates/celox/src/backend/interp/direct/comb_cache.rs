@@ -1996,7 +1996,14 @@ pub(super) fn feedback_outputs(
     Scan::Feedback { functions, hidden }.statement(stmt, &mut |i, _| writes.push(i))
 }
 
+/// A probe can read a field through a handle. Its frame operands are
+/// still explicit. Do not admit calls with implicit receivers or scratch.
+pub(super) fn explicit_probe(expr: &Expr) -> bool {
+    Scan::Probe.expression(expr)
+}
+
 enum Scan<'a> {
+    Probe,
     Callee {
         functions: &'a HashMap<usize, Function>,
         slots: &'a mut Vec<usize>,
@@ -2082,6 +2089,11 @@ impl Scan<'_> {
             Op::Binary(_, a, b) | Op::Slice(a, b) => self.expression(a) && self.expression(b),
             Op::Mux(a, b, c) => self.expression(a) && self.expression(b) && self.expression(c),
             Op::Concat(parts) | Op::Lookup(parts) => parts.iter().all(|e| self.expression(e)),
+            Op::Object(method, args)
+                if matches!(self, Self::Probe) && matches!(**method, ObjectMethod::Load(_)) =>
+            {
+                args.iter().all(|e| self.expression(e))
+            }
             // Interned literals and record values live in the heap. The
             // receiver can still write a signal, e.g. when popping a queue.
             Op::String(_) if matches!(self, Self::Kernel { .. }) => true,
@@ -2465,10 +2477,13 @@ mod tests {
         outputs.sort_unstable();
         assert_eq!(outputs, [3, 4, 5]);
         assert!(!pure(&loaded));
+        assert!(explicit_probe(&object(ObjectMethod::Load(field), read(4))));
+        assert!(!explicit_probe(&loaded));
         let store = expr(Op::Object(
             Box::new(ObjectMethod::Store(field)),
             vec![read(2), read(1), read(6)],
         ));
+        assert!(!explicit_probe(&store));
         assert!(kernel_outputs(&[Action::Eval(store)], &functions).is_none());
     }
 
