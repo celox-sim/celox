@@ -969,9 +969,10 @@ impl<B: SimBackend> SimulationState<B> {
                 let mut packed = backend.get(baseline).to_bytes_le();
                 packed.resize(layout.bits.div_ceil(8), 0);
                 let mut restored = Ok(());
-                self.process_state.waiters.register(
+                self.process_state.waiters.register_site(
                     process,
                     terms.iter().any(|term| term.driven),
+                    terms.iter().any(|term| term.combinational),
                     |waiter| {
                         waiter.site = site;
                         restored = unpack_wait_snapshot(layout, &packed, &mut waiter.baselines);
@@ -1000,9 +1001,10 @@ impl<B: SimBackend> SimulationState<B> {
                 &planes[..1]
             };
             // The slot keeps its storage, as `register_waiter` reuses it.
-            self.process_state.waiters.register(
+            self.process_state.waiters.register_site(
                 process,
                 terms.iter().any(|term| term.driven),
+                terms.iter().any(|term| term.combinational),
                 |waiter| {
                     waiter.site = site;
                     waiter.baselines.truncate(1);

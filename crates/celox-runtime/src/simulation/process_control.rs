@@ -121,6 +121,7 @@ impl<B: SimBackend> SimulationState<B> {
         self.queues.reactive.remove(&target);
         self.process_state.inactive.remove(&target);
         self.process_state.re_inactive.remove(&target);
+        self.sampled_waiters.remove(&target);
         self.process_state.waiters.remove(target);
         self.process_wakeups
             .retain(|std::cmp::Reverse((_, id))| *id != target);

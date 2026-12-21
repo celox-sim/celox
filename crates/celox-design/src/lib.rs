@@ -1797,6 +1797,10 @@ impl<A: Copy> CounterSlots<A> {
 /// sites in its delay slot.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WaitSite<A> {
+    /// A change of an operand runs a generated comparison in the
+    /// suspended frame before another write can hide the occurrence.
+    #[serde(default)]
+    pub sampled: bool,
     /// Index of the process in [`RuntimeSchema::processes`].
     pub process: usize,
     /// Occurrences that may satisfy the wait. The runtime resumes the
@@ -1865,6 +1869,7 @@ impl<A: Copy> WaitGate<A> {
 impl<A: Copy> WaitSite<A> {
     pub fn map<B>(&self, mut map: impl FnMut(A) -> B) -> WaitSite<B> {
         WaitSite {
+            sampled: self.sampled,
             process: self.process,
             named: self.named.clone(),
             terms: self

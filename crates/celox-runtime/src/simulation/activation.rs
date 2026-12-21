@@ -737,6 +737,7 @@ impl<B: SimBackend> SimulationState<B> {
                 activation.control.awaiting = None;
                 activation.live = false;
                 activation.join = None;
+                self.sampled_waiters.remove(&id);
                 state.waiters.remove(id);
                 self.queues.ready.remove(&id);
                 state.deferred_ready.remove(&id);
@@ -974,6 +975,7 @@ impl<B: SimBackend> SimulationState<B> {
                 continue;
             }
             let state = &mut self.process_state;
+            self.sampled_waiters.remove(&id);
             state.nba_observers.retain(|&observer| observer != id);
             state.waiters.remove(id);
             self.queues.ready.remove(&id);
@@ -1102,6 +1104,9 @@ impl<B: SimBackend> SimulationState<B> {
                     .push(self.model.processes[kernel].clone());
             }
         }
+        self.process_state
+            .waiters
+            .rebuild_observers(&self.model.processes, &mut self.sampled_waiters);
         self.rebuild_activation_reuse();
     }
 }

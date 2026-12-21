@@ -350,6 +350,7 @@ impl Ff<'_, '_> {
                 .collect(),
             Vec::new(),
         );
+        self.m.function_sites.wait[site as usize].sampled = true;
         if let Some(entry) = self.unit_sample_entry()? {
             self.sites.locations.sample(site, entry);
         }
@@ -404,6 +405,12 @@ impl Ff<'_, '_> {
         // The continuation of `unit_wake_if` is never taken.
         self.b.seal_block(SIRTerminator::Return);
         self.b.switch_to_block(continuation);
+        // Only the generated edge comparison runs at a write boundary.
+        // Resume the user's statements in their original region.
+        let request = self.b.alloc_bit(celox_design::PROCESS_DELAY_WIDTH, false);
+        self.b
+            .emit(SIRInstruction::Imm(request, SIRValue::new(0u64)));
+        self.suspend_unit_with(celox_design::ProcessStatus::DeferActive, request)?;
         self.unit_flush_point();
         Ok(())
     }

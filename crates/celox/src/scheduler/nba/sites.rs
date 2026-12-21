@@ -520,6 +520,20 @@ impl Sites {
     }
 
     pub(in crate::scheduler) fn publish(&self, g: &mut Generator<'_>, checks: &[WaitCheck<'_>]) {
+        // A settle returns through a shared block, so it cannot carry a
+        // local register selecting the next flagged site. Append flagged
+        // updates to the native queue in order and use its normal scan.
+        let settle = checks.iter().any(|check| check.wait.combinational);
+        if settle {
+            for (index, site) in self.sites.iter().enumerate() {
+                if !self.processes[site.process].is_empty()
+                    && let Some(pending) = site.pending
+                {
+                    let flag = g.load(pending, 1);
+                    g.if_bit(flag, 0, |g| self.stage(g, index));
+                }
+            }
+        }
         let again = g.b.new_block();
         let queued = g.b.new_block();
         let flagged = g.b.new_block();
@@ -571,9 +585,12 @@ impl Sites {
         if !precise {
             g.mark_dirty();
         }
-        g.check_waits_at(checks, false);
+        g.observe_nba_write(checks);
         g.b.seal_block(SIRTerminator::Jump(again, Vec::new()));
         g.b.switch_to_block(flagged);
+        if settle {
+            return;
+        }
         // A flagged update that changes its target checks the waits before
         // the next site, as a queued one does. The sites share one check:
         // each jumps to it with the index of the block that follows the
