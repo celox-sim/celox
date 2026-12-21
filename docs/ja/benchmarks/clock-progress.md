@@ -6,7 +6,124 @@
 
 [測定データ](https://github.com/celox-sim/celox/tree/master/benchmarks/clock-progress/v0.17.0) ・ [グラフの再現方法](#reproduce)
 
-## E906 で CoreMark を実行
+## 3 つの RISC-V コアで CoreMark を実行
+
+コアごとに両ツールで同じ [RTLMeter のファームウェア](https://github.com/verilator/rtlmeter/tree/4fdd6c3fd154e9b99d3a9d713cf3f4977e284f94) を使い、CoreMark を 10 回反復しました。
+実線が [Celox 0.17.0](https://github.com/celox-sim/celox/releases/tag/v0.17.0) です。1 枚目は二値で Verilator 5.054、
+2 枚目は四値で xezim 0.11.8 と比較しています。それぞれ時間軸の目盛りが異なります。
+
+同じ時点で線が上にあるほど、完了したサイクル数が多いことを示します。
+傾きが急な区間ほど実行速度が速くなります。各表の下を開くと、初回のクロックを
+時刻ゼロにそろえて、シミュレーション中のコンパイルの影響も確認できます。
+
+ソースから完走までの時間は、3 コアすべてで Celox が最短でした。
+二値では Verilator より **26.2〜36.2%**、四値では xezim より **41.5〜75.3%** 短くなりました。
+四値での Celox のピーク常駐メモリは xezim の 3.0〜3.7 倍でした。
+
+表の値は中央値です。**初回** は起動から最初のクロックまでの時間、
+**後半** は後半のサイクル数を経過秒数で割った値です。いずれも進捗を記録した 6 回から求めています。
+**総時間** は進捗を記録しない別の 4 回で、起動からプロセスが終了するまでを計測しました。
+Verilator は毎回のビルド時間を含みます。**実行** と **ビルド** はこの 4 回の
+ピーク常駐メモリです。Celox と xezim は実行中にコンパイルします。
+
+## XuanTie C906
+
+<picture>
+  <source media="(max-width: 700px)" srcset="../../benchmarks/images/coremark-v0.17.0/c906-stacked.svg" />
+  <img src="../../benchmarks/images/coremark-v0.17.0/c906.svg" alt="XuanTie C906 で起動からの経過時間と累積サイクル数。二値は Celox と Verilator、四値は Celox と xezim を比較" />
+</picture>
+
+| 状態 | シミュレータ | 初回 | 後半 (cy/s) | 総時間 | 実行 (MiB) | ビルド (MiB) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 二値 | Celox | 0.918 s | 101,239 | 40.0 s | 1,229 | — |
+| 二値 | Verilator | 25.9 s | 100,430 | 54.3 s | 38 | 762 |
+| 四値 | Celox | 0.867 s | 12,955 | 223.2 s | 1,865 | — |
+| 四値 | xezim | 2.196 s | 7,486 | 381.3 s | 507 | — |
+
+::: details 最初のクロックを時刻ゼロにそろえて比較する
+
+<picture>
+  <source media="(max-width: 700px)" srcset="../../benchmarks/images/coremark-v0.17.0/c906-active-stacked.svg" />
+  <img src="../../benchmarks/images/coremark-v0.17.0/c906-active.svg" alt="XuanTie C906 で最初のクロックからの経過時間と累積サイクル数。二値は Celox と Verilator、四値は Celox と xezim を比較" />
+</picture>
+
+:::
+
+## XuanTie E906
+
+<picture>
+  <source media="(max-width: 700px)" srcset="../../benchmarks/images/coremark-v0.17.0/e906-stacked.svg" />
+  <img src="../../benchmarks/images/coremark-v0.17.0/e906.svg" alt="XuanTie E906 で起動からの経過時間と累積サイクル数。二値は Celox と Verilator、四値は Celox と xezim を比較" />
+</picture>
+
+| 状態 | シミュレータ | 初回 | 後半 (cy/s) | 総時間 | 実行 (MiB) | ビルド (MiB) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 二値 | Celox | 0.511 s | 210,617 | 22.0 s | 920 | — |
+| 二値 | Verilator | 14.4 s | 192,839 | 30.5 s | 25 | 396 |
+| 四値 | Celox | 0.502 s | 22,981 | 138.3 s | 1,272 | — |
+| 四値 | xezim | 1.439 s | 11,087 | 280.8 s | 350 | — |
+
+::: details 最初のクロックを時刻ゼロにそろえて比較する
+
+<picture>
+  <source media="(max-width: 700px)" srcset="../../benchmarks/images/coremark-v0.17.0/e906-active-stacked.svg" />
+  <img src="../../benchmarks/images/coremark-v0.17.0/e906-active.svg" alt="XuanTie E906 で最初のクロックからの経過時間と累積サイクル数。二値は Celox と Verilator、四値は Celox と xezim を比較" />
+</picture>
+
+:::
+
+## XuanTie E902
+
+<picture>
+  <source media="(max-width: 700px)" srcset="../../benchmarks/images/coremark-v0.17.0/e902-stacked.svg" />
+  <img src="../../benchmarks/images/coremark-v0.17.0/e902.svg" alt="XuanTie E902 で起動からの経過時間と累積サイクル数。二値は Celox と Verilator、四値は Celox と xezim を比較" />
+</picture>
+
+| 状態 | シミュレータ | 初回 | 後半 (cy/s) | 総時間 | 実行 (MiB) | ビルド (MiB) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 二値 | Celox | 0.223 s | 525,896 | 10.8 s | 458 | — |
+| 二値 | Verilator | 6.459 s | 452,002 | 16.9 s | 29 | 373 |
+| 四値 | Celox | 0.183 s | 106,797 | 46.3 s | 629 | — |
+| 四値 | xezim | 0.553 s | 24,875 | 187.1 s | 208 | — |
+
+::: details 最初のクロックを時刻ゼロにそろえて比較する
+
+<picture>
+  <source media="(max-width: 700px)" srcset="../../benchmarks/images/coremark-v0.17.0/e902-active-stacked.svg" />
+  <img src="../../benchmarks/images/coremark-v0.17.0/e902-active.svg" alt="XuanTie E902 で最初のクロックからの経過時間と累積サイクル数。二値は Celox と Verilator、四値は Celox と xezim を比較" />
+</picture>
+
+:::
+
+## 二値での長時間実行
+
+各コアの CoreMark を 10 回から 100 回に増やし、起動時間の占める割合が小さくなる条件で
+比較しました。各コアとツールで、総時間とメモリは進捗を記録しない 4 試行、
+後半の速度は進捗を記録する 4 試行の中央値です。
+
+各図の 1 枚目は起動から、2 枚目は最初のクロックからの経過時間を示します。
+同じ試行の時刻の基準を変えています。Verilator は毎回ビルドしました。
+
+ソースから完走までの時間は、Celox が Verilator より E902 で 18.5%、E906 で 13.2%、
+C906 で 6.1% 短くなりました。後半の速度は Celox が E902 で 15.8%、E906 で 10.6% 上回り、
+C906 では 1.9% 下回りました。
+
+| コア | サイクル数 | Celox 総時間 | Verilator 総時間 | Celox 後半 (cy/s) | Verilator 後半 (cy/s) | Celox 実行 (MiB) | Verilator 実行 (MiB) | Verilator ビルド (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| C906 | 27,837,345 | 304.6 s | 324.3 s | 96,136 | 98,031 | 1,239 | 38 | 762 |
+| E906 | 30,773,579 | 155.7 s | 179.3 s | 205,867 | 186,184 | 895 | 24 | 396 |
+| E902 | 46,252,428 | 89.4 s | 109.7 s | 525,588 | 453,875 | 469 | 27 | 382 |
+
+::: details XuanTie C906 · 27,837,345 サイクル
+
+<picture>
+  <source media="(max-width: 700px)" srcset="../../benchmarks/images/coremark-v0.17.0/long/c906-stacked.svg" />
+  <img src="../../benchmarks/images/coremark-v0.17.0/long/c906.svg" alt="XuanTie C906 の二値実行。起動からの時間と最初のクロックからの時間で比較" />
+</picture>
+
+:::
+
+::: details E906 の計測結果を詳しく見る
 
 RISC-V コア XuanTie E906 で、二値モードの CoreMark を 100 回反復しました。
 両ツールとも同じ SystemVerilog ソースから開始しています。
@@ -39,8 +156,6 @@ Celox は実行中にコンパイルします。Verilator は毎回新たに実�
 ピーク RSS は各段階で Linux の `wait4` が返す単一プロセスの最大値です。
 並列ビルドのメモリ使用量の合計はこれを上回ることがあります。
 
-### 計測区間と結果の検証
-
 - 1、500、1,000、2,000、5,000 サイクル目、以降 100,000 サイクルごとと
   最後のクロックの立ち下がりを記録しました。単調時計で測った時刻には、
   各計測点の出力、フラッシュ、受信の時間も含みます。
@@ -51,6 +166,17 @@ Celox は実行中にコンパイルします。Verilator は毎回新たに実�
   RTLMeter の終了カウンタは 30,773,579 または 30,773,580 を許容しました。
   進捗を記録した全試行で立ち下がりの各計測点が一致し、
   シミュレーション時刻 307,735,795 ns で終了しました。
+
+:::
+
+::: details XuanTie E902 · 46,252,428 サイクル
+
+<picture>
+  <source media="(max-width: 700px)" srcset="../../benchmarks/images/coremark-v0.17.0/long/e902-stacked.svg" />
+  <img src="../../benchmarks/images/coremark-v0.17.0/long/e902.svg" alt="XuanTie E902 の二値実行。起動からの時間と最初のクロックからの時間で比較" />
+</picture>
+
+:::
 
 ## 四値での短時間テスト
 
@@ -87,27 +213,45 @@ Servant では xezim に `--relax-use-before-decl` を指定しました。
 `+max_cycles`、起動時は 1 を指定しました。
 下記のツール用作業ツリーで [xezim の固定版](https://github.com/celox-sim/celox/blob/master/benchmarks/clock-progress/v0.17.0/xezim-0.11.8.patch) を使うと 0.11.8 を選択できます。
 
-## 計測環境
+## 測定方法
 
-WSL2 上の Linux で 8 コア・16 論理 CPU すべてを利用可能にしました。
-各試行を新しいディレクトリとプロセスで一つずつ実行し、CoreMark はツールの順序を交互に入れ替えました。
-ホストの負荷、CPU の割り当て、OS のファイルキャッシュで結果は変わります。
-
-- Celox は `--backend tiered --threads 1 -O O2` と既定の JIT を使いました。
-  コンパイルの並列数は自動です。0.17.0 の native コード生成は独立した単位を最大 4 並列で処理します。
-  フロントエンドの解析や最適化ではそれ以上のスレッドを使えます。
-- Verilator は `--binary --timing --assert -j 16 -O3` と GCC 15.3.0 を使い、
-  `-CFLAGS -O3` と `OPT_FAST=-O3` を指定しました。ccache は無効にしました。
-- 計測前に X と Z の扱いを調べました。二値で比較した両ツールはどちらもゼロを返し、
-  四値で比較した両ツールは X と Z を保持しました。
+- Ryzen 7 9800X3D の WSL2 上の Linux で、各ツールが全 8 コア（16 論理 CPU）を使える状態で計測しました。
+  1 回ずつ順番に実行し、反復ごとに先に走らせるツールを入れ替えました。
+  OS のファイルキャッシュやホストの負荷は測定値に影響します。
+- Celox は `--backend tiered`、既定の JIT 設定、シミュレーション 1 スレッド、`-O O2` です。
+  コンパイルの並列数は Celox が自動で決めます。
+  0.17.0 ではネイティブコードの生成に最大 4 ワーカーを使います。
+  フロントエンドの解析と最適化では、それ以上のスレッドを使えます。
+  Verilator は `--binary --timing --assert -j 16 -O3` に GCC 15.3.0、
+  `-CFLAGS -O3`、`OPT_FAST=-O3` を使用しました。ccache と xezim の両キャッシュは無効にし、
+  毎回新しいディレクトリでプロセスを起動しました。
+- 計測に先立ち、二値では X と Z がともに 0、四値では X と Z が保持されることを確認しました。
+  xezim に全体を二値にするモードはありません。この環境では Verilator 5.054 に
+  `--fourstate` を指定しても X と Z を保持できませんでした。
+- 立ち下がりエッジの 1、500、1,000、2,000、5,000 サイクル目、以降の一定間隔のエッジと
+  最後のエッジで累積サイクル数を出力し、フラッシュします。受信時刻を単調時計で記録し、
+  各点の中央値を線で結びました。記録間隔は 10 回反復で 10,000 サイクル、100 回反復で
+  100,000 サイクルです。計測時間には出力や通信の遅延が含まれます。
+- 後半の実行速度は、中間点と終点をそれぞれ記録間隔の倍数に切り下げ、
+  その区間のサイクル数と所要時間から各実行の速度を求めて中央値を取りました。
+- 最初のクロックまでの時間はプロセス起動、解析、実行前のコンパイルを含みます。
+  ピーク常駐メモリは各段階の Linux `wait4` が返す単一プロセスの最大値です。
+  同時に動いたコンパイラのメモリは合算していません。
+- CoreMark では毎回、テストベンチの成功、反復回数、1 回あたりのサイクル数、
+  5 つのチェックサムを検証しました。
+  グラフは立ち下がりでの計測値を使います。最後の立ち下がりが N サイクル目のとき、
+  RTLMeter の終了カウンタは N または N + 1 を許容しました。
+  最後の立ち上がりでの加算と `$finish` が同じ時刻に実行されるためです。
+  進捗を記録した実行では、すべての計測点と `$finish` のシミュレーション時刻の一致を確認しました。
 
 ## グラフの再現方法 {#reproduce}
 
-PyYAML を導入した Python 3.11 以降を使います。リポジトリ直下に
-[Linux x86-64 版 CLI](https://github.com/celox-sim/celox/releases/tag/v0.17.0) を `./celox` として置きます。
-別の作業ツリーで測定時のツールを固定しています。
-[計測スクリプト](https://github.com/celox-sim/celox/blob/master/scripts/bench-clock-progress.py) はプロセスが利用可能な CPU を使います。
-[描画スクリプト](https://github.com/celox-sim/celox/blob/master/scripts/plot-clock-progress.py) は公開した[二値の測定値](https://github.com/celox-sim/celox/blob/master/benchmarks/clock-progress/v0.17.0/two-state-long.json) からもグラフを生成できます。
+[測定データとツールの固定版](https://github.com/celox-sim/celox/tree/master/benchmarks/clock-progress/v0.17.0) · [計測スクリプト](https://github.com/celox-sim/celox/blob/master/scripts/bench-clock-progress.py) · [描画スクリプト](https://github.com/celox-sim/celox/blob/master/scripts/plot-clock-progress.py)
+
+Celox のリポジトリ直下で [Linux x86-64 版の CLI](https://github.com/celox-sim/celox/releases/tag/v0.17.0) を `./celox` に置きます。
+Python 3.11 以降と PyYAML を使用します。計測時の Nix 環境は別の作業ツリーに再現するため、テストスイートの依存版は変わりません。
+利用可能な CPU は実行環境から引き継ぎます。Verilator のビルド並列数は利用可能な論理 CPU 数と同じです。
+出力先には未使用のパスを指定してください。
 
 ```sh
 PYTHON=/usr/bin/python3
@@ -116,10 +260,33 @@ git clone https://github.com/verilator/rtlmeter.git
 git -C rtlmeter checkout 4fdd6c3fd154e9b99d3a9d713cf3f4977e284f94
 git worktree add --detach ../clock-tools 9f146012e6eabc618a009815e415c4344f61ce3e
 git -C ../clock-tools apply "$PWD/benchmarks/clock-progress/v0.17.0/xezim-0.11.8.patch"
+
+nix develop ../clock-tools#xezim --command "$PYTHON" scripts/bench-clock-progress.py \
+  --rtlmeter rtlmeter --celox ./celox --iterations 10 \
+  --designs e906 c906 e902 --state four-state --output work/clock-four
 nix develop ../clock-tools --command "$PYTHON" scripts/bench-clock-progress.py \
-  --rtlmeter rtlmeter --celox ./celox --iterations 100 --progress 4 --plain 4 \
-  --designs e906 --state two-state --output work/clock-e906
-"$PYTHON" scripts/plot-clock-progress.py work/clock-e906/measurements.json work/figures
+  --rtlmeter rtlmeter --celox ./celox --iterations 10 \
+  --designs e906 c906 e902 --state two-state --output work/clock-two
+"$PYTHON" scripts/plot-clock-progress.py work/clock-two/measurements.json \
+  work/clock-four/measurements.json work/figures
+nix develop ../clock-tools --command "$PYTHON" scripts/bench-clock-progress.py \
+  --rtlmeter rtlmeter --celox ./celox --iterations 100 \
+  --progress 4 --plain 4 --designs e906 c906 e902 --state two-state --output work/clock-long
+"$PYTHON" scripts/plot-clock-progress.py work/clock-long/measurements.json work/long-figures
 ```
 
-[RTLMeter の日次計測](./index.md?tab=rtlmeter) は対象と設定が異なるため、同じ実験内で比較してください。
+短時間テストには [Celox 0.16.1](https://github.com/celox-sim/celox/releases/tag/v0.16.1) の CLI も `./celox-0.16.1` に置きます。
+上と同じ環境で [計測スクリプト](https://github.com/celox-sim/celox/blob/master/scripts/bench-rtl-short.py) を実行すると、起動から終了までの時間、
+ピーク常駐メモリ、サイクル数と各中央値を `work/clock-short/short-runs.json` に記録します。
+まず 1 件試す場合は `--cases e902 --trials 4` を指定します。
+
+```sh
+nix develop ../clock-tools#xezim --command "$PYTHON" scripts/bench-rtl-short.py \
+  --rtlmeter rtlmeter --previous ./celox-0.16.1 --celox ./celox --output work/clock-short
+```
+
+グラフだけを再生成する場合は、描画スクリプトに `benchmarks/clock-progress/v0.17.0/two-state.json`、
+`benchmarks/clock-progress/v0.17.0/four-state.json`、未使用の出力先を順に指定します。
+100 回反復のグラフには `benchmarks/clock-progress/v0.17.0/two-state-long.json` と未使用の出力先を指定します。
+
+[RTLMeter の日次計測](./index.md?tab=rtlmeter) とはワークロードの構成が異なります。
