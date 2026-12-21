@@ -352,7 +352,12 @@ impl<'p> Ff<'p, '_> {
                     })
                 })
         });
-        if implicit_probe_write || implicit_gate_write {
+        let implicit_memory_write = self
+            .observation
+            .unobserved_function_writes
+            .iter()
+            .any(|&id| self.armed_memory(id));
+        if implicit_probe_write || implicit_gate_write || implicit_memory_write {
             return Err(unsupported(
                 "implicit write to an activation-local event operand without an observation boundary",
             ));

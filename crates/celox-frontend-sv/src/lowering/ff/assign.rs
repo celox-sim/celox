@@ -31,6 +31,16 @@ pub(super) struct Observation {
 }
 
 impl Ff<'_, '_> {
+    /// A shared memory watched by another activation. The writer need
+    /// not have any event controls itself.
+    pub(super) fn armed_memory(&self, id: SourceVarId) -> bool {
+        !self.m.armed_inputs.is_empty() && self.m.variables.get(&id).is_some_and(|variable| {
+            !variable.hidden
+                && !variable.array_dims.is_empty()
+                && matches!(variable.path.as_slice(), [name] if self.m.armed_inputs.contains(name))
+        })
+    }
+
     /// The store `store` of a place, a class property or a container
     /// element, published as a store of a variable is (see
     /// [`Self::observe_assignment`]): every write of a place, by an
@@ -60,8 +70,8 @@ impl Ff<'_, '_> {
         // plusargs actuals, bypass statement lowering. They cannot introduce
         // observation yields while caller registers are live. Record the
         // resolved destination here so a later probe cannot silently miss it.
-        if self.observation.observe_blocking_assignments
-            && self.kernel.is_some()
+        if self.kernel.is_some()
+            && (self.observation.observe_blocking_assignments || self.armed_memory(id))
             && (self.observation.implicit_write_depth != 0
                 || self.call_stack.active_calls.iter().any(|name| {
                     self.m
