@@ -4690,6 +4690,48 @@ endmodule"#;
 }
 
 #[test]
+fn sampled_events_follow_settled_functions() {
+    let source = r#"`timescale 1ns/1ns
+module Drive(output bit pulse);
+    initial begin #11; pulse = 1; pulse = 0; end
+endmodule
+module Watch(input wire sample, output int seen);
+    task automatic observe(input int k, input bit mask);
+        if (k > 0)
+            observe(k - 1, mask);
+        else begin
+            @(posedge (sample ^ mask));
+            seen = $time;
+        end
+    endtask
+    int n = 2;
+    initial observe(n, 0);
+endmodule
+module Top(output int captured, via_input);
+    wire pulse;
+    bit a, b;
+    Drive src(pulse);
+    function automatic void drive_a();
+        a = pulse;
+    endfunction
+    function automatic void drive_b(input bit value);
+        b = value;
+    endfunction
+    always_comb drive_a();
+    always_comb drive_b(pulse);
+    Watch first(a, captured);
+    Watch second(b, via_input);
+endmodule"#;
+    for four in [false, true] {
+        for backend in backends() {
+            let result =
+                simulate(source, four, false, backend, 20, &["captured", "via_input"]).unwrap();
+            assert_eq!(result, [value(11), value(11)], "{backend} four={four}");
+        }
+    }
+}
+
+#[test]
 fn forked_event_probes_read_shared_scalars_and_local_masks() {
     let source = r#"`timescale 1ns/1ns
 module Top(output int rises, falls);
