@@ -556,7 +556,7 @@ pub(in crate::ast) fn initial_processes_of_classes(
             },
         );
         builder.embedded = embedded::EmbeddedAssertions::of(procedure, tree.declarations());
-        let mut body = builder.native_body(&[procedure.body], &procedure.authored_statements)?;
+        let mut body = builder.process_body(procedure.body, procedure, item, literals)?;
         let mut monitors = match builder.embedded.take() {
             Some(embedded) => embedded.monitors(&mut body)?,
             None => Vec::new(),

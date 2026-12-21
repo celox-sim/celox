@@ -406,20 +406,21 @@ fn rejects_runtime_function_reads_even_when_generate_locals_shadow_them() {
 fn retains_loop_ancestry_through_nested_conditional_blocks() {
     let source = r#"
             module Top();
-                for (genvar i=0; i<1; i++) begin : g
+                for (genvar i=0; i<2; i++) begin : g
                     if (1) begin : nested
-                        function automatic bit f(); return 1; endfunction
+                        function automatic bit f(); return i; endfunction
                     end
                 end
+                initial $display("%b %b", g[0].nested.f(), g[1].nested.f());
             endmodule
         "#;
-    let error = analyze(source).unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("function declaration inside loop-generate"),
-        "{error}"
-    );
+    let ir = crate::analyze_source(source, Path::new("generate.sv")).unwrap();
+    let names = ir.modules()[0]
+        .subroutines()
+        .iter()
+        .map(|f| f.name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["g[0].nested.f", "g[1].nested.f"]);
 }
 
 #[test]
@@ -914,10 +915,6 @@ fn rejects_invalid_generate_bindings_and_nonconstant_cases() {
             "if (1) begin parameter type T=logic; end",
             "generate-local type parameter",
         ),
-        (
-            "for (genvar i=0; i<1; i++) begin function automatic logic f(); return 0; endfunction end",
-            "function declaration inside loop-generate",
-        ),
     ] {
         let source = format!("module Top(input logic a, output logic y); {body} endmodule");
         let error = analyze(&source)
@@ -1248,7 +1245,7 @@ fn subroutine_projection_preserves_generate_diagnostics() {
     for body in [
         "if (UNKNOWN) begin : g logic x; end",
         "if (1) begin : g parameter type T=logic; end",
-        "for (genvar i=0; i<1; i++) begin : g function logic f(); return 0; endfunction end",
+        "for (genvar i=0; i<UNKNOWN; i++) begin : g function logic f(); return i; endfunction end",
         "if (1) begin : g localparam P=Q; localparam Q=P; end",
     ] {
         let code = format!("module Top; {body} endmodule");

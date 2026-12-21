@@ -27,10 +27,12 @@ impl ModuleIndex {
     ) -> Result<Self, AnalyzerError> {
         let mut index = Self::default();
         let mut ansi = Vec::new();
+        let time_scopes = timescales::time_only_modules(tree.declarations())?;
         for handle in tree.root_scopes()? {
             let scoped = tree.scoped(handle)?;
             let unit = scoped.root_unit()?;
             if !unit.kind.is_module_like()
+                || time_scopes.contains(&unit.tokens.start)
                 || unit.port_style == celox_sv_syntax::PortStyle::Wildcard
             {
                 continue;
@@ -56,6 +58,7 @@ impl ModuleIndex {
                 .all_units()
                 .filter(|unit| {
                     unit.kind.is_module_like()
+                        && !time_scopes.contains(&unit.tokens.start)
                         && !unit.external
                         && unit.port_style != PortStyle::Wildcard
                 })

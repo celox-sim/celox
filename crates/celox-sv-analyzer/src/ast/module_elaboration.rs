@@ -346,11 +346,19 @@ impl Module {
             let syntax_tree = &parameterized;
             scope.reject_ignored_constructs(syntax_tree, session)?;
             scope.ports_and_signals(syntax_tree, session)?;
+            let block_statics = procedural::locals::block_statics(
+                syntax_tree,
+                session,
+                &scope.const_env,
+                &scope.type_aliases,
+                &mut scope.signals,
+            )?;
             scope.declared_shapes(syntax_tree, session);
             let implicit_nets = scope.implicit_port_nets(syntax_tree)?;
             if !implicit_nets.is_empty() {
                 scope.declared_shapes(syntax_tree, session);
             }
+            scope.packed_dimensions.block_statics = Arc::new(block_statics);
             scope.subroutine_arguments(syntax_tree, session)?;
             let (array_initial_processes, packed_pattern_values) =
                 scope.array_parameter_values(syntax_tree, session)?;

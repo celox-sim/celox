@@ -20,6 +20,31 @@ fn contains_parallel(items: &[StatementId], native: &celox_sv_syntax::Declaratio
 fn disagreement() -> AnalyzerError {
     AnalyzerError::Parse("native body control disagrees with validated source_tree coverage".into())
 }
+
+/// Validate membership before any pass follows children in a procedure.
+pub(super) fn validate_body(
+    native: &celox_sv_syntax::Declarations,
+    ids: &[StatementId],
+    authored: &[StatementId],
+) -> Result<(), AnalyzerError> {
+    let mut members = HashSet::default();
+    for id in authored {
+        if !members.insert(*id) {
+            return Err(disagreement());
+        }
+    }
+    let mut pending = ids.to_vec();
+    while let Some(id) = pending.pop() {
+        if !members.remove(&id) {
+            return Err(disagreement());
+        }
+        let kind = &native.statement(id).kind;
+        if !matches!(kind, StatementKind::Unconverted { .. }) {
+            pending.extend(kind.children());
+        }
+    }
+    Ok(())
+}
 struct IfState {
     id: StatementId,
     index: usize,
@@ -267,23 +292,7 @@ impl BodyBuilder<'_, '_, '_> {
         ids: &[StatementId],
         authored: &[StatementId],
     ) -> Result<Vec<Stmt>, AnalyzerError> {
-        let mut members = HashSet::default();
-        for id in authored {
-            if !members.insert(*id) {
-                return Err(disagreement());
-            }
-        }
-        let mut pending = ids.to_vec();
-        let mut seen = HashSet::default();
-        while let Some(id) = pending.pop() {
-            if !members.contains(&id) || !seen.insert(id) {
-                return Err(disagreement());
-            }
-            let kind = &self.syntax().declarations().statement(id).kind;
-            if !matches!(kind, StatementKind::Unconverted { .. }) {
-                pending.extend(kind.children());
-            }
-        }
+        validate_body(self.syntax().declarations(), ids, authored)?;
         let depth = self.names.scopes.len();
         let result = self
             .native_body_machine(ids)
