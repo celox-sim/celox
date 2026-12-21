@@ -162,6 +162,7 @@ impl<B: SimBackend> SimulationState<B> {
         // Taking ownership here consumes the previous iteration's loan.
         let retained = resident.as_deref_mut().is_some_and(std::mem::take);
         self.note_resumption(process);
+        self.sampled_waiters.remove(&process);
         // A static root without handles or children needs only its event
         // baselines rearmed. Its backend still executes the body, including
         // the stores to continuation, status and delay used by checkpoints.
@@ -245,7 +246,7 @@ impl<B: SimBackend> SimulationState<B> {
             && (private || stack)
             && matches!(result, Ok(Continuation::Run))
             && !self.shows_updates
-            && self.process_state.nba_observers.is_empty()
+            && !self.has_write_observers()
             && self.process_state.waiters.get(process).is_none()
             && self
                 .process_state
@@ -312,7 +313,7 @@ impl<B: SimBackend> SimulationState<B> {
         if refs.nba_sites.is_empty()
             || refs.nba_sites.len() > 64
             || self.return_budget.saturating_sub(*returns) < refs.nba_sites.len() as u64
-            || !self.process_state.nba_observers.is_empty()
+            || self.has_write_observers()
             || self.model.waits_by_offset.is_none()
             || refs.frame.is_some()
             || refs.call_top.is_some()
@@ -795,7 +796,7 @@ impl<B: SimBackend> SimulationState<B> {
             } else if let Some(process) = self.region_ready(reactive).pop_first() {
                 // The first observation may also pick up unrelated writes.
                 if observed
-                    && self.process_state.nba_observers.is_empty()
+                    && !self.has_write_observers()
                     && self.try_group(executor, process, reactive, false, returns)?
                 {
                     continue;
@@ -844,7 +845,7 @@ impl<B: SimBackend> SimulationState<B> {
                 }
                 if resident {
                     debug_assert!(again && !self.shows_updates);
-                    if self.process_state.nba_observers.is_empty() {
+                    if !self.has_write_observers() {
                         // Neither a settle nor a generated observer can run.
                         continue;
                     }
@@ -905,6 +906,15 @@ impl<B: SimBackend> SimulationState<B> {
         Ok(())
     }
 
+    #[inline]
+    pub(super) fn has_write_observers(&self) -> bool {
+        !self.process_state.nba_observers.is_empty() || !self.sampled_waiters.is_empty()
+    }
+
+    pub(super) fn observes_nba_writes(&self) -> bool {
+        self.has_write_observers() || self.process_state.waiters.needs_nba_settle()
+    }
+
     /// Re-arm each independent event control (9.4.5) before the next
     /// occurrence. It can be driven by another process in either region;
     /// its final update still uses the NBA or Re-NBA queue of its issuer.
@@ -916,7 +926,7 @@ impl<B: SimBackend> SimulationState<B> {
             (&mut self.queues.ready, &mut self.queues.reactive)
         };
         if !other.is_empty() {
-            for process in &state.nba_observers {
+            for process in state.nba_observers.iter().chain(&self.sampled_waiters) {
                 if other.remove(process) {
                     current.insert(*process);
                 }
@@ -937,29 +947,34 @@ impl<B: SimBackend> SimulationState<B> {
         E: SimulationExecutor<Backend = B>,
     {
         let state = &self.process_state;
-        let needed = state.nba_observers.iter().any(|&process| {
-            let Some(waiter) = state.waiters.get(process) else {
-                return false;
-            };
-            let kernel = state.activations[process].kernel;
-            let gates = self
-                .model
-                .wait_gates
-                .get(kernel)
-                .and_then(|sites| sites.get(waiter.site));
-            self.model.processes[process].wait_sites[waiter.site]
+        let needed = written.is_some() && self.process_state.waiters.needs_nba_settle()
+            || state
+                .nba_observers
                 .iter()
-                .enumerate()
-                .any(|(index, term)| {
-                    !term.named
-                        && ((term.driven && Some(term.signal) != written)
-                            || gates
-                                .and_then(|site| site.get(index))
-                                .copied()
-                                .flatten()
-                                .is_some_and(|gate| !gate.at_write))
-                })
-        });
+                .chain(&self.sampled_waiters)
+                .any(|&process| {
+                    let Some(waiter) = state.waiters.get(process) else {
+                        return false;
+                    };
+                    let kernel = state.activations.get(process).map_or(process, |a| a.kernel);
+                    let gates = self
+                        .model
+                        .wait_gates
+                        .get(kernel)
+                        .and_then(|sites| sites.get(waiter.site));
+                    self.model.processes[process].wait_sites[waiter.site]
+                        .iter()
+                        .enumerate()
+                        .any(|(index, term)| {
+                            !term.named
+                                && ((term.driven && Some(term.signal) != written)
+                                    || gates
+                                        .and_then(|site| site.get(index))
+                                        .copied()
+                                        .flatten()
+                                        .is_some_and(|gate| !gate.at_write))
+                        })
+                });
         if needed {
             executor.eval_comb()?;
             self.observe_settled(executor.backend_mut())?;
@@ -1006,6 +1021,7 @@ impl<B: SimBackend> SimulationState<B> {
         state
             .nba_observers
             .iter()
+            .chain(&self.sampled_waiters)
             .copied()
             .find(|id| ready.contains(id))
     }
@@ -1082,6 +1098,7 @@ impl<B: SimBackend> SimulationState<B> {
                 activation.join = None;
             }
             let state = &mut self.process_state;
+            self.sampled_waiters.remove(&index);
             state.waiters.remove(index);
             self.queues.ready.remove(&index);
             state.deferred_ready.remove(&index);

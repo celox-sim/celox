@@ -181,6 +181,9 @@ pub struct SimulationState<B: SimBackend> {
     /// activations follow the static range and can change kernels on reuse.
     frame_kernels: Vec<usize>,
     wait_scan: wait::WaitScan,
+    /// A suspended expression can need a new sample before the writer
+    /// continues. Derived from the wait sites on arm and after restore.
+    sampled_waiters: std::collections::BTreeSet<usize>,
     /// A wait scan can enter a generated probe, which shares the backend's
     /// call stack. Spawned activations use these same kernels.
     has_event_probes: bool,
@@ -332,6 +335,7 @@ impl<B: SimBackend> SimulationState<B> {
                 .iter()
                 .any(|p| p.frame.as_ref().is_some_and(|f| !f.event_probes.is_empty())),
             probe_storage: activation::ProbeStorage::default(),
+            sampled_waiters: Default::default(),
             wait_scan: if model.waits_by_offset.is_some() {
                 wait::WaitScan::new(&model.processes, &crate::timing::StateView::new(backend))
             } else {

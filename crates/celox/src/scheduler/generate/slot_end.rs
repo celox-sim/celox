@@ -268,20 +268,21 @@ impl Plan<'_> {
                 checks,
             );
             g.eager_then("domains: none triggered", &lazy.eager, slot_end);
-        } else if staged.is_empty() && self.nba_processes.is_empty() {
+        } else if !self.nba_processes.is_empty() {
+            // Publishing a queued update can itself use the shared
+            // settle. No local register survives that continuation.
+            g.publish(&staged);
+            g.publish_service(self.service_function, checks);
+            g.settle_then("domains: none triggered, NBAs published", wave_end);
+        } else if staged.is_empty() {
             g.b.seal_block(SIRTerminator::Jump(slot_end, Vec::new()));
         } else {
-            let mut any = g.constant(u64::from(!self.nba_processes.is_empty()), 1);
+            let mut any = g.constant(0, 1);
             for site in &staged {
                 let pending = g.load(site.pending, 1);
                 any = g.binary(1, any, BinaryOp::Or, pending);
             }
             g.publish(&staged);
-            g.publish_service(
-                self.service_function
-                    .filter(|_| !self.nba_processes.is_empty()),
-                checks,
-            );
             let publish_settle = g.b.new_block();
             g.b.seal_block(SIRTerminator::Branch {
                 cond: any,

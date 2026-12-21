@@ -1954,6 +1954,43 @@ mod tests {
     }
 
     #[test]
+    fn recursive_event_controls_sample_pulses_before_the_writer_continues() {
+        let source = r#"
+            `timescale 1fs/1fs
+            module Top(output int count);
+                bit flag;
+                wire [1:0] bus;
+                assign bus = {1'b0, flag};
+                task automatic watch(input int n);
+                    int index = 0;
+                    if (n == 0) begin
+                        repeat (3) begin
+                            @(posedge bus[index]);
+                            count++;
+                        end
+                    end else watch(n - 1);
+                endtask
+                int depth = 2;
+                initial watch(depth);
+                initial begin
+                    #5; flag = 1; flag = 0;
+                    #5; flag <= 1; flag <= 0;
+                    #5; flag = 1; flag = 0;
+                end
+            endmodule"#;
+        for four in [false, true] {
+            for boundary in [0, 6, 11] {
+                let mut sim = run(source, four);
+                sim.run_until(boundary).unwrap();
+                compile(&mut sim);
+                adopt(&mut sim);
+                sim.run_until(16).unwrap();
+                assert_eq!(sim.get(sim.signal("count")), 3u8.into());
+            }
+        }
+    }
+
+    #[test]
     fn a_suspended_task_keeps_its_local_value_and_return_point() {
         let source = r#"
             `timescale 1fs/1fs

@@ -300,6 +300,7 @@ impl PlanBuilder<'_, '_> {
                         return Err("the compiled wait snapshot has insufficient storage");
                     }
                     Ok(Wait {
+                        combinational: listed.iter().any(|term| term.combinational),
                         terms: listed.iter().map(|term| (term.signal, term.kind)).collect(),
                         site_terms: Vec::new(),
                         counters: listed
@@ -476,6 +477,11 @@ impl PlanBuilder<'_, '_> {
                 }
                 Ok((
                     Wait {
+                        combinational: process
+                            .waits
+                            .iter()
+                            .flatten()
+                            .any(|term| term.combinational),
                         counters: terms
                             .iter()
                             .enumerate()

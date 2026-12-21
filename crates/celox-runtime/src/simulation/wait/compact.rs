@@ -9,6 +9,7 @@ use super::*;
 pub(super) struct CompactSite {
     pub(super) valid: bool,
     pub(super) driven: bool,
+    pub(super) combinational: bool,
     pub(super) terms: Vec<CompactTerm>,
 }
 

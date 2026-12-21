@@ -53,6 +53,18 @@ impl Generator<'_> {
         register
     }
 
+    /// An update can change a combinational operand of a suspended
+    /// expression. Sample that level before the next update overwrites it.
+    pub(super) fn observe_nba_write(&mut self, checks: &[WaitCheck<'_>]) {
+        let settle = checks.iter().any(|check| check.wait.combinational);
+        if settle {
+            let settled = self.b.new_block();
+            self.settle_then("NBA: before derived event tests", settled);
+            self.b.switch_to_block(settled);
+        }
+        self.check_waits_at(checks, settle);
+    }
+
     pub(super) fn publish_service(&mut self, function: Option<u32>, checks: &[WaitCheck<'_>]) {
         if let Some(nbas) = self.nbas {
             nbas.publish(self, checks);
@@ -98,7 +110,7 @@ impl Generator<'_> {
         });
         self.b.switch_to_block(changed);
         self.mark_dirty();
-        self.check_waits_at(checks, false);
+        self.observe_nba_write(checks);
         self.b.seal_block(SIRTerminator::Jump(again, Vec::new()));
         self.b.switch_to_block(done);
     }

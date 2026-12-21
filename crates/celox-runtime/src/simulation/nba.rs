@@ -176,7 +176,7 @@ impl<B: SimBackend> SimulationState<B> {
         // Pending flags are set by process kernels and by fused flip-flop
         // domains staging a delayed update, so a round in which only
         // domains ran may still have flagged sites to publish.
-        let observing = !self.process_state.nba_observers.is_empty();
+        let observing = self.observes_nba_writes();
         let flagged = if observing {
             self.capture_flagged(executor.backend_mut(), false)?;
             0
@@ -282,7 +282,7 @@ impl<B: SimBackend> SimulationState<B> {
     where
         E: SimulationExecutor<Backend = B>,
     {
-        let observing = !self.process_state.nba_observers.is_empty();
+        let observing = self.observes_nba_writes();
         if observing {
             self.capture_flagged(executor.backend_mut(), true)?;
         }
@@ -334,7 +334,7 @@ impl<B: SimBackend> SimulationState<B> {
             && self.model.processes.len() == self.kernel_count
             && self.model.scalar_events.is_some()
             && self.process_state.nba_events.is_empty()
-            && self.process_state.nba_observers.is_empty();
+            && !self.observes_nba_writes();
         // Compare only in the indexed region. It has no intervening
         // host callbacks or event triggers. In particular, do this at
         // publication, after every preceding update of the same bits.
@@ -357,7 +357,7 @@ impl<B: SimBackend> SimulationState<B> {
             }
             let new = NbaValue::Queued(&update.value);
             self.publish_update(executor.backend_mut(), update, new)?;
-            if !self.process_state.nba_observers.is_empty() {
+            if self.observes_nba_writes() {
                 self.run_nba_observers(executor, reactive, update.target)?;
             }
             if record {
