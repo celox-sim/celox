@@ -669,23 +669,28 @@ impl Ff<'_, '_> {
                 "event expression reading a static task argument",
             ));
         }
-        // A direct memory read can use the waiter's live index. ModuleTables
-        // publishes writes to the shared array, including in other processes.
-        // A function may write and restore it before reaching a statement
-        // boundary, so exclude that case even for a different caller.
-        let array = selected_variable(expr).and_then(|name| {
-            let id = self.m.id(name)?;
-            (self.m.armed_inputs.contains(name)
+        // Explicit shared operands can be read from stable storage at
+        // every assignment. A function might change and restore one before
+        // that boundary, so exclude such writers even in other callers.
+        let mut names_in_expression = HashSet::default();
+        expr_idents(expr, &mut names_in_expression);
+        let mut shared = HashSet::default();
+        for name in names_in_expression {
+            if let Some(id) = self.m.id(&name)
+                && self.m.armed_inputs.contains(&name)
                 && !self.m.is_hidden(id)
-                && !self.m.var(id).array_dims.is_empty()
+                && (self.m.var(id).array_dims.is_empty()
+                    || selected_variable(expr) == Some(name.as_str()))
                 && !self.m.subroutines.values().any(|sub| {
-                    !sub.is_task && self.m.written_names.writes(&sub.name, name) == Some(true)
-                }))
-            .then_some(id)
-        });
+                    !sub.is_task && self.m.written_names.writes(&sub.name, &name) == Some(true)
+                })
+            {
+                shared.insert(id);
+            }
+        }
         if !at_trigger
             && names.iter().filter_map(|name| self.m.id(name)).any(|id| {
-                Some(id) != array
+                !shared.contains(&id)
                     && !self.m.is_hidden(id)
                     && !self.activation.frame_locals.contains(&id)
             })
@@ -817,7 +822,7 @@ impl Ff<'_, '_> {
             if let SIRInstruction::Load(_, address, _, _) = instruction
                 && (address.region != STABLE_REGION
                     || !(at_trigger && !self.m.is_hidden(address.var_id)
-                        || Some(address.var_id) == array
+                        || shared.contains(&address.var_id)
                         || self.activation.frame_locals.contains(&address.var_id)
                         || scratch.contains(&address.var_id)))
             {
@@ -833,7 +838,7 @@ impl Ff<'_, '_> {
             .filter_map(|instruction| match instruction {
                 SIRInstruction::Load(_, address, _, _)
                     if !at_trigger
-                        && (Some(address.var_id) == array
+                        && (shared.contains(&address.var_id)
                             || self.activation.frame_locals.contains(&address.var_id)) =>
                 {
                     Some(address.var_id)

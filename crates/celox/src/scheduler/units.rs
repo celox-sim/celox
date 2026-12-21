@@ -630,6 +630,7 @@ fn calls_runtime_events(inst: &SIRInstruction<RegionedAbsoluteAddr>) -> bool {
 
 pub(super) fn yielding_status(unit: &Unit, status: AbsoluteAddr) -> bool {
     returns_status(unit, status, ProcessStatus::Yield)
+        || returns_status(unit, status, ProcessStatus::PublishOutput)
 }
 
 pub(super) fn returns_status(unit: &Unit, status: AbsoluteAddr, wanted: ProcessStatus) -> bool {

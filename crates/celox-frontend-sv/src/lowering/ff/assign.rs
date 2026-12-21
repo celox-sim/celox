@@ -975,12 +975,10 @@ impl Ff<'_, '_> {
         targets: &[sv::ir::LValue],
     ) -> Result<(), sv::AnalyzerError> {
         let local = self.activation.forked && self.observation.observe_blocking_assignments;
-        if !self.can_request()
-            || (!local
-                && !targets
-                    .iter()
-                    .any(|target| self.m.armed_inputs.contains(target.name())))
-        {
+        let publish = targets
+            .iter()
+            .any(|target| self.m.armed_inputs.contains(target.name()));
+        if !self.can_request() || (!local && !publish) {
             return Ok(());
         }
         let in_function = self.call_stack.active_calls.iter().any(|name| {
@@ -996,7 +994,15 @@ impl Ff<'_, '_> {
             let request = self.b.alloc_bit(PROCESS_DELAY_WIDTH, false);
             self.b
                 .emit(SIRInstruction::Imm(request, SIRValue::new(0u64)));
-            self.suspend_unit_with(celox_design::ProcessStatus::Yield, request)?;
+            let status = if publish {
+                celox_design::ProcessStatus::PublishOutput
+            } else {
+                celox_design::ProcessStatus::Yield
+            };
+            self.suspend_unit_with(status, request)?;
+        } else if publish {
+            self.with_kernel(ProcessKernelBuilder::publish_output)
+                .map_err(kernel_error)?;
         } else {
             self.with_kernel(ProcessKernelBuilder::yield_now)
                 .map_err(kernel_error)?;

@@ -708,12 +708,13 @@ fn block(
                     other => Action::Execute(other),
                 };
                 process.actions.push(action);
-                if process.kind == ProcessKind::Regular
-                    && !matches!(statement, Stmt::Local { .. })
-                    && (process.frame.as_ref().is_some_and(|f| f.observe_writes)
-                        || context.observes_write(statement))
+                if process.kind == ProcessKind::Regular && !matches!(statement, Stmt::Local { .. })
                 {
-                    process.actions.push(Action::Yield);
+                    if context.observes_write(statement) {
+                        process.actions.push(Action::PublishOutput);
+                    } else if process.frame.as_ref().is_some_and(|f| f.observe_writes) {
+                        process.actions.push(Action::Yield);
+                    }
                 }
             }
             Stmt::Delay {
