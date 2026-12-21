@@ -43,9 +43,53 @@ In a separate **four-state** comparison, Celox finished all 10 short
 workloads across five RTLMeter designs sooner than xezim 0.11.8.
 For example, E906 ran in 0.92 s with Celox and 1.96 s with xezim.
 
-These are medians from one Ryzen 7 9800X3D machine with all 16 logical
-CPUs available. Each tool ran four times per CoreMark measurement and
-eight times per short workload. Results depend on the design and host.
+### Three RISC-V cores, two state models
+
+For ten CoreMark iterations, Celox took **26.2% to 36.2% less time**
+than Verilator in two-state mode and **41.5% to 75.3% less time**
+than xezim in four-state mode. Celox's peak RSS was 3.0 to 3.7 times
+that of xezim.
+
+The C906 charts start at launch. A higher line means more cycles
+completed at the same time.
+
+<picture>
+  <source media="(max-width: 700px)" srcset="docs/benchmarks/images/coremark-v0.17.0/c906-stacked.svg" />
+  <img src="docs/benchmarks/images/coremark-v0.17.0/c906.svg" alt="XuanTie C906 cycles since launch. Celox vs Verilator in two-state mode and Celox vs xezim in four-state mode." />
+</picture>
+
+Celox finished first in all six comparisons on this machine.
+The table shows median time from source to exit. Compare Celox with
+Verilator 5.054 in two-state mode and xezim 0.11.8 in four-state mode.
+
+| Core | Cycles | Celox (2-state) | Verilator | Celox (4-state) | xezim |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| C906 | 2,855,917 | 40.0 s | 54.3 s | 223.2 s | 381.3 s |
+| E906 | 3,120,774 | 22.0 s | 30.5 s | 138.3 s | 280.8 s |
+| E902 | 4,670,122 | 10.8 s | 16.9 s | 46.3 s | 187.1 s |
+
+At 100 iterations, Celox finished sooner than Verilator on all three
+cores. Second-half throughput was 15.8% higher on E902, 10.6% higher
+on E906 and 1.9% lower on C906.
+
+<details>
+<summary>100 iterations in two-state mode on all three cores</summary>
+
+| Core | Cycles | Celox total | Verilator total | Celox 2nd half (cy/s) | Verilator 2nd half (cy/s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| C906 | 27,837,345 | 304.6 s | 324.3 s | 96,136 | 98,031 |
+| E906 | 30,773,579 | 155.7 s | 179.3 s | 205,867 | 186,184 |
+| E902 | 46,252,428 | 89.4 s | 109.7 s | 525,588 | 453,875 |
+
+Each total includes a fresh launch from source. The rates measure cycles
+per second during the second half of each run.
+
+</details>
+
+All 16 logical CPUs of a Ryzen 7 9800X3D were available.
+For each tool and core, we timed four runs without logging and collected
+progress in six runs at ten iterations and four runs at 100 iterations.
+Each short workload ran eight times. Results depend on the design and host.
 
 [Explore the measurements](https://celox-sim.github.io/celox/benchmarks/clock-progress) ·
 [Raw data](benchmarks/clock-progress/v0.17.0) ·
