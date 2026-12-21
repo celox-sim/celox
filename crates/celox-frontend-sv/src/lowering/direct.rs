@@ -121,6 +121,9 @@ pub(super) fn lower_with(
         || module.ports().iter().any(|port| {
             use sv::ast::NetResolution::*;
             use sv::ir::PortDirection::*;
+            if !port.tran_links().is_empty() {
+                return true;
+            }
             let driver = port.direction() == Inout
                 && (nets.is_some()
                     || port.is_net() && port.net_resolution() == Wire && !port.is_interconnect());

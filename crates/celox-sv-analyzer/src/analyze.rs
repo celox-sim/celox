@@ -170,24 +170,24 @@ fn publish(
         let mut ports = Vec::new();
         for port in module.ports() {
             port_table.insert(&module, port)?;
-            ports.push(
-                ir::Port::new(
-                    port.name().to_string(),
-                    port.direction().into(),
-                    ast::ir_type(session, &tree.functions, port.r#type().clone(), &type_env),
-                    port.is_net(),
-                )
-                .with_const(port.is_const())
-                .with_unresolved_net(port.is_unresolved_net())
-                .with_net_resolution(port.net_resolution())
-                .with_default(port.default_with_parameter_literals(&parameter_literals))
-                .with_pattern_target(port.r#type().pattern_target(
-                    &ast::const_functions::Environment {
-                        constants: &constants,
-                        functions: &tree.functions,
-                    },
-                )),
-            );
+            let mut published = ir::Port::new(
+                port.name().to_string(),
+                port.direction().into(),
+                ast::ir_type(session, &tree.functions, port.r#type().clone(), &type_env),
+                port.is_net(),
+            )
+            .with_const(port.is_const())
+            .with_unresolved_net(port.is_unresolved_net())
+            .with_net_resolution(port.net_resolution())
+            .with_default(port.default_with_parameter_literals(&parameter_literals))
+            .with_pattern_target(port.r#type().pattern_target(
+                &ast::const_functions::Environment {
+                    constants: &constants,
+                    functions: &tree.functions,
+                },
+            ));
+            published.tran_links.clone_from(&port.tran_links);
+            ports.push(published);
         }
         let member_ports = ports
             .iter()

@@ -6,6 +6,105 @@ use super::*;
 
 type Net = (ModuleId, SourceVarId);
 type Path = LogicPath<SourceVarId>;
+type Terminal = (SourceVarId, usize);
+pub(in crate::lowering) type Switches = HashMap<ModuleId, Vec<[Terminal; 2]>>;
+
+/// Bind the passive inout terminals of each instance to actual net bits
+/// before driver resolution, including part selects and concatenations.
+pub(in crate::lowering) fn switches(
+    ids: &HashMap<LoweredSvModuleKey, ModuleId>,
+    modules: &HashMap<ModuleId, LoweredSvModule>,
+    allow_shared: bool,
+) -> Result<Switches, sv::AnalyzerError> {
+    let mut links = Switches::default();
+    for (&owner, module) in modules {
+        for instance in &module.instances {
+            let Some(child) = ids
+                .get(&LoweredSvModuleKey::instance_key(instance))
+                .and_then(|id| modules.get(id))
+            else {
+                continue;
+            };
+            if !child
+                .source
+                .ports()
+                .iter()
+                .any(|p| !p.tran_links().is_empty())
+            {
+                continue;
+            }
+            let authored = expand_structure_connections(
+                &instance.port_connections,
+                &module.source,
+                &child.source,
+                None,
+            )
+            .map_err(|error| procedural::unsupported(error.to_string()))?;
+            let elements;
+            let connections = if let Some((position, count)) = instance.array_element {
+                elements = array_element_connections(
+                    &authored,
+                    None,
+                    (&child.signal_names, &child.variables),
+                    position,
+                    count,
+                    &module.variables,
+                    &module.signal_names,
+                    &module.constants,
+                    &module.parameter_types,
+                )
+                .map_err(|error| procedural::unsupported(error.to_string()))?;
+                elements.as_slice()
+            } else {
+                authored.as_ref()
+            };
+            let terminal = |formal: &str, mut bit: usize| -> Option<Terminal> {
+                let port = connections.iter().find(|c| c.formal == formal)?;
+                let parts = input_parts(
+                    port.actual_expr.as_ref()?,
+                    &module.variables,
+                    &module.signal_names,
+                    &module.constants,
+                    &module.parameter_types,
+                )?;
+                for part in parts.into_iter().rev() {
+                    let width = part.access.msb - part.access.lsb + 1;
+                    if bit < width {
+                        let var = &module.variables[&part.signal];
+                        let wire = module
+                            .source
+                            .signals()
+                            .iter()
+                            .find(|s| s.name() == var.path[0])?;
+                        return (allow_shared
+                            && !var.kind.is_port()
+                            && wire.is_net()
+                            && wire.net_resolution() == sv::ast::NetResolution::Wire
+                            && force_controls(module, part.signal).is_none())
+                        .then_some((part.signal, part.access.lsb + bit));
+                    }
+                    bit -= width;
+                }
+                None
+            };
+            for port in child.source.ports() {
+                for link in port.tran_links() {
+                    let Some((a, b)) = terminal(port.name(), link.bit)
+                        .zip(terminal(&link.other_port, link.other_bit))
+                    else {
+                        return Err(procedural::unsupported(
+                            "bidirectional switch requires local wire or tri actuals",
+                        ));
+                    };
+                    if a != b {
+                        links.entry(owner).or_default().push([a, b]);
+                    }
+                }
+            }
+        }
+    }
+    Ok(links)
+}
 
 #[derive(Clone, Copy)]
 struct Wire {
@@ -32,6 +131,7 @@ pub(in crate::lowering) fn resolve(
     lowered: &HashMap<ModuleId, LoweredSvModule>,
     four_state: bool,
     shared: &HashMap<Net, sv::ast::NetResolution>,
+    switches: &Switches,
 ) -> Result<(), ParserError> {
     if shared.is_empty() {
         return Ok(());
@@ -130,6 +230,9 @@ pub(in crate::lowering) fn resolve(
                 parts.push(block);
             }
             module.comb_blocks = keep;
+            if let Some(links) = switches.get(&owner) {
+                pass_switches(module, own, links, &mut drivers)?;
+            }
             for &wire in own {
                 let controls = force_controls(&lowered[&owner], wire.signal);
                 join(module, wire, &drivers[&wire.visible], four_state, controls)?;
@@ -162,6 +265,137 @@ pub(in crate::lowering) fn resolve(
                     )?;
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+/// Resolve at each terminal before passing its contribution across a
+/// nonresistive switch (28.13). A supply can suppress an incoming strong
+/// drive even though both would be strong on the next wire.
+fn pass_switches(
+    module: &mut SimModule,
+    wires: &[Wire],
+    links: &[[Terminal; 2]],
+    drivers: &mut HashMap<SourceVarId, Vec<Path>>,
+) -> Result<(), ParserError> {
+    let visible: HashMap<_, _> = wires.iter().map(|w| (w.signal, w.visible)).collect();
+    // Give each local drive its own byte before it fans out through
+    // attenuation and resolution. Keeping these expressions nested
+    // makes constant evaluation revisit the same subtrees exponentially.
+    let arena = &mut module.arena;
+    let mut next = module.variables.keys().map(|v| v.0).max().unwrap_or(0) + 1;
+    let mut capture = |template, value, sources| {
+        let id = SourceVarId(next);
+        next += 1;
+        let mut byte = module.variables[&template].clone();
+        byte.path = vec![format!("@tran:{}", id.0)];
+        byte.packed_ranges = vec![(7, 0)];
+        byte.packed_dims = vec![8];
+        byte.metadata.width = 8;
+        byte.module_affiliated = false;
+        module.variables.insert(id, byte);
+        let target = VarAtomBase::new(id, 0, 7);
+        module.comb_blocks.push(path(target, value, sources, false));
+        target
+    };
+    let mut graph = HashMap::<Terminal, Vec<Terminal>>::default();
+    for &[a, b] in links {
+        graph.entry(a).or_default().push(b);
+        graph.entry(b).or_default().push(a);
+    }
+    let mut seen = HashSet::default();
+    let mut edges = HashSet::default();
+    for &[root, _] in links {
+        if !seen.insert(root) {
+            continue;
+        }
+        let mut pending = vec![root];
+        let mut terminals = Vec::new();
+        let mut tree = Vec::new();
+        let mut chords = Vec::new();
+        let mut values = HashMap::default();
+        while let Some(node @ (signal, bit)) = pending.pop() {
+            let id = visible[&signal];
+            terminals.push(node);
+            let mut local = Vec::new();
+            let mut inputs = HashSet::default();
+            for part in &drivers[&id] {
+                let a = part.target.var().unwrap().access;
+                if a.lsb <= bit * 8 && a.msb >= bit * 8 + 7 {
+                    local.push((part.expr, bit - a.lsb / 8));
+                    inputs.extend(part.sources.iter().copied());
+                }
+            }
+            if !local.is_empty() {
+                let drive =
+                    net_strength::combine_ranges(arena, &local, 1, sv::ast::NetResolution::Wire)
+                        .map_err(|e| unsupported(e.to_string()))?;
+                values.insert(node, capture(id, drive, inputs));
+            }
+            for &next in &graph[&node] {
+                if edges.contains(&(next, node)) || !edges.insert((node, next)) {
+                    continue;
+                }
+                if seen.insert(next) {
+                    pending.push(next);
+                    tree.push((node, next));
+                } else if node != next {
+                    chords.push((node, next));
+                }
+            }
+        }
+        if values.is_empty() {
+            continue;
+        }
+        // On a tree, an inward sweep followed by an outward sweep
+        // covers every simple path. A value reflected back to a wire
+        // adds no new drive: resolution is idempotent and a second
+        // nonresistive switch never reduces strength any further.
+        let mut send = |from: Terminal, to: Terminal| -> Result<(), ParserError> {
+            let Some(&source) = values.get(&from) else {
+                return Ok(());
+            };
+            let drive = read(arena, source)?;
+            let mut range = net_strength::channel(arena, drive, None, false)
+                .map_err(|e| unsupported(e.to_string()))?;
+            let mut sources = HashSet::from_iter([source]);
+            if let Some(&current) = values.get(&to) {
+                sources.insert(current);
+                let local = read(arena, current)?;
+                range = net_strength::channel(arena, local, Some(range), false)
+                    .map_err(|e| unsupported(e.to_string()))?;
+            }
+            values.insert(to, capture(visible[&to.0], range, sources));
+            Ok(())
+        };
+        // Every extra edge can extend a path by one more tree segment.
+        // Unroll only the distinct chords, never the set of simple paths.
+        let rounds = chords.len().min(terminals.len() - 1);
+        for round in 0..=rounds {
+            for &(a, b) in tree.iter().rev() {
+                send(b, a)?;
+            }
+            for &(a, b) in &tree {
+                send(a, b)?;
+            }
+            if round < rounds {
+                for &(a, b) in &chords {
+                    send(a, b)?;
+                    send(b, a)?;
+                }
+            }
+        }
+        for terminal @ (signal, bit) in terminals {
+            let id = visible[&signal];
+            let source = values[&terminal];
+            let range = read(arena, source)?;
+            drivers.get_mut(&id).unwrap().push(path(
+                VarAtomBase::new(id, bit * 8, bit * 8 + 7),
+                range,
+                [source].into_iter().collect(),
+                false,
+            ));
         }
     }
     Ok(())
