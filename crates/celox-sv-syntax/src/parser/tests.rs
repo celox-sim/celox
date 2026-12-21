@@ -1250,7 +1250,7 @@ fn raw_statement_leaves_reject_eof_with_unclosed_delimiters() {
 
 #[test]
 fn wildcard_event_controls_are_contextual_attribute_delimiters() {
-    for control in ["@*", "@ *", "@(*)", "@( *)", "@( * )"] {
+    for control in ["@*", "@ *", "@(*)", "@ (*)", "@( *)", "@( * )"] {
         let syntax = Declarations::parse(
             &format!("module M; always {control} (* keep = 1 *) y=a; endmodule"),
             Path::new("wildcard.sv"),
@@ -1261,6 +1261,10 @@ fn wildcard_event_controls_are_contextual_attribute_delimiters() {
             panic!("timing control")
         };
         assert!(syntax.statement(body).attributes.is_some());
+        let [value] = syntax.attribute_values() else {
+            panic!("one attribute value after {control}")
+        };
+        assert_eq!(syntax.token_text(*value), "1");
         assert!(matches!(
             syntax.statement(body).kind,
             StatementKind::Assignment { .. }
@@ -2428,7 +2432,16 @@ fn attributes_keep_lists_symbols_strings_and_operator_placement() {
         format!("typedef struct {{ {attribute} int x; }} T;"),
         format!("module M #(parameter P=1 + {attribute} 2); endmodule"),
     ] {
-        parse(&source);
+        let syntax = parse(&source);
+        let values = syntax
+            .attribute_values()
+            .iter()
+            .map(|&range| syntax.token_text(range))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            values,
+            [r#""value""#, "1+(2*3)", "unknown", r"\identifier.with.dots"]
+        );
     }
 }
 

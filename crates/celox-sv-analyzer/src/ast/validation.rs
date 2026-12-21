@@ -667,6 +667,11 @@ pub(crate) struct Facts {
     /// Expressions that are constant values of a scope, and the roots they
     /// are under: none of what follows the name of a covergroup.
     constant_nodes: HashSet<ExprId>,
+    /// Evaluated expressions in attribute values (5.12).
+    attributes: Ranges,
+    attribute_queries: Ranges,
+    /// Member access by its receiver, for class parameter references (8.25).
+    attribute_members: HashMap<ExprId, ExprId>,
     /// Source ranges of specify blocks.
     specify_blocks: Ranges,
     /// Parameter actuals/defaults and declaration dimensions (6.20.5).
@@ -823,7 +828,7 @@ impl Facts {
                 .chain(void_casts)
                 .chain(indexed_widths),
         );
-        let callees = native
+        let callees: HashSet<ExprId> = native
             .expression_nodes()
             .filter_map(|(_, expression)| match expression.kind {
                 ExprKind::Call { expression, .. } => Some(expression),
@@ -931,7 +936,8 @@ impl Facts {
                 }
             }
         }
-        if !specparam_defaults.is_empty() || !path_delays.is_empty() {
+        let attributes = Ranges::new(native.attribute_values().iter().copied());
+        if !specparam_defaults.is_empty() || !path_delays.is_empty() || !attributes.is_empty() {
             for (_, expression) in native.expression_nodes() {
                 match &expression.kind {
                     ExprKind::Pattern { items, .. } => named_pattern_keys.extend(
@@ -1057,7 +1063,40 @@ impl Facts {
                 constant_roots.extend(items.iter().filter_map(|item| item.value));
             }
         }
-        for (_, expression) in native.expression_nodes() {
+        let mut attribute_queries = Vec::new();
+        let mut attribute_members = HashMap::default();
+        for (id, expression) in native.expression_nodes() {
+            if attributes.contains(expression.tokens) {
+                // Value-independent enum methods and the type operator can
+                // inspect a variable without reading it (6.19.5, 6.23).
+                match &expression.kind {
+                    ExprKind::Member {
+                        expression,
+                        name,
+                        separator,
+                    } if separator == "."
+                        && matches!(name.value(), "first" | "last" | "num")
+                        && callees.contains(&id) =>
+                    {
+                        attribute_queries.push(native.expression(*expression).tokens);
+                    }
+                    ExprKind::Member {
+                        expression,
+                        separator,
+                        ..
+                    } if separator == "." => {
+                        attribute_members
+                            .insert(expression_binding::ungroup(*expression, native), id);
+                    }
+                    ExprKind::Type(ty) => attribute_queries.extend(
+                        parameters::skipped::type_operator_operands(*ty, native)
+                            .into_iter()
+                            .map(|id| native.expression(id).tokens),
+                    ),
+                    ExprKind::Name(_) | ExprKind::Call { .. } => constant_roots.push(id),
+                    _ => {}
+                }
+            }
             match &expression.kind {
                 ExprKind::Replication { count, .. } => constant_roots.push(*count),
                 ExprKind::Select { dimension, .. } | ExprKind::StreamSelect { dimension, .. } => {
@@ -1126,6 +1165,9 @@ impl Facts {
             named_pattern_keys,
             namespace_qualifiers,
             constant_nodes,
+            attributes,
+            attribute_queries: Ranges::new(attribute_queries),
+            attribute_members,
             first_arguments,
             first_argument_ranges,
         }
@@ -2001,13 +2043,48 @@ pub(super) fn validate_constant_calls(
                     })
             })
     };
+    let mut attribute_variables = None;
     for &id in candidates {
         let expression = native.expression(id);
         if !matches!(expression.kind, ExprKind::Call { .. } | ExprKind::Name(_))
             || !selected(id)
             || unevaluated(expression.tokens)
+            || facts.attribute_queries.contains(expression.tokens)
         {
             continue;
+        }
+        // Attribute values must be constant expressions (5.12, 11.2.1).
+        // Check the selected scope so a port or variable does not hide a
+        // local parameter with the same spelling, or vice versa.
+        if facts.attributes.contains(expression.tokens)
+            && let Some(name) = facts.bare_value_name(native, id)
+            && !facts.named_pattern_keys.contains(&id)
+            && !facts.callees.contains(&id)
+            && !dimensions.const_env.contains_key(name)
+            && !dimensions.parameter_values.contains_key(name)
+            && !item.is_some_and(|item| item.shadows(name))
+            && attribute_variables
+                .get_or_insert_with(|| element_variables(tree))
+                .contains_key(name)
+            && !local_constant_shadow(tree, session, dimensions, name, id)
+        {
+            // A class parameter is selected from the handle's declared
+            // type without reading the handle's runtime value (8.25).
+            if let Some(&member) = facts.attribute_members.get(&id) {
+                let context =
+                    dimensions::query_context_for_operand(member, tree, session, dimensions)?;
+                if expression_binding::objects::class_parameter(
+                    tree, session, member, native, &context,
+                )?
+                .is_some()
+                {
+                    continue;
+                }
+            }
+            return Err(AnalyzerError::NonConstantExpression {
+                construct: "an attribute value".into(),
+                name: name.into(),
+            });
         }
         let (name, arguments) = match &expression.kind {
             ExprKind::Call {
