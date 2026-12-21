@@ -1,1 +1,3 @@
 Replay atop the fixes for #6748. Address runtime review findings on borrowed-cell validation, forked checkpoint provenance and execution budgets, and move recursive scratch lifetimes into the direct lowering change.
+
+Replay atop the fixes for #6749. Restore counters and staged selectors on every reentry and exercise the runtime fixes with direct SystemVerilog calls.
