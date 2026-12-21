@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Plot clock progress from two-state and four-state measurements.json files."""
+"""Plot clock progress from measurements.json files.
+
+Pass both state models to compare them side by side. With only two-state
+measurements, compare elapsed time from launch and from the first clock.
+"""
 
 import argparse
 import html
@@ -25,7 +29,7 @@ def distribution(values):
     return {"median": statistics.median(values), "lo": min(values), "hi": max(values)}
 
 
-def metrics(row):
+def metrics(row, iterations):
     data = {
         "wall": row["elapsed_ns"] / 1e9,
         "peak_mib": max(row["peak_rss_kib"].values()) / 1024,
@@ -34,13 +38,14 @@ def metrics(row):
         "build": row["build_ns"] / 1e9,
         "execute": (row["elapsed_ns"] - row["build_ns"]) / 1e9,
     }
-    # Use full 10k-clock intervals so both ends of the rate measurement
+    # Use complete marker intervals so both ends of the rate measurement
     # land on periodic markers, independent of the final partial interval.
     if row["observed"]:
         pts = dict(row["points"])
         last = max(pts)
-        start = (last // 20000) * 10000
-        stop = (last // 10000) * 10000
+        step = BENCH["marker_interval"](iterations)
+        start = last // (2 * step) * step
+        stop = last // step * step
         data.update(
             first=pts[1] / 1e9,
             final=pts[last] / 1e9,
@@ -51,8 +56,8 @@ def metrics(row):
     return data
 
 
-def summarize(items):
-    values = [metrics(r) for r in items]
+def summarize(items, iterations):
+    values = [metrics(r, iterations) for r in items]
     result = {k: distribution([v[k] for v in values]) for k in values[0]}
     if items[0]["observed"]:
         marks = [r["points"] for r in items]
@@ -83,7 +88,7 @@ def validate_run(row, data, origins):
     for field in ("source_sha256", "monitor_sha256"):
         identity = (cpu, field, observed if field == "monitor_sha256" else None)
         check(row[field] == origins.setdefault(identity, row[field]), f"Inconsistent {field} for {key}")
-    clocks = [1, 500, 1000, 2000, 5000, *range(10000, end, 10000), end] if observed else []
+    clocks = BENCH["milestones"](end, data["iterations"]) if observed else []
     check([n for n, t in row["points"]] == clocks, key)
     check(bool(row["monitor_sha256"]) == observed, key)
     check((row["build_ns"] > 0) if row["engine"] == "verilator" else row["build_ns"] == 0, key)
@@ -108,7 +113,7 @@ def aggregate(data, engines, origins):
             key = (cpu, engine, monitor, i)
             check(key in pending, f"Missing sample {key}")
             rows.append(pending.pop(key))
-        return summarize(rows)
+        return summarize(rows, data["iterations"])
 
     table = {}
     for cpu in data["designs"]:
@@ -138,20 +143,20 @@ def pair(two, four):
     ):
         check(two[key] == four[key], f"Incompatible {key}")
     check(two["versions"]["celox"] == four["versions"]["celox"], "Different Celox builds")
-    designs = two["designs"]
+    origins = {}
+    return [series(two, "two-state", origins), series(four, "four-state", origins)]
+
+
+def series(data, state, origins):
+    designs = data["designs"]
     check(designs and len(set(designs)) == len(designs), "Missing or duplicate design")
     check(set(designs) <= set(BENCH["CLOCKS"]), "Unexpected design")
-    origins = {}
-    tables = []
-    for data, (model, other) in zip((two, four), PANELS, strict=True):
-        state = model.lower()
-        check(data["state"] == state, state)
-        check(set(data["versions"]) == set(BENCH["ENGINES"][state]), "Unexpected engine versions")
-        probe = "a=x z=z" if state == "four-state" else "a=0 z=0"
-        engines = ("celox", other)
-        check(data["probes"] == dict.fromkeys(engines, probe), "State probe mismatch")
-        tables.append(aggregate(data, engines, origins))
-    return tables
+    check(data["state"] == state, state)
+    engines = BENCH["ENGINES"][state]
+    check(set(data["versions"]) == set(engines), "Unexpected engine versions")
+    probe = "a=x z=z" if state == "four-state" else "a=0 z=0"
+    check(data["probes"] == dict.fromkeys(engines, probe), "State probe mismatch")
+    return aggregate(data, engines, origins)
 
 
 def ticks(high, target=5):
@@ -172,18 +177,36 @@ def scale(start, end, maximum):
 
 
 def plot(cpu, tables, iterations, samples, versions, running=False, *, stacked=False):
-    stamp = 2 if running else 1
-    last = {v["progress"]["points"][-1][0] for table in tables for v in table.values()}
+    panels = [(label, other, table, running) for (label, other), table in zip(PANELS, tables, strict=True)]
+    return render(cpu, panels, iterations, samples, versions, stacked)
+
+
+def plot_two_state(cpu, table, iterations, samples, versions, *, stacked=False):
+    panels = [
+        ("From launch", "verilator", table, False),
+        ("From first clock", "verilator", table, True),
+    ]
+    return render(cpu, panels, iterations, samples, versions, stacked)
+
+
+def render(cpu, panels, iterations, samples, versions, stacked):
+    last = {v["progress"]["points"][-1][0] for _, _, table, _ in panels for v in table.values()}
     (clocks,) = last
-    mode = "Time since first clock" if running else "Time from launch"
     title = f"XuanTie {cpu.upper()} · CoreMark"
+    origins = {running for _, _, _, running in panels}
+    if len(origins) > 1:
+        mode = "Two-state, both time origins"
+    else:
+        mode = "Time since first clock" if origins == {True} else "Time from launch"
     notes = (
         "Each trace starts at its first completed clock."
-        if running
+        if origins == {True}
         else "Includes a fresh Verilator build each time."
     )
     caption = f"{samples} run{'s' if samples != 1 else ''} per tool  ·  {notes}"
     subtitle = f"{iterations} iteration{'s' if iterations != 1 else ''}  /  {clocks:,} cycles"
+    if len(origins) > 1:
+        subtitle = f"Two-state  /  {subtitle}"
     width, height = (552, 1116) if stacked else (1088, 578)
     result = [
         (
@@ -221,7 +244,9 @@ def plot(cpu, tables, iterations, samples, versions, running=False, *, stacked=F
         text(width - 28, height - 23, tools, 15, "end", MUTED)
     unit = 1e6 if clocks >= 1e6 else 1e3
     ys = ticks(clocks / unit)
-    for panel, ((label, other), table) in enumerate(zip(PANELS, tables, strict=True)):
+    for panel, (label, other, table, running) in enumerate(panels):
+        stamp = 2 if running else 1
+        mode = "Time since first clock" if running else "Time from launch"
         # Move the complete panel so both layouts share scales and point coordinates.
         x, y = (0, 32 + panel * 479) if stacked else (panel * 536, 0)
         add(f'<g transform="translate({x} {y})">')
@@ -278,25 +303,36 @@ def plot(cpu, tables, iterations, samples, versions, running=False, *, stacked=F
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("two", type=Path)
-    parser.add_argument("four", type=Path)
+    parser.add_argument("four", type=Path, nargs="?", help="Optional four-state measurements")
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
-    a, b = (json.loads(p.read_text()) for p in (args.two, args.four))
-    data = pair(a, b)
+    two = json.loads(args.two.read_text())
+    if args.four:
+        four = json.loads(args.four.read_text())
+        inputs = [two, four]
+        data = pair(two, four)
+    else:
+        inputs = [two]
+        data = [series(two, "two-state", {})]
     versions = {}
-    for name in ENGINES:
-        v = (a["versions"] | b["versions"])[name]["version"]
-        versions[name] = v.split()[2 if name == "xezim" else 1]
+    for doc in inputs:
+        for name, tool in doc["versions"].items():
+            versions[name] = tool["version"].split()[2 if name == "xezim" else 1]
     args.output.mkdir()
-    for doc, result in zip((a, b), data, strict=True):
+    for doc, result in zip(inputs, data, strict=True):
         (args.output / (doc["state"] + "-summary.json")).write_text(
             json.dumps(result, indent=2, sort_keys=True) + "\n"
         )
-    for cpu in a["designs"]:
-        panels = [t[cpu] for t in data]
-        for running, stacked in itertools.product((False, True), repeat=2):
-            svg = plot(
-                cpu, panels, a["iterations"], a["observed_samples"], versions, running, stacked=stacked
-            )
-            suffix = ("-active" if running else "") + ("-stacked" if stacked else "")
-            (args.output / f"{cpu}{suffix}.svg").write_text(svg)
+    for cpu in two["designs"]:
+        tables = [t[cpu] for t in data]
+        settings = (two["iterations"], two["observed_samples"], versions)
+        for stacked in (False, True):
+            suffix = "-stacked" if stacked else ""
+            if not args.four:
+                svg = plot_two_state(cpu, tables[0], *settings, stacked=stacked)
+                (args.output / f"{cpu}{suffix}.svg").write_text(svg)
+                continue
+            for running in (False, True):
+                svg = plot(cpu, tables, *settings, running=running, stacked=stacked)
+                origin = "-active" if running else ""
+                (args.output / f"{cpu}{origin}{suffix}.svg").write_text(svg)
