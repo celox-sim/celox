@@ -5094,11 +5094,21 @@ fn resolves_inout_nets_with_several_drivers() {
     }
 }
 
+fn check_shared_output(source: &str, output: &str, expected: [(u8, u8); 2]) {
+    let mut sim = Simulator::from_sv_sources(vec![(source, Path::new("shared.sv"))], "Top")
+        .four_state(true)
+        .build_cranelift()
+        .unwrap();
+    let (a, y) = (sim.signal("a"), sim.signal(output));
+    for (input, (value, mask)) in [0u8, 1].into_iter().zip(expected) {
+        sim.modify(|io| io.set(a, input)).unwrap();
+        assert_eq!(sim.get_four_state(y), (value.into(), mask.into()));
+    }
+}
+
 #[test]
-fn rejects_variable_output_driving_a_shared_inout_net() {
-    // A variable output requires a separate assignment at the port boundary.
-    let error = cranelift_build_error(
-        r#"
+fn variable_output_drives_a_shared_inout_net() {
+    let source = r#"
         module Pad(input logic oe, inout wire io); assign io = oe ? 1'b1 : 1'bz; endmodule
         module Source(output logic y); assign y = 1'b0; endmodule
         module Top(input logic a, output wire y);
@@ -5107,9 +5117,8 @@ fn rejects_variable_output_driving_a_shared_inout_net() {
             Pad pad(.oe(a), .io(w));
             assign y = w;
         endmodule
-    "#,
-    );
-    assert!(error.contains("multiple net drivers for `w`"), "{error}");
+    "#;
+    check_shared_output(source, "y", [(0, 0), (1, 1)]);
 }
 
 #[test]
@@ -5156,7 +5165,7 @@ fn rejects_variables_and_expressions_on_inout_ports() {
 }
 
 #[test]
-fn rejects_local_drivers_of_implicit_child_output_nets() {
+fn local_drivers_of_implicit_child_output_nets_resolve() {
     let source = r#"
         module Source(output logic y); assign y = 1'b1; endmodule
         module Top(input logic a, output logic out);
@@ -5165,8 +5174,7 @@ fn rejects_local_drivers_of_implicit_child_output_nets() {
             assign out = w;
         endmodule
     "#;
-    let error = cranelift_build_error(source);
-    assert!(error.contains("multiple net drivers for `w`"), "{error}");
+    check_shared_output(source, "out", [(1, 1), (1, 0)]);
 }
 
 #[test]
