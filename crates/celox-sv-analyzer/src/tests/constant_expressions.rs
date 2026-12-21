@@ -11,6 +11,53 @@ fn module(body: &str) -> Result<Ir, AnalyzerError> {
 }
 
 #[test]
+fn attribute_values_require_constants_in_the_selected_scope() {
+    for (body, variable) in [
+        ("integer x; (* attr = x *) initial Out = x;", "x"),
+        ("(* flag, attr = $clog2(N + 1) *) initial Out = 1;", "N"),
+        ("initial (* attr = In[0] *) Out = 2;", "In"),
+    ] {
+        let error = module(body).unwrap_err();
+        assert!(
+            matches!(error.source_error(), AnalyzerError::NonConstantExpression { construct, name }
+                if construct == "an attribute value" && name == variable),
+            "{body}: {error}"
+        );
+    }
+    for body in [
+        "parameter P = 3; (* flag, attr = P+1, width = $bits(In) *) initial Out = P;",
+        "initial begin localparam N = 2; (* attr = N *) Out = N; end",
+        "always @(*) Out = In; (* attr = 1 *) wire t;",
+    ] {
+        module(body).unwrap_or_else(|error| panic!("{body}: {error}"));
+    }
+}
+
+#[test]
+fn attribute_values_can_select_class_parameters_through_handles() {
+    for body in [
+        "class C; parameter int P = 3; endclass C c; (* attr = c.P *) wire w;",
+        "class C #(parameter int P = 3); endclass C #(6) c; (* attr = c.P + 1 *) wire w;",
+    ] {
+        module(body).unwrap_or_else(|error| panic!("{body}: {error}"));
+    }
+}
+
+#[test]
+fn attribute_values_still_reject_class_property_reads() {
+    let error = module(
+        "class C; parameter int P = 3; int data; endclass C c;
+         (* attr = c.P + c.data *) wire w;",
+    )
+    .unwrap_err();
+    assert!(
+        matches!(error.source_error(), AnalyzerError::NonConstantExpression { construct, name }
+            if construct == "an attribute value" && name == "c"),
+        "{error}"
+    );
+}
+
+#[test]
 fn rejects_part_selects_with_variable_bounds() {
     for body in [
         "wire [7:0] A; assign A[7:1] = In[7:N];",

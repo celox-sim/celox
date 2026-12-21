@@ -35,6 +35,23 @@ pub(super) fn shape_width(
     Some(width)
 }
 
+/// After binding structure members and outer dimensions, the final
+/// pattern still needs a vector dimension (6.9, 10.9.1). Width alone
+/// cannot distinguish a scalar from a one-element vector.
+pub(super) fn vector_pattern_width(
+    functions: &const_functions::ConstantFunctions,
+    shape: &VariableDimensions,
+    dims: &PackedDimensions,
+) -> Converted<usize> {
+    if shape.packed.is_empty() {
+        return Err(AnalyzerError::Parse(
+            "an assignment pattern requires an array or structure (IEEE 1800-2023 10.9)".into(),
+        ));
+    }
+    shape_width(functions, shape, dims)
+        .ok_or_else(|| unsupported("assignment pattern target width"))
+}
+
 fn constant_pattern_value(
     tree: &AnalysisContext<'_>,
     session: &mut Session,

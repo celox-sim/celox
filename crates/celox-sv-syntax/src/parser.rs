@@ -274,6 +274,7 @@ impl Declarations {
             expression_context: ExpressionContext::None,
             source_items: Vec::new(),
             expressions: Vec::new(),
+            attribute_values: Vec::new(),
             types: Vec::new(),
             nested_units: Vec::new(),
             dpi_declarations: Vec::new(),
@@ -349,6 +350,10 @@ impl Declarations {
         let classes = parser.classes;
         let randsequences = parser.randsequences;
         let primitives = parser.primitives;
+        let configurations = parser.configurations;
+        let attribute_values = parser.attribute_values;
+        let mut sources = sources;
+        sources.attribute_values = attribute_values;
         Ok(Self {
             source_items,
             expressions,
@@ -381,7 +386,7 @@ impl Declarations {
             classes,
             randsequences,
             primitives,
-            configurations: parser.configurations,
+            configurations,
             sources,
             tokens,
             units,
@@ -547,6 +552,12 @@ impl Declarations {
             .map(|id| &self.sources.file(id).text)
     }
 
+    /// Value-expression spans of attribute specifications (5.12), excluding
+    /// attribute names and flags without an explicit value.
+    pub fn attribute_values(&self) -> &[TokenRange] {
+        &self.sources.attribute_values
+    }
+
     /// A borrowed view of the tokens referred to by the syntax arenas.
     #[doc(hidden)]
     pub fn token_slice(&self) -> crate::TokenSlice<'_> {
@@ -650,6 +661,7 @@ struct Parser<'a> {
     expression_context: ExpressionContext,
     source_items: Vec<SourceItem>,
     expressions: Vec<Expr>,
+    attribute_values: Vec<TokenRange>,
     types: Vec<DataType>,
     nested_units: Vec<Unit>,
     dpi_declarations: Vec<DpiDeclaration>,

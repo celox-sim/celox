@@ -770,6 +770,8 @@ impl Parser<'_> {
                     let expression = values.pop().unwrap().expression();
                     attribute_value = false;
                     self.validate_constant_operators(expression)?;
+                    self.attribute_values
+                        .push(self.expressions[expression.0].tokens);
                 }
                 Job::AttributeNext => {
                     if self.eat(",") {

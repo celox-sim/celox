@@ -446,8 +446,7 @@ impl BoundPattern {
                     .map(|m| shape.member_shape(&session.types, m.name(), m.r#type())),
             );
         } else {
-            let width = patterns::shape_width(&tree.functions, shape, dims)
-                .ok_or_else(|| unsupported("pattern target width"))?;
+            let width = patterns::vector_pattern_width(&tree.functions, shape, dims)?;
             shapes = vec![
                 VariableDimensions::new(VariableShape {
                     declared: type_names::Declared::default(),
