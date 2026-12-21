@@ -6,7 +6,7 @@ use crate::{
     backend::SimBackend,
     timing::{Halt, Value, read},
 };
-use celox_design::ForkJoin;
+use celox_design::{ForkJoin, ProcessStatus};
 use frame_image::{FrameImage, ImageLayout};
 use std::{cmp::Reverse, sync::Arc};
 
@@ -66,7 +66,91 @@ pub struct SuspendedProcess {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ActivationCall {
+    /// A continuation emitted by this activation's kernel.
+    pub resume: u32,
+    /// Local index and previous cell on the first binding in this call.
+    pub shadowed: Vec<(usize, Option<usize>)>,
+}
+
+impl ActivationCall {
+    /// The running backend owns the current value until the activation is
+    /// saved. Rebinding this slot changes which cell that save will update.
+    fn shadow<B: SimBackend>(
+        &mut self,
+        backend: &B,
+        slots: &[SignalRef],
+        index: usize,
+        previous: Option<usize>,
+        cells: &mut [Value],
+    ) {
+        if !self.shadowed.iter().any(|(i, _)| *i == index) {
+            if let Some(cell) = previous {
+                cells[cell] = read(backend, slots[index]);
+            }
+            self.shadowed.push((index, previous));
+        }
+    }
+
+    /// Move each borrowed cell to its formal while the caller is suspended.
+    /// Capture every source first so forwarding and swapping references do
+    /// not depend on argument order. Forked siblings keep the same cell.
+    fn bind_references<B: SimBackend>(
+        &mut self,
+        backend: &mut B,
+        slots: &[SignalRef],
+        locals: &mut [Option<usize>],
+        cells: &mut [Value],
+        references: &[celox_design::CallReference],
+    ) -> Result<(), Halt> {
+        // Lowering coalesces aliased arguments onto one live slot. Two
+        // distinct slots would diverge before the next suspension, and
+        // saving the stale one could overwrite the other. Validate the
+        // whole move before saving or displacing any caller values.
+        for (i, binding) in references.iter().enumerate() {
+            for index in [binding.actual, binding.formal] {
+                let cell = locals.get(index).ok_or(SimulatorErrorCode::InternalError)?;
+                if index >= slots.len() || cell.is_some_and(|id| id >= cells.len()) {
+                    return Err(SimulatorErrorCode::InternalError.into());
+                }
+            }
+            let source = locals[binding.actual];
+            if source.is_none()
+                || references[..i]
+                    .iter()
+                    .any(|other| other.formal == binding.formal || locals[other.actual] == source)
+            {
+                return Err(SimulatorErrorCode::InternalError.into());
+            }
+        }
+        for binding in references {
+            for index in [binding.actual, binding.formal] {
+                self.shadow(backend, slots, index, locals[index], cells);
+            }
+        }
+        for binding in references {
+            // Never save a stale copy from the caller's slot over an
+            // update made through the formal, even before a suspension.
+            locals[binding.actual] = None;
+        }
+        for binding in references {
+            let cell = self
+                .shadowed
+                .iter()
+                .find(|(i, _)| *i == binding.actual)
+                .and_then(|(_, cell)| *cell)
+                .ok_or(SimulatorErrorCode::InternalError)?;
+            locals[binding.formal] = Some(cell);
+            write(backend, slots[binding.formal], &cells[cell]);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Activation {
+    #[serde(default)]
+    pub calls: Vec<ActivationCall>,
     #[serde(default)]
     pub control: ProcessControl,
     pub kernel: usize,
@@ -96,6 +180,16 @@ impl Activation {
                 values.push((slot, value));
             }
         }
+        for call in &self.calls {
+            for &(slot, cell) in &call.shadowed {
+                let slot = frame.locals[slot];
+                if let Some(cell) = cell
+                    && needed(slot)
+                {
+                    values.push((slot, cells[cell].clone()));
+                }
+            }
+        }
         for (&slot, &cell) in frame.locals.iter().zip(&self.locals) {
             if let Some(cell) = cell
                 && needed(slot)
@@ -107,6 +201,7 @@ impl Activation {
 
     pub(super) fn root(kernel: usize) -> Self {
         Self {
+            calls: Vec::new(),
             control: ProcessControl::default(),
             kernel,
             parent: None,
@@ -240,7 +335,12 @@ impl<B: SimBackend> SimulationState<B> {
         }
     }
 
-    pub(super) fn allocate_local(&mut self, process: usize, index: usize) -> Result<(), Halt> {
+    pub(super) fn allocate_local(
+        &mut self,
+        backend: &B,
+        process: usize,
+        index: usize,
+    ) -> Result<(), Halt> {
         if self.model.processes[process].frame.is_none() {
             return Ok(());
         }
@@ -249,12 +349,111 @@ impl<B: SimBackend> SimulationState<B> {
         {
             self.collect_activation_cells();
         }
-        let locals = &mut self.process_state.activations[process].locals;
+        let activation = &mut self.process_state.activations[process];
+        let locals = &mut activation.locals;
         let target = locals
             .get_mut(index)
             .ok_or(SimulatorErrorCode::InternalError)?;
+        if let Some(call) = activation.calls.last_mut() {
+            let frame = self.model.processes[process]
+                .frame
+                .as_ref()
+                .expect("a call requires a frame");
+            call.shadow(
+                backend,
+                &frame.locals,
+                index,
+                *target,
+                &mut self.process_state.cells,
+            );
+        }
         *target = Some(self.process_state.cells.len());
         self.process_state.cells.push(Value::default());
+        Ok(())
+    }
+
+    /// Frame operations are internal continuations. A final procedure may
+    /// use them, including across a stop, without advancing simulation time.
+    pub(super) fn advance_frame(
+        &mut self,
+        backend: &mut B,
+        process: usize,
+        action: ProcessStatus,
+    ) -> Result<(), Halt> {
+        match action {
+            ProcessStatus::EnterCall => {
+                let resume =
+                    u32::try_from(backend.get_as::<u64>(self.model.processes[process].delay))
+                        .map_err(|_| SimulatorErrorCode::InternalError)?;
+                let frame = self.model.processes[process]
+                    .frame
+                    .as_ref()
+                    .ok_or(SimulatorErrorCode::InternalError)?;
+                let site = frame
+                    .call_returns
+                    .binary_search_by_key(&resume, |site| site.resume)
+                    .map_err(|_| SimulatorErrorCode::InternalError)?;
+                let activation = &mut self.process_state.activations[process];
+                let calls = &mut activation.calls;
+                if calls.len() >= celox_design::MAX_CALL_DEPTH {
+                    return Err(SimulatorErrorCode::Runtime {
+                        message: format!(
+                            "calls nested deeper than {}",
+                            celox_design::MAX_CALL_DEPTH
+                        ),
+                        signals: Vec::new(),
+                    }
+                    .into());
+                }
+                let mut call = ActivationCall {
+                    resume,
+                    shadowed: vec![],
+                };
+                call.bind_references(
+                    backend,
+                    &frame.locals,
+                    &mut activation.locals,
+                    &mut self.process_state.cells,
+                    &frame.call_returns[site].references,
+                )?;
+                calls.push(call);
+            }
+            ProcessStatus::ReturnCall => {
+                let resume = self.process_state.activations[process]
+                    .calls
+                    .last()
+                    .ok_or(SimulatorErrorCode::InternalError)?
+                    .resume;
+                backend.set(self.model.processes[process].resume, resume);
+            }
+            ProcessStatus::LeaveCall => {
+                self.leave_call(backend, process)?;
+            }
+            ProcessStatus::Local => {
+                let index = backend.get_as::<u64>(self.model.processes[process].delay) as usize;
+                self.allocate_local(backend, process, index)?;
+            }
+            _ => return Err(SimulatorErrorCode::InternalError.into()),
+        }
+        Ok(())
+    }
+
+    fn leave_call(&mut self, backend: &mut B, process: usize) -> Result<(), Halt> {
+        let activation = &mut self.process_state.activations[process];
+        let call = activation
+            .calls
+            .pop()
+            .ok_or(SimulatorErrorCode::InternalError)?;
+        let frame = self.model.processes[process]
+            .frame
+            .as_ref()
+            .ok_or(SimulatorErrorCode::InternalError)?;
+        for (index, previous) in call.shadowed {
+            if let Some(old) = previous {
+                write(backend, frame.locals[index], &self.process_state.cells[old]);
+            }
+            activation.locals[index] = previous;
+        }
         Ok(())
     }
 
@@ -293,7 +492,14 @@ impl<B: SimBackend> SimulationState<B> {
         if !unseeded && self.model.processes[process].assertion {
             return Err(assertion_action_fork());
         }
-        let first = (encoded & 0xffff) as usize;
+        let resume_slot = self.model.processes[process].resume;
+        let parent = if resume_slot.width > celox_design::PROCESS_RESUME_WIDTH {
+            backend.get_as::<u64>(resume_slot)
+        } else {
+            0
+        };
+        let first = celox_design::process_fork_first(encoded, parent, resume_slot.width)
+            .ok_or(SimulatorErrorCode::InternalError)? as usize;
         let count = ((encoded >> 16) & 0xffff) as usize;
         if arm && (!unseeded || count != 1) {
             return Err(SimulatorErrorCode::InternalError.into());
@@ -350,6 +556,9 @@ impl<B: SimBackend> SimulationState<B> {
                     .private
                     .set(random, &((u64::from(seed) | (1 << 32)).into(), 0u8.into()));
             }
+            // A branch starts inside the same suspended invocations. Keep
+            // their return IDs even for a detached child. Completion drops
+            // the chain, while a tier transfer needs it for the branch PC.
             child.control = ProcessControl::default();
             child.live = true;
             // Linked below, by `set_parent`.
@@ -576,6 +785,7 @@ impl<B: SimBackend> SimulationState<B> {
                     Some(value.0.to_u64_digits().first().copied().unwrap_or(0));
             }
             activation.private.clear();
+            activation.calls.clear();
             activation.locals.clear();
             if has_children {
                 break;
@@ -590,7 +800,11 @@ impl<B: SimBackend> SimulationState<B> {
         let mut mapping = vec![None; state.cells.len()];
         let mut cells = Vec::new();
         for activation in &mut state.activations {
-            for cell in activation.locals.iter_mut().flatten() {
+            let outer = activation
+                .calls
+                .iter_mut()
+                .flat_map(|c| c.shadowed.iter_mut().filter_map(|(_, c)| c.as_mut()));
+            for cell in activation.locals.iter_mut().flatten().chain(outer) {
                 let new = *mapping[*cell].get_or_insert_with(|| {
                     cells.push(state.cells[*cell].clone());
                     cells.len() - 1
@@ -1066,6 +1280,7 @@ mod process_root_tests {
         let d = slot(2072, 32);
         let frame = celox_design::ProcessFrame {
             resume_count: 1,
+            call_returns: Vec::new(),
             private: vec![a, data, b],
             locals: vec![c, a, b, d],
             random: a,

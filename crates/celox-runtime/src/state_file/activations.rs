@@ -43,9 +43,18 @@ pub struct FrameValueRecord {
     pub mask: Vec<u8>,
 }
 
+/// A suspended caller. Both the local indices and the cells are file-local.
+/// An index names an entry in the owning activation's locals table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActivationCallRecord {
+    pub resume: u32,
+    pub shadowed: Vec<(u64, Option<u64>)>,
+}
+
 /// One execution of a named kernel. All numeric references are file-local IDs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActivationRecord {
+    pub calls: Vec<ActivationCallRecord>,
     pub id: u64,
     pub root: bool,
     pub kernel: String,
@@ -199,6 +208,17 @@ pub(super) fn put_extension(w: &mut impl Write, p: &ProcessRecord, version: u16)
             }])?;
             put_ids(w, ids)?;
         }
+        if version >= 13 {
+            put_len(w, a.calls.len())?;
+            for call in &a.calls {
+                w.write_all(&call.resume.to_le_bytes())?;
+                put_len(w, call.shadowed.len())?;
+                for &(slot, cell) in &call.shadowed {
+                    put_u64(w, slot)?;
+                    put_optional_id(w, cell)?;
+                }
+            }
+        }
     }
     put_len(w, p.cells.len())?;
     for cell in &p.cells {
@@ -244,7 +264,22 @@ pub(super) fn get_extension(
             } else {
                 None
             };
+            let mut calls = Vec::new();
+            if version >= 13 {
+                let depth = get_u32(r)? as usize;
+                if depth > celox_design::MAX_CALL_DEPTH {
+                    return Err(StateFileError::Malformed("activation call depth".into()));
+                }
+                for _ in 0..depth {
+                    let resume = get_u32(r)?;
+                    let shadowed = (0..get_u32(r)?)
+                        .map(|_| Ok((get_u64(r)?, get_optional_id(r)?)))
+                        .collect::<Result<_, StateFileError>>()?;
+                    calls.push(ActivationCallRecord { resume, shadowed });
+                }
+            }
             Ok(ActivationRecord {
+                calls,
                 id,
                 root,
                 kernel,

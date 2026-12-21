@@ -153,7 +153,7 @@ impl InitialWaits<SignalRef> {
                 })
             })
         {
-            backend.set(resume, 1u16);
+            backend.set(resume, 1u32);
         }
     }
 }
@@ -179,7 +179,7 @@ impl Program {
         let mut pending = Vec::with_capacity(waits.terms.len());
         for terms in waits.terms.chunk_by(|a, b| a.0 == b.0) {
             let kernel = &self.kernels[terms[0].0];
-            if backend.get_as::<u16>(kernel.resume) != 0 {
+            if backend.get_as::<u32>(kernel.resume) != 0 {
                 continue;
             }
             // A selection or other expression waits on a synthetic signal.
@@ -202,7 +202,7 @@ impl Program {
             if initial_value(backend, self.signals[i]) != baseline {
                 // The first continuation enters the body following Wait(0).
                 // The scheduler still runs it once in normal active order.
-                backend.set(self.kernels[id].resume, 1u16);
+                backend.set(self.kernels[id].resume, 1u32);
             }
         }
         backend.set(settled, 1u8);

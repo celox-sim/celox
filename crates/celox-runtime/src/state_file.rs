@@ -72,15 +72,20 @@
 //! In version 11 each queued assignment carries a flag after its mask. A set flag
 //! identifies an array of little-endian string IDs referring to the strings section.
 //! Version 12 adds an optional 64-bit character offset to queued NBA records.
+//! Version 13 adds the active call frames after an activation's join.
+//! Each frame lists its u32 continuation and the local bindings it shadows.
+//! Files without suspended activation calls keep their existing version.
 
 use std::io::{self, Read, Write};
 
 const MAGIC: &[u8; 8] = b"CXSTATE\0";
-const VERSION: u16 = 12;
+const VERSION: u16 = 13;
 
 mod activations;
 use activations::*;
-pub use activations::{ActivationRecord, FrameValueKind, FrameValueRecord, ProcessRef};
+pub use activations::{
+    ActivationCallRecord, ActivationRecord, FrameValueKind, FrameValueRecord, ProcessRef,
+};
 const FLAG_FOUR_STATE: u16 = 1 << 0;
 const FLAG_SCHEDULE: u16 = 1 << 1;
 /// The schedule lists events whose signal was x or z. Set only when there are
@@ -326,7 +331,9 @@ impl StateFile {
             .map(|schedule| &schedule.processes)
             .filter(|processes| **processes != ProcessRecord::default());
         let version = processes.map_or(1, |p| {
-            if p.queued_nbas().any(|n| n.string_index.is_some()) {
+            if p.activations.iter().any(|a| !a.calls.is_empty()) {
+                13
+            } else if p.queued_nbas().any(|n| n.string_index.is_some()) {
                 12
             } else if p.queued_nbas().any(|n| n.string_ids) {
                 11
@@ -1138,6 +1145,7 @@ mod tests {
         assert_eq!(bytes[8..10], 2u16.to_le_bytes());
         let process = &mut file.schedule.as_mut().unwrap().processes;
         process.activations.push(ActivationRecord {
+            calls: Vec::new(),
             id: 100,
             root: true,
             kernel: "kernel.status".into(),
@@ -1177,6 +1185,47 @@ mod tests {
         file.write_to(&mut bytes).unwrap();
         assert_eq!(bytes[8..10], 4u16.to_le_bytes());
         assert_eq!(StateFile::read_from(bytes.as_slice()).unwrap(), file);
+    }
+
+    #[test]
+    fn suspended_call_bindings_round_trip_in_v13() {
+        let mut file = sample();
+        let p = &mut file.schedule.as_mut().unwrap().processes;
+        p.activations.push(ActivationRecord {
+            id: 0,
+            root: true,
+            kernel: "process".into(),
+            parent: None,
+            live: true,
+            private: Vec::new(),
+            locals: vec![("value".into(), Some(1))],
+            pending: Vec::new(),
+            join: None,
+            calls: vec![
+                ActivationCallRecord {
+                    resume: 4,
+                    shadowed: vec![(0, None)],
+                },
+                ActivationCallRecord {
+                    resume: 7,
+                    shadowed: vec![(0, Some(0))],
+                },
+            ],
+        });
+        for value in [1, 2] {
+            p.cells.push(FrameValueRecord {
+                width: 8,
+                is_4state: false,
+                kind: FrameValueKind::Bits,
+                value: vec![value],
+                mask: Vec::new(),
+            });
+        }
+        let mut bytes = Vec::new();
+        file.write_to(&mut bytes).unwrap();
+        assert_eq!(bytes[8..10], 13u16.to_le_bytes());
+        assert_eq!(StateFile::read_from(bytes.as_slice()).unwrap(), file);
+        assert!(StateFile::read_from(&bytes[..bytes.len() - 1]).is_err());
     }
 
     #[test]

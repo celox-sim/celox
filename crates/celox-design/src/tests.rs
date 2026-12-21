@@ -334,3 +334,21 @@ fn alias_event_kinds_are_separate_from_declaration_metadata() {
     assert_eq!(design.state_objects[&10].kind, DomainKind::Other);
     assert_eq!(design.state_objects[&20].type_kind, PortTypeKind::Logic);
 }
+
+#[test]
+fn kernel_fork_entries_cross_the_narrow_resume_limit() {
+    // Two child continuations precede the parent. Keep the upper bits
+    // of the word available to native units, including for wide kernels.
+    for first in [0xfffeu64, 0xffff, 0x10000, 0x10001, 0x1ffff] {
+        let word = (first & 0xffff) | (2 << 16) | (1 << 32);
+        assert_eq!(process_fork_first(word, first + 2, 32), Some(first));
+        assert_eq!(process_fork_first(word, first + 3, 32), None);
+        assert_eq!(process_fork_first(word, 0, 32), None);
+        let unit = word | (32 << PROCESS_FORK_RESUME_SHIFT);
+        assert_eq!(process_fork_first(unit, 0, 32), Some(first & 0xffff));
+        assert_eq!(
+            process_fork_first(word, 0, PROCESS_RESUME_WIDTH),
+            Some(first & 0xffff)
+        );
+    }
+}
