@@ -1,1 +1,6 @@
-Address the #6790 review by removing every interrupted semaphore waiter before redistributing available keys. Add coverage for an unclaimed key and a surviving waiter.
+Revision history for #6790:
+
+rev 2 (content) 2026-12-21 13:15 UTC — Address the #6790 review by removing every interrupted semaphore waiter before redistributing available keys. Add coverage for an unclaimed key and a surviving waiter.
+rev 1 (initial) 2026-12-21 13:15 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6790,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"4840b789de1b9ab1d71b6e912650cb24fe53df42","timestamp_iso":"2026-12-21T13:15:47Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"4840b789de1b9ab1d71b6e912650cb24fe53df42","new_sha":"6a0a3d00d0bb3e7cffbb6d4cf4ef03485741a978","timestamp_iso":"2026-12-21T13:15:47Z","reason":"Address the #6790 review by removing every interrupted semaphore waiter before redistributing available keys. Add coverage for an unclaimed key and a surviving waiter.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/4840b789de1b9ab1d71b6e912650cb24fe53df42...6a0a3d00d0bb3e7cffbb6d4cf4ef03485741a978"}]} -->
