@@ -562,6 +562,18 @@ impl<B: SimBackend> SimulationState<B> {
         state.cells = cells;
     }
 
+    /// The schedule owns all suspended values between collections. Walk
+    /// them on demand. Explicit requests, including restoration, always
+    /// rebuild the host's roots.
+    pub(super) fn retain_timed_roots<E: super::SimulationExecutor<Backend = B>>(
+        &self,
+        executor: &mut E,
+    ) {
+        if executor.needs_timed_process_roots() {
+            self.retain_activation_roots(executor);
+        }
+    }
+
     /// Keep heap handles stored outside the backend memory alive at host safepoints.
     pub fn retain_activation_roots<E: super::SimulationExecutor<Backend = B>>(
         &self,

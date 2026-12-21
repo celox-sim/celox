@@ -20,6 +20,10 @@ pub(crate) struct HeapRoots {
     /// testbench write outside of is private to the testbench.
     pub(crate) testbench_hardware_ranges: Vec<std::ops::Range<usize>>,
     pub(crate) process_roots: Vec<celox_heap::Root>,
+    /// The timed schedule holds newer values than the last root snapshot.
+    pub(crate) process_roots_pending: bool,
+    /// A differential comparison inspects live handles even between collections.
+    pub(crate) compare_process_roots: bool,
 }
 
 impl HeapRoots {
@@ -195,7 +199,10 @@ impl<B: SimBackend> Simulator<B> {
     /// events still in the backend's buffer are taken first, which reads
     /// their string arguments.
     pub(crate) fn heap_safepoint(&mut self) {
-        if self.heap.safepoints_blocked || !self.backend.heap().should_collect() {
+        if self.heap.safepoints_blocked
+            || self.heap.process_roots_pending
+            || !self.backend.heap().should_collect()
+        {
             return;
         }
         self.stash_runtime_events();
@@ -206,7 +213,9 @@ impl<B: SimBackend> Simulator<B> {
     /// State memory and `extra_roots` must hold every live handle: the
     /// caller runs this only where no copy of a handle is anywhere else.
     pub(crate) fn maybe_collect_heap(&mut self, extra_roots: impl IntoIterator<Item = Root>) {
-        if !self.backend.heap().should_collect() {
+        // A host-side allocation after a timed step may cross the threshold.
+        // Never collect against an earlier step's roots.
+        if self.heap.process_roots_pending || !self.backend.heap().should_collect() {
             return;
         }
         let roots = self.handle_roots();
