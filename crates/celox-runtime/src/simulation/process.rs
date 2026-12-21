@@ -131,6 +131,11 @@ impl<B: SimBackend> SimulationState<B> {
         self.run_one(executor, current_time, process, returns, None)
     }
 
+    fn save_resident(&mut self, backend: &mut B, process: usize) {
+        self.save_call_stack(backend, process);
+        self.save_private(backend, process);
+    }
+
     fn run_one<E: SimulationExecutor<Backend = B>>(
         &mut self,
         executor: &mut E,
@@ -189,11 +194,11 @@ impl<B: SimBackend> SimulationState<B> {
                 .retain(|&std::cmp::Reverse((_, id))| id != process);
         }
         let slots = &self.model.processes[process];
-        let stack = slots.call_top.is_some();
+        let call_top = slots.call_top;
+        let stack = call_top.is_some();
         let private = slots.frame.is_some();
         let requests = !slots.host_requests.is_empty();
-        let kernel = if retained {
-            debug_assert!(private && !stack);
+        let kernel = if retained && private {
             self.resident_activation(executor.backend(), process)
         } else {
             self.restore_activation(executor.backend_mut(), process)
@@ -201,8 +206,14 @@ impl<B: SimBackend> SimulationState<B> {
         if let Some(activation) = self.process_state.activations.get_mut(process) {
             activation.control.level_wait = false;
         }
-        if stack {
-            self.restore_call_stack(executor.backend_mut(), process);
+        if let Some(top) = call_top {
+            if retained {
+                // Consume the previous suspension's length just as saving
+                // the stack would. The frame data stays in the same buffer.
+                executor.backend_mut().set(top, 0u32);
+            } else {
+                self.restore_call_stack(executor.backend_mut(), process);
+            }
         }
         if requests {
             self.restore_parked_result(executor.backend_mut(), process);
@@ -212,29 +223,31 @@ impl<B: SimBackend> SimulationState<B> {
             self.continued = None;
         }
         let result = self.run_activation(executor, current_time, process, kernel, returns);
-        if stack {
-            self.save_call_stack(executor.backend_mut(), process);
+        // Publish the shared cells on every return. Only the immediate
+        // continuation of this process may keep private bytes resident.
+        // A generated event probe can use the same stack even during
+        // observation of a single statement.
+        if let Some(retain) = resident
+            && (private || stack)
+            && matches!(result, Ok(true))
+            && !self.shows_updates
+            && self.process_state.nba_observers.is_empty()
+            && self.process_state.waiters.get(process).is_none()
+            && self
+                .process_state
+                .activations
+                .get(process)
+                .is_none_or(|a| a.live)
+            && (!stack
+                || (executor.backend().retains_call_stack()
+                    && (!self.has_event_probes || self.process_state.waiters.none_driven())))
+        {
+            *retain = true;
+        } else if private || stack {
+            self.save_resident(executor.backend_mut(), process);
         }
         if private {
             self.save_locals(executor.backend(), process);
-            // Shared cells are observable at every statement. Private slots
-            // belong only to this activation, so an immediate continuation
-            // can keep them in the backend across a pure wait scan. A fork
-            // saves before copying, and host switches save before changing
-            // the resident frame. Never carry the loan over an externally
-            // observable boundary or the removal of this activation.
-            if let Some(retain) = resident
-                && matches!(result, Ok(true))
-                && !stack
-                && !self.shows_updates
-                && self.process_state.nba_observers.is_empty()
-                && self.process_state.waiters.get(process).is_none()
-                && self.process_state.activations[process].live
-            {
-                *retain = true;
-            } else {
-                self.save_private(executor.backend(), process);
-            }
         }
         // The run may have spawned children, exposed a handle or exited.
         // Inspect the activation after it ran. Only children and status
@@ -787,7 +800,7 @@ impl<B: SimBackend> SimulationState<B> {
                     if let Err(error) = self.observe_process_writes(executor.backend_mut(), writer)
                     {
                         if resident {
-                            self.save_private(executor.backend(), process);
+                            self.save_resident(executor.backend_mut(), process);
                         }
                         return Err(error);
                     }
@@ -799,7 +812,7 @@ impl<B: SimBackend> SimulationState<B> {
                         // Neither a settle nor a generated observer can run.
                         continue;
                     }
-                    self.save_private(executor.backend(), process);
+                    self.save_resident(executor.backend_mut(), process);
                     resident = false;
                 }
                 if again && self.settle_event_observer_inputs(executor, None)? {

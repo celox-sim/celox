@@ -332,6 +332,20 @@ impl SimBackend for TieredBackend {
     }
 
     #[inline]
+    fn retains_call_stack(&self) -> bool {
+        match &self.phase {
+            #[cfg(any(
+                target_arch = "x86_64",
+                feature = "arm64-codegen",
+                target_arch = "aarch64"
+            ))]
+            Phase::Compiled(CompiledTier::Native(native)) => {
+                self.upgrade_receiver.is_none() && native.retains_call_stack()
+            }
+            _ => false,
+        }
+    }
+
     fn run_process(&mut self, index: usize) -> Result<(), SimulatorErrorCode> {
         self.maybe_promote();
         self.maybe_upgrade();
