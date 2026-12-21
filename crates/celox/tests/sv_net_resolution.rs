@@ -871,6 +871,47 @@ fn strength_format_follows_inout_drives_in_both_directions() {
 }
 
 #[test]
+fn strength_format_unequal_inout_widths_preserve_connected_strengths() {
+    let source = r#"`timescale 1ns/1ns
+      module Source(inout wire [1:0] pin);
+        assign (weak1, weak0) pin = 2'b10;
+      endmodule
+      module Sink(inout wire [2:0] pin);
+        initial #2 $display("%v %v %v", pin[2], pin[1], pin[0]);
+      endmodule
+      module Top;
+        wire [2:0] wide;
+        wire [1:0] narrow;
+        Source source(wide);
+        assign (weak1, weak0) narrow = 2'b01;
+        Sink sink(narrow);
+        initial #1 $display("%v %v %v", wide[2], wide[1], wide[0]);
+      endmodule"#;
+    for state in [false, true] {
+        assert_eq!(display(source, state), ["HiZ We1 We0", "HiZ We0 We1"]);
+    }
+}
+
+#[test]
+fn shared_inout_resolves_only_the_overlapping_low_bits() {
+    let source = r#"`timescale 1ns/1ns
+      module Source(inout wire [1:0] pin);
+        assign (weak1, weak0) pin = 2'b10;
+      endmodule
+      module Top;
+        wire [2:0] wide;
+        wire narrow;
+        Source a(wide), b(narrow);
+        pullup (wide[0]), (narrow);
+        initial #1 $display("%v %v %v %v %v %v %v", wide[2], wide[1], wide[0],
+                            a.pin[0], narrow, b.pin[0], b.pin[1]);
+      endmodule"#;
+    for state in [false, true] {
+        assert_eq!(display(source, state), ["HiZ We1 Pu1 Pu1 Pu1 Pu1 We1"]);
+    }
+}
+
+#[test]
 fn strength_format_monitors_child_port_strength_changes() {
     let source = r#"`timescale 1ns/1ns
       module Child(input logic en, output wire y);

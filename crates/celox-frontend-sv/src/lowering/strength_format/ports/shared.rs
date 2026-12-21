@@ -170,7 +170,7 @@ pub(in crate::lowering) fn resolve(
 
     for (&owner, module) in modules.iter_mut() {
         let own = wires.get(&owner).map_or(&[][..], Vec::as_slice);
-        let mut connected = HashSet::default();
+        let mut connected = HashMap::default();
         if !own.is_empty() {
             let mut drivers: HashMap<_, _> = own.iter().map(|w| (w.visible, Vec::new())).collect();
             let mut keep = Vec::new();
@@ -208,7 +208,10 @@ pub(in crate::lowering) fn resolve(
                     else {
                         return Err(unsupported("missing net on connected output"));
                     };
-                    connected.insert((name.clone(), index, sample));
+                    // Concatenated actuals cover consecutive low bits.
+                    // A narrower actual leaves the upper bits private.
+                    let end = connected.entry((name.clone(), index, sample)).or_insert(0);
+                    *end = (*end).max((access.msb + 1) / 8);
                     let out = module.instance_ports.bind(&name, index, wire.drive);
                     let src = VarAtomBase::new(out, access.lsb, access.msb);
                     block = path(
@@ -247,9 +250,11 @@ pub(in crate::lowering) fn resolve(
                 };
                 let index = module.instance_index(name, pos);
                 for wire in ports {
-                    if wire.drive == wire.visible
-                        || connected.contains(&(name.clone(), index, wire.visible))
-                    {
+                    let offset = connected
+                        .get(&(name.clone(), index, wire.visible))
+                        .copied()
+                        .unwrap_or(0);
+                    if wire.drive == wire.visible || offset == wire.width {
                         continue;
                     }
                     let visible = module.instance_ports.bind(name, index, wire.visible);
@@ -258,10 +263,10 @@ pub(in crate::lowering) fn resolve(
                         &mut module.arena,
                         &mut module.comb_blocks,
                         visible,
-                        0,
+                        offset,
                         drive,
-                        0,
-                        wire.width,
+                        offset,
+                        wire.width - offset,
                     )?;
                 }
             }

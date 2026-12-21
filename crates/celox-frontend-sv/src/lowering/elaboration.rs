@@ -1142,6 +1142,27 @@ fn note_packed_to_unpacked_port(
     }
 }
 
+/// A collapsed inout joins only the overlapping low bits. Unconnected
+/// bits on the wider side have no driver, even for a signed net.
+fn connect_port_bits(
+    arena: &mut SLTNodeArena<SourceVarId>,
+    value: NodeId,
+    width: usize,
+    signed: bool,
+    inout: bool,
+) -> Result<NodeId, ParserError> {
+    if inout {
+        let bits = celox_slt::get_width(value, arena);
+        if bits < width {
+            let high = width - bits;
+            let mask = (BigUint::from(1u8) << high) - BigUint::from(1u8);
+            let z = arena.alloc(SLTNode::Constant(BigUint::default(), mask, high, false))?;
+            return Ok(arena.alloc(SLTNode::Concat(vec![(z, high), (value, bits)]))?);
+        }
+    }
+    Ok(coerce_node_width(arena, value, Some(width), signed)?)
+}
+
 fn lower_port_connections(
     arena: &mut SLTNodeArena<SourceVarId>,
     paths: &mut Vec<LogicPath<SourceVarId>>,
@@ -1186,6 +1207,7 @@ fn lower_port_connections(
             .iter()
             .find(|connection| connection.formal == formal);
         let width = child_var.width;
+        let inout = child_var.kind == VariableKind::Inout;
         let Some(direction) = child_port_direction(child, child_var) else {
             return Err(unsupported_sv_inout(formal));
         };
@@ -1219,7 +1241,7 @@ fn lower_port_connections(
                         parent_constants,
                         parent_parameter_types,
                         arena,
-                        if from.is_some() || to.is_some() {
+                        if inout || from.is_some() || to.is_some() {
                             None
                         } else {
                             Some(width)
@@ -1268,17 +1290,7 @@ fn lower_port_connections(
                             None,
                         )
                     })?;
-                    let expr = coerce_node_width(
-                        arena,
-                        expr,
-                        Some(width),
-                        sv_expr_is_signed_with_parameters(
-                            &actual_expr,
-                            parent_variables,
-                            parent_signal_names,
-                            parent_parameter_types,
-                        ),
-                    )?;
+                    let expr = connect_port_bits(arena, expr, width, source_signed, inout)?;
                     (expr, sources)
                 } else if let Some(default) = child
                     .source
@@ -1352,6 +1364,7 @@ fn lower_port_connections(
                     && actual.float.is_none()
                     && child_var.float.is_none()
                     && actual.width < width
+                    && !inout
                 {
                     zero_extensions.push((paths.len(), actual.width));
                 }
@@ -1407,6 +1420,7 @@ fn lower_port_connections(
                                 .copied()
                         },
                         width,
+                        inout,
                         four_state,
                     )?;
                     if let Some(controls) = force {
@@ -1509,7 +1523,7 @@ fn lower_port_connections(
                     )
                 })?;
                 let child_node =
-                    coerce_node_width(arena, child_input, Some(target_width), child_var.signed)?;
+                    connect_port_bits(arena, child_input, target_width, child_var.signed, inout)?;
                 let mut child_lsb = target_width;
                 for OutputLvalueAccess {
                     signal: parent_signal_id,
@@ -1551,6 +1565,7 @@ fn lower_port_connections(
                         && child_var.float.is_none()
                         && target_float.is_none()
                         && child_lsb + part_width > width
+                        && !inout
                         && sources.len() == 1
                     {
                         zero_extensions.push((paths.len(), width.saturating_sub(child_lsb)));
@@ -1576,17 +1591,29 @@ fn lower_port_connections(
                         parent_signal_names.get(&strength_format::sample(&parent_var.path[0]))
                         && let Some(&child_sample) =
                             child.signal_names.get(&strength_format::sample(&formal))
-                        && child_lsb + part_width <= width
+                        && (inout || child_lsb + part_width <= width)
                     {
-                        strength_format::ports::copy(
-                            arena,
-                            paths,
-                            sample,
-                            access.lsb,
-                            child_ref(child_sample),
-                            child_lsb,
-                            part_width,
-                        )?;
+                        let shared = part_width.min(width.saturating_sub(child_lsb));
+                        if shared != 0 {
+                            strength_format::ports::copy(
+                                arena,
+                                paths,
+                                sample,
+                                access.lsb,
+                                child_ref(child_sample),
+                                child_lsb,
+                                shared,
+                            )?;
+                        }
+                        if shared < part_width {
+                            strength_format::ports::floating(
+                                arena,
+                                paths,
+                                sample,
+                                access.lsb + shared,
+                                part_width - shared,
+                            )?;
+                        }
                     }
                 }
             }

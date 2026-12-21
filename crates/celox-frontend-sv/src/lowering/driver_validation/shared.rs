@@ -197,7 +197,11 @@ fn collect(
                     let width = parts.iter().try_fold(0usize, |sum, p| {
                         sum.checked_add(p.access.msb - p.access.lsb + 1)
                     });
-                    !parts.is_empty() && width == Some(child.variables[port].width)
+                    let formal = &child.variables[port];
+                    !parts.is_empty()
+                        && width.is_some_and(|width| {
+                            formal.kind == VariableKind::Inout || width == formal.width
+                        })
                 })
         else {
             let mut targets = Vec::new();

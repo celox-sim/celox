@@ -82,6 +82,7 @@ pub(super) fn lower_flat(
         &[],
         ff::shared_tasks(module).dump_ports,
         None,
+        || Some(HashSet::default()),
         &HashMap::default(),
         diagnostic,
         None,
@@ -94,7 +95,7 @@ pub(super) fn lower_flat(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn lower_with(
+pub(super) fn lower_with<'a>(
     module: &sv::ir::Module,
     four_state: bool,
     mode: Interpretation,
@@ -105,6 +106,7 @@ pub(super) fn lower_with(
     shared_properties: &[u32],
     dump_ports: bool,
     nets: Option<&NetModule<ModuleId>>,
+    inout_nets: impl FnOnce() -> Option<HashSet<&'a str>>,
     reflected: &HashMap<String, sv::InterfaceMemberPath>,
     diagnostic: &mut Diagnostics,
     mut recording: Option<staging::Recording<'_>>,
@@ -684,11 +686,16 @@ pub(super) fn lower_with(
             declarations.next_id = pm.next_id;
             ranges = nets::observed_drives(&pm, module, &drivers)?;
         }
+        let inouts = if four_state {
+            HashSet::default()
+        } else {
+            inout_nets()?
+        };
         resolved_drives = Some(net_resolution::ResolvedNets::of(
             module,
             &drivers,
             four_state,
-            |_| false,
+            |name| inouts.contains(name),
         ));
     }
     let mut plan = Plan {
@@ -1066,7 +1073,12 @@ pub(super) fn lower_with(
             plan.comb.push(stmt);
         }
     }
-    nets::resolve(&mut context, &mut plan, &strengths)?;
+    nets::resolve(
+        &mut context,
+        &mut plan,
+        &strengths,
+        resolved_drives.as_ref(),
+    )?;
     context.clocked = true;
     for (index, process) in module.ff_processes().iter().enumerate() {
         let clock = clock_event_from_ff_process(process)?;
