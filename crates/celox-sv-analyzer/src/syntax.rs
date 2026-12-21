@@ -224,7 +224,10 @@ pub(crate) fn net_permissions(
     // tokens, so scanning directives needs no second token table.
     let mut tokens = source.iter().filter(|t| !t.is_trivia()).map(|t| t.text);
     let mut modules = Vec::new();
-    let mut implicit_nets_allowed = true;
+    // The syntax tree supplies the actual kind to implicit declarations
+    // (6.10, 22.8). Track the spelling to detect changes even between
+    // two kinds that both permit implicit nets.
+    let mut net_type = "wire";
     let mut current_module = None;
     let mut previous = None;
     while let Some(token) = tokens.next() {
@@ -232,29 +235,43 @@ pub(crate) fn net_permissions(
         match token {
             "default_nettype" if last == Some("`") => {
                 if let Some(value) = tokens.next() {
-                    if !matches!(value, "wire" | "none") {
-                        return Err(AnalyzerError::Unsupported(format!(
-                            "`default_nettype {value}`"
+                    if !matches!(
+                        value,
+                        "wire"
+                            | "tri"
+                            | "tri0"
+                            | "tri1"
+                            | "wand"
+                            | "triand"
+                            | "wor"
+                            | "trior"
+                            | "trireg"
+                            | "uwire"
+                            | "none"
+                    ) {
+                        return Err(AnalyzerError::Parse(format!(
+                            "invalid `default_nettype {value}"
                         )));
                     }
-                    let next_implicit_nets_allowed = value != "none";
-                    if next_implicit_nets_allowed != implicit_nets_allowed
+                    if value != net_type
                         && let Some(module) = current_module
                     {
                         return Err(AnalyzerError::Unsupported(format!(
                             "`default_nettype change inside module `{module}`"
                         )));
                     }
-                    implicit_nets_allowed = next_implicit_nets_allowed;
+                    net_type = value;
                 }
             }
             "resetall" if last == Some("`") => {
-                if !implicit_nets_allowed && let Some(module) = current_module {
+                if net_type != "wire"
+                    && let Some(module) = current_module
+                {
                     return Err(AnalyzerError::Unsupported(format!(
                         "`default_nettype change inside module `{module}`"
                     )));
                 }
-                implicit_nets_allowed = true;
+                net_type = "wire";
             }
             "module" | "macromodule" => {
                 let mut header = tokens.clone();
@@ -289,7 +306,7 @@ pub(crate) fn net_permissions(
                         }
                     }
                 } else {
-                    modules.push((name.to_owned(), implicit_nets_allowed));
+                    modules.push((name.to_owned(), net_type != "none"));
                     current_module = Some(name);
                 }
             }

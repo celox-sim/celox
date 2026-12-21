@@ -7558,15 +7558,32 @@ fn infers_standalone_unbased_parameter_literals_as_one_bit() {
 }
 
 #[test]
-fn rejects_unsupported_default_net_types() {
-    for net_type in ["tri0", "wand", "wor"] {
+fn implicit_net_types_control_pull_and_wired_resolution() {
+    for (net_type, lhs, rhs, expected) in [
+        ("tri", "0", "z", 0u8),
+        ("tri0", "z", "z", 0),
+        ("tri1", "z", "z", 1),
+        ("wand", "0", "1", 0),
+        ("triand", "0", "1", 0),
+        ("wor", "0", "1", 1),
+        ("trior", "0", "1", 1),
+    ] {
         let source = format!(
-            "`default_nettype {net_type}\nmodule Top(output logic y); assign y = 1'b0; endmodule"
+            r#"`default_nettype {net_type}
+            module Top(output wire y);
+                assign value = 1'b{lhs};
+                assign value = 1'b{rhs};
+                assign y = value;
+            endmodule"#
         );
-        let error = cranelift_build_error(&source);
-        assert!(
-            error.contains(&format!("`default_nettype {net_type}`")),
-            "unexpected error: {error}"
+        let mut sim = Simulator::from_sv_sources(vec![(&source, Path::new("implicit.sv"))], "Top")
+            .four_state(true)
+            .build_cranelift()
+            .unwrap();
+        assert_eq!(
+            sim.get_four_state(sim.signal("y")),
+            (expected.into(), 0u8.into()),
+            "{net_type}"
         );
     }
 }

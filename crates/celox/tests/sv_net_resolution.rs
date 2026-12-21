@@ -78,6 +78,115 @@ fn display(source: &str, four_state: bool) -> Vec<String> {
         .collect()
 }
 
+#[test]
+fn idempotent_net_feedback() {
+    let source = r#"`timescale 1ns/1ns
+      module Top;
+        reg [1:0] d;
+        wire [1:0] sticky, clear;
+        assign sticky = sticky | d;
+        assign clear = d & clear;
+        initial begin
+          #1 d = 2'b01;
+          #0 $display("%b %b", sticky, clear);
+          #1 d = 2'b10;
+          #0 $display("%b %b", sticky, clear);
+          #1 d = 2'b01;
+          #0 $display("%b %b", sticky, clear);
+        end
+      endmodule"#;
+    assert_eq!(display(source, true), ["x1 0x", "11 00", "11 00"]);
+    for expr in ["q ^ d", "~q", "q | (d ^ q)"] {
+        let source =
+            format!("module Top(input logic d, output wire q); assign q = {expr}; endmodule");
+        assert!(
+            Simulation::from_sv_sources(vec![(&source, Path::new("loop.sv"))], "Top")
+                .four_state(true)
+                .build()
+                .is_err(),
+            "{expr}"
+        );
+    }
+}
+
+/// An active strong driver can change both kinds of keeper. When it
+/// releases the net, only the weaker feedback should remain.
+#[test]
+fn strength_format_bus_keepers() {
+    let source = r#"`timescale 1ns/1ns
+      module Top;
+        wire a, b, up, down;
+        reg en, d;
+        assign (pull0, pull1) a = a;
+        pullup (weak1) (up);
+        pulldown (weak0) (down);
+        tranif1 (b, up, b);
+        tranif0 (b, down, b);
+        bufif1 (a, d, en), (b, d, en);
+        initial begin
+          d = 0; en = 1; #1 $display("%v %v", a, b);
+          en = 0; #1 $display("%v %v", a, b);
+          d = 1; en = 1; #1 $display("%v %v", a, b);
+          en = 0; #1 $display("%v %v", a, b);
+        end
+      endmodule"#;
+    for state in [true, false] {
+        assert_eq!(
+            display(source, state),
+            ["St0 St0", "Pu0 We0", "St1 St1", "Pu1 We1"]
+        );
+    }
+}
+
+/// StH combined with We1 retains the range from strong to weak (28.12.3).
+/// The known value uses the maximum and minimum digits (21.2.1.4).
+#[test]
+fn strength_format_gate_on_switch() {
+    let source = r#"`timescale 1ns/1ns
+      module Top;
+        wire [1:0] a;
+        wire b;
+        reg en;
+        tran (b, a[1]);
+        pullup (weak1) (b);
+        bufif1 g[1:0](a, 2'b10, en);
+        initial begin
+          en = 0; #1 $display("%v %v %v", a[0], a[1], b);
+          en = 1; #1 $display("%v %v %v", a[0], a[1], b);
+          en = 'x; #1 $display("%v %v %v", a[0], a[1], b);
+        end
+      endmodule"#;
+    assert_eq!(
+        display(source, true),
+        ["HiZ We1 We1", "St0 St1 St1", "StL 631 631"]
+    );
+}
+
+/// A force in the middle of a chain replaces that terminal's local
+/// drivers. It does not turn off either pass switch (28.8).
+#[test]
+fn strength_format_forced_bridge() {
+    let source = r#"`timescale 1ns/1ns
+      module Top;
+        wire a, b, c;
+        tran (a,b), (b,c);
+        assign c = 0;
+        initial begin
+          #1 $display("%v %v %v", a,b,c);
+          force b = 1'b1;
+          #1 $display("%v %v %v", a,b,c);
+          force b = 1'bz;
+          #1 $display("%v %v %v", a,b,c);
+          release b;
+          #1 $display("%v %v %v", a,b,c);
+        end
+      endmodule"#;
+    assert_eq!(
+        display(source, true),
+        ["St0 St0 St0", "StX St1 StX", "St0 HiZ St0", "St0 St0 St0"]
+    );
+}
+
 /// A force replaces just the selected bits. On release, the underlying
 /// drivers determine both the value and the range again (10.6.2).
 #[test]
