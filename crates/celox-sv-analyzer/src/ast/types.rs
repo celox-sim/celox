@@ -135,6 +135,9 @@ fn type_aliases_in_scope(
     let scope_items = members.clone();
     // The forward typedefs, which the scope's typedefs complete once bound.
     let mut forwards = Vec::new();
+    // A typedef naming an incomplete type, including an enum's base, can
+    // only acquire its layout when that type is completed (6.18, 6.19).
+    let mut waiting = HashMap::<String, Vec<celox_sv_syntax::BodyItemId>>::default();
     // The first typedef of a type Celox does not support, which does not
     // keep a later typedef that makes the scope illegal from being checked.
     let mut unsupported_typedef = None;
@@ -161,8 +164,8 @@ fn type_aliases_in_scope(
                     )?;
                 }
             }
-            BodyItemKind::TypeAlias(id) => {
-                let alias = syntax_tree.declarations().type_alias(*id);
+            BodyItemKind::TypeAlias(alias_id) => {
+                let alias = syntax_tree.declarations().type_alias(*alias_id);
                 if is_unit {
                     let visibility = match &unit_visibility {
                         Some(names) => names,
@@ -200,10 +203,20 @@ fn type_aliases_in_scope(
                 let Some(ty) = bound else {
                     if matches!(alias.target, TypeAliasTarget::Forward(_)) {
                         forwards.push(alias);
+                    } else if let Some(base) = named_alias_base(syntax_tree.declarations(), alias)
+                        && !aliases.contains_key(&base)
+                    {
+                        // Binding already checked that the declaration was
+                        // visible at this use. Revisit only its dependents.
+                        waiting.entry(base).or_default().push(id);
                     }
                     continue;
                 };
-                aliases.insert(instances::normalize_identifier(&alias.name.spelling), ty);
+                let name = instances::normalize_identifier(&alias.name.spelling);
+                if let Some(dependents) = waiting.remove(&name) {
+                    pending.extend(dependents.into_iter().rev());
+                }
+                aliases.insert(name, ty);
             }
             // A covergroup declares a type of its name, whose values are
             // handles of its instances (IEEE 1800-2023 19.3).
@@ -231,6 +244,32 @@ fn type_aliases_in_scope(
         freeze_bounds(ty, &syntax_tree.functions, const_env);
     }
     Ok(aliases.into_inner())
+}
+
+fn named_alias_base(
+    native: &celox_sv_syntax::Declarations,
+    alias: &celox_sv_syntax::TypeAlias,
+) -> Option<String> {
+    use celox_sv_syntax::DataTypeKind;
+    let TypeAliasTarget::DataType(id) = alias.target else {
+        return None;
+    };
+    let base = match native.data_type(id).kind {
+        DataTypeKind::Enum {
+            base: Some(base), ..
+        } => base,
+        _ => id,
+    };
+    let DataTypeKind::Named(path) = &native.data_type(base).kind else {
+        return None;
+    };
+    let [segment] = path.as_slice() else {
+        return None;
+    };
+    segment
+        .arguments
+        .is_none()
+        .then(|| instances::normalize_identifier(&segment.name.spelling))
 }
 
 fn is_scope_value_parameter(tree: &SyntaxTree, name: &str) -> bool {
@@ -1138,6 +1177,22 @@ mod tests {
         crate::analyze_source(source, Path::new("module.sv"))
             .err()
             .map(|error| error.to_string())
+    }
+
+    #[test]
+    fn enum_base_uses_completed_forward_typedef() {
+        for aliases in [
+            "typedef Base; typedef enum Base {A, B} E; typedef logic [12:0] Base;",
+            "typedef Raw; typedef Raw Base; typedef enum Base {A, B} E; typedef bit [1:13] Raw;",
+        ] {
+            let source = format!("module M; {aliases} E e; localparam W = $bits(e); endmodule");
+            let ir = crate::analyze_source(&source, Path::new("forward_enum.sv")).unwrap();
+            assert_eq!(ir.modules()[0].parameters()[0].resolved_value(), Some(13));
+        }
+        let error =
+            module_error("module M; typedef enum Base {A, B} E; typedef int Base; endmodule")
+                .unwrap();
+        assert!(error.contains("Base"), "{error}");
     }
 
     #[test]

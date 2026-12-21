@@ -865,6 +865,7 @@ impl Parser<'_> {
             self.types.len(),
             self.timing_controls.len(),
             self.sequences.len(),
+            self.attribute_values.len(),
         );
         match self.typed_assertion_declaration(start, end) {
             Ok(Some(declaration)) => {
@@ -878,6 +879,7 @@ impl Parser<'_> {
                 self.types.truncate(lengths.1);
                 self.timing_controls.truncate(lengths.2);
                 self.sequences.truncate(lengths.3);
+                self.attribute_values.truncate(lengths.4);
                 Ok(None)
             }
         }

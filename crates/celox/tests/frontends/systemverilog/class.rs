@@ -3,6 +3,31 @@
 use super::*;
 
 sv_backends! {
+    fn class_parameter_selects_use_the_callers_indices(sim) {
+        @setup {
+            let source = r#"
+                package P;
+                    localparam int N = 1;
+                    class C;
+                        localparam X = 4'b0101;
+                        localparam logic [5:8] Y = 4'b0110;
+                    endclass
+                    C c = new;
+                endpackage
+                module Top(output bit x, output bit [1:0] y);
+                    localparam int N = 2;
+                    initial begin
+                        x = P::c.X[N];
+                        y = P::c.Y[4+N +: 2];
+                    end
+                endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("class-select.sv"))], "Top");
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("x")), 1u8.into());
+        assert_eq!(sim.get(sim.signal("y")), 3u8.into());
+    }
+
     fn foreach_uses_the_packed_bounds_of_the_selected_class_property(sim) {
         @setup {
             let source = r#"module Top(output int own, output int member_order);

@@ -84,6 +84,8 @@ pub struct SourceMap {
     /// For an unexpanded execution source these offsets replace the
     /// owned spellings and macro state of individual tokens.
     pub(crate) token_spans: Vec<crate::lexer::TokenSpan>,
+    /// Spans of parsed attribute values in the current token stream (5.12).
+    pub(crate) attribute_values: Vec<crate::TokenRange>,
     files: Vec<SourceFile>,
     expansions: Vec<Expansion>,
 }

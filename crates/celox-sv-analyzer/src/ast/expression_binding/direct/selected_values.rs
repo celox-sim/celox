@@ -334,16 +334,28 @@ pub(super) fn selected_value(
         let steps = value_selects::steps(root, word, native).ok_or_else(disagreement)?;
         return value_selects::read(value, &ty, &steps, native, tree, session, dimensions);
     }
-    // Index the literal using the dimensions of the parameter in its
-    // declaring specialization (IEEE 1800-2023 7.4.5 and 23.6).
-    if !suffix.is_empty()
-        && let Some((literal, ty)) = hierarchical_constant(base, native, tree, session, dimensions)
+    // Take the parameter's bounds from the declaring specialization, but
+    // bind the indices in the caller, also for a package-qualified handle
+    // (IEEE 1800-2023 7.4.5, 8.25 and 23.6).
+    let parameter = if suffix.is_empty() {
+        None
+    } else if let Some(value) = hierarchical_constant(base, native, tree, session, dimensions) {
+        Some(value)
+    } else if let Some(Expr::Literal(literal)) =
+        objects::class_parameter(tree, session, base, native, dimensions)?
+        && let Some(binding) =
+            expression_types::constant_binding(tree, session, base, native, dimensions)?
     {
+        Some((literal, (*binding.declared_type()).clone()))
+    } else {
+        None
+    };
+    if let Some((literal, ty)) = parameter {
         if matches!(ty.kind(), TypeKind::Real | TypeKind::Shortreal) {
             return Err(unsupported("bit-select or part-select of a real parameter"));
         }
         // The literal is stored at bit offsets even for a single packed dimension.
-        let key = "$hierarchical_parameter";
+        let key = "$selected_parameter";
         let mut shape = procedural::dimensions_from_type(&ty);
         for dimension in &mut shape.packed {
             dimension.normalize_single = true;
