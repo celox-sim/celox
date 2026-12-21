@@ -194,6 +194,8 @@ pub struct SimulationState<B: SimBackend> {
     /// The number of activations whose parent each activation is, by
     /// activation: one with children is not reused, as they name it.
     activation_children: Vec<u32>,
+    /// The cell-bearing slots of each activation, derived from its bindings.
+    live_locals: Vec<activation::LiveLocals>,
     /// Spawned activations that were reusable when they became so, smallest
     /// first: each is checked again when a fork takes it (see
     /// [`Self::take_reusable_activation`]).
@@ -340,6 +342,7 @@ impl<B: SimBackend> SimulationState<B> {
             process_state,
             group_masks,
             activation_children: Vec::new(),
+            live_locals: Vec::new(),
             reusable_activations: BinaryHeap::new(),
             reuses: 0,
             declaration_processes,
