@@ -841,7 +841,7 @@ impl<B: SimBackend> SimulationState<B> {
     where
         E: SimulationExecutor<Backend = B>,
     {
-        self.retain_activation_roots(executor);
+        self.retain_timed_roots(executor);
         match executor.try_finish_timed_step(time) {
             Ok(()) => Ok(()),
             Err(Halt::Error(error)) => {

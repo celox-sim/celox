@@ -266,6 +266,13 @@ pub trait HostBoundary: UnitExecutor {
     /// batch before it returns, plus its last slot's).
     fn await_runtime_event_room(&mut self) {}
 
+    /// At a timed boundary, will the host collect or inspect roots? A host
+    /// returning false must defer collection until it receives a fresh set
+    /// of process values, queued payloads and suspended calls.
+    fn needs_timed_process_roots(&mut self) -> bool {
+        true
+    }
+
     /// Include this slot in [`Self::retain_process_values`]. Hosts that can
     /// rule out a root by address may skip materializing the saved value.
     /// Existing hosts receive all the live slots in frame order.

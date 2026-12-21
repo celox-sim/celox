@@ -552,6 +552,12 @@ impl<B: SimBackend> HostBoundary for Simulator<B> {
         CompiledSlots::Any
     }
 
+    fn needs_timed_process_roots(&mut self) -> bool {
+        self.heap.process_roots_pending =
+            self.timed && !self.heap.compare_process_roots && !self.backend.heap().should_collect();
+        !self.heap.process_roots_pending
+    }
+
     fn needs_process_value(&self, signal: SignalRef) -> bool {
         let start = signal.offset;
         !slots_within(
@@ -564,6 +570,7 @@ impl<B: SimBackend> HostBoundary for Simulator<B> {
 
     fn retain_process_values(&mut self, values: &[(SignalRef, celox_runtime::timing::Value)]) {
         let slots = self.handle_slots();
+        self.heap.process_roots_pending = false;
         self.heap.process_roots.clear();
         for (signal, (value, _)) in values {
             retain_handle_slots(
