@@ -337,12 +337,9 @@ impl Module {
     /// outside classes: other modules call those through hierarchical names
     /// (IEEE 1800-2023 23.6) and virtual interfaces (25.9), foreign code
     /// through DPI exports (35.7), and hierarchical names name their locals
-    /// and those of the module's blocks, so those locals stay too. The
-    /// methods of classes and the subroutines of packages are reached
-    /// through calls of the module's code alone: the scopes of a
-    /// hierarchical name are module instances, generate blocks, and the
-    /// subroutines and named blocks within modules (23.6), none in a class
-    /// or a package.
+    /// and those of the module's blocks, so those locals stay too. A
+    /// hierarchical reference to a module variable can end at an object
+    /// handle, on which the caller can invoke a method (8.4, 23.6).
     pub(crate) fn reached_code(&mut self) -> (HashSet<String>, HashSet<String>) {
         // With no subroutines or imported locals nothing can be dropped.
         // Avoid collecting every identifier of the module into root_names.
@@ -353,6 +350,14 @@ impl Module {
             .iter()
             .filter(|subroutine| !subroutine.class_member)
             .map(|subroutine| subroutine.name.clone())
+            // Include inherited methods whose owner has no handle of its
+            // own in the module, and the dispatchers of virtual methods.
+            .chain(
+                self.module_methods
+                    .0
+                    .values()
+                    .flat_map(|methods| methods.values().cloned()),
+            )
             .collect();
         let reached = self.reached_subroutines(roots);
         let mut used = self.root_names();

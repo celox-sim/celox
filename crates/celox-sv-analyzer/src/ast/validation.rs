@@ -443,8 +443,8 @@ pub(super) fn reject_silently_ignored_constructs(
 
 /// A program is a leaf: it shall not contain `always` procedures or
 /// declarations or instances of modules, interfaces or other programs (IEEE
-/// 1800-2023 24.3), generate blocks included. A program nested in a module
-/// is implicitly instantiated there, which Celox does not do.
+/// 1800-2023 24.3), generate blocks included. The enclosing module
+/// instantiates its portless programs in `instances_from_scope`.
 fn validate_program_structure(
     unit: &celox_sv_syntax::Unit,
     native: &celox_sv_syntax::Declarations,
@@ -485,8 +485,10 @@ fn validate_program_structure(
                         instances::normalize_identifier(&nested.name.spelling)
                     ));
                 }
-                if nested.kind == UnitKind::Program {
-                    return Err(unsupported("program declaration nested in a module"));
+                if nested.kind == UnitKind::Program
+                    && (unit.kind != UnitKind::Module || !nested.ports.is_empty())
+                {
+                    return Err(unsupported("nested program with ports or outside a module"));
                 }
             }
             BodyItemKind::Region(items) | BodyItemKind::Block { items, .. } => {

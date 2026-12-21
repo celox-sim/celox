@@ -292,6 +292,7 @@ fn publish(
         .with_imported_parameters(imported_parameters)
         .with_declaration_subroutines(module.declaration_subroutines().to_vec());
         if let Some(classes) = module.module_classes() {
+            lowered.module_methods = module.module_methods.clone();
             lowered.export_overrides(classes)?;
         }
         if let Some((kept, dropped)) = &reached {

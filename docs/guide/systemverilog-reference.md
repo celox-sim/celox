@@ -84,7 +84,7 @@ For static-variable storage of interface tasks and functions called across modul
 
 | Aspect | Not supported |
 | --- | --- |
-| **Program declarations (Clause 24)** | Programs nested in modules; anonymous programs; uninstantiated programs as implicit top levels |
+| **Program declarations (Clause 24)** | Nested programs with ports, programs inside interfaces, anonymous programs, and implicit top-level programs |
 
 Program region and `$exit` differences are listed under [Deviations affecting standard-conforming code](#deviations-standard-code).
 
