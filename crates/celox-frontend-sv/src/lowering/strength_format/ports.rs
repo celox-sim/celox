@@ -323,6 +323,42 @@ fn strong(
     .map_err(strength_error)
 }
 
+/// A variable output contributes a packed value across the port boundary
+/// (23.3.3.2). Only a net port participates in collapsed-net readback.
+pub(in crate::lowering) fn variable_output(child: &LoweredSvModule, id: SourceVarId) -> bool {
+    let var = &child.variables[&id];
+    var.kind == VariableKind::Output
+        && matches!(
+            array_assignment_value(var),
+            Some(sv::ir::ArrayAssignmentValue::Packed(_))
+        )
+        && child
+            .source
+            .ports()
+            .iter()
+            .any(|port| !port.is_net() && child.signal_names.get(port.name()) == Some(&id))
+}
+
+/// Preserve the implicit port assignment as its own driver. Sampling
+/// the receiving wire instead would feed back the resolved value.
+pub(in crate::lowering) fn drive_output(
+    arena: &mut SLTNodeArena<SourceVarId>,
+    paths: &mut Vec<LogicPath<SourceVarId>>,
+    sample: SourceVarId,
+    four_state: bool,
+) -> Result<(), ParserError> {
+    let value = paths.last().expect("output port assignment");
+    let BitAccess { lsb, msb } = value.target.var().expect("output lvalue").access;
+    let expr = strong(arena, value.expr, msb - lsb + 1, four_state)?;
+    paths.push(path(
+        VarAtomBase::new(sample, lsb * 8, (msb + 1) * 8 - 1),
+        expr,
+        value.sources.clone(),
+        false,
+    ));
+    Ok(())
+}
+
 pub(in crate::lowering) fn input(
     arena: &mut SLTNodeArena<SourceVarId>,
     paths: &mut Vec<LogicPath<SourceVarId>>,

@@ -1587,10 +1587,15 @@ fn lower_port_connections(
                         comb_capture_enable_always: false,
                         pre_lower_nodes: Vec::new(),
                     });
-                    if let Some(&sample) =
+                    let Some(&sample) =
                         parent_signal_names.get(&strength_format::sample(&parent_var.path[0]))
-                        && let Some(&child_sample) =
-                            child.signal_names.get(&strength_format::sample(&formal))
+                    else {
+                        continue;
+                    };
+                    if strength_format::ports::variable_output(child, *child_port_id) {
+                        strength_format::ports::drive_output(arena, paths, sample, four_state)?;
+                    } else if let Some(&child_sample) =
+                        child.signal_names.get(&strength_format::sample(&formal))
                         && (inout || child_lsb + part_width <= width)
                     {
                         let shared = part_width.min(width.saturating_sub(child_lsb));

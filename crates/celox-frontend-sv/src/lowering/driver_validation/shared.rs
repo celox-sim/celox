@@ -10,6 +10,7 @@ type Connections = HashMap<SourceVarId, Drivers>;
 struct Drivers {
     resolution: NetResolution,
     overlapping: bool,
+    variable_drive: bool,
     children: Vec<Net>,
     siblings: Vec<SourceVarId>,
 }
@@ -77,6 +78,7 @@ pub(super) fn participants(
             if external.is_some_and(|kind| kind != drivers.resolution)
                 && (drivers.resolution != NetResolution::Wire
                     || drivers.overlapping
+                    || drivers.variable_drive
                     || !drivers.children.is_empty())
             {
                 let name = &modules[&owner].variables[&signal].path[0];
@@ -155,6 +157,7 @@ fn collect(
                 Drivers {
                     resolution,
                     overlapping: driver_ranges_overlap(&local.continuous(name)),
+                    variable_drive: false,
                     children: Vec::new(),
                     siblings: Vec::new(),
                 },
@@ -213,6 +216,17 @@ fn collect(
             }
             return;
         };
+        // An output variable drives the receiving net by an implicit
+        // continuous assignment (23.3.3.2). There is no readback into
+        // its storage or connection between separate actuals.
+        if strength_format::ports::variable_output(child, port) {
+            for part in parts {
+                if let Some(drivers) = connections.get_mut(&part.signal) {
+                    drivers.variable_drive = true;
+                }
+            }
+            return;
+        }
         // A split port needs its complete readback, including the bits
         // that do not themselves have competing drivers. Link all the
         // pieces via one common endpoint to keep this linear in size.
