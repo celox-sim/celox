@@ -263,15 +263,41 @@ impl ScopeElaboration<'_> {
             ));
         }
         net_drives::lower(&self.ports, &mut self.signals, &mut self.comb_processes);
-        let switch_nets = pass_switches::lower(
-            switches,
-            syntax_tree,
+        net_drives::feedback(
+            &mut switches,
             &mut self.packed_dimensions,
             &self.ports,
-            &self.instances,
             &mut self.signals,
             &mut self.comb_processes,
-        )?;
+            &mut self.initial_processes,
+        );
+        if !switches.is_empty() {
+            // The switch circuit needs the same per-bit overrides that
+            // procedural_forces::lower will install on the visible nets.
+            let mut forced: HashSet<_> = self.imported.external_forces.iter().cloned().collect();
+            for stmt in self
+                .initial_processes
+                .iter()
+                .flat_map(|p| &p.body)
+                .chain(self.subroutines.iter().flat_map(|s| &s.body))
+            {
+                stmt.walk(&mut |stmt| {
+                    if let Stmt::Force { lhs, .. } = stmt {
+                        forced.insert(lhs.name().to_string());
+                    }
+                });
+            }
+            pass_switches::lower(
+                switches,
+                syntax_tree,
+                &mut self.packed_dimensions,
+                &self.ports,
+                &self.instances,
+                &mut self.signals,
+                &mut self.comb_processes,
+                &forced,
+            )?;
+        }
         net_delays::lower(
             syntax_tree,
             &session.types,
@@ -348,14 +374,6 @@ impl ScopeElaboration<'_> {
             &mut self.subroutines,
             &self.imported.external_forces.clone(),
         )?;
-        if let Some(name) = switch_nets
-            .iter()
-            .find(|name| forced.contains_key(name.as_str()))
-        {
-            return Err(unsupported(format!(
-                "force or release of bidirectional switch terminal `{name}`"
-            )));
-        }
         procedural_assigns::lower(
             &self.packed_dimensions,
             &mut session.types,

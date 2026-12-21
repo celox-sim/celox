@@ -18,6 +18,29 @@ pub(super) struct Switch {
     delay: Option<continuous_delays::PropagationDelay>,
 }
 
+impl Switch {
+    pub(super) fn sample_feedback(&mut self, sample: &mut impl FnMut(&str) -> Option<String>) {
+        if self.delay.is_some() {
+            return;
+        }
+        let Some(enable) = self.enable.as_mut() else {
+            return;
+        };
+        let mut value = enable;
+        while let Expr::Select { expr, .. } | Expr::Resize { expr, .. } | Expr::Unary { expr, .. } =
+            value
+        {
+            value = expr;
+        }
+        if let Expr::Ident(name) = value
+            && self.terminals.iter().any(|t| t.name == *name)
+            && let Some(previous) = sample(name)
+        {
+            *name = previous;
+        }
+    }
+}
+
 fn bounds(
     lhs: &LValue,
     tree: &AnalysisContext<'_>,
@@ -420,10 +443,8 @@ pub(super) fn lower(
     instances: &[Instance],
     signals: &mut Vec<Signal>,
     processes: &mut Vec<CombProcess>,
-) -> Converted<HashSet<String>> {
-    if switches.is_empty() {
-        return Ok(HashSet::default());
-    }
+    forced: &HashSet<String>,
+) -> Converted<()> {
     let mut ids = HashMap::default();
     let mut terminals = Vec::new();
     let mut names = HashSet::default();
@@ -489,6 +510,25 @@ pub(super) fn lower(
         edges.push((pair, switch.resistive, control));
     }
 
+    // Preserve every lane of a three-state gate array, even when only
+    // some of its bits touch a switch. Isolated bits are one-node networks.
+    for process in processes.iter().filter(|p| p.three_state_gate) {
+        if let [Stmt::Assign { lhs, .. }] = process.body.as_slice()
+            && names.contains(lhs.name())
+        {
+            let (left, right) = bounds(lhs, tree, circuit.dims)?;
+            for index in left.min(right)..=left.max(right) {
+                let terminal = Terminal {
+                    name: lhs.name().to_owned(),
+                    index,
+                };
+                ids.entry(terminal.clone()).or_insert_with(|| {
+                    terminals.push(terminal);
+                    terminals.len() - 1
+                });
+            }
+        }
+    }
     // A terminal can be read through a hierarchical name (23.6) even
     // without an output port or local %v. Keep each resolved range until
     // elaboration can see all readers and discard unused samples.
@@ -502,9 +542,9 @@ pub(super) fn lower(
                 if !names.contains(lhs.name()) {
                     return Ok(());
                 }
-                if process.three_state_gate || process.net_delay {
+                if process.net_delay || (process.three_state_gate && process.delay.is_some()) {
                     return Err(unsupported(
-                        "bidirectional switch on an independently delayed net or a three-state gate output",
+                        "bidirectional switch on an independently delayed net or a delayed three-state gate output",
                     ));
                 }
                 let (left, right) = bounds(lhs, tree, circuit.dims)?;
@@ -515,6 +555,22 @@ pub(super) fn lower(
                     return Err(unsupported("switch driver range"));
                 }
                 let raw = circuit.wire(width);
+                // Ask continuous driver resolution for the actual strength
+                // range of an enabled gate, including H, L and MOS input
+                // attenuation. A stored logic X alone loses this distinction.
+                let sample = if process.three_state_gate {
+                    let name = format!("@strength:{raw}");
+                    let ty = classes::unsigned_type(width.checked_mul(8).ok_or_else(|| {
+                        unsupported("net strength storage exceeds addressable memory")
+                    })?);
+                    circuit
+                        .dims
+                        .insert(name.clone(), procedural::dimensions_from_type(&ty));
+                    circuit.signals.push(Signal::new(name.clone(), ty));
+                    Some(name)
+                } else {
+                    None
+                };
                 for bit in 0..width {
                     let terminal = Terminal {
                         name: lhs.name().to_owned(),
@@ -526,8 +582,23 @@ pub(super) fn lower(
                         bit_expr(Expr::Ident(raw.clone()), bit)
                     };
                     if let Some(&id) = ids.get(&terminal) {
-                        drivers[id].push((value, strength));
+                        let range = if let Some(name) = &sample {
+                            Expr::Select {
+                                expr: Box::new(Expr::Ident(name.clone())),
+                                msb: ConstExpr::Literal((bit * 8 + 7).to_string()),
+                                lsb: ConstExpr::Literal((bit * 8).to_string()),
+                                signed: false,
+                            }
+                        } else {
+                            driven(&value, strength)
+                        };
+                        drivers[id].push(range);
                     } else {
+                        if sample.is_some() {
+                            return Err(unsupported(
+                                "concatenated three-state gate output on a bidirectional switch",
+                            ));
+                        }
                         circuit.drive(terminal.lvalue(), value, process.drive_strength);
                     }
                 }
@@ -598,9 +669,27 @@ pub(super) fn lower(
         let mut locals = Vec::new();
         for &node in &nodes {
             let mut local = None;
-            for (value, strength) in &drivers[node] {
-                let source = circuit.value(8, driven(value, *strength));
+            for range in &drivers[node] {
+                let source = circuit.value(8, range.clone());
                 local = circuit.combine(local, Some(source));
+            }
+            let terminal = &terminals[node];
+            // A force replaces this terminal's own drivers (10.6.2).
+            // Other drivers can still propagate through an enabled switch
+            // to the rest of the network (28.8). The normal force overlay
+            // separately overrides the value visible at the terminal.
+            if forced.contains(&terminal.name) {
+                use crate::ir::{ForceRole, force_control_name};
+                // The mask and the value have the net's declared indices.
+                let control = |role| Expr::Select {
+                    expr: Box::new(Expr::Ident(force_control_name(&role, &terminal.name))),
+                    msb: ConstExpr::Literal(terminal.index.to_string()),
+                    lsb: ConstExpr::Literal(terminal.index.to_string()),
+                    signed: false,
+                };
+                let range = driven(&control(ForceRole::Value), DriveStrength::STRONG);
+                let normal = local.unwrap_or_else(|| encoded(7, 8));
+                local = Some(circuit.value(8, mux(control(ForceRole::Enable), range, normal)));
             }
             locals.push(local);
         }
@@ -710,5 +799,5 @@ pub(super) fn lower(
         }
     }
     *processes = circuit.processes;
-    Ok(names)
+    Ok(())
 }
