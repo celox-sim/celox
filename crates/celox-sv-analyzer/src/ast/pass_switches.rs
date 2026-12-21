@@ -439,7 +439,7 @@ pub(super) fn lower(
     switches: Vec<Switch>,
     tree: &AnalysisContext<'_>,
     dims: &mut PackedDimensions,
-    ports: &[Port],
+    ports: &mut [Port],
     instances: &[Instance],
     signals: &mut Vec<Signal>,
     processes: &mut Vec<CombProcess>,
@@ -457,6 +457,49 @@ pub(super) fn lower(
         serial: 0,
     };
     for switch in switches {
+        // A passive tran between two inout ports must be solved with the
+        // actual drivers in the caller, including links in other instances.
+        // The child's port remains a reader of the resulting value.
+        let passive = |terminal: &Terminal| {
+            let name = &terminal.name;
+            ports.iter().position(|p| {
+                p.name() == name
+                    && p.direction() == PortDirection::Inout
+                    && p.is_net()
+                    && !p.is_unresolved_net()
+                    && p.net_resolution() == NetResolution::Wire
+                    && !forced.contains(name)
+                    && !net_drives::connected(instances, name)
+                    && !processes
+                        .iter()
+                        .flat_map(|p| &p.body)
+                        .any(|stmt| match stmt {
+                            Stmt::Assign { lhs, .. } => lhs.name() == name,
+                            Stmt::AssignConcat { parts, .. } => {
+                                parts.iter().any(|part| part.name() == name)
+                            }
+                            _ => false,
+                        })
+            })
+        };
+        let [a, b] = &switch.terminals;
+        if !switch.resistive
+            && switch.enable.is_none()
+            && let Some(first) = passive(a)
+            && passive(b).is_some()
+        {
+            let offset = |terminal: &Terminal| {
+                let (_, right) = bounds(&LValue::Ident(terminal.name.clone()), tree, circuit.dims)?;
+                usize::try_from(terminal.index.abs_diff(right))
+                    .map_err(|_| unsupported("switch port offset"))
+            };
+            ports[first].tran_links.push(crate::ir::TranLink {
+                bit: offset(a)?,
+                other_port: b.name.clone(),
+                other_bit: offset(b)?,
+            });
+            continue;
+        }
         let mut pair = [0; 2];
         for (pos, terminal) in switch.terminals.into_iter().enumerate() {
             if names.insert(terminal.name.clone()) {

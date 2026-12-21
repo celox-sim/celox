@@ -1097,8 +1097,18 @@ impl Parameter {
     }
 }
 
+/// An unconditional bidirectional switch between two passive inout
+/// terminals. Bit offsets are measured from each port's right bound.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TranLink {
+    pub bit: usize,
+    pub other_port: String,
+    pub other_bit: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Port {
+    pub(crate) tran_links: Vec<TranLink>,
     name: String,
     direction: PortDirection,
     r#type: Type,
@@ -1277,6 +1287,7 @@ impl Signal {
 impl Port {
     pub(crate) fn new(name: String, direction: PortDirection, r#type: Type, is_net: bool) -> Self {
         Self {
+            tran_links: Vec::new(),
             name,
             direction,
             r#type,
@@ -1287,6 +1298,11 @@ impl Port {
             default: None,
             pattern_target: None,
         }
+    }
+
+    /// Passive switches solved at the connected nets in the caller (28.8).
+    pub fn tran_links(&self) -> &[TranLink] {
+        &self.tran_links
     }
 
     pub(crate) fn with_pattern_target(mut self, target: Option<crate::ast::Type>) -> Self {

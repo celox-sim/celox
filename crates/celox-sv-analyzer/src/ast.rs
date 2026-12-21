@@ -425,6 +425,7 @@ pub struct Parameter {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Port {
     randomizable: bool,
+    pub(crate) tran_links: Vec<crate::ir::TranLink>,
     is_const: bool,
     name: String,
     direction: PortDirection,

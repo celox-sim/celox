@@ -291,7 +291,7 @@ impl ScopeElaboration<'_> {
                 switches,
                 syntax_tree,
                 &mut self.packed_dimensions,
-                &self.ports,
+                &mut self.ports,
                 &self.instances,
                 &mut self.signals,
                 &mut self.comb_processes,

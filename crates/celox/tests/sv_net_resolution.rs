@@ -1467,6 +1467,95 @@ fn strength_format_delayed_gates_on_switch() {
     }
 }
 
+/// Overlapping inout connections form one component. A weaker driver
+/// remains visible after a stronger driver on another terminal releases.
+#[test]
+fn strength_format_passive_inout_links() {
+    let source = r#"`timescale 1ns/1ns
+      module Link(inout [2:3] p);
+        tran (p[2], p[3]);
+      endmodule
+      module Pair(inout x, y);
+        tran (x, y);
+      endmodule
+      module Top;
+        tri [5:2] v;
+        wire q;
+        Link s(v[3:2]), t(v[4:3]);
+        Pair u(v[4], v[5]), w(q, v[4]);
+        reg a, b;
+        assign (weak0, weak1) q = a ? 1'b0 : 1'bz;
+        assign v[5] = b ? 1'b1 : 1'bz;
+        initial begin
+          a = 1; b = 0; #1 $display("%b %v %v", v, q, v[5]);
+          b = 1; #1 $display("%b %v %v", v, q, v[5]);
+          a = 0; #1 $display("%b %v %v", v, q, v[5]);
+          b = 0; #1 $display("%b %v %v", v, q, v[5]);
+        end
+      endmodule"#;
+    assert_eq!(
+        display(source, true),
+        [
+            "0000 We0 We0",
+            "1111 St1 St1",
+            "1111 St1 St1",
+            "zzzz HiZ HiZ"
+        ]
+    );
+}
+
+#[test]
+fn strength_format_passive_inout_instance_array() {
+    let source = r#"`timescale 1ns/1ns
+      module Pair(inout x, y);
+        tran (x, y);
+      endmodule
+      module Top;
+        wire [1:0] a, b;
+        Pair u[1:0](a,b);
+        assign a[1] = 1'b1;
+        assign b[0] = 1'b0;
+        initial #1 $display("%b %b", a, b);
+      endmodule"#;
+    assert_eq!(display(source, true), ["10 10"]);
+}
+
+#[test]
+fn strength_format_passive_inout_supply_suppresses_an_incoming_drive() {
+    let source = r#"`timescale 1ns/1ns
+      module Pair(inout x, y);
+        tran (x, y);
+      endmodule
+      module Top;
+        wire a, b, c;
+        Pair u(a,b), v(b,c);
+        bit enable;
+        assign a = 1'b1;
+        assign (supply0, supply1) b = enable ? 1'b0 : 1'bz;
+        initial begin
+          enable = 1; #1 $display("%v %v %v", a, b, c);
+          enable = 0; #1 $display("%v %v %v", a, b, c);
+        end
+      endmodule"#;
+    assert_eq!(display(source, true), ["StX Su0 St0", "St1 St1 St1"]);
+}
+
+#[test]
+fn strength_format_passive_inout_links_with_aliased_constants() {
+    let source = r#"`timescale 1ns/1ns
+      module Link(inout [0:1] p);
+        tran (p[0], p[1]);
+      endmodule
+      module Top;
+        wire [7:4] a;
+        Link s({a[4],a[6]}), t({a[5],a[6]}), u({a[4],a[4]});
+        assign a[4] = 1;
+        assign a[7] = 0;
+        initial #1 $display("%b", a);
+      endmodule"#;
+    assert_eq!(display(source, true), ["0111"]);
+}
+
 /// What the resolution does not cover keeps the single-driver rule.
 #[test]
 fn other_drivers_stay_rejected() {

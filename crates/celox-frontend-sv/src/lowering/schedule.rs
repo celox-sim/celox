@@ -1827,6 +1827,7 @@ fn schedule_sources_collecting(
             &lowered_modules,
             four_state,
             &port_drivers.shared,
+            &port_drivers.switches,
         )?;
         checkpoint!("elaborate_instances");
         if interpretation == Interpretation::Rtl {
