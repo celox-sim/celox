@@ -81,6 +81,33 @@ collection cannot replace public results. Tag rows overlap, and the UI keeps
 2state/4state totals separate. See the page's methodology notes for parsing,
 elaboration, negative tests and imported output-validation limitations.
 
+### Reproducing imported and core failures
+
+At sv-tests revision `f0c58e94b3ff0091b16d5941c4c6c06f295e136b`, the following
+cases need changes to the generated inputs or the expected outcome to test the
+intended behavior. Keep the originals for official runs. Use separate copies
+to check a proposed change. Clause numbers refer to IEEE 1800-2023.
+
+| Cases | Observation and proposed fixture change |
+| --- | --- |
+| `br_gh1178b`, `inout` | The same implicit port name occurs twice. Connect two distinct external names to one internal wire as in 23.2.2.1, example 4. |
+| `pr707` | The UDP instance omits its final input expression (29.8). Connect an explicit high-impedance value. |
+| `pr3306516`, `pr3309391` | The module reads a parameter local to a `specify` block (3.13). Declare the `specparam` in the module before its use (6.20.5). |
+| `pr2994193`, `vcddup` | Calls to `$dumpvars` execute at different times (21.7.1.2). Make them in one time slot. |
+| `fdisplay_fail_fd`, `fdisplay_fail_mcd`, `readmemerror` | Celox reports runtime errors for unopened descriptors, invalid files and invalid ranges. Check the diagnostic and exit status for each error separately from successful operations. |
+| `module_nonansi_{atom2,enum,integer,time}_fail` | The second declaration matches the implicit range (7.4.1, 23.2.2.1). Use conflicting vector ranges to test rejection. |
+| `spar_in_gen_if` | The generate condition does not assign a parameter or declare a range (6.20.5). Use a `localparam` initializer to test a prohibited use. |
+| Four CVA6 configurations | The generated targets have no corresponding `config/target/<name>/rtl_cfg_pkg.sv`. Select existing targets by ISA, MMU and cache configuration and check for the package at generation time. |
+| VeeR EL2 sim and synth | Include `design/lib` for `el2_assert.sv`. Select `el2_veer_wrapper` for synthesis. For the default RTL simulation omit the alternate `tb_top_tmr.sv` and `el2_veer_wrapper_gate_level.sv`. |
+| RgGen | The wrapper expects `_unmasked` ports. Connect the unmasked outputs to the unsuffixed ports and the masked outputs to `_masked` on the pinned sample. |
+
+Also inspect the simulation log for checks that only print a failure message.
+For `br_gh307`, declare a net output to leave the unassigned bit floating
+(23.3.3.2). For `program3` and `nb_ec_concat`, advance to a later time slot
+before ending the program or checking queued assignments (24.3, 10.4.2).
+For `timeliteral`, distinguish the precision of a real time literal from the
+rounding of a scheduled delay (5.8).
+
 ## Main corpus reporting
 
 The TSV report has a companion `.summary.json` containing the tested revision,
