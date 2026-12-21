@@ -125,6 +125,13 @@ impl<A: Copy + Eq> ProcessModel<A> {
 /// One term of a wait site.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TermModel<A> {
+    /// This site must sample its expression between writes.
+    #[serde(default)]
+    pub sampled: bool,
+    /// The expression or its gate reads a combinational result. A later
+    /// update in the NBA batch can hide an intermediate transition.
+    #[serde(default)]
+    pub combinational: bool,
     #[serde(default)]
     pub named: bool,
     pub signal: A,
@@ -154,6 +161,10 @@ impl<A: Copy + Eq + std::hash::Hash> ScheduleModel<A> {
                 host_requests: Vec::new(),
             })
             .collect();
+        // A stateful event proxy is persisted in checkpoints, but its
+        // value is still recomputed by combinational evaluation.
+        let combinational =
+            |id: &A| schema.comb_writes.contains(id) || schema.persistent_comb_state.contains(id);
         for site in &schema.wait_sites {
             let terms = site
                 .terms
@@ -162,6 +173,14 @@ impl<A: Copy + Eq + std::hash::Hash> ScheduleModel<A> {
                 .map(|(index, &(signal, kind))| {
                     let gate = site.gate(index);
                     TermModel {
+                        sampled: site.sampled,
+                        combinational: combinational(&signal)
+                            || gate.is_some_and(|g| !g.at_write && g.counters.is_none())
+                            || processes[site.process].frame.as_ref().is_some_and(|frame| {
+                                frame.event_probes.iter().any(|probe| {
+                                    probe.result == signal && probe.inputs.iter().any(combinational)
+                                })
+                            }),
                         named: site.named.contains(&index),
                         signal,
                         kind,

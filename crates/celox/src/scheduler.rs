@@ -904,6 +904,8 @@ struct Kernel {
 
 /// Event controls of a kernel, including their dependency union and snapshots.
 struct Wait {
+    /// At least one site must see combinational levels between NBA writes.
+    combinational: bool,
     /// Expressions used by dependency analysis. A raw leaf keeps them in
     /// snapshot order; the compact path keeps distinct edges in site order.
     terms: Vec<(AbsoluteAddr, CounterKind)>,

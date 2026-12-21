@@ -4619,6 +4619,49 @@ endmodule
 }
 
 #[test]
+fn frame_event_samples_survive_a_checkpoint_and_nba_pulses() {
+    let source = r#"`timescale 1ns/1ns
+module Top(output int seen);
+    bit flag;
+    task automatic watch(input bit enabled);
+        repeat (3) begin
+            @(posedge (flag & enabled));
+            seen++;
+        end
+    endtask
+    bit enable = 1;
+    initial watch(enable);
+    initial begin
+        #5; flag = 1; flag = 0;
+        #5; flag <= 1; flag <= 0;
+        #5; flag = 1; flag = 0;
+    end
+endmodule"#;
+    assert!(function_units(source, true) > 0);
+    for four in [false, true] {
+        for backend in backends() {
+            let result = simulate(source, four, true, backend, 20, &["seen"]).unwrap();
+            assert_eq!(result, [value(3)], "{backend} four={four}");
+        }
+        let build = || {
+            Simulation::from_sv_sources(vec![(source, Path::new("sample.sv"))], "Top")
+                .four_state(four)
+                .force_out_of_line_calls()
+                .build_interpreter()
+                .unwrap()
+        };
+        let mut sim = build();
+        sim.run_until(6).unwrap();
+        assert_eq!(sim.get(sim.signal("seen")), 1u8.into());
+        let state = sim.save_state().unwrap();
+        let mut resumed = build();
+        resumed.load_state(&state).unwrap();
+        resumed.run_until(20).unwrap();
+        assert_eq!(resumed.get(resumed.signal("seen")), 3u8.into());
+    }
+}
+
+#[test]
 fn impure_event_expressions_are_unsupported_in_units_too() {
     // The unit evaluates the item `pick(i)`, which reads its frame, at each
     // resume, as the kernel evaluates an event expression whenever it looks

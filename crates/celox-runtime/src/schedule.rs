@@ -501,6 +501,8 @@ impl<B: SimBackend> ResolvedSchedule<B> {
                             .map(|term| {
                                 let signal = resolve(&term.signal);
                                 TermRefs {
+                                    sampled: term.sampled,
+                                    combinational: term.combinational,
                                     named: term.named,
                                     signal,
                                     kind: term.kind,

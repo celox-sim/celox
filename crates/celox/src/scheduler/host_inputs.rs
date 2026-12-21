@@ -32,6 +32,7 @@ fn filtered(wait: &Wait, signal: AbsoluteAddr) -> Wait {
         raw.terms = selected.iter().map(|&index| raw.terms[index]).collect();
     }
     Wait {
+        combinational: false,
         terms: selected.iter().map(|&index| wait.terms[index]).collect(),
         counters: vec![None; selected.len()],
         gates: vec![None; selected.len()],

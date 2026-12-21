@@ -1071,6 +1071,7 @@ impl InterpBackend {
                     }
                 }
                 schema.wait_sites.push(celox_design::WaitSite {
+                    sampled: false,
                     process,
                     terms: terms.iter().map(|&(i, kind)| (addr(i), kind)).collect(),
                     gates,
