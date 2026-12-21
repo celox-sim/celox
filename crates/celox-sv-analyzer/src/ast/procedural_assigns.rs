@@ -130,8 +130,8 @@ struct Driver {
     number: usize,
     lhs: LValue,
     rhs: Expr,
-    /// The process the statement is in.
-    process: usize,
+    /// A task's driver persists independently of its callers.
+    process: Option<usize>,
 }
 
 struct Lowering<'a> {
@@ -140,7 +140,7 @@ struct Lowering<'a> {
     targets: &'a mut HashMap<String, (String, usize)>,
     drivers: Vec<Driver>,
     /// The process whose body is being rewritten.
-    process: usize,
+    process: Option<usize>,
 }
 
 impl Lowering<'_> {
@@ -148,6 +148,10 @@ impl Lowering<'_> {
     /// statements, and the assignments to their targets.
     fn block(&mut self, stmts: &mut Vec<Stmt>) {
         let mut lowered = Vec::with_capacity(stmts.len());
+        // BodyBuilder emits one registration per target followed by a
+        // single assignment. The activating write bypasses the guard on
+        // ordinary writes, including when replacing a previous driver.
+        let mut activating = false;
         for mut stmt in std::mem::take(stmts) {
             match stmt {
                 Stmt::ProceduralAssign { lhs, rhs } => {
@@ -157,11 +161,7 @@ impl Lowering<'_> {
                         .expect("every target has a select");
                     *count += 1;
                     lowered.push(set_select(select, *count));
-                    lowered.push(Stmt::Assign {
-                        lhs: lhs.clone(),
-                        rhs: rhs.clone(),
-                        nonblocking: false,
-                    });
+                    activating = true;
                     self.drivers.push(Driver {
                         select: select.clone(),
                         number: *count,
@@ -169,6 +169,10 @@ impl Lowering<'_> {
                         rhs,
                         process: self.process,
                     });
+                }
+                Stmt::Assign { .. } | Stmt::AssignConcat { .. } if activating => {
+                    activating = false;
+                    lowered.push(stmt);
                 }
                 // A `deassign` of a variable no `assign` targets ends
                 // nothing, and is dropped.
@@ -201,12 +205,8 @@ impl Lowering<'_> {
         let mut lowered = Vec::with_capacity(stmts.len());
         for mut stmt in std::mem::take(stmts) {
             match stmt {
-                Stmt::ProceduralAssign { lhs, rhs } => lowered.push(Stmt::Assign {
-                    lhs,
-                    rhs,
-                    nonblocking: false,
-                }),
-                Stmt::Deassign { .. } => {}
+                // The initial write already describes the entire RHS.
+                Stmt::ProceduralAssign { .. } | Stmt::Deassign { .. } => {}
                 _ => {
                     self.children(&mut stmt, true);
                     lowered.push(stmt);
@@ -426,7 +426,13 @@ fn check_target(
     functions: &const_functions::ConstantFunctions,
     ports: &[Port],
     signals: &[Signal],
+    statics: &[(String, Type)],
 ) -> Converted<()> {
+    // Static task variables become module signals after driver lowering.
+    let task_variable = statics
+        .iter()
+        .find(|(local, _)| *local == name)
+        .map(|(_, ty)| procedural::dimensions_from_type(ty));
     let variable = if let Some(signal) = signals.iter().find(|signal| signal.name == name) {
         if signal.is_net {
             return Err(AnalyzerError::ProceduralNetAssignment { name });
@@ -443,13 +449,16 @@ fn check_target(
         }
         true
     } else {
-        false
+        task_variable.is_some()
     };
-    let numeric = dimensions.get(&name).is_some_and(|shape| {
-        shape
-            .type_id(types, functions, &dimensions.const_env)
-            .is_some_and(|id| types.data(id).is_numeric())
-    });
+    let numeric = dimensions
+        .get(&name)
+        .or(task_variable.as_ref())
+        .is_some_and(|shape| {
+            shape
+                .type_id(types, functions, &dimensions.const_env)
+                .is_some_and(|id| types.data(id).is_numeric())
+        });
     if !variable || !numeric {
         return Err(unsupported(format!(
             "procedural continuous assignment to `{name}`, which is not a numeric variable of the module"
@@ -464,6 +473,7 @@ pub(super) fn lower(
     functions: &const_functions::ConstantFunctions,
     ports: &[Port],
     signals: &mut Vec<Signal>,
+    statics: &[(String, Type)],
     forced: &HashMap<String, String>,
     comb: &[CombProcess],
     ff: &mut [FfProcess],
@@ -471,16 +481,19 @@ pub(super) fn lower(
     subroutines: &mut [Subroutine],
     scope_directions: &lifetimes::Directions,
 ) -> Converted<()> {
-    // The statements are in the processes only (see
-    // `BodyBuilder::procedural_assign_target`). Only an `assign` makes
+    // Only an `assign` makes
     // its variable a target: a `deassign` without one ends nothing, so
     // the variable keeps its other drivers and the statement is dropped
     // below. Deassign statements still take the lowering there, so they
     // do not survive it.
     let mut names = Vec::new();
     let mut deassigned = Vec::new();
-    for process in initial.iter() {
-        for stmt in &process.body {
+    for body in initial
+        .iter()
+        .map(|process| &process.body)
+        .chain(subroutines.iter().map(|sub| &sub.body))
+    {
+        for stmt in body {
             stmt.walk(&mut |stmt| match stmt {
                 Stmt::ProceduralAssign { lhs, .. } => {
                     if !names.iter().any(|name| name == lhs.name()) {
@@ -498,11 +511,27 @@ pub(super) fn lower(
     // A `deassign` names a variable an `assign` may target (10.6.1), also
     // where no `assign` does and the statement ends nothing.
     for name in deassigned.iter().filter(|name| !names.contains(name)) {
-        check_target(name.clone(), dimensions, types, functions, ports, signals)?;
+        check_target(
+            name.clone(),
+            dimensions,
+            types,
+            functions,
+            ports,
+            signals,
+            statics,
+        )?;
     }
     let mut targets: HashMap<String, (String, usize)> = HashMap::default();
     for name in names {
-        check_target(name.clone(), dimensions, types, functions, ports, signals)?;
+        check_target(
+            name.clone(),
+            dimensions,
+            types,
+            functions,
+            ports,
+            signals,
+            statics,
+        )?;
         let mut serial = targets.len();
         let select = loop {
             let select = format!("%procedural_assign{serial}_select");
@@ -588,7 +617,7 @@ pub(super) fn lower(
     let mut lowering = Lowering {
         targets: &mut targets,
         drivers: Vec::new(),
-        process: 0,
+        process: None,
     };
     for process in ff.iter_mut() {
         lowering.block(&mut process.body);
@@ -597,7 +626,7 @@ pub(super) fn lower(
         lowering.block(&mut subroutine.body);
     }
     for (index, process) in initial.iter_mut().enumerate() {
-        lowering.process = index;
+        lowering.process = Some(index);
         lowering.block(&mut process.body);
     }
     for driver in lowering.drivers {
@@ -611,13 +640,15 @@ pub(super) fn lower(
         if let Some(enable) = forced.get(driver.lhs.name()) {
             events.push(any_change(Expr::Ident(enable.clone())));
         }
-        let owner = &initial[driver.process];
-        let creation_order = owner.creation_order;
-        let site = owner.site.clone().map(|mut site| {
-            site.construct = "procedural continuous assignment";
-            site
-        });
-        let condition = owner.condition.clone();
+        let owner = driver.process.map(|index| &initial[index]);
+        let creation_order = owner.map_or(0, |process| process.creation_order);
+        let site = owner
+            .and_then(|process| process.site.clone())
+            .map(|mut site| {
+                site.construct = "procedural continuous assignment";
+                site
+            });
+        let condition = owner.and_then(|process| process.condition.clone());
         initial.push(InitialProcess {
             creation_order,
             site,
