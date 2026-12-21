@@ -1,5 +1,264 @@
 # Changelog
 
+## 0.17.0 (2026-12-21)
+
+## What's Changed
+* perf(sim): bind process waits from the driver write scan by @tignear in https://github.com/celox-sim/celox/pull/6374
+* perf(x86): resume a native driver schedule across linked entries by @tignear in https://github.com/celox-sim/celox/pull/6375
+* perf(jit): link compiled combinational drivers into sparse passes by @tignear in https://github.com/celox-sim/celox/pull/6376
+* chore(deps): update rust toolchain to de36617 by @renovate[bot] in https://github.com/celox-sim/celox/pull/6384
+* perf(sv): stream tokens when collecting implicit net permissions by @tignear in https://github.com/celox-sim/celox/pull/6385
+* perf(sv): fold checked arithmetic in fixed array coordinates by @tignear in https://github.com/celox-sim/celox/pull/6386
+* perf(x86): address distant memory planes in indexed transfers by @tignear in https://github.com/celox-sim/celox/pull/6387
+* perf(sv): reuse closed parameter bindings in flat module bodies by @tignear in https://github.com/celox-sim/celox/pull/6390
+* perf(x86): keep sparse passes active for large state images by @tignear in https://github.com/celox-sim/celox/pull/6388
+* perf(interp): track static function temporaries in direct drivers by @tignear in https://github.com/celox-sim/celox/pull/6389
+* perf(jit): cache feedback drivers with isolated function results by @tignear in https://github.com/celox-sim/celox/pull/6394
+* perf(jit): schedule feedback batches by changed signals by @tignear in https://github.com/celox-sim/celox/pull/6395
+* perf(interp): publish feedback words and readers as a group by @tignear in https://github.com/celox-sim/celox/pull/6396
+* perf(jit): load adjacent words for slices of wide shifts by @tignear in https://github.com/celox-sim/celox/pull/6392
+* perf(jit): publish one sampled value for paired clock assignments by @tignear in https://github.com/celox-sim/celox/pull/6393
+* perf(layout): reuse sorted state objects and reserve address maps by @tignear in https://github.com/celox-sim/celox/pull/6398
+* perf(layout): keep small controls close in large state images by @tignear in https://github.com/celox-sim/celox/pull/6399
+* perf(runtime): share design tables when preparing a scheduler by @tignear in https://github.com/celox-sim/celox/pull/6216
+* perf(jit): share the bound memory layout with the compiler worker by @tignear in https://github.com/celox-sim/celox/pull/6401
+* perf(runtime): initialize and load memory in place by contiguous runs by @tignear in https://github.com/celox-sim/celox/pull/6403
+* perf(sv): retain receiver types across nested scope lookups by @tignear in https://github.com/celox-sim/celox/pull/6404
+* perf(interp): reuse call storage and compare sampled values in place by @tignear in https://github.com/celox-sim/celox/pull/6409
+* chore(deps): update mbx to 2.2.0 by @celox-bot[bot] in https://github.com/celox-sim/celox/pull/6406
+* perf(runtime): index processes with pending nonblocking updates by @tignear in https://github.com/celox-sim/celox/pull/6415
+* perf(runtime): filter suspended process roots before reading saved values by @tignear in https://github.com/celox-sim/celox/pull/6416
+* fix(jit): keep native spill storage reachable in large state images by @tignear in https://github.com/celox-sim/celox/pull/6417
+* perf(interp): preserve precise waiters during dense word scans by @tignear in https://github.com/celox-sim/celox/pull/6418
+* perf(sv): reuse the token stream when excluding duplicate modules by @tignear in https://github.com/celox-sim/celox/pull/6419
+* perf(sv): read fixed memory dumps at the synchronous host request by @tignear in https://github.com/celox-sim/celox/pull/6400
+* perf(runtime): read only the selected words for memory dumps by @tignear in https://github.com/celox-sim/celox/pull/6422
+* perf(interp): index process writes through calls and clocked actions by @tignear in https://github.com/celox-sim/celox/pull/6425
+* perf(interp): skip overwritten call frames between driver reads by @tignear in https://github.com/celox-sim/celox/pull/6427
+* perf(interp): apply runtime file loads in place with computed paths by @tignear in https://github.com/celox-sim/celox/pull/6428
+* perf(interp): compare wide and inverted memory reads in place by @tignear in https://github.com/celox-sim/celox/pull/6431
+* perf(sv): use the direct image defaults for two-state memories by @tignear in https://github.com/celox-sim/celox/pull/6430
+* perf(interp): track nested driver call frames across control flow by @tignear in https://github.com/celox-sim/celox/pull/6433
+* perf(interp): narrow call frame dependencies for nested expressions by @tignear in https://github.com/celox-sim/celox/pull/6436
+* perf(interp): reserve process and sample slots during projection by @tignear in https://github.com/celox-sim/celox/pull/6438
+* perf(tiered): inline independent drivers even when their JIT entry arrives first by @tignear in https://github.com/celox-sim/celox/pull/6445
+* perf(frontend): reuse private event samples after the initial zero delay by @tignear in https://github.com/celox-sim/celox/pull/6444
+* perf(interp): bound direct dependencies to the stored signal planes by @tignear in https://github.com/celox-sim/celox/pull/6449
+* perf(tiered): compile two-state clock sampling and publication together by @tignear in https://github.com/celox-sim/celox/pull/6451
+* perf(runtime): rearm single level waits after their initial delay by @tignear in https://github.com/celox-sim/celox/pull/6450
+* perf(x86): keep known scalar expressions in registers by @tignear in https://github.com/celox-sim/celox/pull/6447
+* fix(sv): keep missing logic bits through exact comparisons in two-state runs by @tignear in https://github.com/celox-sim/celox/pull/6412
+* perf(frontend): index instance boundaries when binding event aliases by @tignear in https://github.com/celox-sim/celox/pull/6457
+* feat(sv): drive real variables with procedural assign and force by @tignear in https://github.com/celox-sim/celox/pull/6458
+* feat(sv): monitor delayed antecedents of until properties by @tignear in https://github.com/celox-sim/celox/pull/6460
+* feat(sv)!: support terminal lists in full module paths by @tignear in https://github.com/celox-sim/celox/pull/6459
+* fix(sv): assign matching instance IDs in direct and scheduled designs by @tignear in https://github.com/celox-sim/celox/pull/6456
+* fix(sv): distinguish enumerations declared in separate instances by @tignear in https://github.com/celox-sim/celox/pull/6461
+* refactor(frontend): report process swaps and shared edge waits by @tignear in https://github.com/celox-sim/celox/pull/6466
+* fix(cli)!: read repeated SystemVerilog source paths once per unit by @tignear in https://github.com/celox-sim/celox/pull/6474
+* fix(sv): preserve unique process identities across scheduling choices by @tignear in https://github.com/celox-sim/celox/pull/6468
+* perf(aplite): count distinct words under a shared unsigned bound by @tignear in https://github.com/celox-sim/celox/pull/6462
+* test(aplite): exercise SV transaction and instruction constraints by @tignear in https://github.com/celox-sim/celox/pull/6463
+* test(aplite): benchmark model counting competitions from 2020 through 2026 by @tignear in https://github.com/celox-sim/celox/pull/6464
+* fix(sv): publish recursive function writes in continuous assignments by @tignear in https://github.com/celox-sim/celox/pull/6484
+* refactor(runtime): rebind suspended processes between scheduler layouts by @tignear in https://github.com/celox-sim/celox/pull/6490
+* refactor(runtime): retain open waveforms across memory layout changes by @tignear in https://github.com/celox-sim/celox/pull/6501
+* refactor(sv): resolve calls with module-local declaration indices by @tignear in https://github.com/celox-sim/celox/pull/6499
+* feat(sv): support simple path polarity and simultaneous module paths by @tignear in https://github.com/celox-sim/celox/pull/6500
+* perf(aplite): count longer clauses in sparse separator tables by @tignear in https://github.com/celox-sim/celox/pull/6465
+* perf(aplite): probe forced and equivalent bits before counting by @tignear in https://github.com/celox-sim/celox/pull/6470
+* perf(aplite): count small visible residuals with word tables by @tignear in https://github.com/celox-sim/celox/pull/6471
+* perf(aplite): certify complete projections by blocking hidden literals by @tignear in https://github.com/celox-sim/celox/pull/6472
+* docs(aplite): explain exact CNF sampling and report competition coverage by @tignear in https://github.com/celox-sim/celox/pull/6473
+* test(aplite): stress exact sampling with adversarial SV constraints by @tignear in https://github.com/celox-sim/celox/pull/6475
+* refactor(sv): share recursive expansion before assigning continuations by @tignear in https://github.com/celox-sim/celox/pull/6507
+* fix(sv): preserve constant columns in dynamic array selections by @tignear in https://github.com/celox-sim/celox/pull/6505
+* perf(aplite): rank constrained matchings with overlapping port domains by @tignear in https://github.com/celox-sim/celox/pull/6476
+* perf(aplite): count binary matrices by outstanding column quotas by @tignear in https://github.com/celox-sim/celox/pull/6477
+* perf(aplite): detect impossible matchings and quotas before seeded search by @tignear in https://github.com/celox-sim/celox/pull/6478
+* test(aplite): compare whole-object SV randomization across simulators by @tignear in https://github.com/celox-sim/celox/pull/6481
+* perf(sir): share dominating branch conditions across control-flow paths by @tignear in https://github.com/celox-sim/celox/pull/6525
+* fix(sv): preserve waits for shared procedural writes by @tignear in https://github.com/celox-sim/celox/pull/6527
+* perf(native): group disjoint register publications by layout by @tignear in https://github.com/celox-sim/celox/pull/6530
+* perf(slt): track input dependencies through reverse expression edges by @tignear in https://github.com/celox-sim/celox/pull/6531
+* perf(native): match scheduler callees without rescanning the entire settle by @tignear in https://github.com/celox-sim/celox/pull/6534
+* fix(sv): traverse deep packed select expressions iteratively by @tignear in https://github.com/celox-sim/celox/pull/6533
+* perf(x86): retain only memory phis that reach MIR loads by @tignear in https://github.com/celox-sim/celox/pull/6535
+* perf(sir): optimize observation and event units in one worker pool by @tignear in https://github.com/celox-sim/celox/pull/6526
+* perf(x86): move sparse memory write loops out of the clean scan by @tignear in https://github.com/celox-sim/celox/pull/6537
+* perf(x86): propagate subtraction borrows in a single carry chain by @tignear in https://github.com/celox-sim/celox/pull/6542
+* perf(native): budget eager compilation for distinct concurrent tasks by @tignear in https://github.com/celox-sim/celox/pull/6540
+* perf(scheduler): keep synchronous memory dumps in compiled time slots by @tignear in https://github.com/celox-sim/celox/pull/6544
+* perf(frontend): reuse the boundary index when refining logic cycles by @tignear in https://github.com/celox-sim/celox/pull/6546
+* perf(x86): simplify unsigned array arithmetic with power-of-two divisors by @tignear in https://github.com/celox-sim/celox/pull/6545
+* perf(frontend): index transparent connections for wildcard startup by @tignear in https://github.com/celox-sim/celox/pull/6551
+* perf(slt): retain two-state array bounds through mux guards by @tignear in https://github.com/celox-sim/celox/pull/6549
+* perf(x86): let indexed reads fall through past array writes by @tignear in https://github.com/celox-sim/celox/pull/6553
+* perf(sv): collect disconnected combinational loops in one scheduling pass by @tignear in https://github.com/celox-sim/celox/pull/6554
+* perf(scheduler): bound total process inlining in the native time loop by @tignear in https://github.com/celox-sim/celox/pull/6556
+* fix(native): keep large-image workspaces within x86 displacement range by @tignear in https://github.com/celox-sim/celox/pull/6561
+* perf(sir): share unchanged working-store liveness across blocks by @tignear in https://github.com/celox-sim/celox/pull/6567
+* perf(scheduler): share ordered queue insertion across event dispatch cases by @tignear in https://github.com/celox-sim/celox/pull/6570
+* perf(slt): visit settle partition boundaries in schedule order by @tignear in https://github.com/celox-sim/celox/pull/6569
+* perf(scheduler): commit adjacent four-state registers together by @tignear in https://github.com/celox-sim/celox/pull/6568
+* fix(sv): bind procedural forces in the direct interpreter by @tignear in https://github.com/celox-sim/celox/pull/6576
+* perf(x86): emit mask fills for three repeated bits by @tignear in https://github.com/celox-sim/celox/pull/6575
+* test(aplite): benchmark reversed byte lanes and saturated credit rings by @tignear in https://github.com/celox-sim/celox/pull/6485
+* perf(aplite): solve packed lane equations and parity by elimination by @tignear in https://github.com/celox-sim/celox/pull/6486
+* perf(aplite): propagate saturated pair limits across credit graphs by @tignear in https://github.com/celox-sim/celox/pull/6487
+* test(aplite): measure masked permutations and weighted queue costs by @tignear in https://github.com/celox-sim/celox/pull/6491
+* perf(aplite): sift live bit-vector diagrams on storage exhaustion by @tignear in https://github.com/celox-sim/celox/pull/6492
+* perf(aplite): compile linear comparisons from bit-vector carries by @tignear in https://github.com/celox-sim/celox/pull/6493
+* docs(aplite): explain masked projections and report exact coverage by @tignear in https://github.com/celox-sim/celox/pull/6494
+* test(aplite): exercise DMA window and buffer placement constraints by @tignear in https://github.com/celox-sim/celox/pull/6502
+* perf(aplite): rank nonwrapping addresses by window offsets by @tignear in https://github.com/celox-sim/celox/pull/6503
+* docs(aplite): explain DMA window placement and size projections by @tignear in https://github.com/celox-sim/celox/pull/6504
+* feat(sv): check syntax before expanding declarations by @tignear in https://github.com/celox-sim/celox/pull/6479
+* feat(sv): parse checker instances and assertion event arguments by @tignear in https://github.com/celox-sim/celox/pull/6480
+* feat(sv)!: diagnose standalone blocks in explicit generate regions by @tignear in https://github.com/celox-sim/celox/pull/6495
+* feat(sv): bind property arguments and track repeated Boolean antecedents by @tignear in https://github.com/celox-sim/celox/pull/6496
+* feat(sv): queue concurrent assertions in single-edge always blocks by @tignear in https://github.com/celox-sim/celox/pull/6497
+* feat(sv): sample value changes on explicit edges in continuous assignments by @tignear in https://github.com/celox-sim/celox/pull/6498
+* fix(sv): take packed argument types from non-ANSI subroutine bodies by @tignear in https://github.com/celox-sim/celox/pull/6511
+* fix(sv): resolve hierarchical task enables without parentheses by @tignear in https://github.com/celox-sim/celox/pull/6512
+* fix(sv): validate skipped parameter operands and four-state packed bounds by @tignear in https://github.com/celox-sim/celox/pull/6513
+* perf(slt): track the bits read by process activation guards by @tignear in https://github.com/celox-sim/celox/pull/6583
+* chore(master): release aplite 0.2.1 by @celox-bot[bot] in https://github.com/celox-sim/celox/pull/6522
+* fix(sv): reject redeclarations after a wildcard import becomes visible by @tignear in https://github.com/celox-sim/celox/pull/6514
+* fix(sv): bind string methods on explicitly typed parameters by @tignear in https://github.com/celox-sim/celox/pull/6515
+* fix(sv): preserve task lifetimes across fork disable and event controls by @tignear in https://github.com/celox-sim/celox/pull/6516
+* fix(sv): resolve local supply drivers before switch feedback by @tignear in https://github.com/celox-sim/celox/pull/6517
+* fix(sv): report invalid fread ranges and close selected MCD channels by @tignear in https://github.com/celox-sim/celox/pull/6518
+* fix(sv): keep procedural event lists and static task inputs live by @tignear in https://github.com/celox-sim/celox/pull/6519
+* feat(sv): check hierarchy and drivers without scheduling execution by @tignear in https://github.com/celox-sim/celox/pull/6488
+* fix(sv): resolve wired nets across shared output ports by @tignear in https://github.com/celox-sim/celox/pull/6489
+* fix(sv): bind generated tasks and their static variables per instance by @tignear in https://github.com/celox-sim/celox/pull/6520
+* fix(sv): diagnose nonterminating generate loops during elaboration by @tignear in https://github.com/celox-sim/celox/pull/6521
+* perf(slt): bound duplicated operators across net readers by @tignear in https://github.com/celox-sim/celox/pull/6591
+* chore(deps): update rust toolchain to 6181196 by @renovate[bot] in https://github.com/celox-sim/celox/pull/6596
+* feat(sv)!: apply SDF IOPATH delays at runtime by @tignear in https://github.com/celox-sim/celox/pull/6597
+* feat(sv): select the SDF timing corner for each simulation by @tignear in https://github.com/celox-sim/celox/pull/6598
+* feat(sv)!: annotate edge-sensitive specify paths by @tignear in https://github.com/celox-sim/celox/pull/6599
+* perf(sv): publish the direct plan before scheduling one elaborated design by @tignear in https://github.com/celox-sim/celox/pull/6563
+* perf(jit): switch timed SystemVerilog runs to the native scheduler by @tignear in https://github.com/celox-sim/celox/pull/6564
+* test(jit): check native installation at selected scheduler boundaries by @tignear in https://github.com/celox-sim/celox/pull/6565
+* feat(sv): propagate specify delays through gates and buffered state by @tignear in https://github.com/celox-sim/celox/pull/6603
+* feat(testbench)!: run started clocks on direct and native backends by @tignear in https://github.com/celox-sim/celox/pull/6609
+* feat(veryl): carry direct testbench identities into scheduled lowering by @tignear in https://github.com/celox-sim/celox/pull/6610
+* fix(aplite): factor independent masked words before bit blasting by @tignear in https://github.com/celox-sim/celox/pull/6611
+* fix(aplite): propagate forced inputs before building multiplier diagrams by @tignear in https://github.com/celox-sim/celox/pull/6612
+* fix(sv): preserve package errors during class specialization by @tignear in https://github.com/celox-sim/celox/pull/6613
+* fix(sv): resolve default randomization hooks through the class hierarchy by @tignear in https://github.com/celox-sim/celox/pull/6614
+* perf(sv): reuse direct declarations during native lowering by @tignear in https://github.com/celox-sim/celox/pull/6625
+* test(bench): qualify the default tiered JIT on RTLMeter by @tignear in https://github.com/celox-sim/celox/pull/6626
+* perf(sv): schedule the instances bound for direct execution by @tignear in https://github.com/celox-sim/celox/pull/6635
+* fix(veryl): bind only reachable branches of unrolled procedures by @tignear in https://github.com/celox-sim/celox/pull/6633
+* fix(veryl): distinguish procedural outputs from block locals by @tignear in https://github.com/celox-sim/celox/pull/6634
+* fix(jit): copy live state from the owner of each native register by @tignear in https://github.com/celox-sim/celox/pull/6643
+* chore(master): release aplite 0.2.2 by @celox-bot[bot] in https://github.com/celox-sim/celox/pull/6642
+* fix(veryl): preserve instance IDs across generated testbench hierarchies by @tignear in https://github.com/celox-sim/celox/pull/6646
+* fix(sv): share literal case selection across tiered and native lowering by @tignear in https://github.com/celox-sim/celox/pull/6649
+* fix(sv)!: stop randomization on solver faults before exposing a result by @tignear in https://github.com/celox-sim/celox/pull/6615
+* fix(sv): complete nested foreign class specializations before linking by @tignear in https://github.com/celox-sim/celox/pull/6617
+* feat(sv)!: expose the initialization seed through a vendor query by @tignear in https://github.com/celox-sim/celox/pull/6618
+* feat(sv): pass unpacked structures through typed mailboxes by @tignear in https://github.com/celox-sim/celox/pull/6619
+* feat(sv): evaluate dynamic container members of inside sets by @tignear in https://github.com/celox-sim/celox/pull/6620
+* feat(sv)!: read and drive clockvars through virtual interfaces by @tignear in https://github.com/celox-sim/celox/pull/6621
+* feat(sv): bind ref formals to dynamic array elements on class instances by @tignear in https://github.com/celox-sim/celox/pull/6622
+* feat(sv)!: solve constraints across object arrays and wide payloads by @tignear in https://github.com/celox-sim/celox/pull/6623
+* perf(sv): probe independent weighted constraints separately by @tignear in https://github.com/celox-sim/celox/pull/6624
+* perf(sv): index quoted names during package link verification by @tignear in https://github.com/celox-sim/celox/pull/6627
+* fix(sv): link later package routines reached through virtual overrides by @tignear in https://github.com/celox-sim/celox/pull/6629
+* fix(sv): keep package bindings on methods passed through type arguments by @tignear in https://github.com/celox-sim/celox/pull/6631
+* fix(sv): link nested class specializations in package dependency order by @tignear in https://github.com/celox-sim/celox/pull/6632
+* fix(sv): iterate queues in fixed array properties by their runtime length by @tignear in https://github.com/celox-sim/celox/pull/6636
+* fix(sv): check independent soft constraint components separately by @tignear in https://github.com/celox-sim/celox/pull/6637
+* fix(sv): publish one-step clocking inputs before the block event by @tignear in https://github.com/celox-sim/celox/pull/6638
+* ci(sv): gate releases on upstream UVM testbenches by @tignear in https://github.com/celox-sim/celox/pull/6640
+* ci(sv): exercise all seven upstream TVIP-AXI configurations by @tignear in https://github.com/celox-sim/celox/pull/6641
+* perf(jit): promote running Veryl testbenches to the native scheduler by @tignear in https://github.com/celox-sim/celox/pull/6652
+* test(bench): require native scheduler execution for the Heliodor gate by @tignear in https://github.com/celox-sim/celox/pull/6653
+* fix(sv): check DPI-C linkage before lowering erases array bounds by @tignear in https://github.com/celox-sim/celox/pull/5668
+* feat(sv)!: delay selected and vector module path terminals by @tignear in https://github.com/celox-sim/celox/pull/6604
+* feat(sv): resolve delayed inout drivers and forced readback by @tignear in https://github.com/celox-sim/celox/pull/6605
+* feat(sv)!: check setup windows in specify blocks by @tignear in https://github.com/celox-sim/celox/pull/6606
+* test(sv): cover overlapping SDF annotations on vector and escaped ports by @tignear in https://github.com/celox-sim/celox/pull/6607
+* perf(sv): copy each procedural source path once per span by @tignear in https://github.com/celox-sim/celox/pull/6665
+* fix(sv): track rebinding and expression width of triggered events by @tignear in https://github.com/celox-sim/celox/pull/6669
+* fix(sv): wake direct property waits after inactive region writes by @tignear in https://github.com/celox-sim/celox/pull/6668
+* fix(sv): clear unknowns at two-state output port destinations by @tignear in https://github.com/celox-sim/celox/pull/6671
+* fix(sv): hide the generated root in multi-top format requests by @tignear in https://github.com/celox-sim/celox/pull/6666
+* fix(sv): evaluate host calls in direct enum lookup selectors by @tignear in https://github.com/celox-sim/celox/pull/6679
+* fix(sv): keep the declaring scope of file tasks on the direct path by @tignear in https://github.com/celox-sim/celox/pull/6672
+* fix(sv): capture file destinations before descriptor side effects by @tignear in https://github.com/celox-sim/celox/pull/6673
+* fix(sv): bind const signals in direct execution plans by @tignear in https://github.com/celox-sim/celox/pull/6662
+* fix(sv): bind sequence element references in direct function calls by @tignear in https://github.com/celox-sim/celox/pull/6663
+* fix(interp): observe first host drives in four-state event controls by @tignear in https://github.com/celox-sim/celox/pull/6682
+* fix(sv): retain clock and assertion roles of scheduled edge processes by @tignear in https://github.com/celox-sim/celox/pull/6677
+* fix(sv): load memory into captured object properties on direct processes by @tignear in https://github.com/celox-sim/celox/pull/6678
+* fix(sv): use the edge process stream for direct class construction by @tignear in https://github.com/celox-sim/celox/pull/6683
+* fix(sv)!: preserve element references across task suspension by @tignear in https://github.com/celox-sim/celox/pull/6664
+* fix(sv): settle pure output functions with their combinational caller by @tignear in https://github.com/celox-sim/celox/pull/6685
+* fix(sv): rearm direct event controls across shared port writes by @tignear in https://github.com/celox-sim/celox/pull/6689
+* fix(sv): preserve nested file destinations across host requests by @tignear in https://github.com/celox-sim/celox/pull/6690
+* fix(sv): publish blocking results before a repeated clock edge by @tignear in https://github.com/celox-sim/celox/pull/6694
+* fix(sv): sample direct covergroups in the correct event region by @tignear in https://github.com/celox-sim/celox/pull/6687
+* fix(sv): propagate ref port ownership before direct activation analysis by @tignear in https://github.com/celox-sim/celox/pull/6680
+* fix(sv): execute RTL reports and memory loads in activation order by @tignear in https://github.com/celox-sim/celox/pull/6688
+* fix(sv): capture structured mailbox destinations on direct calls by @tignear in https://github.com/celox-sim/celox/pull/6675
+* test(sv): run backend API cases on direct and tiered execution by @tignear in https://github.com/celox-sim/celox/pull/6702
+* fix(direct): order partial assignment chains fed by other lanes by @tignear in https://github.com/celox-sim/celox/pull/6703
+* fix(sv): distinguish disjoint array lanes in always_comb by @tignear in https://github.com/celox-sim/celox/pull/6704
+* perf(runtime): skip writes of unchanged activation frame bytes by @tignear in https://github.com/celox-sim/celox/pull/6707
+* perf(runtime): reuse the byte ranges saved for event probes by @tignear in https://github.com/celox-sim/celox/pull/6708
+* perf(runtime): trace suspended process roots only for timed collections by @tignear in https://github.com/celox-sim/celox/pull/6711
+* perf(sv): reuse declaration and write lookups in direct loop analysis by @tignear in https://github.com/celox-sim/celox/pull/6712
+* perf(runtime): project explicit event probe inputs onto waiting frames by @tignear in https://github.com/celox-sim/celox/pull/6713
+* perf(runtime): cache local slot positions for suspended waits by @tignear in https://github.com/celox-sim/celox/pull/6714
+* fix(sv): resolve indexed output arguments when a direct task returns by @tignear in https://github.com/celox-sim/celox/pull/6716
+* fix(sv): check constant attributes and resolve packed types at their use sites by @tignear in https://github.com/celox-sim/celox/pull/6719
+* fix(sv): resolve generated functions, named block storage and nested time scopes by @tignear in https://github.com/celox-sim/celox/pull/6720
+* fix(sv): bind nested programs and class methods to their enclosing instances by @tignear in https://github.com/celox-sim/celox/pull/6721
+* fix(sv): preserve automatic task state through indexed waits and fork joins by @tignear in https://github.com/celox-sim/celox/pull/6722
+* fix(sv): preserve strength and feedback on switched and implicit nets by @tignear in https://github.com/celox-sim/celox/pull/6723
+* fix(sv): retain each delayed gate contribution during net resolution by @tignear in https://github.com/celox-sim/celox/pull/6724
+* fix(sv): propagate passive tran connections across inout ports by @tignear in https://github.com/celox-sim/celox/pull/6725
+* perf(sv): resolve recursive frame sizes in one pass over new units by @tignear in https://github.com/celox-sim/celox/pull/6736
+* fix(sv): coerce reverse-driven net ports and leave unmatched bits floating by @tignear in https://github.com/celox-sim/celox/pull/6726
+* fix(sv): track input-only function calls in drivers and sample timed array targets by @tignear in https://github.com/celox-sim/celox/pull/6727
+* fix(sv): retain procedural drivers on concatenations and static task variables by @tignear in https://github.com/celox-sim/celox/pull/6728
+* fix(sv): evaluate host requests for each direct array query item by @tignear in https://github.com/celox-sim/celox/pull/6739
+* fix(sv)!: check a virtual clocking drive on its selected interface by @tignear in https://github.com/celox-sim/celox/pull/6737
+* fix(sv): schedule procedural drivers and nonblocking updates in specialized always blocks by @tignear in https://github.com/celox-sim/celox/pull/6729
+* fix(sv): resolve variable outputs as separate drivers on connected nets by @tignear in https://github.com/celox-sim/celox/pull/6730
+* fix(sv): expand virtual interface reads in selection bounds by @tignear in https://github.com/celox-sim/celox/pull/6731
+* fix(sv): convert real memory file addresses before range checks by @tignear in https://github.com/celox-sim/celox/pull/6732
+* perf(runtime): keep an exclusive process frame resident across services by @tignear in https://github.com/celox-sim/celox/pull/6742
+* docs(sv): update always restrictions and explain sv-tests fixture failures by @tignear in https://github.com/celox-sim/celox/pull/6733
+* fix(runtime)!: order ready children independently of recycled process IDs by @tignear in https://github.com/celox-sim/celox/pull/6752
+* perf(tiered): compile native functions as the promoted scheduler calls them by @tignear in https://github.com/celox-sim/celox/pull/6753
+* perf(runtime): retain native call stacks across immediate continuations by @tignear in https://github.com/celox-sim/celox/pull/6757
+* fix(sv): share borrowed reference storage with forked recursive calls by @tignear in https://github.com/celox-sim/celox/pull/6758
+* fix(runtime)!: preserve suspended calls in process activations by @tignear in https://github.com/celox-sim/celox/pull/6748
+* fix(sv): execute recursive host calls on direct activation frames by @tignear in https://github.com/celox-sim/celox/pull/6749
+* fix(sv)!: transfer suspended calls to the native scheduler by declaration ID by @tignear in https://github.com/celox-sim/celox/pull/6750
+* fix(sv): preserve recursive reference targets across native promotion by @tignear in https://github.com/celox-sim/celox/pull/6751
+* fix(sv): preserve recursive reference bindings in specialized units by @tignear in https://github.com/celox-sim/celox/pull/6756
+* chore(deps): update dependency lefthook to v2.3.3 by @renovate[bot] in https://github.com/celox-sim/celox/pull/6761
+* perf(runtime): visit only bound cells when saving and restoring activations by @tignear in https://github.com/celox-sim/celox/pull/6765
+* fix(sv): publish automatic event inputs before subsequent writes by @tignear in https://github.com/celox-sim/celox/pull/6766
+* fix(sv)!: sample suspended event expressions between writes by @tignear in https://github.com/celox-sim/celox/pull/6767
+* fix(sv): sample shared iff gates at recursive event occurrences by @tignear in https://github.com/celox-sim/celox/pull/6768
+* chore(deps): update dependency vite to v8.4.3 by @renovate[bot] in https://github.com/celox-sim/celox/pull/6775
+* perf(sv): trace sampled event inputs through instance bindings by @tignear in https://github.com/celox-sim/celox/pull/6769
+* fix(sv): settle unconditional drivers in automatic void functions by @tignear in https://github.com/celox-sim/celox/pull/6770
+* perf(sv): share timed task bodies reached from resumable callers by @tignear in https://github.com/celox-sim/celox/pull/6773
+* chore(deps): update rust toolchain to eb3ba25 by @renovate[bot] in https://github.com/celox-sim/celox/pull/6774
+* fix(runtime)!: reject images and checkpoints with older process layouts by @tignear in https://github.com/celox-sim/celox/pull/6780
+
+
+**Full Changelog**: https://github.com/celox-sim/celox/compare/v0.16.1...v0.17.0
+
 ## 0.16.1 (2026-12-19)
 
 ## What's Changed
