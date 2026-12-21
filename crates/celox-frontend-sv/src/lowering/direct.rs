@@ -368,9 +368,14 @@ pub(super) fn lower_with<'a>(
     } else {
         module
     };
-    // Timed level lists use the ordinary event wait, even when the
-    // body draws a random value. Only RTL needs a settle-time observer.
-    let select_list = |p: &sv::ir::InitialProcess| rtl && p.level_sensitive().is_some();
+    // A publication must settle a forwarding driver before evaluating
+    // its downstream samples. Leave other timed lists on ordinary waits.
+    let armed = procedural::ModuleTables::shared_armed_inputs(module, shared);
+    let forwards = |body: &[SourceStmt]| direct_process::forwards_armed_input(body, &armed);
+    let select_list = |p: &sv::ir::InitialProcess| {
+        p.level_sensitive()
+            .is_some_and(|(_, body)| rtl || forwards(body))
+    };
     let has_lists = module.initial_processes().iter().any(select_list);
     // A guarded wildcard may retain a value or share its destination
     // with an initial block. In timed mode it needs its own activation.
@@ -394,7 +399,8 @@ pub(super) fn lower_with<'a>(
     };
     let star = |p: &sv::ir::CombProcess| {
         p.kind() == CombProcessKind::AlwaysStar
-            && (four_state
+            && (forwards(p.body())
+                || four_state
                 || rtl
                 || timed_stimulus
                 || shared_stars.contains(&p.process_id())
@@ -406,6 +412,8 @@ pub(super) fn lower_with<'a>(
                     }]
                 ))
     };
+    let settle_star =
+        |p: &sv::ir::CombProcess| rtl || p.explicit_sensitivity().is_some() || forwards(p.body());
     let feedback = !rtl
         && module
             .initial_processes()
@@ -440,13 +448,22 @@ pub(super) fn lower_with<'a>(
                 module,
                 &ModuleDrivers::new(module, &constants, &parameters),
             );
-            for p in module.initial_processes().iter().filter(|p| select_list(p)) {
-                let (items, body) = p.level_sensitive()?;
-                if required.contains(&p.creation_order()) || !pm.can_lower_level_list(items, body) {
-                    return None;
-                }
+            let eligible = |p: &sv::ir::InitialProcess| {
+                !required.contains(&p.creation_order())
+                    && p.level_sensitive()
+                        .is_some_and(|(items, body)| pm.can_lower_level_list(items, body))
+            };
+            if rtl
+                && module
+                    .initial_processes()
+                    .iter()
+                    .any(|p| select_list(p) && !eligible(p))
+            {
+                return None;
             }
-            converted = module.clone().lower_level_sensitive_processes(select_list);
+            converted = module
+                .clone()
+                .lower_level_sensitive_processes(|p| select_list(p) && eligible(p));
             &converted
         } else {
             module
@@ -471,8 +488,7 @@ pub(super) fn lower_with<'a>(
                 })
                 .collect();
             reads.sort_unstable();
-            if rtl || p.kind() != CombProcessKind::AlwaysStar || p.explicit_sensitivity().is_some()
-            {
+            if p.kind() != CombProcessKind::AlwaysStar || settle_star(p) {
                 // Generated charge-storage processes can share a source
                 // order. Keep each process's sensitivity in encounter order.
                 sensitivity
@@ -489,9 +505,7 @@ pub(super) fn lower_with<'a>(
         if !rtl && has_star {
             with_stars = controls
                 .clone()
-                .run_comb_processes_as_processes(!four_state, |_, p| {
-                    star(p) && p.explicit_sensitivity().is_none()
-                });
+                .run_comb_processes_as_processes(!four_state, |_, p| star(p) && !settle_star(p));
             &with_stars
         } else {
             controls
@@ -770,7 +784,7 @@ pub(super) fn lower_with<'a>(
         interconnects: nets.map(|m| &m.interconnect_names),
         sampled,
         sampling,
-        armed: procedural::ModuleTables::shared_armed_inputs(module, shared),
+        armed,
         strings: declarations
             .variables
             .values()
@@ -936,7 +950,12 @@ pub(super) fn lower_with<'a>(
             strengths.insert(plan.comb.len(), process.drive_strength()?);
         }
         let seed = || seeds.get_or_insert_with(|| process_random_seeds(module))[&(2, index)];
-        if latch(process) || rtl && process.kind() == CombProcessKind::AlwaysStar {
+        if latch(process)
+            || process.kind() == CombProcessKind::AlwaysStar
+                && (rtl
+                    || process.explicit_sensitivity().is_some()
+                    || direct_process::forwards_armed_input(process.body(), &context.armed))
+        {
             let mut inputs = sensitivity.get_mut(&process.creation_order())?.pop()?;
             context.comb_random = true;
             let body = if latch(process) {

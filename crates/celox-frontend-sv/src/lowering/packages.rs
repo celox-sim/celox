@@ -78,6 +78,7 @@ pub(super) fn lower_package_states(
     recursion_report: Option<&Path>,
     home: Option<std::sync::Arc<out_of_line::Home>>,
     identities: Option<&staging::Identities>,
+    event_inputs: Option<&event_inputs::Inputs>,
 ) -> Result<Vec<(String, ModuleId, LoweredSvModule)>, sv::AnalyzerError> {
     let PackageStates {
         states,
@@ -115,6 +116,7 @@ pub(super) fn lower_package_states(
                 recursion_report.is_some().then_some(&mut report),
                 home.as_ref(),
                 identities,
+                event_inputs,
             );
             Ok(PackageLowering {
                 warnings,
@@ -152,6 +154,7 @@ fn lower_package_state(
     report: Option<&mut Option<Vec<String>>>,
     home: Option<&std::sync::Arc<out_of_line::Home>>,
     identities: Option<&staging::Identities>,
+    event_inputs: Option<&event_inputs::Inputs>,
 ) -> Result<(String, ModuleId, LoweredSvModule), sv::AnalyzerError> {
     let continuation = identities.map(|ids| ids.published(id)).transpose()?;
     let name = module.name().to_string();
@@ -189,6 +192,8 @@ fn lower_package_state(
         &HashMap::default(),
         SharedAlways {
             continuation,
+            event_inputs: event_inputs
+                .map_or(event_inputs::Shared::Local, |inputs| inputs.package(&name)),
             ..Default::default()
         },
         &HashSet::default(),

@@ -46,6 +46,7 @@ mod direct_process;
 mod driver_validation;
 mod drivers;
 mod elaboration;
+mod event_inputs;
 mod expr;
 mod external_hierarchy;
 mod ff;
@@ -574,7 +575,7 @@ struct SharedAlways<'a> {
     foreign_references: &'a HashSet<String>,
     /// An independent event control in the design may observe consecutive
     /// writes through an instance connection or a hierarchical reference.
-    armed_event_ports: bool,
+    event_inputs: event_inputs::Shared<'a>,
     /// No module or package of the design can construct a covergroup, so
     /// the design has no covergroup instance and `$get_coverage` is 100
     /// (IEEE 1800-2023 19.11). False when the lowering does not know the
@@ -590,7 +591,7 @@ impl Default for SharedAlways<'_> {
             continuation: None,
             temporaries: false,
             foreign_references: &EMPTY,
-            armed_event_ports: false,
+            event_inputs: event_inputs::Shared::Local,
             no_covergroups: false,
         }
     }

@@ -357,9 +357,33 @@ pub(super) struct ModuleTables {
 impl ModuleTables {
     /// The variables whose writes must be visible to an independent
     /// event control or an expression with automatic operands (9.4).
-    pub(super) fn armed_inputs(module: &sv::ir::Module) -> HashSet<String> {
+    pub(super) fn event_roots(module: &sv::ir::Module) -> HashSet<String> {
+        let mut properties = HashSet::default();
+        let mut inputs = Self::event_sources(module, &mut properties);
+        inputs.extend(properties);
+        inputs
+    }
+
+    pub(super) fn event_sources(
+        module: &sv::ir::Module,
+        properties: &mut HashSet<String>,
+    ) -> HashSet<String> {
         let mut armed_inputs = HashSet::default();
         let mut callees = None;
+        let mut observe = |items: &[sv::ir::EventItem]| {
+            let callees = callees.get_or_insert_with(|| Subroutines::of(module));
+            let subroutine = |name: &str| callees.get(name).map(Arc::as_ref);
+            for item in items {
+                super::ff::collect_level_reads(&item.expr, &mut armed_inputs, subroutine);
+                for op in super::ff::heap_reads(subroutine, &item.expr) {
+                    if let sv::ir::ObjectOp::Load(field) = op
+                        && let sv::ir::ChangeKey::Property(key) = field.key
+                    {
+                        properties.insert(super::ff::property_changes(key));
+                    }
+                }
+            }
+        };
         let mut locals = None;
         for stmt in module
             .initial_processes()
@@ -398,14 +422,7 @@ impl ModuleTables {
                                 .collect::<HashSet<_>>()
                         });
                         if reads.iter().any(|name| locals.contains(name)) {
-                            let callees = callees.get_or_insert_with(|| Subroutines::of(module));
-                            for item in items {
-                                super::ff::collect_level_reads(
-                                    &item.expr,
-                                    &mut armed_inputs,
-                                    |name| callees.get(name).map(Arc::as_ref),
-                                );
-                            }
+                            observe(items);
                         }
                     }
                 }
@@ -415,32 +432,24 @@ impl ModuleTables {
                     ..
                 } = stmt
                 {
-                    let callees = callees.get_or_insert_with(|| Subroutines::of(module));
                     for child in branches.iter().flatten() {
                         child.walk(&mut |stmt| {
                             if let sv::ir::Stmt::WaitEvent(items) = stmt {
-                                for item in items {
-                                    let subroutine =
-                                        |name: &str| callees.get(name).map(Arc::as_ref);
-                                    super::ff::collect_level_reads(
-                                        &item.expr,
-                                        &mut armed_inputs,
-                                        subroutine,
-                                    );
-                                    for op in super::ff::heap_reads(subroutine, &item.expr) {
-                                        if let sv::ir::ObjectOp::Load(field) = op
-                                            && let sv::ir::ChangeKey::Property(key) = field.key
-                                        {
-                                            armed_inputs.insert(super::ff::property_changes(key));
-                                        }
-                                    }
-                                }
+                                observe(items);
                             }
                         });
                     }
                 }
             });
         }
+        armed_inputs
+    }
+
+    // Lowerings without the complete SystemVerilog hierarchy still follow
+    // local continuous assignments. The complete design traces drivers in
+    // event_inputs together with the instance bindings.
+    fn include_drivers(module: &sv::ir::Module, armed_inputs: &mut HashSet<String>) {
+        let mut callees = None;
         // A continuous assignment is sensitive to its source expression
         // (IEEE 1800-2023 4.9.1). Follow its inputs back to the writers
         // so an intermediate pulse reaches a sampled expression too.
@@ -468,7 +477,6 @@ impl ModuleTables {
                 }
             }
         }
-        armed_inputs
     }
 
     /// A fused edge process coalesces successive writes. An independent
@@ -493,8 +501,17 @@ impl ModuleTables {
         module: &sv::ir::Module,
         shared: SharedAlways<'_>,
     ) -> HashSet<String> {
-        let mut inputs = Self::armed_inputs(module);
-        if shared.armed_event_ports {
+        if let event_inputs::Shared::Bound {
+            signals,
+            properties,
+        } = shared.event_inputs
+        {
+            let mut inputs = signals.cloned().unwrap_or_default();
+            inputs.extend(properties.iter().cloned());
+            return inputs;
+        }
+        let mut inputs = Self::event_roots(module);
+        if matches!(shared.event_inputs, event_inputs::Shared::Ports) {
             inputs.extend(module.ports().iter().map(|port| port.name().to_owned()));
             inputs.extend(shared.foreign_references.iter().cloned());
             inputs.extend(
@@ -516,6 +533,7 @@ impl ModuleTables {
                 }
             }
         }
+        Self::include_drivers(module, &mut inputs);
         inputs
     }
 
@@ -532,26 +550,9 @@ impl ModuleTables {
                 .map(|import| (import.name(), import))
                 .collect(),
         };
-        if !inputs.is_empty()
-            && subroutines
-                .values()
-                .any(|sub| sub.params.iter().any(|p| p.direction.is_reference()))
+        if !inputs.is_empty() && !matches!(shared.event_inputs, event_inputs::Shared::Bound { .. })
         {
-            // A task may drive an armed signal through a ref formal forwarded
-            // across calls. Formal names are module-unique (13.5.2).
-            let mut refs = Some(Vec::new());
-            let mut visited = HashSet::default();
-            let mut writes = HashSet::default();
-            for body in module
-                .initial_processes()
-                .iter()
-                .map(|p| p.body())
-                .chain(module.ff_processes().iter().map(|p| p.body()))
-                .chain(module.comb_processes().iter().map(|p| p.body()))
-            {
-                super::kernel_written_names(&calls, body, &mut writes, &mut visited, 0, &mut refs);
-            }
-            let refs = refs.unwrap_or_default();
+            let refs = event_inputs::references(module, &calls);
             loop {
                 let last = inputs.len();
                 for (formal, actuals) in &refs {

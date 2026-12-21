@@ -104,7 +104,7 @@ fn shared_always_temporaries_exclude_queued_writes() {
                 temporaries: true,
                 foreign_references: &HashSet::default(),
                 no_covergroups: false,
-                armed_event_ports: false,
+                event_inputs: event_inputs::Shared::Local,
             },
             &mut warnings,
         )
@@ -834,6 +834,61 @@ fn level_list_retry_demotes_a_split_interconnect_clone() {
         2,
         "the initial block and the clone's list"
     );
+}
+
+#[test]
+fn only_writers_feeding_a_sampled_event_publish_each_update() {
+    use celox_frontend_core::direct::{Action, Interpretation, Lowered};
+    let source = r#"
+        module Watch(input wire sample, input wire unused, output int seen);
+            task automatic run(input bit mask);
+                @(posedge (sample ^ mask)) seen++;
+            endtask
+            initial run(0);
+        endmodule
+        module Top(output int seen);
+            bit pulse, noise;
+            wire forwarded;
+            assign forwarded = pulse;
+            Watch receiver(.sample(forwarded), .unused(noise), .seen(seen));
+            initial begin
+                #5; noise = 1; pulse = 1; pulse = 0; noise = 0;
+            end
+        endmodule"#;
+    for four_state in [false, true] {
+        let Lowered::Direct(plan) = lower_sources(
+            &[(source, Path::new("publish.sv"))],
+            "Top",
+            &[],
+            &[],
+            &[],
+            four_state,
+            Default::default,
+            &FrontendTraceOptions::default(),
+            None,
+            false,
+            &mut Vec::new(),
+            Default::default(),
+            &[],
+            Interpretation::Timed,
+        )
+        .unwrap() else {
+            panic!("expected direct execution");
+        };
+        let writers: Vec<_> = plan
+            .processes
+            .iter()
+            .flat_map(|p| p.actions.windows(2))
+            .filter(|pair| matches!(pair[1], Action::PublishOutput))
+            .map(|pair| {
+                let Action::Assign(slot, _) = pair[0] else {
+                    panic!("expected a writer")
+                };
+                plan.variables[slot].path.last().unwrap().as_str()
+            })
+            .collect();
+        assert_eq!(writers, ["pulse", "pulse"]);
+    }
 }
 
 #[test]

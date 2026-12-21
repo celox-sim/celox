@@ -554,13 +554,23 @@ impl Ff<'_, '_> {
         let signed = self.expr_signed(expr);
         let mut names = HashSet::default();
         expr_idents(expr, &mut names);
-        let mut locals: Vec<_> = names
-            .into_iter()
-            .filter_map(|name| {
-                let id = self.m.id(&name)?;
-                self.m.is_hidden(id).then_some((name, id))
-            })
-            .collect();
+        // The continuous assignment outlives the inlined call. Retain
+        // the actual variable of each ref while its binding is active.
+        let mut renames = HashMap::default();
+        let mut locals = Vec::new();
+        for name in names {
+            let Some(id) = self.m.id(&name) else { continue };
+            if self.m.is_hidden(id) {
+                locals.push((name, id));
+            } else if self
+                .m
+                .activation_bindings
+                .iter()
+                .any(|(formal, _, copy)| copy.is_none() && formal == &name)
+            {
+                renames.insert(name, self.m.var(id).path[0].clone());
+            }
+        }
         locals.sort_unstable();
         if self.activation.forked
             && locals
@@ -604,7 +614,6 @@ impl Ff<'_, '_> {
                 value_kind: Self::event_value_kind(expr),
             },
         );
-        let mut renames = HashMap::default();
         for (position, (name, id)) in locals.into_iter().enumerate() {
             let variable = self.m.var(id).clone();
             let (copy, copy_name) =
