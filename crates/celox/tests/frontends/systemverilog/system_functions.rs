@@ -978,6 +978,38 @@ sv_backends! {
         assert_eq!(sim.get(sim.signal("packed_words")), BigUint::from(0b00_11_01_00u8));
     }
 
+    fn readmem_and_writemem_round_real_bounds_before_range_checks(sim) {
+        @setup {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("words.hex");
+            let source = format!(r#"`timescale 1ns/1ns
+                module Top(output bit [31:0] loaded);
+                    bit [7:0] words[-2:0], copy[0:7];
+                    real first, last;
+                    initial begin
+                        words[-2] = 8'h12; words[-1] = 8'h34; words[0] = 8'h56;
+                        first = -1.5; last = -0.4;
+                        $writememh("{file}", words, first, last);
+                        first = 7.0; last = 4.5;
+                        #1 $readmemh("{file}", copy, first, last);
+                        copy[0] = 8'hfe;
+                        first = 18446744073709551616.0;
+                        $readmemh("{file}", copy, first);
+                        loaded = {{copy[7], copy[6], copy[5], copy[0]}};
+                    end
+                endmodule"#, file = file.display());
+        }
+        @build celox::Simulation::from_sv_sources(vec![(&source, Path::new("real_bounds.sv"))], "Top");
+        sim.run_until(2).unwrap();
+        assert_eq!(sim.get(sim.signal("loaded")), BigUint::from(0x123456feu32));
+        let reports = readmem_reports(sim.drain_runtime_events());
+        assert!(
+            matches!(&reports[..], [(celox::Severity::Error, _, _, message)]
+                if message.contains("outside the destination range")),
+            "{reports:?}"
+        );
+    }
+
     fn readmem_count_mismatch_preserves_unwritten_words(sim) {
         @setup {
             let dir = tempfile::tempdir().unwrap();
