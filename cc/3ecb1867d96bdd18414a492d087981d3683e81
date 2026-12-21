@@ -1,3 +1,5 @@
 Stage addresses and inputs consistently on initial and recursive entry, in the native compiler's evaluation order (#6751).
 
 Explain how the shared-call ordering agrees with native lowering for both the initial and the recursive call.
+
+Preserve both captured references and omitted arguments in a suspended call after updating the transfer layout.
