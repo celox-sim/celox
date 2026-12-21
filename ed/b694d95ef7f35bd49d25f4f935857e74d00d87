@@ -1,1 +1,6 @@
-Treat a class parameter accessed through a handle as a constant in attributes and retain rejection of dynamic property reads.
+Revision history for #6719:
+
+rev 2 (content) 2026-12-21 01:23 UTC — Treat a class parameter accessed through a handle as a constant in attributes and retain rejection of dynamic property reads.
+rev 1 (initial) 2026-12-21 01:23 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6719,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"85fe2000cef9fe0e3e01a2edaeafa498265e2af2","timestamp_iso":"2026-12-21T01:23:33Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"85fe2000cef9fe0e3e01a2edaeafa498265e2af2","new_sha":"edb694d95ef7f35bd49d25f4f935857e74d00d87","timestamp_iso":"2026-12-21T01:23:33Z","reason":"Treat a class parameter accessed through a handle as a constant in attributes and retain rejection of dynamic property reads.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/85fe2000cef9fe0e3e01a2edaeafa498265e2af2...edb694d95ef7f35bd49d25f4f935857e74d00d87"}]} -->
