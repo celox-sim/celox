@@ -39,11 +39,15 @@ impl Ff<'_, '_> {
             if self.property_event(&ordinary, &named_items)? {
                 return Ok(());
             }
+            if self.kernel.is_none() && self.can_suspend_unit() {
+                return self.unit_sampled_event(&ordinary, &named_items);
+            }
             let mut terms = Vec::new();
             let mut gates = Vec::new();
             let mut samples = Vec::new();
             self.event_terms(&ordinary, &mut terms, &mut gates, &mut samples)?;
-            let named = self.named_terms(&named_items, &mut terms, &mut gates, &mut samples)?;
+            let named =
+                self.named_terms(&named_items, &mut terms, &mut gates, &mut samples, false)?;
             return self.suspend_on_events(terms, gates, samples, named);
         }
         if self.property_event(items, &[])? {
@@ -65,6 +69,7 @@ impl Ff<'_, '_> {
         terms: &mut Vec<(SourceVarId, CounterKind)>,
         gates: &mut Vec<Option<WaitGate<SourceVarId>>>,
         samples: &mut Vec<(String, sv::ir::Expr)>,
+        sample_gates: bool,
     ) -> Result<Vec<usize>, sv::AnalyzerError> {
         let mut named = Vec::new();
         for item in items {
@@ -76,7 +81,23 @@ impl Ff<'_, '_> {
             let value = self.hoist(handle)?;
             samples.push((name, value));
             terms.push((id, CounterKind::Changes));
-            let signal = if let Some(iff) = &item.iff {
+            // A sampled wait tests its own gates at the trigger with
+            // the invocation's frame and heap, before its writer resumes.
+            let signal = if sample_gates {
+                if let Some(iff) = &item.iff
+                    && let Some(name) = impure_call_reading(
+                        self.m,
+                        iff,
+                        |name| self.m.id(name).is_some_and(|id| self.m.is_hidden(id)),
+                        super::waits::property_read,
+                    )
+                {
+                    return Err(unsupported(format!(
+                        "impure call `{name}` in a named event gate"
+                    )));
+                }
+                None
+            } else if let Some(iff) = &item.iff {
                 let iff = self.propagate(iff);
                 let direct = matches!(&iff, sv::ir::Expr::Ident(name) if self.m.id(name).is_some_and(|id| self.m.var(id).width == 1));
                 Some(if direct {
@@ -487,7 +508,7 @@ impl Ff<'_, '_> {
             return Ok((id, true));
         }
         Ok((
-            self.event_expression(&calls::iff_truth(iff), samples)?,
+            self.event_operand(&calls::iff_truth(iff), samples, true)?,
             false,
         ))
     }
@@ -535,6 +556,17 @@ impl Ff<'_, '_> {
         expr: &sv::ir::Expr,
         samples: &mut Vec<(String, sv::ir::Expr)>,
     ) -> Result<SourceVarId, sv::AnalyzerError> {
+        self.event_operand(expr, samples, false)
+    }
+
+    // Only the event expression subscribes to changes. A gate is
+    // evaluated against the same activation at the occurrence (9.4.2.3).
+    fn event_operand(
+        &mut self,
+        expr: &sv::ir::Expr,
+        samples: &mut Vec<(String, sv::ir::Expr)>,
+        at_trigger: bool,
+    ) -> Result<SourceVarId, sv::AnalyzerError> {
         self.check_event_purity(expr)?;
         // A real expression keeps its payload bits, so a change too small
         // to survive an integer conversion still wakes the process.
@@ -577,7 +609,7 @@ impl Ff<'_, '_> {
                 .iter()
                 .any(|(_, id)| self.activation.frame_locals.contains(id))
         {
-            return self.activation_event_expression(expr, width, signed, float, false);
+            return self.activation_event_expression(expr, width, signed, float, at_trigger);
         }
         // A static task formal is shared storage (6.21). A concurrent
         // call can change it while this caller waits. Keep its live name

@@ -684,17 +684,6 @@ impl ProcModule<'_> {
                         // A wait suspends the process with the unit's
                         // frames until the occurrence it waits for.
                         sv::ir::Stmt::WaitEvent(_) | sv::ir::Stmt::Wait(_) => {
-                            if let sv::ir::Stmt::WaitEvent(items) = stmt
-                                && items.iter().any(|item| {
-                                    super::super::ff::events::named_item(&item.expr).is_some()
-                                })
-                            {
-                                // A mixed wait's gates run in this activation at
-                                // the event; keep their operands in the kernel frame.
-                                note(Reason::Other(
-                                    "named-event wait with a condition or value source".into(),
-                                ));
-                            }
                             state.suspends = true;
                             state.yields = true;
                             state.waits = true;

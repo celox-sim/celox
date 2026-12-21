@@ -7700,3 +7700,50 @@ endmodule"#;
         }
     }
 }
+
+#[test]
+fn named_waits_in_recursive_callers_test_each_condition_with_its_own_frame() {
+    let source = r#"`timescale 1ns/1ns
+module Top(output int a, b, c);
+    class Gate;
+        bit enabled;
+    endclass
+    Gate conf = new;
+    event tick, tock;
+    bit enabled, clk;
+    task automatic watch(input int key, output int answer);
+        @(tick iff (key == 1 && conf.enabled) or tock iff (key == 2 && !conf.enabled));
+        answer = $time;
+    endtask
+    task automatic recur(input int n);
+        if (n > 0) begin recur(n-1); #1; end
+        else watch(1,a);
+    endtask
+    task automatic watch_clock(input bit active, output int answer);
+        @(posedge clk iff (enabled && active) or tick iff !active);
+        answer = $time;
+    endtask
+    int depth = 2;
+    initial recur(depth);
+    initial #1 watch(2,b);
+    initial #1 watch_clock(1,c);
+    initial begin
+        #4; ->tick; clk = 1; clk = 0;
+        #1; ->tock; conf.enabled = 1;
+        #1; ->tick; conf.enabled = 0;
+        #1; enabled = 1; clk = 1; clk = 0; enabled = 0;
+    end
+endmodule"#;
+    for four in [false, true] {
+        for backend in backends() {
+            for forced in [false, true] {
+                let result = simulate(source, four, forced, backend, 12, &["a", "b", "c"]).unwrap();
+                assert_eq!(
+                    result,
+                    [value(6), value(5), value(7)],
+                    "{backend} four={four} forced={forced}"
+                );
+            }
+        }
+    }
+}
