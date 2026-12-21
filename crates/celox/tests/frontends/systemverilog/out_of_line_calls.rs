@@ -4568,14 +4568,9 @@ endmodule"#;
 
 #[test]
 fn iff_gates_of_unit_waits_hold_at_the_occurrence() {
-    // An occurrence of `posedge bus[i] iff ...` counts only if the gate holds
-    // when it happens (IEEE 1800-2023 9.4.2.3), which a comparison at the
-    // waiter's resume cannot judge. `edge_en`, whose item reads the frame
-    // and whose gate is module state that other processes change between
-    // the edge and the resume, stays inlined, where the kernel judges the
-    // gate when it observes the occurrence; `edge_k`, gated by its own
-    // argument, which cannot change during the wait, goes out of line and
-    // drops every edge while the argument is 0.
+    // The gate of an indexed item can read both the waiting frame and
+    // module state (9.4.2.3). The comparison for edge_en sees the value
+    // at each occurrence. The two callers of edge_k keep their own gates.
     let source = r#"`timescale 1ns/1ns
 module Top(output int a, output int b, output int c);
     bit [1:0] bus;
@@ -4601,7 +4596,7 @@ module Top(output int a, output int b, output int c);
 endmodule
 "#;
     let names = ["a", "b", "c"];
-    same_as_inlined(source, 1, 30, &names);
+    same_as_inlined(source, 2, 30, &names);
     // Order the writes in one process to make the expected time
     // independent of the order of the two initial blocks above.
     let source = source.replace("initial #5 en = 1;", "");
@@ -4610,7 +4605,7 @@ endmodule
         ("bus[0] = 1; en = 1;", 15),
     ] {
         let ordered = source.replacen("#5 bus[0] = 1;", &format!("#5; {writes}"), 1);
-        same_as_inlined(&ordered, 1, 30, &names);
+        same_as_inlined(&ordered, 2, 30, &names);
         assert_eq!(
             simulate(&ordered, false, true, "interpreter", 30, &names),
             Ok(vec![value(expected), value(5), value(0)])
@@ -4834,18 +4829,19 @@ endmodule
 
 #[test]
 fn rejected_units_leave_no_event_proxies() {
-    // The first wait of `t` makes the proxy of `(a && b)`; the second, on
-    // an item of the frame gated by module state, keeps the unit inlined:
-    // the lowering of the unit is undone, its proxy with it, and the inlined
-    // body makes its own.
+    // The first wait creates a proxy for (a && b). The second reads
+    // an automatic index and a static task argument that another caller
+    // can change. Undo the unit and its proxy before inlining the body.
     let source = r#"`timescale 1ns/1ns
 module Top(output int x, output int y);
     bit a, b, en;
     bit [1:0] bus;
-    task automatic t(int i, output int first, output int second);
+    task t(int i, output int first, output int second);
+        automatic int idx;
         @(posedge (a && b));
         first = $time;
-        @(posedge bus[i] iff en);
+        idx = first % 2;
+        @(posedge bus[idx] iff (en && i == 0));
         second = $time;
     endtask
     int zero = 0;
