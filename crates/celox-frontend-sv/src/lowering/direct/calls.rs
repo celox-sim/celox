@@ -117,10 +117,22 @@ fn reference_members<'a>(
 
 impl<'a> Context<'a> {
     pub(in crate::lowering) fn bind_arguments(
-        &self,
+        &mut self,
         task: &Subroutine,
         args: &[Option<SourceExpr>],
         order: &[usize],
+    ) -> Option<Arguments> {
+        self.bind_outputs(task, args, order, |_, name| {
+            Some(SourceExpr::Ident(name.to_owned()))
+        })
+    }
+
+    pub(in crate::lowering) fn bind_outputs(
+        &mut self,
+        task: &Subroutine,
+        args: &[Option<SourceExpr>],
+        order: &[usize],
+        mut result: impl FnMut(&mut Self, &str) -> Option<SourceExpr>,
     ) -> Option<Arguments> {
         use sv::ir::LValue;
         if args.len() > task.params.len() || (!order.is_empty() && order.len() != task.params.len())
@@ -178,8 +190,8 @@ impl<'a> Context<'a> {
             if matches!(param.direction, Output | Inout)
                 && let Some(actual) = arg
             {
-                let value =
-                    procedural::argument_value(param, SourceExpr::Ident(param.name.clone()));
+                let output = result(self, &param.name)?;
+                let value = procedural::argument_value(param, output.clone());
                 if let Some(store) = self.place_output(actual, &value) {
                     outputs.push(SourceStmt::Eval(store));
                     continue;
@@ -196,7 +208,7 @@ impl<'a> Context<'a> {
                 {
                     outputs.push(SourceStmt::AssignConcat {
                         parts,
-                        rhs: SourceExpr::Ident(param.name.clone()),
+                        rhs: output,
                         nonblocking: false,
                     });
                     continue;
@@ -486,7 +498,7 @@ impl<'a> Context<'a> {
         order: &[usize],
         driver: Driver,
     ) -> Option<Stmt> {
-        let sub = self.task(name).or_else(|| self.function_decl(name))?;
+        let (declaration, sub) = self.declaration(name)?;
         if driver == Driver::Ff
             && !sub.is_task
             && (sub.class_member || !sub.persistent_locals.is_empty())
@@ -496,7 +508,7 @@ impl<'a> Context<'a> {
         if sub.class_member
             || !sub.persistent_locals.is_empty()
             || self.active_tasks.len() >= procedural::MAX_CALL_DEPTH
-            || self.active_tasks.contains(&sub.name.as_str())
+            || self.active_tasks.contains(&declaration)
         {
             return None;
         }
@@ -512,7 +524,7 @@ impl<'a> Context<'a> {
         {
             return Some(Stmt::Eval(self.invoke(name, args, order)?));
         }
-        self.active_tasks.push(&sub.name);
+        self.active_tasks.push(declaration);
         let args = self.bind_arguments(sub, args, order)?;
         if !args.refs.is_empty() || !args.captures.is_empty() {
             return None;

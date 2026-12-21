@@ -793,6 +793,7 @@ pub(super) fn lower_with<'a>(
         pending_forks: 0,
         expanding: Vec::new(),
         fixed_row_indices: Default::default(),
+        host_units: Default::default(),
         active_tasks: Vec::new(),
         declarations: {
             let mut index = HashMap::default();
@@ -804,6 +805,9 @@ pub(super) fn lower_with<'a>(
         written_names: None,
         disable_epochs: HashMap::default(),
         host_functions: HashSet::default(),
+        recursive_calls: HashSet::default(),
+        shared_locals: HashSet::default(),
+        timed_calls: HashSet::default(),
         module,
         variables: &mut declarations.variables,
         names: &mut declarations.name_to_id,
@@ -1284,9 +1288,14 @@ pub(super) struct Context<'a> {
     pub(super) pending_forks: usize,
     pub(super) expanding: Vec<usize>,
     pub(super) fixed_row_indices: HashSet<usize>,
-    pub(super) active_tasks: Vec<&'a str>,
+    pub(super) host_units:
+        HashMap<(procedural::SubroutineId, Vec<(usize, usize)>), super::direct_process::CallBody>,
+    pub(super) active_tasks: Vec<procedural::SubroutineId>,
     pub(super) disable_epochs: HashMap<u64, usize>,
-    pub(super) host_functions: HashSet<&'a str>,
+    pub(super) host_functions: HashSet<procedural::SubroutineId>,
+    pub(super) recursive_calls: HashSet<procedural::SubroutineId>,
+    pub(super) shared_locals: HashSet<procedural::SubroutineId>,
+    pub(super) timed_calls: HashSet<procedural::SubroutineId>,
     pub(super) property_changes: HashMap<u32, Expr>,
     pub(super) module: &'a sv::ir::Module,
     // Resolve a call to the same declaration index used by the staged
@@ -1497,6 +1506,12 @@ impl<'module> Context<'module> {
         Some((id, id.resolve(self.module)))
     }
 
+    pub(super) fn host_function(&self, name: &str) -> bool {
+        self.declarations
+            .get(name)
+            .is_some_and(|id| self.host_functions.contains(id))
+    }
+
     pub(super) fn task(&self, name: &str) -> Option<&'module sv::ir::Subroutine> {
         self.declaration(name)
             .map(|(_, sub)| sub)
@@ -1557,7 +1572,8 @@ impl<'module> Context<'module> {
         if self
             .active_tasks
             .iter()
-            .filter_map(|name| self.task(name))
+            .map(|id| id.resolve(self.module))
+            .filter(|task| task.is_task)
             .any(|task| {
                 task.params.iter().any(|p| {
                     !task.automatic_locals.contains(&p.name)
@@ -1614,7 +1630,10 @@ impl<'module> Context<'module> {
                     self.constants.contains_key(name)
                         || self.lookup(name).is_some_and(|id| {
                             process.frame.as_ref().is_some_and(|frame| {
-                                frame.locals.iter().any(|(slot, _)| *slot == id)
+                                // Both private scratch and captured cells
+                                // belong to this waiting activation.
+                                frame.private.contains(&id)
+                                    || frame.locals.iter().any(|(slot, _)| *slot == id)
                             })
                         })
                 })
