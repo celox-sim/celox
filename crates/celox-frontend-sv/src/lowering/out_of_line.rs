@@ -513,30 +513,31 @@ impl OutOfLine {
         self.functions.len()
     }
 
-    /// Fill in the frame sizes that recursive calls left open, once no body
-    /// is being lowered and so every size is known.
-    pub(super) fn patch_sizes(&mut self) {
+    /// All frame sizes in the new call graph are final once its outer
+    /// unit returns. Earlier graphs have already been patched. Resolve
+    /// the immediates by register in one walk of each new body.
+    pub(super) fn patch_sizes(&mut self, first: usize) {
         if self.lowering != 0 {
             return;
         }
-        let sizes: Vec<usize> = self
-            .functions
-            .iter()
-            .map(|function| function.size)
-            .collect();
-        for function in &mut self.functions {
-            let patches = std::mem::take(&mut function.size_patches);
-            let Some(unit) = function.unit.as_mut() else {
+        for index in first..self.functions.len() {
+            let patches = std::mem::take(&mut self.functions[index].size_patches);
+            if patches.is_empty() {
+                continue;
+            }
+            let sizes: HashMap<_, _> = patches
+                .into_iter()
+                .map(|(register, callee)| (register, self.functions[callee].size as u64))
+                .collect();
+            let Some(unit) = self.functions[index].unit.as_mut() else {
                 continue;
             };
-            for (register, callee) in patches {
-                for block in unit.blocks.values_mut() {
-                    for instruction in &mut block.instructions {
-                        if let SIRInstruction::Imm(dst, value) = instruction
-                            && *dst == register
-                        {
-                            *value = SIRValue::new(sizes[callee] as u64);
-                        }
+            for block in unit.blocks.values_mut() {
+                for instruction in &mut block.instructions {
+                    if let SIRInstruction::Imm(dst, value) = instruction
+                        && let Some(&size) = sizes.get(dst)
+                    {
+                        *value = SIRValue::new(size);
                     }
                 }
             }
