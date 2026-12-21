@@ -361,8 +361,7 @@ fn select<'a>(
             false,
         ));
     }
-    let width = shape_width(functions, &shape, dims)
-        .ok_or_else(|| unsupported("assignment pattern target width"))?;
+    let width = vector_pattern_width(functions, &shape, dims)?;
     let bit = Shape::Owned(Arc::new(VariableDimensions::new(VariableShape {
         declared: type_names::Declared::default(),
         chandle: false,
@@ -977,7 +976,7 @@ mod tests {
             .stack_size(128 * 1024 * 1024)
             .spawn(|| {
                 let source = format!(
-                    "module M(output logic y);typedef logic T;assign y={}1{};endmodule",
+                    "module M(output logic y);typedef logic [0:0] T;assign y={}1{};endmodule",
                     "T'{".repeat(500),
                     "}".repeat(500)
                 );
@@ -991,10 +990,15 @@ mod tests {
         let context = AnalysisContext::unspecialized(original.0.as_ref().unwrap());
         let tree = &context;
         let root = tree.declarations().assign_statements[0].assignments[0].right;
+        let mut ty = Type::new(TypeKind::Logic);
+        ty.packed_ranges.push(PackedRange::new(
+            ConstExpr::Literal("0".into()),
+            ConstExpr::Literal("0".into()),
+        ));
         let dims = PackedDimensions::new(
             HashMap::default(),
             &ConstEnv::default(),
-            &TypeAliases::from_iter([("T".into(), Type::new(TypeKind::Logic))]),
+            &TypeAliases::from_iter([("T".into(), ty)]),
         );
         let result = bind_native(root, tree.declarations(), tree, session, &dims, None).map(Some);
         drop(context);
@@ -1005,7 +1009,7 @@ mod tests {
         ));
     }
     #[test]
-    fn deeply_nested_native_scalar_patterns_bind_on_the_default_stack() {
+    fn deeply_nested_native_patterns_check_dimensions_on_the_default_stack() {
         let session = &mut Session::default();
         let tree = std::thread::Builder::new()
             .stack_size(128 * 1024 * 1024)
@@ -1052,10 +1056,7 @@ mod tests {
         );
         drop(context);
         drop(original);
-        assert!(matches!(
-            result.unwrap().unwrap(),
-            Expr::Resize { width: 1, .. }
-        ));
+        assert!(matches!(result, Err(AnalyzerError::Parse(_))));
         let ranked = ranked.unwrap().unwrap();
         let mut at = &ranked;
         let mut depth = 0;

@@ -33,13 +33,36 @@ fn check_subtractions(root: &Expr, expected: usize) {
     assert_eq!(count, expected);
 }
 #[test]
-fn native_vector_pattern_list_values_and_nested_scalar_patterns_own_operators() {
-    for value in ["'{a+b,a+b}", "'{'{a+b},'{a+b}}"] {
+fn native_vector_pattern_list_values_and_nested_patterns_own_operators() {
+    for (range, value) in [("[1:0]", "'{a+b,a+b}"), ("[1:0][0:0]", "'{'{a+b},'{a+b}}")] {
         let tree = parsed(&format!(
-            "module M(input bit a,b,output logic[1:0]y);assign y={value};endmodule"
+            "module M(input bit a,b,output logic{range}y);assign y={value};endmodule"
         ));
         let source = Source::from_syntax(&tree).unwrap();
         check_subtractions(source.modules()[0].assignments()[0].rhs(), 2);
+    }
+}
+#[test]
+fn native_vector_pattern_requires_a_dimension_even_for_one_item() {
+    for declaration in [
+        "bit x = '{1'b1};",
+        "logic [0:0] x = '{'{1'b1}};",
+        "typedef logic T; logic x = T'{1'b1};",
+    ] {
+        let tree = parsed(&format!("module M; {declaration} endmodule"));
+        let error = Source::from_syntax(&tree).expect_err(declaration);
+        assert!(
+            error.to_string().contains("requires an array or structure"),
+            "{error}"
+        );
+    }
+    for declaration in [
+        "bit [0:0] x = '{1'b1};",
+        "integer x = '{default:1'b1};",
+        "typedef logic [0:0] T; logic x = T'{1'b1};",
+    ] {
+        let tree = parsed(&format!("module M; {declaration} endmodule"));
+        Source::from_syntax(&tree).expect(declaration);
     }
 }
 #[test]
