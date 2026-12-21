@@ -14,25 +14,40 @@ use sv::ir::{LoopKind, Stmt};
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(in crate::lowering) struct Statement {
     kind: std::mem::Discriminant<Stmt>,
+    call: bool,
+    index: usize,
+}
+
+/// An explicit call statement has a lexical slot even if it never emits
+/// code. Expression calls can move between returns, assignments and
+/// initializers, so number them per declaration within their body.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+struct Invocation {
+    declaration: SubroutineId,
+    statement: Option<usize>,
     index: usize,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 enum Location {
     Counter(usize),
+    Omitted,
     DisableEpoch(u64),
     DisableSnapshot(u64),
     Reference(Option<Statement>, SourceVarId, usize),
     Request(Option<Statement>, ProcessOp, usize),
+    Argument(Option<Statement>, ProcessOp, usize, usize),
     Monitor(Option<Statement>),
     Join(usize),
     Timer(usize),
     Event(usize),
+    // An out-of-line call retains its caller's location. Its body has
+    // just one set of sites, including when the call graph is cyclic.
+    Invoke(Invocation),
+    Body(usize, Box<Location>),
     // Each expansion of a declaration has its own set of continuations.
     Call {
-        statement: Option<Statement>,
-        declaration: SubroutineId,
-        invocation: usize,
+        invocation: Invocation,
         nested: Box<Location>,
     },
 }
@@ -58,6 +73,10 @@ pub(in crate::lowering) struct Point {
 
 #[derive(Clone, Copy, Debug)]
 enum Binding {
+    Call {
+        pc: usize,
+        unit: usize,
+    },
     Monitor(u32),
     State(SourceVarId),
     Stop {
@@ -121,7 +140,7 @@ pub(in crate::lowering) struct Locations {
     scope: Scope,
     // An inlined task has its own body and its own lexical numbering.
     statement: Option<Statement>,
-    invocations: HashMap<(Option<Statement>, SubroutineId), usize>,
+    invocations: HashMap<(SubroutineId, Option<usize>), usize>,
     requests: HashMap<(Option<Statement>, ProcessOp), usize>,
     references: HashMap<(Option<Statement>, SourceVarId), usize>,
     samples: HashMap<usize, u16>,
@@ -151,6 +170,7 @@ impl Locations {
         {
             self.statement = Some(Statement {
                 kind: std::mem::discriminant(stmt),
+                call: matches!(stmt, Stmt::Call { .. }),
                 index,
             });
         }
@@ -168,27 +188,69 @@ impl Locations {
             .then(|| std::mem::replace(self, Self::of(body)))
     }
 
+    fn invocation(&mut self, declaration: SubroutineId) -> Invocation {
+        let statement = self.statement.filter(|s| s.call).map(|s| s.index);
+        let index = self
+            .invocations
+            .entry((declaration, statement))
+            .or_default();
+        let invocation = Invocation {
+            declaration,
+            statement,
+            index: *index,
+        };
+        *index += 1;
+        invocation
+    }
+
+    pub fn call(&mut self, declaration: SubroutineId, pc: usize, unit: usize) {
+        if self.enabled {
+            let id = self.invocation(declaration);
+            self.points.push(Point {
+                location: Location::Invoke(id),
+                binding: Binding::Call { pc, unit },
+            });
+        }
+    }
+
+    pub fn leave_body(&mut self, parent: Option<Self>, unit: usize) {
+        let Some(parent) = parent else { return };
+        let child = std::mem::replace(self, parent);
+        self.points.extend(child.points.into_iter().map(|p| Point {
+            location: match p.location {
+                loc @ Location::Body(..) => loc,
+                loc => Location::Body(unit, Box::new(loc)),
+            },
+            ..p
+        }));
+    }
+
     pub fn leave(&mut self, parent: Option<Self>, declaration: SubroutineId) {
         let Some(parent) = parent else { return };
         let child = std::mem::replace(self, parent);
         if child.points.is_empty() {
             return;
         }
-        let count = self
-            .invocations
-            .entry((self.statement, declaration))
-            .or_default();
-        let invocation = *count;
-        *count += 1;
+        let invocation = self.invocation(declaration);
         self.points.extend(child.points.into_iter().map(|p| Point {
-            location: Location::Call {
-                statement: self.statement,
-                declaration,
-                invocation,
-                nested: Box::new(p.location),
+            location: match p.location {
+                loc @ Location::Body(..) => loc,
+                loc => Location::Call {
+                    invocation,
+                    nested: Box::new(loc),
+                },
             },
             ..p
         }));
+    }
+
+    pub fn omitted(&mut self, slot: SourceVarId) {
+        if self.enabled {
+            self.points.push(Point {
+                location: Location::Omitted,
+                binding: Binding::State(slot),
+            });
+        }
     }
 
     pub fn reference(&mut self, formal: SourceVarId, slot: SourceVarId) {
@@ -258,6 +320,23 @@ impl Locations {
         }
     }
 
+    /// A blocked request may be retried. Its evaluated arguments outlive
+    /// the host staging area, which is shared by all callers of a unit.
+    pub fn arguments(&mut self, op: ProcessOp, inputs: impl Iterator<Item = SourceVarId>) {
+        if self.enabled && SuspensionKind::blocking(op) {
+            let index = self
+                .requests
+                .get(&(self.statement, op))
+                .copied()
+                .unwrap_or_default();
+            for (i, slot) in inputs.enumerate() {
+                self.points.push(Point {
+                    location: Location::Argument(self.statement, op, index, i),
+                    binding: Binding::State(slot),
+                })
+            }
+        }
+    }
     pub fn request(&mut self, op: ProcessOp, pc: usize, site: u32) {
         if self.enabled && SuspensionKind::blocking(op) {
             let count = self.requests.entry((self.statement, op)).or_default();
@@ -281,11 +360,17 @@ impl Locations {
         }
     }
 
-    pub fn direct_request(&mut self, process: &Process) {
+    pub fn direct_request(&mut self, plan: &Plan, process: &Process) {
         if self.enabled
             && let Some(Action::Host(word)) = process.actions.last()
             && let Some((op, site)) = process.blocking_request(*word)
         {
+            let request = process
+                .frame
+                .as_ref()
+                .and_then(|f| f.requests.last())
+                .expect("an emitted process request");
+            self.arguments(op, request.args.iter().map(|a| plan.variables[a.id].id));
             self.request(op, process.actions.len(), site);
         }
     }
@@ -300,6 +385,11 @@ impl Locations {
     }
 
     pub fn direct(mut self, process: &Process) -> Vec<Point> {
+        if !process.can_resume_after_initialization() {
+            self.points
+                .retain(|p| !matches!(p.binding, Binding::Call { .. } | Binding::Stop { .. }));
+            return self.points;
+        }
         if self.points.is_empty() {
             return self.points;
         }
@@ -314,6 +404,12 @@ impl Locations {
             }
         }
         self.points.retain_mut(|point| {
+            if let Binding::Call { pc, .. } = &mut point.binding {
+                *pc = entries
+                    .binary_search(pc)
+                    .expect("an activation returns to a continuation");
+                return true;
+            }
             let Binding::Stop { pc, kind, .. } = &mut point.binding else {
                 return true;
             };
@@ -353,6 +449,39 @@ impl Locations {
     }
 }
 
+/// Only these lexical expansions actually have to remain in their
+/// caller's kernel. A synchronous host request that completes in the
+/// current time slot does not keep its caller live across a handoff.
+pub(super) fn retained(
+    points: &[Point],
+    ids: &mut HashSet<SubroutineId>,
+    framed: &mut HashSet<SubroutineId>,
+) {
+    for point in points {
+        if matches!(point.binding, Binding::State(_)) {
+            continue;
+        }
+        let mut loc = &point.location;
+        loop {
+            loc = match loc {
+                Location::Call {
+                    invocation: Invocation { declaration, .. },
+                    nested,
+                } => {
+                    ids.insert(*declaration);
+                    nested
+                }
+                Location::Invoke(Invocation { declaration, .. }) => {
+                    framed.insert(*declaration);
+                    break;
+                }
+                Location::Body(_, nested) => nested,
+                _ => break,
+            }
+        }
+    }
+}
+
 /// Only the sensitivity control belongs to the driver. The initial
 /// activation can have a separate zero-time yield, which cannot be a
 /// driver entry. Its presence does not change the event identity.
@@ -372,54 +501,139 @@ pub(super) fn driver(points: &[Point]) -> Option<(u16, usize)> {
     Some((pc.try_into().ok()?, site))
 }
 
+#[derive(Default)]
+pub(super) struct Links {
+    pub entries: Vec<Option<Resume>>,
+    pub calls: HashMap<u32, CallTarget>,
+    pub monitors: Vec<(u32, u32)>,
+}
+
+/// Link calls from the root, pairing each shared body only once. No
+/// runtime depth, code emission order, or physical function number is
+/// part of a procedure's identity.
 pub(super) fn link(
     source: &[Point],
-    compiled: &[Point],
+    kernel: &KernelOrigin,
+    bodies: &HashMap<usize, Body>,
+    end: SourceVarId,
     mut state: impl FnMut(SourceVarId, SourceVarId),
-    monitors: &mut Vec<(u32, u32)>,
-) -> Vec<Option<Resume>> {
-    let mut targets = HashMap::default();
-    for point in compiled {
-        targets
-            .entry(&point.location)
-            .and_modify(|entry| *entry = None)
-            .or_insert(Some(point.binding));
-    }
-    let mut table = Vec::new();
+) -> Links {
+    let mut result = Links::default();
+    let mut sources = HashMap::<_, Vec<_>>::default();
     for point in source {
-        let Some(Some(next)) = targets.get(&point.location).copied() else {
-            continue;
+        let (key, location) = match &point.location {
+            Location::Body(unit, loc) => (Some(*unit), loc.as_ref()),
+            loc => (None, loc),
         };
-        match (point.binding, next) {
-            (Binding::State(src), Binding::State(dst)) => state(src, dst),
-            (Binding::Monitor(src), Binding::Monitor(dst)) => monitors.push((src, dst)),
-            (
-                Binding::Stop {
-                    pc: entry,
-                    kind: source,
-                    ..
-                },
-                Binding::Stop {
-                    pc,
-                    kind: target,
-                    level,
-                    sample,
-                },
-            ) => {
-                let Ok(pc) = u16::try_from(pc) else { continue };
-                if table.len() <= entry {
-                    table.resize(entry + 1, None);
+        sources
+            .entry(key)
+            .or_default()
+            .push((location, point.binding));
+    }
+
+    let mut todo = vec![(None, None)];
+    // Reserve a pair before visiting the body. Its callers, including
+    // back edges, all share one completed layout.
+    let mut layouts = HashMap::default();
+    let mut callers = Vec::new();
+    while let Some((owner, unit)) = todo.pop() {
+        let body = unit.map(|id| &bodies[&id]);
+        let compiled = body.map_or(&kernel.suspensions, |body| &body.points);
+        let mut targets = HashMap::default();
+        for point in compiled {
+            targets
+                .entry(&point.location)
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(point.binding));
+        }
+        let mut locals = HashMap::default();
+        for &(location, binding) in sources.get(&owner).into_iter().flatten() {
+            let Some(Some(next)) = targets.get(location).copied() else {
+                continue;
+            };
+            match (binding, next) {
+                (
+                    Binding::Call {
+                        pc: entry,
+                        unit: src,
+                    },
+                    Binding::Call { pc, unit: dst },
+                ) => {
+                    if bodies.contains_key(&dst) {
+                        let key = (src, dst);
+                        callers.push((entry, pc, key));
+                        layouts.entry(key).or_insert_with(|| {
+                            todo.push((Some(src), Some(dst)));
+                            None
+                        });
+                    }
                 }
-                table[entry] = Some(Resume {
-                    pc,
-                    source,
-                    target,
-                    level,
-                    sample,
-                });
+                (Binding::State(src), Binding::State(dst)) if body.is_some() => {
+                    locals.insert(dst, src);
+                }
+                (Binding::State(src), Binding::State(dst)) => state(src, dst),
+                (Binding::Monitor(src), Binding::Monitor(dst)) => result.monitors.push((src, dst)),
+                (
+                    Binding::Stop {
+                        pc: entry,
+                        kind: source,
+                        ..
+                    },
+                    Binding::Stop {
+                        pc,
+                        kind: mut target,
+                        level,
+                        sample,
+                    },
+                ) => {
+                    let Ok(pc) = u16::try_from(pc) else { continue };
+                    if body.is_some()
+                        && let SuspensionKind::Event(ref mut site) = target
+                    {
+                        *site += kernel.wait_base;
+                    }
+                    if result.entries.len() <= entry {
+                        result.entries.resize(entry + 1, None);
+                    }
+                    result.entries[entry] = Some(Resume {
+                        pc,
+                        source,
+                        target,
+                        level,
+                        sample,
+                    });
+                }
+                _ => unreachable!("a lexical location determines its binding kind"),
             }
-            _ => unreachable!("a lexical location determines its binding kind"),
+        }
+        if let (Some(src), Some(dst), Some(body)) = (owner, unit, body) {
+            let mut frame = body.frame.clone();
+            frame.slots.retain_mut(|slot| {
+                if slot.id.0 < end.0 {
+                    true
+                } else if let Some(id) = locals.remove(&slot.id) {
+                    slot.id = id;
+                    true
+                } else {
+                    false
+                }
+            });
+            for (to, from) in locals {
+                state(from, to)
+            }
+            layouts.insert((src, dst), Some(std::sync::Arc::new(frame)));
         }
     }
-    table
+    for (entry, pc, key) in callers {
+        if let (Ok(point), Ok(entry)) = (u16::try_from(pc), u32::try_from(entry)) {
+            result.calls.insert(
+                entry,
+                CallTarget {
+                    point,
+                    frame: layouts[&key].as_ref().expect("visited call body").clone(),
+                },
+            );
+        }
+    }
+    result
 }

@@ -90,9 +90,35 @@ pub(super) struct Calls {
 pub(in crate::lowering) struct Arguments {
     pub(in crate::lowering) inputs: Vec<SourceStmt>,
     pub(in crate::lowering) outputs: Vec<SourceStmt>,
+    /// Formal position and input statement index, in argument order.
+    defaults: Vec<(usize, usize)>,
     pub(in crate::lowering) refs: HashMap<String, String>,
     /// Number of input assignments preceding each captured actual.
     pub(in crate::lowering) captures: Vec<(usize, String, SourceExpr)>,
+}
+
+impl Arguments {
+    /// Remove the caller's default expressions, preserving each automatic
+    /// formal's local cell. The callee evaluates only the omitted defaults.
+    pub(in crate::lowering) fn omit_inputs(&mut self, positions: &[usize]) -> u64 {
+        let mut bits = 0u64;
+        for (position, i) in self.defaults.drain(..).rev() {
+            if positions.contains(&position) {
+                bits |= 1 << position;
+                if let SourceStmt::Local { init, .. } = &mut self.inputs[i] {
+                    *init = None;
+                } else {
+                    self.inputs.remove(i);
+                    for (before, _, _) in &mut self.captures {
+                        if *before > i {
+                            *before -= 1;
+                        }
+                    }
+                }
+            }
+        }
+        bits
+    }
 }
 
 // The analyzer inserts member copies in the body for by-value arguments
@@ -143,6 +169,7 @@ impl<'a> Context<'a> {
         let mut outputs = Vec::new();
         let mut refs = HashMap::default();
         let mut captures = Vec::new();
+        let mut defaults = Vec::new();
         for position in 0..task.params.len() {
             let i = order.get(position).copied().unwrap_or(position);
             let param = task.params.get(i)?;
@@ -172,6 +199,9 @@ impl<'a> Context<'a> {
                     continue;
                 }
             };
+            if param.direction == Input && matches!(args.get(i), None | Some(None)) {
+                defaults.push((i, inputs.len()));
+            }
             // Only automatic formals acquire a private activation. Static
             // output formals keep their previous value if the task leaves
             // them unwritten, including across overlapping suspended calls.
@@ -227,6 +257,7 @@ impl<'a> Context<'a> {
             }
         }
         Some(Arguments {
+            defaults,
             inputs,
             outputs,
             refs,

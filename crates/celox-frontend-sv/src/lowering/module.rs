@@ -647,7 +647,14 @@ fn lower_module_with_overrides(
     } = if let Some(source) = shared.continuation {
         // Only the connection of a foreign hold differs. Its storage
         // remains a declaration of the forcing module in both programs.
-        let mut declarations = source.clone();
+        if let Some(functions) = calls
+            .as_deref_mut()
+            .and_then(|graph| graph.out_of_line.as_mut())
+        {
+            functions.retained.clone_from(&source.retained);
+            functions.framed.clone_from(&source.framed);
+        }
+        let mut declarations = source.declarations.clone();
         for var in declarations.variables.values_mut() {
             if var
                 .force_control
@@ -885,6 +892,7 @@ fn lower_module_with_overrides(
         let publication = delayed_publication_process(&mut variables, index);
         if shared.continuation.is_some() {
             kernels.push(staging::KernelOrigin {
+                wait_base: 0,
                 streams: staging::Streams::default(),
                 resume: publication.slots.resume,
                 process: None,

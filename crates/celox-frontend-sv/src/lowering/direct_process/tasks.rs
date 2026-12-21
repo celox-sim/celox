@@ -267,12 +267,25 @@ pub(super) fn call(
     } else {
         None
     };
+    let nested = args
+        .iter()
+        .flatten()
+        .any(|value| requests::host_expression(context, value));
     let mut args = context.bind_outputs(task, args, order, save)?;
-    let mut refs = args.refs;
     let shared = process.frame.is_some()
         && args.captures.is_empty()
-        && (!context.timed_calls.contains(&declaration)
+        && (!task.is_task
+            || !context.timed_calls.contains(&declaration)
             || context.recursive_calls.contains(&declaration));
+    let defaulted = if shared && context.timed_calls.contains(&declaration) {
+        procedural::unit_defaulted_params(task, |name| {
+            context.lookup(name).is_some() || context.constants.contains_key(name)
+        })
+    } else {
+        Vec::new()
+    };
+    let bits = args.omit_inputs(&defaulted);
+    let mut refs = args.refs;
     let mut places = refs
         .iter()
         .map(|(formal, actual)| Some((context.lookup(formal)?, context.lookup(actual)?)))
@@ -286,7 +299,8 @@ pub(super) fn call(
     };
     // Inputs belong to the caller until the call begins. A later actual
     // may enter this very call site before we consume an earlier value.
-    if shared && (context.recursive_calls.contains(&declaration) || !borrowed.is_empty()) {
+    if shared && (nested || context.recursive_calls.contains(&declaration) || !borrowed.is_empty())
+    {
         for input in &mut args.inputs {
             let (name, value) = match input {
                 Stmt::Local {
@@ -337,9 +351,36 @@ pub(super) fn call(
         aliases.push(capture_alias(plan, context, process, formal, actual)?);
     }
     block(plan, context, &args.inputs[start..], process, &mut scope)?;
-    if shared {
-        if let Some(body) = context.host_units.get(&key) {
-            process.actions.push(Action::Jump(body.entry));
+    let mut omitted = None;
+    if !defaulted.is_empty() {
+        let value = Expr {
+            width: 64,
+            signed: false,
+            op: Op::Const(bits.into(), 0u8.into()),
+        };
+        let id = if let Some(body) = context.host_units.get(&key) {
+            body.omitted?
+        } else {
+            let (id, read) = control::slot(plan, &value, "call_omitted")?;
+            plan.variables[id].metadata.is_4state = false;
+            context.temporary(plan, read, None)?;
+            id
+        };
+        let name = plan.variables[id].path.first()?;
+        open_local(context, process, name)?;
+        process.actions.push(Action::Assign(id, value));
+        omitted = Some(id);
+    }
+    let mut unit = None;
+    if let Some(pc) = return_pc {
+        let known = context.host_units.get(&key);
+        let entry = known.map_or(process.actions.len(), |body| body.entry);
+        if context.timed_calls.contains(&declaration) {
+            context.locations.call(declaration, pc, entry);
+            unit = Some(entry);
+        }
+        if known.is_some() {
+            process.actions.push(Action::Jump(entry));
             return finish_call(
                 plan,
                 context,
@@ -349,9 +390,7 @@ pub(super) fn call(
                 (return_pc, stores, result),
             );
         }
-        let entry = process.actions.len();
-
-        context.host_units.insert(key, CallBody { entry });
+        context.host_units.insert(key, CallBody { entry, omitted });
     }
     // Some automatic cells, such as the saved RHS of a delayed
     // assignment, have no explicit local declaration in the statement tree.
@@ -368,7 +407,14 @@ pub(super) fn call(
             open_local(context, process, name)?;
         }
     }
-    let tail = task_body(task, None).unwrap_or(std::borrow::Cow::Borrowed(&task.body));
+    // A resumable unit shares its body with every call, including back
+    // edges. Keep those edges and their lexical waits intact. Only inline
+    // expansions use the loop rewrites shared with ff::expand_recursive.
+    let tail = if unit.is_some() {
+        std::borrow::Cow::Borrowed(task.body.as_slice())
+    } else {
+        task_body(task, None).unwrap_or(std::borrow::Cow::Borrowed(&task.body))
+    };
     let mut body = if matches!(tail, std::borrow::Cow::Owned(_))
         && task.automatic
         && task.body.iter().any(|s| {
@@ -395,7 +441,9 @@ pub(super) fn call(
         task_body(task, Some(&saved))?
     } else if task.is_task || matches!(tail, std::borrow::Cow::Owned(_)) {
         tail
-    } else if let Some(body) = descending_function(plan, context, process, task) {
+    } else if unit.is_none()
+        && let Some(body) = descending_function(plan, context, process, task)
+    {
         std::borrow::Cow::Owned(body)
     } else if let [prefix @ .., Stmt::Return(value)] = task.body.as_slice() {
         let mut body = prefix.to_vec();
@@ -410,6 +458,14 @@ pub(super) fn call(
     } else {
         std::borrow::Cow::Borrowed(task.body.as_slice())
     };
+    if let Some(id) = omitted {
+        procedural::prepend_defaults(
+            body.to_mut(),
+            task,
+            plan.variables[id].path.first()?,
+            &defaulted,
+        );
+    }
     if !refs.is_empty() {
         // Ref formals name the caller's storage even across suspension.
         for stmt in body.to_mut() {
@@ -443,8 +499,15 @@ pub(super) fn call(
     scope.returns = Some(Vec::new());
     scope.result = task.return_var.clone();
     let parent = context.locations.enter(&body);
+    if let Some(id) = omitted {
+        context.locations.omitted(plan.variables[id].id);
+    }
     block(plan, context, &body, process, &mut scope)?;
-    context.locations.leave(parent, declaration);
+    if let Some(unit) = unit {
+        context.locations.leave_body(parent, unit);
+    } else {
+        context.locations.leave(parent, declaration);
+    }
     // Early returns resume at copy-out, including after a suspension.
     let copy_out = process.actions.len();
     for i in scope.returns.take()? {

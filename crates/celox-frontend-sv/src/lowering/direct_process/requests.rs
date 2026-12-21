@@ -185,13 +185,13 @@ pub(super) fn classify(context: &mut Context<'_>) {
                 }
             }
         }
-        if sub.is_task {
-            if blocking || suspends {
-                uses_timing.push(caller);
-            }
-            for &callee in &callees {
-                parents.entry(callee).or_default().push(caller);
-            }
+        // A fork in a function can suspend in a detached child. The
+        // child inherits the stack of all callers of the function.
+        if blocking || suspends {
+            uses_timing.push(caller);
+        }
+        for &callee in &callees {
+            parents.entry(callee).or_default().push(caller);
         }
         calls.push(callees);
     }

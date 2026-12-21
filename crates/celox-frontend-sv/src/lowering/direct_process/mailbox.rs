@@ -99,7 +99,7 @@ pub(super) fn request(
         outputs,
         vec![],
     )?;
-    context.locations.direct_request(process);
+    context.locations.direct_request(plan, process);
     let success = Expr {
         width: 1,
         signed: false,
