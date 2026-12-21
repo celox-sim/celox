@@ -1,1 +1,3 @@
 Stage recursive operands in caller cells and pass a caller local through a real reference binding (#6749).
+
+Protect partially staged actuals from re-entry and bind automatic references to the suspended caller by cell.
