@@ -269,6 +269,19 @@ pub(super) fn declarations(
         .map(|(i, sub)| (SubroutineId(i), sub))
 }
 
+/// Calls indexed by declaration order, including edges through defaults.
+pub(super) fn recursive_subroutines(calls: Vec<Vec<SubroutineId>>) -> HashSet<SubroutineId> {
+    let graph = calls
+        .into_iter()
+        .map(|callees| callees.into_iter().map(|id| id.0).collect())
+        .collect::<Vec<_>>();
+    super::recursion::recursive_components(&graph)
+        .into_iter()
+        .flatten()
+        .map(SubroutineId)
+        .collect()
+}
+
 /// The subroutines of a module by name. A lookup that misses one the module
 /// does not carry, as its processes and initializers reach none of them,
 /// stops with an internal error (see `sv::ir::Module::pruned`): it found a

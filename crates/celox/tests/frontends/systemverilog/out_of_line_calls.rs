@@ -6951,3 +6951,278 @@ endmodule
         }
     }
 }
+
+// Direct processes can suspend inside a recursive task. Their previous
+// bindings remain live even while the inner task owns the same lexical slots.
+const NESTED_ACTIVATIONS: &str = r#"
+    `timescale 1ns/1ns
+    module Top(output int total);
+        task automatic count(input int n, output int result);
+            int subtotal;
+            if (!n) result = 0;
+            else begin
+                #1;
+                count(n - 1, subtotal);
+                result = subtotal + n;
+            end
+        endtask
+        initial count(6, total);
+    endmodule"#;
+
+#[test]
+fn finishing_releases_suspended_activation_calls_before_checkpointing() {
+    let source = r#"
+        `timescale 1ns/1ns
+        module Top(output int result);
+            task automatic count(input int n);
+                string label = "held";
+                if (n) count(n - 1);
+                else #10;
+                result += label.len();
+            endtask
+            initial count(3);
+        endmodule"#;
+    let build = || {
+        Simulation::from_sv_sources(vec![(source, Path::new("finish.sv"))], "Top")
+            .build_interpreter()
+            .unwrap()
+    };
+    let mut sim = build();
+    sim.run_until(2).unwrap();
+    let suspended = sim.save_state().unwrap();
+    assert!(
+        suspended.schedule.as_ref().unwrap().processes.activations[0]
+            .calls
+            .len()
+            >= 4
+    );
+    sim.finish().unwrap();
+    let finished = sim.save_state().unwrap();
+    let processes = &finished.schedule.as_ref().unwrap().processes;
+    assert!(
+        processes
+            .activations
+            .iter()
+            .all(|activation| activation.calls.is_empty())
+    );
+    let checkpoint = sim.checkpoint().unwrap();
+    sim.restore(&checkpoint).unwrap();
+    let mut loaded = build();
+    loaded.load_state(&finished).unwrap();
+    assert_eq!(loaded.get(loaded.signal("result")), 0u8.into());
+}
+
+#[test]
+fn suspended_recursive_call_keeps_lexical_bindings_on_restore() {
+    let build = || {
+        Simulation::from_sv_sources(vec![(NESTED_ACTIVATIONS, Path::new("recursive.sv"))], "Top")
+            .four_state(true)
+            .build_interpreter()
+            .unwrap()
+    };
+    let mut origin = build();
+    origin.run_until(2).unwrap();
+    let checkpoint = origin.checkpoint().unwrap();
+    let file = origin.save_state().expect("suspended recursive calls");
+    let mut bytes = Vec::new();
+    file.write_to(&mut bytes).unwrap();
+    let file = celox::StateFile::read_from(bytes.as_slice()).unwrap();
+    let calls = &file.schedule.as_ref().unwrap().processes.activations[0].calls;
+    assert!(calls.len() >= 3, "{calls:?}");
+    let mut loaded = build();
+    loaded.load_state(&file).unwrap();
+    for sim in [&mut origin, &mut loaded] {
+        sim.run_until(6).unwrap();
+        assert_eq!(
+            sim.get_four_state(sim.signal("total")),
+            (21u8.into(), 0u8.into())
+        );
+    }
+    origin.restore(&checkpoint).unwrap();
+    origin.run_until(6).unwrap();
+    assert_eq!(
+        origin.get_four_state(origin.signal("total")),
+        (21u8.into(), 0u8.into())
+    );
+
+    let mut invalid = file.clone();
+    let calls = &mut invalid.schedule.as_mut().unwrap().processes.activations[0].calls;
+    calls[0].resume = 0;
+    assert!(build().load_state(&invalid).is_err());
+    let mut invalid = file.clone();
+    let calls = &mut invalid.schedule.as_mut().unwrap().processes.activations[0].calls;
+    let duplicate = calls[0].shadowed[0];
+    calls[0].shadowed.push(duplicate);
+    assert!(build().load_state(&invalid).is_err());
+    let mut invalid = file;
+    let calls = &mut invalid.schedule.as_mut().unwrap().processes.activations[0].calls;
+    calls[0].shadowed[0].1 = Some(u64::MAX);
+    assert!(build().load_state(&invalid).is_err());
+}
+
+#[test]
+fn recursive_host_inputs_are_captured_before_rebinding() {
+    let source = r#"
+        module Top(output int result);
+            function automatic int rotate(int a, int b, int depth);
+                if (!depth) return a * 10 + b + $test$plusargs("EXTRA");
+                return rotate(b, a, depth-1) + a;
+            endfunction
+            initial result = rotate(3, 7, 3);
+        endmodule"#;
+    for backend in backends() {
+        let result = simulate(source, true, false, backend, 1, &["result"]).unwrap();
+        assert_eq!(result, [(86u8.into(), 0u8.into())], "{backend}");
+    }
+}
+
+#[test]
+fn recursive_actual_survives_reentry_while_evaluating_the_next_input() {
+    let source = r#"
+        module Top(output int result);
+            function automatic int f(int n, int x);
+                if (!n) return x + $test$plusargs("EXTRA");
+                return f(n - 1, f(n - 1, x + 1));
+            endfunction
+            initial result = f(2, 0);
+        endmodule"#;
+    for backend in backends() {
+        // f(0, x) = x, f(1, x) = x + 1, f(2, 0) = f(1, 2).
+        let value = simulate(source, true, false, backend, 1, &["result"]).unwrap();
+        assert_eq!(value, [(3u8.into(), 0u8.into())], "{backend}");
+    }
+}
+
+#[test]
+fn recursive_reference_keeps_the_callers_cell_across_restore() {
+    let source = r#"
+        `timescale 1fs/1fs
+        module Top(output int total);
+            task automatic count(input int n, ref int result);
+                int subtotal = 99;
+                if (!n) begin #10; result = 0; end
+                else begin count(n - 1, subtotal); result = subtotal + n; end
+            endtask
+            initial count(3,total);
+        endmodule"#;
+    let build = || {
+        Simulation::from_sv_sources(vec![(source, Path::new("recursive_ref.sv"))], "Top")
+            .four_state(true)
+            .build_interpreter()
+            .unwrap()
+    };
+    let mut original = build();
+    original.run_until(5).unwrap();
+    let state = original.save_state().unwrap();
+    let mut loaded = build();
+    loaded.load_state(&state).unwrap();
+
+    // A live formal must have the caller's cell at that call site.
+    // Keep the value reachable through the formal but remove its origin.
+    let mut broken = state.clone();
+    let frames = &mut broken.schedule.as_mut().unwrap().processes.activations;
+    let frame = frames.iter_mut().find(|a| !a.calls.is_empty()).unwrap();
+    let (_, actual) = frame
+        .calls
+        .last_mut()
+        .unwrap()
+        .shadowed
+        .iter_mut()
+        .find(|(_, outer)| outer.is_some() && frame.locals.iter().any(|(_, cell)| cell == outer))
+        .unwrap();
+    *actual = None;
+    let error = loaded.load_state(&broken).unwrap_err();
+    assert!(format!("{error:?}").contains("invalid borrowed local"));
+    assert_eq!(loaded.time(), 5);
+    for sim in [&mut original, &mut loaded] {
+        sim.run_until(10).unwrap();
+        assert_eq!(sim.get(sim.signal("total")), 6u8.into());
+    }
+}
+
+#[test]
+fn recursive_borrows_share_one_cell_across_fork_and_restore() {
+    let source = r#"
+        `timescale 1fs/1fs
+        module Top(output int result);
+            task automatic inner(input int n, ref int x, ref int y);
+                if (n > 0) inner(n-1, y, x);
+                else begin
+                    x++;
+                    y *= 2;
+                    fork
+                        begin #10; x += 3; end
+                        begin #12; y *= 2; end
+                    join
+                end
+            endtask
+            task automatic start();
+                int a = 1;
+                inner(2, a, a);
+                result = a;
+            endtask
+            initial start();
+        endmodule"#;
+    for four in [false, true] {
+        let build = || {
+            Simulation::from_sv_sources(vec![(source, Path::new("fork_ref.sv"))], "Top")
+                .four_state(four)
+                .build_interpreter()
+                .unwrap()
+        };
+        let mut original = build();
+        original.run_until(5).unwrap();
+        let file = original.save_state().unwrap();
+        let frames = &file.schedule.as_ref().unwrap().processes.activations;
+        assert!(
+            frames
+                .iter()
+                .filter(|a| a.live && !a.calls.is_empty())
+                .count()
+                >= 3
+        );
+        let mut loaded = build();
+        loaded.load_state(&file).unwrap();
+        for sim in [&mut original, &mut loaded] {
+            sim.run_until(12).unwrap();
+            assert_eq!(sim.get(sim.signal("result")), 14u8.into());
+        }
+    }
+}
+
+#[test]
+fn recursive_labels_preserve_the_case_selector_and_repeat_count() {
+    let source = r#"
+        module Top(output int selected, output int result);
+            function automatic int choose(input int n);
+                if (!n) return $test$plusargs("UNSET");
+                case (n)
+                    choose(n - 1): return 100;
+                    n: return 0;
+                    default: return 10;
+                endcase
+            endfunction
+            task automatic visit(input int n);
+                if (!n) return;
+                repeat (2) begin
+                    visit(n-1);
+                    result++;
+                end
+            endtask
+            initial begin
+                selected = choose(3);
+                result = 0;
+                visit(2);
+            end
+        endmodule"#;
+    for four in [false, true] {
+        let mut sim =
+            Simulation::from_sv_sources(vec![(source, Path::new("recursive_case.sv"))], "Top")
+                .four_state(four)
+                .build_interpreter()
+                .unwrap();
+        sim.run_until(0).unwrap();
+        assert_eq!(sim.get(sim.signal("selected")), 0u8.into());
+        assert_eq!(sim.get(sim.signal("result")), 6u8.into());
+    }
+}

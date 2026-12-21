@@ -10,6 +10,7 @@ pub(super) struct Features {
     pub framed: bool,
     pub observe_writes: bool,
     pub deferred: bool,
+    pub scanned: HashSet<procedural::SubroutineId>,
 }
 
 /// Classify waits in called bodies before binding any of the caller's
@@ -71,7 +72,7 @@ pub(super) fn analyze(
                             .iter()
                             .any(|i| i.name() == name) =>
                 {
-                    features.framed |= context.host_functions.contains(name.as_str())
+                    features.framed |= context.host_function(name)
                         || args
                             .iter()
                             .flatten()
@@ -80,12 +81,15 @@ pub(super) fn analyze(
                 Stmt::Call { name, .. } => {
                     features.framed = true;
                     complete = (|| {
-                        let task = context.task(name)?;
+                        let (id, task) = context.declaration(name)?;
+                        if !features.scanned.insert(id) {
+                            return Some(());
+                        }
                         *remaining =
                             remaining.checked_sub(task.body.len() + task.params.len() + 1)?;
                         analyze(
                             context,
-                            &task_body(task, None)?,
+                            task_body(task, None).as_deref().unwrap_or(&task.body),
                             depth + 1,
                             remaining,
                             features,
@@ -117,20 +121,63 @@ pub(super) fn analyze(
     Some(())
 }
 
+pub(super) fn private(context: &Context<'_>) -> bool {
+    context.expanding.is_empty()
+        && context.active_tasks.last().is_some_and(|id| {
+            !context.recursive_calls.contains(id) && !context.shared_locals.contains(id)
+        })
+}
+
+fn local_index(frame: &mut celox_frontend_core::direct::Frame, id: usize, name: &str) -> usize {
+    frame
+        .locals
+        .iter()
+        .position(|(i, _)| *i == id)
+        .unwrap_or_else(|| {
+            frame.locals.push((id, name.to_owned()));
+            frame.locals.len() - 1
+        })
+}
+
 pub(super) fn open_local(context: &Context<'_>, process: &mut Process, name: &str) -> Option<()> {
     if let Some(frame) = &mut process.frame {
-        let id = context.lookup(name)?;
-        let slot = frame
-            .locals
-            .iter()
-            .position(|(i, _)| *i == id)
-            .unwrap_or_else(|| {
-                frame.locals.push((id, name.to_owned()));
-                frame.locals.len() - 1
-            });
+        let slot = local_index(frame, context.lookup(name)?, name);
         process.actions.push(Action::Local(slot));
     }
     Some(())
+}
+
+/// A module variable can be named directly by the callee. A reference to
+/// an automatic local must follow this invocation's cell, even when the
+/// callee opens its own instance of the same declaration.
+fn borrow_locals(
+    context: &Context<'_>,
+    process: &mut Process,
+    refs: &mut HashMap<String, String>,
+) -> Option<Vec<celox_design::CallReference>> {
+    let frame = process.frame.as_mut()?;
+    let mut locals = Vec::new();
+    for (name, actual) in refs.iter() {
+        let id = context.lookup(actual)?;
+        if let Some(index) = frame.locals.iter().position(|(v, _)| *v == id) {
+            locals.push((context.lookup(name)?, index, name.clone()));
+        }
+    }
+    locals.sort_unstable_by_key(|(id, _, _)| *id);
+    let mut bindings = Vec::with_capacity(locals.len());
+    let mut borrowed = HashMap::<usize, String>::default();
+    for (id, actual, name) in locals {
+        if let Some(first) = borrowed.get(&actual) {
+            // More than one formal can denote the same cell.
+            refs.insert(name, first.clone());
+        } else {
+            let formal = local_index(frame, id, &name);
+            refs.remove(&name);
+            borrowed.insert(actual, name);
+            bindings.push(celox_design::CallReference { actual, formal });
+        }
+    }
+    Some(bindings)
 }
 
 fn descending_function(
@@ -170,31 +217,24 @@ pub(super) fn call(
     name: &str,
     args: &[Option<SourceExpr>],
     order: &[usize],
-) -> Option<()> {
+) -> Option<Option<SourceExpr>> {
     let (declaration, task) = context.declaration(name)?;
     if !task.result_leaves.is_empty() {
         return None;
     }
     // Calls reached through a detached function body can enter a task
     // outside the initial statement tree analyzed by analyze().
-    if context.active_tasks.len() >= procedural::MAX_CALL_DEPTH
-        || context.active_tasks.contains(&task.name.as_str())
-    {
+    if context.active_tasks.len() >= procedural::MAX_CALL_DEPTH {
         return None;
     }
-    context.active_tasks.push(&task.name);
+    context.active_tasks.push(declaration);
     // Retain the receiver before a default can execute another method
     // or change the array index used to select this object.
     let mut saved;
-    let args = if task.class_member
-        && task
-            .params
-            .iter()
-            .enumerate()
-            .any(|(i, p)| p.default.is_some() && args.get(i).is_none_or(Option::is_none))
-    {
+    let args = if task.defaults_read_object(args) {
         saved = args.to_vec();
         let owner = saved.first_mut()?.as_mut()?;
+        requests::stage(plan, context, process, owner)?;
         let value = context.expr(owner, Some(32))?;
         let (cell, read) = host::cell(
             plan,
@@ -209,8 +249,85 @@ pub(super) fn call(
     } else {
         args
     };
-    let args = context.bind_arguments(task, args, order)?;
-    let refs = args.refs;
+    let mut stores = Vec::new();
+    let mut save = |ctx: &mut Context<'_>, name: &str| {
+        let source = SourceExpr::Ident(name.to_owned());
+        let formal = ctx.lookup(name)?;
+        let value = ctx.expr(&source, None)?;
+        let kind = plan.variables[formal].value_kind;
+        let (cell, read) = host::cell(plan, process, "returned", &value, kind)?;
+        let id = cell.id;
+        let precision = ctx.precision(&source);
+        plan.variables[id].metadata.is_4state = plan.variables[formal].is_4state;
+        stores.push(Action::Assign(id, value));
+        ctx.temporary(plan, read, precision)
+    };
+    let result = if let Some(name) = task.return_var.as_ref() {
+        Some(save(context, name)?)
+    } else {
+        None
+    };
+    let mut args = context.bind_outputs(task, args, order, save)?;
+    let mut refs = args.refs;
+    let shared = process.frame.is_some()
+        && args.captures.is_empty()
+        && (!context.timed_calls.contains(&declaration)
+            || context.recursive_calls.contains(&declaration));
+    let mut places = refs
+        .iter()
+        .map(|(formal, actual)| Some((context.lookup(formal)?, context.lookup(actual)?)))
+        .collect::<Option<Vec<_>>>()?;
+    places.sort_unstable();
+    let key = (declaration, places);
+    let borrowed = if shared {
+        borrow_locals(context, process, &mut refs)?
+    } else {
+        Vec::new()
+    };
+    // Inputs belong to the caller until the call begins. A later actual
+    // may enter this very call site before we consume an earlier value.
+    if shared && (context.recursive_calls.contains(&declaration) || !borrowed.is_empty()) {
+        for input in &mut args.inputs {
+            let (name, value) = match input {
+                Stmt::Local {
+                    name,
+                    init: Some(v),
+                }
+                | Stmt::Assign {
+                    lhs: LValue::Ident(name),
+                    rhs: v,
+                    ..
+                } => (name, v),
+                _ => continue,
+            };
+            if matches!(value, SourceExpr::Literal(_)) {
+                continue;
+            }
+            let id = context.lookup(name)?;
+            let formal = context.expr(&SourceExpr::Ident(name.clone()), None)?;
+            let kind = plan.variables[id].value_kind;
+            let precision = context.precision(&SourceExpr::Ident(name.clone()));
+            let (saved, read) = control::operand(plan, context, process, &formal, kind)?;
+            plan.variables[saved].metadata.is_4state = plan.variables[id].is_4state;
+            let temp = context.temporary(plan, read, precision)?;
+            let SourceExpr::Ident(slot) = temp.clone() else {
+                return None;
+            };
+            let stage = Stmt::Assign {
+                lhs: LValue::Ident(slot),
+                rhs: std::mem::replace(value, temp),
+                nonblocking: false,
+            };
+            block(plan, context, &[stage], process, &mut Scope::default())?;
+        }
+    }
+    let return_pc = if shared {
+        process.actions.push(Action::EnterCall(borrowed));
+        process.actions.push(Action::Jump(0));
+        Some(process.actions.len() - 1)
+    } else {
+        None
+    };
     let mut scope = Scope::default();
     let mut aliases = Vec::new();
     let mut start = 0;
@@ -220,6 +337,22 @@ pub(super) fn call(
         aliases.push(capture_alias(plan, context, process, formal, actual)?);
     }
     block(plan, context, &args.inputs[start..], process, &mut scope)?;
+    if shared {
+        if let Some(body) = context.host_units.get(&key) {
+            process.actions.push(Action::Jump(body.entry));
+            return finish_call(
+                plan,
+                context,
+                process,
+                &args.outputs,
+                scope,
+                (return_pc, stores, result),
+            );
+        }
+        let entry = process.actions.len();
+
+        context.host_units.insert(key, CallBody { entry });
+    }
     // Some automatic cells, such as the saved RHS of a delayed
     // assignment, have no explicit local declaration in the statement tree.
     let mut declared: HashSet<&str> = task.params.iter().map(|p| p.name.as_str()).collect();
@@ -235,7 +368,7 @@ pub(super) fn call(
             open_local(context, process, name)?;
         }
     }
-    let tail = task_body(task, None)?;
+    let tail = task_body(task, None).unwrap_or(std::borrow::Cow::Borrowed(&task.body));
     let mut body = if matches!(tail, std::borrow::Cow::Owned(_))
         && task.automatic
         && task.body.iter().any(|s| {
@@ -317,9 +450,37 @@ pub(super) fn call(
     for i in scope.returns.take()? {
         process.actions[i] = Action::Jump(copy_out);
     }
-    block(plan, context, &args.outputs, process, &mut scope)?;
+    if shared {
+        process.actions.push(Action::ReturnCall);
+    }
+    finish_call(
+        plan,
+        context,
+        process,
+        &args.outputs,
+        scope,
+        (return_pc, stores, result),
+    )
+}
+
+fn finish_call(
+    plan: &mut Plan,
+    context: &mut Context<'_>,
+    process: &mut Process,
+    outputs: &[Stmt],
+    mut scope: Scope,
+    (return_pc, stores, result): (Option<usize>, Vec<Action>, Option<SourceExpr>),
+) -> Option<Option<SourceExpr>> {
+    if let Some(pc) = return_pc {
+        process.actions[pc] = Action::Jump(process.actions.len());
+    }
+    process.actions.extend(stores);
+    if return_pc.is_some() {
+        process.actions.push(Action::LeaveCall);
+    }
+    block(plan, context, outputs, process, &mut scope)?;
     context.active_tasks.pop();
-    Some(())
+    Some(result)
 }
 
 // Freeze the address, leaving the value live. The frame owns each
