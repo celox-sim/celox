@@ -1731,6 +1731,38 @@ mod tests {
         let cases = [
             (
                 r#"
+                task automatic add(int depth, ref int x, ref int y);
+                    if (!depth) begin #10; x += 2; y += 5; end
+                    else add(depth-1, y, x);
+                endtask
+                task automatic start();
+                    int a=1, b=1;
+                    add(3, a, b);
+                    ans = a*10+b;
+                endtask
+                initial start();
+            "#,
+                63,
+            ),
+            (
+                r#"
+                task automatic rec(int n, ref int x);
+                    int part=0;
+                    if (!n) begin #10; x+=5; end
+                    else begin
+                        fork
+                            begin #6; part=12; end
+                            rec(n-1, part);
+                        join
+                        x+=part;
+                    end
+                endtask
+                initial rec(2,ans);
+            "#,
+                29,
+            ),
+            (
+                r#"
                 int a[2], i = 0;
                 function automatic int bump(); i++; return 2-i; endfunction
                 task automatic update(input int n, ref int x);

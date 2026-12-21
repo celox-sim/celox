@@ -118,10 +118,10 @@ pub(in crate::lowering) struct ImplicitSensitivity {
 impl ProcModule<'_> {
     fn watches_elements(&self, id: SourceVarId) -> bool {
         let declaration = self
-            .activation_copies
+            .activation_bindings
             .iter()
             .rev()
-            .find_map(|(_, original, copy)| (*copy == id).then_some(*original))
+            .find_map(|(_, original, copy)| (*copy == Some(id)).then_some(*original))
             .unwrap_or(id);
         self.queue_events.contains(&declaration)
     }

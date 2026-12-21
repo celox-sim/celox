@@ -333,8 +333,7 @@ impl ProcModule<'_> {
             sv::ir::ChangeKey::Box(id) => self
                 .box_changes
                 .iter()
-                .copied()
-                .find(|counter| counter.0 == id),
+                .find_map(|&(_, counter)| (counter.0 == id).then_some(counter)),
         }
     }
 }
