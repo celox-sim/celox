@@ -605,6 +605,12 @@ impl<B: SimBackend> SimulationState<B> {
                 Some(ProcessStatus::DeferActive) => {
                     *returns += 1;
                     self.charge(*returns, Some(process))?;
+                    // An independent intra-assignment control has no user
+                    // code after its comparison. Rearm it before the next
+                    // store, even if the control counts repeated events.
+                    if self.process_state.nba_observers.contains(&process) {
+                        return Ok(Continuation::Run);
+                    }
                     self.process_state.deferred_ready.insert(process);
                     return Ok(Continuation::Suspend);
                 }
