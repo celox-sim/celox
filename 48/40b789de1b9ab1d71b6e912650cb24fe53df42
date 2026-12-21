@@ -1,0 +1,1 @@
+Address the #6790 review by removing every interrupted semaphore waiter before redistributing available keys. Add coverage for an unclaimed key and a surviving waiter.
