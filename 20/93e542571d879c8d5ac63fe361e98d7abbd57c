@@ -1,0 +1,1 @@
+Bind hoisted named-block initializers in their generate iteration, including local signals and functions.
