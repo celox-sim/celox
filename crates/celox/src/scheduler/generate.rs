@@ -24,6 +24,10 @@ struct Slot<'a> {
     /// The bit of each kernel in the ready mask.
     ordinals: &'a [usize],
     checks: &'a [WaitCheck<'a>],
+    /// Process and local site of each generated comparison that has to
+    /// run before the next write, even in the same kernel activation.
+    samples: &'a [(usize, usize)],
+    publishers: &'a [usize],
     /// The kernels that suspend for the Observed region, for the Reactive
     /// region, and for another Active pass.
     observed: &'a [usize],
@@ -246,6 +250,21 @@ impl Plan<'_> {
                 .map(|(index, _)| index)
                 .collect::<Vec<_>>()
         };
+        let mut samples = Vec::new();
+        if schema.wait_sites.iter().any(|s| s.sampled) {
+            let mut next = vec![0; self.kernels.len()];
+            for site in &schema.wait_sites {
+                if site.sampled && self.kernels[site.process].is_some() {
+                    samples.push((site.process, next[site.process]));
+                }
+                next[site.process] += 1;
+            }
+        }
+        let publishers = if samples.is_empty() {
+            Vec::new()
+        } else {
+            status_kernels(ProcessStatus::PublishOutput)
+        };
         let observed = status_kernels(ProcessStatus::AssertionObserved);
         let reactive = status_kernels(ProcessStatus::AssertionReactive);
         let deferred = status_kernels(ProcessStatus::DeferActive);
@@ -270,6 +289,8 @@ impl Plan<'_> {
             delays: &delays,
             ordinals: &ordinals,
             checks: &checks,
+            samples: &samples,
+            publishers: &publishers,
             observed: &observed,
             reactive: &reactive,
             deferred: &deferred,
