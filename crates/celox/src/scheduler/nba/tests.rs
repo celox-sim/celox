@@ -2,6 +2,50 @@ use crate::ir::SIRInstruction;
 use crate::{KernelSchedule, SchedulerMode, Simulation};
 
 #[test]
+fn queued_updates_sample_derived_waits_in_the_native_scheduler() {
+    // The two NBAs have the original value after either queue drains.
+    // An intermediate pulse must reach the continuous assignment and
+    // its gated event control before the second publication.
+    let source = r#"`timescale 1ns/1ns
+        module Top(output int count);
+            bit a;
+            bit enable = 1;
+            wire [1:0] bus;
+            assign bus = {1'b0, a};
+            initial repeat (3) begin
+                @(posedge bus[0] iff enable);
+                count++;
+            end
+            initial begin
+                #5; a <= 1; a <= 0;
+                #5; a <= #1 1; a <= #1 0;
+                #5; a <= 1; a <= 0;
+            end
+        endmodule"#;
+    for four in [false, true] {
+        let mut sim = Simulation::from_sv_sources(
+            vec![(source, std::path::Path::new("nba-derived.sv"))],
+            "Top",
+        )
+        .four_state(four)
+        .scheduler_mode(SchedulerMode::DifferentialRuns)
+        .build_scheduler_test()
+        .unwrap();
+        sim.run_until(16).unwrap();
+        let stats = sim.scheduler_stats();
+        assert!(
+            stats.checked_steps > 0 && stats.compiled_slots > 0,
+            "{stats:?}"
+        );
+        assert!(
+            stats.kernels.iter().all(|k| *k == KernelSchedule::Compiled),
+            "{stats:?}"
+        );
+        assert_eq!(sim.get(sim.signal("count")), 3u8.into());
+    }
+}
+
+#[test]
 fn queued_nbas_reuse_native_storage_without_host_scheduling() {
     for body in [
         "repeat (130) begin q <= q + 1; q <= q + 3; end",

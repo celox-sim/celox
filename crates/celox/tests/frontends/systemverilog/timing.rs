@@ -737,7 +737,7 @@ fn always_star_timed_task_calls_miss_changes_while_suspended() {
 #[test]
 fn nonblocking_sites_stage_only_unobserved_targets_with_one_writer() {
     let source = r#"
-        module Top(output logic [7:0] q, output bit seen_wait, seen_comb);
+        module Top(output logic [7:0] q, output bit seen_wait, seen_comb, e_at_resume);
             timeunit 1ps / 1ps;
             logic [7:0] stim = 8'd0, blocking = 8'd0, r = 8'd0;
             logic a = 1'b0, b = 1'b0, d = 1'b0, e = 1'b0, s = 1'b0, en = 1'b1, clk = 1'b0;
@@ -749,7 +749,7 @@ fn nonblocking_sites_stage_only_unobserved_targets_with_one_writer() {
             initial begin #2; a <= 1'b1; b <= 1'b1; d <= 1'b1; e <= 1'b1; end
             initial begin #10; b <= 1'b1; e <= 1'b1; end
             initial begin wait (a && !b); seen_wait = 1'b1; end
-            initial begin @(posedge c); seen_comb = 1'b1; end
+            initial begin @(posedge c); seen_comb = 1'b1; e_at_resume = e; end
             initial forever @(posedge clk) s <= ~s;
             initial forever @(posedge (s & en)) hits = hits + 8'd1;
             initial begin #1; blocking <= 8'd1; #1 blocking = 8'd2; end
@@ -778,9 +778,10 @@ fn nonblocking_sites_stage_only_unobserved_targets_with_one_writer() {
     staged.sort_unstable();
     assert_eq!(staged, ["stim"]);
 
-    // The observed sites keep the ordered queue, and behave as before any
-    // site could stage: Celox evaluates the waits after the region's
-    // updates, so neither sees `a && !b` or `c` hold between two of them.
+    // Celox samples edges after each ordered update (4.5, 4.6, 9.4.2).
+    // Raising d produces an edge on c before e rises. The awakened
+    // process runs after the batch and sees e high. A level-sensitive
+    // wait rechecks its condition then, when b is already high.
     let mut sim = celox::Simulation::from_sv_sources(
         vec![(source, std::path::Path::new("staged_sites.sv"))],
         "Top",
@@ -789,7 +790,8 @@ fn nonblocking_sites_stage_only_unobserved_targets_with_one_writer() {
     .unwrap();
     sim.run_until(26).unwrap();
     assert_eq!(sim.get(sim.signal("seen_wait")), 0u8.into());
-    assert_eq!(sim.get(sim.signal("seen_comb")), 0u8.into());
+    assert_eq!(sim.get(sim.signal("seen_comb")), 1u8.into());
+    assert_eq!(sim.get(sim.signal("e_at_resume")), 1u8.into());
     assert_eq!(sim.get(sim.signal("q")), 0u8.into());
     assert_eq!(sim.get(sim.signal("stim")), 9u8.into());
     assert_eq!(sim.get(sim.signal("r")), 6u8.into());

@@ -177,6 +177,7 @@ impl Ff<'_, '_> {
         if self.kernel.is_none() {
             let index = self.m.function_sites.wait.len() as u32;
             self.m.function_sites.wait.push(WaitSite {
+                sampled: false,
                 named,
                 process: 0,
                 terms,
@@ -186,6 +187,7 @@ impl Ff<'_, '_> {
         }
         let index = self.sites.wait.len() as u32;
         self.sites.wait.push(WaitSite {
+            sampled: false,
             named,
             process: self.sites.process,
             terms,

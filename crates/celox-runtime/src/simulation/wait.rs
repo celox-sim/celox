@@ -70,6 +70,9 @@ impl<B: SimBackend> SimulationState<B> {
         if let Some(activation) = self.process_state.activations.get_mut(process) {
             activation.control.named_match = false;
         }
+        if terms.first().is_some_and(|t| t.sampled) {
+            self.sampled_waiters.insert(process);
+        }
         // A tracked writer will report every subsequent write, including
         // a return to the old value. A snapshot comparison can miss that
         // return when the waiter rearmed between scans.
@@ -106,17 +109,18 @@ impl<B: SimBackend> SimulationState<B> {
                 && CompactTerm::rearm(&mut c.terms, &state, &mut w.baselines, c.valid, changed)
             {
                 c.valid = true;
-                waiters.register(process, c.driven, |_| {});
+                waiters.register_site(process, c.driven, c.combinational, |_| {});
                 return Ok(());
             }
             c.valid = false;
         }
         let driven = terms.iter().any(|term| term.driven);
+        let combinational = terms.iter().any(|term| term.combinational);
         let gates = &self.model.wait_gates;
         let frame = &self.model.processes[process].frame;
         self.process_state
             .waiters
-            .register(process, driven, |waiter| {
+            .register_site(process, driven, combinational, |waiter| {
                 // Re-arming at the same site reuses the baselines' storage.
                 let reuse = waiter.site == site && waiter.baselines.len() == terms.len();
                 waiter.site = site;
@@ -951,6 +955,10 @@ pub struct Waiters {
     driven: Vec<bool>,
     count: usize,
     driven_count: usize,
+    /// Waiting processes whose inputs require a settle between NBA
+    /// writes. Local to this layout and rebuilt from the armed sites.
+    #[serde(skip)]
+    combinational: fxhash::FxHashSet<usize>,
 }
 
 impl Waiters {
@@ -965,6 +973,29 @@ impl Waiters {
     /// Whether no waiting process has a term on a driven signal.
     pub fn none_driven(&self) -> bool {
         self.driven_count == 0
+    }
+
+    pub(super) fn needs_nba_settle(&self) -> bool {
+        !self.combinational.is_empty()
+    }
+
+    pub(super) fn rebuild_observers(
+        &mut self,
+        processes: &[std::sync::Arc<ProcessRefs>],
+        sampled: &mut std::collections::BTreeSet<usize>,
+    ) {
+        sampled.clear();
+        let mut combinational = fxhash::FxHashSet::default();
+        for (id, waiter) in self.iter() {
+            let terms = &processes[id].wait_sites[waiter.site];
+            if terms.iter().any(|term| term.combinational) {
+                combinational.insert(id);
+            }
+            if terms.first().is_some_and(|term| term.sampled) {
+                sampled.insert(id);
+            }
+        }
+        self.combinational = combinational;
     }
 
     fn slot(&mut self, process: usize) -> &mut Waiter {
@@ -986,6 +1017,19 @@ impl Waiters {
         self.driven[process] = driven;
         self.count += 1;
         self.driven_count += usize::from(driven);
+    }
+
+    pub(super) fn register_site(
+        &mut self,
+        process: usize,
+        driven: bool,
+        combinational: bool,
+        fill: impl FnOnce(&mut Waiter),
+    ) {
+        self.register(process, driven, fill);
+        if combinational {
+            self.combinational.insert(process);
+        }
     }
 
     /// Process `process` waits as `waiter`.
@@ -1011,6 +1055,9 @@ impl Waiters {
     /// Process `process` no longer waits.
     pub fn remove(&mut self, process: usize) {
         if self.waiting.get(process).copied().unwrap_or(false) {
+            if !self.combinational.is_empty() {
+                self.combinational.remove(&process);
+            }
             self.waiting[process] = false;
             self.count -= 1;
             self.driven_count -= usize::from(self.driven[process]);
@@ -1092,6 +1139,8 @@ impl WaitScan {
             scan.compact.push(CompactSite {
                 valid: false,
                 driven: compact.iter().any(|term| term.driven),
+                combinational: !compact.is_empty()
+                    && process.wait_sites[0].iter().any(|t| t.combinational),
                 terms: compact,
             });
             for term in process

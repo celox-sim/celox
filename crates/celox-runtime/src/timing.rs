@@ -269,6 +269,8 @@ impl ProbeRefs {
 /// One term of a wait site.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TermRefs {
+    pub sampled: bool,
+    pub combinational: bool,
     pub named: bool,
     pub signal: SignalRef,
     pub kind: CounterKind,
