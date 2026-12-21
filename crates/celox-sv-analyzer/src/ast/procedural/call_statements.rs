@@ -1026,6 +1026,20 @@ impl BodyBuilder<'_, '_, '_> {
                     &self.dims,
                     None,
                 )?;
+                if matches!(task, SystemTask::Readmem(_) | SystemTask::Writemem(_))
+                    && matches!(index, 2 | 3)
+                    && expression_binding::real_value(&value, &self.dims)
+                {
+                    // The address inputs (21.4, 21.5) take integer values.
+                    // Round a real as for an assignment (10.8, 6.12.1).
+                    // Keep the full finite magnitude plus a sign bit so an
+                    // out-of-range value cannot wrap into the array.
+                    return Ok(SystemTaskArg::Expr(Expr::Resize {
+                        expr: Box::new(value),
+                        width: f64::MAX_EXP as usize + 1,
+                        signed: true,
+                    }));
+                }
                 let string_operand = match (task, index) {
                     (SystemTask::Timeformat, 2) => Some("suffix"),
                     (SystemTask::SdfAnnotate, 0) => Some("filename"),
