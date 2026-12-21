@@ -3666,6 +3666,35 @@ endmodule
 }
 
 #[test]
+fn forks_in_recursive_calls_share_the_callers_reference() {
+    let source = r#"
+        `timescale 1ns/1ns
+        module Top(output int result);
+            task automatic inner(input int n, ref int x, ref int y);
+                if (n > 0) inner(n - 1, y, x);
+                else begin
+                    x++;
+                    y *= 2;
+                    fork
+                        begin #10; x += 3; end
+                        begin #12; y *= 2; end
+                    join
+                end
+            endtask
+            initial begin
+                result = 1;
+                inner(2, result, result);
+            end
+        endmodule"#;
+    for four in [false, true] {
+        for backend in backends() {
+            let result = simulate(source, four, true, backend, 13, &["result"]).unwrap();
+            assert_eq!(result, [value(14)], "{backend} four={four}");
+        }
+    }
+}
+
+#[test]
 fn forked_children_write_the_callers_variables_through_ref() {
     // `owner` passes its automatics by `ref` to `spawn2`, directly and
     // through `pass_on`, whose fork's two children write them in turn: the
