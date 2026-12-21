@@ -258,9 +258,13 @@ impl Ff<'_, '_> {
         let mut boxes = Vec::new();
         for name in shared {
             let param = subroutine.params.iter().find(|param| param.name == *name);
-            if param.is_some_and(|param| param.direction.is_reference())
-                || subroutine.return_var.as_ref() == Some(name)
-            {
+            // Reference formals denote the caller's storage (13.5.2).
+            // When it belongs to another frame, forks_through_ref makes
+            // that caller share it. Keep each alias on the original cell.
+            if param.is_some_and(|param| param.direction.is_reference()) {
+                continue;
+            }
+            if subroutine.return_var.as_ref() == Some(name) {
                 return Err(unsupported(format!(
                     "fork sharing the output `{name}` of `{}`",
                     subroutine.name
