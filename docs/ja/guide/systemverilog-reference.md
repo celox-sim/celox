@@ -265,7 +265,6 @@ bind 指令を含むモジュールのインスタンスが設計に複数あっ
   - `$typename` <a id="type-names"></a>（20.6.1）: 一意な綴りを持たない型に対して処理系生成名を作らず拒否します。匿名 enum・構造体・union、soft/tagged union、unpacked 配列メンバを持つ unpacked 構造体、enum や符号付き typedef の packed 配列、整数でない値パラメータを持つクラス、`$typename(a + b)` のような名前やデータ型でない被演算子が該当します。20.6.1 に規則のない virtual interface 型は宣言どおり出力します（`virtual bus_if`、`virtual bus_if.mp`、`virtual bus_if#(8, 4)`）。
   - unpacked 配列パラメータはシミュレーション開始時から値を持ちます。定数式では、X/Z を含む場合も、packed 整数からなる1次元配列の要素を選択できます。要素が符号付き名前付き型の packed 配列の場合を除き、その packed 次元も選択できます。配列全体は定数式に使えません。
 - **プロセスとサブルーチン:**
-  - `always_comb`（[#453](https://github.com/celox-sim/celox/issues/453)）および `always_latch`（[#431](https://github.com/celox-sim/celox/issues/431)）内のノンブロッキング代入。ブロッキング代入を使ってください。
   - static 引数を持つ package および `$unit` の時間付き task。
   - 組み込み `process` クラスの構築・継承。関数からの自スレッド停止や `await()` 呼び出し。
   - ループ: 手続きループの展開は最大10,000回。実行時に回数が決まる組み合わせループは数え上げ `for` のみ。1モジュールあたりの loop-generate 展開総数が1,000,000回を超えた場合、および generate 中の再帰的定数関数展開は拒否します。
