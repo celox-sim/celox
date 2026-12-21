@@ -1,8 +1,9 @@
 # Introduction
 
-Celox is a simulator for [Veryl HDL](https://veryl-lang.org/) with type-safe
-TypeScript testbenches. Import a `.veryl` module, drive its inputs, advance its
-clocks, and assert its outputs with Vitest.
+Celox runs [Veryl](https://veryl-lang.org/) and
+[SystemVerilog](./systemverilog.md) designs. Use the [command line](./cocotb.md)
+for an existing HDL testbench, or import a `.veryl` module into Vitest to
+drive its inputs and check its outputs from TypeScript.
 
 ::: tip Try it in your browser
 The [Celox Playground](https://celox-sim.github.io/celox/playground/) runs Veryl
@@ -18,10 +19,20 @@ designs without installing a local toolchain.
 - Write VCD and FST waveforms for GTKWave, Surfer, and other viewers.
 - Override value parameters and include test-only Veryl sources.
 
-Celox compiles the design when the simulator is created. x86-64 and AArch64
-targets use the custom native backend by default; other native targets use the
-Cranelift JIT, and the Playground uses WebAssembly. Backend selection is normally
-automatic and does not change the TypeScript testbench API.
+## Run a testbench from source
+
+```sh
+celox run test/Top.sv --top Top --report
+```
+
+On x86-64 and AArch64, eligible single-threaded tests start on the direct
+interpreter. When a longer test switches to native code, the report
+shows when it took over. See [clock progress](../benchmarks/clock-progress.md)
+to compare time to the first clock, sustained throughput and memory use.
+
+The TypeScript API compiles the design when it creates a simulator.
+It selects the native backend on x86-64 and AArch64, or Cranelift on other
+supported native targets. The Playground runs WebAssembly.
 
 ## Choose a simulation style
 

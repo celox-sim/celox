@@ -3,40 +3,85 @@
 [![npm version](https://img.shields.io/npm/v/%40celox-sim%2Fcelox.svg)](https://www.npmjs.com/package/@celox-sim/celox)
 [![crates.io](https://img.shields.io/crates/v/celox.svg)](https://crates.io/crates/celox)
 
-**A compiler-based RTL simulator for [Veryl](https://veryl-lang.org/) and
-SystemVerilog.**
+**Run Veryl and SystemVerilog testbenches straight from source.**
+Celox starts eligible tests on an interpreter while it compiles native code
+in the background. A long test can switch to the native scheduler without
+restarting the simulation.
 
-Celox compiles elaborated Veryl and SystemVerilog designs into executable
-simulation kernels. Veryl designs are exposed through a type-safe TypeScript
-API; SystemVerilog (IEEE 1800-2023), including timed testbenches and designs
-mixing both languages, is available through the Rust API (see
-[SystemVerilog support](https://celox-sim.github.io/celox/guide/systemverilog)).
-It is both a practical way to test RTL with Vitest and an open testbed for
-exploring how RTL simulators should be structured.
-
+[Download Celox](https://github.com/celox-sim/celox/releases/latest) ·
 [Try the Playground](https://celox-sim.github.io/celox/playground/) ·
-[Read the guide](https://celox-sim.github.io/celox/guide/introduction) ·
-[Use the starter template](https://github.com/celox-sim/celox-template) ·
-[Browse the API](https://celox-sim.github.io/celox/api/)
+[Get started](https://celox-sim.github.io/celox/guide/getting-started) ·
+[TypeScript API](https://celox-sim.github.io/celox/api/)
 
-## Why Celox exists
+## From RTL to 30.8 million cycles
 
-Celox explores a simple question: what does a modern RTL simulator architecture
-look like when compilation, scheduling, state representation, code generation,
-and testbench integration are designed together?
+**Celox reached the first clock in 0.54 seconds and finished in 155.74 seconds**
+on the XuanTie E906 RISC-V core running 100 iterations of CoreMark.
+We started both tools from the same SystemVerilog sources and rebuilt the
+Verilator model for every run.
 
-The project makes those boundaries explicit:
+<picture>
+  <source media="(max-width: 700px)" srcset="docs/benchmarks/images/coremark-v0.17.0/long/e906-stacked.svg" />
+  <img src="docs/benchmarks/images/coremark-v0.17.0/long/e906.svg" alt="XuanTie E906 in two-state mode. Cumulative cycles from launch and from the first clock for Celox and Verilator" />
+</picture>
 
-- Veryl-specific analysis ends at a source-independent design representation.
-- Combinational dependencies and clock domains are scheduled before execution.
-- A backend-independent IR and state layout are shared by multiple code
-  generators.
-- Native and WebAssembly execution use the same runtime contract.
-- The testbench sees the same typed design API regardless of the execution
-  backend.
+*The plots time progress markers. We measured total time in separate
+runs with logging off.*
 
-This makes Celox useful as an architecture laboratory without reducing it to a
-compiler demo: the result can run real RTL tests, in Node.js or in a browser.
+| E906 · two-state | Celox 0.17.0 | Verilator 5.054 |
+| --- | ---: | ---: |
+| Time to first clock | 0.54 s | 15.06 s |
+| Total time from source | 155.74 s | 179.33 s |
+| Second-half throughput | 205,867 cycles/s | 186,184 cycles/s |
+| Peak RSS during simulation | 895 MiB | 24 MiB |
+
+Celox finished **13.2% sooner** and ran **10.6% more cycles per second**
+in the second half. Celox's process includes its compiler. Verilator's
+separate build peaked at 396 MiB for a single process.
+
+In a separate **four-state** comparison, Celox finished all 10 short
+workloads across five RTLMeter designs sooner than xezim 0.11.8.
+For example, E906 ran in 0.92 s with Celox and 1.96 s with xezim.
+
+These are medians from one Ryzen 7 9800X3D machine with all 16 logical
+CPUs available. Each tool ran four times per CoreMark measurement and
+eight times per short workload. Results depend on the design and host.
+
+[Explore the measurements](https://celox-sim.github.io/celox/benchmarks/clock-progress) ·
+[Raw data](benchmarks/clock-progress/v0.17.0) ·
+[Run the benchmark](scripts/bench-clock-progress.py)
+
+## Run a million clock cycles
+
+Save this SystemVerilog testbench as `counter.sv`.
+
+```systemverilog
+module Counter;
+  bit clk;
+  int unsigned cycles;
+  always #1 clk = !clk;
+  always @(posedge clk) begin
+    cycles++;
+    if (cycles == 1_000_000) begin
+      $display("Completed %0d cycles", cycles);
+      $finish;
+    end
+  end
+endmodule
+```
+
+```sh
+cargo install celox --locked
+celox run counter.sv --top Counter --unlimited --report
+```
+
+Look for `Completed 1000000 cycles` in the output. On x86-64 and AArch64,
+`CELOX_SCHEDULER_JIT` reports `status=Promoted` when the native scheduler
+takes over. The counter keeps its value across the switch. Short tests
+can finish on the direct interpreter.
+
+See the [CLI guide](https://celox-sim.github.io/celox/guide/cocotb)
+for Veryl testbenches, waveforms and execution options.
 
 ## What you can do today
 
@@ -118,16 +163,6 @@ names, signal values, and visible hierarchy are checked by TypeScript. See the
 [Getting Started guide](https://celox-sim.github.io/celox/guide/getting-started)
 for the required `Veryl.toml` and `tsconfig.json` setup.
 
-To run Veryl or SystemVerilog testbenches, or cocotb tests, from the command
-line, install the `celox` command:
-
-```bash
-cargo install celox
-celox run test/Top.veryl --top Top
-```
-
-See [Celox CLI and cocotb](https://celox-sim.github.io/celox/guide/cocotb).
-
 ## Two simulation styles
 
 `Simulator` gives a test direct control over events. It is a good fit for
@@ -155,39 +190,22 @@ sim.dispose();
 
 ## Architecture
 
+The direct interpreter and the native compiler start from the same
+elaboration. The interpreter can execute typed expressions and processes
+immediately. The compiler uses symbolic logic, dependency scheduling and
+Simulator IR (SIR) to generate code for the design and the scheduler.
+
 ```text
-Veryl / SystemVerilog source
-    │
-    ▼
-frontend analysis and hierarchy elaboration
-    │
-    ▼
-symbolic logic and dependency scheduling
-    │
-    ▼
-Simulator IR (SIR) and backend-independent optimization
-    │
-    ▼
-shared physical state layout
-    │
-    ├──► native x86-64
-    ├──► native AArch64
-    ├──► Cranelift JIT
-    └──► WebAssembly
-             │
-             ▼
-      event-driven runtime
-             │
-             ▼
-    Rust / Node.js / browser hosts
+Veryl or SystemVerilog
+  └─ Analysis and instance binding
+       ├─ Direct plan → interpreter → running testbench
+       └─ Symbolic logic → SIR → native code ↗
 ```
 
-The shared pipeline is deliberate. Scheduling and RTL semantics do not have to
-be reimplemented for every target, while backend implementations can still own
-their instruction selection, machine IR, register allocation, and code
-emission. The runtime separates next-state evaluation from commit when clock
-domains trigger together, then propagates combinational changes until the step
-settles.
+The two layouts can pack registers and arrays differently. Celox uses the
+same instance and declaration IDs to find live state in both. The compiler
+also tracks which register owns a storage location shared by several wires.
+This lets the scheduler resume without replaying initialization.
 
 For details, see the
 [architecture overview](https://celox-sim.github.io/celox/internals/architecture),
@@ -196,24 +214,15 @@ and [SIR reference](https://celox-sim.github.io/celox/internals/ir-reference).
 
 ## Project scope
 
-Celox is under active development. Its focus is design-level testing of RTL
-written in Veryl or SystemVerilog. For SystemVerilog, Celox follows
-IEEE Std 1800-2023: the
-[conformance and deviations page](https://celox-sim.github.io/celox/guide/systemverilog-reference)
-lists unsupported features (such as `bind`, checkers, clocking blocks,
-`specify` blocks, UDPs, and covergroup constructs beyond the supported
-subset), partially supported subsets,
-intentional deviations, and implementation-defined choices. Valid IEEE
-1800-2023 code not listed there is expected to follow the standard (and
-unimplemented constructs are rejected with an `Unsupported` diagnostic rather
-than silently mis-simulated); in strict mode (`--strict`), accepting unlisted
-non-IEEE 1800-2023 code is likewise a bug. Celox is not a gate-level
-timing simulator.
+Celox focuses on design-level RTL tests. For SystemVerilog, the
+[IEEE 1800-2023 conformance and deviations page](https://celox-sim.github.io/celox/guide/systemverilog-reference)
+lists supported subsets, known limits and implementation-defined choices.
+Report a discrepancy with a small reproducer and the output of `celox run --report`.
 
-The scope keeps the simulator small enough to make architectural changes,
-compare execution strategies, and test new compiler and runtime boundaries in
-a complete working system. Expect API changes while the design is still
-evolving.
+**Upgrading to 0.17.0** · Rebuild native images from source and create new
+checkpoints. The saved layout now includes suspended task calls and pending
+event controls. To resume an existing checkpoint, keep the Celox build
+and sources that created it.
 
 ## Documentation
 
@@ -247,11 +256,11 @@ The development environment includes cocotb and Verilator for native VPI
 integration tests and SystemVerilog benchmarks. Cargo runs through mbx to share
 compiler outputs and manage target directories.
 
-### Reusable Veryl language tests
+### Reusable language tests
 
-[`celox-test-suite`](crates/celox-test-suite/README.md) provides 648 language
-cases and a simulator adapter contract for other Veryl implementations, plus
-an optional Verilator verifier for checking the expectations independently.
+[`celox-test-suite`](crates/celox-test-suite/README.md) provides Veryl and
+SystemVerilog cases with reusable stimulus and assertions. Other simulators
+can use the same cases to check their results.
 
 ## License
 

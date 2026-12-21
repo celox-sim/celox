@@ -1,8 +1,10 @@
 # はじめに
 
-Celox は [Veryl HDL](https://veryl-lang.org/) 向けのシミュレータです。`.veryl`
-モジュールを TypeScript から型安全に import し、入力を操作してクロックを進め、
-Vitest で出力を検証できます。
+Celox は [Veryl](https://veryl-lang.org/) と
+[SystemVerilog](./systemverilog.md) の RTL をシミュレーションします。
+既存の HDL テストベンチは [CLI](./cocotb.md) から実行できます。
+Veryl のモジュールは Vitest に直接読み込んで、TypeScript から入力を操作し、
+出力を検証することもできます。
 
 ::: tip ブラウザで試す
 [Celox Playground](https://celox-sim.github.io/celox/playground/) では、ローカルに
@@ -18,10 +20,21 @@ Vitest で出力を検証できます。
 - GTKWave や Surfer で確認できる VCD・FST 波形を出力する。
 - 値パラメータを上書きし、テスト専用の Veryl ソースを読み込む。
 
-Celox はシミュレータ作成時に設計をコンパイルします。x86-64 と AArch64
-ターゲットでは独自のネイティブバックエンド、その他のネイティブターゲットでは
-Cranelift JIT、Playground では WebAssembly を使います。通常は自動選択され、
-TypeScript テストベンチ API は変わりません。
+## テストベンチをソースから実行する
+
+```sh
+celox run test/Top.sv --top Top --report
+```
+
+x86-64 と AArch64 では、対応するシングルスレッドのテストをインタプリタで
+直接実行します。長いテストでネイティブコードに切り替わると、
+レポートから切り替え時点を確認できます。
+[サイクル数の比較](../benchmarks/clock-progress.md) では、最初のクロックまでの時間、
+後半の実行速度、メモリ使用量を確認できます。
+
+TypeScript API はシミュレータの作成時に設計をコンパイルします。
+x86-64 と AArch64 では独自のネイティブバックエンド、それ以外の対応ターゲット
+では Cranelift を使います。Playground は WebAssembly で実行します。
 
 ## シミュレーション方法を選ぶ
 
