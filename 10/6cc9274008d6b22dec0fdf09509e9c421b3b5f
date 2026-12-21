@@ -1,1 +1,6 @@
-Make input and inout copy-in respect an active procedural assignment, including omitted defaults and early returns.
+Revision history for #6728:
+
+rev 2 (content) 2026-12-21 01:23 UTC — Make input and inout copy-in respect an active procedural assignment, including omitted defaults and early returns.
+rev 1 (initial) 2026-12-21 01:23 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6728,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"b4e94891be78e7e0e8423f295bc91a8439439128","timestamp_iso":"2026-12-21T01:23:33Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"b4e94891be78e7e0e8423f295bc91a8439439128","new_sha":"106cc9274008d6b22dec0fdf09509e9c421b3b5f","timestamp_iso":"2026-12-21T01:23:33Z","reason":"Make input and inout copy-in respect an active procedural assignment, including omitted defaults and early returns.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/b4e94891be78e7e0e8423f295bc91a8439439128...106cc9274008d6b22dec0fdf09509e9c421b3b5f"}]} -->
