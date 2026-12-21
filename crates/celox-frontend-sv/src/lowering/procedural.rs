@@ -269,17 +269,50 @@ pub(super) fn declarations(
         .map(|(i, sub)| (SubroutineId(i), sub))
 }
 
-/// Calls indexed by declaration order, including edges through defaults.
-pub(super) fn recursive_subroutines(calls: Vec<Vec<SubroutineId>>) -> HashSet<SubroutineId> {
+/// Recursive subroutines and timed tasks needing their own frame.
+/// The call graph includes edges through default arguments.
+pub(super) fn call_frames(
+    module: &sv::ir::Module,
+    calls: Vec<Vec<SubroutineId>>,
+    timed: &HashSet<SubroutineId>,
+) -> (HashSet<SubroutineId>, HashSet<SubroutineId>) {
     let graph = calls
         .into_iter()
         .map(|callees| callees.into_iter().map(|id| id.0).collect())
         .collect::<Vec<_>>();
-    super::recursion::recursive_components(&graph)
+    let recursive: HashSet<_> = super::recursion::recursive_components(&graph)
         .into_iter()
         .flatten()
         .map(SubroutineId)
-        .collect()
+        .collect();
+    // A timed function or recursive caller has a resumable body. Bind
+    // nested automatic tasks once instead of embedding every descendant
+    // at every call site in that body's persistent frame. The same
+    // declaration can also be reached directly from a process.
+    let mut pending: Vec<_> = timed
+        .iter()
+        .copied()
+        .filter(|id| recursive.contains(id) || !id.resolve(module).is_task)
+        .collect();
+    let mut framed = HashSet::default();
+    while let Some(parent) = pending.pop() {
+        if framed.insert(parent) {
+            pending.extend(
+                graph[parent.0]
+                    .iter()
+                    .copied()
+                    .map(SubroutineId)
+                    .filter(|id| timed.contains(id)),
+            );
+        }
+    }
+    // Bindings through a reference may need an invocation-specific
+    // capture. Keep these tasks with the caller that owns the address.
+    framed.retain(|&id| {
+        let sub = id.resolve(module);
+        sub.is_task && sub.automatic && !sub.params.iter().any(|p| p.direction.is_reference())
+    });
+    (recursive, framed)
 }
 
 /// The subroutines of a module by name. A lookup that misses one the module

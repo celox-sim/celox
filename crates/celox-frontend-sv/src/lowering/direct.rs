@@ -828,6 +828,7 @@ pub(super) fn lower_with<'a>(
         recursive_calls: HashSet::default(),
         shared_locals: HashSet::default(),
         timed_calls: HashSet::default(),
+        framed_tasks: HashSet::default(),
         module,
         variables: &mut declarations.variables,
         names: &mut declarations.name_to_id,
@@ -1320,6 +1321,7 @@ pub(super) struct Context<'a> {
     pub(super) recursive_calls: HashSet<procedural::SubroutineId>,
     pub(super) shared_locals: HashSet<procedural::SubroutineId>,
     pub(super) timed_calls: HashSet<procedural::SubroutineId>,
+    pub(super) framed_tasks: HashSet<procedural::SubroutineId>,
     pub(super) property_changes: HashMap<u32, Expr>,
     pub(super) module: &'a sv::ir::Module,
     // Resolve a call to the same declaration index used by the staged
