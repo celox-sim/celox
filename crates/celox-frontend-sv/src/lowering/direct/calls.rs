@@ -14,13 +14,13 @@ struct Effects {
     dependencies: Vec<Expr>,
 }
 
-/// An automatic function that only computes its copy-outs can settle
-/// alongside the surrounding assignments. A task, an observable actual,
-/// or a store outside the call frame still needs its own activation.
-pub(super) fn combinational_copy_out(
+/// Determine whether a void function can settle with its caller.
+/// Tasks and calls with observable arguments need their own activation.
+pub(super) fn combinational_call(
     module: &sv::ir::Module,
     name: &str,
     args: &[Option<SourceExpr>],
+    standalone: bool,
 ) -> bool {
     use ParamDirection::{Inout, Input, Output};
     let Some(sub) = module.subroutines().iter().find(|s| s.name == name) else {
@@ -31,10 +31,6 @@ pub(super) fn combinational_copy_out(
         || !sub.automatic
         || sub.return_var.is_some()
         || !sub.persistent_locals.is_empty()
-        || !sub
-            .params
-            .iter()
-            .any(|p| matches!(p.direction, Output | Inout))
         || sub.params.len() != args.len()
         || !sub.params.iter().zip(args).all(|(p, arg)| {
             matches!(p.direction, Input | Output | Inout)
@@ -54,9 +50,35 @@ pub(super) fn combinational_copy_out(
     }
     let mut writes = HashSet::default();
     procedural::written_names(&sub.body, &mut writes);
-    writes
+    if sub
+        .params
         .iter()
-        .all(|name| sub.automatic_locals.contains(name))
+        .any(|p| matches!(p.direction, Output | Inout))
+    {
+        // Only the copy-outs can be visible outside this call.
+        return writes
+            .iter()
+            .all(|name| sub.automatic_locals.contains(name));
+    }
+    // A standalone call that unconditionally drives each destination
+    // once is equivalent to the corresponding always_comb assignments.
+    // Queuing it for later can miss a pulse between two blocking writes.
+    // Exclude feedback through either a formal or a captured signal.
+    let written = |name: &str| writes.contains(name);
+    standalone
+        && !writes.is_empty()
+        && writes.len() == sub.body.len()
+        && !args.iter().flatten().any(|arg| arg.reads_any(&written))
+        && sub.body.iter().all(|stmt| {
+            matches!(stmt,
+                SourceStmt::Assign {
+                    lhs: sv::ir::LValue::Ident(name),
+                    rhs,
+                    nonblocking: false,
+                    ..
+                } if !sub.automatic_locals.contains(name) && !rhs.reads_any(&written)
+            )
+        })
 }
 
 #[derive(Default)]
