@@ -204,10 +204,9 @@ impl<'a> Context<'a> {
                 let [lhs] = parts.as_slice() else {
                     return None;
                 };
-                if let LValue::Select { msb, lsb, .. } = lhs {
-                    self.constant(msb)?;
-                    self.constant(lsb)?;
-                }
+                // Copy out at return, as for property outputs above (13.5).
+                // The assignment resolves a dynamic select in the caller,
+                // including an index the subroutine may have changed.
                 outputs.push(SourceStmt::Assign {
                     lhs: lhs.clone(),
                     rhs: value,
