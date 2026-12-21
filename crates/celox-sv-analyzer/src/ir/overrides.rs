@@ -26,6 +26,19 @@ pub struct ModuleClasses {
     pub instance_fields: Vec<(String, ObjectField)>,
 }
 
+/// The public methods reachable through a module's object handles, indexed
+/// by the declared class of the handle and the method's source name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModuleMethods(pub(crate) Arc<HashMap<String, HashMap<String, String>>>);
+
+impl ModuleMethods {
+    /// The implementing subroutine, or the dispatcher for a virtual method
+    /// (IEEE 1800-2023 8.20), as resolved in the declaring module.
+    pub fn target(&self, class: &str, method: &str) -> Option<&str> {
+        self.0.get(class)?.get(method).map(String::as_str)
+    }
+}
+
 /// An override of a virtual method by a class of a module, which the
 /// dispatchers of every scope call for the objects of the classes that run
 /// it.
@@ -737,6 +750,11 @@ impl Module {
     /// call (see `Module::export_overrides`).
     pub fn exported_overrides(&self) -> &[ExportedOverride] {
         &self.exported_overrides
+    }
+
+    /// Methods callable through a hierarchical name ending at a handle.
+    pub fn module_methods(&self) -> &ModuleMethods {
+        &self.module_methods
     }
 
     /// Add `overrides` to the dispatchers of the module that call them,

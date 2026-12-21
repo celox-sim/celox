@@ -748,7 +748,23 @@ fn schedule_sources_collecting(
         });
         let module = match discovery {
             Ok((declarations, ir)) => {
-                discovery_analyses.insert(module_id, ir);
+                // An unqualified reference to the enclosing module in a
+                // nested program need not produce a dotted-name diagnostic.
+                // Resolve those candidates after discovering the parents.
+                if ir
+                    .modules()
+                    .iter()
+                    .any(|m| m.name() == base.name && m.is_program())
+                    && base
+                        .parsed()
+                        .hierarchical_names(&base.name, &base.packages)
+                        .iter()
+                        .any(|path| path.len() == 1)
+                {
+                    hierarchical_modules.push(module_id);
+                } else {
+                    discovery_analyses.insert(module_id, ir);
+                }
                 declarations
             }
             // Elaborate the hierarchy below the module before resolving its

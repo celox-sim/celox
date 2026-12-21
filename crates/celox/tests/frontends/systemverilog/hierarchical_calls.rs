@@ -322,3 +322,92 @@ fn hierarchical_calls_cannot_bypass_a_task_disable() {
     );
     assert!(error.contains("task targeted by disable"), "{error}");
 }
+
+#[test]
+fn module_class_methods_use_the_receivers_variables_and_parameters() {
+    let source = r#"
+        module Child #(parameter int P=0);
+            class Counter;
+                int n;
+                function int next_value(input int delta);
+                    n += delta;
+                    return n + P;
+                endfunction
+                function int count_down(input int depth);
+                    if (depth == 0) return P + n;
+                    return 1 + count_down(depth - 1);
+                endfunction
+            endclass
+            Counter c = new;
+        endmodule
+        module Top;
+            Child #(10) a();
+            Child #(20) b();
+            initial begin
+                $display("%0d", a.c.next_value(1));
+                $display("%0d", b.c.next_value(2));
+                $display("%0d", a.c.next_value(3));
+                $display("%0d", b.c.count_down(3));
+            end
+        endmodule
+    "#;
+    for four_state in [false, true] {
+        assert_eq!(displays(source, four_state, 0), ["11", "22", "14", "25"]);
+    }
+}
+
+#[test]
+fn hierarchical_method_overrides_inherit_virtual_dispatch() {
+    let source = r#"
+        timeunit 1ps / 1ps;
+        module Child;
+            class Base;
+                virtual function int value(); return 1; endfunction
+            endclass
+            class Mid extends Base;
+                function int value(); return 2; endfunction
+                function int hidden(); return 20; endfunction
+            endclass
+            class Leaf extends Mid;
+                function int value(); return 3; endfunction
+                function int hidden(); return 30; endfunction
+            endclass
+            Mid m;
+            Leaf leaf;
+            initial begin
+                leaf = new;
+                m = leaf;
+            end
+        endmodule
+        module Top;
+            Child u();
+            initial #1 begin
+                $display("%0d", u.m.value());
+                $display("%0d", u.m.hidden());
+            end
+        endmodule
+    "#;
+    for four_state in [false, true] {
+        assert_eq!(displays(source, four_state, 1), ["3", "20"]);
+    }
+}
+
+#[test]
+fn hierarchical_methods_inherited_from_a_base_without_a_handle_are_kept() {
+    let source = r#"
+        module Child;
+            class Base;
+                function int inherited(); return 10; endfunction
+            endclass
+            class Derived extends Base; endclass
+            Derived d = new;
+        endmodule
+        module Top;
+            Child u();
+            initial $display("%0d", u.d.inherited());
+        endmodule
+    "#;
+    for four_state in [false, true] {
+        assert_eq!(displays(source, four_state, 0), ["10"]);
+    }
+}

@@ -579,12 +579,13 @@ impl ScopeElaboration<'_> {
         interface_scope_names.dedup();
         let interface_handles = virtual_interfaces::handles(session, self.imported, &self.ports);
         let home_handles = virtual_interfaces::home_handles(self.imported, &self.ports);
-        let module_classes = module_overrides::module_classes(
+        let (module_classes, module_methods) = module_overrides::module_classes(
             syntax_tree,
             session,
             &self.const_env,
             &self.name,
             &self.parameters,
+            &self.signals,
         );
         let mut signals = self.signals;
         if module_classes
@@ -603,6 +604,7 @@ impl ScopeElaboration<'_> {
             interface_handles,
             home_handles,
             module_classes,
+            module_methods,
             parameters: self.parameters,
             ports: self.ports,
             signals,

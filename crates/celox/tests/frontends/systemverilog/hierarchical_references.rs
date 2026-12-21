@@ -190,6 +190,48 @@ fn build_error(source: &str) -> String {
         .join(" ")
 }
 
+#[test]
+fn design_code_cannot_access_program_signals_or_call_program_code() {
+    for statement in [
+        "$display(p.value);",
+        "$root.Top.p.value = 42;",
+        "$display(p.connected);",
+        "$display(p.read_value());",
+    ] {
+        let source = format!(
+            "module Top;
+                program p;
+                    int value = 11;
+                    wire connected = 1;
+                    function int read_value(); return value; endfunction
+                endprogram
+                initial {statement}
+            endmodule"
+        );
+        let error = build_error(&source);
+        assert!(error.contains("outside a program"), "{statement}: {error}");
+    }
+}
+
+#[test]
+fn programs_can_read_other_programs_and_their_enclosing_design() {
+    let source = r#"
+        module Top;
+            int design_value = 7;
+            program source_program;
+                int value = 11;
+                localparam int P = 9;
+            endprogram
+            program observer;
+                initial $display("%0d %0d", source_program.value, design_value);
+            endprogram
+            initial $display("%0d", source_program.P);
+            if (0) initial $display(source_program.value);
+        endmodule
+    "#;
+    assert_eq!(displayed(source), ["9", "11 7"]);
+}
+
 // `$root` names the top instance from anywhere in the hierarchy (IEEE
 // 1800-2023 23.3.1), including as an edge event of a flip-flop.
 #[test]

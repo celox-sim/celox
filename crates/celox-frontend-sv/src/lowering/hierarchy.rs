@@ -29,12 +29,14 @@ use super::{
 /// instances and the signals names can denote.
 pub(super) struct ElaboratedModule {
     name: String,
+    is_program: bool,
     /// The interface instances and ports a virtual interface may denote.
     pub(super) interface_handles: Vec<sv::ir::InterfaceHandle>,
     /// See [`sv::ir::Module::home_handles`].
     pub(super) home_handles: Vec<sv::ir::InterfaceHandle>,
     /// Ports and signals, by local name, with their net kind.
     signals: Vec<(String, sv::ir::Type, bool)>,
+    module_methods: sv::ir::ModuleMethods,
     interface_scopes: HashSet<String>,
     instances: Vec<LoweredSvInstance>,
     constants: HashMap<String, i128>,
@@ -67,9 +69,11 @@ impl ElaboratedModule {
         propagate_force_signals(&mut instances, &key.force_signals);
         Ok(Self {
             name: source.name().to_string(),
+            is_program: source.is_program(),
             interface_handles: source.interface_handles().to_vec(),
             home_handles: source.home_handles().to_vec(),
             signals: signals(source),
+            module_methods: source.module_methods().clone(),
             interface_scopes: source.interface_scope_names().iter().cloned().collect(),
             instances,
             constants,
@@ -165,6 +169,9 @@ pub(super) struct HierarchicalCall {
     /// The specializations that declare the subroutine, from the different
     /// instances of the module, and its name in each.
     pub targets: Vec<(ModuleId, String)>,
+    /// The variable of the target module that holds the receiver of a
+    /// method call (IEEE 1800-2023 8.4).
+    receiver: Option<String>,
 }
 
 /// What a hierarchical name is followed to.
@@ -269,6 +276,30 @@ impl HierarchicalReference {
 }
 
 impl Found {
+    /// Program signals and subroutines may be referenced from another
+    /// program, but design code cannot read or write those signals or
+    /// call that code (24.3, 24.3.1). A parameter is a named constant.
+    fn check_program_access(
+        &self,
+        hierarchy: &Hierarchy<'_>,
+        caller: ModuleId,
+        components: &[String],
+    ) -> Result<(), sv::AnalyzerError> {
+        if self.constant.is_none()
+            && !hierarchy.elaborated[&caller].is_program
+            && self
+                .modules
+                .iter()
+                .any(|owner| hierarchy.elaborated[owner].is_program)
+        {
+            return Err(sv::AnalyzerError::Parse(format!(
+                "hierarchical access to `{}` from outside a program is illegal (IEEE 1800-2023 24.3)",
+                self.written(components)
+            )));
+        }
+        Ok(())
+    }
+
     /// The leading components of `components` that name the signal,
     /// without the index of an element of it that the last one selects.
     fn named(&self, components: &[String]) -> Vec<String> {
@@ -390,16 +421,27 @@ impl<'a> Hierarchy<'a> {
         let analyzed = &self.analyzed[&elaborated.name];
         if lookup == Lookup::Subroutine {
             // A function or task of the module's own scope (23.8).
-            let [name] = &components[at..] else {
-                return Ok(None);
+            let target = match &components[at..] {
+                [name]
+                    if analyzed
+                        .parsed()
+                        .subroutine_names(&analyzed.name, &analyzed.packages)
+                        .contains(name) =>
+                {
+                    name.clone()
+                }
+                [handle, method] => {
+                    let Some(target) = find_signal(elaborated, analyzed, handle)
+                        .filter(|(_, ty, _)| ty.unpacked_ranges().is_empty())
+                        .and_then(|(_, ty, _)| ty.class())
+                        .and_then(|class| elaborated.module_methods.target(class, method))
+                    else {
+                        return Ok(None);
+                    };
+                    target.to_owned()
+                }
+                _ => return Ok(None),
             };
-            if !analyzed
-                .parsed()
-                .subroutine_names(&analyzed.name, &analyzed.packages)
-                .contains(name)
-            {
-                return Ok(None);
-            }
             return Ok(Some(Found {
                 rooted: false,
                 levels: 0,
@@ -407,7 +449,7 @@ impl<'a> Hierarchy<'a> {
                 length: components.len(),
                 selects: false,
                 constant: None,
-                target: name.clone(),
+                target,
                 r#type: subroutine_placeholder_type(),
                 is_net: false,
                 modules: vec![module],
@@ -815,6 +857,29 @@ pub(super) fn resolve(
         .parsed()
         .hierarchical_names(&analyzed.name, &analyzed.packages)
     {
+        if let [name] = components.as_slice() {
+            // Nested programs see their enclosing module's declarations
+            // unless one of their own hides it (IEEE 1800-2023 24.3).
+            // Use the same per-instance storage as an upward reference.
+            let local = &hierarchy.elaborated[&module];
+            if !declares(local, name)
+                && !local.parameters.contains_key(name)
+                && let Some(parents) = hierarchy.parents.get(&module)
+                && let Some(&parent) = parents.first()
+                && hierarchy.elaborated[&parent]
+                    .signals
+                    .iter()
+                    .any(|(candidate, ..)| candidate == name)
+            {
+                let path = [hierarchy.authored_name(parent).to_owned(), name.clone()];
+                if let Ok(true) = resolve_name(hierarchy, module, &path, &mut references) {
+                    let reference = references.last_mut().unwrap();
+                    reference.signal.name = name.clone();
+                    reference.signal.paths.push(name.clone());
+                }
+            }
+            continue;
+        }
         // The scan also finds names in inactive generate branches. A name
         // the analysis uses reaches `resolve_name` again with its error.
         if !matches!(
@@ -1002,6 +1067,7 @@ pub(super) fn resolve_name(
     else {
         return Ok(false);
     };
+    found.check_program_access(hierarchy, module, components)?;
     let written = found.written(components);
     if references
         .iter()
@@ -1127,6 +1193,7 @@ pub(super) fn resolve_interface_name(
     else {
         return Ok(false);
     };
+    found.check_program_access(hierarchy, module, components)?;
     // The components that name the signal; the rest select in it.
     let named = found.named(components);
     let written = named.join(".");
@@ -1224,6 +1291,7 @@ pub(super) fn resolve_call(
     let Some((start, found)) = follow(hierarchy, module, components, Lookup::Subroutine)? else {
         return Ok(false);
     };
+    found.check_program_access(hierarchy, module, components)?;
     let written = components.join(".");
     if calls.iter().any(|call| call.written == written) {
         return Ok(false);
@@ -1232,6 +1300,8 @@ pub(super) fn resolve_call(
         written,
         start,
         path: found.path,
+        receiver: (components.last() != Some(&found.target))
+            .then(|| components[components.len() - 2].clone()),
         targets: found
             .modules
             .into_iter()
