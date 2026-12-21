@@ -1727,6 +1727,119 @@ mod tests {
     }
 
     #[test]
+    fn suspended_references_keep_their_original_objects_and_positions() {
+        let cases = [
+            (
+                r#"
+                int a[2], i = 0;
+                function automatic int bump(); i++; return 2-i; endfunction
+                task automatic update(input int n, ref int x);
+                    if (!n) begin #10; x=9; end
+                    else begin update(bump(),a[i]); x=7; end
+                endtask
+                initial begin
+                    update(bump(),a[i]);
+                    ans=10*a[0]+a[1];
+                end
+            "#,
+                79,
+            ),
+            (
+                r#"
+                class Item; int x; endclass
+                Item a = new, b = new, old;
+                task automatic update(int n, ref int x, ref int y);
+                    if (n == 0) begin #10; x = 3; y = 5; end
+                    else begin update(n - 1, y, x); x++; end
+                endtask
+                initial begin
+                    old = a;
+                    update(3, a.x, b.x);
+                    ans = 10 * old.x + b.x;
+                end
+                initial #4 a = new;
+            "#,
+                74u8,
+            ),
+            (
+                r#"
+                int a[3], i = 0;
+                task automatic update(int n, ref int x);
+                    if (n == 0) begin #10; x = 12; end
+                    else begin update(n - 1, x); x++; end
+                endtask
+                initial begin update(2, a[i]); ans = a[0]; end
+                initial #4 i = 1;
+            "#,
+                14,
+            ),
+            (
+                r#"
+                int a[3];
+                task automatic update(int n, ref int x);
+                    if (n == 0) begin #10; x = 12; end
+                    else begin update(n - 1, a[n - 1]); x++; end
+                endtask
+                initial begin
+                    update(2, a[2]);
+                    ans = a[0] + 10 * a[1] + 100 * a[2];
+                end
+            "#,
+                122,
+            ),
+            (
+                r#"
+                bit i = 1;
+                int a[8];
+                task automatic update(int n, ref int x);
+                    if (n == 0) begin #10; x = 12; end
+                    else begin update(n - 1, a[n + 4]); x++; end
+                endtask
+                initial begin
+                    update(1, a[i]);
+                    ans = a[1] + 10 * a[5];
+                end
+            "#,
+                121,
+            ),
+            (
+                r#"
+                int a[3], b[3];
+                task automatic update(int n, ref int x, ref int y);
+                    if (n == 0) begin #10; x = 3; y = 5; end
+                    else begin update(.y(x), .n(n - 1), .x(y)); x++; end
+                endtask
+                initial begin
+                    update(3, a[1], b[2]);
+                    ans = 10 * a[1] + b[2];
+                end
+            "#,
+                74,
+            ),
+        ];
+        for (body, expected) in cases {
+            let source =
+                format!("`timescale 1fs/1fs\nmodule Top(output int ans); {body} endmodule");
+            for four in [false, true] {
+                for promote in [false, true] {
+                    let mut sim = run(&source, four);
+                    sim.run_until(5).unwrap();
+                    if promote {
+                        compile(&mut sim);
+                        adopt(&mut sim);
+                    }
+                    sim.run_until(10).unwrap();
+                    assert_eq!(
+                        sim.get(sim.signal("ans")),
+                        expected.into(),
+                        "{source}, four={four}, promote={promote}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn recursive_ref_survives_a_mailbox_a_property_wait_and_a_timer() {
         let source = r#"
             `timescale 1fs/1fs

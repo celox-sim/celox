@@ -10,8 +10,32 @@ mod requests;
 mod scan;
 mod synchronization;
 mod tasks;
+
+/// Only the static part of a reference selects a body. The actual
+/// handle or position belongs to this invocation and can change on
+/// every trip around the call graph.
+#[derive(PartialEq, Eq, Hash)]
+enum ReferencePlace {
+    Variable(usize),
+    Property(sv::ir::ObjectField),
+    Element { array: usize, signed: bool },
+}
+
+#[derive(PartialEq, Eq, Hash)]
+pub(super) struct CallKey {
+    declaration: procedural::SubroutineId,
+    places: Vec<(usize, ReferencePlace)>,
+}
+
+#[derive(Clone, Copy)]
+struct ReferenceSlot {
+    formal: SourceVarId,
+    local: usize,
+}
+
 pub(super) struct CallBody {
     entry: usize,
+    references: Vec<ReferenceSlot>,
     omitted: Option<usize>,
 }
 

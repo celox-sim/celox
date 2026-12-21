@@ -10,6 +10,7 @@ use sv::ir::{CombProcessKind, Expr as SourceExpr, Stmt as SourceStmt};
 pub(super) mod access;
 mod arrays;
 mod calls;
+pub(super) use calls::Arguments;
 mod cases;
 mod containers;
 mod coverage;
@@ -1288,8 +1289,7 @@ pub(super) struct Context<'a> {
     pub(super) pending_forks: usize,
     pub(super) expanding: Vec<usize>,
     pub(super) fixed_row_indices: HashSet<usize>,
-    pub(super) host_units:
-        HashMap<(procedural::SubroutineId, Vec<(usize, usize)>), super::direct_process::CallBody>,
+    pub(super) host_units: HashMap<super::direct_process::CallKey, super::direct_process::CallBody>,
     pub(super) active_tasks: Vec<procedural::SubroutineId>,
     pub(super) disable_epochs: HashMap<u64, usize>,
     pub(super) host_functions: HashSet<procedural::SubroutineId>,
