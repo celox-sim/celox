@@ -2,7 +2,7 @@
 //! a select position run first, left to right, and the expression then reads
 //! their results; and the freezing of the positions of an lvalue.
 
-use super::locators::Traversal;
+use super::locators::{Queries, Traversal};
 use super::*;
 
 impl Ff<'_, '_> {

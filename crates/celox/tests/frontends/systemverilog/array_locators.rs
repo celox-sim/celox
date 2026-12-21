@@ -168,3 +168,31 @@ fn only_implicitly_discarded_locator_results_warn() {
     ));
     assert_eq!(warning.location.as_ref().unwrap().line, 4);
 }
+
+sv_backends! {
+    // A host request in a with expression must see the current item.
+    // The direct backend stages the statement only once per iteration.
+    fn direct_array_queries_run_the_request_for_each_item(sim) {
+        @setup { let source = r#"
+        module Top(output int selected, total, visits);
+          int q[$], r[$];
+          function automatic int project(int x);
+            visits++;
+            return x + $test$plusargs("EXTRA");
+          endfunction
+          initial begin
+            q = '{3, 6, 1};
+            r = q.find() with (project(item) > 4);
+            selected = r[0];
+            total = q.sum() with (project(item));
+          end
+        endmodule
+        "#; }
+        @build celox::Simulation::from_sv_sources(vec![(source, Path::new("host_array_query.sv"))], "Top");
+        sim.run_until(0).unwrap();
+        for (name, expected) in [("selected", 6u32), ("total", 10), ("visits", 6)] {
+            let signal = sim.signal(name);
+            assert_eq!(sim.get(signal), BigUint::from(expected), "{name}");
+        }
+    }
+}
