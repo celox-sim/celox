@@ -69,6 +69,7 @@ impl<B: SimBackend> SimulationState<B> {
         signal: SignalRef,
     ) -> Option<std::borrow::Cow<'_, crate::timing::Value>> {
         super::activation::activation_value(
+            None,
             &self.process_state.activations,
             &self.process_state.cells,
             &self.model.processes[index],

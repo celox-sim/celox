@@ -812,9 +812,16 @@ fn debug_assert_frame<B: SimBackend>(backend: &B, slots: &[SignalRef], image: &F
     }
 }
 
+/// Waits repeatedly sample a few operands in kernels with many locals.
+/// Resolve the position once per static kernel, including absent signals.
+/// An activation can be recycled or rebind a local to a different cell.
+#[derive(Default)]
+pub(super) struct WaitLocals(fxhash::FxHashMap<(usize, SignalRef), Option<usize>>);
+
 /// The value of `signal` in the frame of activation `process`: a cell of
 /// one of its locals, or one of its private slots, decoded.
 pub(super) fn activation_value<'a>(
+    cache: Option<&mut WaitLocals>,
     activations: &'a [Activation],
     cells: &'a [Value],
     refs: &crate::timing::ProcessRefs,
@@ -823,7 +830,15 @@ pub(super) fn activation_value<'a>(
 ) -> Option<std::borrow::Cow<'a, Value>> {
     let frame = refs.frame.as_ref()?;
     let activation = activations.get(process)?;
-    if let Some(index) = frame.locals.iter().position(|&slot| slot == signal) {
+    let locate = || frame.locals.iter().position(|&slot| slot == signal);
+    let position = match cache {
+        Some(cache) if !frame.locals.is_empty() => *cache
+            .0
+            .entry((activation.kernel, signal))
+            .or_insert_with(locate),
+        _ => locate(),
+    };
+    if let Some(index) = position {
         return activation
             .locals
             .get(index)?
