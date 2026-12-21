@@ -443,14 +443,14 @@ impl Ff<'_, '_> {
                             matches!(stmt, sv::ir::Stmt::DisableBlock(block) if block == id);
                     });
                 }
-                let epoch = if self.kernel.is_some() && disabled {
+                let epoch = if disabled && (self.kernel.is_some() || self.can_suspend_unit()) {
                     let epoch = self.m.disable_epoch(*id);
                     let (slot, snapshot) = self.m.temp("disable_snapshot", 64, false, false);
-                    self.sites.locations.disable(
-                        *id,
-                        self.m.id(&epoch).expect("an allocated epoch"),
-                        slot,
-                    );
+                    // All invocations share the generation. Only the snapshot
+                    // belongs to this frame and moves with a suspended call.
+                    let counter = self.m.id(&epoch).expect("an allocated epoch");
+                    self.stage(counter);
+                    self.sites.locations.disable(*id, counter, slot);
                     self.assign(
                         &sv::ir::LValue::Ident(snapshot.clone()),
                         &sv::ir::Expr::Ident(epoch.clone()),
