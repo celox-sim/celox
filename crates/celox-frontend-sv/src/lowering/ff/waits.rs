@@ -222,6 +222,51 @@ pub(in crate::lowering) fn collect_level_reads<'a>(
     expr_idents(expr, names);
     let mut pending = Vec::new();
     collect_call_names(expr, &mut pending);
+    collect_callee_reads(pending, names, subroutine);
+}
+
+/// Inputs of a combinational driver, including procedural calls, defaults
+/// and the selectors of a variable target.
+pub(in crate::lowering) fn driver_reads(
+    body: &[sv::ir::Stmt],
+    scan: &DriverScan<'_>,
+) -> HashSet<String> {
+    let mut names = HashSet::default();
+    let mut pending = Vec::new();
+    let mut selectors = HashSet::default();
+    let mut calls = Vec::new();
+    for stmt in body {
+        stmt.visit(
+            &mut |expr| {
+                expr_idents(expr, &mut names);
+                collect_call_names(expr, &mut pending);
+            },
+            &mut |lhs| {
+                if let sv::ir::LValue::Select {
+                    msb, lsb, window, ..
+                } = lhs
+                {
+                    const_idents(msb, &mut selectors);
+                    const_idents(lsb, &mut selectors);
+                    if let Some(at) = window.as_ref().and_then(|w| w.at.as_deref()) {
+                        const_idents(at, &mut selectors);
+                    }
+                }
+            },
+            &mut |name| calls.push(name.to_owned()),
+        );
+    }
+    names.extend(selectors);
+    pending.extend(calls);
+    collect_callee_reads(pending, &mut names, |name| scan.subroutine(name));
+    names
+}
+
+fn collect_callee_reads<'a>(
+    mut pending: Vec<String>,
+    names: &mut HashSet<String>,
+    subroutine: impl Fn(&str) -> Option<&'a sv::ir::Subroutine>,
+) {
     let mut visited = HashSet::default();
     while let Some(name) = pending.pop() {
         if !visited.insert(name.clone()) {

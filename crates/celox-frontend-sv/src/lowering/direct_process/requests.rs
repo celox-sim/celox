@@ -32,7 +32,10 @@ fn host(callee: &Callee) -> bool {
 
 // Inspect the expression forms that can stage a request without cloning
 // argument trees. Reads inside selects and lvalues are bound separately.
-fn any_call<'a>(expr: &'a SourceExpr, test: &mut impl FnMut(&'a Callee) -> bool) -> bool {
+pub(super) fn any_call<'a>(
+    expr: &'a SourceExpr,
+    test: &mut impl FnMut(&'a Callee) -> bool,
+) -> bool {
     match expr {
         SourceExpr::Call { callee, args, .. } => {
             test(callee) || args.iter().flatten().any(|arg| any_call(arg, test))

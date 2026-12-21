@@ -4542,6 +4542,154 @@ endmodule"#;
 }
 
 #[test]
+fn sampled_events_follow_level_drivers_refs_and_shared_property_counters() {
+    let level = r#"`timescale 1ns/1ns
+module Source(output bit pulse);
+    initial repeat (3) begin
+        #5; pulse = 1; pulse = 0;
+    end
+endmodule
+module Relay(input wire pulse, output bit sample);
+    always @(pulse) sample = pulse;
+endmodule
+module Watch(input wire sample, output int seen);
+    task automatic run(input bit mask);
+        repeat (3) begin
+            @(posedge (sample ^ mask));
+            seen++;
+        end
+    endtask
+    initial run(0);
+endmodule
+module Top(output int seen);
+    wire pulse, sample;
+    Source src(pulse);
+    Relay relay(pulse, sample);
+    Watch receiver(sample, seen);
+endmodule"#;
+    let reference = r#"`timescale 1ns/1ns
+module Source(output bit pulse);
+    initial repeat (3) begin
+        #5; pulse = 1; pulse = 0;
+    end
+endmodule
+module Watch(input var bit sample, output int seen);
+    task automatic run(ref bit watched, input bit mask);
+        repeat (3) begin
+            @(posedge (watched ^ mask));
+            seen++;
+        end
+    endtask
+    task automatic forward(ref bit src);
+        run(src, 0);
+    endtask
+    initial forward(sample);
+endmodule
+module Top(output int seen);
+    wire pulse;
+    Source src(pulse);
+    Watch receiver(pulse, seen);
+endmodule"#;
+    let property = r#"`timescale 1ns/1ns
+package p;
+    class C;
+        bit clk;
+    endclass
+    C c = new;
+endpackage
+module Source;
+    import p::*;
+    initial begin
+        #5; c.clk = 1; c.clk = 0; c.clk = 1;
+    end
+endmodule
+module Watch(output int seen);
+    import p::*;
+    initial begin
+        #1; seen <= repeat (2) @(posedge c.clk) 3;
+    end
+endmodule
+module Top(output int seen);
+    Source src();
+    Watch receiver(seen);
+endmodule"#;
+    let const_reference = reference.replace("ref bit", "const ref bit");
+    let wildcard = level.replace("@(pulse)", "@*");
+    let inverted = level.replace("sample = pulse;", "sample = !pulse;");
+    for (label, source) in [
+        ("level", level),
+        ("ref", reference),
+        ("const ref", const_reference.as_str()),
+        ("property", property),
+        ("wildcard", wildcard.as_str()),
+        ("inverted", inverted.as_str()),
+    ] {
+        for four in [false, true] {
+            for backend in backends() {
+                let result = simulate(source, four, false, backend, 20, &["seen"]).unwrap();
+                assert_eq!(result, [value(3)], "{label} {backend} four={four}");
+            }
+        }
+    }
+}
+
+#[test]
+fn sampled_events_follow_pulses_between_instances_and_virtual_interfaces() {
+    let source = r#"`timescale 1ns/1ns
+module Source(output bit pulse, output bit other);
+    initial repeat (3) begin
+        #5; other = 1; pulse = 1; pulse = 0; other = 0;
+    end
+endmodule
+module Watch(input wire sample, output int seen);
+    task automatic run(input bit mask);
+        repeat (3) begin
+            @(posedge (sample ^ mask));
+            seen++;
+        end
+    endtask
+    initial run(0);
+endmodule
+module Top(output int seen);
+    wire pulse, other;
+    wire forwarded;
+    assign forwarded = pulse;
+    Source src(.pulse(pulse), .other(other));
+    Watch receiver(.sample(forwarded), .seen(seen));
+endmodule"#;
+    let virtual_source = r#"`timescale 1ns/1ns
+interface V;
+    bit pulse;
+endinterface
+module Top(output int seen);
+    V v();
+    virtual V handle;
+    initial begin
+        handle = v;
+        #11; v.pulse = 1; v.pulse = 0;
+    end
+    task automatic observe(input int k, input bit mask);
+        if (k > 0)
+            observe(k - 1, mask);
+        else begin
+            @(posedge (handle.pulse ^ mask));
+            seen = $time;
+        end
+    endtask
+    int n = 2;
+    initial begin #1; observe(n, 0); end
+endmodule"#;
+    for (source, expected) in [(source, 3), (virtual_source, 11)] {
+        for four in [false, true] {
+            for backend in backends() {
+                let result = simulate(source, four, false, backend, 20, &["seen"]).unwrap();
+                assert_eq!(result, [value(expected)], "{backend} four={four}");
+            }
+        }
+    }
+}
+
+#[test]
 fn forked_event_probes_read_shared_scalars_and_local_masks() {
     let source = r#"`timescale 1ns/1ns
 module Top(output int rises, falls);
