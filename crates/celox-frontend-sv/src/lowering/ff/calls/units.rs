@@ -170,6 +170,7 @@ impl Ff<'_, '_> {
         // The dynamic parts of the places of the `ref` formals (see
         // [`Place`]), which the caller passes.
         let mut place_slots = Vec::new();
+        let mut addresses = Vec::new();
         let mut renames = Vec::new();
         let mut aliases = Vec::new();
         let mut referents = HashSet::default();
@@ -260,6 +261,13 @@ impl Ff<'_, '_> {
                     slots.push(self.slot_of(id));
                 }
             }
+            if record && matches!(place, Place::Property { .. } | Place::Element { .. }) {
+                let formal = self
+                    .m
+                    .id(&param.name)
+                    .ok_or_else(|| Reason::Other(format!("formal `{}`", param.name)))?;
+                addresses.extend(own.iter().map(|&index| (formal, slots[index].id)));
+            }
             place_slots.push(own);
         }
         // The defaults of the input formals are evaluated by the unit, static
@@ -330,7 +338,8 @@ impl Ff<'_, '_> {
             omitted,
         };
         let record = record && frame.resume.is_some();
-        let lowered = Ff::new(&mut *self.m, 0).lower_function_unit(subroutine, frame, record);
+        let lowered =
+            Ff::new(&mut *self.m, 0).lower_function_unit(subroutine, frame, record, addresses);
         let functions = self.m.out_of_line().expect("lowering out of line");
         functions.lowering -= 1;
         let (unit, size_patches, staging, calls) =
@@ -374,6 +383,7 @@ impl Ff<'_, '_> {
         subroutine: &sv::ir::Subroutine,
         frame: FrameContext,
         record: bool,
+        addresses: Vec<(SourceVarId, SourceVarId)>,
     ) -> Result<
         (
             ExecutionUnit<Addr>,
@@ -445,6 +455,11 @@ impl Ff<'_, '_> {
         self.call_stack.active_calls.push(subroutine.name.clone());
         if record {
             self.sites.locations = crate::lowering::staging::Locations::of(&body);
+            // These slots outlive the caller's argument evaluation.
+            // Match the same formal in each suspended direct frame.
+            for (formal, slot) in addresses {
+                self.sites.locations.reference(formal, slot);
+            }
             if let Some((mask, _)) = omitted {
                 let id = self.m.id(&mask).expect("allocated default argument mask");
                 self.sites.locations.omitted(id);
