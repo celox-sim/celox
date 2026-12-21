@@ -111,7 +111,7 @@ bind 指令を含むモジュールのインスタンスが設計に複数あっ
 | 構文 | 未対応 |
 | --- | --- |
 | **手続き的 `force` / `release`（10.6.2）— 配置と対象** | 関数・`final`・`always_comb`・`always_latch`・`always_ff` 内。連結。非定数境界の選択。unpacked 配列スライス。`string`・ハンドル・unpacked 構造体対象。トップモジュール入力ポート。ホスト `Simulator::force` でも強制される対象。他インスタンスが interface ポート越しに書く interface メンバ。複数エッジ駆動プロセスが書く unpacked 配列。代入内遅延 NBA が書く変数。同じ `always_comb`/`always_latch`/`always @*` が読み書きする対象やプロセス版 `always_comb` が全体代入する対象。変数を読む式を持つ force と重なる部分の force |
-| **手続き的 `force` / `release` — 右辺式** | 副作用のある式、サブルーチン呼び出し、定数引数 `$urandom`/`$urandom_range` 以外のシステム関数。手続きブロックローカルや automatic task 変数を参照する式 |
+| **手続き的 `force` / `release` — 右辺式** | 副作用のある式、入力引数だけを使う単一式以外の関数、数値変換と定数引数の `$urandom`/`$urandom_range` 以外のシステム関数。手続きブロックローカルや automatic task 変数を参照する式 |
 | **手続き的 `assign` / `deassign`（10.6.1）** | サブルーチン・`final`・`always_comb`・`always_latch`・`always_ff` 内。連結・`string`・ハンドル・unpacked・手続きブロックローカル対象。`always @*` も代入する対象。副作用・サブルーチン/システム関数呼び出し・手続きブロックローカル読み取りを含む右辺 |
 
 インスタンスの入力ポートへの `force` は接続先ネットではなくそのポートを強制し、`force` を行わない別モジュールからの階層書き込みは上書きされません。また `force` された unpacked 配列への実行時添字書き込みは、その要素の強制中ビットを保持します。
@@ -121,7 +121,7 @@ bind 指令を含むモジュールのインスタンスが設計に複数あっ
 | 形式 | 未対応 |
 | --- | --- |
 | **代入内タイミング（10.4.2）** | packed 整数とスカラの `real`、`shortreal`、`realtime`、`string` 変数以外の代入先。[イベント制御の制限](#timing-controls)も適用されます。 |
-| **継続代入遅延（`assign #d`、`wire #d w = expr`）**（[#444](https://github.com/celox-sim/celox/issues/444)） | 変数または負数の遅延。unpacked 集約型の代入先。動的選択先。非整数の代入先。サブルーチン呼び出しを含む右辺 |
+| **継続代入遅延（`assign #d`、`wire #d w = expr`）**（[#444](https://github.com/celox-sim/celox/issues/444)） | 変数または負数の遅延。unpacked 集約型の代入先。動的選択先。非整数の代入先。入力引数だけを使う単一式以外の関数を含む右辺 |
 | **独立ネット遅延（`wire #d w;`）** | インスタンスのポート接続内の遅延ネット。遅延付き `input` / `inout` ポート。unpacked または非整数の遅延ネット。動的選択先を持つドライバ |
 
 ### イベント制御と待ち {#timing-controls}

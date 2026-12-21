@@ -823,11 +823,34 @@ pub(super) fn lower(
     };
     for body in bodies {
         for stmt in body {
+            let mut invalid_call = false;
             stmt.walk(&mut |stmt| match stmt {
-                Stmt::Force { lhs, rhs, site } => note(lhs, varies(rhs, &module), site),
+                Stmt::Force { lhs, rhs, site } => {
+                    // Check the complete callee bodies here, including functions
+                    // declared after the force and omitted actual arguments.
+                    invalid_call |= inlining::effectful_except(rhs, |callee, args| {
+                        if matches!(
+                            callee,
+                            Callee::System(SystemFunction::Urandom | SystemFunction::UrandomRange)
+                        ) {
+                            return args.iter().flatten().all(|arg| {
+                                let mut reads = false;
+                                procedural_assigns::reads(arg, &mut |_| reads = true);
+                                !reads
+                            });
+                        }
+                        inlining::driver_call(callee, args, subroutines)
+                    });
+                    note(lhs, varies(rhs, &module), site);
+                }
                 Stmt::Release { lhs, site } => note(lhs, false, site),
                 _ => {}
             });
+            if invalid_call {
+                return Err(unsupported(
+                    "force of an expression that calls a subroutine or a system function with untracked effects",
+                ));
+            }
         }
     }
     // A target that other modules force through hierarchical names has its

@@ -207,12 +207,71 @@ pub(super) fn effectful_position(expr: &ConstExpr) -> bool {
 /// Whether evaluating `expr` calls anything that does not only read (see
 /// [`reads_only`]), also in the positions of a select.
 pub(super) fn effectful(expr: &Expr) -> bool {
+    effectful_except(expr, |_, _| false)
+}
+
+/// A driver can observe a function through its arguments if evaluating
+/// the function neither reads hidden state nor has visible side effects.
+pub(super) fn driver_call(
+    callee: &Callee,
+    args: &[Option<Expr>],
+    subroutines: &[Subroutine],
+) -> bool {
+    let Callee::Subroutine(name) = callee else {
+        return matches!(
+            callee,
+            Callee::System(SystemFunction::Rtoi | SystemFunction::Itor)
+        );
+    };
+    let Some(f) = subroutines.iter().find(|f| &f.name == name) else {
+        return false;
+    };
+    if f.is_task || !f.persistent_locals.is_empty() {
+        return false;
+    }
+    for (i, param) in f.params.iter().enumerate() {
+        if param.direction != crate::procedural::ParamDirection::Input {
+            return false;
+        }
+        if args.get(i).is_none_or(Option::is_none) {
+            let Some(default) = &param.default else {
+                return false;
+            };
+            let mut reads = false;
+            procedural_assigns::reads(default, &mut |_| reads = true);
+            if reads || effectful(default) {
+                return false;
+            }
+        }
+    }
+    let result = match f.body.as_slice() {
+        [Stmt::Return(Some(value))] => value,
+        [
+            Stmt::Assign {
+                lhs: LValue::Ident(target),
+                rhs,
+                nonblocking: false,
+            },
+        ] if Some(target) == f.return_var.as_ref() => rhs,
+        _ => return false,
+    };
+    let mut external = false;
+    procedural_assigns::reads(result, &mut |name| {
+        external |= !f.params.iter().any(|param| param.name == name);
+    });
+    !external && !effectful(result)
+}
+
+pub(super) fn effectful_except(
+    expr: &Expr,
+    allowed: impl Fn(&Callee, &[Option<Expr>]) -> bool,
+) -> bool {
     let constant = effectful_position;
     let mut pending = vec![expr];
     while let Some(expr) = pending.pop() {
         match expr {
             Expr::Call { callee, args, .. } => {
-                if !reads_only(callee) {
+                if !reads_only(callee) && !allowed(callee, args) {
                     return true;
                 }
                 pending.extend(args.iter().flatten());

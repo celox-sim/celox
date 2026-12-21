@@ -1518,7 +1518,7 @@ fn rejected_forces_name_their_reason() {
             "not of a numeric type",
         ),
         (
-            "logic v, a; function logic f(logic x); return x; endfunction \
+            "logic v, a, hidden; function logic f(logic x); return x ^ hidden; endfunction \
              initial force v = f(a);",
             "force of an expression that calls",
         ),
