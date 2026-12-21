@@ -1,1 +1,6 @@
-Bind hoisted named-block initializers in their generate iteration, including local signals and functions.
+Revision history for #6720:
+
+rev 2 (content) 2026-12-21 01:23 UTC — Bind hoisted named-block initializers in their generate iteration, including local signals and functions.
+rev 1 (initial) 2026-12-21 01:23 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6720,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"2093e542571d879c8d5ac63fe361e98d7abbd57c","timestamp_iso":"2026-12-21T01:23:33Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"2093e542571d879c8d5ac63fe361e98d7abbd57c","new_sha":"a48f1a2def1e1f83111784783175ad92e5e0b83f","timestamp_iso":"2026-12-21T01:23:33Z","reason":"Bind hoisted named-block initializers in their generate iteration, including local signals and functions.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/2093e542571d879c8d5ac63fe361e98d7abbd57c...a48f1a2def1e1f83111784783175ad92e5e0b83f"}]} -->
