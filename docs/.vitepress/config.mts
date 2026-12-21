@@ -3,7 +3,7 @@ import typedocSidebar from "../api/typedoc-sidebar.json";
 
 export default defineConfig({
   title: "Celox",
-  description: "JIT simulator for Veryl HDL",
+  description: "RTL simulation for Veryl and SystemVerilog with a tiered JIT",
   base: "/celox/",
 
   appearance: "dark",
@@ -26,6 +26,7 @@ export default defineConfig({
               { text: "アーキテクチャ", link: "/internals/architecture" },
               { text: "Aplite", link: "/ja/guide/aplite" },
               { text: "ベンチマーク", link: "/ja/benchmarks/" },
+              { text: "サイクル数の比較", link: "/ja/benchmarks/clock-progress" },
               { text: "検証結果", link: "/ja/verification/" },
             ],
           },
@@ -154,6 +155,7 @@ export default defineConfig({
           { text: "Architecture", link: "/internals/architecture" },
           { text: "Aplite", link: "/guide/aplite" },
           { text: "Benchmarks", link: "/benchmarks/" },
+          { text: "Clock progress", link: "/benchmarks/clock-progress" },
           { text: "Verification", link: "/verification/" },
         ],
       },

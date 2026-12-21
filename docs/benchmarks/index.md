@@ -1,8 +1,12 @@
 # Benchmarks
 
-Celox tracks compile time and simulation throughput against its own backends and
-Verilator. The dashboard is useful for trends; it is not a universal prediction
-for every RTL design.
+[Clock progress on XuanTie E906](./clock-progress.md) plots completed cycles
+against elapsed time. Compare Celox with Verilator in two-state mode and
+xezim in four-state mode. The same page reports first-clock latency,
+second-half throughput and peak memory use.
+
+The dashboard below tracks changes across revisions. Its RTLMeter tab uses
+a separate set of daily workloads and settings.
 
 For constrained random generation, see the [Aplite benchmarks](../guide/aplite#benchmarks).
 

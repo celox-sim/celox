@@ -122,8 +122,14 @@ SystemVerilog や Veryl の単独実行が続くと、CLI は設計とスケジ�
 `--report` で、実際にどのコードが動いたかを確認できます。
 
 - 時刻付き SystemVerilog では、`CELOX_SCHEDULER_JIT` の `status=Promoted` が
-  移行完了を示します。`after_slots` が切り替え時点です。最終 `CELOX_SCHEDULER` の
-  `compiled_slots` には移行前にコンパイル済みコードで実行したスロットも含まれます。
+  移行完了を示します。`after_slots=128` なら、128 タイムスロットを終えた時点で
+  ネイティブ実行に移っています。短いテストでは切り替え前に実行が終わり、
+  `status=Pending` のまま完走することがあります。`status=Failed` の場合は
+  `reason_json` を確認してください。最終 `CELOX_SCHEDULER` の `compiled_slots` は
+  コンパイル済みのスケジューラーループで処理したスロット数です。UVM の動的プロセスを
+  ランタイムがスケジュールする場合、ネイティブ実行に移行しても 0 のままになることがあります。
+  [上流 UVM のテスト](https://github.com/celox-sim/celox/tree/master/conformance/upstream-uvm) では
+  AXI の転送内容や UVM のレポートも検証します。
 - Veryl では、`CELOX_TIERED_STATS` の `tier=compiled promotion=promoted` が
   移行完了を示します。`CELOX_TIERED_TIMELINE` の `promoted_tick` が切り替え時点です。
 - `CELOX_HOTSPOT_STATS` の `compiled_calls` は、移行前に個別にコンパイルした
@@ -136,8 +142,12 @@ Rust の `build_tiered()` で取得した信号ハンドルは有効なままで
 `--jit whole-image` は設計全体をコンパイルします。Rust ではそれぞれ
 `hotspot_jit(true)` と `hotspot_jit(false)` に対応します。
 
-両言語とも`--threads N`（1〜64、既定1）で並列度を指定できます。
-`--unlimited`で実行ステップ・tick数の上限を解除します。
+両言語とも `--threads N`（1〜64、既定 1）でシミュレーションの並列度を指定します。
+シミュレーションが 1 レーンでも、コンパイルには複数のコアを使えます。
+Celox はプロセスが利用できる CPU 数に応じてコンパイルの並列度を決めます。
+上限を設定する場合は `--compile-threads N` を指定してください。
+
+`--unlimited` で実行ステップ数や tick 数の上限を解除します。
 
 ```sh
 celox run test/Top.sv --top Top --backend tiered --threads 4
@@ -146,8 +156,17 @@ celox run test/Top.veryl --top Top --four-state
 celox run --project /path/to/veryl-project --top smoke --report --unlimited
 ```
 
-SVのtestbenchでは、実行中に[状態ファイル](checkpoints.md#状態ファイル)を保存して
-`celox state dump`/`celox state diff`で2つの実行やシミュレーターを比較できます（全バックエンド対応）。
+### 0.17.0 への更新
+
+待機中のタスクとイベント制御の保存形式が変わりました。0.16.1 から更新するときは、
+ネイティブイメージをソースから再生成し、チェックポイントを作り直してください。
+保存済みの実行を再開するには、保存時と同じ Celox、ソース、オプションを使います。
+
+### 状態ファイルの保存
+
+SystemVerilog のテストベンチでは、実行中に[状態ファイル](checkpoints.md#状態ファイル)を保存できます。
+全バックエンドで `celox state dump` と `celox state diff` を使って、実行ごとの違いやシミュレーター間の差を確認できます。
+
 `--save-state-on SIGNAL`で数える信号（`tb.clk`のような階層パス、トップモジュール名は省略可）を指定し、
 `--save-state-at N[,M...]`で保存するサイクル（1から数える）を指定します。
 サイクルは、終了時に信号が1で、直前のタイムステップの終了時には1でなかったタイムステップです。
