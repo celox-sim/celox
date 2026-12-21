@@ -376,8 +376,11 @@ impl ModuleTables {
                     // whole list at each change, including the plain items.
                     let mut reads = HashSet::default();
                     for item in items {
-                        if !matches!(item.expr, sv::ir::Expr::Ident(_)) {
+                        if !matches!(item.expr, sv::ir::Expr::Ident(_)) || item.iff.is_some() {
                             expr_idents(&item.expr, &mut reads);
+                            if let Some(iff) = &item.iff {
+                                expr_idents(iff, &mut reads);
+                            }
                         }
                     }
                     if !reads.is_empty() {
