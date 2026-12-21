@@ -107,6 +107,11 @@ impl Comb<'_, '_> {
         &mut self,
         process: &sv::ir::CombProcess,
     ) -> Result<Option<Value>, sv::AnalyzerError> {
+        if let Some(range) = net_resolution::delayed_gate_range(process) {
+            return self
+                .eval(&mut Store::default(), &[], &range, None)
+                .map(Some);
+        }
         let resistive = process.drive_strength() == Some(sv::ir::DriveStrength::PULL);
         let lanes: Vec<_> = net_resolution::mos_inputs(process)
             .map(|(enable, data)| (enable, data, strength_format::mos_range(self.m, data)))

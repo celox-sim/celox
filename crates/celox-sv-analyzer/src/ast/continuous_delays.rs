@@ -273,8 +273,13 @@ pub(super) fn lower(
             serial: &mut serial,
         };
         let value = driver.convert_concat(value, ty.width, &part_types, &mut intermediates);
-        let delayed = if ty.width > 1 && !matches!(ticks, DriverDelay::Gate(gate) if !gate.per_bit)
+        let delayed = if driver.process.three_state_gate
+            && matches!(ticks, DriverDelay::Gate(_))
+            && part_types.is_empty()
+            && !inlining::effectful(&value)
         {
+            driver.schedule_gate(ty.width, &mut intermediates)?
+        } else if ty.width > 1 && !matches!(ticks, DriverDelay::Gate(gate) if !gate.per_bit) {
             // Bind the vector once. Each scalar instance observes its bit
             // independently and can cancel only its own pending transition.
             let input = driver.bind_input(value, ty.width, &mut intermediates);
@@ -401,15 +406,79 @@ impl DelayedDriver<'_> {
     }
 
     fn storage_signal(&mut self, suffix: &str, storage: Type) -> String {
+        let name = self.next_name(suffix);
+        self.signals.push(Signal::new(name.clone(), storage));
+        name
+    }
+
+    fn next_name(&mut self, suffix: &str) -> String {
         loop {
             let serial = *self.serial;
             *self.serial += 1;
             let name = format!("%continuous_delay{serial}_{suffix}");
             if self.dimensions.get(&name).is_none() && self.names.insert(name.clone()) {
-                self.signals.push(Signal::new(name.clone(), storage));
                 return name;
             }
         }
+    }
+
+    /// Resolve the undelayed primitive on a private wire. Store its
+    /// strength byte and logic bit in the same inertial event (28.12.2,
+    /// 28.16). In particular L -> H changes an output even though both
+    /// levels read as logic X. Each array element has its own event.
+    fn schedule_gate(
+        &mut self,
+        width: usize,
+        intermediates: &mut Vec<CombProcess>,
+    ) -> Converted<Expr> {
+        let raw = self.next_name("gate");
+        let strength = format!("@strength:{raw}");
+        let bits = width
+            .checked_mul(8)
+            .ok_or_else(|| unsupported("net strength storage exceeds addressable memory"))?;
+        self.signals.push(Signal::new_net(
+            raw.clone(),
+            procedural::vector_type(width, false),
+        ));
+        self.signals
+            .push(Signal::new(strength.clone(), classes::unsigned_type(bits)));
+        let mut gate = self.process.clone();
+        let [Stmt::Assign { lhs, rhs, .. }] = gate.body.as_mut_slice() else {
+            return Err(unsupported("delayed gate driver"));
+        };
+        *lhs = LValue::Ident(raw.clone());
+        gate.assignments = vec![Assignment::new(lhs.clone(), rhs.clone())];
+        intermediates.push(gate);
+
+        let unknown = Expr::Literal("1'bx".into());
+        let drive = self
+            .process
+            .drive_strength
+            .unwrap_or(crate::ir::DriveStrength::STRONG);
+        let initial = Expr::Concat(vec![driven_strength(&unknown, drive), unknown]);
+        let select = |expr, high: usize, low: usize| Expr::Select {
+            expr: Box::new(expr),
+            msb: ConstExpr::Literal(high.to_string()),
+            lsb: ConstExpr::Literal(low.to_string()),
+            signed: false,
+        };
+        let mut lanes = Vec::with_capacity(width);
+        for bit in (0..width).rev() {
+            let input = Expr::Concat(vec![
+                select(Expr::Ident(strength.clone()), bit * 8 + 7, bit * 8),
+                select(Expr::Ident(raw.clone()), bit, bit),
+            ]);
+            let input = self.bind_input(input, 9, intermediates);
+            let payload = self.schedule(Expr::Ident(input), 9, false, Some(initial.clone()), bit);
+            // The frontend uses the upper byte of this same payload when
+            // joining several drivers or observing a gate's strength.
+            lanes.push(select(payload, 0, 0));
+        }
+        Ok(if lanes.len() == 1 {
+            lanes.pop().unwrap()
+        } else {
+            Expr::Concat(lanes)
+        })
     }
 
     fn bind_input(
@@ -480,21 +549,23 @@ impl DelayedDriver<'_> {
         );
         let mut changed_body = Vec::new();
         let mut schedule = Vec::new();
-        // A net delay carries its strength byte alongside the logic bit.
+        // Net and three-state gate delays carry a strength byte alongside
+        // the logic bit.
         // Only the scalar logic value selects a delay (28.16, Table 28-9).
-        let (transition, logic_width) = if self.process.net_delay {
-            (
-                Expr::Select {
-                    expr: Box::new(Expr::Ident(sample.clone())),
-                    msb: ConstExpr::Literal("0".into()),
-                    lsb: ConstExpr::Literal("0".into()),
-                    signed: false,
-                },
-                1,
-            )
-        } else {
-            (Expr::Ident(sample.clone()), width)
-        };
+        let (transition, logic_width) =
+            if self.process.net_delay || (self.process.three_state_gate && width == 9) {
+                (
+                    Expr::Select {
+                        expr: Box::new(Expr::Ident(sample.clone())),
+                        msb: ConstExpr::Literal("0".into()),
+                        lsb: ConstExpr::Literal("0".into()),
+                        signed: false,
+                    },
+                    1,
+                )
+            } else {
+                (Expr::Ident(sample.clone()), width)
+            };
         let binary = |left, op, right| Expr::Binary {
             left: Box::new(left),
             op,
