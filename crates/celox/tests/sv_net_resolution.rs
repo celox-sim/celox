@@ -1597,6 +1597,46 @@ fn strength_format_passive_inout_links_with_aliased_constants() {
     assert_eq!(display(source, true), ["0111"]);
 }
 
+#[test]
+fn shared_variable_output_drives_the_whole_packed_value() {
+    // The typed output is a variable (23.2.2.3). Even its unassigned
+    // member drives the wire through the port assignment (23.3.3.2).
+    let source = r#"`timescale 1ns/1ns
+      typedef struct packed { logic b; } leaf_t;
+      typedef struct packed { leaf_t b1, b2; } pair_t;
+      module Source(input logic d, output pair_t y);
+        assign y.b1.b = d;
+      endmodule
+      module Top;
+        logic d;
+        wire pair_t bus;
+        Source source(d, bus);
+        assign bus.b2.b = 1'b0;
+        initial begin
+          d = 1; #1 $display("%b", bus);
+          d = 0; #1 $display("%b", bus);
+        end
+      endmodule"#;
+    assert_eq!(display(source, true), ["1x", "0x"]);
+    assert_eq!(display(source, false), ["10", "00"]);
+}
+
+#[test]
+fn shared_variable_output_only_drives_outward() {
+    let source = r#"`timescale 1ns/1ns
+      module Source(output logic y, output wire seen);
+        assign y = 1'b1;
+        assign seen = y;
+      endmodule
+      module Top;
+        wire y, seen;
+        Source source(y, seen);
+        assign y = 1'b0;
+        initial #1 $display("%b %v %b", y, y, seen);
+      endmodule"#;
+    assert_eq!(display(source, true), ["x StX 1"]);
+}
+
 /// What the resolution does not cover keeps the single-driver rule.
 #[test]
 fn other_drivers_stay_rejected() {
@@ -1647,10 +1687,10 @@ fn other_drivers_stay_rejected() {
              module Top(output wire y); Source first(y), second(y); assign first.y=0; endmodule",
             "hierarchical drive of shared port",
         ),
-        // A variable output requires a distinct port assignment.
+        // An output variable counts as a driver of an unresolved net.
         (
             "module Source(output logic y); assign y = 1'b1; endmodule
-             module Top(input logic a, output wire y); Source source(.y(y)); assign y = a; endmodule",
+             module Top(input logic a, output uwire y); Source source(.y(y)); assign y = a; endmodule",
             "multiple net drivers",
         ),
     ] {
