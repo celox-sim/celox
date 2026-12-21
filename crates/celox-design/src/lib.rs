@@ -846,6 +846,12 @@ pub enum ProcessStatus {
     /// A host call has copied its output back to HDL storage. Sample event
     /// expressions before the caller can overwrite the result.
     PublishOutput,
+    /// Begin a call. The delay slot gives the return continuation.
+    EnterCall,
+    /// Resume at the return continuation with the callee's locals in scope.
+    ReturnCall,
+    /// Restore the caller's automatic bindings after saving the outputs.
+    LeaveCall,
 }
 
 impl ProcessStatus {
@@ -874,6 +880,9 @@ impl ProcessStatus {
             Self::DeferActive => 19,
             Self::Arm => 20,
             Self::PublishOutput => 21,
+            Self::EnterCall => 22,
+            Self::ReturnCall => 23,
+            Self::LeaveCall => 24,
         }
     }
 
@@ -900,6 +909,9 @@ impl ProcessStatus {
             19 => Some(Self::DeferActive),
             20 => Some(Self::Arm),
             21 => Some(Self::PublishOutput),
+            22 => Some(Self::EnterCall),
+            23 => Some(Self::ReturnCall),
+            24 => Some(Self::LeaveCall),
             _ => None,
         }
     }
@@ -1449,11 +1461,30 @@ pub struct ProcessEventProbe<A> {
     pub scratch: Vec<A>,
 }
 
+/// Local slot indices of a reference passed between automatic frames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallReference {
+    pub actual: usize,
+    pub formal: usize,
+}
+
+/// A direct call continuation and its simultaneous reference bindings.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallReturn {
+    pub resume: u32,
+    /// One source cell and one destination slot per binding. Lower all
+    /// aliases of the same argument to the same live formal slot.
+    pub references: Vec<CallReference>,
+}
+
 /// Storage switched when several activations execute the same kernel.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProcessFrame<A> {
     /// Number of legal continuation entries in the compiled kernel.
     pub resume_count: usize,
+    /// Continuations at which an activation can return from a nested call.
+    #[serde(default)]
+    pub call_returns: Vec<CallReturn>,
     /// Compiler temporaries and control slots private to each activation.
     pub private: Vec<A>,
     /// Automatic locals shared with children until the declaration is re-entered.
@@ -1467,6 +1498,7 @@ impl<A> ProcessFrame<A> {
     pub fn map<B>(self, mut map: impl FnMut(A) -> B) -> ProcessFrame<B> {
         ProcessFrame {
             resume_count: self.resume_count,
+            call_returns: self.call_returns,
             private: self.private.into_iter().map(&mut map).collect(),
             locals: self.locals.into_iter().map(&mut map).collect(),
             random: map(self.random),
@@ -1552,6 +1584,22 @@ pub const PROCESS_CALL_TOP_WIDTH: usize = 32;
 
 /// Width of a process's or a resumable function unit's resume slot.
 pub const PROCESS_RESUME_WIDTH: usize = 16;
+
+/// A kernel fork's child entries form a consecutive range immediately
+/// before the parent continuation. The delay word stores its low 16 bits.
+/// Reconstruct the full entry for wide kernels without moving the count,
+/// join mode or function-unit stack address in the scheduler ABI.
+pub fn process_fork_first(word: u64, parent: u64, width: usize) -> Option<u64> {
+    let low = word & 0xffff;
+    if width <= PROCESS_RESUME_WIDTH || word >> PROCESS_FORK_RESUME_SHIFT != 0 {
+        return Some(low);
+    }
+    let first = parent.checked_sub((word >> 16) & 0xffff)?;
+    (first & 0xffff == low).then_some(first)
+}
+
+/// Maximum number of live subroutine calls below one process kernel.
+pub const MAX_CALL_DEPTH: usize = 4096;
 
 /// The bit of a [`ProcessStatus::Fork`] word where the byte address, in the
 /// call stack, of the resume slot of the function unit that forks starts;

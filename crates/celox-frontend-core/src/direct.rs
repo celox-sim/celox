@@ -248,6 +248,8 @@ impl Process {
     pub fn continuations(&self) -> impl Iterator<Item = usize> + '_ {
         std::iter::once(0).chain(self.actions.iter().enumerate().flat_map(|(pc, action)| {
             let entries = match action {
+                Action::EnterCall(_) => 2,
+                Action::LeaveCall => 1,
                 Action::Fork { count, .. } => usize::from(*count) + 1,
                 Action::Probe(..) | Action::Postponed(_) => 1,
                 // SV reserves both staged and queued NBA entries.
@@ -280,11 +282,14 @@ impl Process {
     }
 
     pub fn loop_entries(&self) -> impl Iterator<Item = usize> + '_ {
+        // Several calls can jump back to the same body. Both execution
+        // tiers resume by destination, keeping the first in source order.
+        let mut seen = crate::HashSet::default();
         self.actions
             .iter()
             .enumerate()
-            .filter_map(|(pc, a)| match a {
-                Action::Jump(target) if *target <= pc => Some(*target),
+            .filter_map(move |(pc, a)| match a {
+                Action::Jump(target) if *target <= pc && seen.insert(*target) => Some(*target),
                 _ => None,
             })
     }
@@ -341,6 +346,11 @@ pub enum Action {
     /// this action alone while the rest of the activation is suspended.
     Probe(usize, Expr),
     Local(usize),
+    /// The next action continues after the callee, and the following action
+    /// starts argument evaluation. Both are distinct kernel continuations.
+    EnterCall(Vec<celox_design::CallReference>),
+    ReturnCall,
+    LeaveCall,
     WaitFork,
     DisableFork,
     Wait(usize),
@@ -1505,9 +1515,9 @@ impl Plan {
         // and optional NBA flushes. Its size is independent of the PC.
         for process in &self.processes {
             let last = process.continuations().count() - 1 + process.loop_entries().count();
-            u16::try_from(last).map_err(|_| {
+            u32::try_from(last).map_err(|_| {
                 format!(
-                    "{} needs {last} continuation slots, exceeding the 16-bit process limit",
+                    "{} needs {last} continuation slots, exceeding the 32-bit process limit",
                     process.origin
                 )
             })?;

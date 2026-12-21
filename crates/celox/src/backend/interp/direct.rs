@@ -629,6 +629,8 @@ impl Suspension {
             }
             match action {
                 Action::Jump(target) => work.push(*target),
+                Action::EnterCall(_) => work.extend([pc + 1, pc + 2]),
+                Action::ReturnCall => {}
                 Action::IfFalse(_, target) | Action::Postponed(target) => {
                     work.extend([pc + 1, *target]);
                 }
@@ -1072,6 +1074,12 @@ impl InterpBackend {
                     named,
                 });
             }
+            let resume_count = p.continuations().count() + p.loop_entries().count();
+            let width = if resume_count > usize::from(u16::MAX) + 1 {
+                32
+            } else {
+                celox_design::PROCESS_RESUME_WIDTH
+            };
             let mut slot = |name, width| design.allocate_process_slot(process, name, width);
             schema.processes.push(ProcessSlots {
                 kind: p.kind,
@@ -1089,7 +1097,7 @@ impl InterpBackend {
                     }),
                 program: None,
                 assertion: p.assertion,
-                resume: slot("resume", celox_design::PROCESS_RESUME_WIDTH),
+                resume: slot("resume", width),
                 status: slot("status", celox_design::PROCESS_STATUS_WIDTH),
                 delay: slot("delay", celox_design::PROCESS_DELAY_WIDTH),
                 call_top: None,
@@ -1137,7 +1145,7 @@ impl InterpBackend {
                     schema.host_request_sites.push(site);
                 }
                 let entries = p.continuations().collect::<Vec<_>>();
-                let resume_count = entries.len() + p.loop_entries().count();
+
                 let mut event_probes = Vec::new();
                 for (pc, action) in p.actions.iter().enumerate() {
                     if let Action::Probe(i, e) = action {
@@ -1171,6 +1179,20 @@ impl InterpBackend {
                     seed: frame.seed,
                     locals: frame.locals.iter().map(|(id, _)| addr(*id)).collect(),
                     resume_count,
+                    call_returns: entries
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, &pc)| {
+                            let Action::EnterCall(references) = &p.actions[pc.checked_sub(1)?]
+                            else {
+                                return None;
+                            };
+                            Some(celox_design::CallReturn {
+                                resume: u32::try_from(index).ok()?,
+                                references: references.clone(),
+                            })
+                        })
+                        .collect(),
                     starts_with_event_wait: matches!(p.actions.first(), Some(Action::Wait(_))),
                     event_probes,
                 }
@@ -4182,7 +4204,7 @@ impl Program {
         self.cache.process(index);
         if let Some(waits) = &self.initial_waits
             && let Some(kernel) = self.kernels.get(index)
-            && backend.get_as::<u16>(kernel.resume) == 0
+            && backend.get_as::<u32>(kernel.resume) == 0
         {
             waits.enter(backend, index, kernel.resume);
         }
@@ -4218,7 +4240,7 @@ impl Program {
             .kernels
             .get(index)
             .ok_or(SimulatorErrorCode::InternalError)?;
-        let resume = backend.get_as::<u16>(k.resume) as usize;
+        let resume = backend.get_as::<u32>(k.resume) as usize;
         let mut pc = if resume < k.continuations.len() {
             k.continuations[resume]
         } else {
@@ -4254,7 +4276,7 @@ impl Program {
                 if k.process.repeats && pc == k.process.actions.len() {
                     iterations += 1;
                     if iterations == 1 << 16 {
-                        eval.backend.set(k.resume, 0u16);
+                        eval.backend.set(k.resume, 0u32);
                         break ProcessStatus::Yield;
                     }
                     pc = 0;
@@ -4286,7 +4308,7 @@ impl Program {
                 }
                 Action::Host(request) => {
                     let next = k.entry(pc);
-                    eval.backend.set(k.resume, next as u16);
+                    eval.backend.set(k.resume, next as u32);
                     eval.backend.set(k.delay, *request);
                     break ProcessStatus::HostRequest;
                 }
@@ -4294,7 +4316,7 @@ impl Program {
                 | Action::PublishOutput
                 | Action::DeferActive
                 | Action::AssertionRegion { .. } => {
-                    eval.backend.set(k.resume, k.entry(pc) as u16);
+                    eval.backend.set(k.resume, k.entry(pc) as u32);
                     break match action {
                         Action::DeferActive => ProcessStatus::DeferActive,
                         Action::AssertionRegion { reactive: true } => {
@@ -4318,10 +4340,10 @@ impl Program {
                     join,
                     unseeded,
                 } => {
-                    let first = k.entry(pc) as u16;
+                    let first = k.entry(pc) as u32;
                     let mode = celox_frontend_core::process::fork_mode(*join, *unseeded);
-                    let word = u64::from(first) | (u64::from(*count) << 16) | (mode << 32);
-                    eval.backend.set(k.resume, first + *count);
+                    let word = u64::from(first & 0xffff) | (u64::from(*count) << 16) | (mode << 32);
+                    eval.backend.set(k.resume, first + u32::from(*count));
                     eval.backend.set(k.delay, word);
                     break if *join == celox_design::ForkJoin::Arm {
                         ProcessStatus::Arm
@@ -4329,9 +4351,19 @@ impl Program {
                         ProcessStatus::Fork
                     };
                 }
+                Action::EnterCall(_) => {
+                    eval.backend.set(k.resume, k.entry(pc + 1) as u32);
+                    eval.backend.set(k.delay, k.entry(pc) as u64);
+                    break ProcessStatus::EnterCall;
+                }
+                Action::ReturnCall => break ProcessStatus::ReturnCall,
+                Action::LeaveCall => {
+                    eval.backend.set(k.resume, k.entry(pc) as u32);
+                    break ProcessStatus::LeaveCall;
+                }
                 Action::Local(_) | Action::WaitFork | Action::DisableFork => {
                     let next = k.entry(pc);
-                    eval.backend.set(k.resume, next as u16);
+                    eval.backend.set(k.resume, next as u32);
                     break match action {
                         Action::Local(i) => {
                             eval.backend.set(k.delay, *i as u64);
@@ -4342,7 +4374,7 @@ impl Program {
                     };
                 }
                 Action::Stop => {
-                    eval.backend.set(k.resume, k.entry(pc) as u16);
+                    eval.backend.set(k.resume, k.entry(pc) as u32);
                     break ProcessStatus::Stop;
                 }
                 Action::Finish => break ProcessStatus::Finish,
@@ -4350,7 +4382,7 @@ impl Program {
                 Action::Testbench(_) => {
                     // The only suspensions of a callable are its host calls.
                     let next = k.entry(pc);
-                    eval.backend.set(k.resume, next as u16);
+                    eval.backend.set(k.resume, next as u32);
                     let encoded =
                         celox_design::HostRequestKind::Testbench.encode((next - 1) as u32);
                     eval.backend.set(k.delay, encoded);
@@ -4361,13 +4393,13 @@ impl Program {
                     if !eval.stage_nba(action, nba)? {
                         continue;
                     }
-                    eval.backend.set(k.resume, k.entry(pc) as u16);
+                    eval.backend.set(k.resume, k.entry(pc) as u32);
                     eval.backend.set(k.delay, nba.site as u64);
                     break ProcessStatus::Nba;
                 }
                 Action::Pause(duration, inactive) => {
                     let amount = eval.delay_ticks(duration)?;
-                    eval.backend.set(k.resume, k.entry(pc) as u16);
+                    eval.backend.set(k.resume, k.entry(pc) as u32);
                     eval.backend.set(k.delay, amount);
                     break if *inactive {
                         ProcessStatus::InactiveDelay
@@ -4380,7 +4412,7 @@ impl Program {
                     if !matches!(action, Action::Wait(_)) {
                         word |= celox_design::PROCESS_LEVEL_WAIT;
                     }
-                    eval.backend.set(k.resume, k.entry(pc) as u16);
+                    eval.backend.set(k.resume, k.entry(pc) as u32);
                     eval.backend.set(k.delay, word);
                     break if matches!(action, Action::Pending(_)) {
                         ProcessStatus::Pending
@@ -4389,7 +4421,7 @@ impl Program {
                     };
                 }
                 Action::Delay(amount) => {
-                    eval.backend.set(k.resume, k.entry(pc) as u16);
+                    eval.backend.set(k.resume, k.entry(pc) as u32);
                     eval.backend.set(k.delay, *amount);
                     break ProcessStatus::InactiveDelay;
                 }
@@ -4417,7 +4449,7 @@ impl Program {
                             .position(|entry| entry == target)
                             .ok_or(SimulatorErrorCode::InternalError)?;
                         eval.backend
-                            .set(k.resume, (k.continuations.len() + i) as u16);
+                            .set(k.resume, (k.continuations.len() + i) as u32);
                         break ProcessStatus::Yield;
                     }
                     pc = *target;

@@ -422,6 +422,7 @@ impl<'p> Ff<'p, '_> {
             private.extend([slots.resume, slots.status, slots.delay]);
             celox_design::ProcessFrame {
                 resume_count,
+                call_returns: Vec::new(),
                 private,
                 locals: self.activation.frame_locals,
                 event_probes: self.sites.event_probes,

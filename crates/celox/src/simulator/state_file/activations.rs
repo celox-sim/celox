@@ -358,6 +358,7 @@ impl<B: SimBackend> Simulator<B> {
                 .clone();
             let mut private = Vec::new();
             let mut locals = Vec::new();
+            let mut calls = Vec::new();
             // Program exit may leave storage on dead activations. Preserve
             // their graph identities, but only live nodes own execution state.
             if activation.live
@@ -398,30 +399,49 @@ impl<B: SimBackend> Simulator<B> {
                         self.capture_frame_value(object, value, strings)?,
                     ));
                 }
-                for (slot, cell) in frame.locals.iter().zip(&bindings) {
-                    let object = named(slot)?;
-                    let cell = match cell {
-                        None => None,
-                        Some(cell) => Some(match cells.get(cell) {
-                            Some(&id) => id,
-                            None => {
-                                let id = record.cells.len() as u64;
-                                let value = state
-                                    .cells
-                                    .get(*cell)
-                                    .ok_or_else(|| mismatch("unknown activation cell"))?;
-                                record
-                                    .cells
-                                    .push(self.capture_frame_value(object, value, strings)?);
-                                cells.insert(*cell, id);
-                                id
-                            }
-                        }),
+                let mut save =
+                    |slot: usize, cell: &Option<usize>| -> Result<Option<u64>, StateError> {
+                        let slot = frame
+                            .locals
+                            .get(slot)
+                            .ok_or_else(|| mismatch("unknown activation local"))?;
+                        let object = named(slot)?;
+                        let cell = match cell {
+                            None => None,
+                            Some(cell) => Some(match cells.get(cell) {
+                                Some(&id) => id,
+                                None => {
+                                    let id = record.cells.len() as u64;
+                                    let value = state
+                                        .cells
+                                        .get(*cell)
+                                        .ok_or_else(|| mismatch("unknown activation cell"))?;
+                                    record
+                                        .cells
+                                        .push(self.capture_frame_value(object, value, strings)?);
+                                    cells.insert(*cell, id);
+                                    id
+                                }
+                            }),
+                        };
+                        Ok(cell)
                     };
-                    locals.push((object.path.clone(), cell));
+                for (index, (slot, cell)) in frame.locals.iter().zip(&bindings).enumerate() {
+                    locals.push((named(slot)?.path.clone(), save(index, cell)?));
+                }
+                for call in &activation.calls {
+                    let mut shadowed = Vec::with_capacity(call.shadowed.len());
+                    for (slot, cell) in &call.shadowed {
+                        shadowed.push((*slot as u64, save(*slot, cell)?));
+                    }
+                    calls.push(celox_runtime::ActivationCallRecord {
+                        resume: call.resume,
+                        shadowed,
+                    });
                 }
             }
             record.activations.push(ActivationRecord {
+                calls,
                 id: index as u64,
                 root: index < statuses.len(),
                 kernel,
@@ -503,7 +523,6 @@ impl<B: SimBackend> Simulator<B> {
             schema.objects.iter().find(|o| o.signal == signal)
         };
         let mut decoded: Vec<Option<Activation>> = vec![None; next];
-        let mut used_cells = BTreeSet::new();
         let mut cell_slots = BTreeMap::new();
         for a in &record.activations {
             let (index, kernel) = mapping[&a.id];
@@ -538,6 +557,7 @@ impl<B: SimBackend> Simulator<B> {
             if !a.live
                 && (!a.private.is_empty()
                     || !a.locals.is_empty()
+                    || !a.calls.is_empty()
                     || !a.pending.is_empty()
                     || a.join.is_some())
             {
@@ -551,7 +571,8 @@ impl<B: SimBackend> Simulator<B> {
                 .and_then(Option::as_ref);
             let mut private = Vec::new();
             let mut locals = Vec::new();
-            if !a.private.is_empty() || !a.locals.is_empty() {
+            let mut calls = Vec::new();
+            if !a.private.is_empty() || !a.locals.is_empty() || !a.calls.is_empty() {
                 let frame = frame.ok_or_else(|| bad("kernel has no frame"))?;
                 if a.private.len() != frame.private.len() || a.locals.len() != frame.locals.len() {
                     return Err(bad("frame shape differs"));
@@ -616,7 +637,15 @@ impl<B: SimBackend> Simulator<B> {
                     Some(ProcessStatus::EventProbe) => false,
                     Some(ProcessStatus::Local) => delay < frame.locals.len() as u64,
                     Some(status @ (ProcessStatus::Arm | ProcessStatus::Fork)) => {
-                        let first = delay & 0xffff;
+                        let first = celox_design::process_fork_first(
+                            delay,
+                            resume,
+                            named(&slots.resume)
+                                .ok_or_else(|| bad("missing resume slot"))?
+                                .signal
+                                .width,
+                        )
+                        .ok_or_else(|| bad("invalid fork continuation"))?;
                         let count = (delay >> 16) & 0xffff;
                         // The entries of a unit's fork are resume points of
                         // the unit, not of the kernel.
@@ -670,11 +699,11 @@ impl<B: SimBackend> Simulator<B> {
                 if !valid {
                     return Err(bad("invalid control payload"));
                 }
-                for slot in &frame.locals {
-                    let object = named(slot).ok_or_else(|| bad("unnamed local slot"))?;
-                    let cell = bindings
-                        .get(object.path.as_str())
-                        .ok_or_else(|| bad("missing local slot"))?;
+                let resolve = |slot: usize,
+                               cell: Option<u64>|
+                 -> Result<Option<usize>, Vec<String>> {
+                    let object =
+                        named(&frame.locals[slot]).ok_or_else(|| bad("unnamed local slot"))?;
                     let cell = cell
                         .map(|id| {
                             let id = usize::try_from(id).map_err(|_| bad("cell ID overflow"))?;
@@ -685,18 +714,95 @@ impl<B: SimBackend> Simulator<B> {
                             if !frame_value_matches(value, object, strings) {
                                 return Err(bad("shared cell shape or handle differs"));
                             }
-                            if cell_slots
-                                .insert(id, object.path.as_str())
-                                .is_some_and(|previous| previous != object.path)
-                            {
-                                return Err(bad("shared cell aliases different lexical slots"));
-                            }
-                            used_cells.insert(id);
                             Ok(id)
                         })
                         .transpose()?;
-                    locals.push(cell);
+                    Ok(cell)
+                };
+                let mut slots = HashMap::default();
+                for (index, slot) in frame.locals.iter().enumerate() {
+                    let object = named(slot).ok_or_else(|| bad("unnamed local slot"))?;
+                    let cell = bindings
+                        .get(object.path.as_str())
+                        .ok_or_else(|| bad("missing local slot"))?;
+                    locals.push(resolve(index, **cell)?);
+                    if !a.calls.is_empty() {
+                        slots.insert(object.path.as_str(), index);
+                    }
                 }
+                if a.calls.len() > celox_design::MAX_CALL_DEPTH {
+                    return Err(bad("activation call depth"));
+                }
+                // Check each frame against the bindings visible at that
+                // depth. A borrowed local is in its formal's slot until
+                // that call returns, even across further nested borrows.
+                // Validate the declaration that owns each cell. A borrowed
+                // binding is checked against its source below. Following
+                // the stack outwards eventually reaches that source, even
+                // when several calls have forwarded the same reference.
+                let mut owner = |slot: usize, cell: Option<usize>| -> Result<(), Vec<String>> {
+                    if let Some(id) = cell {
+                        let addr = frame.locals[slot];
+                        if cell_slots
+                            .insert(id, addr)
+                            .is_some_and(|previous| previous != addr)
+                        {
+                            return Err(bad("shared cell aliases different lexical slots"));
+                        }
+                    }
+                    Ok(())
+                };
+                let mut visible = std::borrow::Cow::Borrowed(locals.as_slice());
+                for call in a.calls.iter().rev() {
+                    let site = frame
+                        .call_returns
+                        .binary_search_by_key(&call.resume, |site| site.resume)
+                        .map_err(|_| bad("invalid call return continuation"))?;
+                    let bindings = &frame.call_returns[site].references;
+                    let mut shadowed = Vec::new();
+                    let mut seen = BTreeSet::new();
+                    for &(index, cell) in &call.shadowed {
+                        let (name, _) = usize::try_from(index)
+                            .ok()
+                            .and_then(|i| a.locals.get(i))
+                            .ok_or_else(|| bad("unknown shadowed local"))?;
+                        let &slot = slots
+                            .get(name.as_str())
+                            .ok_or_else(|| bad("missing shadowed local"))?;
+                        if !seen.insert(slot)
+                            || visible[slot].is_none() && !bindings.iter().any(|r| r.actual == slot)
+                        {
+                            return Err(bad("invalid shadowed local"));
+                        }
+                        shadowed.push((slot, resolve(slot, cell)?));
+                    }
+                    for binding in bindings {
+                        let source = shadowed
+                            .iter()
+                            .find(|(i, _)| *i == binding.actual)
+                            .and_then(|(_, id)| *id);
+                        if source.is_none()
+                            || !seen.contains(&binding.formal)
+                            || visible.get(binding.formal) != Some(&source)
+                        {
+                            return Err(bad("invalid borrowed local"));
+                        }
+                    }
+                    for &(slot, previous) in &shadowed {
+                        if !bindings.iter().any(|r| r.formal == slot) {
+                            owner(slot, visible[slot])?;
+                        }
+                        visible.to_mut()[slot] = previous;
+                    }
+                    calls.push(celox_runtime::ActivationCall {
+                        resume: call.resume,
+                        shadowed,
+                    });
+                }
+                for (slot, &cell) in visible.iter().enumerate() {
+                    owner(slot, cell)?;
+                }
+                calls.reverse();
             } else if a.live && (a.parent.is_some() || frame.is_some()) {
                 return Err(bad("live activation has no private frame"));
             }
@@ -727,6 +833,7 @@ impl<B: SimBackend> Simulator<B> {
                 _ => Default::default(),
             };
             decoded[index] = Some(Activation {
+                calls,
                 control: Default::default(),
                 kernel,
                 parent: a.parent.map(|id| mapping[&id].0),
@@ -738,7 +845,7 @@ impl<B: SimBackend> Simulator<B> {
             });
             processes.insert(ProcessRef::Activation(a.id), index);
         }
-        if used_cells.len() != record.cells.len() {
+        if cell_slots.len() != record.cells.len() {
             return Err(bad("unreferenced shared cell"));
         }
         let activations = decoded

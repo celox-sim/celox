@@ -491,10 +491,7 @@ pub struct BlockId(pub usize);
 /// on.
 pub const STACK_SIZE: usize = 1 << 20;
 
-/// How deep [`SIRInstruction::Call`]s may nest: a unit run by the runtime
-/// starts at depth zero, and each call it makes, directly or through its
-/// callees, is one deeper.
-pub const MAX_CALL_DEPTH: usize = 4096;
+pub use celox_design::MAX_CALL_DEPTH;
 
 /// A function unit of [`SirProgram::functions`].
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

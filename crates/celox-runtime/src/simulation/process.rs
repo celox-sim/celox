@@ -463,9 +463,17 @@ impl<B: SimBackend> SimulationState<B> {
                     }
                     return Ok(true);
                 }
-                Some(ProcessStatus::Local) => {
-                    let index = delay() as usize;
-                    self.allocate_local(process, index)?;
+                Some(
+                    action @ (ProcessStatus::EnterCall
+                    | ProcessStatus::ReturnCall
+                    | ProcessStatus::LeaveCall
+                    | ProcessStatus::Local),
+                ) => {
+                    // A loop can cross a kernel boundary on every iteration.
+                    // Its backedge counter is local to each invocation.
+                    *returns += 1;
+                    self.charge(*returns, Some(process))?;
+                    self.advance_frame(executor.backend_mut(), process, action)?;
                     return Ok(true);
                 }
                 Some(ProcessStatus::Nba) => {
