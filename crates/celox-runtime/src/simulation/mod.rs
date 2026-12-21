@@ -181,6 +181,9 @@ pub struct SimulationState<B: SimBackend> {
     /// activations follow the static range and can change kernels on reuse.
     frame_kernels: Vec<usize>,
     wait_scan: wait::WaitScan,
+    /// A wait scan can enter a generated probe, which shares the backend's
+    /// call stack. Spawned activations use these same kernels.
+    has_event_probes: bool,
     probe_storage: activation::ProbeStorage,
     process_wakeups: BinaryHeap<ProcessWakeup>,
     process_state: ProcessState,
@@ -322,6 +325,10 @@ impl<B: SimBackend> SimulationState<B> {
                 .enumerate()
                 .filter_map(|(i, process)| process.frame.as_ref().map(|_| i))
                 .collect(),
+            has_event_probes: model
+                .processes
+                .iter()
+                .any(|p| p.frame.as_ref().is_some_and(|f| !f.event_probes.is_empty())),
             probe_storage: activation::ProbeStorage::default(),
             wait_scan: if model.waits_by_offset.is_some() {
                 wait::WaitScan::new(&model.processes, &crate::timing::StateView::new(backend))

@@ -2496,6 +2496,43 @@ endmodule
     );
 }
 
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[test]
+fn native_calls_keep_their_stack_until_the_process_yields() {
+    let source = r#"`timescale 1ns/1ns
+module Top(output int a, b);
+    task automatic format_twice(input int n, output int result);
+        string prefix, suffix;
+        prefix = $sformatf("[%0d]", n);
+        suffix = $sformatf("(%0d)", n + 1);
+        #2;
+        prefix = {prefix, suffix, $sformatf("{%0d}", n + 2)};
+        result = n * 100 + prefix.len();
+    endtask
+    initial format_twice(9, a);
+    initial #1 format_twice(2, b);
+endmodule
+"#;
+    for four in [false, true] {
+        let mut sim = Simulation::from_sv_sources(vec![(source, Path::new("calls.sv"))], "Top")
+            .force_out_of_line_calls()
+            .four_state(four)
+            .build_native()
+            .expect("the design builds");
+        sim.run_until(1).unwrap();
+        let parked = sim.scheduler_stats();
+        assert!(parked.call_stack_saved_bytes > 0);
+        assert_eq!(parked.call_stack_saves, 2);
+        assert_eq!(parked.call_stack_restored_bytes, 0);
+        sim.run_until(4).unwrap();
+        assert_eq!(sim.get(sim.signal("a")), 911u32.into());
+        assert_eq!(sim.get(sim.signal("b")), 209u32.into());
+        let done = sim.scheduler_stats();
+        assert_eq!(done.call_stack_saves, 2);
+        assert_eq!(done.call_stack_restored_bytes, done.call_stack_saved_bytes);
+    }
+}
+
 #[test]
 fn errors_after_a_host_request_in_a_function_unit() {
     // The callee raises an error once it continues after its request.
