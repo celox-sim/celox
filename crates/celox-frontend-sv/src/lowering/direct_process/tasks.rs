@@ -210,6 +210,62 @@ fn descending_function(
     Some(descent.expand(scratch.clone()))
 }
 
+impl CallKey {
+    /// Acyclic timed tasks keep their inline continuations. In a cycle,
+    /// bind a separate body for each static set of reference targets.
+    fn bind(
+        context: &Context<'_>,
+        declaration: procedural::SubroutineId,
+        args: &direct::Arguments,
+    ) -> Option<Self> {
+        if !context.recursive_calls.contains(&declaration)
+            && (!args.captures.is_empty()
+                || declaration.resolve(context.module).is_task
+                    && context.timed_calls.contains(&declaration))
+        {
+            return None;
+        }
+        let mut places = Vec::with_capacity(args.refs.len() + args.captures.len());
+        for (formal, actual) in &args.refs {
+            places.push((
+                context.lookup(formal)?,
+                ReferencePlace::Variable(context.lookup(actual)?),
+            ));
+        }
+        for (_, formal, actual) in &args.captures {
+            use sv::ir::{Callee, ObjectOp};
+            let place = match actual {
+                SourceExpr::Select { expr, signed, .. } => {
+                    let SourceExpr::Ident(array) = expr.as_ref() else {
+                        return None;
+                    };
+                    ReferencePlace::Element {
+                        array: context.lookup(array)?,
+                        signed: *signed,
+                    }
+                }
+                SourceExpr::Call {
+                    callee: Callee::Object(op),
+                    ..
+                } => {
+                    let ObjectOp::Load(field) = op.as_ref() else {
+                        return None;
+                    };
+                    ReferencePlace::Property(*field)
+                }
+                _ => return None,
+            };
+            places.push((context.lookup(formal)?, place));
+        }
+        // Named actuals may be evaluated in different orders.
+        places.sort_unstable_by_key(|(formal, _)| *formal);
+        Some(Self {
+            declaration,
+            places,
+        })
+    }
+}
+
 pub(super) fn call(
     plan: &mut Plan,
     context: &mut Context<'_>,
@@ -272,11 +328,11 @@ pub(super) fn call(
         .flatten()
         .any(|value| requests::host_expression(context, value));
     let mut args = context.bind_outputs(task, args, order, save)?;
-    let shared = process.frame.is_some()
-        && args.captures.is_empty()
-        && (!task.is_task
-            || !context.timed_calls.contains(&declaration)
-            || context.recursive_calls.contains(&declaration));
+    let key = process
+        .frame
+        .as_ref()
+        .and_then(|_| CallKey::bind(context, declaration, &args));
+    let shared = key.is_some();
     let defaulted = if shared && context.timed_calls.contains(&declaration) {
         procedural::unit_defaulted_params(task, |name| {
             context.lookup(name).is_some() || context.constants.contains_key(name)
@@ -286,17 +342,33 @@ pub(super) fn call(
     };
     let bits = args.omit_inputs(&defaulted);
     let mut refs = args.refs;
-    let mut places = refs
-        .iter()
-        .map(|(formal, actual)| Some((context.lookup(formal)?, context.lookup(actual)?)))
-        .collect::<Option<Vec<_>>>()?;
-    places.sort_unstable();
-    let key = (declaration, places);
     let borrowed = if shared {
         borrow_locals(context, process, &mut refs)?
     } else {
         Vec::new()
     };
+    let mut scope = Scope::default();
+    let mut aliases = Vec::new();
+    // As in ff::inline_calls, evaluate captured addresses before input
+    // values for shared calls (IEEE 1800-2023 13.5). Both must still
+    // see the caller, on initial entry and on every recursive edge.
+    let mut captured = Vec::new();
+    let mut start = 0;
+    for (end, formal, actual) in args.captures {
+        if !shared {
+            block(plan, context, &args.inputs[start..end], process, &mut scope)?;
+            start = end;
+        }
+        aliases.push(capture_alias(
+            plan,
+            context,
+            process,
+            formal,
+            actual,
+            shared.then_some(&mut captured),
+        )?);
+    }
+    captured.sort_unstable_by_key(|(slot, _)| slot.formal);
     // Inputs belong to the caller until the call begins. A later actual
     // may enter this very call site before we consume an earlier value.
     if shared && (nested || context.recursive_calls.contains(&declaration) || !borrowed.is_empty())
@@ -342,14 +414,6 @@ pub(super) fn call(
     } else {
         None
     };
-    let mut scope = Scope::default();
-    let mut aliases = Vec::new();
-    let mut start = 0;
-    for (end, formal, actual) in args.captures {
-        block(plan, context, &args.inputs[start..end], process, &mut scope)?;
-        start = end;
-        aliases.push(capture_alias(plan, context, process, formal, actual)?);
-    }
     block(plan, context, &args.inputs[start..], process, &mut scope)?;
     let mut omitted = None;
     if !defaulted.is_empty() {
@@ -358,7 +422,7 @@ pub(super) fn call(
             signed: false,
             op: Op::Const(bits.into(), 0u8.into()),
         };
-        let id = if let Some(body) = context.host_units.get(&key) {
+        let id = if let Some(body) = context.host_units.get(key.as_ref()?) {
             body.omitted?
         } else {
             let (id, read) = control::slot(plan, &value, "call_omitted")?;
@@ -372,14 +436,25 @@ pub(super) fn call(
         omitted = Some(id);
     }
     let mut unit = None;
-    if let Some(pc) = return_pc {
+    if let (Some(key), Some(pc)) = (key, return_pc) {
         let known = context.host_units.get(&key);
         let entry = known.map_or(process.actions.len(), |body| body.entry);
         if context.timed_calls.contains(&declaration) {
             context.locations.call(declaration, pc, entry);
             unit = Some(entry);
         }
-        if known.is_some() {
+        if let Some(body) = known {
+            // The body's slots are shadowed only after all actuals have
+            // been read. LeaveCall restores the previous bindings.
+            let frame = process.frame.as_ref()?;
+            debug_assert_eq!(body.references.len(), captured.len());
+            for (dst, (src, read)) in body.references.iter().zip(captured) {
+                debug_assert_eq!(dst.formal, src.formal);
+                process.actions.push(Action::Local(dst.local));
+                process
+                    .actions
+                    .push(Action::Assign(frame.locals[dst.local].0, read));
+            }
             process.actions.push(Action::Jump(entry));
             return finish_call(
                 plan,
@@ -390,7 +465,14 @@ pub(super) fn call(
                 (return_pc, stores, result),
             );
         }
-        context.host_units.insert(key, CallBody { entry, omitted });
+        context.host_units.insert(
+            key,
+            CallBody {
+                entry,
+                omitted,
+                references: captured.iter().map(|(slot, _)| *slot).collect(),
+            },
+        );
     }
     // Some automatic cells, such as the saved RHS of a delayed
     // assignment, have no explicit local declaration in the statement tree.
@@ -499,6 +581,12 @@ pub(super) fn call(
     scope.returns = Some(Vec::new());
     scope.result = task.return_var.clone();
     let parent = context.locations.enter(&body);
+    for (slot, _) in captured {
+        let id = process.frame.as_ref()?.locals[slot.local].0;
+        context
+            .locations
+            .reference(slot.formal, plan.variables[id].id);
+    }
     if let Some(id) = omitted {
         context.locations.omitted(plan.variables[id].id);
     }
@@ -554,28 +642,45 @@ fn capture_alias(
     process: &mut Process,
     formal: String,
     actual: SourceExpr,
+    mut captured: Option<&mut Vec<(ReferenceSlot, Expr)>>,
 ) -> Option<ff::references::Alias> {
     use ff::references::{Alias, Target};
     use sv::ir::{Callee, ObjectOp};
     let formal_slot = plan.variables.get(context.lookup(&formal)?)?;
     let width = formal_slot.width;
     let declaration = formal_slot.id;
-    let capture = |process: &mut Process,
-                   plan: &mut Plan,
-                   context: &mut Context<'_>,
-                   value: Expr,
-                   object: bool| {
+    let mut capture = |process: &mut Process,
+                       plan: &mut Plan,
+                       context: &mut Context<'_>,
+                       value: Expr,
+                       object: bool| {
         let (id, read) = control::slot(
             plan,
             &value,
             if object { "ref_object" } else { "ref_position" },
         )?;
-        if let Some(frame) = &mut process.frame {
-            frame.private.push(id);
+        if let Some(slots) = &mut captured {
+            let frame = process.frame.as_mut()?;
+            let local = frame.locals.len();
+            process.actions.push(Action::Local(local));
+            frame
+                .locals
+                .push((id, plan.variables[id].path.first()?.clone()));
+            slots.push((
+                ReferenceSlot {
+                    formal: declaration,
+                    local,
+                },
+                read.clone(),
+            ));
+        } else {
+            if let Some(frame) = &mut process.frame {
+                frame.private.push(id);
+            }
+            context
+                .locations
+                .reference(declaration, plan.variables[id].id);
         }
-        context
-            .locations
-            .reference(declaration, plan.variables[id].id);
         if object {
             plan.variables[id].metadata.value_kind = celox_design::ValueKind::ObjRef;
             plan.variables[id].metadata.is_4state = false;
@@ -653,8 +758,15 @@ fn capture_alias(
                                 }
                         ) =>
                         {
-                            capture_alias(plan, context, process, formal.clone(), receiver.clone())?
-                                .load()
+                            capture_alias(
+                                plan,
+                                context,
+                                process,
+                                formal.clone(),
+                                receiver.clone(),
+                                None,
+                            )?
+                            .load()
                         }
                         _ => receiver.clone(),
                     };
