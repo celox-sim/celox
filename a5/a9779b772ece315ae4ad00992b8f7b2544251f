@@ -1,0 +1,1 @@
+Preserve the original strength of a single continuous part-select before binding a resized inout. Test weak and pull drivers on the parent and child.
