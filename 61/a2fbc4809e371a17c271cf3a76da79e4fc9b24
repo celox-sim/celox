@@ -1,0 +1,3 @@
+Preserve live values on first shadow and bind automatic reference cells at call entry (#6748, #6749).
+
+Validate each borrowed formal against the caller before checking shared cell ownership in saved activations.
