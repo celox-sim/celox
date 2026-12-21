@@ -12,7 +12,7 @@ pub(super) fn issue(
     context: &mut Context<'_>,
     statement: &Stmt,
     delay: Sample<u64>,
-    re_nba: bool,
+    drive: Option<celox_design::ClockingDrive>,
     process: &mut Process,
 ) -> Option<()> {
     if let Stmt::Assign { lhs, rhs, .. } = statement
@@ -27,13 +27,13 @@ pub(super) fn issue(
         let byte = context.expr(byte, Some(8))?;
         let value = direct::resize(byte, celox_design::HANDLE_WIDTH, false);
         let target = context.write(lhs, value, Driver::Ff)?;
-        return nonblocking(target, delay, Some(Box::new(index)), re_nba, process);
+        return nonblocking(target, delay, Some(Box::new(index)), drive, process);
     }
     nonblocking(
         context.statement(statement, Driver::Ff)?,
         delay,
         None,
-        re_nba,
+        drive,
         process,
     )
 }
@@ -42,7 +42,7 @@ fn nonblocking(
     stmt: DirectStmt,
     delay: Sample<u64>,
     character: Option<Box<Expr>>,
-    re_nba: bool,
+    drive: Option<celox_design::ClockingDrive>,
     process: &mut Process,
 ) -> Option<()> {
     let (dest, lsb, width, rhs) = match stmt {
@@ -60,7 +60,7 @@ fn nonblocking(
         }
         DirectStmt::Parallel(stmts) | DirectStmt::Block(stmts) => {
             for stmt in stmts {
-                nonblocking(stmt, delay.clone(), character.clone(), re_nba, process)?;
+                nonblocking(stmt, delay.clone(), character.clone(), drive, process)?;
             }
             return Some(());
         }
@@ -70,7 +70,7 @@ fn nonblocking(
             let branch = process.actions.len();
             process.actions.push(Action::IfFalse(guard, 0));
             for write in body {
-                nonblocking(write, delay.clone(), character.clone(), re_nba, process)?;
+                nonblocking(write, delay.clone(), character.clone(), drive, process)?;
             }
             let end = process.actions.len();
             let Action::IfFalse(_, target) = &mut process.actions[branch] else {
@@ -96,7 +96,7 @@ fn nonblocking(
         | DirectStmt::Break => return None,
     };
     process.actions.push(Action::Nonblocking(
-        dest, lsb, width, rhs, delay, character, re_nba,
+        dest, lsb, width, rhs, delay, character, drive,
     ));
     Some(())
 }

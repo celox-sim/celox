@@ -94,7 +94,7 @@ fn sampled_edge(p: &Process, vars: &[VariableInfo]) -> Option<SelectedBit> {
     for (pc, a) in body.iter().enumerate() {
         let forward = |to: usize| to > pc + 2 && to <= p.actions.len();
         match a {
-            Action::Nonblocking(_, Sample::Fixed(_), _, rhs, Sample::Fixed(0), None, false)
+            Action::Nonblocking(_, Sample::Fixed(_), _, rhs, Sample::Fixed(0), None, None)
                 if pure_sample(rhs) =>
             {
                 writes = true

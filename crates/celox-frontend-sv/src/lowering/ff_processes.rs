@@ -1032,14 +1032,14 @@ fn needs_queued_nonblocking(module: &sv::ir::Module, process: &sv::ir::FfProcess
             let sv::ir::Stmt::DelayedNonblocking {
                 control,
                 assignment,
-                re_nba,
+                drive,
             } = stmt
             else {
                 return;
             };
             // A synchronous drive updates in the Re-NBA region, which no
             // commit unit stages for.
-            if *re_nba {
+            if drive.is_some() {
                 ineligible = true;
                 return;
             }
