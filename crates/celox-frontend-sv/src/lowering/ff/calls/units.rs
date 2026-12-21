@@ -450,7 +450,8 @@ impl Ff<'_, '_> {
         for alias in &aliases {
             body = alias.rewrite(body, &constant, &mut |field| self.part_scratch(field))?;
         }
-        let (body, shared) = self.share_forked(subroutine, body)?;
+        let mut copy_out = Vec::new();
+        let (body, shared) = self.share_forked(subroutine, body, &mut copy_out)?;
         let originals: Vec<(String, Option<SourceVarId>)> = renames
             .iter()
             .map(|(formal, target)| (formal.clone(), self.m.bind_name(formal.clone(), *target)))
@@ -472,6 +473,7 @@ impl Ff<'_, '_> {
             self.jump(return_block);
         }
         self.b.switch_to_block(return_block);
+        self.exec_block(&copy_out)?;
         if let Some(status) = self.resume_frame().map(|resume| resume.status) {
             let done = self.b.alloc_bit(celox_design::PROCESS_STATUS_WIDTH, false);
             self.b.emit(SIRInstruction::Imm(done, SIRValue::new(0u8)));

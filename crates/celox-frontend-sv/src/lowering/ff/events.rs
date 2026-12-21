@@ -3,6 +3,18 @@
 
 use super::*;
 
+/// The shared base of a direct indexed read. Its writers must publish
+/// each update to the waiting activations (9.4.2).
+pub(in crate::lowering) fn selected_variable(expr: &sv::ir::Expr) -> Option<&str> {
+    if let sv::ir::Expr::Select { expr, .. } = expr
+        && let sv::ir::Expr::Ident(name) = expr.as_ref()
+    {
+        Some(name)
+    } else {
+        None
+    }
+}
+
 impl Ff<'_, '_> {
     /// `@(items)` (IEEE 1800-2023 9.4.2): the process waits for an
     /// occurrence of any item, which the runtime detects on the watched
@@ -648,11 +660,27 @@ impl Ff<'_, '_> {
                 "event expression reading a static task argument",
             ));
         }
-        let nonlocal = names
-            .iter()
-            .filter_map(|name| self.m.id(name))
-            .any(|id| !self.m.is_hidden(id) && !self.activation.frame_locals.contains(&id));
-        if !at_trigger && nonlocal {
+        // A direct memory read can use the waiter's live index. ModuleTables
+        // publishes writes to the shared array, including in other processes.
+        // A function may write and restore it before reaching a statement
+        // boundary, so exclude that case even for a different caller.
+        let array = selected_variable(expr).and_then(|name| {
+            let id = self.m.id(name)?;
+            (self.m.armed_inputs.contains(name)
+                && !self.m.is_hidden(id)
+                && !self.m.var(id).array_dims.is_empty()
+                && !self.m.subroutines.values().any(|sub| {
+                    !sub.is_task && self.m.written_names.writes(&sub.name, name) == Some(true)
+                }))
+            .then_some(id)
+        });
+        if !at_trigger
+            && names.iter().filter_map(|name| self.m.id(name)).any(|id| {
+                Some(id) != array
+                    && !self.m.is_hidden(id)
+                    && !self.activation.frame_locals.contains(&id)
+            })
+        {
             return Err(unsupported(
                 "activation-local event expression reading a non-automatic variable",
             ));
@@ -780,6 +808,7 @@ impl Ff<'_, '_> {
             if let SIRInstruction::Load(_, address, _, _) = instruction
                 && (address.region != STABLE_REGION
                     || !(at_trigger && !self.m.is_hidden(address.var_id)
+                        || Some(address.var_id) == array
                         || self.activation.frame_locals.contains(&address.var_id)
                         || scratch.contains(&address.var_id)))
             {
@@ -794,7 +823,9 @@ impl Ff<'_, '_> {
             .flat_map(|block| &block.instructions)
             .filter_map(|instruction| match instruction {
                 SIRInstruction::Load(_, address, _, _)
-                    if !at_trigger && self.activation.frame_locals.contains(&address.var_id) =>
+                    if !at_trigger
+                        && (Some(address.var_id) == array
+                            || self.activation.frame_locals.contains(&address.var_id)) =>
                 {
                     Some(address.var_id)
                 }

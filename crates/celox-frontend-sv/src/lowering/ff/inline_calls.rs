@@ -603,7 +603,8 @@ impl Ff<'_, '_> {
                 }
                 // A fork of a body inlined into a unit shares variables as
                 // the unit's own body does.
-                let (body, shared) = self.share_forked(&subroutine, body)?;
+                let mut copy_out = Vec::new();
+                let (body, shared) = self.share_forked(&subroutine, body, &mut copy_out)?;
                 let body = if self.kernel.is_none()
                     && self.frame.is_none()
                     && !self.staged_nbas.is_empty()
@@ -638,6 +639,7 @@ impl Ff<'_, '_> {
                     self.jump(return_block);
                 }
                 self.b.switch_to_block(return_block);
+                self.exec_block(&copy_out)?;
                 None
             }
         };

@@ -1703,6 +1703,114 @@ fn iff_wait_state_survives_saves_between_host_writes() {
 }
 
 #[test]
+fn fork_indexed_events_watch_shared_writes_and_each_activations_index() {
+    let source = r#"
+        module Top(output int low, high, moved);
+            timeunit 1ns / 1ns;
+            bit [7:0] mem[2];
+            task automatic watch(input int slot, output int stamp);
+                fork
+                    begin @(mem[slot]); stamp=$time; end
+                    begin #1; end
+                join
+            endtask
+            initial watch(0, low);
+            initial watch(1, high);
+            initial begin
+                automatic int idx=0;
+                fork
+                    begin @(mem[idx]); moved=$time; end
+                    begin #1 idx=1; #2 idx=0; #2 idx=1; end
+                join
+            end
+            initial begin
+                #2 mem[0]=7; mem[0]=0;
+                #2 mem[1]=1;
+            end
+        endmodule
+    "#;
+    fn check<B: celox::SimBackend>(mut sim: celox::Simulation<B>) {
+        sim.run_until(1).unwrap();
+        let mut bytes = Vec::new();
+        sim.save_state().unwrap().write_to(&mut bytes).unwrap();
+        let file = celox::StateFile::read_from(bytes.as_slice()).unwrap();
+        for restored in [false, true] {
+            if restored {
+                sim.load_state(&file).unwrap();
+            }
+            sim.run_until(6).unwrap();
+            for (name, expected) in [("low", 2u32), ("high", 4), ("moved", 5)] {
+                assert_eq!(sim.get(sim.signal(name)), expected.into(), "{name}");
+            }
+        }
+    }
+    for four_state in [false, true] {
+        let build = || {
+            celox::Simulation::from_sv_sources(
+                vec![(source, std::path::Path::new("fork_indexed.sv"))],
+                "Top",
+            )
+            .four_state(four_state)
+        };
+        check(build().build_interpreter().unwrap());
+        let image = build().compile_native().unwrap().into_program_image();
+        let image =
+            celox::NativeProgramImage::from_container_bytes(&image.to_container_bytes().unwrap())
+                .unwrap();
+        check(
+            celox::Simulation::from_sv_sources(Vec::new(), "Top")
+                .four_state(four_state)
+                .build_native_from_image(image)
+                .unwrap(),
+        );
+    }
+}
+
+#[test]
+fn fork_indexed_event_rejects_unobserved_function_writes_in_other_processes() {
+    for (function, expression) in [
+        (
+            "function automatic int pulse(); mem[0]=1; mem[0]=0; return 0; endfunction",
+            "pulse()",
+        ),
+        (
+            "function automatic int put(output int dst, input int x); dst=x; return 0; endfunction",
+            "put(mem[0],1)+put(mem[0],0)",
+        ),
+    ] {
+        let source = format!(
+            r#"
+        module Top;
+            int mem[2];
+            {function}
+            initial begin
+                automatic int idx=0;
+                fork begin @(mem[idx]); end begin #2; end join
+            end
+            initial begin int unused_result; #1; unused_result={expression}; end
+        endmodule
+    "#
+        );
+        let error = celox::Simulation::from_sv_sources(
+            vec![(
+                source.as_str(),
+                std::path::Path::new("fork_indexed_write.sv"),
+            )],
+            "Top",
+        )
+        .build()
+        .err()
+        .unwrap_or_else(|| panic!("unobserved writes to a shared probe input"))
+        .to_string();
+        assert!(
+            error.contains("activation-local event expression reading a non-automatic variable")
+                || error.contains("implicit write to an activation-local event operand"),
+            "{expression}: {error}"
+        );
+    }
+}
+
+#[test]
 fn fork_compound_event_rejects_nonautomatic_operands() {
     let source = r#"
         module Top;

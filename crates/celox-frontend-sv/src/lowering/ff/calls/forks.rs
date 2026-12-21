@@ -142,11 +142,12 @@ impl Ff<'_, '_> {
     /// declares, and the body writes it besides its declaration from its
     /// first statement that holds a fork on: one that no one writes after a
     /// fork reads the same in every copy. Returns the number of boxes
-    /// pushed.
+    /// pushed. The caller emits `copy_out` at the common return block.
     pub(in crate::lowering::ff) fn share_forked(
         &mut self,
         subroutine: &sv::ir::Subroutine,
         mut body: Vec<sv::ir::Stmt>,
+        copy_out: &mut Vec<sv::ir::Stmt>,
     ) -> Result<(Vec<sv::ir::Stmt>, usize), sv::AnalyzerError> {
         use super::super::super::procedural::expr_idents;
         if self.frame.is_none() || self.kernel.is_some() {
@@ -257,7 +258,7 @@ impl Ff<'_, '_> {
         let mut boxes = Vec::new();
         for name in shared {
             let param = subroutine.params.iter().find(|param| param.name == *name);
-            if param.is_some_and(|param| param.direction.is_written())
+            if param.is_some_and(|param| param.direction.is_reference())
                 || subroutine.return_var.as_ref() == Some(name)
             {
                 return Err(unsupported(format!(
@@ -310,6 +311,16 @@ impl Ff<'_, '_> {
                     field,
                 },
             };
+            // Each activation has its own output or inout formal (13.5.1).
+            // Its children update the box shared with their parent. Read it
+            // once on return before the ordinary copy to the actual.
+            if param.is_some_and(|param| param.direction.is_written()) {
+                copy_out.push(sv::ir::Stmt::Assign {
+                    lhs: sv::ir::LValue::Ident(name.clone()),
+                    rhs: alias.load(),
+                    nonblocking: false,
+                });
+            }
             body = alias.rewrite(body, &constant, &mut |field| self.part_scratch(field))?;
             boxes.push((
                 param.is_some(),
