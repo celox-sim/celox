@@ -211,8 +211,8 @@ fn descending_function(
 }
 
 impl CallKey {
-    /// Acyclic timed tasks keep their inline continuations. In a cycle,
-    /// bind a separate body for each static set of reference targets.
+    /// Each declaration must have the same kind of continuation at every
+    /// call site. Recursive calls specialize the body by reference targets.
     fn bind(
         context: &Context<'_>,
         declaration: procedural::SubroutineId,
@@ -221,7 +221,8 @@ impl CallKey {
         if !context.recursive_calls.contains(&declaration)
             && (!args.captures.is_empty()
                 || declaration.resolve(context.module).is_task
-                    && context.timed_calls.contains(&declaration))
+                    && context.timed_calls.contains(&declaration)
+                    && !context.framed_tasks.contains(&declaration))
         {
             return None;
         }

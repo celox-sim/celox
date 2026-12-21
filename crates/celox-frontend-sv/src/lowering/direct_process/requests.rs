@@ -205,7 +205,8 @@ pub(super) fn classify(context: &mut Context<'_>) {
             uses_timing.extend(edges);
         }
     }
-    context.recursive_calls = procedural::recursive_subroutines(calls);
+    (context.recursive_calls, context.framed_tasks) =
+        procedural::call_frames(context.module, calls, &context.timed_calls);
     while let Some(id) = pending.pop() {
         if context.host_functions.insert(id)
             && let Some(users) = callers.remove(&id)

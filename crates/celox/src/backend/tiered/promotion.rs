@@ -1585,6 +1585,48 @@ mod tests {
     }
 
     #[test]
+    fn timed_descendants_keep_the_same_frames_for_recursive_and_direct_callers() {
+        let source = r#"
+            `timescale 1fs/1fs
+            module Top(output int a, b);
+                event kick;
+                task automatic read(input int value, output int result);
+                    int held = value;
+                    @kick;
+                    result = held + 1;
+                endtask
+                task automatic twice(input int n, output int y);
+                    int tmp;
+                    read(n, tmp);
+                    read(tmp, y);
+                endtask
+                task automatic descend(input int depth);
+                    if (depth > 0) begin
+                        descend(depth-1);
+                        #1;
+                        a++;
+                    end else twice(10, a);
+                endtask
+                int n = 2;
+                initial descend(n);
+                initial #1 twice(20, b);
+                initial begin #4; ->kick; #3; ->kick; end
+            endmodule"#;
+        for four in [false, true] {
+            for boundary in [0, 2, 5, 8] {
+                let mut sim = run(source, four);
+                sim.run_until(boundary).unwrap();
+                assert!(!sim.simulator.backend.is_compiled());
+                compile(&mut sim);
+                adopt(&mut sim);
+                sim.run_until(10).unwrap();
+                assert_eq!(sim.get(sim.signal("a")), 14u8.into());
+                assert_eq!(sim.get(sim.signal("b")), 22u8.into());
+            }
+        }
+    }
+
+    #[test]
     fn recursive_timers_keep_distinct_callers_and_repeat_counts() {
         let source = r#"
             `timescale 1fs/1fs
