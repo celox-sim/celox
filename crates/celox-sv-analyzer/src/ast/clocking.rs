@@ -927,7 +927,7 @@ pub(super) fn skew_process(block: &str, var: &str, ticks: u64) -> (Stmt, Vec<Stm
             rhs: Expr::Ident(var.to_string()),
             nonblocking: true,
         }),
-        re_nba: false,
+        drive: None,
     };
     let change = Stmt::WaitEvent(vec![crate::procedural::EventItemBase {
         edge: crate::procedural::EventEdge::Any,

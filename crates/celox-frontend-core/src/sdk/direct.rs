@@ -626,7 +626,7 @@ impl<'a> Lower<'a> {
                         self.value(*target, *value)?,
                         Sample::Fixed(0),
                         None,
-                        false,
+                        None,
                     ));
                 }
                 Statement::Finish => {
@@ -731,7 +731,7 @@ mod tests {
         assert!(matches!(
             plan.processes[0].actions.as_slice(),
             [
-                Action::Nonblocking(0, Sample::Fixed(2), 4, _, Sample::Fixed(0), None, false),
+                Action::Nonblocking(0, Sample::Fixed(2), 4, _, Sample::Fixed(0), None, None),
                 Action::Delay(0),
                 Action::Pause(_, false)
             ]

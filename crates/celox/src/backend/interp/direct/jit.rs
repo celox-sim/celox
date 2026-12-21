@@ -235,7 +235,7 @@ impl Kernel {
                 Action::Assign(..)
                 | Action::IfFalse(..)
                 | Action::Jump(_)
-                | Action::Nonblocking(_, _, _, _, Sample::Fixed(0), None, false)
+                | Action::Nonblocking(_, _, _, _, Sample::Fixed(0), None, None)
                     if waited => {}
                 _ => return false,
             }

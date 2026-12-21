@@ -142,7 +142,7 @@ impl Ff<'_, '_> {
             sv::ir::Stmt::DelayedNonblocking {
                 control,
                 assignment,
-                re_nba,
+                drive,
             } => {
                 let sv::ir::Stmt::Delay {
                     amount,
@@ -176,7 +176,7 @@ impl Ff<'_, '_> {
                     self.store(slot, SIROffset::Static(0), PROCESS_DELAY_WIDTH, ticks);
                     (0, Some(slot))
                 };
-                self.nonblocking(assignment, delay, *re_nba)?;
+                self.nonblocking(assignment, delay, drive.is_some())?;
                 Ok(true)
             }
             // A unit stages the update at a function NBA site.

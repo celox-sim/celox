@@ -667,3 +667,52 @@ endmodule
         assert_eq!(sim.get(sim.signal("q3")), BigUint::from(5u32), "q3");
     }
 }
+
+#[test]
+fn a_virtual_clocking_drive_checks_only_the_selected_port() {
+    // Lowering expands both targets, even when one has its own driver.
+    // The direct plan must bind before it knows the selected interface.
+    let source = r#"
+        `timescale 1fs/1fs
+        interface bus(input bit clk);
+            logic [7:0] data;
+            clocking cb @(posedge clk);
+                output #0 data;
+            endclocking
+        endinterface
+        module Producer(bus lane, input logic [7:0] value);
+            always @* lane.data = value;
+        endmodule
+        module Top(output bit [7:0] driven, other);
+            bit clk;
+            bus src(clk), snk(clk);
+            logic [7:0] value;
+            Producer p(snk,value);
+            initial begin
+                static virtual bus v = src;
+                #1 value = 8'd91;
+                v.cb.data <= 8'd43;
+                #1 clk=1;
+                #1 driven=src.data;
+                other=snk.data;
+            end
+        endmodule"#;
+    let mut sim = simulation(source)
+        .four_state(true)
+        .build_interpreter()
+        .unwrap();
+    sim.run_until(3).unwrap();
+    assert_eq!(sim.get(sim.signal("driven")), 43u8.into());
+    assert_eq!(sim.get(sim.signal("other")), 91u8.into());
+
+    let conflict = source.replace("v = src", "v = snk");
+    let mut sim = simulation(&conflict)
+        .four_state(true)
+        .build_interpreter()
+        .unwrap();
+    let error = sim.run_until(3).unwrap_err().to_string();
+    assert!(
+        error.contains("clocking drive selects a signal driven by another process"),
+        "{error}"
+    );
+}

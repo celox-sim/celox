@@ -1550,6 +1550,16 @@ pub const PROCESS_DEADLINE_ARMED_BIT: usize = 64;
 /// Width of [`ProcessSlots::call_top`].
 pub const PROCESS_CALL_TOP_WIDTH: usize = 32;
 
+/// How a synchronous drive selects its clocking block output (14.16).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ClockingDrive {
+    /// A statically named destination, checked when binding the plan.
+    Static,
+    /// An arm of a virtual interface dispatch. Only the selected
+    /// interface receives a drive.
+    Virtual,
+}
+
 /// Width of a process's or a resumable function unit's resume slot.
 pub const PROCESS_RESUME_WIDTH: usize = 16;
 

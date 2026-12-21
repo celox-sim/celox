@@ -95,13 +95,12 @@ pub enum StmtBase<E, L> {
     },
     /// A nonblocking assignment scheduled by an intra-assignment delay.
     /// The control describes the delay; it does not suspend the caller.
-    /// With `re_nba` the update happens in the Re-NBA region of its time
-    /// slot rather than in the NBA region: a synchronous drive of a
-    /// clocking block output (IEEE 1800-2023 14.16).
+    /// A synchronous drive updates a clocking block output in the Re-NBA
+    /// region of its time slot (IEEE 1800-2023 14.16).
     DelayedNonblocking {
         control: Box<StmtBase<E, L>>,
         assignment: Box<StmtBase<E, L>>,
-        re_nba: bool,
+        drive: Option<celox_design::ClockingDrive>,
     },
     If {
         condition: E,
@@ -361,11 +360,11 @@ impl<E, L> StmtBase<E, L> {
             StmtBase::DelayedNonblocking {
                 control,
                 assignment,
-                re_nba,
+                drive,
             } => StmtBase::DelayedNonblocking {
                 control: Box::new(control.map(fe, fl)),
                 assignment: Box::new(assignment.map(fe, fl)),
-                re_nba,
+                drive,
             },
             StmtBase::Assign {
                 lhs,
@@ -893,12 +892,12 @@ impl<E, L> StmtBase<E, L> {
             StmtBase::DelayedNonblocking {
                 control,
                 assignment,
-                re_nba,
+                drive,
             } => {
                 // A synchronous drive schedules its update without blocking
                 // (14.16). Its output skew is not a time control in the
                 // caller's source, even inside a function (13.4).
-                if detached || !*re_nba {
+                if detached || drive.is_none() {
                     control.walk_scoped(f, detached);
                 }
                 assignment.walk_scoped(f, detached);
