@@ -446,7 +446,8 @@ impl<B: SimBackend> SimulationState<B> {
     ) -> Result<bool, Halt> {
         let valid = match op {
             ProcessOp::WaitEvent | ProcessOp::WaitOrder => !request.args.is_empty(),
-            ProcessOp::WaitOrderSucceeded | ProcessOp::NamedWaitMatched => request.args.is_empty(),
+            ProcessOp::WaitOrderSucceeded => request.args.is_empty(),
+            ProcessOp::NamedWaitMatched => request.args.len() <= 1,
             ProcessOp::TriggerNonblocking => matches!(request.args.len(), 1 | 2),
             ProcessOp::TriggerOnEvent => request.args.len() >= 3,
             _ => request.args.len() == 1,
@@ -556,9 +557,13 @@ impl<B: SimBackend> SimulationState<B> {
             }
             ProcessOp::WaitTriggered if triggered(&self.process_state, handles[0]) => false,
             ProcessOp::NamedWaitMatched => {
-                value = u32::from(std::mem::take(
-                    &mut self.process_state.activations[current].control.named_match,
-                ));
+                value = u32::from(if let Some(&term) = handles.first() {
+                    self.process_state
+                        .waiters
+                        .named_term_matched(current, term as usize)
+                } else {
+                    std::mem::take(&mut self.process_state.activations[current].control.named_match)
+                });
                 false
             }
             ProcessOp::WaitOrderSucceeded => {

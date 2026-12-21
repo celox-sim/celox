@@ -34,7 +34,8 @@ const MAGIC: &[u8; 8] = b"CELOXCP1";
 // operands and array layouts of registered randomization programs.
 // Version 23 records suspended direct calls, shadowed cells and the
 // creation order of live child processes.
-const VERSION: u32 = 23;
+// Version 24 retains captured triggers for suspended mixed event controls.
+const VERSION: u32 = 24;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CheckpointFileError {

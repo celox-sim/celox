@@ -2032,6 +2032,67 @@ mod tests {
         }
     }
 
+    fn restore_wait(sim: &mut Run) {
+        let bytes = sim.checkpoint().unwrap().to_bytes().unwrap();
+        // SAFETY: these are the unmodified bytes from this simulation.
+        let saved = unsafe { sim.checkpoint_from_bytes(&bytes) }.unwrap();
+        sim.restore(&saved).unwrap();
+    }
+
+    #[test]
+    fn recursive_mixed_waits_keep_handles_and_test_gates_at_the_trigger() {
+        let source = r#"
+            `timescale 1fs/1fs
+            module Top(output int a, b);
+                event first, second, original;
+                bit gate, clk;
+                task automatic leaf(input int key, output int seen);
+                    @(first iff (key == 1 && gate) or second iff (key == 2)
+                        or posedge (clk ^ (key == 3)));
+                    seen = $time;
+                endtask
+                task automatic watch(input int n, input int key, output int seen);
+                    if (n > 0) begin watch(n - 1, key, seen); #1; end
+                    else leaf(key, seen);
+                endtask
+                int depth = 2;
+                initial watch(depth, 1, a);
+                initial #1 leaf(2, b);
+                initial begin
+                    #3; original = first; first = null;
+                    #2; ->original;
+                    #1; gate = 1; ->original; gate = 0;
+                    #2; ->second;
+                    #3; clk = 1;
+                end
+            endmodule"#;
+        for four in [false, true] {
+            for boundary in [0, 2, 4, 5, 7, 9] {
+                let mut sim = run(source, four);
+                sim.run_until(boundary).unwrap();
+                if boundary == 4 {
+                    restore_wait(&mut sim);
+                }
+                compile(&mut sim);
+                adopt(&mut sim);
+                if boundary == 4 {
+                    restore_wait(&mut sim);
+                }
+                sim.run_until(12).unwrap();
+                assert_eq!(
+                    sim.get(sim.signal("a")),
+                    6u8.into(),
+                    "a at {boundary}, four={four}"
+                );
+                assert_eq!(
+                    sim.get(sim.signal("b")),
+                    8u8.into(),
+                    "b at {boundary}, four={four}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn recursive_waits_with_dynamic_iff_sample_each_occurrence() {
         let source = r#"

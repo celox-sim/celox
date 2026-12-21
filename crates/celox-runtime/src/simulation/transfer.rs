@@ -602,6 +602,25 @@ impl<B: SimBackend> SimulationState<B> {
                     .activations
                     .get(index)
                     .is_some_and(|a| a.control.suspended.is_some());
+                // Named events bind on entry. A call frame may share its
+                // staging signals with another invocation, and the event
+                // variables themselves may already have been reassigned.
+                // Both frontends preserve the source order of named terms.
+                let terms = &self.model.processes[index].wait_sites[site];
+                if terms.iter().any(|t| t.named)
+                    && let Some(source) = entry.source
+                    && let Some(waiter) = old.waiters.get(source)
+                {
+                    let saved = previous.model.processes[source].wait_sites[waiter.site]
+                        .iter()
+                        .zip(&waiter.baselines)
+                        .filter_map(|(term, baseline)| term.named.then_some(baseline));
+                    for (term, baseline) in terms.iter().filter(|t| t.named).zip(saved) {
+                        if let super::wait::Baseline::Value((value, mask)) = baseline {
+                            backend.set_four_state(term.signal, value.clone(), mask.clone());
+                        }
+                    }
+                }
                 if !suspended && self.rearm_waiter(backend, index, site).is_err() {
                     return false;
                 }

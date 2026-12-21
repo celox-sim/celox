@@ -95,7 +95,7 @@ impl Ff<'_, '_> {
                 }
         });
         if !counted {
-            return self.unit_sampled_event(&items);
+            return self.unit_sampled_event(&items, &[]);
         }
         // The weight of each selected item in the number of the site: with
         // conditions that select at most one item, its rank; otherwise a bit.
@@ -120,7 +120,7 @@ impl Ff<'_, '_> {
             value,
         );
         if !exclusive && selected.len() > MAX_SELECTED_ITEMS {
-            return self.unit_sampled_event(&items);
+            return self.unit_sampled_event(&items, &[]);
         }
         let selections: Vec<Vec<usize>> = if exclusive {
             std::iter::once(Vec::new())
@@ -264,11 +264,42 @@ impl Ff<'_, '_> {
         Ok(())
     }
 
+    /// Check the trigger against the handles captured on entry. A
+    /// trigger and an ordinary change can both be pending at a probe.
+    pub(in crate::lowering::ff) fn sampled_named_occurrence(
+        &mut self,
+        named_items: &[sv::ir::EventItem],
+        first_named: usize,
+    ) -> Result<Option<sv::ir::Expr>, sv::AnalyzerError> {
+        if !named_items.is_empty() && named_items.iter().all(|item| item.iff.is_none()) {
+            return self
+                .process_call(celox_design::ProcessOp::NamedWaitMatched, &[])
+                .map(Some);
+        }
+        let mut occurred: Option<sv::ir::Expr> = None;
+        for (index, event) in named_items.iter().enumerate() {
+            // A single trigger may match more than one handle, and each
+            // term has its own iff condition in the suspended invocation.
+            let term = sv::ir::Expr::Literal(format!("32'd{}", first_named + index));
+            let mut item =
+                self.process_call(celox_design::ProcessOp::NamedWaitMatched, &[Some(term)])?;
+            if let Some(gate) = &event.iff {
+                item = binary(item, sv::ir::BinaryOp::LogicAnd, iff_truth(gate.clone()));
+            }
+            occurred = Some(match occurred {
+                Some(any) => binary(any, sv::ir::BinaryOp::LogicOr, item),
+                None => item,
+            });
+        }
+        Ok(occurred)
+    }
+
     /// The event control `items` by samples in the frame (see
     /// [`Self::unit_wait_event`]).
-    pub(super) fn unit_sampled_event(
+    pub(in crate::lowering::ff) fn unit_sampled_event(
         &mut self,
         items: &[sv::ir::EventItem],
+        named_items: &[sv::ir::EventItem],
     ) -> Result<(), sv::AnalyzerError> {
         let mut ids = Vec::new();
         let mut samples = Vec::new();
@@ -330,12 +361,18 @@ impl Ff<'_, '_> {
         }
         ids.sort_unstable();
         ids.dedup();
-        let site = self.wait_site(
-            ids.into_iter()
-                .map(|id| (id, CounterKind::Changes))
-                .collect(),
-            Vec::new(),
-        );
+        let mut terms: Vec<_> = ids
+            .into_iter()
+            .map(|id| (id, CounterKind::Changes))
+            .collect();
+        let first_named = terms.len();
+        let mut gates = vec![None; terms.len()];
+        let mut handles = Vec::new();
+        let named = self.named_terms(named_items, &mut terms, &mut gates, &mut handles, true)?;
+        // Capture the event handles once. An adopted frame must refresh
+        // the expression samples without re-reading the event variables.
+        self.unit_samples(handles)?;
+        let site = self.wait_event_site(terms, Vec::new(), named);
         self.m.function_sites.wait[site as usize].sampled = true;
         if let Some(entry) = self.unit_sample_entry()? {
             self.sites.locations.sample(site, entry);
@@ -346,7 +383,7 @@ impl Ff<'_, '_> {
         let word = u64::from(site);
         let point = self.unit_wait(word)?;
         self.sites.event_entry = Some((point as usize, site as usize, false));
-        let mut occurred: Option<sv::ir::Expr> = None;
+        let mut occurred = self.sampled_named_occurrence(named_items, first_named)?;
         for (sample, current, expr, edge, gate) in &samples {
             self.assign(&sv::ir::LValue::Ident(current.clone()), expr)?;
             let mut item = edge_occurred(sample, current, *edge);
