@@ -1406,3 +1406,68 @@ fn parameter_overrides_that_call_functions_lower_them_all() {
         "{warnings:?}"
     );
 }
+
+#[test]
+fn timed_descendants_share_one_body_per_process() {
+    use celox_frontend_core::direct::{Action, Interpretation, Lowered};
+    let source = r#"`timescale 1fs/1fs
+module Top(output int a, b);
+    task automatic wait_value(input int x, output int y);
+        int held = x;
+        #11;
+        y = held;
+    endtask
+    task automatic store(input int x, output int y);
+        wait_value(x, y);
+    endtask
+    task automatic recurse(input int depth);
+        if (depth > 0) begin
+            recurse(depth - 1);
+            #1;
+        end else begin
+            store(11, a);
+            store(21, a);
+        end
+    endtask
+    int n = 2;
+    initial recurse(n);
+    initial begin
+        #1;
+        store(12, b);
+        store(22, b);
+    end
+endmodule"#;
+    let Lowered::Direct(plan) = lower_sources(
+        &[(source, Path::new("nested.sv"))],
+        "Top",
+        &[],
+        &[],
+        &[],
+        false,
+        Default::default,
+        &FrontendTraceOptions::default(),
+        None,
+        false,
+        &mut Vec::new(),
+        Default::default(),
+        &[],
+        Interpretation::Timed,
+    )
+    .unwrap() else {
+        panic!("expected direct execution")
+    };
+    // One caller recurses and the other doesn't. Both must share the
+    // timed body at their two call sites, including the indirect wait.
+    let copies: Vec<_> = plan
+        .processes
+        .iter()
+        .map(|p| {
+            p.actions
+                .iter()
+                .filter(|a| matches!(a, Action::Delay(11)))
+                .count()
+        })
+        .filter(|&count| count != 0)
+        .collect();
+    assert_eq!(copies, [1, 1]);
+}
