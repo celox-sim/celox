@@ -1,5 +1,99 @@
 use super::*;
 
+#[test]
+fn loop_generated_functions_bind_their_genvar_and_own_static_locals() {
+    let source = r#"
+        module Top;
+            for (genvar i=0; i<2; i++) begin : lane
+                function int next_value();
+                    static int count = 0;
+                    count++;
+                    return 10*i + count;
+                endfunction
+            end
+            initial begin
+                $display("%0d", lane[1].next_value());
+                $display("%0d", lane[0].next_value());
+                $display("%0d", lane[1].next_value());
+            end
+        endmodule
+    "#;
+    assert_eq!(
+        super::hierarchical_references::displayed(source),
+        ["11", "1", "12"]
+    );
+}
+
+#[test]
+fn generated_named_block_initializers_bind_their_iteration() {
+    let source = r#"
+        module Top;
+            localparam int K = 100;
+            for (genvar i=0; i<2; i++) begin : lane
+                localparam int K = 2*i + 7;
+                function automatic int value(); return 11+i; endfunction
+                initial begin : B
+                    static int x = i+3;
+                    static int y = K;
+                    static int z = value();
+                end
+            end
+            initial begin
+                $display("%0d %0d %0d", lane[0].B.x, lane[0].B.y, lane[0].B.z);
+                $display("%0d %0d %0d", lane[1].B.x, lane[1].B.y, lane[1].B.z);
+            end
+        endmodule
+    "#;
+    assert_eq!(
+        super::hierarchical_references::displayed(source),
+        ["3 7 11", "4 9 12"]
+    );
+}
+
+#[test]
+fn generated_named_block_initializers_read_the_nearest_signal() {
+    let source = r#"
+        module Top;
+            int seed = 1;
+            if (1) begin : g
+                int seed = 7;
+                initial begin : b
+                    static int x = seed;
+                end
+            end
+            initial $display("%0d", g.b.x);
+        endmodule
+    "#;
+    assert_eq!(super::hierarchical_references::displayed(source), ["7"]);
+}
+
+#[test]
+fn generated_named_block_initializers_precede_always_activation() {
+    let source = r#"
+        module Top;
+            bit clk, d;
+            for (genvar i=0; i<2; i++) begin : lane
+                localparam int K = 2*i + 7;
+                int q;
+                always @(posedge clk) begin : on_edge
+                    static int x = i+3;
+                    x++;
+                end
+                always_comb begin : source
+                    static int y = K;
+                    q = d ? y : 0;
+                end
+            end
+            initial $display("%0d %0d %0d %0d", lane[0].on_edge.x, lane[1].on_edge.x,
+                             lane[0].source.y, lane[1].source.y);
+        endmodule
+    "#;
+    assert_eq!(
+        super::hierarchical_references::displayed(source),
+        ["3 4 7 9"]
+    );
+}
+
 sv_backends! {
     fn generated_constants_select_words_from_128_bit_parameters_at_o2(sim) {
         @setup {

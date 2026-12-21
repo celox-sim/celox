@@ -233,7 +233,7 @@ fn comb_processes_from_item(
                 syntax_tree,
                 session,
                 &local_packed_dimensions,
-                parameter_literals,
+                item,
                 state,
             )? {
                 processes.push(substitute_process_constants(
@@ -1152,7 +1152,7 @@ fn comb_process_from_procedure(
     syntax_tree: &AnalysisContext<'_>,
     session: &mut Session,
     packed_dimensions: &PackedDimensions,
-    parameter_literals: &HashMap<String, Expr>,
+    item: &generate::Item,
     state: &mut procedural::BodyState<'_>,
 ) -> Result<Option<CombProcess>, AnalyzerError> {
     if matches!(
@@ -1171,7 +1171,8 @@ fn comb_process_from_procedure(
         state,
         system_functions::Body::Always,
     );
-    let mut body = builder.native_body(&[body], &procedure.authored_statements)?;
+    let parameter_literals = &packed_dimensions.parameter_values;
+    let mut body = builder.process_body(body, procedure, item, parameter_literals)?;
     for stmt in &mut body {
         procedural::substitute_stmt_constants(
             syntax_tree,
