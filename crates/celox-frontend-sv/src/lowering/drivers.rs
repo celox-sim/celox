@@ -796,6 +796,14 @@ impl ModuleDrivers {
             variable_type: &local_type,
             calls: &scan,
         };
+        // A disable, release or deassign can come from another process.
+        // Exclude its shared controls while retaining writes to the target.
+        let shared_process_controls: HashSet<_> = module
+            .signals()
+            .iter()
+            .filter(|signal| signal.is_shared_process_control())
+            .map(|signal| signal.name())
+            .collect();
         let mut walk = |body: &[sv::ir::Stmt],
                         local: Option<usize>,
                         continuous: Option<usize>,
@@ -821,7 +829,9 @@ impl ModuleDrivers {
                     // 20.11). An edge procedure that sets it runs as a
                     // process (see `controls_assertions`); a combinational
                     // one remains its only writer.
-                    if process && name == sv::ASSERTIONS_OFF {
+                    if process
+                        && (name == sv::ASSERTIONS_OFF || shared_process_controls.contains(name))
+                    {
                         return;
                     }
                     let range = net_lvalue_range(lvalue, constants, parameter_types);
@@ -991,26 +1001,16 @@ pub(super) fn driver_site(module: &sv::ir::Module, driver: usize) -> Option<Stri
 /// Whether process `driver` of [`ModuleDrivers::local`] runs as a process
 /// whose writes store into a variable as they execute, so that it may write
 /// a variable that other such processes write too (IEEE 1800-2023 6.5): an
-/// ordinary `always` run as a process. An `always_ff` is the only process
-/// that writes its variables (9.2.2.4).
+/// ordinary `always` run as a process. Specialized always procedures
+/// retain their single-writer restrictions when scheduled (9.2.2).
 pub(super) fn shares_variables(module: &sv::ir::Module, driver: usize) -> bool {
     let edge = module.comb_processes().len() + module.ff_processes().len();
-    driver >= edge
-        && module
-            .initial_processes()
-            .iter()
-            .filter(|process| process.repeats())
-            .nth(driver - edge)
-            .is_some_and(|process| {
-                process
-                    .site()
-                    .is_none_or(|site| site.construct != "always_ff")
-            })
+    driver >= edge && !restricted_driver(module, driver)
 }
 
 /// Whether process `driver` of [`ModuleDrivers::local`] must be the only writer of
 /// the variables it writes: an `always_comb` or continuous assignment, an
-/// edge procedure, or an `always_ff` run as a process, but not another
+/// edge procedure, or a specialized always run as a process, but not another
 /// ordinary `always` process (IEEE 1800-2023 6.5, 9.2.2).
 pub(super) fn exclusive_driver(module: &sv::ir::Module, driver: usize) -> bool {
     let edge = module.comb_processes().len() + module.ff_processes().len();
@@ -1020,12 +1020,7 @@ pub(super) fn exclusive_driver(module: &sv::ir::Module, driver: usize) -> bool {
             .iter()
             .filter(|process| process.repeats())
             .nth(driver - edge);
-        process.is_some_and(|process| {
-            process.is_scheduled_edge()
-                || process
-                    .site()
-                    .is_some_and(|site| site.construct == "always_ff")
-        })
+        process.is_some_and(|process| process.is_scheduled_edge() || specialized_always(process))
     }
 }
 
@@ -1047,8 +1042,20 @@ pub(super) fn restricted_driver(module: &sv::ir::Module, driver: usize) -> bool 
         .iter()
         .filter(|process| process.repeats())
         .nth(driver - edge)
-        .and_then(|process| process.site())
+        .is_some_and(specialized_always)
+}
+
+fn specialized_always(process: &sv::ir::InitialProcess) -> bool {
+    process
+        .site()
         .is_some_and(|site| matches!(site.construct, "always_ff" | "always_comb" | "always_latch"))
+}
+
+pub(super) fn scheduled_comb(process: &sv::ir::InitialProcess) -> bool {
+    process.repeats()
+        && process
+            .site()
+            .is_some_and(|site| matches!(site.construct, "always_comb" | "always_latch"))
 }
 
 /// Inclusive driver range, with low > high when no bit lies inside the element.

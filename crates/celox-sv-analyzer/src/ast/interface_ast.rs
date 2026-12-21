@@ -127,6 +127,7 @@ fn analyze_body(
             net_drive: NetDrive::None,
             package_variable: None,
             hierarchical: signal.paths.first().cloned(),
+            shared_process_control: false,
             force_control: None,
         });
     }

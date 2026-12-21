@@ -1088,6 +1088,7 @@ pub(super) fn member_signals(
             is_const: false,
             package_variable: None,
             hierarchical: None,
+            shared_process_control: false,
             force_control: None,
         }));
     }
@@ -1098,6 +1099,7 @@ pub(super) fn member_signals(
         .name();
         signals.push(Signal {
             hierarchical: Some(instance.clone()),
+            shared_process_control: false,
             force_control: None,
             name: instance,
             r#type: value_type(
@@ -1125,6 +1127,7 @@ pub(super) fn member_signals(
             // name does: that instance's object, not one of this module.
             Signal {
                 hierarchical: Some(name.clone()),
+                shared_process_control: false,
                 force_control: None,
                 name,
                 r#type: member.type_in(table),
@@ -1740,6 +1743,7 @@ pub(super) fn identity_signal(
         is_const: false,
         package_variable: None,
         hierarchical: None,
+        shared_process_control: false,
         force_control: None,
     })
 }

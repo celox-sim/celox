@@ -189,6 +189,7 @@ impl ModuleBinding<'_> {
                         is_const: false,
                         package_variable: None,
                         hierarchical: None,
+                        shared_process_control: false,
                         force_control: None,
                     });
                 }

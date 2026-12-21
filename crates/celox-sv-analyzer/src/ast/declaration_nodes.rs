@@ -299,6 +299,7 @@ impl Signal {
             is_const: false,
             package_variable: None,
             hierarchical: None,
+            shared_process_control: false,
             force_control: None,
         }
     }
@@ -314,7 +315,15 @@ impl Signal {
             is_const: false,
             package_variable: None,
             hierarchical: None,
+            shared_process_control: false,
             force_control: None,
+        }
+    }
+
+    pub(super) fn process_control(name: String, r#type: Type) -> Self {
+        Self {
+            shared_process_control: true,
+            ..Self::new(name, r#type)
         }
     }
 

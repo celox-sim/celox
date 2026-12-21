@@ -1502,7 +1502,7 @@ fn rejected_forces_name_their_reason() {
             "force or release in a function",
         ),
         (
-            "logic v, c; always_ff @(posedge c) force v = 1'b1;",
+            "logic v; final force v = 1'b1;",
             "force or release in a function",
         ),
         (

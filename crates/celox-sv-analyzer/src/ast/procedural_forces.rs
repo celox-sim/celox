@@ -1000,7 +1000,7 @@ pub(super) fn lower(
         for &(bits, _, _, varying) in &named {
             if varying {
                 let select = fresh("%force_select", serial, dimensions, signals);
-                signals.push(Signal::new(select.clone(), bit_type(32)));
+                signals.push(Signal::process_control(select.clone(), bit_type(32)));
                 selects.push((bits, select, 0));
             }
         }

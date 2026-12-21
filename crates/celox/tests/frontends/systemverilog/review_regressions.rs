@@ -5886,9 +5886,9 @@ fn rejects_constructs_that_are_not_yet_lowered() {
         "#,
         ),
         (
-            "nonblocking assignment inside always_comb",
+            "event control in an always_comb or always_ff body",
             r#"
-            module Top(input logic a, output logic y); always_comb y <= a; endmodule
+            module Top(input logic a, output logic y); always_comb @(a) y = a; endmodule
         "#,
         ),
         (
