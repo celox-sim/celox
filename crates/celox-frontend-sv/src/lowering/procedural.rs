@@ -182,11 +182,10 @@ pub(super) struct ProcModule<'a> {
     pub site_home: Option<celox_design::SiteHome>,
     /// The sites of the module's function units.
     pub function_sites: FunctionSites,
-    /// The change counts of the boxes of the module's units, in the order
-    /// they were made (see `Ff::box_changes`): module variables that any
-    /// unit may bump. A box's field names its count by the count's id
-    /// (`ChangeKey::Box`), apart from the counts of class properties.
-    pub box_changes: Vec<SourceVarId>,
+    /// Each declaration and its shared change counter, in allocation
+    /// order for checkpoint rollback. All specializations of a function
+    /// use the same counter for the same declaration (`Ff::box_changes`).
+    pub box_changes: Vec<(SourceVarId, SourceVarId)>,
     /// The continuous assignments `$event[k] = expr` of the event
     /// expressions the module's processes wait on, by target.
     pub event_assignments: Vec<(SourceVarId, Vec<sv::ir::Stmt>)>,
@@ -203,10 +202,11 @@ pub(super) struct ProcModule<'a> {
     /// Whether a call of each subroutine asked about can make a host
     /// request, by name.
     requesting_subroutines: HashMap<String, bool>,
-    /// The automatic storage that inlined subroutine activations copied,
-    /// innermost last: each name, the variable it named before the copy,
-    /// and the copy it names while the activation is lowered.
-    pub(super) activation_copies: Vec<(String, SourceVarId, SourceVarId)>,
+    /// Rebindings in the current call chain, innermost last. Restore
+    /// the original declaration before lowering a new unit. An inlined
+    /// automatic owns a copy. A reference borrows another declaration's
+    /// storage, so the actual itself must never be treated as a copy.
+    pub(super) activation_bindings: Vec<(String, SourceVarId, Option<SourceVarId>)>,
 }
 
 /// The extern functions the module calls.
@@ -675,7 +675,7 @@ impl<'a> ProcModule<'a> {
             warnings,
             calls: None,
             requesting_subroutines: Default::default(),
-            activation_copies: Vec::new(),
+            activation_bindings: Vec::new(),
         }
     }
 

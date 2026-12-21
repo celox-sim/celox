@@ -171,6 +171,7 @@ impl Ff<'_, '_> {
         // [`Place`]), which the caller passes.
         let mut place_slots = Vec::new();
         let mut addresses = Vec::new();
+        let mut boxes = HashMap::default();
         let mut renames = Vec::new();
         let mut aliases = Vec::new();
         let mut referents = HashSet::default();
@@ -196,6 +197,16 @@ impl Ff<'_, '_> {
                         .value_kind = celox_design::ValueKind::ObjRef;
                     own.push(slots.len());
                     slots.push(self.slot_of(handle));
+                    if matches!(field.key, sv::ir::ChangeKey::Box(_)) {
+                        // During promotion this formal still holds the
+                        // caller's shared direct cell. Reuse its box, just
+                        // as a native caller would pass the handle.
+                        let formal = self
+                            .m
+                            .id(&param.name)
+                            .ok_or_else(|| Reason::Other(format!("formal `{}`", param.name)))?;
+                        boxes.insert(handle, (formal, *field));
+                    }
                     aliases.push(super::super::references::Alias {
                         formal: param.name.clone(),
                         source_name: param.source_name.clone(),
@@ -322,7 +333,7 @@ impl Ff<'_, '_> {
         functions.by_name.insert(key.to_string(), index);
         functions.lowering += 1;
         let frame = FrameContext {
-            boxes: HashMap::default(),
+            boxes,
             function: index,
             base,
             depth,
@@ -423,6 +434,7 @@ impl Ff<'_, '_> {
         // The body names the variable of each `ref` formal bound to one,
         // and reads and writes the property or element of the others
         // through the slots of the handle and positions.
+        let prior = self.m.activation_bindings.len();
         let (renames, aliases) = self
             .frame
             .as_mut()
@@ -450,7 +462,7 @@ impl Ff<'_, '_> {
         let (body, shared) = self.share_forked(subroutine, body)?;
         let originals: Vec<(String, Option<SourceVarId>)> = renames
             .iter()
-            .map(|(formal, target)| (formal.clone(), self.m.bind_name(formal.clone(), *target)))
+            .map(|(formal, target)| (formal.clone(), self.m.bind_reference(formal, *target)))
             .collect();
         self.call_stack.active_calls.push(subroutine.name.clone());
         if record {
@@ -469,6 +481,7 @@ impl Ff<'_, '_> {
         self.call_stack
             .shared_boxes
             .truncate(self.call_stack.shared_boxes.len() - shared);
+        self.m.activation_bindings.truncate(prior);
         for (formal, original) in originals {
             match original {
                 Some(id) => {
@@ -685,7 +698,11 @@ impl Ff<'_, '_> {
                         && !staging.contains(&addr.var_id)
                         && !in_place.contains(&addr.var_id)
                         && !referents.contains(&addr.var_id)
-                        && !self.m.box_changes.contains(&addr.var_id)
+                        && !self
+                            .m
+                            .box_changes
+                            .iter()
+                            .any(|&(_, counter)| counter == addr.var_id)
                     {
                         return Err(other("writes hidden module state"));
                     }

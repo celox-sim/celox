@@ -295,7 +295,7 @@ impl Ff<'_, '_> {
         // Static formals/locals deliberately keep their module-wide addresses.
         // An out-of-line call keeps its automatic storage in its frame.
         let mut activation = Vec::new();
-        let copies_before = self.m.activation_copies.len();
+        let bindings_before = self.m.activation_bindings.len();
         if out_of_line.is_none()
             && self.kernel.is_some()
             && (subroutine.is_task || self.activation.forked)
@@ -344,8 +344,8 @@ impl Ff<'_, '_> {
                 }
                 self.m.bind_name(name.clone(), copy);
                 self.m
-                    .activation_copies
-                    .push((name.clone(), original, copy));
+                    .activation_bindings
+                    .push((name.clone(), original, Some(copy)));
                 if self.activation.forked {
                     let slot = self.activation.frame_locals.len();
                     self.activation.frame_locals.push(copy);
@@ -587,8 +587,9 @@ impl Ff<'_, '_> {
                 // The body names each reference formal's actual itself, so its reads
                 // and writes are those of the actual, also across suspensions of a
                 // task and through any other name of it (IEEE 1800-2023 13.5.2).
+                let prior = self.m.activation_bindings.len();
                 for (formal, _, target) in &references {
-                    self.m.bind_name(formal.clone(), *target);
+                    self.m.bind_reference(formal, *target);
                 }
                 if let Some(return_var) = &subroutine.return_var {
                     let id = self
@@ -645,6 +646,7 @@ impl Ff<'_, '_> {
                     },
                 );
                 self.scope.functions.pop();
+                self.m.activation_bindings.truncate(prior);
                 for (formal, original, _) in references {
                     self.m.bind_name(formal, original);
                 }
@@ -688,7 +690,7 @@ impl Ff<'_, '_> {
         for (name, original) in activation {
             self.m.bind_name(name, original);
         }
-        self.m.activation_copies.truncate(copies_before);
+        self.m.activation_bindings.truncate(bindings_before);
         Ok(result)
     }
 

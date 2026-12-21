@@ -16,29 +16,28 @@ impl ProcModule<'_> {
     /// declared variables, whatever activation a call is made in.
     pub(in crate::lowering) fn declared(&self, mut id: SourceVarId) -> SourceVarId {
         while let Some(&(_, original, _)) = self
-            .activation_copies
+            .activation_bindings
             .iter()
             .rev()
-            .find(|&&(_, _, copy)| copy == id)
+            .find(|&&(_, _, copy)| copy == Some(id))
         {
             id = original;
         }
         id
     }
 
-    /// Point the names that inlined activations copied at the declared
-    /// variables again, and return the names to give back to
-    /// [`Self::restore_names`]. A function unit is lowered once and serves
-    /// every call, so it must not capture the copies of the activation its
-    /// first call happens to be lowered in.
+    /// Restore declarations while lowering a new unit. Only its own
+    /// reference places and frame can bind its formals. In particular
+    /// a recursive call can pass the caller's references in a different
+    /// order, or pass a local instead.
     pub(in crate::lowering) fn declare_names(&mut self) -> Vec<(String, SourceVarId)> {
         let current: Vec<(String, SourceVarId)> = self
-            .activation_copies
+            .activation_bindings
             .iter()
             .map(|(name, _, _)| (name.clone(), self.name_to_id[name]))
             .collect();
         let originals: Vec<(String, SourceVarId)> = self
-            .activation_copies
+            .activation_bindings
             .iter()
             .rev()
             .map(|(name, original, _)| (name.clone(), *original))
@@ -53,6 +52,20 @@ impl ProcModule<'_> {
         for (name, id) in names {
             self.bind_name(name, id);
         }
+    }
+
+    /// Keep the formal's declaration for nested units without giving
+    /// the actual a new storage identity. A copied local
+    /// maps back to its declaration through [`Self::declared`].
+    pub(in crate::lowering) fn bind_reference(
+        &mut self,
+        formal: &str,
+        target: SourceVarId,
+    ) -> Option<SourceVarId> {
+        let original = self.bind_name(formal.to_owned(), target)?;
+        self.activation_bindings
+            .push((formal.to_owned(), original, None));
+        Some(original)
     }
 
     /// Make `name` denote `id`, as an inlined activation or a `ref` formal

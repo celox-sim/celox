@@ -888,6 +888,43 @@ endmodule
 }
 
 #[test]
+fn recursive_unit_specializations_bind_only_their_own_formals() {
+    let source = r#"
+        `timescale 1fs/1fs
+        module Top(output int swapped, output int shared);
+            int a=1, b=1;
+            task automatic add(int depth, ref int x, ref int y);
+                if (!depth) begin #10; x+=2; y+=5; end
+                else add(depth-1,y,x);
+            endtask
+            task automatic rec(int n, ref int x);
+                int part=0;
+                if (!n) begin #10; x+=5; end
+                else begin
+                    fork
+                        begin #6; part=12; end
+                        rec(n-1,part);
+                    join
+                    x+=part;
+                end
+            endtask
+            initial begin add(3,a,b); swapped=a*10+b; end
+            initial rec(2,shared);
+        endmodule"#;
+    // Two variable permutations, one global and one boxed ref for rec.
+    assert_eq!(function_units(source, true), 4);
+    for four in [false, true] {
+        for backend in backends() {
+            assert_eq!(
+                simulate(source, four, true, backend, 10, &["swapped", "shared"]).unwrap(),
+                [(63u8.into(), 0u8.into()), (29u8.into(), 0u8.into())],
+                "{backend} four={four}"
+            );
+        }
+    }
+}
+
+#[test]
 fn recursive_calls_pass_their_ref_formals_on() {
     // `collect` passes its own `ref` formal to itself: the place is the
     // same, so the call enters the same function, for a module queue and
