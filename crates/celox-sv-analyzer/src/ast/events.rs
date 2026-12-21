@@ -129,6 +129,7 @@ pub(super) fn process_effect(op: ProcessOp) -> ProcessEffect {
             ProcessEffect::Triggers
         }
         ProcessOp::Kill
+        | ProcessOp::DisableBlock
         | ProcessOp::Suspend
         | ProcessOp::Resume
         | ProcessOp::SemaphorePut
@@ -143,6 +144,7 @@ pub(super) fn process_effect(op: ProcessOp) -> ProcessEffect {
         | ProcessOp::SetRandstate
         | ProcessOp::WaitOrderSucceeded
         | ProcessOp::NamedWaitMatched
+        | ProcessOp::WatchBlock
         | ProcessOp::Observe
         | ProcessOp::Triggered
         | ProcessOp::SemaphoreNew

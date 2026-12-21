@@ -35,7 +35,8 @@ const MAGIC: &[u8; 8] = b"CELOXCP1";
 // Version 23 records suspended direct calls, shadowed cells and the
 // creation order of live child processes.
 // Version 24 retains captured triggers for suspended mixed event controls.
-const VERSION: u32 = 24;
+// Version 25 records the blocks watched by each waiting activation.
+const VERSION: u32 = 25;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CheckpointFileError {

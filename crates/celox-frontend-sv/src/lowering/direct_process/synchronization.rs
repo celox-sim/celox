@@ -11,9 +11,6 @@ pub(super) fn request(
     args: &[Option<sv::ir::Expr>],
 ) -> Option<Expr> {
     use ProcessOp::*;
-    if op.is_mailbox() {
-        return mailbox::request(plan, context, process, op, args);
-    }
     let mut values = Vec::with_capacity(args.len());
     for (index, arg) in args.iter().enumerate() {
         let arg = arg.as_ref()?;
@@ -22,6 +19,8 @@ pub(super) fn request(
             context.string_value(arg)?
         } else if op == TriggerOnEvent && index == 0 {
             context.repeat_count(arg)?
+        } else if matches!(op, WatchBlock | DisableBlock) {
+            context.expr(arg, Some(64))?
         } else if op == TriggerNonblocking && index == 1 {
             control::delay_value(context, arg)?
         } else {

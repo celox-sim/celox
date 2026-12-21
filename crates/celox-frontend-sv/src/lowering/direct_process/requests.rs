@@ -451,6 +451,18 @@ pub(super) fn stage(
     process: &mut Process,
     expr: &mut SourceExpr,
 ) -> Option<()> {
+    stage_in_scope(plan, context, process, expr, None)
+}
+
+/// A blocking mailbox method is a statement. Its continuation must
+/// check the enclosing named blocks before it retries the operation.
+pub(super) fn stage_in_scope(
+    plan: &mut Plan,
+    context: &mut Context<'_>,
+    process: &mut Process,
+    expr: &mut SourceExpr,
+    scope: Option<&mut Scope>,
+) -> Option<()> {
     use sv::ir::BinaryOp as Binary;
     match expr {
         SourceExpr::Call {
@@ -775,7 +787,11 @@ pub(super) fn stage(
                     args,
                 )?,
                 Callee::System(SystemFunction::Process(op)) => {
-                    let value = request(plan, context, process, *op, args)?;
+                    let value = if op.is_mailbox() {
+                        mailbox::request(plan, context, process, *op, args, scope)?
+                    } else {
+                        request(plan, context, process, *op, args)?
+                    };
                     let result = context.temporary(plan, value, None)?;
                     *expr = ff::process::result_expression(*op, result);
                     return Some(());

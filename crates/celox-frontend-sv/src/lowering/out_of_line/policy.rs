@@ -789,6 +789,9 @@ impl ProcModule<'_> {
                                 | celox_design::ProcessOp::Trigger
                                 | celox_design::ProcessOp::TriggerOnEvent
                                 | celox_design::ProcessOp::TriggerNonblocking
+                                | celox_design::ProcessOp::WaitOrderSucceeded
+                                | celox_design::ProcessOp::WatchBlock
+                                | celox_design::ProcessOp::DisableBlock
                                 | celox_design::ProcessOp::Kill
                                 | celox_design::ProcessOp::Resume
                                 | celox_design::ProcessOp::SemaphorePut

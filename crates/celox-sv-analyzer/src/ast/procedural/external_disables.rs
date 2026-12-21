@@ -431,6 +431,72 @@ fn guarded_branch(label: &str, body: Vec<Stmt>, retain: bool) -> Stmt {
     }
 }
 
+/// A lexical disable in a task can reach other active calls of that
+/// declaration (9.6.2). Register the ID only around the timing control.
+/// A jump out of a loop or an early return cannot leave it armed. Do not
+/// move user code to a child process: self(), random state and fork scope
+/// still belong to the caller.
+pub(super) fn timing_controls(id: u64, body: &mut Vec<Stmt>) {
+    let mut timed = false;
+    for stmt in body.iter() {
+        stmt.walk(&mut |s| timed |= is_control(s));
+    }
+    if timed {
+        interruptible(id, body);
+    }
+}
+
+fn is_control(stmt: &Stmt) -> bool {
+    matches!(
+        stmt,
+        Stmt::Delay { .. } | Stmt::WaitEvent(_) | Stmt::Wait(_)
+    ) || events::blocks(stmt)
+}
+
+fn interruptible(id: u64, body: &mut Vec<Stmt>) {
+    use celox_design::ProcessOp;
+    let notify = |op| Stmt::Eval(events::call(op, vec![Expr::Literal(format!("64'd{id}"))]));
+    for mut stmt in std::mem::take(body) {
+        match &mut stmt {
+            control if is_control(control) => {
+                body.push(notify(ProcessOp::WatchBlock));
+                body.push(stmt);
+                body.push(Stmt::Eval(events::call(ProcessOp::WatchBlock, Vec::new())));
+                continue;
+            }
+            Stmt::DisableBlock(target) if *target == id => {
+                body.push(notify(ProcessOp::DisableBlock))
+            }
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                interruptible(id, then_body);
+                interruptible(id, else_body);
+            }
+            Stmt::Case { items, default, .. } => {
+                for item in items {
+                    interruptible(id, &mut item.body);
+                }
+                if let Some(default) = default {
+                    interruptible(id, default);
+                }
+            }
+            Stmt::Loop {
+                init, step, body, ..
+            } => {
+                interruptible(id, init);
+                interruptible(id, step);
+                interruptible(id, body);
+            }
+            Stmt::Block { body, .. } => interruptible(id, body),
+            _ => {}
+        }
+        body.push(stmt);
+    }
+}
+
 fn stop(label: &str) -> Stmt {
     let (process, armed) = variables(label);
     Stmt::If {

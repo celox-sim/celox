@@ -1140,6 +1140,11 @@ pub enum ProcessOp {
     /// With a term index, query that captured handle independently of
     /// the others, without consuming the result.
     NamedWaitMatched,
+    /// Record the enclosing task block of a timing control. With no
+    /// argument, the activation has passed the control and stops listening.
+    WatchBlock,
+    /// Interrupt timing controls of other active calls of this block (9.6.2).
+    DisableBlock,
 }
 impl ProcessOp {
     /// Whether it is an operation on a mailbox.
@@ -1191,6 +1196,8 @@ impl ProcessOp {
             29 => Self::WaitOrderSucceeded,
             30 => Self::TriggerOnEvent,
             31 => Self::NamedWaitMatched,
+            32 => Self::WatchBlock,
+            33 => Self::DisableBlock,
             _ => return None,
         })
     }

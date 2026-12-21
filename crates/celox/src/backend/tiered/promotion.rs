@@ -2033,6 +2033,248 @@ mod tests {
     }
 
     #[test]
+    fn disabled_blocks_do_not_interrupt_another_instance_of_the_same_module() {
+        let source = r#"
+            `timescale 1fs/1fs
+            module Leaf(input bit first, output int done);
+                task automatic run();
+                    begin : work
+                        if (first) begin #6; disable work; end
+                        else #15;
+                    end
+                    done = $time;
+                endtask
+                // Let the input ports settle before sampling first.
+                initial #1 run();
+            endmodule
+            module Top(output wire [31:0] a, b);
+                Leaf left(1'b1, a);
+                Leaf right(1'b0, b);
+            endmodule"#;
+        for four in [false, true] {
+            for boundary in [0, 6, 7, 12] {
+                let mut sim = run(source, four);
+                sim.run_until(boundary).unwrap();
+                compile(&mut sim);
+                adopt(&mut sim);
+                sim.run_until(20).unwrap();
+                assert_eq!(
+                    sim.get(sim.signal("a")),
+                    7u8.into(),
+                    "four={four} at {boundary}"
+                );
+                assert_eq!(
+                    sim.get(sim.signal("b")),
+                    16u8.into(),
+                    "four={four} at {boundary}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn disabled_blocks_resume_waiting_callers_in_the_same_slot() {
+        let source = r#"
+            `timescale 1fs/1fs
+            module Top(output int a,b,c,d,e,f,g,h);
+                event kick;
+                class C;
+                    bit clk;
+                endclass
+                C obj = new;
+                bit ready;
+                task automatic leaf(input int key, output int seen);
+                    begin : work
+                        case(key)
+                          0: #11;
+                          1: #17;
+                          2: @ready;
+                          3: wait(ready);
+                          5: @kick;
+                          6: @(posedge (obj.clk ^ ready));
+                          default: #1;
+                        endcase
+                        disable work;
+                    end
+                    seen = $time;
+                endtask
+                task automatic caller(input int depth);
+                    if (depth > 0) begin caller(depth-1); #1; end
+                    else leaf(0,a);
+                endtask
+                task automatic independent();
+                    begin : work
+                        #17;
+                        disable work;
+                    end
+                    h = $time;
+                endtask
+                int n=2;
+                initial caller(n);
+                initial #1 leaf(1,b);
+                initial #2 leaf(2,c);
+                initial #3 leaf(3,d);
+                initial #13 leaf(4,e);
+                initial #1 leaf(5,f);
+                initial #2 leaf(6,g);
+                initial independent();
+                initial #20 ready=1;
+            endmodule"#;
+        for four in [false, true] {
+            for boundary in [0, 3, 10, 11] {
+                let mut sim = run(source, four);
+                sim.run_until(boundary).unwrap();
+                if boundary == 10 {
+                    restore_wait(&mut sim);
+                }
+                compile(&mut sim);
+                adopt(&mut sim);
+                if boundary == 10 {
+                    restore_wait(&mut sim);
+                }
+                sim.run_until(24).unwrap();
+                for (name, expected) in [
+                    ("a", 11u8),
+                    ("b", 11),
+                    ("c", 11),
+                    ("d", 11),
+                    ("e", 14),
+                    ("f", 11),
+                    ("g", 11),
+                    ("h", 17),
+                ] {
+                    assert_eq!(
+                        sim.get(sim.signal(name)),
+                        expected.into(),
+                        "{name} four={four} at {boundary}"
+                    );
+                }
+            }
+        }
+    }
+    #[test]
+    fn disabled_blocks_return_keys_only_to_surviving_waiters() {
+        let source = r#"
+            `timescale 1fs/1fs
+            module Top(output int a,b,c,d,e,granted,available);
+                semaphore s = new(0), t = new(0);
+                task automatic take(input int key, output int seen);
+                    begin : work
+                        case (key)
+                            0: #11;
+                            1: s.get(2);
+                            2: s.get(1);
+                            3: t.get(2);
+                            4: t.get(1);
+                        endcase
+                        disable work;
+                    end
+                    seen = $time;
+                endtask
+                initial take(0,a);
+                initial #1 take(1,b);
+                initial #2 take(2,c);
+                initial #3 take(3,d);
+                initial #4 take(4,e);
+                initial #5 begin t.get(1); granted = $time; end
+                initial begin
+                    #6; s.put(1); t.put(1);
+                    #6; available = s.try_get(1);
+                end
+            endmodule"#;
+        for four in [false, true] {
+            for boundary in [0, 5, 6, 10, 11] {
+                let mut sim = run(source, four);
+                sim.run_until(boundary).unwrap();
+                compile(&mut sim);
+                adopt(&mut sim);
+                sim.run_until(14).unwrap();
+                for (name, expected) in [
+                    ("a", 11u8),
+                    ("b", 11),
+                    ("c", 11),
+                    ("d", 11),
+                    ("e", 11),
+                    ("available", 1),
+                    ("granted", 11),
+                ] {
+                    assert_eq!(
+                        sim.get(sim.signal(name)),
+                        expected.into(),
+                        "{name} four={four} at {boundary}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn disabled_blocks_cancel_pending_requests_before_retrying_them() {
+        let source = r#"
+            `timescale 1fs/1fs
+            module Top(output int a,b,c,d,available,received);
+                mailbox #(int) m = new;
+                semaphore s = new(0);
+                event first, second;
+                task automatic leaf(input int key, output int seen);
+                    begin : work
+                        case (key)
+                            0: #11;
+                            1: m.get(received);
+                            2: wait_order(first, second) ; else ;
+                            3: s.get(1);
+                        endcase
+                        disable work;
+                    end
+                    seen = $time;
+                endtask
+                task automatic caller(input int depth);
+                    if (depth > 0) begin caller(depth-1); #1; end
+                    else leaf(0,a);
+                endtask
+                int n = 2;
+                initial caller(n);
+                initial #1 leaf(1,b);
+                initial #2 leaf(2,c);
+                initial #3 leaf(3,d);
+                initial begin
+                    received = 44;
+                    #4; -> first;
+                    #17; m.put(7); -> second; s.put(1);
+                    #1; available = m.num()+s.try_get(1);
+                end
+            endmodule"#;
+        for four in [false, true] {
+            for boundary in [0, 4, 10, 11] {
+                let mut sim = run(source, four);
+                sim.run_until(boundary).unwrap();
+                if boundary == 10 {
+                    restore_wait(&mut sim);
+                }
+                compile(&mut sim);
+                adopt(&mut sim);
+                if boundary == 10 {
+                    restore_wait(&mut sim);
+                }
+                sim.run_until(25).unwrap();
+                for (name, expected) in [
+                    ("a", 11u8),
+                    ("b", 11),
+                    ("c", 11),
+                    ("d", 11),
+                    ("received", 44),
+                    ("available", 2),
+                ] {
+                    assert_eq!(
+                        sim.get(sim.signal(name)),
+                        expected.into(),
+                        "{name} four={four} at {boundary}"
+                    );
+                }
+            }
+        }
+    }
+    #[test]
     fn disabled_blocks_share_a_generation_across_suspended_callers() {
         let source = r#"
             `timescale 1fs/1fs

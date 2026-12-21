@@ -41,6 +41,7 @@ impl Ff<'_, '_> {
             });
             self.b.switch_to_block(wait);
             let point = self.suspend_at(site, observe)?;
+            self.check_disabled_blocks()?;
             if observe {
                 self.process_call(celox_design::ProcessOp::Observe, &[])?;
             }
