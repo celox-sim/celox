@@ -71,7 +71,10 @@ mod recursion;
 mod ref_ports;
 mod schedule;
 mod staging;
-pub use staging::{Continuation, ProcedureId, Resume, StreamKind, TierBindings, TieredCompilation};
+pub use staging::{
+    CallFrame, CallSlot, CallTarget, Continuation, ProcedureId, Resume, StreamKind, TierBindings,
+    TieredCompilation,
+};
 mod select;
 mod shared_variables;
 mod sources;
@@ -562,7 +565,7 @@ pub struct SvModuleRequest {
 struct SharedAlways<'a> {
     /// A running module owns its source IDs. Its native continuations start
     /// from exactly this table and append their private slots.
-    continuation: Option<&'a Declarations>,
+    continuation: Option<&'a staging::Published>,
     /// Make a variable a temporary of each block when that is unobservable
     /// within the module (the `shared_always_temporary` compatibility opt-in; see
     /// [`share_always_variables`]).

@@ -643,6 +643,9 @@ impl Suspension {
     }
 
     fn collect(process: &Process) -> Vec<Self> {
+        if !process.can_resume_after_initialization() {
+            return Vec::new();
+        }
         use celox_frontend_core::direct::SuspensionKind::*;
         // Include the slots reserved for NBAs and fork children.
         let entries: Vec<_> = process.continuations().collect();

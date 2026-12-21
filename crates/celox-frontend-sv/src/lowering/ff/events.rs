@@ -422,6 +422,11 @@ impl Ff<'_, '_> {
         samples: Vec<(String, sv::ir::Expr)>,
         named: Vec<usize>,
     ) -> Result<(), sv::AnalyzerError> {
+        let probe = if samples.is_empty() {
+            None
+        } else {
+            self.unit_sample_entry()?
+        };
         if self.kernel.is_none() {
             self.unit_samples(samples)?;
         } else {
@@ -434,7 +439,11 @@ impl Ff<'_, '_> {
         }
         let site = self.wait_event_site(terms, gates, named);
         if self.kernel.is_none() {
-            self.unit_wait(u64::from(site))?;
+            if let Some(entry) = probe {
+                self.sites.locations.sample(site, entry);
+            }
+            let point = self.unit_wait(u64::from(site))?;
+            self.sites.event_entry = Some((point as usize, site as usize, false));
             self.unit_flush_point();
             return Ok(());
         }

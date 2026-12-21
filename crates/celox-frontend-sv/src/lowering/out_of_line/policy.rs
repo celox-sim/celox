@@ -608,27 +608,9 @@ impl ProcModule<'_> {
         &self,
         subroutine: &sv::ir::Subroutine,
     ) -> Vec<usize> {
-        let declared = |default: &sv::ir::Expr| {
-            let mut names = HashSet::default();
-            expr_idents(default, &mut names);
-            names
-                .iter()
-                .all(|name| self.id(name).is_some() || self.constants.contains_key(name))
-        };
-        subroutine
-            .params
-            .iter()
-            .enumerate()
-            .filter(|(position, param)| {
-                *position < 64
-                    && param.default.as_ref().is_some_and(declared)
-                    && param.direction.is_read()
-                    && !param.direction.is_written()
-                    && !param.direction.is_reference()
-                    && param.leaves.is_empty()
-            })
-            .map(|(position, _)| position)
-            .collect()
+        super::super::procedural::unit_defaulted_params(subroutine, |name| {
+            self.id(name).is_some() || self.constants.contains_key(name)
+        })
     }
 
     /// What the body of subroutine `name` does itself, as a unit of it or of

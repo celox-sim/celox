@@ -4,6 +4,30 @@
 use super::*;
 
 impl Ff<'_, '_> {
+    /// A suspended caller needs the frame's current event samples on
+    /// adoption. Provide a second entry at the start of the sampling
+    /// code. It runs with the restored frames and suspends again at the
+    /// same event control, without executing any user statements.
+    pub(in crate::lowering::ff) fn unit_sample_entry(
+        &mut self,
+    ) -> Result<Option<u16>, sv::AnalyzerError> {
+        if !self.sites.locations.enabled() || self.kernel.is_some() {
+            return Ok(None);
+        }
+        let block = self.b.new_block();
+        let resume = self
+            .resume_frame()
+            .ok_or_else(|| unsupported("an event in a synchronous unit"))?;
+        let entry = resume.blocks.len();
+        if entry > celox_frontend_core::process::MAX_PROCESS_SUSPENSIONS {
+            return Err(unsupported("a function with too many suspension points"));
+        }
+        resume.blocks.push(block);
+        self.jump(block);
+        self.b.switch_to_block(block);
+        Ok(Some(entry as u16))
+    }
+
     /// An event control in the unit being lowered (IEEE 1800-2023 9.4.2).
     ///
     /// Each occurrence of an item is counted where it happens, as for a
@@ -140,8 +164,12 @@ impl Ff<'_, '_> {
             let site = self.wait_site(terms, gates);
             first.get_or_insert(site);
         }
+        let probe = self.unit_sample_entry()?;
         self.unit_samples(std::mem::take(&mut samples))?;
         let first = first.expect("one site at least");
+        if let Some(entry) = probe {
+            self.sites.locations.sample(first, entry);
+        }
         // The number of the site the frame selects now.
         let mut index = sv::ir::Expr::Literal("64'd0".into());
         for (rank, &position) in selected.iter().enumerate() {
@@ -168,7 +196,8 @@ impl Ff<'_, '_> {
         let word = self.b.alloc_bit(celox_design::PROCESS_DELAY_WIDTH, false);
         self.b
             .emit(SIRInstruction::Binary(word, base, BinaryOp::Add, index));
-        self.unit_wait_word(word)?;
+        let point = self.unit_wait_word(word)?;
+        self.sites.event_entry = Some((point as usize, first as usize, false));
         self.unit_flush_point();
         Ok(())
     }
@@ -321,6 +350,9 @@ impl Ff<'_, '_> {
                 .collect(),
             Vec::new(),
         );
+        if let Some(entry) = self.unit_sample_entry()? {
+            self.sites.locations.sample(site, entry);
+        }
         for (sample, _, expr, _, iff, gate) in &samples {
             self.assign(&sv::ir::LValue::Ident(sample.clone()), expr)?;
             if let (Some(iff), Some(gate)) = (iff, gate) {
@@ -332,6 +364,7 @@ impl Ff<'_, '_> {
         }
         let word = u64::from(site);
         let point = self.unit_wait(word)?;
+        self.sites.event_entry = Some((point as usize, site as usize, false));
         let mut occurred: Option<sv::ir::Expr> = None;
         for (sample, current, expr, edge, _, gate) in &samples {
             self.assign(&sv::ir::LValue::Ident(current.clone()), expr)?;

@@ -19,7 +19,7 @@ mod round;
 mod stats;
 mod terminal;
 mod transfer;
-pub use transfer::{ProcessEntry, ProcessStop};
+pub use transfer::{CallBindings, ProcessEntry, ProcessStop};
 mod time;
 mod wait;
 

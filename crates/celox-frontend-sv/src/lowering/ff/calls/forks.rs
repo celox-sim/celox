@@ -4,6 +4,23 @@
 use super::*;
 
 impl Ff<'_, '_> {
+    /// A fork box belongs to one invocation of its declaration. Suspended
+    /// calls keep the frame, and forked children inherit the handle in
+    /// their copy. Pass that handle on directly, including to ref arguments
+    /// and to the destination of a blocking host request.
+    pub(in crate::lowering::ff) fn fork_box<'e>(
+        &self,
+        actual: &'e sv::ir::Expr,
+    ) -> Option<&'e str> {
+        let sv::ir::Expr::Ident(name) = actual else {
+            return None;
+        };
+        let boxes = &self.frame.as_ref()?.boxes;
+        boxes
+            .contains_key(&self.m.id(name)?)
+            .then_some(name.as_str())
+    }
+
     /// `fork` in the unit being lowered (IEEE 1800-2023 9.3.2): a
     /// suspension with [`celox_design::ProcessStatus::Fork`] whose entries
     /// are resume points of the unit, one per branch. The runtime starts each
@@ -14,6 +31,7 @@ impl Ff<'_, '_> {
     /// process.
     pub(in crate::lowering::ff) fn fork_in_unit(
         &mut self,
+        stmt: &sv::ir::Stmt,
         join: celox_design::ForkJoin,
         unseeded: bool,
         branches: &[Vec<sv::ir::Stmt>],
@@ -90,7 +108,8 @@ impl Ff<'_, '_> {
                 .code(),
             ),
         ));
-        self.suspend_unit(status, word, None)?;
+        let point = self.suspend_unit(status, word, None)?;
+        self.sites.locations.join(stmt, point as usize);
         // The parent's continuation, empty until the branches are lowered.
         let continuation = self.b.seal_block(SIRTerminator::Return);
         // A branch runs in a process of its own: no loop or subroutine of
@@ -301,6 +320,11 @@ impl Ff<'_, '_> {
                 .get_mut(&handle_id)
                 .expect("a box handle")
                 .value_kind = celox_design::ValueKind::ObjRef;
+            self.frame
+                .as_mut()
+                .expect("fork sharing in a unit")
+                .boxes
+                .insert(handle_id, (self.m.declared(id), field));
             let alias = super::super::references::Alias {
                 formal: name.clone(),
                 source_name: name.clone(),

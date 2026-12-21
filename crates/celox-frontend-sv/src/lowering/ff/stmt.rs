@@ -213,6 +213,8 @@ impl Ff<'_, '_> {
                 )?;
                 if let Some(kernel) = self.kernel.as_ref() {
                     self.sites.locations.timer(stmt, kernel.resume_count() - 1);
+                } else if let Some(point) = self.unit_resume() {
+                    self.sites.locations.timer(stmt, point);
                 }
                 Ok(true)
             }
@@ -251,6 +253,11 @@ impl Ff<'_, '_> {
                 self.b
                     .emit(SIRInstruction::Imm(request, SIRValue::new(0u64)));
                 self.suspend_unit_with(status, request)?;
+                if matches!(stmt, sv::ir::Stmt::WaitFork)
+                    && let Some(point) = self.unit_resume()
+                {
+                    self.sites.locations.join(stmt, point);
+                }
                 Ok(true)
             }
             sv::ir::Stmt::WaitFork | sv::ir::Stmt::DisableFork => {
@@ -278,7 +285,7 @@ impl Ff<'_, '_> {
                 unseeded,
                 branches,
             } if self.kernel.is_none() && self.can_suspend_unit() => {
-                self.fork_in_unit(*join, *unseeded, branches)?;
+                self.fork_in_unit(stmt, *join, *unseeded, branches)?;
                 Ok(true)
             }
             sv::ir::Stmt::Fork {

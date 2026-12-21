@@ -32,12 +32,16 @@ impl Direct {
     }
 }
 
+mod calls;
+use calls::Call;
+
 struct Kernel {
     // Process identity is unique, even when several edge loops use a
     // single waiter in the direct scheduler. Only the stop is shared.
     source: usize,
     wait_owner: usize,
     resume: Vec<Option<Resume>>,
+    calls: HashMap<u32, Call>,
 }
 
 /// Every declaration needs a binding for live handles, waits and waves.
@@ -271,6 +275,11 @@ impl Transfer {
             kernels.push(Some(Kernel {
                 source: src,
                 wait_owner,
+                calls: link
+                    .calls
+                    .iter()
+                    .map(|(&pc, target)| Ok((pc, Call::bind(&direct, link.procedure, target)?)))
+                    .collect::<Result<_, SimulatorError>>()?,
                 resume: link.entries,
             }));
         }
@@ -330,7 +339,8 @@ impl Transfer {
                     instance_id: instance.id,
                     var_id: id,
                 };
-                variables.bind(&target.storage_aliases, address, bind(key, address)?);
+                let pair = bind(key, address)?;
+                variables.bind(&target.storage_aliases, address, pair);
             }
         }
         for (key, address) in bindings.locals {

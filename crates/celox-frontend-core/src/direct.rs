@@ -231,6 +231,19 @@ impl SuspensionKind {
 }
 
 impl Process {
+    /// Only a process that can still run after declaration initialization
+    /// needs continuations at the first time-slot boundary. A static
+    /// initializer must finish without suspending. Regular forks from it
+    /// are illegal (IEEE 1800-2023 13.4.4). Independent observers, such as
+    /// those of a covergroup, can outlive it and retain its kernel.
+    pub fn can_resume_after_initialization(&self) -> bool {
+        self.kind != celox_design::ProcessKind::Initializer
+            || self
+                .actions
+                .iter()
+                .any(|a| matches!(a, Action::Fork { unseeded: true, .. }))
+    }
+
     /// Decode a synchronization operation at its issuing instruction.
     pub fn blocking_request(&self, word: u64) -> Option<(celox_design::ProcessOp, u32)> {
         use celox_design::{HostRequestKind, ProcessOp, host_request_site};

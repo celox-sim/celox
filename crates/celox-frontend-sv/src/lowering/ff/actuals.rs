@@ -388,6 +388,9 @@ impl Ff<'_, '_> {
         &mut self,
         handle: &sv::ir::Expr,
     ) -> Result<sv::ir::Expr, sv::AnalyzerError> {
+        if self.fork_box(handle).is_some() {
+            return Ok(handle.clone());
+        }
         let (id, name) = self.request_temp(
             "actual_object",
             32,

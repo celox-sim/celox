@@ -153,7 +153,7 @@ fn lower_package_state(
     home: Option<&std::sync::Arc<out_of_line::Home>>,
     identities: Option<&staging::Identities>,
 ) -> Result<(String, ModuleId, LoweredSvModule), sv::AnalyzerError> {
-    let continuation = identities.map(|ids| ids.declarations(id)).transpose()?;
+    let continuation = identities.map(|ids| ids.published(id)).transpose()?;
     let name = module.name().to_string();
     // The subroutines that the package's initializers call go out of
     // line as a module's do, recursive ones included.
@@ -241,6 +241,11 @@ fn lower_package_state(
         return Err(sv::AnalyzerError::Unsupported(format!(
             "package variable initializer that is not constant in package `{name}`"
         )));
+    }
+    if continuation.is_some() {
+        // A package initializer can enter code with suspended descendants
+        // just like a module process. Publish the same execution metadata.
+        lowered.calls = calls;
     }
     Ok((name, id, lowered))
 }

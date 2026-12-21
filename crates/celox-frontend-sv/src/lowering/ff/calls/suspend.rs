@@ -256,6 +256,16 @@ impl Ff<'_, '_> {
         }
     }
 
+    pub(in crate::lowering::ff) fn unit_resume(&self) -> Option<usize> {
+        self.frame
+            .as_ref()?
+            .resume
+            .as_ref()?
+            .blocks
+            .len()
+            .checked_sub(1)
+    }
+
     pub(super) fn resume_frame(&mut self) -> Option<&mut ResumeFrame> {
         self.frame.as_mut().and_then(|frame| frame.resume.as_mut())
     }
@@ -323,6 +333,7 @@ impl Ff<'_, '_> {
             .iter()
             .filter(|known| known.kind == kind)
             .count() as u32;
+        let operation = request.operation;
         self.m.function_sites.host_request.push(request);
         let status = self.b.alloc_bit(celox_design::PROCESS_STATUS_WIDTH, false);
         self.b.emit(SIRInstruction::Imm(
@@ -334,7 +345,22 @@ impl Ff<'_, '_> {
             word,
             SIRValue::new(kind.encode(celox_design::FUNCTION_SITE_NUMBER | number)),
         ));
-        self.suspend_unit(status, word, None)?;
+        let point = self.suspend_unit(status, word, None)?;
+        if kind == celox_design::HostRequestKind::Process
+            && let Some(op) = celox_design::ProcessOp::from_code(operation & 0xff)
+        {
+            self.sites.locations.arguments(
+                op,
+                staged[..staged.len() - results.len()]
+                    .iter()
+                    .map(|&(id, _)| id),
+            );
+            self.sites.locations.request(
+                op,
+                point as usize,
+                celox_design::FUNCTION_SITE_NUMBER | number,
+            );
+        }
         for (id, stage) in results {
             self.copy_variable(stage, id);
         }
