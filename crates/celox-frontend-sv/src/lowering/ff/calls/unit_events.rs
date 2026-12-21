@@ -382,6 +382,7 @@ impl Ff<'_, '_> {
         }
         let word = u64::from(site);
         let point = self.unit_wait(word)?;
+        self.check_disabled_blocks()?;
         self.sites.event_entry = Some((point as usize, site as usize, false));
         let mut occurred = self.sampled_named_occurrence(named_items, first_named)?;
         for (sample, current, expr, edge, gate) in &samples {

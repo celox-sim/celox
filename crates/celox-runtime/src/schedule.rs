@@ -1,6 +1,6 @@
 //! A design's scheduling facts resolved against one backend.
 
-use celox_design::{DomainKind, schedule::ScheduleModel};
+use celox_design::{DomainKind, HostRequestKind, InstanceId, ProcessOp, schedule::ScheduleModel};
 use fxhash::{FxHashMap, FxHashSet};
 
 use crate::{
@@ -75,6 +75,9 @@ pub struct ResolvedSchedule<B: SimBackend> {
     /// The description of each process by activation: a kernel's, which
     /// the activations it spawns share.
     pub(crate) processes: Vec<std::sync::Arc<ProcessRefs>>,
+    /// Module instance by kernel for calls that can watch or disable a
+    /// named block. Dynamic activations inherit the kernel's scope.
+    pub(crate) block_owners: FxHashMap<usize, InstanceId>,
     pub(crate) rearm: Vec<Rearm>,
     /// For large static wait sets, map a single write to the kernels
     /// that can observe it. Offsets narrow the search; terms still check
@@ -470,6 +473,7 @@ impl<B: SimBackend> ResolvedSchedule<B> {
         } else {
             Vec::new()
         };
+        let mut block_owners = FxHashMap::default();
         let processes: Vec<std::sync::Arc<ProcessRefs>> = model
             .processes
             .iter()
@@ -528,7 +532,23 @@ impl<B: SimBackend> ResolvedSchedule<B> {
                 host_requests: process
                     .host_requests
                     .iter()
-                    .map(|site| site.map(|id| resolve(&id)))
+                    .map(|site| {
+                        // The request's argument lives in the issuing module.
+                        // The direct plan allocates status and delay slots in
+                        // shared testbench storage, outside that module.
+                        if site.kind == HostRequestKind::Process
+                            && matches!(
+                                ProcessOp::from_code(site.operation & 0xff),
+                                Some(ProcessOp::WatchBlock | ProcessOp::DisableBlock)
+                            )
+                            && let Some(arg) = site.args.first()
+                        {
+                            let owner = arg.id.instance_id;
+                            let prior = block_owners.insert(site.process.index(), owner);
+                            debug_assert!(prior.is_none_or(|id| id == owner));
+                        }
+                        site.map(|id| resolve(&id))
+                    })
                     .collect(),
                 nba_sites: process
                     .nbas
@@ -751,6 +771,7 @@ impl<B: SimBackend> ResolvedSchedule<B> {
                 })
                 .collect(),
             processes,
+            block_owners,
             waits_by_offset,
             wait_listeners,
             process_events,

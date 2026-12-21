@@ -24,6 +24,7 @@ pub(super) fn request(
     process: &mut Process,
     op: ProcessOp,
     args: &[Option<SourceExpr>],
+    scope: Option<&mut Scope>,
 ) -> Option<Expr> {
     use ProcessOp::*;
     let arg = |n: usize| args.get(n)?.as_ref();
@@ -110,6 +111,9 @@ pub(super) fn request(
         ),
     };
     if matches!(op, MailboxPut | MailboxGet | MailboxPeek) {
+        if let Some(scope) = scope {
+            scope.check_disabled(&mut process.actions);
+        }
         process
             .actions
             .push(Action::IfFalse(success.clone(), retry));

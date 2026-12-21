@@ -36,6 +36,8 @@ impl Ff<'_, '_> {
                     | ProcessOp::SemaphoreGet
                     | ProcessOp::Await
                     | ProcessOp::NamedWaitMatched
+                    | ProcessOp::WatchBlock
+                    | ProcessOp::DisableBlock
                     | ProcessOp::Observe
                     | ProcessOp::WaitOrder
                     | ProcessOp::WaitOrderSucceeded
@@ -84,7 +86,9 @@ impl Ff<'_, '_> {
             let value = if op == ProcessOp::TriggerOnEvent && index == 0 {
                 self.repeat_count(&arg)?
             } else {
-                let width = if op == ProcessOp::TriggerNonblocking && index == 1 {
+                let width = if op == ProcessOp::TriggerNonblocking && index == 1
+                    || matches!(op, ProcessOp::WatchBlock | ProcessOp::DisableBlock)
+                {
                     64
                 } else {
                     32
@@ -365,6 +369,9 @@ impl Ff<'_, '_> {
             right: Box::new(Expr::Literal("32'sd0".into())),
         };
         if blocking {
+            // A disabled activation must not retry the request or commit
+            // a result to the destination after its wait was cancelled.
+            self.check_disabled_blocks()?;
             let (done, _) = self.eval_truth(&success)?;
             let next = self.b.new_block();
             self.b.seal_block(SIRTerminator::Branch {

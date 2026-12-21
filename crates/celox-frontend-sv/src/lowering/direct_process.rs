@@ -563,7 +563,7 @@ fn block(
             Stmt::Eval(expr) => {
                 let mut expr = std::borrow::Cow::Borrowed(expr);
                 if requests::host_expression(context, &expr) {
-                    requests::stage(plan, context, process, expr.to_mut())?;
+                    requests::stage_in_scope(plan, context, process, expr.to_mut(), Some(scope))?;
                     if matches!(&*expr, sv::ir::Expr::Ident(_)) {
                         // The outer request ran during staging. Its result is unused.
                         continue;
@@ -773,7 +773,7 @@ fn block(
                 context
                     .locations
                     .event(statement, 0, process.waits.len(), true);
-                control::wait_request(plan, context, process, condition)?;
+                control::wait_request(plan, context, process, scope, condition)?;
             }
             Stmt::Wait(condition) => {
                 context
@@ -782,6 +782,7 @@ fn block(
                 control::level_wait(
                     context.wait_condition(condition)?,
                     process,
+                    scope,
                     context.flush_site,
                 );
             }
