@@ -141,6 +141,21 @@ macro_rules! past {
                 assert_eq!((value(&mut sim, "p1"), value(&mut sim, "p2")), (2, 1));
             }
 
+            /// The fractional sample at time 3 reaches the property two ticks later.
+            #[test]
+            fn real_past_folds_tick_expression_without_rounding() {
+                let mut sim = simulation(r#"
+  localparam int N = 3;
+  real d;
+  int hits;
+  initial begin #2 d = 1.25; #2 d = -2.5; end
+  assert property (@(posedge clk) $past(d, N - 1) == 1.25) hits++; else;
+"#);
+                sim.run_until(5).unwrap();
+                assert_eq!(value(&mut sim, "hits"), 0);
+                sim.run_until(7).unwrap();
+                assert_eq!(value(&mut sim, "hits"), 1);
+            }
 
             /// `b` is 0, 1, 1, 0 at the ticks 1, 3, 5, 7; its value before
             /// the first tick is 0.
