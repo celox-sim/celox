@@ -1,6 +1,6 @@
 # Benchmarks
 
-[Clock progress on XuanTie E906](./clock-progress.md) plots completed cycles
+[Clock progress on XuanTie cores](./clock-progress.md) plots completed cycles
 against elapsed time. Compare Celox with Verilator in two-state mode and
 xezim in four-state mode. The same page reports first-clock latency,
 second-half throughput and peak memory use.
