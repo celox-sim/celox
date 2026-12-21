@@ -775,6 +775,14 @@ pub(super) fn lower_with(
         expanding: Vec::new(),
         fixed_row_indices: Default::default(),
         active_tasks: Vec::new(),
+        declarations: {
+            let mut index = HashMap::default();
+            for (id, sub) in procedural::declarations(module) {
+                index.entry(sub.name.as_str()).or_insert(id);
+            }
+            index
+        },
+        written_names: None,
         disable_epochs: HashMap::default(),
         host_functions: HashSet::default(),
         module,
@@ -1248,6 +1256,10 @@ pub(super) struct Context<'a> {
     pub(super) host_functions: HashSet<&'a str>,
     pub(super) property_changes: HashMap<u32, Expr>,
     pub(super) module: &'a sv::ir::Module,
+    // Resolve a call to the same declaration index used by the staged
+    // compiler. Preserve first-declaration lookup order.
+    declarations: HashMap<&'a str, procedural::SubroutineId>,
+    written_names: Option<WrittenNames>,
     pub(super) variables: &'a mut HashMap<SourceVarId, SvVariable>,
     names: &'a mut VariableNames,
     pub(super) constants: &'a HashMap<String, i128>,
@@ -1263,9 +1275,24 @@ impl CallDefinitions for Context<'_> {
     fn dpi_import(&self, name: &str) -> Option<&sv::ir::DpiImport> {
         self.module.dpi_imports().iter().find(|i| i.name() == name)
     }
+
+    fn subroutine_writes(&self, subroutine: &str, name: &str) -> Option<bool> {
+        self.written_names.as_ref()?.writes(subroutine, name)
+    }
 }
 
 impl<'module> Context<'module> {
+    // Only a loop scan needs transitive writes. Share the same call graph
+    // representation as procedural lowering across all loops of this module.
+    fn prepare_loop_writes(&mut self) {
+        if !self.declarations.is_empty() && self.written_names.is_none() {
+            self.written_names = Some(WrittenNames::of(
+                self,
+                self.module.subroutines().iter().map(AsRef::as_ref),
+            ));
+        }
+    }
+
     /// A real step may round back to the previous bit pattern. Only
     /// diagnose a stall if the body cannot end the loop independently.
     fn loop_progress(
@@ -1276,6 +1303,7 @@ impl<'module> Context<'module> {
         body: &[SourceStmt],
     ) -> Option<(usize, usize)> {
         let shape = procedural::counted_for_loop(init, condition, step)?;
+        self.prepare_loop_writes();
         let id = self.names.get(shape.var)?;
         let var = self.variables.get(id)?;
         if var.float.is_some() {
@@ -1319,6 +1347,7 @@ impl<'module> Context<'module> {
         step: &[SourceStmt],
         body: &[SourceStmt],
     ) -> Option<procedural::LoopVariable> {
+        self.prepare_loop_writes();
         let bounds = procedural::LoopBounds {
             constants: self.constants,
             parameter_types: self.parameters,
@@ -1338,7 +1367,7 @@ impl<'module> Context<'module> {
     }
 
     pub(super) fn clocked_loop_values(
-        &self,
+        &mut self,
         init: &[SourceStmt],
         condition: Option<&SourceExpr>,
         step: &[SourceStmt],
@@ -1350,6 +1379,7 @@ impl<'module> Context<'module> {
         if !matches!(init, [SourceStmt::Assign { .. }]) {
             return None;
         }
+        self.prepare_loop_writes();
         let bounds = procedural::LoopBounds {
             constants: self.constants,
             parameter_types: self.parameters,
@@ -1430,9 +1460,8 @@ impl<'module> Context<'module> {
         &self,
         name: &str,
     ) -> Option<(procedural::SubroutineId, &'module sv::ir::Subroutine)> {
-        procedural::declarations(self.module)
-            .find(|(_, sub)| sub.name == name)
-            .map(|(id, sub)| (id, sub.as_ref()))
+        let id = *self.declarations.get(name)?;
+        Some((id, id.resolve(self.module)))
     }
 
     pub(super) fn task(&self, name: &str) -> Option<&'module sv::ir::Subroutine> {
@@ -3531,6 +3560,26 @@ mod tests {
         assert!(design.call_writes.contains(&result));
         let shared = source.replace("q[3:0]=d", "q[3:0]=held(~en,d)");
         assert!(plan(&shared).is_none());
+    }
+
+    #[test]
+    fn multiple_loops_resolve_the_same_nested_function_by_declaration() {
+        let source = "module Top(input logic [3:0] a, output logic [3:0] y, z);
+            function automatic logic inner(input logic b);
+                if (b) return 0;
+                return 1;
+            endfunction
+            function automatic logic outer(input logic b);
+                if (b) return inner(b);
+                return 1;
+            endfunction
+            always_comb begin
+                for (int i = 0; i < 4; i++) y[i] = outer(a[i]);
+                for (int j = 0; j < 4; j++) z[j] = outer(a[3-j]);
+            end
+        endmodule";
+        let design = plan(source).expect("both loops cover every lane");
+        assert_eq!(design.functions.len(), 2);
     }
 
     #[test]
