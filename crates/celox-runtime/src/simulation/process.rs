@@ -12,6 +12,20 @@ use super::wait::wake_in_region;
 use super::{RESUMED_PROCESSES, SimulationState};
 use crate::{SignalRef, SimulatorErrorCode, backend::SimBackend, timing::Halt};
 
+/// What follows a kernel return. A publication may run combinational
+/// code and probes on the same stack, so save the writer first.
+enum Continuation {
+    Suspend,
+    Run,
+    Publish,
+}
+
+impl From<bool> for Continuation {
+    fn from(again: bool) -> Self {
+        if again { Self::Run } else { Self::Suspend }
+    }
+}
+
 impl<B: SimBackend> SimulationState<B> {
     /// Execute static declaration initializers before any ordinary process,
     /// combinational evaluation, or externally scheduled time-zero event.
@@ -229,7 +243,7 @@ impl<B: SimBackend> SimulationState<B> {
         // observation of a single statement.
         if let Some(retain) = resident
             && (private || stack)
-            && matches!(result, Ok(true))
+            && matches!(result, Ok(Continuation::Run))
             && !self.shows_updates
             && self.process_state.nba_observers.is_empty()
             && self.process_state.waiters.get(process).is_none()
@@ -249,6 +263,16 @@ impl<B: SimBackend> SimulationState<B> {
         if private {
             self.save_locals(executor.backend(), process);
         }
+        let result = match result {
+            Ok(Continuation::Publish) => {
+                executor.eval_comb()?;
+                self.observe_settled(executor.backend_mut())?;
+                Ok(true)
+            }
+            Ok(Continuation::Run) => Ok(true),
+            Ok(Continuation::Suspend) => Ok(false),
+            Err(halt) => Err(halt),
+        };
         // The run may have spawned children, exposed a handle or exited.
         // Inspect the activation after it ran. Only children and status
         // observers need a read of the result status here.
@@ -414,7 +438,7 @@ impl<B: SimBackend> SimulationState<B> {
         process: usize,
         kernel: usize,
         returns: &mut u64,
-    ) -> Result<bool, Halt>
+    ) -> Result<Continuation, Halt>
     where
         E: SimulationExecutor<Backend = B>,
     {
@@ -500,19 +524,21 @@ impl<B: SimBackend> SimulationState<B> {
                     let encoded = delay();
                     *returns += 1;
                     self.charge(*returns, Some(process))?;
-                    return self.fork_activation(
-                        executor.backend_mut(),
-                        process,
-                        encoded,
-                        status == ProcessStatus::Arm,
-                    );
+                    return self
+                        .fork_activation(
+                            executor.backend_mut(),
+                            process,
+                            encoded,
+                            status == ProcessStatus::Arm,
+                        )
+                        .map(Into::into);
                 }
-                Some(ProcessStatus::WaitFork) => return Ok(self.wait_for_children(process)),
+                Some(ProcessStatus::WaitFork) => return Ok(self.wait_for_children(process).into()),
                 Some(ProcessStatus::DisableFork) => {
                     for child in self.disable_children(process) {
                         executor.cancel_deferred_assertion_process(child);
                     }
-                    return Ok(true);
+                    return Ok(Continuation::Run);
                 }
                 Some(
                     action @ (ProcessStatus::EnterCall
@@ -525,14 +551,14 @@ impl<B: SimBackend> SimulationState<B> {
                     *returns += 1;
                     self.charge(*returns, Some(process))?;
                     self.advance_frame(executor.backend_mut(), process, action)?;
-                    return Ok(true);
+                    return Ok(Continuation::Run);
                 }
                 Some(ProcessStatus::Nba) => {
                     let site = delay() as usize;
                     self.queue_nba(executor.backend_mut(), process, site)?;
                     *returns += 1;
                     self.charge(*returns, Some(process))?;
-                    return Ok(true);
+                    return Ok(Continuation::Run);
                 }
                 Some(ProcessStatus::AssertionObserved) => {
                     self.queues.observed.insert(process);
@@ -558,7 +584,7 @@ impl<B: SimBackend> SimulationState<B> {
                         if continued {
                             self.continued = Some(process);
                         }
-                        return Ok(continued);
+                        return Ok(continued.into());
                     }
                     executor.enter_deferred_assertion_process(process);
                     let result = executor.host_request(request, current_time);
@@ -566,7 +592,7 @@ impl<B: SimBackend> SimulationState<B> {
                     result?;
                     *returns += 1;
                     self.charge(*returns, Some(process))?;
-                    return Ok(true);
+                    return Ok(Continuation::Run);
                 }
                 // The process continues after the `$stop`, first, when the
                 // simulation does.
@@ -579,24 +605,26 @@ impl<B: SimBackend> SimulationState<B> {
                     *returns += 1;
                     self.charge(*returns, Some(process))?;
                     self.process_state.deferred_ready.insert(process);
-                    return Ok(false);
+                    return Ok(Continuation::Suspend);
                 }
                 Some(status @ (ProcessStatus::PublishOutput | ProcessStatus::Yield)) => {
-                    if status == ProcessStatus::PublishOutput
-                        && !self.process_state.waiters.none_driven()
-                    {
-                        executor.eval_comb()?;
-                        self.observe_settled(executor.backend_mut())?;
-                    }
                     *returns += 1;
                     self.charge(*returns, Some(process))?;
-                    return Ok(true);
+                    return Ok(
+                        if status == ProcessStatus::PublishOutput
+                            && !self.process_state.waiters.none_driven()
+                        {
+                            Continuation::Publish
+                        } else {
+                            Continuation::Run
+                        },
+                    );
                 }
                 Some(ProcessStatus::EventProbe) | None => {
                     return Err(SimulatorErrorCode::InternalError.into());
                 }
             }
-            Ok(false)
+            Ok(Continuation::Suspend)
         }
     }
 
