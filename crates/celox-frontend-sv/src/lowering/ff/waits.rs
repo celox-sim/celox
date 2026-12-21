@@ -72,6 +72,7 @@ impl Ff<'_, '_> {
                     0
                 };
             let point = self.unit_wait(word)?;
+            self.sites.event_entry = Some((point as usize, site as usize, level));
             return Ok(WaitPoint::Unit { point, word });
         }
         self.with_kernel(|kernel| {

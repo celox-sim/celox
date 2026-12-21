@@ -409,6 +409,7 @@ impl Ff<'_, '_> {
                 });
             }
         }
+        let probe = self.unit_sample_entry()?;
         self.sample_watched(&watched)?;
         terms.sort_unstable();
         terms.dedup();
@@ -427,6 +428,9 @@ impl Ff<'_, '_> {
         }
         let has_named = !named.is_empty();
         let site = self.wait_event_site(terms, gates, named);
+        if let Some(entry) = probe {
+            self.sites.locations.sample(site, entry);
+        }
         if self.sites.locations.enabled() && self.kernel.is_some() {
             // Rebuild the compiled wait's property subscriptions, gates
             // and count baselines from the transferred activation. Only

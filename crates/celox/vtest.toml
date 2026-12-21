@@ -749,6 +749,9 @@ reason = "the wasm backend's process function exceeds wasmtime's 50,000 locals (
 [sv.cases."class::inactive_property_writes_wake_level_waits"]
 add = ["interpreter", "tiered"]
 
+[sv.cases."clocking::synchronous_drives_of_recursive_functions"]
+add = ["interpreter", "tiered"]
+
 [sv.cases."concurrent_assertions::sampled_history_gates_and_indices"]
 add = ["native-image"]
 
@@ -774,7 +777,7 @@ add = ["interpreter"]
 add = ["interpreter"]
 
 [sv.cases."fork_control::function_join_none_calls_in_defaults_need_process_frames"]
-add = ["interpreter"]
+add = ["interpreter", "tiered"]
 
 [sv.cases."fork_control::function_join_none_children_can_call_timed_tasks"]
 add = ["interpreter"]

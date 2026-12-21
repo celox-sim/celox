@@ -18,6 +18,8 @@ pub(super) use unit_events::*;
 pub(super) struct FrameContext {
     /// Its index among the module's functions.
     function: usize,
+    /// Box handles introduced by fork sharing, with their unboxed source.
+    boxes: HashMap<SourceVarId, (SourceVarId, sv::ir::ObjectField)>,
     /// The variables of the slots that hold the frame's base and the call
     /// depth of the activation.
     base: SourceVarId,

@@ -12,6 +12,7 @@ mod synchronization;
 mod tasks;
 pub(super) struct CallBody {
     entry: usize,
+    omitted: Option<usize>,
 }
 
 use super::direct::{Context, Driver};
@@ -561,7 +562,9 @@ fn block(
                     unseeded: *unseeded,
                 });
                 let entries = process.actions.len();
-                context.locations.join(statement, entries + branches.len());
+                if *join != celox_design::ForkJoin::None {
+                    context.locations.join(statement, entries + branches.len());
+                }
                 process
                     .actions
                     .resize_with(entries + branches.len() + 1, || Action::Jump(0));

@@ -167,8 +167,8 @@ pub use lowering::{
 };
 
 pub use lowering::{
-    Continuation, ProcedureId, Resume, StreamKind, TierBindings, TieredCompilation,
-    elaborate_sources, elaborate_sources_with_tiering, lower_sources,
+    CallFrame, CallSlot, CallTarget, Continuation, ProcedureId, Resume, StreamKind, TierBindings,
+    TieredCompilation, elaborate_sources, elaborate_sources_with_tiering, lower_sources,
     prepare_external_hierarchy_with_foreign_resolver_with_options_and_latch_policy,
     schedule_sources_with_force_signals, schedule_sources_with_force_signals_and_latch_policy,
     schedule_sources_with_parameter_expressions,

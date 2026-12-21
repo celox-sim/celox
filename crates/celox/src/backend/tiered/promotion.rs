@@ -498,11 +498,18 @@ impl Image {
         // Event baselines start with the settled value. Restore the
         // process-specific history across all prior clocks afterwards.
         Transfer::copy(&transfer.histories, from, &mut next.simulator.backend);
-        if !next.state.resume_processes(
+        let stacks = transfer.stacks(
+            old,
+            &roots,
+            &next.simulator.program,
+            next.simulator.backend.heap_mut(),
+        )?;
+        if !next.state.resume_processes_with_calls(
             &mut next.simulator.backend,
             &roots,
             &old.state,
             &transfer.variables.bindings,
+            stacks,
         ) {
             return Err(failure("cannot install native waits"));
         }
@@ -1540,6 +1547,264 @@ mod tests {
             assert_eq!(sim.get(sim.signal("value")), 7u8.into());
             sim.run_until(4).unwrap();
             assert_eq!(sim.get(sim.signal("value")), 13u8.into());
+        }
+    }
+
+    #[test]
+    fn detached_children_keep_the_call_that_evaluated_each_argument() {
+        let source = r#"
+            `timescale 1fs/1fs
+            module Top(output int sum, results);
+                function automatic int launch(input int x);
+                    fork begin #3; sum += x; end join_none
+                    return x;
+                endfunction
+                function automatic int pair(input int a = launch(3), input int b = launch(7));
+                    return 10 * a + b;
+                endfunction
+                initial begin
+                    sum = 0;
+                    results = pair(1, 2);
+                    results += pair();
+                    results += pair(launch(5), );
+                    results += pair(.b(launch(11)));
+                    #6;
+                end
+            endmodule"#;
+        for four in [false, true] {
+            let mut sim = run(source, four);
+            sim.run_until(1).unwrap();
+            assert_eq!(sim.get(sim.signal("results")), 147u32.into());
+            assert_eq!(sim.get(sim.signal("sum")), 0u32.into());
+            compile(&mut sim);
+            adopt(&mut sim);
+            sim.run_until(4).unwrap();
+            assert_eq!(sim.get(sim.signal("sum")), 36u32.into());
+            assert_eq!(sim.get(sim.signal("results")), 147u32.into());
+        }
+    }
+
+    #[test]
+    fn recursive_timers_keep_distinct_callers_and_repeat_counts() {
+        let source = r#"
+            `timescale 1fs/1fs
+            module Top(output int a, b);
+                task automatic down(input int n, output int r);
+                    int below;
+                    int mine = n * 3;
+                    if (n == 0) begin
+                        repeat (8) #1;
+                        r = 1;
+                        return;
+                    end
+                    #(n) down(n - 1, below);
+                    #1 r = below * 2 + mine;
+                endtask
+                int k = 3;
+                initial down(k, a);
+                initial #2 down(k-1,b);
+            endmodule"#;
+        for four in [false, true] {
+            for boundary in [0, 3, 7, 14, 16] {
+                let mut sim = run(source, four);
+                sim.run_until(boundary).unwrap();
+                assert!(!sim.simulator.backend.is_compiled());
+                compile(&mut sim);
+                adopt(&mut sim);
+                sim.run_until(17).unwrap();
+                assert_eq!(sim.get(sim.signal("a")), 41u8.into());
+                assert_eq!(sim.get(sim.signal("b")), 16u8.into());
+            }
+        }
+    }
+
+    #[test]
+    fn recursive_mailbox_retry_keeps_the_evaluated_handle() {
+        let source = r#"
+            `timescale 1fs/1fs
+            module Top(output int ans);
+                int n=3;
+                mailbox #(int) m=new;
+                task automatic receive(input int k, output int r);
+                    int s;
+                    if (k>0) begin
+                        receive(k-1,s);
+                        r=s+2*k;
+                    end else m.get(r);
+                endtask
+                initial receive(n,ans);
+                initial #20 m.put(2);
+            endmodule"#;
+        for four in [false, true] {
+            let mut sim = run(source, four);
+            sim.run_until(0).unwrap();
+            compile(&mut sim);
+            adopt(&mut sim);
+            sim.run_until(20).unwrap();
+            assert_eq!(sim.get(sim.signal("ans")), 14u8.into());
+        }
+    }
+
+    #[test]
+    fn recursive_forks_share_only_the_captured_cell() {
+        for four in [false, true] {
+            let bits = if four {
+                "13'b10zzx10xx0110"
+            } else {
+                "13'b1011010010110"
+            };
+            let source = format!(
+                r#"
+                `timescale 1fs/1fs
+                module Top(output int ans);
+                    class Cell;
+                        int value = 3;
+                    endclass
+                    int n = 2;
+                    task automatic rec(input int k, output int r);
+                        Cell c = new;
+                        logic [12:0] v = {bits};
+                        if (k > 0) begin
+                            int child;
+                            rec(k - 1, child);
+                            // The caller still owns its original cell.
+                            if (v !== {bits} || c.value != 3) $fatal;
+                            r = child + 1;
+                        end else begin
+                            fork
+                                begin
+                                    #5;
+                                    if (v !== {bits}) $fatal;
+                                    c.value = 4;
+                                    v = 2;
+                                end
+                                #10 v = v + c.value;
+                            join
+                            r = v * 2;
+                        end
+                    endtask
+                    initial rec(n, ans);
+                endmodule"#
+            );
+            for boundary in [0, 5] {
+                let mut sim = run(&source, four);
+                sim.run_until(boundary).unwrap();
+                compile(&mut sim);
+                adopt(&mut sim);
+                sim.run_until(10).unwrap();
+                assert_eq!(sim.get(sim.signal("ans")), 14u8.into());
+            }
+        }
+    }
+
+    #[test]
+    fn borrowed_locals_follow_suspended_recursion_into_the_native_frame() {
+        let source = r#"
+            `timescale 1fs/1fs
+            module Top(output int ans);
+                task automatic update(input int n, ref int result);
+                    int child = 99;
+                    if (n == 0) begin #10; result = 1; end
+                    else begin
+                        update(n - 1, child);
+                        result = child + 3;
+                    end
+                endtask
+                initial update(3, ans);
+            endmodule"#;
+        for four in [false, true] {
+            for promote in [false, true] {
+                let mut sim = run(source, four);
+                sim.run_until(5).unwrap();
+                if promote {
+                    compile(&mut sim);
+                    adopt(&mut sim);
+                }
+                sim.run_until(10).unwrap();
+                assert_eq!(sim.get(sim.signal("ans")), 10u8.into());
+            }
+        }
+    }
+
+    #[test]
+    fn recursive_ref_survives_a_mailbox_a_property_wait_and_a_timer() {
+        let source = r#"
+            `timescale 1fs/1fs
+            module Top(output int ans);
+                class Data;
+                    int val = 14;
+                    bit ready;
+                    task wait_ready;
+                        @(ready);
+                    endtask
+                endclass
+                class Driver;
+                    mailbox #(Data) q = new;
+                    bit reset;
+                    task read_result(ref Data item);
+                        item.wait_ready();
+                        #4 ans = item.val;
+                    endtask
+                    task consumer(int k);
+                        Data item;
+                        if (k > 0) begin
+                            consumer(k - 1);
+                            return;
+                        end
+                        fork
+                            begin q.get(item); read_result(item); end
+                            @(reset);
+                        join_any
+                        disable fork;
+                    endtask
+                endclass
+                Driver d = new;
+                Data data = new;
+                int n = 2;
+                initial d.consumer(n);
+                initial begin #10 d.q.put(data); #4 data.ready = 1; end
+            endmodule"#;
+        for four in [false, true] {
+            for boundary in [0, 10, 14] {
+                let mut sim = run(source, four);
+                sim.run_until(boundary).unwrap();
+                compile(&mut sim);
+                adopt(&mut sim);
+                sim.run_until(17).unwrap();
+                assert_eq!(sim.get(sim.signal("ans")), 0u8.into());
+                sim.run_until(18).unwrap();
+                assert_eq!(sim.get(sim.signal("ans")), 14u8.into());
+            }
+        }
+    }
+
+    #[test]
+    fn recursive_repeat_keeps_a_counter_per_invocation() {
+        let source = r#"
+            `timescale 1fs/1fs
+            module Top(output int ans);
+                int n=3;
+                task automatic rec(input int k, output int r);
+                    int s;
+                    r=0;
+                    if (k>0) repeat (2) begin
+                        rec(k-1,s);
+                        r=r+s+1;
+                    end else #1;
+                endtask
+                initial rec(n,ans);
+            endmodule"#;
+        for four in [false, true] {
+            for boundary in [0, 3, 5, 8] {
+                let mut sim = run(source, four);
+                sim.run_until(boundary).unwrap();
+                if boundary != 8 {
+                    compile(&mut sim);
+                    adopt(&mut sim);
+                    sim.run_until(8).unwrap();
+                }
+                assert_eq!(sim.get(sim.signal("ans")), 14u8.into());
+            }
         }
     }
 

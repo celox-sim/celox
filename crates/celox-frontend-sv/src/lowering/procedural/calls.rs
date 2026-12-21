@@ -4,6 +4,61 @@
 
 use super::*;
 
+/// Argument positions whose default expression belongs to the callee's
+/// frame. Keep the mask and the prologue identical in the direct plan and
+/// a native unit, so a call in a default has the same parent in both.
+pub(in crate::lowering) fn unit_defaulted_params(
+    subroutine: &sv::ir::Subroutine,
+    known: impl Fn(&str) -> bool,
+) -> Vec<usize> {
+    let declared = |default: &sv::ir::Expr| {
+        let mut names = HashSet::default();
+        expr_idents(default, &mut names);
+        names.iter().all(|name| known(name))
+    };
+    subroutine
+        .params
+        .iter()
+        .enumerate()
+        .filter(|(position, param)| {
+            *position < 64
+                && param.default.as_ref().is_some_and(declared)
+                && param.direction.is_read()
+                && !param.direction.is_written()
+                && !param.direction.is_reference()
+                && param.leaves.is_empty()
+        })
+        .map(|(position, _)| position)
+        .collect()
+}
+
+pub(in crate::lowering) fn prepend_defaults(
+    body: &mut Vec<sv::ir::Stmt>,
+    subroutine: &sv::ir::Subroutine,
+    mask: &str,
+    positions: &[usize],
+) {
+    let prologue = positions.iter().map(|&position| {
+        let param = &subroutine.params[position];
+        let bit = sv::ir::ConstExpr::Literal(position.to_string());
+        sv::ir::Stmt::If {
+            condition: sv::ir::Expr::Select {
+                expr: Box::new(sv::ir::Expr::Ident(mask.to_owned())),
+                msb: bit.clone(),
+                lsb: bit,
+                signed: false,
+            },
+            then_body: vec![sv::ir::Stmt::Assign {
+                lhs: sv::ir::LValue::Ident(param.name.clone()),
+                rhs: param.default.clone().expect("a defaulted formal"),
+                nonblocking: false,
+            }],
+            else_body: Vec::new(),
+        }
+    });
+    body.splice(0..0, prologue);
+}
+
 impl ProcModule<'_> {
     /// Whether a call of `callee` has effects or reads the state of the
     /// simulation: a user subroutine or a DPI import, or a system function
