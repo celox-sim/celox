@@ -25,7 +25,7 @@ mod global_future;
 mod initial_processes;
 mod intra_assignment;
 mod leaf_statements;
-mod locals;
+pub(super) mod locals;
 mod loops;
 mod multiclock;
 mod ordering;

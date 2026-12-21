@@ -14,6 +14,54 @@ pub(super) fn displayed(source: &str) -> Vec<String> {
         .collect()
 }
 
+#[test]
+fn named_blocks_export_the_same_static_storage_to_other_processes() {
+    let source = r#"
+        module Top;
+            initial @(sub.i) sub.j = sub.i;
+            initial begin : sub
+                static integer i = 1;
+                static integer j = 0;
+                #0 $display("%0d %0d", i, j);
+                #1 i = 7;
+                #1 $display("%0d %0d", i, j);
+            end
+        endmodule
+    "#;
+    assert_eq!(displayed(source), ["1 0", "7 7"]);
+}
+
+#[test]
+fn named_blocks_hide_automatic_and_unnamed_block_variables() {
+    for decl in [
+        "begin : b automatic integer x = 1; end",
+        "begin integer hidden; begin : b static integer x; end end",
+    ] {
+        let source = format!("module Top; initial {decl} initial $display(b.x); endmodule");
+        let error = build_error(&source);
+        assert!(error.contains("b.x"), "{error}");
+    }
+}
+
+#[test]
+fn named_blocks_with_only_declarations_keep_their_scope() {
+    let source = r#"
+        module Leaf;
+            initial begin : b reg x; end
+            initial fork : c reg x; join
+            initial begin
+                Leaf.b.x = 0;
+                Leaf.c.x = 1;
+            end
+        endmodule
+        module Top;
+            Leaf u();
+            initial #1 $display("%b %b", u.b.x, u.c.x);
+        endmodule
+    "#;
+    assert_eq!(displayed(source), ["0 1"]);
+}
+
 // Each selected generate block declares its own task and static local
 // (IEEE 1800-2023 27.3, 23.6). Observe the local while the task is suspended.
 #[test]

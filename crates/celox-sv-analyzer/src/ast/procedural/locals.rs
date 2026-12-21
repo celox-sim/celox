@@ -1,7 +1,136 @@
 //! Declarations of a body: its typedefs, variables and parameters.
 use super::*;
 
+/// Static variables of named sequential and parallel blocks are visible
+/// through the instance hierarchy (IEEE 1800-2023 6.21, 9.3.4, 23.6).
+/// Publish the storage before binding any process, including when the
+/// caller is only collecting declarations to resolve hierarchical paths.
+pub(in crate::ast) fn block_statics(
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    env: &ConstEnv,
+    aliases: &SharedAliases,
+    signals: &mut Vec<Signal>,
+) -> Result<HashSet<usize>, AnalyzerError> {
+    use celox_sv_syntax::{BodyItemKind, LocalDeclaration, StatementKind};
+    let mut sites = HashSet::default();
+    let native = tree.declarations();
+    if native.statements.is_empty() {
+        return Ok(sites);
+    }
+    let automatic = lifetimes::automatic_by_default(tree);
+    for item in generate::items(tree, session, env, aliases)?.iter() {
+        let BodyItemKind::Procedure(id) = native.body_item(item.id).kind else {
+            continue;
+        };
+        if item.unnamed_scope_len != 0 {
+            continue;
+        }
+        let procedure = native.procedure(id);
+        if !procedure
+            .authored_statements
+            .iter()
+            .any(|id| native.statement(*id).block_name().is_some())
+        {
+            continue;
+        }
+        control::validate_body(native, &[procedure.body], &procedure.authored_statements)?;
+        let mut pending = vec![(procedure.body, item.scope_name().to_owned())];
+        'scope: while let Some((id, mut path)) = pending.pop() {
+            let stmt = native.statement(id);
+            if matches!(stmt.kind, StatementKind::Unconverted { .. }) {
+                continue;
+            }
+            if let StatementKind::Block { items, .. } | StatementKind::Parallel { items, .. } =
+                &stmt.kind
+            {
+                let mut declarations =
+                    items
+                        .iter()
+                        .filter_map(|id| match &native.statement(*id).kind {
+                            StatementKind::Declaration(decl) => Some(decl),
+                            _ => None,
+                        });
+                if let Some(label) = stmt.block_name() {
+                    let label = instances::normalize_identifier(&label.spelling);
+                    if !path.is_empty() {
+                        path.push('.');
+                    }
+                    path.push_str(&generate::scope_component(&label));
+                    let context = item.scoped(tree);
+                    let context = item.enter(&context);
+                    let local_types = item.shared_type_aliases(aliases);
+                    for decl in declarations {
+                        // Locally declared types, imports and parameters
+                        // require the lexical bindings built by the body.
+                        let LocalDeclaration::Variables(vars) = decl else {
+                            continue 'scope;
+                        };
+                        if vars
+                            .lifetime
+                            .as_deref()
+                            .map_or(automatic, |s| s == "automatic")
+                        {
+                            continue;
+                        }
+                        let Ok(variables) = type_binding::local_signals(
+                            vars,
+                            &context,
+                            session,
+                            &item.env,
+                            &local_types,
+                            None,
+                            None,
+                            None,
+                        ) else {
+                            continue;
+                        };
+                        for (mut signal, var) in variables.into_iter().zip(&vars.variables) {
+                            if signal.is_aggregate(&session.types)
+                                || signal.r#type.container().is_some()
+                            {
+                                continue;
+                            }
+                            signal.name = format!("{path}.{}", signal.name());
+                            signal.r#type = scoped_type(signal.r#type, &item.env);
+                            sites.insert(var.tokens.start);
+                            signals.push(signal);
+                        }
+                    }
+                } else if declarations.next().is_some() {
+                    // An unnamed block with declarations is an inaccessible
+                    // scope, including any named descendants (9.3.4).
+                    continue;
+                }
+            }
+            pending.extend(stmt.kind.children().map(|child| (child, path.clone())));
+        }
+    }
+    Ok(sites)
+}
+
 impl BodyBuilder<'_, '_, '_> {
+    /// Named-block statics are hoisted directly into the module initializer.
+    /// Apply the same generate bindings as the process body before leaving
+    /// this iteration (IEEE 1800-2023 6.21, 27.4).
+    pub(in crate::ast) fn process_body(
+        &mut self,
+        body: celox_sv_syntax::StatementId,
+        procedure: &celox_sv_syntax::Procedure,
+        item: &generate::Item,
+        literals: &HashMap<String, Expr>,
+    ) -> Result<Vec<Stmt>, AnalyzerError> {
+        let start = self.state.static_initializers.len();
+        let statements = self.native_body(&[body], &procedure.authored_statements)?;
+        for initializer in &mut self.state.static_initializers[start..] {
+            if let StaticInitializer::Declaration(stmt) = initializer {
+                substitute_stmt_constants(&self.tree, self.session, stmt, &item.env, literals);
+                qualify_stmt(item, stmt);
+            }
+        }
+        Ok(statements)
+    }
+
     /// Note a static variable initialized without the `static` keyword
     /// (IEEE 1800-2023 6.21): it is forgiven, but diagnosed. The site
     /// distinguishes same-named declarations in different blocks.
@@ -267,7 +396,21 @@ impl BodyBuilder<'_, '_, '_> {
                 )?);
                 continue;
             }
-            let name = if automatic {
+            let published = if !automatic
+                && self.owner.is_none()
+                && self.dims.block_statics.contains(&assignment.tokens.start)
+                && let Some(expression_binding::ScopeName::Relative(path)) =
+                    self.dims.scope_name.as_deref()
+            {
+                let name = format!("{path}.{}", signal.name());
+                self.dims.get(&name).is_some().then_some(name)
+            } else {
+                None
+            };
+            let name = if let Some(name) = &published {
+                self.bind_as(signal.name(), signal.r#type(), name);
+                name.clone()
+            } else if automatic {
                 self.declare(signal.name(), signal.r#type().clone())
             } else {
                 self.declare_static(
@@ -281,7 +424,7 @@ impl BodyBuilder<'_, '_, '_> {
                 shape.randomizable = false;
                 self.dims.insert(signal.name().to_string(), shape);
             }
-            if !automatic {
+            if !automatic && published.is_none() {
                 if self.subroutine && implicit_default && signal.r#type.container().is_some() {
                     self.static_array_locals.insert(name.clone());
                 }
@@ -299,7 +442,19 @@ impl BodyBuilder<'_, '_, '_> {
             {
                 self.note_implicit_static_initializer(signal.name(), assignment.tokens);
             }
-            stmts.push(Stmt::Local { name, init });
+            if published.is_some() {
+                if let Some(rhs) = init {
+                    self.state
+                        .static_initializers
+                        .push(StaticInitializer::Declaration(Stmt::Assign {
+                            lhs: LValue::Ident(name),
+                            rhs,
+                            nonblocking: false,
+                        }));
+                }
+            } else {
+                stmts.push(Stmt::Local { name, init });
+            }
         }
         Ok(stmts)
     }
