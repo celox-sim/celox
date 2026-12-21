@@ -1247,6 +1247,13 @@ impl LaidOutProgram {
         self.runtime
     }
 
+    /// Separate runtime state from the layout needed to compile functions
+    /// once the scheduler has been emitted.
+    #[cfg(all(feature = "host-runtime", lazy_native_functions))]
+    pub(crate) fn into_runtime_and_layout(self) -> (RuntimeProgram, crate::backend::MemoryLayout) {
+        (self.runtime, self.layout)
+    }
+
     /// Map every address whose stable home is shared with another address,
     /// such as a merged identity alias, to one representative of that home.
     #[cfg(feature = "host-runtime")]
