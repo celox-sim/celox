@@ -1354,6 +1354,9 @@ impl BodyBuilder<'_, '_, '_> {
                     // enclosing statement list as it is without the label.
                     let mut body = output.split_off(start);
                     if targeted && !parallel {
+                        if self.owner.is_some() {
+                            external_disables::timing_controls(id, &mut body);
+                        }
                         body = vec![Stmt::Block { id, body }];
                     }
                     // A lexical jump cannot end other branches. Bind those

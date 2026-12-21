@@ -583,7 +583,12 @@ pub(super) fn implicit_wait(reads: Vec<usize>, process: &mut Process, flush: Opt
     }
 }
 
-pub(super) fn level_wait(condition: Expr, process: &mut Process, flush: Option<usize>) {
+pub(super) fn level_wait(
+    condition: Expr,
+    process: &mut Process,
+    scope: &mut Scope,
+    flush: Option<usize>,
+) {
     let mut inputs = BTreeSet::new();
     condition.reads(&mut |i| {
         inputs.insert(i);
@@ -597,24 +602,23 @@ pub(super) fn level_wait(condition: Expr, process: &mut Process, flush: Option<u
     );
     // Test before registering, then retest on every observed change.
     let test = process.actions.len();
+    process.actions.extend([
+        Action::IfFalse(condition.clone(), test + 2),
+        Action::Jump(0),
+        Action::LevelWait(site),
+    ]);
+    scope.check_disabled(&mut process.actions);
     if let Some(queue) = flush {
         // Only a wait which actually suspended and whose condition
         // now holds discards the activation's deferred reports.
         process.actions.extend([
-            Action::IfFalse(condition.clone(), test + 2),
-            Action::Jump(test + 5),
-            Action::LevelWait(site),
             Action::IfFalse(condition, test + 2),
             Action::Emit(queue, Vec::new()),
         ]);
-        return;
+    } else {
+        process.actions.push(Action::Jump(test));
     }
-    process.actions.extend([
-        Action::IfFalse(condition, test + 2),
-        Action::Jump(test + 4),
-        Action::LevelWait(site),
-        Action::Jump(test),
-    ]);
+    process.actions[test + 1] = Action::Jump(process.actions.len());
 }
 
 // Give each iteration its own fixed NBA operands and issue bit. Keep
@@ -956,6 +960,7 @@ pub(super) fn wait_request(
     plan: &mut Plan,
     context: &mut Context<'_>,
     process: &mut Process,
+    scope: &mut Scope,
     source: &sv::ir::Expr,
 ) -> Option<()> {
     use celox_design::{HostRequestKind, ProcessOp};
@@ -988,6 +993,7 @@ pub(super) fn wait_request(
         Action::LevelWait(site),
     ]);
     let retry = process.actions.len();
+    scope.check_disabled(&mut process.actions);
     let next = predicate(process)?;
     let done = process.actions.len() + 4;
     process.actions.extend([

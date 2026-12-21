@@ -61,6 +61,62 @@ impl<B: SimBackend> SimulationState<B> {
         self.process_state.waiters.remove(process);
         wake_in_region(&self.model.processes, &mut self.queues, process);
     }
+    // A disable ends every current execution, including those in other
+    // activations that would otherwise wait indefinitely. Wake them at
+    // their original continuation. Its generation check takes the exit.
+    fn interrupt_block(&mut self, current: usize, id: u64) -> Result<(), Halt> {
+        // Each instance of a module has a separate execution of its
+        // declarations, even if the kernels share the same definition.
+        let instance = self
+            .model
+            .block_owners
+            .get(&self.activation_kernel(current))
+            .ok_or(SimulatorErrorCode::InternalError)?;
+        let peers: Vec<_> = self
+            .process_state
+            .activations
+            .iter()
+            .enumerate()
+            .filter(|(process, a)| {
+                *process != current
+                    && a.live
+                    && a.control.watching_blocks.contains(&id)
+                    && self.model.block_owners.get(&a.kernel) == Some(instance)
+            })
+            .map(|(process, _)| process)
+            .collect();
+        if peers.is_empty() {
+            return Ok(());
+        }
+        // Remove the old timer for every interrupted delay in a single
+        // pass. Enumeration above yields process indices in sorted order.
+        self.process_wakeups
+            .retain(|&std::cmp::Reverse((_, process))| peers.binary_search(&process).is_err());
+        self.cancel_semaphore_waits(&peers);
+        for process in peers {
+            let control = &mut self.process_state.activations[process].control;
+            control.watching_blocks.clear();
+            control.observes.clear();
+            control.observed_events.clear();
+            control.events.clear();
+            control.ordered_result = None;
+            control.awaiting = None;
+            control.named_match = false;
+            self.cancel_mailbox_wait(process);
+            if let Some(held) = &mut self.process_state.activations[process].control.suspended {
+                held.wait_word = None;
+                held.wake_time = None;
+                held.runnable = true;
+                continue;
+            }
+            self.process_state.inactive.remove(&process);
+            self.process_state.re_inactive.remove(&process);
+            self.process_state.deferred_ready.remove(&process);
+            self.sampled_waiters.remove(&process);
+            self.wake_controlled(process);
+        }
+        Ok(())
+    }
     pub(super) fn process_changed(&mut self, target: usize) {
         // Only self() can expose an identity to status predicates or await().
         // Ordinary fork workloads need no process-observer scan.
@@ -175,6 +231,28 @@ impl<B: SimBackend> SimulationState<B> {
                 | ProcessOp::MailboxTryPeek
         ) {
             return self.mailbox_request(executor, current, op, request);
+        }
+        if matches!(op, ProcessOp::WatchBlock | ProcessOp::DisableBlock) {
+            if request.results.len() != 1 || request.args.len() > 1 {
+                return Err(SimulatorErrorCode::InternalError.into());
+            }
+            let id = request
+                .args
+                .first()
+                .map(|arg| executor.backend().get_as::<u64>(arg.id));
+            if op == ProcessOp::WatchBlock {
+                let blocks = &mut self.process_state.activations[current]
+                    .control
+                    .watching_blocks;
+                if let Some(id) = id {
+                    blocks.push(id);
+                } else {
+                    blocks.clear();
+                }
+            } else {
+                self.interrupt_block(current, id.ok_or(SimulatorErrorCode::InternalError)?)?;
+            }
+            return Ok(true);
         }
         let count = match op {
             ProcessOp::SelfHandle | ProcessOp::SelfHandleInternal | ProcessOp::Observe => 0,
@@ -400,7 +478,9 @@ impl<B: SimBackend> SimulationState<B> {
                     _ => unreachable!(),
                 }
             }
-            ProcessOp::Observe
+            ProcessOp::WatchBlock
+            | ProcessOp::DisableBlock
+            | ProcessOp::Observe
             | ProcessOp::Trigger
             | ProcessOp::NamedWaitMatched
             | ProcessOp::TriggerOnEvent
@@ -942,19 +1022,31 @@ impl<B: SimBackend> SimulationState<B> {
         }
     }
 
-    /// Stop process `process`, which ended without its keys, from waiting
-    /// for a semaphore: the processes behind it may get keys now.
     pub(super) fn cancel_semaphore_wait(&mut self, process: usize) {
-        let Some(handle) = self.process_state.activations[process]
-            .control
-            .semaphore
-            .take()
-        else {
-            return;
-        };
-        if let Some(semaphore) = self.process_state.semaphores.get_mut(&handle) {
-            semaphore.queue.retain(|&(waiter, _)| waiter != process);
-            self.serve_semaphore(handle);
+        self.cancel_semaphore_waits(&[process]);
+    }
+
+    /// Withdraw all interrupted requests before serving any remaining
+    /// waiter. Otherwise removing a large request at the head of a queue
+    /// could grant a key to a smaller request cancelled by the same disable.
+    fn cancel_semaphore_waits(&mut self, processes: &[usize]) {
+        let mut affected = std::collections::BTreeSet::new();
+        for &process in processes {
+            let control = &mut self.process_state.activations[process].control;
+            if let Some(handle) = control.semaphore.take() {
+                affected.insert(handle);
+            }
+        }
+        for handle in affected {
+            let state = &mut self.process_state;
+            if let Some(semaphore) = state.semaphores.get_mut(&handle) {
+                semaphore.queue.retain(|&(waiter, _)| {
+                    state.activations.get(waiter).is_some_and(|activation| {
+                        activation.live && activation.control.semaphore == Some(handle)
+                    })
+                });
+                self.serve_semaphore(handle);
+            }
         }
     }
 

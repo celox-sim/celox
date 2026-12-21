@@ -92,6 +92,10 @@ pub struct ProcessControl {
     /// The latest mixed wait was satisfied by its named-event source.
     #[serde(default)]
     pub named_match: bool,
+    /// Declaration IDs of named blocks enclosing the current timing
+    /// control. These travel with the activation, including parked calls.
+    #[serde(default)]
+    pub watching_blocks: Vec<u64>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SuspendedProcess {

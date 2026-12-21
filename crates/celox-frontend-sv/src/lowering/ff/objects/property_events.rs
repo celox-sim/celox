@@ -480,6 +480,7 @@ impl Ff<'_, '_> {
             self.sites.locations.sample(site, entry as u16);
         }
         let point = self.suspend_at(site, false)?;
+        self.check_disabled_blocks()?;
         let mut occurred = if sample_gates {
             let matched = self.sampled_named_occurrence(named_items, first_named)?;
             matched
