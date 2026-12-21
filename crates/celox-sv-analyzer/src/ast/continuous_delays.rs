@@ -181,6 +181,7 @@ pub(super) fn lower(
     tree: &AnalysisContext<'_>,
     table: &semantic_types::TyTable,
     dimensions: &PackedDimensions,
+    subroutines: &[Subroutine],
     signals: &mut Vec<Signal>,
     processes: &mut Vec<CombProcess>,
     initial: &mut Vec<InitialProcess>,
@@ -259,7 +260,11 @@ pub(super) fn lower(
             }
             _ => return Err(unsupported("delayed continuous assignment target")),
         };
-        if inlining::effectful(&value) {
+        // bind_input evaluates the call once for the whole driver. Each
+        // delayed bit then watches the bound result.
+        if inlining::effectful_except(&value, |callee, args| {
+            inlining::driver_call(callee, args, subroutines)
+        }) {
             return Err(unsupported("delayed continuous assignment with calls"));
         }
         let mut driver = DelayedDriver {

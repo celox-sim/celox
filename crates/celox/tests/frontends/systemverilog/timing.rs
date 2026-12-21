@@ -2143,6 +2143,60 @@ fn blocking_intra_assignment_tag_errors_observe_the_right_time() {
 }
 
 sv_backends! {
+    fn continuous_delay_samples_function_results_and_force_tracks_inputs(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+                module Top(output wire [7:0] delayed, output int forced_value);
+                    int v = 4;
+                    function automatic int sum(input int a=2, input int b=1);
+                        return a + b;
+                    endfunction
+                    function [7:0] twice(input [7:0] n);
+                        twice = n * 2;
+                    endfunction
+                    assign #3 delayed = twice(v) + $rtoi(1.5);
+                    initial begin
+                        force forced_value = sum(, v);
+                        #5 v = 6;
+                        #5 release forced_value;
+                        v = 7;
+                    end
+                endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, std::path::Path::new("function_drivers.sv"))], "Top").four_state(true);
+        for (tick, delayed, forced) in [(3, 9u8, 6u8), (5, 9, 8), (7, 9, 8), (8, 13, 8), (13, 15, 8)] {
+            sim.run_until(tick).unwrap();
+            assert_eq!(sim.get_four_state(sim.signal("delayed")), (BigUint::from(delayed), 0u8.into()), "tick {tick}");
+            assert_eq!(sim.get(sim.signal("forced_value")), forced.into(), "tick {tick}");
+        }
+    }
+
+    fn event_nba_samples_concatenated_array_indices_at_issue(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+                module Top(output logic [11:0] result, output bit early);
+                    logic [3:0] words[1:0];
+                    logic [3:0] data = 4'b1z01;
+                    int i;
+                    event e;
+                    initial begin
+                        words[0] = 0;
+                        words[1] = 0;
+                        {words[i+1][i+:2], words[i]} <= @e {2'b11, data};
+                        i = 1;
+                        data = 0;
+                        #1 ->e;
+                        early = |{words[1], words[0]};
+                        #1 result = {words[1], words[0], data};
+                    end
+                endmodule"#;
+        }
+        @build celox::Simulation::from_sv_sources(vec![(source, std::path::Path::new("array_nba.sv"))], "Top").four_state(true);
+        sim.run_until(2).unwrap();
+        assert_eq!(sim.get(sim.signal("early")), 0u8.into());
+        assert_eq!(sim.get_four_state(sim.signal("result")), (BigUint::from(0x390u16), 0x040u16.into()));
+    }
+
     fn continuous_delay_checkpoint_restores_pending_updates(sim) {
         @setup {
             let source = r#"module Top(input bit a, output wire y);

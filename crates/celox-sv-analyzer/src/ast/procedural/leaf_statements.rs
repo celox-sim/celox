@@ -197,34 +197,6 @@ impl BodyBuilder<'_, '_, '_> {
             ));
         }
         let rhs = rhs.clone();
-        // The forced value follows the variables of the expression, which
-        // no call may be part of but one that only reads a string, an
-        // object or a container, or that draws a random number with
-        // constant arguments: the statement draws it, and so does each
-        // evaluation of the expression when one of its variables changes.
-        let mut calls = 0usize;
-        let mut randoms = 0usize;
-        lifetimes::visit_calls(&rhs, &mut |callee, args| {
-            calls += 1;
-            let constant = args.iter().flatten().all(|arg| {
-                let mut reads = false;
-                procedural_assigns::reads(arg, &mut |_| reads = true);
-                !reads
-            });
-            if constant
-                && matches!(
-                    callee,
-                    Callee::System(SystemFunction::Urandom | SystemFunction::UrandomRange)
-                )
-            {
-                randoms += 1;
-            }
-        });
-        if (calls == 0 || calls != randoms) && inlining::effectful(&rhs) {
-            return Err(unsupported(
-                "force of an expression that calls a subroutine or a system function",
-            ));
-        }
         // The value follows the variables of the expression after the
         // statement has executed, which a variable of a block or of a
         // subroutine call does not outlive; an automatic one is illegal
