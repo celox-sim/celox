@@ -86,13 +86,39 @@ pub(crate) struct LazyFunctions {
     first_slot: usize,
 }
 
+/// A mixed-tier call needs the interpreter's program. Native-only calls
+/// need the function bodies and a layout for placing their frame slots.
+enum Source {
+    Shared(Arc<LaidOutProgram>),
+    Native {
+        layout: Box<MemoryLayout>,
+        functions: Vec<celox_sir::FunctionUnit<RegionedAbsoluteAddr>>,
+    },
+}
+
+impl Source {
+    fn layout(&self) -> &MemoryLayout {
+        match self {
+            Self::Shared(program) => program.layout(),
+            Self::Native { layout, .. } => layout,
+        }
+    }
+
+    fn functions(&self) -> &[celox_sir::FunctionUnit<RegionedAbsoluteAddr>] {
+        match self {
+            Self::Shared(program) => &program.sir.functions,
+            Self::Native { functions, .. } => functions,
+        }
+    }
+}
+
 /// What the compile threads share with the threads that call units.
 #[expect(
     clippy::disallowed_types,
     reason = "cross-thread: generated code on any thread, lane workers included, requests units of the compile threads and waits for their code"
 )]
 struct Compiler {
-    program: Arc<LaidOutProgram>,
+    source: Source,
     /// The options the image compiled with, with the units' frames.
     options: SimulatorOptions,
     /// The state the smallest image the units serve allocates, which their
@@ -156,21 +182,50 @@ struct UnitState {
 }
 
 impl LazyFunctions {
-    #[expect(
-        clippy::disallowed_types,
-        reason = "cross-thread: the state of `LazyFunctions`, which threads running generated code share with its compile threads"
-    )]
     pub(super) fn new(
         program: Arc<LaidOutProgram>,
         options: SimulatorOptions,
         native_memory_size: usize,
     ) -> Self {
-        let first_slot = program.runtime().runtime_schema.extern_functions.len();
-        let len = program.sir.functions.len();
+        Self::from_source(Source::Shared(program), options, native_memory_size)
+    }
+
+    /// Keep the function IDs and frame layout, and drop all other code
+    /// generation inputs before publishing the scheduler.
+    pub(super) fn for_promotion(
+        mut program: LaidOutProgram,
+        mut options: SimulatorOptions,
+        native_memory_size: usize,
+    ) -> (Self, crate::ir::RuntimeProgram) {
+        options.diagnostics.function_unit_tier = crate::FunctionUnitTier::Native;
+        let functions = std::mem::take(&mut program.sir.functions);
+        let (runtime, layout) = program.into_runtime_and_layout();
+        let source = Source::Native {
+            layout: Box::new(layout),
+            functions,
+        };
+        (
+            Self::from_source(source, options, native_memory_size),
+            runtime,
+        )
+    }
+
+    #[expect(
+        clippy::disallowed_types,
+        reason = "cross-thread: the state of `LazyFunctions`, which threads running generated code share with its compile threads"
+    )]
+    fn from_source(source: Source, options: SimulatorOptions, native_memory_size: usize) -> Self {
+        let first_slot = options
+            .x86_options
+            .functions
+            .as_ref()
+            .expect("function options include the frames")
+            .first_slot as usize;
+        let len = source.functions().len();
         let units = (0..len).map(|_| OnceLock::new()).collect();
         Self {
             compiler: Arc::new(Compiler {
-                program,
+                source,
                 options,
                 native_memory_size: AtomicUsize::new(native_memory_size),
                 required_state_size: AtomicUsize::new(0),
@@ -301,8 +356,11 @@ impl LazyFunctions {
         }
         let compiler =
             Arc::get_mut(&mut self.compiler).expect("no compile thread before the first call");
+        let Source::Shared(program) = &compiler.source else {
+            unreachable!("native-only functions never use an interpreter");
+        };
         compiler.interpreted = Some(crate::backend::interp::ImageUnits::new(
-            Arc::clone(&compiler.program),
+            Arc::clone(program),
             extern_functions.clone(),
             compiler.native_memory_size.load(Ordering::Relaxed),
         ));
@@ -360,7 +418,7 @@ impl LazyFunctions {
 
     /// The call depth of the image whose state is at `state`.
     fn depth(&self, state: *const u8) -> u64 {
-        let Some(stack) = self.compiler.program.layout().call_stack else {
+        let Some(stack) = self.compiler.source.layout().call_stack else {
             return 0;
         };
         // SAFETY: the call-depth word of a live image, which generated code
@@ -534,7 +592,7 @@ impl Compiler {
 
     /// The units unit `index` calls, each once, in the order of its blocks.
     fn callees(&self, index: usize) -> Vec<usize> {
-        let unit = &self.program.sir.functions[index].unit;
+        let unit = &self.source.functions()[index].unit;
         let mut blocks = unit.blocks.iter().collect::<Vec<_>>();
         blocks.sort_unstable_by_key(|(id, _)| id.0);
         let mut callees = Vec::new();
@@ -621,7 +679,7 @@ impl Compiler {
     /// How many compile threads to start: those an eager compile of the
     /// units would use, one of which compiles only called units.
     fn threads(&self) -> usize {
-        let functions = &self.program.sir.functions;
+        let functions = self.source.functions();
         let (blocks, instructions) = functions
             .iter()
             .map(|function| {
@@ -643,7 +701,7 @@ impl Compiler {
             blocks,
             instructions,
             functions.len(),
-            super::super::compile_resources::layout_bytes(self.program.layout()),
+            super::super::compile_resources::layout_bytes(self.source.layout()),
         )
         .max(1)
     }
@@ -727,9 +785,9 @@ impl Compiler {
         if self.fail_compiles {
             return Err("compile failure injected by a test".into());
         }
-        let layout = layout.get_or_insert_with(|| self.program.layout().clone());
+        let layout = layout.get_or_insert_with(|| self.source.layout().clone());
         let compiled = compile_function_unit(
-            &self.program,
+            &self.source.functions()[index].unit,
             layout,
             &self.options,
             index,

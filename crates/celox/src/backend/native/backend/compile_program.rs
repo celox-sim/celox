@@ -44,12 +44,13 @@ pub(super) fn compile_program(
 pub(super) fn compile_program_without_functions(
     laid_out: &LaidOutProgram,
     options: &SimulatorOptions,
+    cancel: Option<&CompileCancel>,
 ) -> Result<NativeProgramImage, SimulatorError> {
     let (image, trace) = compile_program_with_outlining_threshold(
         laid_out,
         options,
         false,
-        None,
+        cancel,
         32_768,
         true,
         UNIT_SPLIT_INSTRUCTIONS,
@@ -864,7 +865,13 @@ fn compile_function_units(
         workers,
         || layout.clone(),
         |function_layout, index| {
-            compile_function_unit(sir, function_layout, options, index, cancel)
+            compile_function_unit(
+                &functions[index].unit,
+                function_layout,
+                options,
+                index,
+                cancel,
+            )
         },
     )
     .map_err(|_| codegen_message("native function compile thread panicked"))?
@@ -874,7 +881,7 @@ fn compile_function_units(
 /// [`function_options`]. `layout` is a copy of the program's layout, which
 /// holds the objects of the unit's frame slots while it is compiled.
 pub(super) fn compile_function_unit(
-    sir: &LaidOutProgram,
+    unit: &ExecutionUnit<RegionedAbsoluteAddr>,
     layout: &mut MemoryLayout,
     options: &SimulatorOptions,
     index: usize,
@@ -891,7 +898,7 @@ pub(super) fn compile_function_unit(
         .frames[index];
     let placed = emit::place_frame_slots(layout, frame).map_err(codegen_message)?;
     let compiled = compile_unit_refs(
-        &[&sir.sir.functions[index].unit],
+        &[unit],
         layout,
         options.four_state,
         &format!("function[{index}]"),
