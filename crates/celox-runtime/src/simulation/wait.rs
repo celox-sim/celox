@@ -536,6 +536,7 @@ impl<B: SimBackend> SimulationState<B> {
                             }
                         } else {
                             super::activation::activation_value(
+                                Some(&mut self.wait_scan.locals),
                                 activations,
                                 cells,
                                 &processes[process],
@@ -590,18 +591,19 @@ impl<B: SimBackend> SimulationState<B> {
                     continue;
                 }
                 let baseline = &mut waiter.baselines[index];
-                if let Some(value) = super::activation::activation_value(
-                    activations,
-                    cells,
-                    &processes[process],
-                    process,
-                    term.signal,
-                ) {
-                    if let Baseline::Value(last) = baseline {
-                        wake |= occurs(term.kind, last, &value) & gate_holds;
-                        *last = value.into_owned();
-                        continue;
-                    }
+                if let Baseline::Value(last) = baseline
+                    && let Some(value) = super::activation::activation_value(
+                        Some(&mut self.wait_scan.locals),
+                        activations,
+                        cells,
+                        &processes[process],
+                        process,
+                        term.signal,
+                    )
+                {
+                    wake |= occurs(term.kind, last, &value) & gate_holds;
+                    *last = value.into_owned();
+                    continue;
                 }
                 let occurred = Self::occurred(&state, backend, term, baseline);
                 wake |= occurred && gate_holds;
@@ -830,6 +832,7 @@ impl<B: SimBackend> SimulationState<B> {
                         // gate. Replay each host value with that activation's
                         // unchanged gate before HDL execution resumes.
                         let Some(value) = super::activation::activation_value(
+                            Some(&mut self.wait_scan.locals),
                             activations,
                             cells,
                             &processes[process],
@@ -1053,6 +1056,7 @@ impl Waiters {
 /// Neither this index nor its snapshots are part of checkpoint state.
 #[derive(Default)]
 pub(super) struct WaitScan {
+    locals: super::activation::WaitLocals,
     tracked: bool,
     compact: Vec<CompactSite>,
     runs: Vec<(usize, usize)>,
