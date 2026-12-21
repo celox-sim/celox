@@ -1167,6 +1167,7 @@ pub struct Signal {
     net_resolution: crate::ast::NetResolution,
     package_variable: Option<(String, String)>,
     hierarchical: Option<String>,
+    pub(crate) shared_process_control: bool,
     force_control: Option<ForceControl>,
 }
 
@@ -1222,6 +1223,7 @@ impl Signal {
             net_resolution: crate::ast::NetResolution::Wire,
             package_variable: None,
             hierarchical: None,
+            shared_process_control: false,
             force_control: None,
         }
     }
@@ -1231,6 +1233,12 @@ impl Signal {
     pub fn hierarchical_alias(name: String, r#type: Type, is_net: bool) -> Self {
         let path = name.clone();
         Self::new(name, r#type, is_net).with_hierarchical(Some(&path))
+    }
+
+    /// Scheduler storage shared by the processes that disable a named
+    /// block or control a procedural continuous assignment (9.6.2, 10.6).
+    pub fn is_shared_process_control(&self) -> bool {
+        self.shared_process_control || self.force_control.is_some()
     }
 
     pub(crate) fn with_force_control(mut self, control: Option<&ForceControl>) -> Self {

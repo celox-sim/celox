@@ -152,7 +152,98 @@ module top;
   end
 endmodule"#;
 
+// The first activation follows startup, but precedes #0. Separate blocks
+// may drive disjoint bits, and both updates land in the NBA region.
+const QUEUED_STARTUP: &str = r#"`timescale 1ns/1ns
+module top;
+    bit d;
+    bit [1:0] q;
+    always_comb begin
+        q[0] <= d;
+        $display("comb %b", d);
+    end
+    always_latch if (d) q[1] <= d;
+    initial begin
+        $display("initial");
+        d = 1;
+        #0 $display("inactive %b", q);
+        #1 $display("after %b", q);
+        d = 0;
+        #1 $display("after %b", q);
+    end
+endmodule"#;
+const QUEUED_LINES: [&str; 6] = [
+    "initial",
+    "comb 1",
+    "inactive 00",
+    "after 11",
+    "comb 0",
+    "after 10",
+];
+
 sv_backends! {
+    fn specialized_always_with_a_procedural_driver_can_disable_a_named_block(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+                module top;
+                    bit a, d, q;
+                    initial begin : worker
+                        #2 $display("still running");
+                    end
+                    always_comb begin
+                        assign a = d;
+                        deassign a;
+                        q <= d;
+                        if (d) disable worker;
+                    end
+                    initial begin
+                        #1 d = 1;
+                        #2 $display("q=%b", q);
+                    end
+                endmodule"#;
+        }
+        @build simulation(source, true);
+        sim.run_until(4).unwrap();
+        assert_eq!(display_lines(&mut sim), ["q=1"]);
+    }
+    fn specialized_always_delayed_nba_does_not_block_reactivation(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+                module top;
+                    bit d, q, a, r;
+                    always_comb q <= #2 d;
+                    // A procedural driver selects a different lowering
+                    // path. The independent NBA still does not suspend.
+                    always_comb begin
+                        assign a = d;
+                        deassign a;
+                        r <= #2 d;
+                    end
+                    initial begin
+                        d = 1;
+                        #1 d = 0;
+                        #1 $display("%b%b", q, r);
+                        #1 $display("%b%b", q, r);
+                        #1 $display("%b%b", q, r);
+                    end
+                endmodule"#;
+        }
+        @build simulation(source, true);
+        sim.run_until(5).unwrap();
+        assert_eq!(display_lines(&mut sim), ["00", "11", "00"]);
+    }
+    fn specialized_always_startup_two_state(sim) {
+        @setup {}
+        @build simulation(QUEUED_STARTUP, false);
+        sim.run_until(3).unwrap();
+        assert_eq!(display_lines(&mut sim), QUEUED_LINES);
+    }
+    fn specialized_always_startup_four_state(sim) {
+        @setup {}
+        @build simulation(QUEUED_STARTUP, true);
+        sim.run_until(3).unwrap();
+        assert_eq!(display_lines(&mut sim), QUEUED_LINES);
+    }
     fn static_task_assigns_keep_formals_and_locals_after_return(sim) {
         @setup {
             let source = r#"`timescale 1ns/1ns
@@ -188,6 +279,59 @@ sv_backends! {
         sim.run_until(4).unwrap();
         assert_eq!(display_lines(&mut sim), ["6 6 3", "10 5", "9 11 12"]);
     }
+    fn specialized_drivers_can_be_released_by_another_process(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+                module top;
+                    logic q, a;
+                    wire w = 1'b0;
+                    bit d;
+                    always_comb force q = 1'b1;
+                    always_latch if (d) force w = d;
+                    always_comb assign a = 1'b1;
+                    initial begin
+                        #1 d = 1;
+                        #1 $display("%b%b%b", q, w, a);
+                        release q;
+                        release w;
+                        deassign a;
+                        #1 $display("%b%b%b", q, w, a);
+                    end
+                endmodule"#;
+        }
+        @build simulation(source, true);
+        sim.run_until(4).unwrap();
+        assert_eq!(display_lines(&mut sim), ["111", "101"]);
+    }
+
+    fn specialized_always_drivers_and_queued_updates(sim) {
+        @setup {
+            let source = r#"`timescale 1ns/1ns
+                module top;
+                    bit d, clk, a, b, c, q;
+                    always_comb begin
+                        assign a = d;
+                        deassign a;
+                        q <= d;
+                    end
+                    always_latch if (d) begin force b = 1; release b; end
+                    always_ff @(posedge clk) begin force c = d; release c; end
+                    initial begin
+                        #1 $display("%b%b%b%b", a,b,c,q);
+                        d = 1;
+                        #0 $display("%b%b%b%b", a,b,c,q);
+                        #1 clk = 1;
+                        #1 $display("%b%b%b%b", a,b,c,q);
+                        d = 0;
+                        #1 $display("%b%b%b%b", a,b,c,q);
+                    end
+                endmodule"#;
+        }
+        @build simulation(source, true);
+        sim.run_until(5).unwrap();
+        assert_eq!(display_lines(&mut sim), ["0000","1100","1111","0110"]);
+    }
+
     fn concatenated_assignments_keep_independent_variable_drivers(sim) {
         @setup {
             let source = r#"`timescale 1ns/1ns
@@ -281,6 +425,27 @@ sv_backends! {
     }
 }
 
+#[test]
+fn specialized_always_scheduled_writers_still_exclude_other_processes() {
+    for bodies in [
+        "always_comb q <= a; always_comb q <= b;",
+        "always_latch if (a) q <= b; always @(b) q = a;",
+        "initial q = 0; always_comb q <= a;",
+    ] {
+        let source = format!("module top; bit q, a, b; {bodies} endmodule");
+        for four_state in [false, true] {
+            let builder = || simulation(&source, four_state);
+            for error in [builder().build().err(), builder().build_interpreter().err()] {
+                let error = error.expect("overlapping writes must fail").to_string();
+                assert!(
+                    error.contains("multiple variable drivers for `q`"),
+                    "{bodies} {error}"
+                );
+            }
+        }
+    }
+}
+
 /// A `deassign` without an `assign` of its variable ends nothing: it does
 /// not make the variable the target of a procedural continuous assignment,
 /// so another procedure may write it, and the statement itself is dropped.
@@ -311,8 +476,8 @@ fn rejected_procedural_continuous_assignments_name_their_reason() {
         ),
         ("wire w; initial assign w = 1'b1;", "net `w`"),
         (
-            "logic v, a; always_comb assign v = a;",
-            "`always_comb`, `always_latch` or `always_ff` procedure",
+            "logic v, a; always_comb begin assign v = a; #1 deassign v; end",
+            "timing control",
         ),
         (
             "logic v; function void f(); assign v = 1'b1; endfunction initial f();",

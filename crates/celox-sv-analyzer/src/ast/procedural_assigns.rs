@@ -547,7 +547,7 @@ pub(super) fn lower(
             ConstExpr::Literal("31".into()),
             ConstExpr::Literal("0".into()),
         ));
-        signals.push(Signal::new(select.clone(), storage));
+        signals.push(Signal::process_control(select.clone(), storage));
         targets.insert(name, (select, 0));
     }
     // A variable has continuous assignments or procedural ones, not both

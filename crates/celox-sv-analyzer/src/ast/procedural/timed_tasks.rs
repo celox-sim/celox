@@ -128,7 +128,10 @@ pub(in crate::ast) fn classify(
     let mut retained = Vec::new();
     for process in std::mem::take(comb) {
         let effects = body_effects(&process.body, &known, &definitions);
-        let blocks = effects.suspends;
+        // A delay on an NBA defers the update, not the next activation
+        // of the procedure (9.2.2.2, 9.4.5).
+        let blocks =
+            effects.suspends && !delayed_nonblocking_only(&process.body, &timed, &definitions);
         // A named event trigger (15.5.1) or formatting request needs the
         // scheduler but does not block the caller (9.2.2.2.2). Use the same
         // implicit sensitivity as for a queued nonblocking assignment.
@@ -138,8 +141,7 @@ pub(in crate::ast) fn classify(
             && process.kind != CombProcessKind::ContinuousAssign
         {
             let always_star = process.kind == CombProcessKind::AlwaysStar;
-            let nonblocking = (always_star || process.kind == CombProcessKind::AlwaysLatch)
-                && assigns_nonblocking(&process.body);
+            let nonblocking = assigns_nonblocking(&process.body);
             if effects.triggers || effects.scheduled_format || nonblocking {
                 let wait = timing::implicit_event_kind(
                     &process.body,
@@ -151,12 +153,9 @@ pub(in crate::ast) fn classify(
                 if always_star {
                     iteration.insert(0, wait);
                 } else {
-                    // The first trigger must reach waiters even when the
-                    // always_comb or always_latch precedes them in the
-                    // source (9.2.2.2, 9.2.2.3). Stay in the Active region.
-                    if effects.triggers {
-                        body.push(Stmt::DeferActive);
-                    }
+                    // All initial and always procedures start before the
+                    // first activation (9.2.2.2, 9.2.2.3), still in Active.
+                    body.push(Stmt::DeferActive);
                     iteration.push(wait);
                 }
                 body.push(Stmt::Loop {
@@ -246,6 +245,31 @@ pub(in crate::ast) fn classify(
         });
     }
     *comb = retained;
+    // Implicit waits appended by lowering are not timing controls
+    // written by the user. Check all statements preceding that wait.
+    for process in &processes[..initial_count] {
+        let context = match process.site.as_ref().map(|s| s.construct) {
+            Some("always_comb") => "an always_comb body",
+            Some("always_latch") => "an always_latch body",
+            _ => continue,
+        };
+        for stmt in &process.body {
+            if let Stmt::Loop { body, .. } = stmt
+                && let [controlled @ .., Stmt::WaitImplicit { .. }] = body.as_slice()
+            {
+                let effects = body_effects(controlled, &known, &definitions);
+                if effects.starts_sampler
+                    || (effects.suspends
+                        && !delayed_nonblocking_only(controlled, &timed, &definitions))
+                {
+                    return Err(AnalyzerError::TimingControlOutsideProcess {
+                        construct: "timing control or timed task",
+                        context,
+                    });
+                }
+            }
+        }
+    }
     // An `always_ff` whose event control names no edge runs as a process
     // already. Like every `always_ff` it has that one event control and no
     // blocking timing control (IEEE 1800-2023 9.2.2.4), also none of a
@@ -1305,7 +1329,7 @@ fn assigns_nonblocking(body: &[Stmt]) -> bool {
                 } | Stmt::AssignConcat {
                     nonblocking: true,
                     ..
-                }
+                } | Stmt::DelayedNonblocking { .. }
             );
         });
     }

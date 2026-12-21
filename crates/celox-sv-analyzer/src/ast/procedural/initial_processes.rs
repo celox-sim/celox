@@ -508,11 +508,20 @@ pub(in crate::ast) fn initial_processes_of_classes(
             // (IEEE 1800-2023 9.2.2.4): see `timed_tasks::classify`, and
             // the checks of its drivers.
             celox_sv_syntax::ProcedureKind::AlwaysFf => "always_ff",
+            celox_sv_syntax::ProcedureKind::AlwaysComb => "always_comb",
+            celox_sv_syntax::ProcedureKind::AlwaysLatch => "always_latch",
             _ => "always",
         };
         let repeats = match procedure.kind {
             celox_sv_syntax::ProcedureKind::Initial | celox_sv_syntax::ProcedureKind::Final => {
                 false
+            }
+            celox_sv_syntax::ProcedureKind::AlwaysComb
+            | celox_sv_syntax::ProcedureKind::AlwaysLatch
+                if validation::always_kind(procedure, tree.declarations())?
+                    == validation::AlwaysKind::Process =>
+            {
+                true
             }
             celox_sv_syntax::ProcedureKind::AlwaysFf
                 if validation::always_kind(procedure, tree.declarations())?
@@ -568,6 +577,15 @@ pub(in crate::ast) fn initial_processes_of_classes(
         } else {
             Vec::new()
         };
+        let implicit = matches!(
+            procedure.kind,
+            celox_sv_syntax::ProcedureKind::AlwaysComb
+                | celox_sv_syntax::ProcedureKind::AlwaysLatch
+        );
+        if implicit {
+            let wait = timing::implicit_event_kind(&body, &builder.sensitivity_body, true);
+            body.push(wait);
+        }
         let mut body = if repeats {
             vec![Stmt::Loop {
                 kind: LoopKind::Forever,
@@ -579,6 +597,10 @@ pub(in crate::ast) fn initial_processes_of_classes(
         } else {
             body
         };
+        if implicit {
+            // Arm other processes before the first time-zero activation.
+            body.insert(0, Stmt::DeferActive);
+        }
         for stmt in body
             .iter_mut()
             .chain(&mut validation_body)

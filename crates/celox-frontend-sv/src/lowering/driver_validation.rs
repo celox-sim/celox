@@ -777,8 +777,15 @@ pub(super) fn validate_foreign_drivers(
         {
             continue;
         }
+        let continuous = drivers.writes.get(name).is_some_and(|writes| {
+            writes.iter().any(|write| {
+                write.local.is_some_and(|id| id < first_ff)
+                    || write
+                        .initial
+                        .is_some_and(|index| scheduled_comb(&module.initial_processes()[index]))
+            })
+        });
         let drivers = drivers.local(name);
-        let continuous = drivers.iter().any(|(id, _)| *id < first_ff);
         let repeating = writes.overlapping_repeating + usize::from(!drivers.is_empty());
         let local_always_ff = always_ff
             .get_or_insert_with(|| {
@@ -845,11 +852,48 @@ pub(super) fn validate_foreign_drivers(
     Ok(())
 }
 
+/// The scheduler accepts several ordinary processes writing one variable.
+/// A scheduled always_comb or always_latch still excludes overlapping
+/// writes by other processes, even a one-shot initial (9.2.2.2, 9.2.2.3).
+/// Check the source ranges before direct lowering loses that distinction.
+pub(super) fn validate_scheduled_comb_drivers(
+    module: &sv::ir::Module,
+    drivers: &ModuleDrivers,
+) -> Result<(), sv::AnalyzerError> {
+    let processes = module.initial_processes();
+    for (name, writes) in &drivers.writes {
+        for write in writes {
+            let Some(index) = write.initial else { continue };
+            if !scheduled_comb(&processes[index]) {
+                continue;
+            }
+            if writes.iter().any(|other| {
+                other.initial.is_none_or(|peer| {
+                    peer != index
+                        && !processes[peer].is_initializer()
+                        && !processes[peer].is_synthetic()
+                }) && net_driver_ranges_overlap(
+                    write.range.or(write.element),
+                    other.range.or(other.element),
+                )
+            }) {
+                return Err(sv::AnalyzerError::Unsupported(format!(
+                    "multiple variable drivers for `{name}`"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn validate_variable_driver_ranges(
     module: &sv::ir::Module,
     drivers: &ModuleDrivers,
     shared: &HashSet<String>,
 ) -> Result<(), sv::AnalyzerError> {
+    if module.initial_processes().iter().any(scheduled_comb) {
+        validate_scheduled_comb_drivers(module, drivers)?;
+    }
     for port in module
         .ports()
         .iter()

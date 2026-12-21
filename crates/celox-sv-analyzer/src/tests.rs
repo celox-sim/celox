@@ -1905,9 +1905,7 @@ fn preserves_unsigned_128_bit_enum_expression_results() {
 }
 
 #[test]
-fn rejects_nonblocking_comb_assignments_before_coverage() {
-    // These are intentionally unsupported: treating NBA writes as blocking
-    // writes would change reads of the destination within the same process.
+fn nonblocking_comb_assignments_use_processes_before_coverage() {
     for body in [
         "if (s) y <= a; else y <= b;",
         "case (s) 1'b0: y <= a; default: y <= b; endcase",
@@ -1918,13 +1916,12 @@ fn rejects_nonblocking_comb_assignments_before_coverage() {
             "module Top(input logic s, t, a, b, output logic y); \
              always_comb begin {body} end endmodule"
         );
-        let error = analyze_source(&source, Path::new("nonblocking_comb.sv"))
-            .expect_err("nonblocking assignments must fail before latch analysis");
+        let ir = analyze_source(&source, Path::new("nonblocking_comb.sv")).unwrap();
+        let module = &ir.modules()[0];
+        assert!(module.comb_processes().is_empty(), "{body}");
         assert!(
-            error
-                .to_string()
-                .contains("nonblocking assignment inside always_comb"),
-            "{body}: {error}"
+            module.initial_processes().iter().any(|p| p.repeats()),
+            "{body}"
         );
     }
 }
