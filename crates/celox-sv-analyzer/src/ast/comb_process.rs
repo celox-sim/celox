@@ -528,15 +528,12 @@ fn logic_gate_processes(
                 let off = Expr::Literal("1'bz".into());
                 // A buffer or inverter already maps Z data to X. Keep its
                 // enable visible to net resolution so it can distinguish
-                // H and L. A MOS switch can pass Z, and a delayed output
-                // has already reduced H/L to X when the driver runs.
+                // H and L before any delay. A MOS switch can pass Z.
                 lanes.push(
-                    if gate.delay.is_none()
-                        && matches!(
-                            gate.kind.as_str(),
-                            "bufif0" | "bufif1" | "notif0" | "notif1"
-                        )
-                    {
+                    if matches!(
+                        gate.kind.as_str(),
+                        "bufif0" | "bufif1" | "notif0" | "notif1"
+                    ) {
                         Expr::Mux {
                             condition: Box::new(enable),
                             then_expr: Box::new(data),

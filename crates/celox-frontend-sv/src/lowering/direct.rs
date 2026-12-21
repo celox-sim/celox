@@ -885,6 +885,15 @@ pub(super) fn lower_with(
             continue;
         }
         if process.is_three_state_gate() {
+            // A single gate supplies its scheduled logic bit directly.
+            // Overlaps must combine the scheduled strength bytes.
+            if resolved_drives
+                .as_ref()
+                .is_some_and(|nets| nets.drives(index))
+                && net_resolution::delayed_gate_range(process).is_some()
+            {
+                return None;
+            }
             // The analyzer models each controlled gate with a mux per lane,
             // including a high-impedance drive strength. These values are
             // sufficient only for a single driver. Expose each terminal to
