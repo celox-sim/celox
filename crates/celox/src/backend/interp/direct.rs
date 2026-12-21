@@ -1185,7 +1185,7 @@ impl InterpBackend {
         let mut staging = vec![Vec::new(); plan.processes.len()];
         for (process, p) in plan.processes.iter().enumerate() {
             for (pc, action) in p.actions.iter().enumerate() {
-                let Action::Nonblocking(dest, ref pos, width, _, ref time, ref character, re_nba) =
+                let Action::Nonblocking(dest, ref pos, width, _, ref time, ref character, drive) =
                     *action
                 else {
                     continue;
@@ -1240,7 +1240,7 @@ impl InterpBackend {
                     position,
                     pending,
                     unit: false,
-                    re_nba,
+                    re_nba: drive.is_some(),
                 });
             }
         }

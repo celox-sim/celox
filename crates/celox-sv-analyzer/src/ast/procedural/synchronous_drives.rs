@@ -205,7 +205,11 @@ impl BodyBuilder<'_, '_, '_> {
                 rhs: Expr::Ident(saved),
                 nonblocking: true,
             }),
-            re_nba: true,
+            drive: Some(if target.is_some() {
+                celox_design::ClockingDrive::Virtual
+            } else {
+                celox_design::ClockingDrive::Static
+            }),
         };
         let wait = |name: String| {
             Stmt::WaitEvent(vec![EventItemBase {

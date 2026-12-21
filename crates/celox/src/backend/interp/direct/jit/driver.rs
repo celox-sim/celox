@@ -464,7 +464,7 @@ pub(super) fn staged(
                 }
                 steps.push(Step::Write(expression(e)?, to));
             }
-            Action::Nonblocking(_, Sample::Fixed(_), width, e, Sample::Fixed(_), None, false) => {
+            Action::Nonblocking(_, Sample::Fixed(_), width, e, Sample::Fixed(_), None, None) => {
                 let n = k.nonblocking.get(&pc)?;
                 if n.pending.is_some()
                     || n.delay.is_some()

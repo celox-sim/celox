@@ -427,12 +427,12 @@ fn block(
                 } else {
                     statement
                 };
-                control::issue(context, statement, Sample::Fixed(0), false, process)?;
+                control::issue(context, statement, Sample::Fixed(0), None, process)?;
             }
             Stmt::DelayedNonblocking {
                 control,
                 assignment,
-                re_nba,
+                drive,
             } => {
                 let Stmt::Delay {
                     amount,
@@ -450,7 +450,7 @@ fn block(
                     *ticks_per_precision,
                     *precision_steps_per_tick,
                 )?;
-                control::issue(context, assignment, ticks, *re_nba, process)?;
+                control::issue(context, assignment, ticks, *drive, process)?;
             }
             Stmt::Block { id, body } => {
                 scope.enter(plan, context, process, *id, body)?;
@@ -1682,7 +1682,7 @@ mod tests {
                         Expr { width: 8, .. },
                         Sample::Fixed(0),
                         None,
-                        false
+                        None
                     ),
                     Action::Nonblocking(
                         0,
@@ -1691,7 +1691,7 @@ mod tests {
                         Expr { width: 4, .. },
                         Sample::Fixed(3000),
                         None,
-                        false
+                        None
                     ),
                     Action::Delay(4000),
                 ]
@@ -1720,7 +1720,7 @@ mod tests {
                         _,
                         Sample::Dynamic(_),
                         None,
-                        false
+                        None
                     )
                 )))
         );

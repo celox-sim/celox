@@ -608,7 +608,7 @@ mod tests {
             let slot = 2 + j;
             p.comb.push(Stmt::Assign(slot, selected.clone()));
             let write = |e| {
-                Action::Nonblocking(4 + j, Sample::Fixed(0), 1, e, Sample::Fixed(0), None, false)
+                Action::Nonblocking(4 + j, Sample::Fixed(0), 1, e, Sample::Fixed(0), None, None)
             };
             p.processes.push(Process {
                 sv_index: Some(j),
