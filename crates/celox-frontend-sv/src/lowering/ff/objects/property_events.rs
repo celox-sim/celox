@@ -427,7 +427,21 @@ impl Ff<'_, '_> {
             gates.clear();
         }
         let has_named = !named.is_empty();
+        let sampled = watched
+            .iter()
+            .any(|w| matches!(w, Watched::Expression { .. }))
+            && terms
+                .iter()
+                .any(|(id, _)| self.m.armed_inputs.contains(&self.m.var(*id).path[0]));
         let site = self.wait_event_site(terms, gates, named);
+        if sampled {
+            let sites = if self.kernel.is_none() {
+                &mut self.m.function_sites.wait
+            } else {
+                &mut self.sites.wait
+            };
+            sites[site as usize].sampled = true;
+        }
         if let Some(entry) = probe {
             self.sites.locations.sample(site, entry);
         }
@@ -476,6 +490,17 @@ impl Ff<'_, '_> {
         self.b.seal_block(SIRTerminator::Jump(join, Vec::new()));
         self.b.switch_to_block(join);
         self.wake_at(point, occurred)?;
+        if sampled {
+            if self.kernel.is_some() {
+                self.with_kernel(ProcessKernelBuilder::defer_active)
+                    .map_err(kernel_error)?;
+            } else {
+                let request = self.b.alloc_bit(celox_design::PROCESS_DELAY_WIDTH, false);
+                self.b
+                    .emit(SIRInstruction::Imm(request, SIRValue::new(0u64)));
+                self.suspend_unit_with(celox_design::ProcessStatus::DeferActive, request)?;
+            }
+        }
         Ok(true)
     }
 

@@ -7563,3 +7563,140 @@ fn recursive_labels_preserve_the_case_selector_and_repeat_count() {
         assert_eq!(sim.get(sim.signal("result")), 6u8.into());
     }
 }
+
+#[test]
+fn sampled_property_expressions_see_each_write_in_the_compiled_scheduler() {
+    let source = r#"`timescale 1ns/1ns
+package p;
+    class C;
+        bit clk;
+    endclass
+    C c = new;
+endpackage
+module Source;
+    import p::*;
+    initial begin
+        #5; c.clk = 1; c.clk = 0;
+    end
+endmodule
+module Watch(output int seen);
+    import p::*;
+    task automatic sample(input bit mask);
+        @(posedge (c.clk ^ mask)); seen = 3;
+    endtask
+    initial #1 sample(0);
+endmodule
+module Top(output int seen);
+    Source src();
+    Watch receiver(seen);
+endmodule"#;
+    for four in [false, true] {
+        for mode in [
+            celox::SchedulerMode::Reference,
+            celox::SchedulerMode::Compiled,
+            celox::SchedulerMode::Differential,
+        ] {
+            let mut sim =
+                Simulation::from_sv_sources(vec![(source, Path::new("samples.sv"))], "Top")
+                    .four_state(four)
+                    .scheduler_mode(mode)
+                    .build_native()
+                    .unwrap();
+            sim.run_until(20).unwrap();
+            let stats = sim.scheduler_stats();
+            if matches!(mode, celox::SchedulerMode::Compiled) {
+                assert!(stats.compiled_slots > 0, "{stats:?}");
+            }
+            let seen = sim.signal("seen");
+            assert_eq!(
+                sim.get_four_state(seen),
+                value(3),
+                "{mode:?} four={four} {stats:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn sampled_property_expressions_rearm_before_the_next_blocking_write() {
+    let source = r#"`timescale 1ns/1ns
+module Top(output int seen);
+    class C;
+        bit clk;
+    endclass
+    C c = new;
+    initial seen <= repeat (2) @(posedge (c.clk ^ 1'b0)) 7;
+    initial begin
+        #5; c.clk = 1; c.clk = 0; c.clk = 1;
+    end
+endmodule"#;
+    for four in [false, true] {
+        for backend in backends() {
+            let result = simulate(source, four, false, backend, 10, &["seen"]).unwrap();
+            assert_eq!(result, [value(7)], "{backend} four={four}");
+        }
+    }
+}
+
+#[test]
+fn sampled_property_expressions_filter_sites_and_preserve_the_publishing_writer() {
+    let source = r#"`timescale 1ns/1ns
+module Top(output int seen, other);
+    class C;
+        bit clk;
+    endclass
+    C c = new;
+    bit gate, start;
+    int writes;
+    initial begin
+        #1 start = 1;
+        #1 c.clk = 1; c.clk = 0;
+        #1 gate = 1; c.clk = 1; c.clk = 0; gate = 0; writes = 123;
+        #3 c.clk = 1; c.clk = 0;
+    end
+    task automatic sample(input bit mask);
+        @(posedge start);
+        @(posedge (c.clk ^ mask) iff gate);
+        seen = writes;
+        @(posedge (c.clk ^ mask));
+        seen += 1;
+    endtask
+    task automatic second(input bit mask);
+        @(negedge (c.clk ^ mask));
+        other = $time;
+    endtask
+    initial sample(0);
+    initial second(0);
+endmodule"#;
+    for four in [false, true] {
+        for mode in [
+            celox::SchedulerMode::Reference,
+            celox::SchedulerMode::Compiled,
+            celox::SchedulerMode::Differential,
+        ] {
+            let mut sim =
+                Simulation::from_sv_sources(vec![(source, Path::new("samples.sv"))], "Top")
+                    .four_state(four)
+                    .scheduler_mode(mode)
+                    .build_native()
+                    .unwrap();
+            sim.run_until(10).unwrap();
+            let stats = sim.scheduler_stats();
+            if matches!(mode, celox::SchedulerMode::Compiled) {
+                assert!(stats.compiled_slots > 0, "{stats:?}");
+            }
+            let seen = sim.signal("seen");
+            let other = sim.signal("other");
+            assert_eq!(
+                sim.get_four_state(seen),
+                value(124),
+                "{mode:?} four={four} {stats:?}"
+            );
+            assert_eq!(
+                sim.get_four_state(other),
+                value(2),
+                "{mode:?} four={four} {stats:?}"
+            );
+        }
+    }
+}
