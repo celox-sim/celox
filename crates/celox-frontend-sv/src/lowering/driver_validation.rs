@@ -179,6 +179,7 @@ fn interface_port_writes<'a, 'm>(
 #[derive(Default)]
 pub(crate) struct PortDrivers {
     pub(super) shared: HashMap<(ModuleId, SourceVarId), sv::ast::NetResolution>,
+    pub(super) switches: strength_format::ports::shared::Switches,
     /// Child outputs driving other bits of a locally driven vector.
     pub(super) disjoint: HashMap<(ModuleId, SourceVarId), Vec<BitAccess>>,
 }
@@ -411,8 +412,13 @@ pub(super) fn validate_specialized_instance_net_drivers(
             }
         }
     }
+    let switches = strength_format::ports::shared::switches(module_ids, modules, allow_shared)?;
+    for (&owner, links) in &switches {
+        shared_nets.extend(links.iter().flatten().map(|&(signal, _)| (owner, signal)));
+    }
     Ok(PortDrivers {
         shared: shared::participants(module_ids, modules, four_state, shared_nets)?,
+        switches,
         disjoint,
     })
 }

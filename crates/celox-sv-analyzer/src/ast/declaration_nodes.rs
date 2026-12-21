@@ -408,6 +408,7 @@ impl Port {
             direction,
             r#type,
             randomizable: !is_net,
+            tran_links: Vec::new(),
             is_const: false,
             is_net,
             unresolved_net: false,
