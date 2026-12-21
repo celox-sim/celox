@@ -11,6 +11,23 @@ mod scan;
 mod synchronization;
 mod tasks;
 
+/// Re-evaluating a forwarding assignment during settle must not suspend
+/// the process or repeat a subroutine's effects.
+pub(super) fn forwards_armed_input(body: &[sv::ir::Stmt], armed: &HashSet<String>) -> bool {
+    let [
+        sv::ir::Stmt::Assign {
+            lhs: sv::ir::LValue::Ident(output),
+            rhs,
+            nonblocking: false,
+            ..
+        },
+    ] = body
+    else {
+        return false;
+    };
+    armed.contains(output) && !requests::any_call(rhs, &mut |_| true)
+}
+
 /// Only the static part of a reference selects a body. The actual
 /// handle or position belongs to this invocation and can change on
 /// every trip around the call graph.

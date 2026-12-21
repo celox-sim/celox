@@ -227,7 +227,9 @@ fn body_written_names<'s>(
         };
         procedural::default_calls(subroutine, &args, &mut calls, &mut seen_defaults);
         for (param, arg) in subroutine.params.iter().zip(&args) {
-            if param.direction.is_written()
+            // A const ref cannot write its actual, but an event control
+            // reading it observes writes through the other aliases.
+            if (param.direction.is_written() || refs.is_some() && param.direction.is_reference())
                 && let Some(lvalues) = arg.as_ref().and_then(procedural::lvalue_from_expr)
             {
                 let actuals = lvalues.iter().map(|lvalue| lvalue.name().to_string());
