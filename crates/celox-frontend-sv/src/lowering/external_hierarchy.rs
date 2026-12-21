@@ -438,7 +438,7 @@ fn prepare_external_hierarchy_collecting(
         )?;
         ff::watched_properties(&lowered.source, &mut properties);
         time_format |= ff::calls_time_format(&lowered.source);
-        armed_event_ports |= !procedural::ModuleTables::armed_inputs(&lowered.source).is_empty();
+        armed_event_ports |= !procedural::ModuleTables::event_roots(&lowered.source).is_empty();
         for instance in &lowered.instances {
             let child_key = LoweredSvModuleKey::instance_key(instance);
             if !analyzed.contains_key(&child_key.name)
@@ -461,7 +461,7 @@ fn prepare_external_hierarchy_collecting(
         armed_event_ports |= module
             .packages
             .specialized_state_modules_unordered(&design)
-            .any(|module| !procedural::ModuleTables::armed_inputs(module).is_empty());
+            .any(|module| !procedural::ModuleTables::event_roots(module).is_empty());
     }
     // The overrides of module classes, of every specialization, join the
     // dispatchers of every module and package (see `schedule_sources`).
@@ -566,7 +566,11 @@ fn prepare_external_hierarchy_collecting(
                         time_format,
                         shared: SharedAlways {
                             no_covergroups,
-                            armed_event_ports,
+                            event_inputs: if armed_event_ports {
+                                event_inputs::Shared::Ports
+                            } else {
+                                event_inputs::Shared::Local
+                            },
                             ..SharedAlways::default()
                         },
                         ..HierarchicalNames::lowering(&expansion)
@@ -674,6 +678,7 @@ fn prepare_external_hierarchy_collecting(
         false,
         warnings,
         force_out_of_line,
+        None,
         None,
         None,
         None,

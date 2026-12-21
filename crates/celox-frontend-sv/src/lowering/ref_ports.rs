@@ -90,7 +90,7 @@ pub(super) struct RefPortAnalysis {
     pub(super) same_instance_alias_partitions: HashMap<ModuleId, Vec<AliasPartition>>,
 }
 
-fn ir_module<'a>(
+pub(super) fn ir_module<'a>(
     module_id: ModuleId,
     keys: &HashMap<ModuleId, &LoweredSvModuleKey>,
     analyses: &'a HashMap<ModuleId, sv::Ir>,

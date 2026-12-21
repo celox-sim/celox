@@ -1315,6 +1315,14 @@ fn schedule_sources_collecting(
         same_instance_alias_groups,
         same_instance_alias_partitions,
     } = analyze_refs(&design, &mut foreign_writes, &mut foreign_references)?;
+    let event_inputs = event_inputs::Inputs::bind(
+        &module_ids,
+        &elaborated,
+        |id| ref_ports::ir_module(id, &keys, &analyses, &discovery_analyses, &forced_discovery),
+        references.iter().chain(&virtual_references),
+        &analyzed[&top].packages,
+        &mut design,
+    )?;
     // Direct binding consumes only the specialized analyses. If every
     // reachable specialization is present, subsequent port diagnostics
     // also use those analyses. Release the source trees before flattening
@@ -1347,6 +1355,7 @@ fn schedule_sources_collecting(
             references: &references,
             virtual_references: &virtual_references,
             foreign_writes: &foreign_writes,
+            event_inputs: &event_inputs,
             alias_partitions: &same_instance_alias_partitions,
             virtual_instances: virtual_instances.as_ref(),
             site_homes: &site_homes,
@@ -1432,7 +1441,6 @@ fn schedule_sources_collecting(
     let mut properties = BTreeSet::new();
     // Every module shares the format of `%t` if any calls `$timeformat`.
     let mut time_format = false;
-    let mut armed_event_ports = false;
     for module_id in module_ids.values() {
         let key = keys[module_id];
         let ir = analyses
@@ -1445,15 +1453,10 @@ fn schedule_sources_collecting(
         {
             ff::watched_properties(module, &mut properties);
             time_format |= ff::calls_time_format(module);
-            armed_event_ports |= !procedural::ModuleTables::armed_inputs(module).is_empty();
         }
     }
     package_watched_properties(&analyzed[&top].packages, &design, &mut properties);
     time_format |= packages_call_time_format(&analyzed[&top].packages, &design);
-    armed_event_ports |= analyzed[&top]
-        .packages
-        .specialized_state_modules_unordered(&design)
-        .any(|module| !procedural::ModuleTables::armed_inputs(module).is_empty());
 
     // Level-sensitive always blocks in a static combinational loop may
     // converge as event processes. Demote the participating blocks and retry;
@@ -1581,7 +1584,7 @@ fn schedule_sources_collecting(
                                 .get(&module_id)
                                 .unwrap_or(&no_foreign_references),
                             no_covergroups,
-                            armed_event_ports,
+                            event_inputs: event_inputs.module(module_id),
                         },
                         same_instance_aliased: same_instance_aliased
                             .get(&module_id)
@@ -1901,6 +1904,7 @@ fn schedule_sources_collecting(
             analysis_options.recursion_report.as_deref(),
             home,
             identities.as_ref(),
+            Some(&event_inputs),
         )?;
         validate_package_variable_drivers([&root_key], &module_ids, &lowered_modules)?;
         let mut packages = Vec::new();

@@ -11,6 +11,7 @@ pub(super) struct Hierarchy<'a> {
     pub resolved: &'a HashMap<ModuleId, sv::Ir>,
     pub references: &'a HashMap<ModuleId, Vec<hierarchy::HierarchicalReference>>,
     pub foreign_writes: &'a HashMap<ModuleId, HashMap<String, hierarchy::ForeignWrites>>,
+    pub event_inputs: &'a event_inputs::Inputs,
     pub alias_partitions: &'a HashMap<ModuleId, Vec<ref_ports::AliasPartition>>,
     pub virtual_references: &'a HashMap<ModuleId, Vec<hierarchy::HierarchicalReference>>,
     pub virtual_instances: Option<&'a virtual_interfaces::Instances>,
@@ -132,7 +133,6 @@ struct Shared<'a> {
     names: &'a [String],
     time_format: bool,
     dump_ports: bool,
-    armed_event_ports: bool,
     nets: &'a ResolvedNets,
 }
 
@@ -225,9 +225,6 @@ impl Hierarchy<'_> {
             .is_some();
         let mut time_format = packages_call_time_format(packages, design);
         let mut dump_ports = false;
-        let mut armed_event_ports = packages
-            .specialized_state_modules_unordered(design)
-            .any(|module| !procedural::ModuleTables::armed_inputs(module).is_empty());
         {
             for (key, id) in self.ids {
                 let source = self.resolved.get(id).or_else(|| self.analyses.get(id))?;
@@ -235,9 +232,6 @@ impl Hierarchy<'_> {
                 let tasks = ff::shared_tasks(module);
                 time_format |= tasks.time_format;
                 dump_ports |= tasks.dump_ports;
-                if !armed_event_ports && self.mode == Interpretation::Timed {
-                    armed_event_ports = !procedural::ModuleTables::armed_inputs(module).is_empty();
-                }
                 if self.ids.len() > 1 || has_packages || diagnostic.staged {
                     ff::watched_properties(module, &mut properties);
                 }
@@ -258,7 +252,6 @@ impl Hierarchy<'_> {
             names: &names,
             time_format,
             dump_ports,
-            armed_event_ports,
             nets: &nets,
         };
         let mut plan = self.instance(
@@ -359,7 +352,7 @@ impl Hierarchy<'_> {
                 self.mode,
                 self.allow_inferred_latches,
                 SharedAlways {
-                    armed_event_ports: shared.armed_event_ports,
+                    event_inputs: self.event_inputs.package(module.name()),
                     ..Default::default()
                 },
                 &HashMap::default(),
@@ -670,7 +663,6 @@ impl Hierarchy<'_> {
             names: property_names,
             time_format,
             dump_ports,
-            armed_event_ports,
             nets,
         } = properties;
         let resolved = nets.get(key).map(|(_, graph)| graph);
@@ -777,7 +769,7 @@ impl Hierarchy<'_> {
             self.allow_inferred_latches,
             SharedAlways {
                 temporaries: self.temporaries,
-                armed_event_ports,
+                event_inputs: self.event_inputs.module(id),
                 foreign_references: self
                     .foreign_references
                     .get(&id)
