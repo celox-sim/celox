@@ -438,6 +438,29 @@ class ClockProgressTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.clock.validate('e906', raw, times, folder, True)
 
+    def test_hundred_iteration_results_are_distinct_from_shorter_runs(self):
+        raw = (b'Iterations: 100\nseedcrc : 0xe9f5\n[0]crclist : 0xe714\n'
+               b'[0]crcmatrix : 0x1fd7\n[0]crcstate : 0x8e3a\n[0]crcfinal : 0x988c\n'
+               b'Correct operation validated.\n'
+               b'CoreMark has been run 100 times, one times cost 277745 cycles !\n'
+               b'TEST PASSED\n')
+        points = self.clock.milestones(27837345, 100)
+        self.assertEqual(points[4:7], [5000, 100000, 200000])
+        self.assertEqual(points[-2:], [27800000, 27837345])
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / '_rtlmeter_cycles.txt').write_text('27837346')
+            row = self.clock.validate('c906', raw, [], folder, False, 100)
+            self.assertEqual(row['firmware_cycles'], 277745)
+            self.assertEqual(row['crc']['crcfinal'], '0x988c')
+            for short in (b'0xfcaf', b'0xe714'):
+                with self.assertRaises(ValueError):
+                    self.clock.validate('c906', raw.replace(b'0x988c', short), [], folder, False, 100)
+            with self.assertRaises(ValueError):
+                self.clock.validate('c906', raw.replace(b'277745', b'279330'), [], folder, False, 100)
+            with self.assertRaises(ValueError):
+                self.clock.validate('e902', raw, [], folder, False, 100)
+
     def test_ten_iterations_check_the_whole_run(self):
         raw = (b'Iterations: 10\nseedcrc : 0xe9f5\n[0]crclist : 0xe714\n'
                b'[0]crcmatrix : 0x1fd7\n[0]crcstate : 0x8e3a\n[0]crcfinal : 0xfcaf\n'

@@ -34,12 +34,19 @@ CRC = r"(seedcrc|crc(?:list|matrix|state|final))\s*:\s*(0x[\da-f]+)"
 COREMARK = r"CoreMark has been run\s+(\d+) times, one times cost\s+(\d+) cycles"
 # The last falling edge and the cycle cost reported by the firmware.
 # Boot and finalization only happen once per invocation.
-TEN_ITERATIONS = {
-    "e906": (3120774, 307392),
-    "c906": (2855917, 279330),
-    "e902": (4670122, 462007),
+MULTI_ITERATION_COUNTS = {
+    10: {
+        "e906": (3120774, 307392),
+        "c906": (2855917, 279330),
+        "e902": (4670122, 462007),
+    },
+    100: {
+        "e906": (30773579, 307266),
+        "c906": (27837345, 277745),
+        "e902": (46252428, 462022),
+    },
 }
-FINAL_CRC = {1: "0xe714", 10: "0xfcaf"}
+FINAL_CRC = {1: "0xe714", 10: "0xfcaf", 100: "0x988c"}
 MARK = re.compile(rb"CELOX_BENCH_CLOCK (\d+)\r?\n")
 # xezim lacks a global two-state mode. Verilator 5.054 warns about
 # --fourstate and returns 0/0 for our X/Z probe. Compare within a state model.
@@ -52,8 +59,8 @@ def check(ok, detail):
 
 
 def reference_counts(cpu, iterations):
-    if iterations == 10:
-        return TEN_ITERATIONS[cpu]
+    if iterations in MULTI_ITERATION_COUNTS:
+        return MULTI_ITERATION_COUNTS[iterations][cpu]
     check(iterations == 1, "unverified iteration count")
     (match,) = re.findall(COREMARK, BENCH["RTL_PROGRAMS"][cpu + "-cmark"][1])
     return CLOCKS[cpu], int(match[1])
@@ -62,6 +69,16 @@ def reference_counts(cpu, iterations):
 def reference_checksums(iterations):
     pairs = BENCH["coremark_checksums"](FINAL_CRC[iterations])
     return {name.removeprefix("[0]"): value for name, value in pairs}
+
+
+def marker_interval(iterations):
+    # Keep observer traffic comparable when extending the firmware run.
+    return 100_000 if iterations == 100 else 10_000
+
+
+def milestones(end, iterations):
+    step = marker_interval(iterations)
+    return [1, 500, 1000, 2000, 5000, *range(step, end, step), end]
 
 
 def configure(cpu, source, folder, observe, iterations=1):
@@ -77,7 +94,7 @@ def configure(cpu, source, folder, observe, iterations=1):
     if not observe:
         return spec
     watch = f"""    if (cycles == 1 || cycles == 500 || cycles == 1000 ||
-        cycles == 2000 || cycles == 5000 || cycles % 10000 == 0 ||
+        cycles == 2000 || cycles == 5000 || cycles % {marker_interval(iterations)} == 0 ||
         cycles == {end}) begin
       $display("CELOX_BENCH_CLOCK %0d", cycles);
       $fflush();
@@ -135,13 +152,13 @@ def deadline(signum, frame):
 
 
 @contextmanager
-def measure_process(command, usage, phase, **kwargs):
+def measure_process(command, usage, phase, *, timeout=2400, **kwargs):
     # Use wait4 once per child. RUSAGE_CHILDREN would carry a high water
     # mark over from earlier samples. Linux reports KiB for the largest
     # individual process in the waited tree, not a sum across workers.
     with subprocess.Popen(command, start_new_session=True, **kwargs) as proc:
         try:
-            signal.alarm(2400)
+            signal.alarm(timeout)
             yield proc
             _, status, info = os.wait4(proc.pid, 0)
             proc.returncode = os.waitstatus_to_exitcode(status)
@@ -160,7 +177,7 @@ def measure_process(command, usage, phase, **kwargs):
             signal.alarm(0)
 
 
-def capture(folder, build, cmd, env):
+def capture(folder, build, cmd, env, *, run_timeout=2400):
     times = []
     peak_kib = {}
     with (folder / "build.log").open("wb") as log, (folder / "warnings.log").open("wb") as err:
@@ -172,7 +189,7 @@ def capture(folder, build, cmd, env):
                 pass
         launch = time.monotonic_ns() if build else start
         with measure_process(
-            cmd, peak_kib, "run", cwd=folder, env=env, stdout=subprocess.PIPE, stderr=err
+            cmd, peak_kib, "run", timeout=run_timeout, cwd=folder, env=env, stdout=subprocess.PIPE, stderr=err
         ) as proc:
             chunks = []
             for line in proc.stdout:
@@ -235,7 +252,7 @@ def validate(cpu, raw, times, folder, observe, iterations=1):
     if observe:
         (finish,) = re.findall(r"CELOX_BENCH_FINISH (\d+)", text)
         check(int(finish) == 10 * end + 5, f"unexpected simulated end time {finish}")
-        expected = [1, 500, 1000, 2000, 5000, *range(10000, end, 10000), end]
+        expected = milestones(end, iterations)
         check([c for c, t in times] == expected, ("missing progress", times))
     else:
         check(not times, "unexpected progress")
@@ -257,7 +274,11 @@ def sample(cpu, source, base, engine, binary, repeat, observe, state, jobs, env,
         build, cmd = commands(spec, folder, engine, binary, Path(tmp), state, jobs)
         write(folder / "commands.json", [build, cmd])
         print("Running", identifier, flush=True)
-        raw, times, build_ns, elapsed, peak_kib = capture(folder, build, cmd, env)
+        # A 100-iteration four-state simulation can outlast the 40-minute
+        # limit used for shorter runs. Keep the separate build timeout.
+        raw, times, build_ns, elapsed, peak_kib = capture(
+            folder, build, cmd, env, run_timeout=max(2400, 120 * iterations)
+        )
     check(
         all(a < b for a, b in zip([build_ns] + [t for _, t in times], [t for _, t in times] + [elapsed])),
         "nonmonotonic progress",
