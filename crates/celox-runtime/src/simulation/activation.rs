@@ -161,6 +161,25 @@ impl<B: SimBackend> SimulationState<B> {
             .insert(process, super::SavedCalls { resume, stack });
     }
 
+    pub(super) fn resident_activation(&self, backend: &B, process: usize) -> usize {
+        let activation = &self.process_state.activations[process];
+        if cfg!(debug_assertions) {
+            let frame = self.model.processes[process]
+                .frame
+                .as_ref()
+                .expect("framed activation");
+            debug_assert!(activation.live);
+            // The backend itself holds the current private values. Only
+            // the local cells shared with other activations have been saved.
+            for (&slot, cell) in frame.locals.iter().zip(&activation.locals) {
+                if let Some(cell) = cell {
+                    debug_assert_eq!(read(backend, slot), self.process_state.cells[*cell]);
+                }
+            }
+        }
+        activation.kernel
+    }
+
     pub(super) fn restore_activation(&mut self, backend: &mut B, process: usize) -> usize {
         if self.process_state.activations.is_empty() {
             if self.frame_kernels.is_empty() {
@@ -192,12 +211,24 @@ impl<B: SimBackend> SimulationState<B> {
     }
 
     pub(super) fn save_activation(&mut self, backend: &B, process: usize) {
+        self.save_private(backend, process);
+        self.save_locals(backend, process);
+    }
+
+    pub(super) fn save_private(&mut self, backend: &B, process: usize) {
         let Some(frame) = &self.model.processes[process].frame else {
             return;
         };
         let activation = &mut self.process_state.activations[process];
         activation.private.save(backend);
         debug_assert_frame(backend, &frame.private, &activation.private);
+    }
+
+    pub(super) fn save_locals(&mut self, backend: &B, process: usize) {
+        let Some(frame) = &self.model.processes[process].frame else {
+            return;
+        };
+        let activation = &self.process_state.activations[process];
         for (&slot, cell) in frame.locals.iter().zip(&activation.locals) {
             if let Some(cell) = cell {
                 self.process_state.cells[*cell] = read(backend, slot);
