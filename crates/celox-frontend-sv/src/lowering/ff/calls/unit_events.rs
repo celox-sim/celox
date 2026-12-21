@@ -42,13 +42,11 @@ impl Ff<'_, '_> {
     /// with distinct constants select at most one of them; otherwise each
     /// set of them is a site, for up to [`MAX_SELECTED_ITEMS`] such items.
     ///
-    /// Any other item reads the frame in its expression: the unit keeps a
-    /// sample of each item in its frame, waits for a change of what the
-    /// items read, and at each resume compares each item with its sample by
-    /// the edge rules of the item (Table 9-2), waiting again when none
-    /// occurred; samples in module variables, as a kernel's `$event[k]`
-    /// proxies take them, would be shared by every process waiting at the
-    /// site.
+    /// For any other item the expression or its gate can read the frame.
+    /// Keep an independent sample of each expression per invocation.
+    /// At each input change compare the current values with the samples
+    /// by the edge rules (Table 9-2) and test the corresponding gates.
+    /// Wait again if none occurred.
     pub(in crate::lowering::ff) fn unit_wait_event(
         &mut self,
         items: &[sv::ir::EventItem],
@@ -293,12 +291,6 @@ impl Ff<'_, '_> {
                 });
             }
             ids.extend(self.level_terms(&expr)?);
-            // An occurrence counts only if the `iff` condition holds when it
-            // happens (IEEE 1800-2023 9.4.2.3), which this comparison at the
-            // resume cannot judge for a condition that may change meanwhile;
-            // a kernel's activation probe and gate counters do. A condition
-            // on the frame alone cannot change during the wait: its value at
-            // the start is its value at every occurrence.
             // An operand in the static storage of a subroutine, which a
             // concurrent call may change, neither wakes the unit nor is in
             // its frame: the unit stays inlined, where a kernel watches it.
@@ -307,10 +299,11 @@ impl Ff<'_, '_> {
                     "an event control on the frame of a unit reading static storage",
                 ));
             }
-            if item.iff.as_ref().is_some_and(|iff| !self.frame_only(iff)) {
-                return Err(unsupported(
-                    "an event control on the frame of a unit gated by module state",
-                ));
+            if let Some(iff) = &item.iff {
+                // A continuous assignment can drive the gate. Track its
+                // inputs so the runtime settles the gate before testing
+                // the edge, even for two writes in a single NBA batch.
+                ids.extend(self.level_terms(iff)?);
             }
             let float = self.m.expr_float_precision(&expr);
             let width = match float {
@@ -333,14 +326,7 @@ impl Ff<'_, '_> {
             };
             let sample = temp("event_sample");
             let current = temp("event_current");
-            let gate = match &item.iff {
-                Some(_) => {
-                    let (_, gate) = self.m.temp("event_gate", 1, false, false);
-                    Some(gate)
-                }
-                None => None,
-            };
-            samples.push((sample, current, expr, item.edge, item.iff.clone(), gate));
+            samples.push((sample, current, expr, item.edge, item.iff.as_ref()));
         }
         ids.sort_unstable();
         ids.dedup();
@@ -354,28 +340,21 @@ impl Ff<'_, '_> {
         if let Some(entry) = self.unit_sample_entry()? {
             self.sites.locations.sample(site, entry);
         }
-        for (sample, _, expr, _, iff, gate) in &samples {
+        for (sample, _, expr, ..) in &samples {
             self.assign(&sv::ir::LValue::Ident(sample.clone()), expr)?;
-            if let (Some(iff), Some(gate)) = (iff, gate) {
-                self.assign(
-                    &sv::ir::LValue::Ident(gate.clone()),
-                    &iff_truth(iff.clone()),
-                )?;
-            }
         }
         let word = u64::from(site);
         let point = self.unit_wait(word)?;
         self.sites.event_entry = Some((point as usize, site as usize, false));
         let mut occurred: Option<sv::ir::Expr> = None;
-        for (sample, current, expr, edge, _, gate) in &samples {
+        for (sample, current, expr, edge, gate) in &samples {
             self.assign(&sv::ir::LValue::Ident(current.clone()), expr)?;
             let mut item = edge_occurred(sample, current, *edge);
-            if let Some(gate) = gate {
-                item = binary(
-                    item,
-                    sv::ir::BinaryOp::LogicAnd,
-                    sv::ir::Expr::Ident(gate.clone()),
-                );
+            if let Some(iff) = gate {
+                // Test the gate at the occurrence (9.4.2.3), before
+                // deferring user code. A change of the gate alone cannot
+                // trigger the control because the edge must also match.
+                item = binary(item, sv::ir::BinaryOp::LogicAnd, iff_truth((*iff).clone()));
             }
             occurred = Some(match occurred {
                 Some(any) => binary(any, sv::ir::BinaryOp::LogicOr, item),

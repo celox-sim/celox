@@ -1991,6 +1991,48 @@ mod tests {
     }
 
     #[test]
+    fn recursive_waits_with_dynamic_iff_sample_each_occurrence() {
+        let source = r#"
+            `timescale 1fs/1fs
+            module Top(output int a, b);
+                bit flag, en;
+                wire enabled = en;
+                wire [1:0] bus = {1'b0, flag};
+                task automatic watch(input int n, input int index, input bit ok);
+                    if (n > 0) watch(n - 1, index, ok);
+                    else begin
+                        @(posedge flag iff (en && ok));
+                        a = $time;
+                        @(posedge bus[index] iff enabled);
+                        b = $time;
+                    end
+                endtask
+                int depth = 2;
+                initial watch(depth, 0, 1);
+                initial begin
+                    #5; flag = 1; en = 1;
+                    #1; flag = 0;
+                    #4; flag = 1; en = 0;
+                    #1; flag = 0;
+                    #4; flag <= 1; en <= 1;
+                    #1; flag <= 0;
+                    #4; flag <= 1; en <= 0;
+                end
+            endmodule"#;
+        for four in [false, true] {
+            for boundary in [0, 5, 10, 15, 20] {
+                let mut sim = run(source, four);
+                sim.run_until(boundary).unwrap();
+                compile(&mut sim);
+                adopt(&mut sim);
+                sim.run_until(21).unwrap();
+                assert_eq!(sim.get(sim.signal("a")), 10u8.into());
+                assert_eq!(sim.get(sim.signal("b")), 20u8.into());
+            }
+        }
+    }
+
+    #[test]
     fn a_suspended_task_keeps_its_local_value_and_return_point() {
         let source = r#"
             `timescale 1fs/1fs
