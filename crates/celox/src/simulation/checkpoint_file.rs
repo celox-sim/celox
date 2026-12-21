@@ -32,7 +32,9 @@ const MAGIC: &[u8; 8] = b"CELOXCP1";
 // Version 21 keeps the identities of queue elements with live references.
 // Version 22 stores the new constraint expression tags, distribution
 // operands and array layouts of registered randomization programs.
-const VERSION: u32 = 22;
+// Version 23 records suspended direct calls, shadowed cells and the
+// creation order of live child processes.
+const VERSION: u32 = 23;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CheckpointFileError {

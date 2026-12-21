@@ -25,7 +25,9 @@ const TRAILER_MAGIC: &[u8; 8] = b"CELOXNPI";
 // Version 84 checks the pending heap fault before returning from randomization.
 // Version 85 embeds constraint programs with new expression kinds,
 // distribution operands and array layouts for the heap runtime.
-const CONTAINER_VERSION: u16 = 85;
+// Version 86 records call references and return points in process frames
+// and sampled event sites in both scheduler layouts.
+const CONTAINER_VERSION: u16 = 86;
 const TRAILER_SIZE: usize = 32;
 // This optional prefix descriptor does not change the Postcard payload. Older
 // readers ignore framing flags and continue to locate the payload at EOF.
