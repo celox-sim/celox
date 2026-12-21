@@ -1,1 +1,6 @@
-Use the resolved virtual dispatch status for inherited overrides. Enforce program access rules from module code.
+Revision history for #6721:
+
+rev 2 (content) 2026-12-21 01:23 UTC — Use the resolved virtual dispatch status for inherited overrides. Enforce program access rules from module code.
+rev 1 (initial) 2026-12-21 01:23 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6721,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"20874a134b853ea2df7174022dba6af660e73dc5","timestamp_iso":"2026-12-21T01:23:33Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"20874a134b853ea2df7174022dba6af660e73dc5","new_sha":"25318734068181fb942f28fd1d5f9b1d06bd1887","timestamp_iso":"2026-12-21T01:23:33Z","reason":"Use the resolved virtual dispatch status for inherited overrides. Enforce program access rules from module code.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/20874a134b853ea2df7174022dba6af660e73dc5...25318734068181fb942f28fd1d5f9b1d06bd1887"}]} -->
