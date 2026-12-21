@@ -285,13 +285,18 @@ def sample(args, suite, case, data, version, mode, memory, env):
         return row
 
 
-def check_coremark(text):
-    # All three pinned images use the same seeds and a single 2K iteration.
+def coremark_checksums(final_crc):
+    # The pinned images share the same seeds. The final CRC depends on
+    # the number of iterations. Historical cases use a single iteration.
+    return [("seedcrc", "0xe9f5"), ("[0]crclist", "0xe714"), ("[0]crcmatrix", "0x1fd7"),
+            ("[0]crcstate", "0x8e3a"), ("[0]crcfinal", final_crc)]
+
+
+def check_coremark(text, *, final_crc="0xe714"):
     lines = text.splitlines()
     checksums = [tuple(part.strip() for part in line.split(":", 1)) for line in lines
                  if re.match(r"^\s*(seedcrc|\[\d+\]crc)", line)]
-    expected = [("seedcrc", "0xe9f5"), ("[0]crclist", "0xe714"), ("[0]crcmatrix", "0x1fd7"),
-                ("[0]crcstate", "0x8e3a"), ("[0]crcfinal", "0xe714")]
+    expected = coremark_checksums(final_crc)
     if (checksums != expected
             or sum(line.startswith("Correct operation validated.") for line in lines) != 1
             or re.search(r"ERROR!|Errors detected", text, re.I)):
