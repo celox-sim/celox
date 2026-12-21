@@ -1,5 +1,6 @@
-Stage recursive operands in caller cells and pass a caller local through a real reference binding (#6749).
+Revision history for #6749:
 
-Protect partially staged actuals from re-entry and bind automatic references to the suspended caller by cell.
+rev 2 (content) 2026-12-21 06:00 UTC — Stage recursive operands in caller cells and pass a caller local through a real reference binding (#6749).  Protect partially staged actuals from re-entry and bind automatic references to the suspended caller by cell.  Add a negative import test for a borrowed formal with a missing caller cell.
+rev 1 (initial) 2026-12-21 06:00 UTC
 
-Add a negative import test for a borrowed formal with a missing caller cell.
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6749,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"c8e409e29ba0ca1655d98f696d229e20e4e5e912","timestamp_iso":"2026-12-21T06:00:26Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"c8e409e29ba0ca1655d98f696d229e20e4e5e912","new_sha":"eb16b3615d626c073665e4bd550862d4b8808e31","timestamp_iso":"2026-12-21T06:00:26Z","reason":"Stage recursive operands in caller cells and pass a caller local through a real reference binding (#6749).\n\nProtect partially staged actuals from re-entry and bind automatic references to the suspended caller by cell.\n\nAdd a negative import test for a borrowed formal with a missing caller cell.","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/c8e409e29ba0ca1655d98f696d229e20e4e5e912...eb16b3615d626c073665e4bd550862d4b8808e31"}]} -->
