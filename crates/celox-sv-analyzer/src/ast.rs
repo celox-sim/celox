@@ -495,6 +495,8 @@ pub struct Signal {
     /// The hierarchical name of the signal of another instance the signal
     /// denotes (IEEE 1800-2023 23.6).
     hierarchical: Option<String>,
+    /// Internal state updated by processes sharing a disable or a procedural driver.
+    pub(crate) shared_process_control: bool,
     /// The force control the signal is (see `procedural_forces`).
     force_control: Option<crate::ir::ForceControl>,
 }

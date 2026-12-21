@@ -166,6 +166,15 @@ pub(super) fn lower_with<'a>(
     let module = prepared.as_ref();
     let constants = module_constants_with_overrides(module, &[]);
     let parameters = module_parameter_types(module);
+    if module.initial_processes().iter().any(scheduled_comb)
+        && let Err(error) = validate_scheduled_comb_drivers(
+            module,
+            &ModuleDrivers::new(module, &constants, &parameters),
+        )
+    {
+        diagnostic.error = Some(error);
+        return None;
+    }
     let mut warnings = Vec::new();
     // Two wildcard blocks can write the same loop variable. Preserve
     // Active-region rearming and the explicit temporary compatibility mode.

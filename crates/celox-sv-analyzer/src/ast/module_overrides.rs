@@ -161,6 +161,7 @@ pub(super) fn identity_signal() -> Signal {
         is_const: false,
         package_variable: None,
         hierarchical: None,
+        shared_process_control: false,
         force_control: None,
     }
 }

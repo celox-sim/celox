@@ -297,7 +297,12 @@ pub(super) fn bind_package_variables<'a>(
         Ok::<_, sv::AnalyzerError>(PackageBinding {
             package: *module_id,
             var_id,
-            simulator_state: package == sv::ASSERTION_CONTROL_PACKAGE,
+            // Any process can update the design-wide time format or wake
+            // waiters on a property. Only the internal state is shared.
+            simulator_state: matches!(
+                package,
+                sv::ASSERTION_CONTROL_PACKAGE | ff::TIME_FORMAT | ff::PROPERTY_CHANGES
+            ),
         })
     };
     let mut bindings = Vec::new();

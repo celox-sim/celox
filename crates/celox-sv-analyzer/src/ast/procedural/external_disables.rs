@@ -65,8 +65,8 @@ pub(in crate::ast) fn variables(label: &str) -> (String, String) {
 pub(in crate::ast) fn signals(label: &str, types: &mut semantic_types::TyTable) -> [Signal; 2] {
     let (process, armed) = variables(label);
     [
-        Signal::new(process, classes::handle(types, processes::CLASS)),
-        Signal::new(armed, control::unsigned_type(1)),
+        Signal::process_control(process, classes::handle(types, processes::CLASS)),
+        Signal::process_control(armed, control::unsigned_type(1)),
     ]
 }
 

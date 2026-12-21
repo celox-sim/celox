@@ -196,7 +196,7 @@ impl BodyBuilder<'_, '_, '_> {
             || self.subroutine && self.task_timing && !self.automatic)
         {
             return Err(unsupported(
-                "procedural continuous assignment in a subroutine without static storage, a final procedure, or an `always_comb`, `always_latch` or `always_ff` procedure",
+                "procedural continuous assignment in a subroutine without static storage or a final procedure",
             ));
         }
         let native = self.syntax().declarations();
@@ -297,7 +297,7 @@ impl BodyBuilder<'_, '_, '_> {
             || self.subroutine && self.task_timing)
         {
             return Err(unsupported(
-                "force or release in a function, a final procedure, or an `always_comb`, `always_latch` or `always_ff` procedure",
+                "force or release in a function or a final procedure",
             ));
         }
         let native = self.tree.declarations();

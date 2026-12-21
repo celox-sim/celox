@@ -294,6 +294,7 @@ impl Source {
                                         "{handle}.{}",
                                         signal.paths.first().map_or("", String::as_str)
                                     )),
+                                    shared_process_control: false,
                                     force_control: None,
                                 });
                             }
@@ -318,6 +319,7 @@ impl Source {
                             net_drive: NetDrive::None,
                             package_variable: None,
                             hierarchical: signal.paths.first().cloned(),
+                            shared_process_control: false,
                             force_control: None,
                         });
                     }

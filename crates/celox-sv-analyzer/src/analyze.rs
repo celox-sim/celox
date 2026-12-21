@@ -234,7 +234,7 @@ fn publish(
             .map(|signal| {
                 // A signal of a generate block takes the names of its block,
                 // which may import what the module's imports hide.
-                ir::Signal::new(
+                let mut declared = ir::Signal::new(
                     signal.name().to_string(),
                     ast::declared_ir_type(
                         session,
@@ -249,7 +249,9 @@ fn publish(
                 .with_net_resolution(signal.net_resolution())
                 .with_package_variable(signal.package_variable())
                 .with_hierarchical(signal.hierarchical())
-                .with_force_control(signal.force_role())
+                .with_force_control(signal.force_role());
+                declared.shared_process_control = signal.shared_process_control;
+                declared
             })
             .collect();
         // Reachability still needs the connections. Once known, the IR can
