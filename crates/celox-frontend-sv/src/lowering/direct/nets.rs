@@ -36,6 +36,7 @@ pub(super) fn resolve(
     context: &mut Context<'_>,
     plan: &mut Plan,
     strengths: &HashMap<usize, DriveStrength>,
+    resolved: Option<&net_resolution::ResolvedNets>,
 ) -> Option<()> {
     if plan.comb.len() < 2 && strengths.is_empty() {
         return Some(());
@@ -80,9 +81,15 @@ pub(super) fn resolve(
     if groups.is_empty() {
         return Some(());
     }
-    let module = context.module;
-    let drivers = ModuleDrivers::new(module, context.constants, context.parameters);
-    let nets = net_resolution::ResolvedNets::of(module, &drivers, context.four_state, |_| false);
+    let local;
+    let nets = if let Some(nets) = resolved {
+        nets
+    } else {
+        let module = context.module;
+        let drivers = ModuleDrivers::new(module, context.constants, context.parameters);
+        local = net_resolution::ResolvedNets::of(module, &drivers, context.four_state, |_| false);
+        &local
+    };
     let mut comb = Vec::with_capacity(plan.comb.len());
     for (index, stmt) in plan.comb.drain(..).enumerate() {
         let strength = strengths
@@ -114,6 +121,17 @@ pub(super) fn resolve(
         let name = var.path.first()?;
         if parts.len() == 1 && parts[0].1.zero > 0 && parts[0].1.one > 0 {
             let (offset, strength, value) = parts.into_iter().next()?;
+            // Another driver can appear when a hierarchical connection
+            // binds this slot. Keep the strength on the selected value too.
+            let value = if strength == DriveStrength::STRONG {
+                value
+            } else {
+                Expr {
+                    width: value.width,
+                    signed: false,
+                    op: Op::Resolve(vec![(0, strength.zero, strength.one)], vec![value]),
+                }
+            };
             if value.width != var.width {
                 comb.push(Stmt::Store(
                     id,
@@ -124,17 +142,6 @@ pub(super) fn resolve(
                     },
                     value.width,
                     value,
-                ));
-            } else if strength != DriveStrength::STRONG {
-                // A second driver can appear after hierarchical references
-                // bind to this slot. Preserve the declared strengths.
-                comb.push(Stmt::Assign(
-                    id,
-                    Expr {
-                        width: var.width,
-                        signed: false,
-                        op: Op::Resolve(vec![(0, strength.zero, strength.one)], vec![value]),
-                    },
                 ));
             } else {
                 comb.push(Stmt::Assign(id, value));
