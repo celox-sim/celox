@@ -381,6 +381,7 @@ impl ScopeElaboration<'_> {
             &syntax_tree.functions,
             &self.ports,
             &mut self.signals,
+            &body_state.statics,
             &forced,
             &self.comb_processes,
             &mut self.ff_processes,

@@ -41,8 +41,8 @@ impl BodyBuilder<'_, '_, '_> {
         Ok(Some(stmts))
     }
 
-    /// `assign target = value;` in a procedure (IEEE 1800-2023 10.6.1), kept
-    /// as one statement for `procedural_assigns::lower`.
+    /// `assign target = value;` in a procedure (IEEE 1800-2023 10.6.1).
+    /// A subsequent assign or deassign can replace each driver separately.
     pub(super) fn procedural_assign(
         &mut self,
         id: celox_sv_syntax::AssignId,
@@ -61,24 +61,27 @@ impl BodyBuilder<'_, '_, '_> {
             ));
         }
         let (left, right) = (assignment.left, assignment.right);
-        self.procedural_assign_target(left)?;
+        self.procedural_assign_targets(left)?;
         if !self.effects(&[left, right])?.is_empty() {
             return Err(unsupported(
                 "procedural continuous assignment of an expression with side effects",
             ));
         }
         let stmts = self.assignment_value("=", false, (left, right))?;
-        let [
-            Stmt::Assign {
-                lhs: lhs @ LValue::Ident(_),
-                rhs,
-                nonblocking: false,
-            },
-        ] = stmts.as_slice()
-        else {
-            return Err(unsupported(
-                "procedural continuous assignment to a variable that is not a numeric variable",
-            ));
+        let (targets, rhs) = match stmts.as_slice() {
+            [
+                Stmt::Assign {
+                    lhs: lhs @ LValue::Ident(_),
+                    rhs,
+                    ..
+                },
+            ] => (std::slice::from_ref(lhs), rhs),
+            [Stmt::AssignConcat { parts, rhs, .. }] => (parts.as_slice(), rhs),
+            _ => {
+                return Err(unsupported(
+                    "procedural continuous assignment to a variable that is not a numeric variable",
+                ));
+            }
         };
         // The driver waits on the expression, which no call may be part of
         // but one that only reads a string, an object or a container.
@@ -87,57 +90,124 @@ impl BodyBuilder<'_, '_, '_> {
                 "procedural continuous assignment of an expression that calls a subroutine or a system function",
             ));
         }
-        // The value follows the variables of the expression after the
-        // statement has executed, which a variable of a block or of a
-        // subroutine call does not outlive; an automatic one is illegal
-        // here (6.21).
+        // A driver can outlive the call. Its operands must retain their
+        // storage after the task returns (6.21).
         let mut local = false;
-        procedural_assigns::reads(rhs, &mut |name| local |= self.is_local(name));
+        procedural_assigns::reads(rhs, &mut |name| {
+            local |= self.is_local(name) && !self.static_task_variable(name)
+        });
         if local {
             return Err(unsupported(
                 "procedural continuous assignment that reads a variable of a procedural block",
             ));
         }
-        Ok(vec![Stmt::ProceduralAssign {
-            lhs: lhs.clone(),
-            rhs: rhs.clone(),
-        }])
+        // Register the persistent drivers, then perform one initial write.
+        // The RHS can read any of the targets, including the first one.
+        let mut drivers = Vec::with_capacity(targets.len() + 1);
+        if let [lhs] = targets {
+            drivers.push(Stmt::ProceduralAssign {
+                lhs: lhs.clone(),
+                rhs: rhs.clone(),
+            });
+            drivers.extend(stmts);
+            return Ok(drivers);
+        }
+        // Size the expression for the complete concatenation before taking
+        // unsigned slices, so a signed source extends across target boundaries.
+        let mut total = 0usize;
+        let mut widths = Vec::with_capacity(targets.len());
+        for target in targets {
+            let width = statements::lvalue_expr_type(&self.tree.functions, target, &self.dims)
+                .ok_or_else(|| unsupported("width of a procedural assignment target"))?
+                .width;
+            total = total
+                .checked_add(width)
+                .ok_or_else(|| unsupported("procedural assignment width"))?;
+            widths.push(width);
+        }
+        let value = Expr::Resize {
+            expr: Box::new(rhs.clone()),
+            width: total,
+            signed: dimensions::bound_bits_type(&self.tree, rhs, &self.dims)
+                .is_some_and(|ty| ty.signed),
+        };
+        for (lhs, width) in targets.iter().zip(widths) {
+            let msb = total - 1;
+            total -= width;
+            drivers.push(Stmt::ProceduralAssign {
+                lhs: lhs.clone(),
+                rhs: Expr::Select {
+                    expr: Box::new(value.clone()),
+                    msb: ConstExpr::Literal(msb.to_string()),
+                    lsb: ConstExpr::Literal(total.to_string()),
+                    signed: false,
+                },
+            });
+        }
+        drivers.push(Stmt::AssignConcat {
+            parts: targets.to_vec(),
+            rhs: value,
+            nonblocking: false,
+        });
+        Ok(drivers)
     }
 
-    /// The variable `assign` or `deassign` names: a whole variable of the
-    /// module (IEEE 1800-2023 10.6.1).
+    fn procedural_assign_targets(
+        &mut self,
+        target: celox_sv_syntax::ExprId,
+    ) -> Converted<Vec<LValue>> {
+        let target = expression_binding::ungroup(target, self.syntax().declarations());
+        if let Some(parts) = self.concat_lvalue(target)? {
+            return parts
+                .into_iter()
+                .map(|(id, _)| self.procedural_assign_target(id))
+                .collect();
+        }
+        Ok(vec![self.procedural_assign_target(target)?])
+    }
+
+    /// Formals and locals of a static task may have static storage (13.3.1).
+    /// A nested automatic local has no entry in either static table.
+    fn static_task_variable(&self, name: &str) -> bool {
+        self.subroutine
+            && self.task_timing
+            && !self.automatic
+            && !self.reference_formals.contains(name)
+            && (self.state.statics.iter().any(|(local, _)| local == name)
+                || self
+                    .owner
+                    .as_ref()
+                    .and_then(|owner| self.state.subroutine_statics.get(owner))
+                    .is_some_and(|locals| locals.values().any(|(local, _)| local == name)))
+    }
+
+    /// A procedural continuous assignment targets a whole variable (10.6.1).
     pub(super) fn procedural_assign_target(
         &mut self,
         target: celox_sv_syntax::ExprId,
     ) -> Converted<LValue> {
         // An `always` procedure with one runs as a process (see
         // `validation::always_kind`), whose body is a process body. A
-        // detached fork converts its branches as initial bodies, also in a
-        // subroutine, whose assigns stay unsupported there.
-        if !matches!(
+        // detached fork can have an initial body inside a subroutine.
+        if !(matches!(
             self.body,
             system_functions::Body::Initial | system_functions::Body::Process
-        ) || self.subroutine
+        ) && !self.subroutine
+            || self.subroutine && self.task_timing && !self.automatic)
         {
             return Err(unsupported(
-                "procedural continuous assignment in a subroutine, a final procedure, or an `always_comb`, `always_latch` or `always_ff` procedure",
+                "procedural continuous assignment in a subroutine without static storage, a final procedure, or an `always_comb`, `always_latch` or `always_ff` procedure",
             ));
         }
         let native = self.syntax().declarations();
         let id = expression_binding::ungroup(target, native);
-        match &native.expression(id).kind {
-            // A bit-select or part-select of a variable is not a target (10.6.1).
-            celox_sv_syntax::ExprKind::Select { .. } => {
-                return Err(AnalyzerError::Parse(
-                    "a procedural continuous assignment assigns a whole variable, not a bit-select or part-select".into(),
-                ));
-            }
-            celox_sv_syntax::ExprKind::Concatenation(_) => {
-                return Err(unsupported(
-                    "procedural continuous assignment to a concatenation",
-                ));
-            }
-            _ => {}
+        if matches!(
+            native.expression(id).kind,
+            celox_sv_syntax::ExprKind::Select { .. }
+        ) {
+            return Err(AnalyzerError::Parse(
+                "a procedural continuous assignment assigns a whole variable, not a bit-select or part-select".into(),
+            ));
         }
         let (_, renamed) = self.native_lvalue(target, true)?;
         let LValue::Ident(name) = &renamed else {
@@ -145,7 +215,7 @@ impl BodyBuilder<'_, '_, '_> {
                 "procedural continuous assignment to a member or an element of a variable",
             ));
         };
-        if self.is_local(name) {
+        if self.is_local(name) && !self.static_task_variable(name) {
             return Err(unsupported(
                 "procedural continuous assignment to a variable of a procedural block",
             ));
@@ -451,10 +521,11 @@ impl BodyBuilder<'_, '_, '_> {
                 Ok(vec![Stmt::Eval(events::call(op, vec![event]))])
             }
             StatementKind::ProceduralAssign(id) => self.procedural_assign(*id),
-            StatementKind::ProceduralDeassign(target) => {
-                let target = self.procedural_assign_target(*target)?;
-                Ok(vec![Stmt::Deassign { lhs: target }])
-            }
+            StatementKind::ProceduralDeassign(target) => Ok(self
+                .procedural_assign_targets(*target)?
+                .into_iter()
+                .map(|lhs| Stmt::Deassign { lhs })
+                .collect()),
             StatementKind::ProceduralForce(id) => self.procedural_force(*id),
             StatementKind::ProceduralRelease(target) => {
                 let lhs = self.force_target(*target)?;

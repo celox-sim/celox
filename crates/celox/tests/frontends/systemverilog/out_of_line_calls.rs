@@ -500,6 +500,60 @@ endmodule
 }
 
 #[test]
+fn procedural_drivers_override_static_task_argument_copy_in() {
+    let source = r#"
+        module Top(output int first, second, released, later, calls);
+            function automatic int actual();
+                calls++;
+                return 3;
+            endfunction
+            task static drive(input int mode, inout int q, input int n = 4);
+                if (mode == 0) begin
+                    assign n = 7;
+                    assign q = 9;
+                end
+                if (mode == 1) begin
+                    first = n;
+                    return;
+                end
+                if (mode == 2) begin
+                    second = n;
+                    deassign n;
+                    deassign q;
+                    released = 10*n + q;
+                end
+                if (mode == 3) later = 10*n + q;
+            endtask
+            initial begin
+                int a;
+                a = 1;
+                drive(0, a, 2);
+                a = 3;
+                drive(1, a, actual());
+                first = 10*first + a;
+                a = 5;
+                drive(2, a);
+                second = 10*second + a;
+                a = 8;
+                drive(3, a, 6);
+            end
+        endmodule
+    "#;
+    let names = ["first", "second", "released", "later", "calls"];
+    for four_state in [false, true] {
+        for forced in [false, true] {
+            for backend in backends() {
+                assert_eq!(
+                    simulate(source, four_state, forced, backend, 0, &names),
+                    Ok(vec![value(79), value(79), value(79), value(68), value(1)]),
+                    "{backend}, four-state {four_state}, forced {forced}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn static_subroutines_share_their_storage_in_recursion() {
     // A static function's formals and locals belong to the function, shared
     // by every activation (IEEE 1800-2023 13.4.2): after the recursion
