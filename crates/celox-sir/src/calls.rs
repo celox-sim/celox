@@ -2,8 +2,8 @@
 //!
 //! A function's effects are those of its body, frame slots excluded, and of
 //! the functions it calls, transitively, so recursion reaches a fixpoint.
-//! They are computed once per function and shared by its calls, which every
-//! analysis reads instead of the callee's body.
+//! Each strongly connected component shares one summary across all its
+//! functions and their calls. Analyses read it instead of the callee's body.
 
 use std::collections::BTreeSet;
 use std::hash::Hash;
@@ -107,8 +107,11 @@ fn own_effects<A: Ord + Clone + Hash>(
 fn reachable_effects<A: Ord + Clone>(
     own: &[Collected<A>],
     callees: &[Vec<usize>],
-) -> Vec<Collected<A>> {
-    let mut effects: Vec<Option<Collected<A>>> = vec![None; own.len()];
+) -> Vec<Arc<CallEffects<A>>> {
+    // Keep the large ordered sets only once per component. Cloning those
+    // sets for every member can dominate the whole program in recursive
+    // class libraries.
+    let mut effects = Vec::new();
     let mut component_of = vec![usize::MAX; own.len()];
     // The component a component last absorbed, so that one absorbs another
     // once however many of its members call it.
@@ -131,20 +134,18 @@ fn reachable_effects<A: Ord + Clone>(
                     continue;
                 }
                 absorbed[other] = index;
-                collected.absorb(
-                    effects[callee]
-                        .as_ref()
-                        .expect("a called component is collected before its callers"),
-                );
+                collected.absorb(&effects[other]);
             }
         }
-        for &function in &component {
-            effects[function] = Some(collected.clone());
-        }
+        effects.push(collected);
     }
-    effects
+    let summaries: Vec<_> = effects
         .into_iter()
-        .map(|effects| effects.expect("every function is in a component"))
+        .map(|effects| Arc::new(effects.into_effects()))
+        .collect();
+    component_of
+        .into_iter()
+        .map(|index| Arc::clone(&summaries[index]))
         .collect()
 }
 
@@ -211,6 +212,13 @@ fn components(callees: &[Vec<usize>]) -> Vec<Vec<usize>> {
 impl<EventAddr, StateAddr: Ord + Clone + Hash> SirProgram<EventAddr, StateAddr> {
     /// The effects of a call of each function, by [`crate::FunctionId`].
     pub fn call_effects(&self) -> Vec<CallEffects<StateAddr>> {
+        self.shared_call_effects()
+            .into_iter()
+            .map(Arc::unwrap_or_clone)
+            .collect()
+    }
+
+    pub(crate) fn shared_call_effects(&self) -> Vec<Arc<CallEffects<StateAddr>>> {
         let frame: HashSet<&StateAddr> = self
             .functions
             .iter()
@@ -224,8 +232,7 @@ impl<EventAddr, StateAddr: Ord + Clone + Hash> SirProgram<EventAddr, StateAddr> 
             .zip(&mut callees)
             .map(|(function, callees)| own_effects(&function.unit, &frame, callees))
             .collect();
-        let effects = reachable_effects(&own, &callees);
-        effects.into_iter().map(Collected::into_effects).collect()
+        reachable_effects(&own, &callees)
     }
 
     /// Whether the program has function units or calls. Analyses and
@@ -251,7 +258,7 @@ impl<EventAddr, StateAddr: Ord + Clone + Hash> SirProgram<EventAddr, StateAddr> 
         if self.functions.is_empty() {
             return true;
         }
-        let effects = self.call_effects();
+        let effects = self.shared_call_effects();
         let current = |unit: &ExecutionUnit<StateAddr>| {
             unit.blocks
                 .values()
@@ -261,14 +268,14 @@ impl<EventAddr, StateAddr: Ord + Clone + Hash> SirProgram<EventAddr, StateAddr> 
                         function,
                         effects: call,
                         ..
-                    } => effects.get(function.0 as usize) == Some(&**call),
+                    } => effects.get(function.0 as usize) == Some(call),
                     _ => true,
                 })
         };
         self.functions
             .iter()
             .zip(&effects)
-            .all(|(function, effects)| *function.effects == *effects && current(&function.unit))
+            .all(|(function, effects)| function.effects == *effects && current(&function.unit))
             && self.units().all(current)
     }
 
@@ -279,7 +286,7 @@ impl<EventAddr, StateAddr: Ord + Clone + Hash> SirProgram<EventAddr, StateAddr> 
         if self.functions.is_empty() {
             return;
         }
-        let effects: Vec<_> = self.call_effects().into_iter().map(Arc::new).collect();
+        let effects = self.shared_call_effects();
         for (function, effects) in self.functions.iter_mut().zip(&effects) {
             function.effects = effects.clone();
         }
@@ -367,7 +374,12 @@ mod tests {
                     .map(|_| (0..random(4)).map(|_| random(count + 1)).collect())
                     .collect();
                 assert!(
-                    super::reachable_effects(&own, &callees) == grown_until_fixed(&own, &callees),
+                    super::reachable_effects(&own, &callees)
+                        .into_iter()
+                        .map(std::sync::Arc::unwrap_or_clone)
+                        .eq(grown_until_fixed(&own, &callees)
+                            .into_iter()
+                            .map(super::Collected::into_effects)),
                     "{callees:?}"
                 );
             }
@@ -508,6 +520,11 @@ mod tests {
         };
         assert_eq!(*program.functions[0].effects, recursive);
         assert_eq!(*program.functions[1].effects, recursive);
+        assert!(std::sync::Arc::ptr_eq(
+            &program.functions[0].effects,
+            &program.functions[1].effects
+        ));
+        assert_eq!(program.call_effects()[0], recursive);
         assert!(program.functions[2].effects.host.runtime_events);
         // Each call shares its callee's effects.
         let SIRInstruction::Call { effects, .. } =

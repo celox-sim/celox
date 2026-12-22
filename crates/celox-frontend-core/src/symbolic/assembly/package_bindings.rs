@@ -934,7 +934,7 @@ mod tests {
         assert_eq!(bindings.locate(mid_inst, SourceVarId(0)), expected);
         assert_eq!(bindings.locate(leaf_inst, SourceVarId(0)), expected);
 
-        let vars = hierarchy::module_variables(&modules);
+        let vars = hierarchy::module_variables(modules);
         assert!(!vars.0[&mid_id].contains_key(&SourceVarId(0)));
         assert!(!vars.0[&leaf_id].contains_key(&SourceVarId(0)));
     }
