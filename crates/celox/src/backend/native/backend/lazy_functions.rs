@@ -26,6 +26,7 @@
 
 use super::*;
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::sync::Condvar;
 #[expect(
@@ -92,8 +93,97 @@ enum Source {
     Shared(Arc<LaidOutProgram>),
     Native {
         layout: Box<MemoryLayout>,
-        functions: Vec<celox_sir::FunctionUnit<RegionedAbsoluteAddr>>,
+        functions: Vec<PackedFunction>,
     },
+}
+
+type Body = ExecutionUnit<RegionedAbsoluteAddr>;
+
+/// An owned promotion has no interpreter reading the function bodies.
+/// Keep the call graph and compile costs directly accessible, but expand
+/// the blocks and register tables only on the worker compiling a body.
+/// This is an in-process representation, never part of a saved image.
+struct PackedFunction {
+    body: Box<[u8]>,
+    callees: Box<[usize]>,
+    size: (usize, usize),
+    effects: Arc<celox_sir::CallEffects<RegionedAbsoluteAddr>>,
+}
+
+fn size(unit: &Body) -> (usize, usize) {
+    (
+        unit.blocks.len(),
+        unit.blocks.values().map(|b| b.instructions.len()).sum(),
+    )
+}
+
+/// The units this body calls, each once, in the order of its blocks.
+fn callees(unit: &Body, count: usize) -> Vec<usize> {
+    let mut blocks = unit.blocks.iter().collect::<Vec<_>>();
+    blocks.sort_unstable_by_key(|(id, _)| id.0);
+    let mut callees = Vec::new();
+    for (_, block) in blocks {
+        for instruction in &block.instructions {
+            if let celox_sir::SIRInstruction::Call { function, .. } = instruction {
+                let callee = function.0 as usize;
+                if callee < count && !callees.contains(&callee) {
+                    callees.push(callee);
+                }
+            }
+        }
+    }
+    callees
+}
+
+impl PackedFunction {
+    fn pack(
+        mut function: celox_sir::FunctionUnit<RegionedAbsoluteAddr>,
+        count: usize,
+    ) -> Result<Self, SimulatorError> {
+        let unit = &mut function.unit;
+        let callees = callees(unit, count);
+        // Serde follows Arc pointers. Keep a single summary per callee
+        // and restore the references from the same dense function IDs.
+        let empty = Arc::default();
+        for inst in unit
+            .blocks
+            .values_mut()
+            .flat_map(|block| &mut block.instructions)
+        {
+            if let SIRInstruction::Call { effects, .. } = inst {
+                *effects = Arc::clone(&empty);
+            }
+        }
+        let body = postcard::to_allocvec(unit)
+            .map_err(|e| codegen_message(format!("encoding lazy function: {e}")))?;
+        Ok(Self {
+            body: body.into_boxed_slice(),
+            callees: callees.into_boxed_slice(),
+            size: size(unit),
+            effects: function.effects,
+        })
+    }
+
+    fn unpack(&self, functions: &[Self]) -> Result<Body, String> {
+        let mut unit: Body =
+            postcard::from_bytes(&self.body).map_err(|e| format!("decoding lazy function: {e}"))?;
+        for inst in unit
+            .blocks
+            .values_mut()
+            .flat_map(|block| &mut block.instructions)
+        {
+            if let SIRInstruction::Call {
+                function, effects, ..
+            } = inst
+            {
+                let callee = functions
+                    .get(function.0 as usize)
+                    .ok_or_else(|| format!("invalid callee {function}"))?;
+                *effects = Arc::clone(&callee.effects);
+            }
+        }
+        Ok(unit)
+    }
 }
 
 impl Source {
@@ -104,10 +194,26 @@ impl Source {
         }
     }
 
-    fn functions(&self) -> &[celox_sir::FunctionUnit<RegionedAbsoluteAddr>] {
+    fn len(&self) -> usize {
         match self {
-            Self::Shared(program) => &program.sir.functions,
-            Self::Native { functions, .. } => functions,
+            Self::Shared(program) => program.sir.functions.len(),
+            Self::Native { functions, .. } => functions.len(),
+        }
+    }
+
+    fn body(&self, index: usize) -> Result<Cow<'_, Body>, String> {
+        match self {
+            Self::Shared(program) => Ok(Cow::Borrowed(&program.sir.functions[index].unit)),
+            Self::Native { functions, .. } => functions[index].unpack(functions).map(Cow::Owned),
+        }
+    }
+
+    fn callees(&self, index: usize) -> Cow<'_, [usize]> {
+        match self {
+            Self::Shared(program) => {
+                Cow::Owned(callees(&program.sir.functions[index].unit, self.len()))
+            }
+            Self::Native { functions, .. } => Cow::Borrowed(&functions[index].callees),
         }
     }
 }
@@ -196,18 +302,27 @@ impl LazyFunctions {
         mut program: LaidOutProgram,
         mut options: SimulatorOptions,
         native_memory_size: usize,
-    ) -> (Self, crate::ir::RuntimeProgram) {
+        cancel: &CompileCancel,
+    ) -> Result<(Self, crate::ir::RuntimeProgram), SimulatorError> {
         options.diagnostics.function_unit_tier = crate::FunctionUnitTier::Native;
         let functions = std::mem::take(&mut program.sir.functions);
         let (runtime, layout) = program.into_runtime_and_layout();
+        let count = functions.len();
+        let mut packed = Vec::with_capacity(count);
+        for function in functions {
+            if cancel.is_cancelled() {
+                return Err(cancelled_error());
+            }
+            packed.push(PackedFunction::pack(function, count)?);
+        }
         let source = Source::Native {
             layout: Box::new(layout),
-            functions,
+            functions: packed,
         };
-        (
+        Ok((
             Self::from_source(source, options, native_memory_size),
             runtime,
-        )
+        ))
     }
 
     #[expect(
@@ -221,7 +336,7 @@ impl LazyFunctions {
             .as_ref()
             .expect("function options include the frames")
             .first_slot as usize;
-        let len = source.functions().len();
+        let len = source.len();
         let units = (0..len).map(|_| OnceLock::new()).collect();
         Self {
             compiler: Arc::new(Compiler {
@@ -590,25 +705,6 @@ impl Compiler {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// The units unit `index` calls, each once, in the order of its blocks.
-    fn callees(&self, index: usize) -> Vec<usize> {
-        let unit = &self.source.functions()[index].unit;
-        let mut blocks = unit.blocks.iter().collect::<Vec<_>>();
-        blocks.sort_unstable_by_key(|(id, _)| id.0);
-        let mut callees = Vec::new();
-        for (_, block) in blocks {
-            for instruction in &block.instructions {
-                if let celox_sir::SIRInstruction::Call { function, .. } = instruction {
-                    let callee = function.0 as usize;
-                    if callee < self.units.len() && !callees.contains(&callee) {
-                        callees.push(callee);
-                    }
-                }
-            }
-        }
-        callees
-    }
-
     /// Record a call of unit `index`: have a compile thread compile it
     /// unless it is compiled, and the other threads the units it calls. The
     /// threads start at the first call; the unit holds an error if none
@@ -630,7 +726,7 @@ impl Compiler {
         if requests.threads.len() > 1 {
             // The callees of this call before those of earlier ones; its
             // first callee first.
-            for callee in this.callees(index).into_iter().rev() {
+            for &callee in this.source.callees(index).iter().rev() {
                 let state = &mut requests.states[callee];
                 if !state.callee && !state.called && this.units[callee].get().is_none() {
                     state.callee = true;
@@ -679,19 +775,10 @@ impl Compiler {
     /// How many compile threads to start: those an eager compile of the
     /// units would use, one of which compiles only called units.
     fn threads(&self) -> usize {
-        let functions = self.source.functions();
-        let (blocks, instructions) = functions
-            .iter()
-            .map(|function| {
-                (
-                    function.unit.blocks.len(),
-                    function
-                        .unit
-                        .blocks
-                        .values()
-                        .map(|block| block.instructions.len())
-                        .sum::<usize>(),
-                )
+        let (blocks, instructions) = (0..self.source.len())
+            .map(|i| match &self.source {
+                Source::Shared(program) => size(&program.sir.functions[i].unit),
+                Source::Native { functions, .. } => functions[i].size,
             })
             .fold((0, 0), |(blocks, instructions), (b, i)| {
                 (blocks.max(b), instructions.max(i))
@@ -700,7 +787,7 @@ impl Compiler {
             self.options.optimize_options.compile_threads(),
             blocks,
             instructions,
-            functions.len(),
+            self.source.len(),
             super::super::compile_resources::layout_bytes(self.source.layout()),
         )
         .max(1)
@@ -787,7 +874,7 @@ impl Compiler {
         }
         let layout = layout.get_or_insert_with(|| self.source.layout().clone());
         let compiled = compile_function_unit(
-            &self.source.functions()[index].unit,
+            self.source.body(index)?.as_ref(),
             layout,
             &self.options,
             index,
@@ -894,4 +981,53 @@ fn mix(value: u64) -> u64 {
     let value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     let value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     value ^ (value >> 31)
+}
+
+#[test]
+fn packed_body_preserves_operands_and_shares_recursive_call_summaries() {
+    let mut b = celox_sir::SIRBuilder::new();
+    let frame = b.alloc_bit(64, false);
+    let arg = b.alloc_logic(129);
+    b.emit(SIRInstruction::Imm(frame, celox_sir::SIRValue::new(0u8)));
+    b.emit(SIRInstruction::Imm(
+        arg,
+        celox_sir::SIRValue::new_four_state(BigUint::from(1u8) << 128, BigUint::from(1u8) << 67),
+    ));
+    let effects = Arc::new(celox_sir::CallEffects {
+        may_fail: true,
+        ..Default::default()
+    });
+    for _ in 0..2 {
+        b.emit(SIRInstruction::Call {
+            function: celox_sir::FunctionId(0),
+            frame,
+            args: vec![(1, arg)],
+            outputs: vec![],
+            dst: None,
+            effects: Arc::clone(&effects),
+        });
+    }
+    let unit = b.flush_eu().unwrap();
+    let function = celox_sir::FunctionUnit {
+        unit: unit.clone(),
+        frame: celox_sir::FrameLayout {
+            size: 0,
+            slots: vec![],
+        },
+        effects: Arc::clone(&effects),
+    };
+    let table = [PackedFunction::pack(function, 1).unwrap()];
+    assert_eq!(&*table[0].callees, &[0]);
+    assert_eq!(table[0].size, (1, 4));
+    let decoded = table[0].unpack(&table).unwrap();
+    assert_eq!(unit, decoded);
+    for instruction in &decoded.blocks[&unit.entry_block_id].instructions[2..] {
+        let SIRInstruction::Call {
+            effects: actual, ..
+        } = instruction
+        else {
+            panic!()
+        };
+        assert!(Arc::ptr_eq(&effects, actual));
+    }
 }
