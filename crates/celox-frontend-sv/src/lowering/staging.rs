@@ -746,6 +746,54 @@ mod tests {
     }
 
     #[test]
+    fn package_calls_share_their_relocated_summary_after_a_level_list_retry() {
+        let mut stages = Stages::default();
+        let scheduled = compile_source(
+            &mut stages,
+            r#"
+            package P;
+                int bias = 3;
+                function automatic int add(int n);
+                    if (n == 0) return bias;
+                    return 1 + add(n - 1);
+                endfunction
+            endpackage
+            module Leaf(output int result);
+                initial #1 result = P::add(3);
+            endmodule
+            module Top(output bit [7:0] a, b, output wire [31:0] x, y);
+                always @(a) if (a < 4) b = a;
+                always @(b) if (b < 4) a = b + 1;
+                Leaf first(x);
+                Leaf second(y);
+                initial begin #1 a = 1; #4 $finish; end
+            endmodule"#,
+        )
+        .unwrap()
+        .unwrap()
+        .scheduled()
+        .scheduled;
+        assert!(stages.direct.is_some() && stages.scheduled.is_some());
+        assert_eq!(scheduled.frontend_lookup.package_instances.len(), 1);
+        let sir = scheduled.sir;
+        assert!(sir.calls_summarized());
+        let mut calls = 0;
+        for unit in sir.units().chain(sir.functions.iter().map(|f| &f.unit)) {
+            for inst in unit.blocks.values().flat_map(|block| &block.instructions) {
+                if let celox_sir::SIRInstruction::Call {
+                    function, effects, ..
+                } = inst
+                {
+                    let callee = &sir.functions[function.0 as usize];
+                    assert!(std::sync::Arc::ptr_eq(effects, &callee.effects));
+                    calls += 1;
+                }
+            }
+        }
+        assert!(calls >= 2);
+    }
+
+    #[test]
     fn nested_modules_and_package_storage_keep_their_source_ids() {
         let mut stages = Stages::default();
         let scheduled = compile_source(

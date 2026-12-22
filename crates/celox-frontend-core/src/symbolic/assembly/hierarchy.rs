@@ -75,25 +75,31 @@ impl BoundHierarchy {
     }
 }
 
+/// A package variable belongs to its package instance, a hierarchical
+/// name to its own instance, and a ref port to its bound owner.
+pub(super) fn owns_variable(
+    module: &SimModule,
+    id: SourceVarId,
+    kind: crate::VariableKind,
+) -> bool {
+    !module.package_bindings.contains_key(&id)
+        && !module.hierarchical_bindings.contains_key(&id)
+        && kind != crate::VariableKind::Ref
+}
+
 pub(super) fn module_variables(
-    modules: &HashMap<ModuleId, SimModule>,
+    modules: HashMap<ModuleId, SimModule>,
 ) -> (
     HashMap<ModuleId, HashMap<SourceVarId, VariableInfo>>,
     HashMap<ModuleId, HashMap<Vec<String>, Option<SourceVarId>>>,
 ) {
     let mut res = HashMap::default();
     let mut path_index = HashMap::default();
-    for (id, module) in modules {
+    for (id, mut module) in modules {
         let mut variables = HashMap::default();
         let mut paths: HashMap<Vec<String>, Option<SourceVarId>> = HashMap::default();
-        for (&source_id, variable) in &module.variables {
-            // A package variable belongs to the package's instance, a
-            // hierarchically named one to its own instance, and a ref port to
-            // its bound owner variable.
-            if module.package_bindings.contains_key(&source_id)
-                || module.hierarchical_bindings.contains_key(&source_id)
-                || variable.kind == crate::VariableKind::Ref
-            {
+        for (source_id, variable) in std::mem::take(&mut module.variables) {
+            if !owns_variable(&module, source_id, variable.kind) {
                 continue;
             }
             // Only module-scope variables are externally addressable. Locals
@@ -114,18 +120,18 @@ pub(super) fn module_variables(
                 source_id,
                 VariableInfo {
                     id: source_id,
-                    path: variable.path.clone(),
+                    path: variable.path,
                     var_kind: variable.kind,
                     signed: variable.signed,
-                    packed_ranges: variable.packed_ranges.clone(),
-                    packed_dims: variable.packed_dims.clone(),
-                    unpacked_ranges: variable.unpacked_ranges.clone(),
-                    metadata: variable.metadata.clone(),
+                    packed_ranges: variable.packed_ranges,
+                    packed_dims: variable.packed_dims,
+                    unpacked_ranges: variable.unpacked_ranges,
+                    metadata: variable.metadata,
                 },
             );
         }
-        res.insert(*id, variables);
-        path_index.insert(*id, paths);
+        res.insert(id, variables);
+        path_index.insert(id, paths);
     }
     (res, path_index)
 }

@@ -124,9 +124,15 @@ pub fn check_symbolic_rtl(
     mut trace: Option<&mut FrontendTrace>,
 ) -> Result<(), ParserError> {
     let timing = trace_opts.phase_timing;
-    let (design, _) = expand_design(symbolic, None, timing, four_state, trace_opts, &mut trace)?;
+    let (mut design, _) =
+        expand_design(symbolic, None, timing, four_state, trace_opts, &mut trace)?;
     let (mut logic, ..) = relocate_design(
-        &design, parallel, four_state, timing, trace_opts, &mut trace,
+        &mut design,
+        parallel,
+        four_state,
+        timing,
+        trace_opts,
+        &mut trace,
     )?;
     // A process can have both symbolic and imperative paths until
     // occurrence instrumentation picks one. Elaboration needs no event
@@ -147,7 +153,7 @@ pub fn check_symbolic_rtl(
         &logic.comb_blocks,
     )?;
     if let Err(error) = scheduler::validate_logic_path_drivers(&logic.comb_blocks) {
-        return Err(scheduler_error(error, &design, &logic.global_arena)?);
+        return Err(scheduler_error(error, design, &logic.global_arena)?);
     }
     Ok(())
 }
@@ -231,7 +237,7 @@ pub fn schedule_with_hierarchy(
         &mut trace,
     )?;
     let (mut logic, mut units, mut parallel_ff_units, mut split_commits) = relocate_design(
-        &design,
+        &mut design,
         parallel,
         four_state,
         flatten_timing,
@@ -440,7 +446,8 @@ pub fn schedule_with_hierarchy(
                     VarAtomBase::new(var.id.var_id, var.access.lsb, var.access.msb),
                 ))
             }));
-            return Err(scheduler_error(error, &design, &logic.global_arena)?);
+            drop(units);
+            return Err(scheduler_error(error, design, &logic.global_arena)?);
         }
     };
     let settle_partitions = schedule.partitions.clone();
@@ -549,7 +556,6 @@ pub fn schedule_with_hierarchy(
     }
 
     size_scheduler_slots(&mut design, &counted, &units.timing, four_state);
-    let (mod_vars, mod_path_idx) = module_variables(&design.modules);
     let (initial_memory_values, state_objects, declaration_startup) = initial_state(
         &design,
         instance_values,
@@ -590,8 +596,6 @@ pub fn schedule_with_hierarchy(
         occurrence_probes,
         persistent_comb_state,
         inlined_nets,
-        mod_vars,
-        mod_path_idx,
         four_state,
         parallel.compile_workers,
     )
