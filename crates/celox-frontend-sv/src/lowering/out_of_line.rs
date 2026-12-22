@@ -323,7 +323,7 @@ pub(super) struct Function {
     /// process's state, then the formals, result and locals, all known
     /// before the body is lowered, then the temporaries of the body.
     pub slots: Vec<Slot>,
-    /// `None` while the body is being lowered.
+    /// `None` while lowering and once the module has taken the body.
     pub unit: Option<ExecutionUnit<Addr>>,
     /// The bytes of the frame, once the body is lowered.
     pub size: usize,
@@ -557,6 +557,14 @@ impl OutOfLine {
         &self,
         index: usize,
     ) -> Option<(HashSet<SourceVarId>, HashSet<SourceVarId>)> {
+        self.transitive_if(index, |i| self.functions[i].unit.is_some())
+    }
+
+    fn transitive_if(
+        &self,
+        index: usize,
+        available: impl Fn(usize) -> bool,
+    ) -> Option<(HashSet<SourceVarId>, HashSet<SourceVarId>)> {
         let mut reads = HashSet::default();
         let mut writes = HashSet::default();
         let mut seen = HashSet::default();
@@ -566,7 +574,9 @@ impl OutOfLine {
                 continue;
             }
             let function = &self.functions[index];
-            function.unit.as_ref()?;
+            if !available(index) {
+                return None;
+            }
             reads.extend(function.reads.iter().copied());
             writes.extend(function.writes.iter().copied());
             work.extend(function.callees.iter().copied());
@@ -605,14 +615,14 @@ impl OutOfLine {
 
     /// The function units, by the indices their calls name; `None` for a
     /// function of the root (see [`Function::import`]).
-    fn units(&self) -> Vec<Option<FunctionUnit<Addr>>> {
+    fn take_units(&mut self) -> Vec<Option<FunctionUnit<Addr>>> {
         self.functions
-            .iter()
+            .iter_mut()
             .map(|function| {
                 function.import.is_none().then(|| FunctionUnit {
                     unit: function
                         .unit
-                        .clone()
+                        .take()
                         .expect("every function body is lowered once the module is"),
                     frame: FrameLayout {
                         size: function.size,
@@ -637,7 +647,7 @@ impl OutOfLine {
     }
 
     /// What the runtime reads in a saved frame of each function, in the
-    /// order of [`Self::units`] (see [`celox_design::FunctionFrame`]); the
+    /// order of [`Self::take_units`] (see [`celox_design::FunctionFrame`]); the
     /// callees are module-local function indices.
     fn frames(&self) -> Vec<celox_design::FunctionFrame> {
         self.functions
@@ -875,8 +885,11 @@ impl StorageIndex {
 /// process, say) is dropped. The functions of the root that `functions`
 /// imports (see [`Home`]) follow the module's own, in
 /// `module.imported_functions`. Returns the new index of each function.
-pub(super) fn attach_functions(module: &mut SimModule, functions: &OutOfLine) -> Vec<Option<u32>> {
-    let units = functions.units();
+pub(super) fn attach_functions(
+    module: &mut SimModule,
+    functions: &mut OutOfLine,
+) -> Vec<Option<u32>> {
+    let units = functions.take_units();
     let frames = functions.frames();
     let home = functions.home.as_ref().map(|link| link.home.module);
     // A store of a function unit repeats at every call, so each signal a

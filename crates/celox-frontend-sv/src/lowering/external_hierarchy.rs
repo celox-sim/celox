@@ -629,7 +629,7 @@ fn prepare_external_hierarchy_collecting(
         )?;
         // Port expressions and processes share the module's call graph, as
         // in a SystemVerilog hierarchy (see `schedule_sources`).
-        if let Some(functions) = calls.as_ref().and_then(|graph| graph.out_of_line.as_ref()) {
+        if let Some(functions) = calls.as_mut().and_then(|graph| graph.out_of_line.as_mut()) {
             out_of_line::attach_functions(&mut sim_module, functions);
         }
         modules.insert(

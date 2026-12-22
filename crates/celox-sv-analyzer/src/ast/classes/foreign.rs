@@ -287,6 +287,13 @@ impl Registry {
     pub fn states(&self) -> &HashMap<String, Arc<crate::ir::Module>> {
         &self.states
     }
+
+    pub fn into_states(self) -> Self {
+        Self {
+            states: self.states,
+            ..Self::default()
+        }
+    }
     /// The names of the functions that constant expressions of the design
     /// may call, if known (see `const_functions::constant_call_names`).
     pub(in crate::ast) fn constant_calls(&self) -> Option<Arc<HashSet<String>>> {
@@ -1386,7 +1393,7 @@ fn with_caller_locals(symbols: &mut ScopeSymbols, caller: &ScopeSymbols, name: &
         .named(&declared)
         .into_iter()
         .filter(|local| known.insert(local.name.clone()))
-        .map(|local| Arc::new(local.clone()))
+        .cloned()
         .collect::<Vec<_>>();
     symbols.locals.extend(missing);
 }
@@ -1687,10 +1694,10 @@ fn hand_over(known: &mut ScopeSymbols, caller: &ScopeSymbols, package_owner: Opt
     for subroutine in &caller.subroutines {
         if known_subroutines.insert(subroutine.name.clone()) {
             let (subroutine, locals) = handed_over(subroutine, &caller_locals, package_owner);
-            known.subroutines.push(Arc::new(subroutine));
+            known.subroutines.push(subroutine);
             for local in locals {
                 if known_locals.insert(local.name.clone()) {
-                    known.locals.push(Arc::new(local));
+                    known.locals.push(local);
                 }
             }
         }
@@ -1719,7 +1726,7 @@ impl<'a> LocalIndex<'a> {
     }
 
     /// The variables named in `names`, in the order of the scope.
-    fn named(&self, names: &HashSet<&str>) -> Vec<&'a LocalVariable> {
+    fn named(&self, names: &HashSet<&str>) -> Vec<&'a Arc<LocalVariable>> {
         let mut positions = names
             .iter()
             .filter_map(|name| self.positions.get(name))
@@ -1729,7 +1736,7 @@ impl<'a> LocalIndex<'a> {
         positions.sort_unstable();
         positions
             .into_iter()
-            .map(|position| &*self.locals[position])
+            .map(|position| &self.locals[position])
             .collect()
     }
 }
@@ -1816,14 +1823,14 @@ fn hand_over_by_scans(
                 .locals
                 .iter()
                 .filter(|local| declared.contains(local.name.as_str()))
-                .map(|local| (local.name.as_str(), &**local))
+                .map(|local| (local.name.as_str(), local))
                 .collect::<HashMap<_, _>>();
             let (subroutine, locals) =
                 rename_handed_over(subroutine, &declared, &declarations, package_owner);
-            known.subroutines.push(Arc::new(subroutine));
+            known.subroutines.push(subroutine);
             for local in locals {
                 if !known.locals.iter().any(|old| old.name == local.name) {
-                    known.locals.push(Arc::new(local));
+                    known.locals.push(local);
                 }
             }
         }
@@ -1862,10 +1869,10 @@ fn declared_names(subroutine: &Subroutine) -> HashSet<&str> {
 /// of the other scope that its own count gave the same name: it is named
 /// after the scope and the subroutine instead.
 fn handed_over(
-    subroutine: &Subroutine,
+    subroutine: &Arc<Subroutine>,
     locals: &LocalIndex<'_>,
     scope: Option<&str>,
-) -> (Subroutine, Vec<LocalVariable>) {
+) -> (Arc<Subroutine>, Vec<Arc<LocalVariable>>) {
     let declared = declared_names(subroutine);
     let mut declarations = HashMap::default();
     for local in locals.named(&declared) {
@@ -1877,11 +1884,11 @@ fn handed_over(
 /// [`handed_over`] with the variables it declares, `declared`, and the
 /// variables of the scope among them, `declarations`.
 fn rename_handed_over(
-    subroutine: &Subroutine,
+    subroutine: &Arc<Subroutine>,
     declared: &HashSet<&str>,
-    declarations: &HashMap<&str, &LocalVariable>,
+    declarations: &HashMap<&str, &Arc<LocalVariable>>,
     scope: Option<&str>,
-) -> (Subroutine, Vec<LocalVariable>) {
+) -> (Arc<Subroutine>, Vec<Arc<LocalVariable>>) {
     let mut names = HashMap::default();
     for name in declared {
         let local = declarations.get(name);
@@ -1889,7 +1896,10 @@ fn rename_handed_over(
         // hands over as one of its variables, by its name (IEEE 1800-2023
         // 6.21).
         if local.is_some_and(|local| local.owned)
-            || subroutine.persistent_locals.contains(&name.to_string())
+            || subroutine
+                .persistent_locals
+                .iter()
+                .any(|local| local == *name)
         {
             continue;
         }
@@ -1897,16 +1907,29 @@ fn rename_handed_over(
         let key = fxhash::hash64(&(scope, subroutine.name.as_str(), *name));
         names.insert(name.to_string(), format!("{source}%{key:016x}@0"));
     }
+    // Most methods already own their local names. Specializations may
+    // share those declarations and the entire body, including any nested
+    // expressions. A counted name still needs the full scope rewrite.
     let rename = scope::Renamer { names: &names };
     let locals = declarations
         .values()
-        .map(|local| LocalVariable {
-            name: rename.name(&local.name),
-            owned: true,
-            ..(*local).clone()
+        .map(|&local| {
+            if local.owned {
+                return Arc::clone(local);
+            }
+            Arc::new(LocalVariable {
+                name: rename.name(&local.name),
+                owned: true,
+                ..(**local).clone()
+            })
         })
         .collect();
-    (rename.subroutine(subroutine.clone()), locals)
+    let subroutine = if names.is_empty() {
+        Arc::clone(subroutine)
+    } else {
+        Arc::new(rename.subroutine((**subroutine).clone()))
+    };
+    (subroutine, locals)
 }
 
 pub(in crate::ast) fn is_foreign(
@@ -2070,10 +2093,20 @@ mod tests {
             local(this, "this", true),
             local("w@9", "w", false),
         ];
+        let subroutine = Arc::new(subroutine);
         let (handed, locals) = handed_over(
             &subroutine,
             &LocalIndex::new(&locals.map(Arc::new)),
             Some("$unit"),
+        );
+        assert!(!Arc::ptr_eq(&handed, &subroutine));
+        let (again, shared) = handed_over(&handed, &LocalIndex::new(&locals), Some("other"));
+        assert!(Arc::ptr_eq(&handed, &again));
+        assert_eq!(shared.len(), locals.len());
+        assert!(
+            shared
+                .iter()
+                .all(|v| locals.iter().any(|l| Arc::ptr_eq(v, l)))
         );
         let declared = |index: usize| match &handed.body[index] {
             StmtBase::Local { name, .. } => name.clone(),

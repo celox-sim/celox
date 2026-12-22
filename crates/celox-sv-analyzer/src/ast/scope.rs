@@ -664,6 +664,23 @@ impl ScopeSymbols {
     /// These symbols with every name in `names` replaced, in keys and in the
     /// bodies and values that refer to them.
     pub fn renamed(&self, names: &HashMap<String, String>) -> ScopeSymbols {
+        self.renamed_with(names, self.subroutines.clone(), self.locals.clone())
+    }
+
+    /// Qualifying a package consumes the unqualified symbols. A method
+    /// that belongs only to that scope can give its body to the renamer.
+    pub fn into_renamed(mut self, names: &HashMap<String, String>) -> ScopeSymbols {
+        let subroutines = std::mem::take(&mut self.subroutines);
+        let locals = std::mem::take(&mut self.locals);
+        self.renamed_with(names, subroutines, locals)
+    }
+
+    fn renamed_with(
+        &self,
+        names: &HashMap<String, String>,
+        subroutines: Vec<Arc<Subroutine>>,
+        locals: Vec<Arc<LocalVariable>>,
+    ) -> ScopeSymbols {
         let rename = Renamer { names };
         let key = |name: &String| rename.name(name);
         let const_env = self
@@ -814,19 +831,17 @@ impl ScopeSymbols {
                     .map(|(name, directions)| (key(name), directions.clone()))
                     .collect(),
             ),
-            subroutines: self
-                .subroutines
-                .iter()
-                .map(|subroutine| Arc::new(rename.subroutine((**subroutine).clone())))
+            subroutines: subroutines
+                .into_iter()
+                .map(|subroutine| Arc::new(rename.subroutine(Arc::unwrap_or_clone(subroutine))))
                 .collect(),
-            locals: self
-                .locals
-                .iter()
-                .map(|local| {
-                    Arc::new(LocalVariable {
-                        name: rename.name(&local.name),
-                        ..(**local).clone()
-                    })
+            locals: locals
+                .into_iter()
+                .map(|mut local| {
+                    if let Some(name) = names.get(&local.name) {
+                        Arc::make_mut(&mut local).name.clone_from(name);
+                    }
+                    local
                 })
                 .collect(),
             dpi_imports: self

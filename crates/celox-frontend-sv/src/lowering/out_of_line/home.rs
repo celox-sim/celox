@@ -172,11 +172,13 @@ impl Home {
             .iter()
             .map(|(id, package, name)| (*id, (package.clone(), name.clone())))
             .collect();
-        let scope = scope_uses(functions, &sim_module.runtime_event_sites);
+        // The graph keeps its original indices. Only the retained local
+        // bodies now live in the module, ordered by their new indices.
+        let attached = |position: usize| sim_module.functions.get(kept[position]? as usize);
+        let scope = scope_uses(functions, sim_module, kept);
         let mut exported = HashMap::default();
         for (position, function) in functions.functions.iter().enumerate() {
-            let (Some(index), Some(_)) = (kept.get(position).copied().flatten(), &function.unit)
-            else {
+            let Some(index) = kept[position] else {
                 continue;
             };
             if function.import.is_some() {
@@ -209,7 +211,8 @@ impl Home {
                 .zip(&formals)
                 .all(|(param, slot)| param.direction.is_reference() || slot.is_some())
                 && (subroutine.return_var.is_none() || result.is_some());
-            let Some((_, writes)) = functions.transitive(position) else {
+            let Some((_, writes)) = functions.transitive_if(position, |i| attached(i).is_some())
+            else {
                 continue;
             };
             let mut writes: Vec<(String, String)> = writes
@@ -378,22 +381,23 @@ impl HomeLink {
 /// reaches it only for a class that the root knows no more than the module
 /// does (see [`dispatch_covers`]), whose report differs between the two
 /// modules either way.
-fn scope_uses(functions: &OutOfLine, sites: &[RuntimeEventSite]) -> Vec<ScopeUse> {
+fn scope_uses(functions: &OutOfLine, module: &SimModule, kept: &[Option<u32>]) -> Vec<ScopeUse> {
     let own: Vec<ScopeUse> = functions
         .functions
         .iter()
-        .map(|function| {
+        .enumerate()
+        .map(|(position, _)| {
             let mut used = ScopeUse::None;
-            let instructions = function
-                .unit
-                .iter()
-                .flat_map(|unit| unit.blocks.values())
+            let instructions = kept[position]
+                .and_then(|id| module.functions.get(id as usize))
+                .into_iter()
+                .flat_map(|function| function.unit.blocks.values())
                 .flat_map(|block| &block.instructions);
             for instruction in instructions {
                 let SIRInstruction::RuntimeEvent { site_id, .. } = instruction else {
                     continue;
                 };
-                let site = &sites[*site_id as usize];
+                let site = &module.runtime_event_sites[*site_id as usize];
                 if site.home.is_some() || !site_names_scope(site) || unknown_class_report(site) {
                     continue;
                 }
