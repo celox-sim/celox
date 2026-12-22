@@ -464,7 +464,10 @@ impl Ff<'_, '_> {
         inputs: Vec<(SourceVarId, Result<RegisterId, String>)>,
         copies: &[(SourceVarId, SourceVarId)],
     ) -> Result<Option<String>, sv::AnalyzerError> {
-        let function = self.m.out_of_line().expect("calling out of line").functions[index].clone();
+        // Argument evaluation can lower more units. Keep the callee's
+        // calling convention across that work, never a copy of its code.
+        let function =
+            self.m.out_of_line().expect("calling out of line").functions[index].frame_only();
         let mut args = Vec::new();
         for (id, value) in inputs {
             let value = match value {
@@ -482,7 +485,7 @@ impl Ff<'_, '_> {
                 }
             }
         }
-        let (base, depth) = self.call_frame(index, &subroutine.name, &function)?;
+        let (base, depth) = self.call_frame(index, &subroutine.name)?;
         args.insert(0, (0, base));
         args.insert(1, (1, depth));
         let result = subroutine.return_var.as_ref().and_then(|name| {
@@ -615,7 +618,7 @@ impl Ff<'_, '_> {
                         function: index as u32,
                     });
             }
-            let (base, depth) = self.call_frame(index, &subroutine.name, &function)?;
+            let (base, depth) = self.call_frame(index, &subroutine.name)?;
             let mut args = vec![(0, base), (1, depth)];
             args.extend(self.process_args(&function)?);
             self.emit_call(index, &function, base, args, &outputs);
@@ -730,7 +733,6 @@ impl Ff<'_, '_> {
         &mut self,
         index: usize,
         name: &str,
-        callee: &Function,
     ) -> Result<(RegisterId, RegisterId), sv::AnalyzerError> {
         let word = |b: &mut SIRBuilder<Addr>, value: u64| {
             let register = b.alloc_bit(32, false);
@@ -765,6 +767,7 @@ impl Ff<'_, '_> {
         let one = word(&mut self.b, 1);
         let depth = add(&mut self.b, current_depth, one);
         // A callee still being lowered (a recursive call) has no size yet.
+        let callee = &self.m.out_of_line().expect("calling out of line").functions[index];
         let size = word(&mut self.b, callee.size as u64);
         let frame = self.frame.as_mut().expect("lowering a function unit");
         frame.size_patches.push((own_size, own));
@@ -776,12 +779,12 @@ impl Ff<'_, '_> {
         let overflow = self.b.alloc_bit(1, false);
         self.b
             .emit(SIRInstruction::Binary(overflow, limit, BinaryOp::LtU, end));
-        self.raise_if(overflow, format!("stack overflow in a call of `{name}`"));
+        self.fail_if(overflow, format!("stack overflow in a call of `{name}`"));
         let limit = word(&mut self.b, celox_sir::MAX_CALL_DEPTH as u64);
         let deep = self.b.alloc_bit(1, false);
         self.b
             .emit(SIRInstruction::Binary(deep, limit, BinaryOp::LtU, depth));
-        self.raise_if(
+        self.fail_if(
             deep,
             format!(
                 "call depth exceeds {} in a call of `{name}`",
@@ -789,21 +792,5 @@ impl Ff<'_, '_> {
             ),
         );
         Ok((base, depth))
-    }
-
-    /// End the run with a runtime error reporting `message` when `condition`
-    /// holds, and continue in a new block otherwise.
-    pub(super) fn raise_if(&mut self, condition: RegisterId, message: String) {
-        let error = self.b.new_block();
-        let next = self.b.new_block();
-        self.b.seal_block(SIRTerminator::Branch {
-            cond: condition,
-            true_block: (error, Vec::new()),
-            false_block: (next, Vec::new()),
-        });
-        self.b.switch_to_block(error);
-        let code = self.m.runtime_error(message);
-        self.b.seal_block(SIRTerminator::Error(code));
-        self.b.switch_to_block(next);
     }
 }

@@ -543,7 +543,12 @@ impl Ff<'_, '_> {
         {
             return Err(unsupported("process state in a function unit"));
         }
-        let unit = seal_drained_from(std::mem::take(&mut self.b), entry);
+        let mut unit = seal_drained_from(std::mem::take(&mut self.b), entry);
+        // A class library holds all of its sealed bodies through
+        // relocation. No more instructions are appended here.
+        for block in unit.blocks.values_mut() {
+            block.instructions.shrink_to_fit();
+        }
         let frame = self.frame.take().expect("lowering a function unit");
         let (staging, calls) = frame
             .resume
@@ -576,7 +581,19 @@ impl Ff<'_, '_> {
     ) -> Result<(), Reason> {
         let end = self.m.next_id;
         let functions = self.m.out_of_line().expect("lowering out of line");
-        let mut slots = functions.functions[index].slots.clone();
+        let function = &functions.functions[index];
+        let mut slots = function.slots.clone();
+        // Callers in later lowering phases still name these synthetic
+        // formals by variable ID. Reserve them across ProcModule lifetimes,
+        // just like declared parameters.
+        let formals: HashSet<_> = function
+            .places
+            .iter()
+            .flatten()
+            .copied()
+            .chain(function.omitted.as_ref().map(|(slot, _)| *slot))
+            .map(|slot| slots[slot].id)
+            .collect();
         let mut accessed = Vec::new();
         let mut callee_state = HashSet::default();
         for block in unit.blocks.values() {
@@ -721,6 +738,14 @@ impl Ff<'_, '_> {
         if size > celox_sir::STACK_SIZE {
             return Err(other("frame larger than the stack"));
         }
+        // Slot IDs remain available for matching arguments and suspended
+        // calls. The body now uses the frame addresses for all of them.
+        self.m.release_frame_temps(start, |id| {
+            frame.contains_key(&id)
+                && !formals.contains(&id)
+                && !staging.contains(&id)
+                && !callee_state.contains(&id)
+        });
         let functions = self.m.out_of_line().expect("lowering out of line");
         let function = &mut functions.functions[index];
         function.slots = slots;
