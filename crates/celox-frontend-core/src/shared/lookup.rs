@@ -187,25 +187,25 @@ impl FrontendLookup {
     }
 
     pub fn get_path(&self, address: &SourceAddr) -> String {
-        let instance_path = self
+        let module_id = self.instance_module[&address.instance_id];
+        let variable = self.module_variables[&module_id].get(&address.var_id);
+        self.variable_path(
+            address.instance_id,
+            variable.map(|info| info.path.as_slice()),
+        )
+    }
+
+    /// Format a source path even before the scheduler has built the variable index.
+    pub(crate) fn variable_path(&self, id: InstanceId, variable_path: Option<&[String]>) -> String {
+        let mut instance = self
             .instance_ids
             .iter()
-            .find(|(_, id)| **id == address.instance_id)
-            .map(|(path, _)| path);
-        let module_id = self.instance_module.get(&address.instance_id).unwrap();
-        let module_vars = self.module_variables.get(module_id).unwrap();
-        let variable_path = module_vars
-            .values()
-            .find(|info| info.id == address.var_id)
-            .map(|info| &info.path);
-
-        let mut instance = Vec::new();
-        if let Some(instance_path) = instance_path {
-            instance.extend(self.instance_path_segments(instance_path));
-        }
+            .find(|(_, instance)| **instance == id)
+            .map(|(path, _)| self.instance_path_segments(path))
+            .unwrap_or_default();
         let variable = variable_path.map(|path| path.join(".")).unwrap_or_default();
         // The instance of package `p` is named `p::`.
-        if self.package_instances.contains(&address.instance_id) {
+        if self.package_instances.contains(&id) {
             return format!("{}{variable}", instance.join("."));
         }
         instance.extend((!variable.is_empty()).then_some(variable));

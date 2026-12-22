@@ -208,7 +208,7 @@ pub(super) fn expand_design(
 /// place its timing metadata. Returns the symbolic combinational logic, the
 /// units, and the flip-flop parts and split commits some schedules use.
 pub(super) fn relocate_design(
-    design: &Design,
+    design: &mut Design,
     parallel: &ParallelScheduleOptions,
     four_state: bool,
     flatten_timing: bool,
@@ -318,7 +318,6 @@ pub(super) fn release_module_units(modules: &mut HashMap<ModuleId, SimModule>) {
         module.event_bodies.clear();
         module.split_commit_ff_blocks = Default::default();
         module.parallel_ff_parts = Default::default();
-        module.functions = Default::default();
         for process in &mut module.processes {
             process.kernel.blocks = Default::default();
             process.kernel.register_map = Default::default();

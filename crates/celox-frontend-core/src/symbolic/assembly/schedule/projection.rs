@@ -24,13 +24,11 @@ pub(super) fn project_design(
     occurrence_probes: Vec<(VarAtomBase<AbsoluteAddr>, AbsoluteAddr)>,
     persistent_comb_state: HashSet<AbsoluteAddr>,
     inlined_nets: Vec<AbsoluteAddr>,
-    mod_vars: HashMap<ModuleId, HashMap<SourceVarId, VariableInfo>>,
-    mod_path_idx: HashMap<ModuleId, HashMap<Vec<String>, Option<SourceVarId>>>,
     four_state: bool,
     compile_workers: usize,
 ) -> Result<ScheduledRtlOutput, ParserError> {
     let Design {
-        modules,
+        mut modules,
         module_names,
         hidden_root,
         time_precision,
@@ -45,6 +43,15 @@ pub(super) fn project_design(
         clock_domains,
         ..
     } = design;
+    // Transfer each module's metadata to the lookup before allocating
+    // the state tables. No source module is read past this boundary.
+    let mut memory_file_bases: Vec<_> = modules
+        .values_mut()
+        .flat_map(|module| std::mem::take(&mut module.memory_file_bases))
+        .collect();
+    memory_file_bases.sort_by(|a, b| (a.key, &a.path).cmp(&(b.key, &b.path)));
+    memory_file_bases.dedup();
+    let (mod_vars, mod_path_idx) = module_variables(modules);
     let Units {
         updates,
         processes,
@@ -84,9 +91,6 @@ pub(super) fn project_design(
         processes: process_kernels,
         functions,
     };
-    // Calls carry their callees' effects from the start (see
-    // `SirProgram::calls_summarized`).
-    source_sir.summarize_calls();
     let (source_to_state, frame_slots) = state_addresses(&state_objects, &bindings, &source_sir)?;
     let project = |source: AbsoluteAddr| source_to_state[&source];
     let project_regioned_state = |source: RegionedAbsoluteAddr| RegionedStateAddr {
@@ -119,6 +123,10 @@ pub(super) fn project_design(
     .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
     let Ok(functions) = functions;
     sir.functions = functions;
+    // Build summaries in the final address space. Projecting them with
+    // every call would copy the callee's transitive effects once per
+    // site, breaking the sharing established by summarize_calls.
+    sir.summarize_calls();
     if !four_state {
         celox_sir::two_state::canonicalize_program(&mut sir);
     }
@@ -159,7 +167,17 @@ pub(super) fn project_design(
         .into_iter()
         .map(|slots| slots.map(project))
         .collect();
-    let watches = event_watches(&counted, time_precision, &state_objects, &events, project);
+    let design = ElaboratedDesign {
+        evcd_ports: HashMap::default(),
+        time_precision,
+        instance_time_scales,
+        state_objects,
+        events,
+        initial_state,
+        hidden_root,
+        memory_file_bases,
+    };
+    let watches = event_watches(&counted, &design, project);
     let wait_sites: Vec<WaitSite<StateAddr>> =
         wait_sites.iter().map(|site| site.map(project)).collect();
     let nba_sites: Vec<NbaSite<StateAddr>> =
@@ -241,24 +259,7 @@ pub(super) fn project_design(
     let inlined_nets = inlined_nets.into_iter().map(project).collect();
     let scheduled = ScheduledRtl {
         sir,
-        design: ElaboratedDesign {
-            evcd_ports: HashMap::default(),
-            time_precision,
-            instance_time_scales,
-            state_objects,
-            events,
-            initial_state,
-            hidden_root,
-            memory_file_bases: {
-                let mut bases: Vec<_> = modules
-                    .values()
-                    .flat_map(|module| module.memory_file_bases.iter().cloned())
-                    .collect();
-                bases.sort_by(|a, b| (a.key, &a.path).cmp(&(b.key, &b.path)));
-                bases.dedup();
-                bases
-            },
-        },
+        design,
         frontend_lookup: FrontendLookup {
             instance_ids: expanded,
             instance_module: instance_modules,
@@ -548,22 +549,14 @@ fn rtl_writes(
 /// occurrences trigger.
 fn event_watches(
     counted: &BTreeMap<AbsoluteAddr, EventWatch<AbsoluteAddr>>,
-    time_precision: celox_design::TimePrecision,
-    state_objects: &HashMap<StateAddr, VariableMetadata>,
-    events: &EventTopology<StateAddr>,
+    design: &ElaboratedDesign<StateAddr>,
     project: impl Fn(AbsoluteAddr) -> StateAddr + Copy,
 ) -> Vec<EventWatch<StateAddr>> {
-    let event_kinds = ElaboratedDesign {
-        evcd_ports: HashMap::default(),
-        time_precision,
-        instance_time_scales: HashMap::default(),
-        state_objects: state_objects.clone(),
-        events: events.clone(),
-        initial_state: Vec::new(),
-        hidden_root: false,
-        memory_file_bases: Vec::new(),
+    if counted.is_empty() {
+        return Vec::new();
     }
-    .event_kinds();
+    let events = &design.events;
+    let event_kinds = design.event_kinds();
     counted
         .values()
         .map(|slots| {
@@ -575,7 +568,7 @@ fn event_watches(
                 .map(|&kind| (canonical, CounterKind::for_domain(kind)))
                 .into_iter()
                 .collect();
-            let object = &state_objects[&signal];
+            let object = &design.state_objects[&signal];
             EventWatch {
                 width: object.width,
                 four_state: object.is_4state,

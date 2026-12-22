@@ -815,9 +815,9 @@ impl<EventAddr, StateAddr: Ord + Clone + std::hash::Hash> crate::SirProgram<Even
                 }
             }
         }
-        let effects = self.call_effects();
+        let effects = self.shared_call_effects();
         for (function, (unit, current)) in self.functions.iter().zip(&effects).enumerate() {
-            if *unit.effects != *current {
+            if unit.effects != *current {
                 return Err(SirVerifyError::function(
                     "CALL.EFFECTS_CURRENT",
                     format!("the effects of fn{function} are not its current ones"),
@@ -916,7 +916,7 @@ impl<EventAddr, StateAddr: Ord + Clone + std::hash::Hash> crate::SirProgram<Even
                             format!("{function} is not a function of the program"),
                         ));
                     };
-                    if **call_effects != effects[function.0 as usize] {
+                    if *call_effects != effects[function.0 as usize] {
                         return Err(error(
                             "CALL.EFFECTS_CURRENT",
                             format!("the call's effects are not those of {function}"),

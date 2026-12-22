@@ -523,7 +523,7 @@ pub(super) fn plan_settle_flags(
 /// design.
 pub(super) fn scheduler_error(
     error: SchedulerError<AbsoluteAddr>,
-    design: &Design,
+    design: Design,
     global_arena: &SLTNodeArena<AbsoluteAddr>,
 ) -> Result<ParserError, ParserError> {
     let Design {
@@ -531,28 +531,28 @@ pub(super) fn scheduler_error(
         expanded,
         instance_modules,
         indexed_instances,
-        module_names,
         package_instances,
         ..
     } = design;
 
-    let (err_vars, err_path_idx) = module_variables(modules);
+    // A level-sensitive loop can lead to another schedule. Resolve only
+    // the names the diagnostic actually uses on this attempt.
     let frontend_lookup = FrontendLookup {
-        instance_ids: expanded.clone(),
-        instance_module: instance_modules.clone(),
-        indexed_instances: indexed_instances.clone(),
-        module_variables: err_vars,
-        module_var_path_index: err_path_idx,
-        module_names: module_names.clone(),
-        source_to_state: HashMap::default(),
-        state_to_source: HashMap::default(),
-        event_aliases: HashMap::default(),
+        instance_ids: expanded,
+        indexed_instances,
         package_instances: package_instances.values().copied().collect(),
+        ..Default::default()
     };
-    let source_locations = scheduler_source_locations(&error, modules, instance_modules);
+    let source_locations = scheduler_source_locations(&error, &modules, &instance_modules);
     let mut target_arena = SLTNodeArena::new();
     let error = error.map_addr(global_arena, &mut target_arena, &|addr| {
-        frontend_lookup.get_path(addr)
+        let module = &modules[&instance_modules[&addr.instance_id]];
+        let path = module
+            .variables
+            .get(&addr.var_id)
+            .filter(|v| owns_variable(module, addr.var_id, v.kind))
+            .map(|v| v.path.as_slice());
+        frontend_lookup.variable_path(addr.instance_id, path)
     })?;
     Ok(if source_locations.is_empty() {
         ParserError::Scheduler(error)
