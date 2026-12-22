@@ -452,7 +452,7 @@ Local validation uses the behavior-based matrix above.
 
 | Cadence | Coverage |
 | --- | --- |
-| On a candidate push to `release` | Full CI on the fixed candidate SHA, followed by stable tag/GitHub Release creation and package dispatch only after success. Stable publishers verify this successful branch run, including manual retries and recovery tags. |
+| On a candidate push to `release` | Full CI and five CLI builds on the fixed candidate SHA. Promotion verifies all draft assets before publishing the immutable release and dispatching npm and Rust packages. Stable publishers verify this successful branch run, including manual retries and recovery tags. |
 | Daily at 01:17 UTC (10:17 JST) | Full `ci.yml` on the default branch, with every change-classifier output enabled. Includes native/WASI NAPI, JS/browser tests, ARM64, script tests, and all ordinary Celox workspace tests. |
 | Daily from `nightly.yml` at 02:43 UTC (11:43 JST) | Dispatch the same full CI on `develop`, with detection of its Veryl dependency lane. Queue nightly packages. External simulator comparisons and Heliodor are not dispatched on `develop`. |
 | Daily at 01:47 UTC (10:47 JST) | `bench.yml` measures Rust, Verilator, and TypeScript on one host and publishes master history. Manual dispatch supports branch measurements. |
@@ -488,9 +488,12 @@ push starts `release-candidate.yml` on that branch, independently of the master
 queue. The branch is a sequence of master release candidates, not a development
 branch. A normal master merge never advances it.
 
-The candidate workflow passes its fixed SHA to full CI. All checkouts use that
-SHA, and all required jobs must succeed. Only then may the promotion job create
-the stable tag and GitHub Release, followed by package publication dispatches.
+The candidate workflow passes its fixed SHA to full CI and the CLI build
+matrix. All checkouts use that SHA, and all required jobs must succeed. Only
+then may promotion stage the five CLI archives and their checksum manifest in
+a draft. It verifies every uploaded asset before publishing the immutable
+GitHub Release and dispatching package publication. See the
+[CLI recovery procedure](.github/RELEASING.md#cli-binaries) for interrupted uploads.
 Promotion rejects superseded candidates, candidates that are not merged release
 PRs, and tags pointing at a different SHA. Retrying an existing release is
 allowed only for the same qualified SHA. Release notes come from GitHub's

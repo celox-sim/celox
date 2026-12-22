@@ -52,12 +52,31 @@ jobs:
       validation_ref: ${{ needs.candidate.outputs.sha }}
     secrets: inherit
 
+  build-cli:
+    name: Build candidate CLI
+    needs: candidate
+    if: inputs.validation_only != true
+    uses: ./.github/workflows/publish-cli.yml
+    with:
+      source_sha: ${{ needs.candidate.outputs.sha }}
+
   publish:
     name: Promote qualified candidate
-    if: inputs.validation_only != true
-    needs: [candidate, qualify]
+    needs: [candidate, qualify, build-cli]
+    if: inputs.validation_only != true && needs.qualify.result == 'success' && needs.build-cli.result == 'success'
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.candidate.outputs.sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: cli-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/cli
+
       - name: Create release app token
         id: release-token
         uses: actions/create-github-app-token@v3
@@ -70,14 +89,10 @@ jobs:
           permission-contents: write
           permission-workflows: write
 
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.candidate.outputs.sha }}
-          fetch-depth: 0
-
       - name: Publish the qualified candidate
         env:
           GH_TOKEN: ${{ steps.release-token.outputs.token }}
           CANDIDATE_SHA: ${{ needs.candidate.outputs.sha }}
           RELEASE_TAG: ${{ needs.candidate.outputs.tag }}
+          CLI_DIR: ${{ runner.temp }}/cli
         run: node scripts/promote-release-candidate.mjs

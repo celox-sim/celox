@@ -1,46 +1,142 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
 import test from "node:test";
+import { cliArchives } from "./cli-release-assets.mjs";
 import { promoteCandidate } from "./promote-release-candidate.mjs";
-const sha = "a".repeat(40), tag = "v0.11.0";
-function fixture(overrides = {}) {
-  const calls = [];
-  return { calls, github: {
-    branchSha: async () => sha,
-    releasePull: async () => ({ number: 7 }),
-    tagSha: async () => null,
-    release: async () => null,
-    createRelease: async (...args) => calls.push(["create", ...args]),
-    dispatchPackages: async (...args) => calls.push(["dispatch", ...args]),
-    markTagged: async (...args) => calls.push(["tagged", ...args]),
-    ...overrides,
-  } };
+
+const sha = "a".repeat(40), tag = "v0.11.0", other = "b".repeat(40);
+const sums = "celox-sha256sums.txt";
+const digest = bytes => "sha256:" + createHash("sha256").update(bytes).digest("hex");
+function asset(path) {
+  const data = readFileSync(path);
+  return { name: basename(path), state: "uploaded", size: data.length, digest: digest(data) };
 }
-test("promotion creates the tag/release at the qualified SHA before dispatch", async () => {
-  const f = fixture(); await promoteCandidate({ ...f, sha, tag });
-  assert.deepEqual(f.calls, [["create", tag, sha], ["dispatch", tag], ["tagged", 7]]);
+
+function fixture(t) {
+  const cliDir = mkdtempSync(join(tmpdir(), "celox-release-"));
+  t.after(() => rmSync(cliDir, { recursive: true, force: true }));
+  for (const name of cliArchives) writeFileSync(join(cliDir, name), "contents of " + name);
+  const calls = [];
+  const draft = { id: 1, draft: true, prerelease: false, tag_name: tag, target_commitish: sha, assets: [] };
+  const github = {
+    branchSha: () => sha,
+    releasePull: () => ({ number: 7 }),
+    tagSha: () => draft.draft ? null : sha,
+    release: () => null,
+    createDraft: (tag, sha) => { calls.push(["draft", tag, sha]); return draft; },
+    upload: (tag, paths) => {
+      calls.push(["upload", tag, paths.map(path => basename(path))]);
+      draft.assets.push(...paths.map(asset));
+    },
+    getRelease: id => { calls.push(["get", id]); return draft; },
+    publish: id => { calls.push(["publish", id]); draft.draft = false; return draft; },
+    dispatchPackages: tag => calls.push(["dispatch", tag]),
+    markTagged: number => calls.push(["tagged", number]),
+  };
+  return { calls, github, draft, cliDir, promote: () => promoteCandidate({ github, cliDir, sha, tag }) };
+}
+
+test("promotion verifies the archives and checksums on a draft before publishing and dispatching", async t => {
+  const f = fixture(t);
+  await f.promote();
+  assert.deepEqual(f.calls, [
+    ["draft", tag, sha], ["upload", tag, [...cliArchives, sums]], ["get", 1],
+    ["publish", 1], ["dispatch", tag], ["tagged", 7],
+  ]);
+  const lines = cliArchives.map(name => digest("contents of " + name).slice(7) + "  " + name + "\n");
+  assert.equal(readFileSync(join(f.cliDir, sums), "utf8"), lines.join(""));
 });
-test("superseded, unrelated and conflicting candidates cannot publish", async () => {
+
+test("an interrupted draft resumes with only missing files", async t => {
+  const f = fixture(t);
+  f.github.release = () => f.draft;
+  f.draft.assets.push(asset(join(f.cliDir, cliArchives[0])));
+  await f.promote();
+  assert.deepEqual(f.calls[0], ["upload", tag, [...cliArchives.slice(1), sums]]);
+  assert.equal(f.calls.at(-1)[0], "tagged");
+});
+
+test("published retries verify the original manifest without touching public assets", async t => {
+  const f = fixture(t);
+  await f.promote();
+  f.github.release = () => f.draft;
+  f.calls.length = 0;
+  rmSync(f.cliDir, { recursive: true });
+  await f.promote();
+  assert.deepEqual(f.calls, [["dispatch", tag], ["tagged", 7]]);
+  f.calls.length = 0;
+  f.draft.assets[0].digest = digest("different bytes");
+  await assert.rejects(f.promote(), /checksum manifest/);
+  f.draft.assets.pop();
+  await assert.rejects(f.promote(), /Incomplete/);
+  assert.deepEqual(f.calls, []);
+});
+
+test("superseded, unrelated and conflicting candidates cannot publish", async t => {
   for (const overrides of [
-    { branchSha: () => "b".repeat(40) }, { releasePull: () => null },
-    { tagSha: () => "b".repeat(40) },
-    { tagSha: () => sha, release: () => ({ draft: true }) },
-    { tagSha: () => sha, release: () => ({ prerelease: true }) },
+    { branchSha: () => other }, { releasePull: () => null }, { tagSha: () => other },
+    { release: () => ({ draft: true, target_commitish: other, tag_name: tag }) },
+    { tagSha: () => sha, release: () => ({ draft: false, prerelease: true }) },
     { branchSha: () => { throw new Error("API failure"); } },
+    { createDraft: () => { throw new Error("creation failed"); } },
   ]) {
-    const f = fixture(overrides);
-    await assert.rejects(promoteCandidate({ ...f, sha, tag })); assert.deepEqual(f.calls, []);
+    const f = fixture(t);
+    Object.assign(f.github, overrides);
+    await assert.rejects(f.promote());
+    assert.deepEqual(f.calls, []);
   }
 });
-test("an exact existing release can resume package dispatch", async () => {
-  const f = fixture({ tagSha: () => sha, release: () => ({ draft: false, prerelease: false }) });
-  await promoteCandidate({ ...f, sha, tag });
-  assert.deepEqual(f.calls, [["dispatch", tag], ["tagged", 7]]);
+
+test("a partial matrix, empty or extra file cannot create even a draft", async t => {
+  for (const damage of [path => rmSync(path), path => writeFileSync(path, ""), path => writeFileSync(path + ".extra", "x")]) {
+    const f = fixture(t);
+    damage(join(f.cliDir, cliArchives[0]));
+    await assert.rejects(f.promote(), /CLI archive/);
+    assert.deepEqual(f.calls, []);
+  }
 });
-test("release creation failure cannot dispatch packages", async () => {
-  const f = fixture({ createRelease: () => { throw new Error("creation failed"); } });
-  await assert.rejects(promoteCandidate({ ...f, sha, tag })); assert.deepEqual(f.calls, []);
+
+test("draft conflicts and interrupted uploads never publish, overwrite or dispatch", async t => {
+  for (const change of [{ size: 0 }, { digest: digest("bad") }, { state: "starter" }, { name: "unknown" }]) {
+    const f = fixture(t);
+    f.github.release = () => f.draft;
+    f.draft.assets.push({ ...asset(join(f.cliDir, cliArchives[0])), ...change });
+    await assert.rejects(f.promote(), /asset/);
+    assert.deepEqual(f.calls, []);
+  }
+  for (const stop of [
+    () => { throw new Error("network failure"); },
+    f => { f.draft.assets.pop(); },
+    f => { f.draft.assets[0].digest = digest("corrupt"); },
+    f => { f.draft.assets.push(f.draft.assets[0]); },
+    f => { f.draft.target_commitish = other; },
+    f => { f.github.tagSha = () => other; },
+    f => { f.github.branchSha = () => other; },
+    f => { f.github.publish = () => { throw new Error("publish failed"); }; },
+  ]) {
+    const f = fixture(t);
+    f.github.getRelease = () => { stop(f); return f.draft; };
+    await assert.rejects(f.promote());
+    assert.equal(f.draft.draft, true);
+    assert.deepEqual(f.calls.filter(([name]) => ["publish", "dispatch", "tagged"].includes(name)), []);
+  }
 });
+
+test("dispatch requires the final tag and public release even after a successful upload", async t => {
+  for (const bad of [{ draft: true }, { tag_name: tag + "-other" }, { prerelease: true }, { assets: [] }, {}]) {
+    const f = fixture(t);
+    f.github.publish = () => {
+      if (Object.keys(bad).length) f.github.tagSha = () => sha;
+      return { ...f.draft, draft: false, ...bad };
+    };
+    await assert.rejects(f.promote());
+    assert.ok(!f.calls.some(([name]) => name === "dispatch"));
+  }
+});
+
 test("only release branch qualification can create the public release", () => {
   const master = readFileSync(new URL("../.github/workflows/release.yml", import.meta.url), "utf8");
   const stage = readFileSync(new URL("../.github/workflows/stage-release-candidate.yml", import.meta.url), "utf8");
@@ -52,7 +148,7 @@ test("only release branch qualification can create the public release", () => {
   assert.match(rc, /branches: \[release\]/);
   assert.match(rc, /if: github.ref == 'refs\/heads\/release'/);
   assert.match(rc, /validation_ref: \$\{\{ needs.candidate.outputs.sha \}\}/);
-  assert.match(rc, /needs: \[candidate, qualify\]/);
+  assert.match(rc, /needs: \[candidate, qualify, build-cli\]/);
   assert.doesNotMatch(rc, /continue-on-error/);
 });
 
