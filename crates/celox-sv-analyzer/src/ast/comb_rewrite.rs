@@ -72,7 +72,10 @@ pub(super) fn expr_static_width(
                     | BinaryOp::Ge
             ) {
                 Some(1)
-            } else if matches!(op, BinaryOp::Shl | BinaryOp::Shr | BinaryOp::Sar) {
+            } else if matches!(
+                op,
+                BinaryOp::Shl | BinaryOp::Shr | BinaryOp::Sar | BinaryOp::Pow
+            ) {
                 expr_static_width(tree, left, packed_dimensions)
             } else {
                 Some(

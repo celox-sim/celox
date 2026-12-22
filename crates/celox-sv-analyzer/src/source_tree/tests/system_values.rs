@@ -42,7 +42,21 @@ fn native_numeric_system_actuals_drive_runtime_expression_operands() {
         let argument = match value {
             Expr::Resize { expr, signed, .. } => {
                 assert_eq!(*signed, name == "$signed");
-                expr.as_ref()
+                if *signed {
+                    // The subtraction has an unsigned operand. Its evaluation
+                    // must keep that type under the signed result.
+                    let Expr::Resize {
+                        expr,
+                        signed: false,
+                        width: 32,
+                    } = expr.as_ref()
+                    else {
+                        panic!("missing unsigned operand context: {value:?}");
+                    };
+                    expr.as_ref()
+                } else {
+                    expr.as_ref()
+                }
             }
             Expr::Call {
                 callee: crate::ast::Callee::System(function),

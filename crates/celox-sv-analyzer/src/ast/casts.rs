@@ -54,7 +54,7 @@ pub(super) fn runtime_cast_target_expr(
     packed_dimensions: &PackedDimensions,
 ) -> Converted<Expr> {
     let const_env = &packed_dimensions.const_env;
-    let (target, numeric_size, two_state) = match target {
+    let (mut target, numeric_size, two_state) = match target {
         RuntimeCastTarget::String => {
             return Ok(expression_binding::string_operand(expr, packed_dimensions));
         }
@@ -87,20 +87,7 @@ pub(super) fn runtime_cast_target_expr(
             let width = expr_static_width(tree, &expr, packed_dimensions).ok_or_else(|| {
                 unsupported("signedness cast of an operand without a static width")
             })?;
-            let operand_signed =
-                dimensions::expression_signedness(&expr, packed_dimensions, const_env)
-                    .ok_or_else(|| unsupported("cast of an operand whose signedness is unknown"))?;
-            return Ok(Expr::Resize {
-                // Signing changes the result type after evaluating the operand
-                // in its own type; it must not change a division's operator.
-                expr: Box::new(Expr::Resize {
-                    expr: Box::new(expr),
-                    width,
-                    signed: operand_signed,
-                }),
-                width,
-                signed,
-            });
+            (ExprType { width, signed }, false, false)
         }
         RuntimeCastTarget::Integral {
             target,
@@ -118,19 +105,30 @@ pub(super) fn runtime_cast_target_expr(
     } else {
         expr
     };
+    if numeric_size {
+        target.signed = operand_signed;
+    }
+    Ok(integral_cast(expr, operand_signed, target))
+}
+
+/// Evaluate at the target width with the operand's signedness before changing
+/// the result type. For signing casts and `$signed`/`$unsigned` this is the
+/// operand's own width (IEEE 1800-2023 6.24.1, 20.5). Passing the result sign
+/// down to the operand would change operations such as `>>>` and `/`.
+pub(super) fn integral_cast(expr: Expr, operand_signed: bool, target: ExprType) -> Expr {
     let resized = Expr::Resize {
         expr: Box::new(expr),
         width: target.width,
         signed: operand_signed,
     };
-    if numeric_size || target.signed == operand_signed {
-        Ok(resized)
+    if target.signed == operand_signed {
+        resized
     } else {
-        Ok(Expr::Resize {
+        Expr::Resize {
             expr: Box::new(resized),
             width: target.width,
             signed: target.signed,
-        })
+        }
     }
 }
 

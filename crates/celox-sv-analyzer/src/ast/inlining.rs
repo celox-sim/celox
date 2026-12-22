@@ -60,7 +60,10 @@ pub(super) fn expr_signedness_with_return_types(
                     | BinaryOp::Ge
             ) {
                 Some(false)
-            } else if matches!(op, BinaryOp::Shl | BinaryOp::Shr | BinaryOp::Sar) {
+            } else if matches!(
+                op,
+                BinaryOp::Shl | BinaryOp::Shr | BinaryOp::Sar | BinaryOp::Pow
+            ) {
                 expr_signedness_with_return_types(
                     left,
                     identifiers,
