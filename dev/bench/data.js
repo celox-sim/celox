@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797981509875,
+  "lastUpdate": 1797981781503,
   "repoUrl": "https://github.com/celox-sim/celox",
   "entries": {
     "Rust Benchmarks": [
@@ -494183,6 +494183,32 @@ window.BENCHMARK_DATA = {
             "name": "heliodor-veryl-tiered-x86_64/heliodor_suite_71v_linux_boot_end_to_end",
             "unit": "ms",
             "value": 144498.654944
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "mergify[bot]",
+            "email": "37929162+mergify[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "email": "noreply@github.com"
+          },
+          "id": "c34eb173d2bfdedaeecba62c6fec30f5b4f2bc72",
+          "message": "fix(deps): update dependency release-please to v17.12.1 (#6809)",
+          "timestamp": "2026-12-21T23:58:23Z",
+          "url": "https://github.com/celox-sim/celox/commit/c34eb173d2bfdedaeecba62c6fec30f5b4f2bc72"
+        },
+        "date": 1797981781503,
+        "cpu": "AMD EPYC 9V45",
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "heliodor-veryl-tiered-x86_64/heliodor_suite_66_smp_linux_boot_4hart_end_to_end",
+            "unit": "ms",
+            "value": 2294597.754572
           }
         ]
       }
