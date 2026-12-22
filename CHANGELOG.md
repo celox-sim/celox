@@ -25,6 +25,9 @@
 * perf(jit): share direct kernels during native scheduler compilation by @tignear in https://github.com/celox-sim/celox/pull/6816
 * perf(native): pack lazy function bodies during scheduler promotion by @tignear in https://github.com/celox-sim/celox/pull/6817
 * perf(runtime): stream live process roots and release retired frame storage by @tignear in https://github.com/celox-sim/celox/pull/6818
+* chore(deps): update rust toolchain to 89ad41d by @renovate[bot] in https://github.com/celox-sim/celox/pull/6819
+* fix(arm64): address bulk copies through the active call frame by @tignear in https://github.com/celox-sim/celox/pull/6826
+* chore(deps): update dependency vite to v8.4.4 by @renovate[bot] in https://github.com/celox-sim/celox/pull/6828
 
 
 **Full Changelog**: https://github.com/celox-sim/celox/compare/v0.17.0...v0.18.0
