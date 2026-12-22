@@ -226,6 +226,9 @@ pub(super) struct RuntimeReports {
     pub event_sites: Vec<RuntimeEventSite>,
     /// Runtime errors (fatal assertions) of the module, by local code.
     pub errors: HashMap<i64, RuntimeErrorInfo<SourceVarId>>,
+    /// Repeated guards with the same diagnostic and no signal payload
+    /// can share a local error code.
+    guard_codes: HashMap<String, i64>,
 }
 
 /// The sites of the module's function units.
@@ -797,7 +800,17 @@ impl<'a> ProcModule<'a> {
         (self.runtime.event_sites.len() - 1) as u32
     }
 
-    /// Register a runtime error and return its local code.
+    /// Reuse a guard's diagnostic across all sites in this lowering.
+    pub fn guard_error(&mut self, message: String) -> i64 {
+        if let Some(&code) = self.runtime.guard_codes.get(&message) {
+            return code;
+        }
+        let code = self.runtime_error(message.clone());
+        self.runtime.guard_codes.insert(message, code);
+        code
+    }
+
+    /// Register a site-specific runtime error and return its local code.
     pub fn runtime_error(&mut self, message: String) -> i64 {
         let code = self.runtime.errors.len() as i64 + 1;
         self.runtime.errors.insert(

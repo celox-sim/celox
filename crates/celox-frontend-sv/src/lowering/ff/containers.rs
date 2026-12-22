@@ -1374,63 +1374,16 @@ impl Ff<'_, '_> {
         Ok(self.container_split(value))
     }
 
-    // Case equality exposes the planes without changing the SIR or backend ABI.
+    // The heap uses one 64-bit word per plane. Zero-extend the whole
+    // four-state value first so the unused high bits of both words are
+    // clear, including for signed indices.
     pub(super) fn container_split(&mut self, reg: RegisterId) -> (RegisterId, RegisterId) {
-        let width = self.b.register(&reg).width();
         if !self.m.four_state
             || !matches!(self.b.register(&reg), celox_sir::RegisterType::Logic { .. })
         {
-            let value = self.b.alloc_bit(64, false);
-            self.b
-                .emit(SIRInstruction::Unary(value, UnaryOp::Ident, reg));
-            return (value, self.constant64(0));
+            return (self.heap_word(reg), self.constant64(0));
         }
-        let one = self.b.alloc_logic(1);
-        self.b
-            .emit(SIRInstruction::Imm(one, SIRValue::new(BigUint::from(1u8))));
-        let z = self.b.alloc_logic(1);
-        self.b.emit(SIRInstruction::Imm(
-            z,
-            SIRValue::new_four_state(BigUint::zero(), BigUint::from(1u8)),
-        ));
-        let x = self.b.alloc_logic(1);
-        self.b.emit(SIRInstruction::Imm(
-            x,
-            SIRValue::new_four_state(BigUint::from(1u8), BigUint::from(1u8)),
-        ));
-        let mut values = Vec::new();
-        let mut masks = Vec::new();
-        for i in (0..width).rev() {
-            let bit = self.b.alloc_logic(1);
-            self.b.emit(SIRInstruction::Slice(bit, reg, i, 1));
-            let is_one = self.b.alloc_bit(1, false);
-            let is_z = self.b.alloc_bit(1, false);
-            let is_x = self.b.alloc_bit(1, false);
-            self.b
-                .emit(SIRInstruction::Binary(is_one, bit, BinaryOp::EqCase, one));
-            self.b
-                .emit(SIRInstruction::Binary(is_z, bit, BinaryOp::EqCase, z));
-            self.b
-                .emit(SIRInstruction::Binary(is_x, bit, BinaryOp::EqCase, x));
-            let value = self.b.alloc_bit(1, false);
-            let mask = self.b.alloc_bit(1, false);
-            self.b
-                .emit(SIRInstruction::Binary(value, is_one, BinaryOp::Or, is_x));
-            self.b
-                .emit(SIRInstruction::Binary(mask, is_x, BinaryOp::Or, is_z));
-            values.push(value);
-            masks.push(mask);
-        }
-        let mut packed = Vec::new();
-        for bits in [values, masks] {
-            let narrow = self.b.alloc_bit(width, false);
-            self.b.emit(SIRInstruction::Concat(narrow, bits));
-            let wide = self.b.alloc_bit(64, false);
-            self.b
-                .emit(SIRInstruction::Unary(wide, UnaryOp::Ident, narrow));
-            packed.push(wide);
-        }
-        (packed[0], packed[1])
+        self.split_wide_planes(reg, 64)
     }
 
     pub(super) fn container_join(
@@ -1445,30 +1398,12 @@ impl Ff<'_, '_> {
             self.b.emit(SIRInstruction::Slice(reg, value, 0, width));
             return reg;
         }
-        let x = self.b.alloc_logic(1);
-        let z = self.b.alloc_logic(1);
-        self.b.emit(SIRInstruction::Imm(
-            x,
-            SIRValue::new_four_state(BigUint::from(1u8), BigUint::from(1u8)),
-        ));
-        self.b.emit(SIRInstruction::Imm(
-            z,
-            SIRValue::new_four_state(BigUint::zero(), BigUint::from(1u8)),
-        ));
-        let mut bits = Vec::new();
-        for i in (0..width).rev() {
-            let v = self.b.alloc_bit(1, false);
-            let m = self.b.alloc_bit(1, false);
-            self.b.emit(SIRInstruction::Slice(v, value, i, 1));
-            self.b.emit(SIRInstruction::Slice(m, mask, i, 1));
-            let unknown = self.b.alloc_logic(1);
-            self.b.emit(SIRInstruction::Mux(unknown, v, x, z));
-            let bit = self.b.alloc_logic(1);
-            self.b.emit(SIRInstruction::Mux(bit, m, unknown, v));
-            bits.push(bit);
+        let word = self.join_wide_planes(value, mask, 64);
+        if width == 64 {
+            return word;
         }
         let result = self.b.alloc_logic(width);
-        self.b.emit(SIRInstruction::Concat(result, bits));
+        self.b.emit(SIRInstruction::Slice(result, word, 0, width));
         result
     }
 }
