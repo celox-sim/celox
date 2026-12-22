@@ -116,6 +116,39 @@ impl ProcModule<'_> {
         id
     }
 
+    /// Discard a lowering-only variable and its binding without disturbing
+    /// a newer binding of the same name. Its ID remains allocated.
+    pub(in crate::lowering) fn discard_variable(&mut self, id: SourceVarId) {
+        if let Some(variable) = self.variables.remove(&id)
+            && let Some(name) = variable.path.first()
+            && self.name_to_id.get(name) == Some(&id)
+        {
+            self.unbind_name(name);
+        }
+    }
+
+    /// Once all accesses to a temporary are relative to a call frame,
+    /// it has no module storage or process-private image. Only consider
+    /// scratch allocated within this unit. The caller's declarations
+    /// and the staging variables of a suspended request stay in place.
+    pub(in crate::lowering) fn release_frame_temps(
+        &mut self,
+        start: SourceVarId,
+        private: impl Fn(SourceVarId) -> bool,
+    ) {
+        // The creation log is in allocation order, including nested calls.
+        let first = self.created.partition_point(|id| id.0 < start.0);
+        let removed: Vec<_> = self
+            .created
+            .extract_if(first.., |id| {
+                private(*id) && self.variables[id].activation_scratch
+            })
+            .collect();
+        for id in removed {
+            self.discard_variable(id);
+        }
+    }
+
     /// A hidden variable with the shape of `id`, two-state when `two_state`.
     /// The hidden copy that holds the sampled value of variable `id`
     /// (IEEE 1800-2023 16.5.1), created on first use.

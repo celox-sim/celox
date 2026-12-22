@@ -207,6 +207,116 @@ fn stateless_function_scratch_loops_do_not_become_runtime_loops() {
 }
 
 #[test]
+fn recursive_call_temps_grow_only_the_function_frame() {
+    let storage = |count| {
+        let calls = "sum += f(n - 1); ".repeat(count);
+        let source = format!(
+            "module Top(input int d, output int q);
+                function automatic int f(input int n);
+                    int sum;
+                    if (n <= 0) return 1;
+                    sum = 0;
+                    {calls}
+                    return sum;
+                endfunction
+                initial #1 q = f(d);
+             endmodule"
+        );
+        let rtl = schedule_sources(
+            &[(&source, Path::new("frames.sv"))],
+            "Top",
+            &[],
+            &[],
+            &[],
+            true,
+            &celox_frontend_core::ParallelScheduleOptions::default(),
+            &FrontendTraceOptions::default(),
+            None,
+            &mut Vec::new(),
+        )
+        .unwrap()
+        .scheduled;
+        assert_eq!(rtl.sir.functions.len(), 1);
+        // Every recursive call checks both limits. The identical
+        // stack and depth errors need only two shared diagnostics.
+        let errors = &rtl.runtime_schema.runtime_errors;
+        let guards = rtl.sir.functions[0]
+            .unit
+            .blocks
+            .values()
+            .filter_map(|block| match block.terminator {
+                celox_sir::SIRTerminator::Error(code) => Some(&errors[&code].message),
+                _ => None,
+            });
+        for message in ["stack overflow", "call depth exceeds"] {
+            assert_eq!(
+                guards.clone().filter(|m| m.starts_with(message)).count(),
+                count
+            );
+            assert_eq!(
+                errors
+                    .values()
+                    .filter(|info| info.message.starts_with(message))
+                    .count(),
+                1
+            );
+        }
+        (
+            rtl.design.state_objects.len(),
+            rtl.sir.functions[0].frame.size,
+        )
+    };
+    let (few_objects, small_frame) = storage(1);
+    let (many_objects, large_frame) = storage(32);
+    assert!(large_frame > small_frame);
+    assert_eq!(many_objects, few_objects);
+}
+
+#[test]
+fn four_state_queue_uses_word_operations_for_both_planes() {
+    // Heap elements up to a word wide have the same two-word ABI. The
+    // number of unpacking operations must not scale with the bit width.
+    for width in [1, 7, 33, 64] {
+        let source = format!(
+            "module Top(input logic [{width}-1:0] d, output logic [{width}-1:0] q);
+                logic [{width}-1:0] items[$];
+                initial begin items.push_back(d); q = items.pop_front(); end
+             endmodule"
+        );
+        let output = schedule_sources(
+            &[(&source, Path::new("queue.sv"))],
+            "Top",
+            &[],
+            &[],
+            &[],
+            true,
+            &celox_frontend_core::ParallelScheduleOptions::default(),
+            &FrontendTraceOptions::default(),
+            None,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        let mut split = 0;
+        let mut join = 0;
+        for instruction in output
+            .scheduled
+            .sir
+            .processes
+            .iter()
+            .flat_map(|unit| unit.blocks.values())
+            .flat_map(|block| &block.instructions)
+        {
+            match instruction {
+                SIRInstruction::Unary(_, UnaryOp::ToPlanes, _) => split += 1,
+                SIRInstruction::Unary(_, UnaryOp::FromPlanes, _) => join += 1,
+                _ => {}
+            }
+        }
+        assert_eq!((split, join), (1, 1), "queue element width {width}");
+    }
+}
+
+#[test]
 fn bit_select_width_does_not_evaluate_a_runtime_zero_sample() {
     let index = sv::ir::ConstExpr::Ident("index".into());
     let bound = sv::ir::ConstExpr::Binary {

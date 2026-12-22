@@ -8,6 +8,8 @@ use crate::{
 pub struct SIRBuilder<Addr> {
     next_reg_id: usize,
     registers: HashMap<RegisterId, RegisterType>,
+    /// Immutable word literals defined in the open basic block.
+    words: HashMap<u64, RegisterId>,
     current_block_id: Option<BlockId>,
     blocks: HashMap<BlockId, BasicBlock<Addr>>,
     next_block_id: usize,
@@ -50,6 +52,7 @@ impl<Addr> SIRBuilder<Addr> {
         Self {
             next_reg_id: start_reg_id,
             registers: HashMap::default(),
+            words: HashMap::default(),
             current_block_id: Some(BlockId(0)),
             next_block_id: 1,
             blocks,
@@ -84,6 +87,20 @@ impl<Addr> SIRBuilder<Addr> {
     pub fn register(&self, id: &RegisterId) -> &RegisterType {
         &self.registers[id]
     }
+
+    /// Reuse an unsigned 64-bit constant within the current basic block.
+    /// A literal emitted through `emit` remains independent, including a
+    /// placeholder whose value the frontend patches after lowering.
+    pub fn constant_u64(&mut self, value: u64) -> RegisterId {
+        if let Some(&register) = self.words.get(&value) {
+            return register;
+        }
+        let register = self.alloc_bit(64, false);
+        self.emit(SIRInstruction::Imm(register, SIRValue::new(value)));
+        self.words.insert(value, register);
+        register
+    }
+
     pub fn drain(
         &mut self,
     ) -> (
@@ -150,6 +167,8 @@ impl<Addr> SIRBuilder<Addr> {
             .expect("No active block to seal");
         self.blocks.get_mut(&id).unwrap().terminator = terminator;
         self.sealed.push(id);
+        // The next block may be entered along a different path.
+        self.words.clear();
         id
     }
 
@@ -387,6 +406,27 @@ mod tests {
     use crate::{SIRValue, UnaryOp};
 
     use super::*;
+
+    #[test]
+    fn immutable_words_are_local_to_one_block_and_flush() {
+        let mut builder = SIRBuilder::<usize>::new();
+        let patch = builder.alloc_bit(64, false);
+        builder.emit(SIRInstruction::Imm(patch, SIRValue::new(0u64)));
+        let first = builder.constant_u64(0);
+        assert_ne!(patch, first);
+        assert_eq!(builder.constant_u64(0), first);
+        assert_ne!(builder.constant_u64(u64::MAX), first);
+        let next = builder.new_block();
+        builder.seal_block(SIRTerminator::Jump(next, Vec::new()));
+        builder.switch_to_block(next);
+        assert_ne!(builder.constant_u64(0), first);
+        let unit = builder.flush_eu().unwrap();
+        assert_eq!(unit.blocks[&unit.entry_block_id].instructions.len(), 3);
+        assert_eq!(unit.blocks[&next].instructions.len(), 1);
+        builder.constant_u64(0);
+        let unit = builder.flush_eu().unwrap();
+        assert_eq!(unit.blocks[&unit.entry_block_id].instructions.len(), 1);
+    }
 
     fn branch_unit(condition_type: RegisterType) -> crate::ExecutionUnit<usize> {
         let mut builder = SIRBuilder::new();
