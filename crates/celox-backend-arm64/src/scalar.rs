@@ -490,9 +490,9 @@ fn emit_stack_adjust(ops: &mut VecAssembler<Aarch64Relocation>, bytes: u32, rele
     }
 }
 
-/// Check what emission relies on in a function unit: it runs no tick loop,
-/// and only accesses whose base the emitter selects (and so redirects to the
-/// frame register) reach its frame window.
+/// A function unit reserves the tick counter register for its frame. Each
+/// bulk operand needs a single base for its entire range, even when the two
+/// operands of a copy or comparison use different bases.
 fn verify_function_unit(
     function: &MFunction,
     window: crate::function_unit::FrameWindow,
@@ -501,31 +501,47 @@ fn verify_function_unit(
     if tick_loop {
         return Err(EmitError::Unsupported("a tick loop in a function unit"));
     }
-    let start = i64::from(window.base);
-    let end = start + i64::from(window.size);
-    let overlaps = |offset: i32, bytes: usize| {
-        let offset = i64::from(offset);
-        offset < end && offset + bytes as i64 > start
+    let check_range = |offset: i32, bytes: usize| {
+        let limit = if offset < window.base {
+            i64::from(window.base)
+        } else {
+            i64::from(window.base) + i64::from(window.size)
+        };
+        if offset >= 0 && usize::try_from(limit - i64::from(offset)).is_ok_and(|n| bytes <= n) {
+            Ok(())
+        } else {
+            Err(EmitError::Range("bulk access crosses a frame boundary"))
+        }
     };
     for instruction in function.blocks.iter().flat_map(|block| &block.insts) {
-        let direct = match instruction {
+        match instruction {
             MInst::MemCopy {
                 src_offset,
                 dst_offset,
                 byte_len,
-            } => overlaps(*src_offset, *byte_len) || overlaps(*dst_offset, *byte_len),
+            } => {
+                check_range(*src_offset, *byte_len)?;
+                check_range(*dst_offset, *byte_len)?;
+            }
             MInst::MemFill {
                 dst_offset,
                 byte_len,
                 ..
-            } => overlaps(*dst_offset, *byte_len),
-            MInst::PackedLaneCompare { offset, .. } => overlaps(*offset, 1),
-            _ => false,
-        };
-        if direct {
-            return Err(EmitError::Unsupported(
-                "a frame slot access the frame register cannot address",
-            ));
+            } => check_range(*dst_offset, *byte_len)?,
+            MInst::PackedLaneCompare {
+                offset,
+                rhs,
+                lane_count,
+                element_stride,
+                ..
+            } => {
+                let bytes = usize::from(*lane_count) * usize::from(*element_stride);
+                check_range(*offset, bytes)?;
+                if let PackedLaneCompareRhs::Memory { offset, .. } = rhs {
+                    check_range(*offset, bytes)?;
+                }
+            }
+            _ => {}
         }
     }
     Ok(())
