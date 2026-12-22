@@ -569,18 +569,28 @@ impl<B: SimBackend> HostBoundary for Simulator<B> {
     }
 
     fn retain_process_values(&mut self, values: &[(SignalRef, celox_runtime::timing::Value)]) {
-        let slots = self.handle_slots();
+        self.retain_live_process_values(|_, visit| {
+            for (slot, value) in values {
+                visit(*slot, std::borrow::Cow::Borrowed(value));
+            }
+        });
+    }
+
+    fn retain_live_process_values(
+        &mut self,
+        visit: impl FnOnce(
+            &Self,
+            &mut dyn FnMut(SignalRef, std::borrow::Cow<'_, celox_runtime::timing::Value>),
+        ),
+    ) {
+        let mut roots = std::mem::take(&mut self.heap.process_roots);
+        roots.clear();
+        let slots = self.handle_slot_slice();
+        visit(self, &mut |slot, value| {
+            retain_handle_slots(&mut roots, slots, slot.offset, slot.width, &value.0);
+        });
+        self.heap.process_roots = roots;
         self.heap.process_roots_pending = false;
-        self.heap.process_roots.clear();
-        for (signal, (value, _)) in values {
-            retain_handle_slots(
-                &mut self.heap.process_roots,
-                &slots,
-                signal.offset,
-                signal.width,
-                value,
-            );
-        }
     }
 
     fn retain_queued_nbas<'a>(
@@ -616,10 +626,12 @@ impl<B: SimBackend> HostBoundary for Simulator<B> {
                 };
                 let mut raw = [0; celox_heap::HANDLE_BYTES];
                 raw.copy_from_slice(&saved.stack[offset..offset + celox_heap::HANDLE_BYTES]);
-                self.heap.process_roots.push(celox_heap::Root {
-                    kind,
-                    handle: celox_heap::Handle::from_le_bytes(raw),
-                });
+                let handle = celox_heap::Handle::from_le_bytes(raw);
+                if handle != 0 {
+                    self.heap
+                        .process_roots
+                        .push(celox_heap::Root { kind, handle });
+                }
             }
         }
     }
@@ -2010,16 +2022,29 @@ fn retain_handle_slots(
     width: usize,
     value: &num_bigint::BigUint,
 ) {
+    // The slots are sorted. Walk the little-endian digits once, including
+    // for unaligned packed handles that straddle two digits. Zero is both
+    // the null object and the empty string, neither of which needs a root.
+    let mut digits = value.iter_u32_digits().peekable();
+    let Some(mut word) = digits.next() else {
+        return;
+    };
+    let mut base = start;
     let end = start + width.div_ceil(8);
     for &(offset, kind) in slots_within(slots, start, end) {
-        let bytes = (value >> ((offset - start) * 8)).to_bytes_le();
-        let mut raw = [0; celox_heap::HANDLE_BYTES];
-        let count = bytes.len().min(raw.len());
-        raw[..count].copy_from_slice(&bytes[..count]);
-        roots.push(celox_heap::Root {
-            kind,
-            handle: celox_heap::Handle::from_le_bytes(raw),
-        });
+        while offset - base >= celox_heap::HANDLE_BYTES {
+            let Some(next) = digits.next() else { return };
+            word = next;
+            base += celox_heap::HANDLE_BYTES;
+        }
+        let shift = (offset - base) * 8;
+        let mut handle = word >> shift;
+        if shift != 0 {
+            handle |= digits.peek().copied().unwrap_or(0) << (u32::BITS as usize - shift);
+        }
+        if handle != 0 {
+            roots.push(celox_heap::Root { kind, handle });
+        }
     }
 }
 
@@ -2039,6 +2064,42 @@ fn slots_within(
 #[cfg(test)]
 mod slots_within_tests {
     use celox_heap::HandleKind;
+
+    #[test]
+    fn handle_words_preserve_unaligned_slots_aliases_and_partial_last_word() {
+        use celox_heap::{HandleKind::*, Root};
+        let bytes = [0x7c, 0x95, 0, 0, 0, 0, 0x4b, 0x39, 0xda];
+        let slots = [
+            (0, String),
+            (11, String),
+            (12, Object),
+            (13, String),
+            (14, String),
+            (14, Object),
+            (17, String),
+            (19, Object),
+            (20, String),
+            (26, Object),
+        ];
+        for len in 0..=bytes.len() {
+            let value = num_bigint::BigUint::from_bytes_le(&bytes[..len]);
+            let mut roots = Vec::new();
+            super::retain_handle_slots(&mut roots, &slots, 11, 96, &value);
+            let expected: Vec<_> = slots
+                .iter()
+                .filter_map(|&(offset, kind)| {
+                    let start = offset.checked_sub(11)?;
+                    let mut raw = [0; 4];
+                    for (out, byte) in raw.iter_mut().zip(bytes[..len].get(start..)?) {
+                        *out = *byte;
+                    }
+                    let handle = u32::from_le_bytes(raw);
+                    (handle != 0).then_some(Root { kind, handle })
+                })
+                .collect();
+            assert_eq!(roots, expected, "input bytes: {len}");
+        }
+    }
 
     #[test]
     fn slots_within_are_those_a_scan_finds() {

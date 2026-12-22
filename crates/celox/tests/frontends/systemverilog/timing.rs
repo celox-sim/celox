@@ -2410,6 +2410,9 @@ fn continuous_delay_net_boundaries_are_explicit() {
 fn forked_processes_share_their_kernel_description() {
     // Many wait sites make the kernel's description large.
     let waits = "@(posedge c); ".repeat(200);
+    // The children also need a large table of automatic local bindings
+    // while live. A process handle must not keep that allocation after exit.
+    let locals: String = (0..64).map(|i| format!("int tag{i} = {i}; ")).collect();
     let source = format!(
         r#"`timescale 1ns/1ns
         package p;
@@ -2417,7 +2420,11 @@ fn forked_processes_share_their_kernel_description() {
                 int named, unnamed;
                 task run();
                     for (int i = 0; i < 300; i++) begin
-                        fork begin process h = process::self(); named++; end join_none
+                        fork begin
+                            process h = process::self();
+                            {locals}
+                            #1 named += tag1;
+                        end join_none
                         fork unnamed++; join_none
                         #2;
                     end
@@ -2445,20 +2452,24 @@ fn forked_processes_share_their_kernel_description() {
     .build()
     .unwrap();
     let named = sim.signal("named");
-    sim.run_until(200).unwrap();
+    // Sample just after a child exits with its parent still suspended.
+    // The parent's saved frame is larger than all the held children.
+    sim.run_until(199).unwrap();
     let early = sim.scheduler_stats();
-    sim.run_until(601).unwrap();
+    sim.run_until(599).unwrap();
     let late = sim.scheduler_stats();
+    sim.run_until(601).unwrap();
     assert_eq!(sim.get(named), 300u32.into());
     // Each named process stays held, each unnamed one is reused.
     let held = late.activations - early.activations;
     assert!((190..=210).contains(&held), "{held} activations held");
     // A held activation costs its own state, not a copy of the description
     // of 200 wait sites.
-    let per_activation = (late.activation_bytes - early.activation_bytes) / held;
     assert!(
-        per_activation < 1024,
-        "{per_activation} bytes per activation"
+        late.activation_bytes < early.activation_bytes + held * 1024,
+        "{} to {} bytes for {held} more activations",
+        early.activation_bytes,
+        late.activation_bytes,
     );
 }
 

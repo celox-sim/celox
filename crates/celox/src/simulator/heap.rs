@@ -186,6 +186,7 @@ impl<B: SimBackend> Simulator<B> {
                     handle: Handle::from_le_bytes(bytes),
                 }
             })
+            .filter(|root| root.handle != 0)
             .collect()
     }
 
