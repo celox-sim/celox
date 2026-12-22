@@ -69,6 +69,8 @@ impl ProcModule<'_> {
                 RuntimeReports {
                     event_sites: runtime_event_sites,
                     errors: runtime_errors,
+                    // Invalidated along with the error codes it indexes.
+                    guard_codes: _,
                 },
             // Set around the lowering of one statement.
             site_home: _,
@@ -137,15 +139,7 @@ impl ProcModule<'_> {
             functions,
         } = checkpoint;
         for id in next_id.0..self.next_id.0 {
-            let Some(variable) = self.variables.remove(&SourceVarId(id)) else {
-                continue;
-            };
-            if let Some(name) = variable.path.first()
-                && self.name_to_id.get(name) == Some(&SourceVarId(id))
-            {
-                let name = name.clone();
-                self.unbind_name(&name);
-            }
+            self.discard_variable(SourceVarId(id));
         }
         self.next_id = next_id;
         self.created.truncate(created);
@@ -172,6 +166,9 @@ impl ProcModule<'_> {
         self.runtime
             .errors
             .retain(|&code, _| code <= runtime_errors as i64);
+        self.runtime
+            .guard_codes
+            .retain(|_, code| *code <= runtime_errors as i64);
         self.externs.functions.truncate(extern_functions);
         self.externs.calls = extern_calls;
         self.warnings.truncate(warnings);

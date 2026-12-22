@@ -217,11 +217,14 @@ impl Ff<'_, '_> {
         }
     }
 
-    /// Call the heap helper with `code` and up to three operands; the result
-    /// is a 64-bit register.
     /// A frozen string of `bytes`, built eight bytes per heap call.
     pub(super) fn frozen_bytes(&mut self, bytes: &[u8]) -> RegisterId {
-        let mut buffer = self.heap_call(ops::NEW, &[]);
+        let buffer = self.heap_call(ops::NEW, &[]);
+        let buffer = self.append_bytes(buffer, bytes);
+        self.heap_call(ops::FREEZE, &[buffer])
+    }
+
+    fn append_bytes(&mut self, mut buffer: RegisterId, bytes: &[u8]) -> RegisterId {
         for chunk in bytes.chunks(8) {
             let value = chunk
                 .iter()
@@ -230,14 +233,17 @@ impl Ff<'_, '_> {
             let count = self.constant64(chunk.len() as u64);
             buffer = self.heap_call(ops::APPEND_BYTES, &[buffer, value, count]);
         }
-        self.heap_call(ops::FREEZE, &[buffer])
+        buffer
     }
 
+    /// Call the heap helper with `code` and up to three operands.
     pub(super) fn heap_call(&mut self, code: u64, operands: &[RegisterId]) -> RegisterId {
-        let mut args = vec![self.constant64(code)];
+        let arity = celox_sir::extern_abi::HEAP_HELPER_ARGUMENTS;
+        let mut args = Vec::with_capacity(arity);
+        args.push(self.constant64(code));
         args.extend_from_slice(operands);
-        while args.len() < celox_sir::extern_abi::HEAP_HELPER_ARGUMENTS {
-            args.push(self.constant64(0));
+        if args.len() < arity {
+            args.resize(arity, self.constant64(0));
         }
         let dst = self.b.alloc_bit(64, false);
         self.b.emit(SIRInstruction::ExternCall {
@@ -249,12 +255,7 @@ impl Ff<'_, '_> {
     }
 
     pub(super) fn constant64(&mut self, value: u64) -> RegisterId {
-        let register = self.b.alloc_bit(64, false);
-        self.b.emit(SIRInstruction::Imm(
-            register,
-            SIRValue::new(BigUint::from(value)),
-        ));
-        register
+        self.b.constant_u64(value)
     }
 
     /// The handle of string `expr`, as a 64-bit operand.
@@ -285,13 +286,32 @@ impl Ff<'_, '_> {
     }
 
     fn extend_integer(&mut self, value: RegisterId, width: usize, signed: bool) -> RegisterId {
-        let known = self.b.alloc_bit(width, signed);
-        self.b
-            .emit(SIRInstruction::Unary(known, UnaryOp::ToTwoState, value));
-        // An identity cast widens with the operand's signedness.
+        let known = if self.b.register(&value) == &(RegisterType::Bit { width, signed }) {
+            value
+        } else {
+            let known = self.b.alloc_bit(width, signed);
+            self.b
+                .emit(SIRInstruction::Unary(known, UnaryOp::ToTwoState, value));
+            known
+        };
+        self.heap_word(known)
+    }
+
+    /// Heap operands are unsigned words. Narrower integers extend with
+    /// the operand's signedness.
+    pub(super) fn heap_word(&mut self, value: RegisterId) -> RegisterId {
+        if matches!(
+            self.b.register(&value),
+            RegisterType::Bit {
+                width: 64,
+                signed: false
+            }
+        ) {
+            return value;
+        }
         let operand = self.b.alloc_bit(64, false);
         self.b
-            .emit(SIRInstruction::Unary(operand, UnaryOp::Ident, known));
+            .emit(SIRInstruction::Unary(operand, UnaryOp::Ident, value));
         operand
     }
 
@@ -303,9 +323,23 @@ impl Ff<'_, '_> {
         expr: &sv::ir::Expr,
     ) -> Result<RegisterId, sv::AnalyzerError> {
         let expr = self.hoist(expr)?;
-        let natural = self.eval(&expr, None)?;
-        let width = self.b.register(&natural).width();
+        // A width query must not emit a second copy of the expression.
+        let mut arena = SLTNodeArena::new();
+        let natural = self.expr_slt(&expr, None, &mut arena)?;
+        let width = celox_slt::get_width(natural, &arena);
         let bytes = width.div_ceil(8);
+        // String literals already contain the bytes that the heap wants.
+        // Preserve leading zero bytes and leave context-sized values and
+        // unknowns to the ordinary conversion below.
+        if width.is_multiple_of(8)
+            && let SLTNode::Constant(value, mask, _, _) = arena.get(natural)
+            && mask.is_zero()
+        {
+            let mut data = value.to_bytes_le();
+            data.resize(bytes, 0);
+            data.reverse();
+            return Ok(self.append_bytes(buffer, &data));
+        }
         let value = self.eval(&expr, Some((bytes * 8, false)))?;
         let known = self.b.alloc_bit(bytes * 8, false);
         self.b
@@ -317,9 +351,7 @@ impl Ff<'_, '_> {
             let chunk = self.b.alloc_bit(count * 8, false);
             self.b
                 .emit(SIRInstruction::Slice(chunk, known, lsb, count * 8));
-            let operand = self.b.alloc_bit(64, false);
-            self.b
-                .emit(SIRInstruction::Unary(operand, UnaryOp::Ident, chunk));
+            let operand = self.heap_word(chunk);
             let count_register = self.constant64(count as u64);
             buffer = self.heap_call(ops::APPEND_BYTES, &[buffer, operand, count_register]);
             first += count;

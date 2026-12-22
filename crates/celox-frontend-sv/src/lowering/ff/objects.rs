@@ -681,24 +681,30 @@ impl Ff<'_, '_> {
     }
 
     /// The value and mask planes of `value` as two-state registers of `width`
-    /// bits, moved in whole words rather than bit by bit.
+    /// bits, moved in whole words. A heap word can be wider than the
+    /// input. Its unused high bits are zero in both planes.
     pub(super) fn split_wide_planes(
         &mut self,
         value: RegisterId,
         width: usize,
     ) -> (RegisterId, RegisterId) {
         let words = width.next_multiple_of(64);
-        let padded = self.b.alloc_logic(words);
-        if words > width {
+        let padded = if words > width {
             let zero = self.b.alloc_logic(words - width);
             self.b
                 .emit(SIRInstruction::Imm(zero, SIRValue::new(BigUint::zero())));
+            let padded = self.b.alloc_logic(words);
             self.b
                 .emit(SIRInstruction::Concat(padded, vec![zero, value]));
+            padded
+        } else if self.b.register(&value) == &(RegisterType::Logic { width: words }) {
+            value
         } else {
+            let padded = self.b.alloc_logic(words);
             self.b
                 .emit(SIRInstruction::Unary(padded, UnaryOp::Ident, value));
-        }
+            padded
+        };
         let planes = self.b.alloc_bit(2 * words, false);
         self.b
             .emit(SIRInstruction::Unary(planes, UnaryOp::ToPlanes, padded));
@@ -735,6 +741,9 @@ impl Ff<'_, '_> {
         let padded = self.b.alloc_logic(words);
         self.b
             .emit(SIRInstruction::Unary(padded, UnaryOp::FromPlanes, planes));
+        if width == words {
+            return padded;
+        }
         let joined = self.b.alloc_logic(width);
         self.b.emit(SIRInstruction::Slice(joined, padded, 0, width));
         joined
@@ -761,9 +770,14 @@ impl Ff<'_, '_> {
             } else {
                 loaded
             };
-            let word = self.b.alloc_bit(bits as usize, false);
-            self.b
-                .emit(SIRInstruction::Slice(word, loaded, 0, bits as usize));
+            let word = if bits == 64 {
+                loaded
+            } else {
+                let word = self.b.alloc_bit(bits as usize, false);
+                self.b
+                    .emit(SIRInstruction::Slice(word, loaded, 0, bits as usize));
+                word
+            };
             words.push(word);
         }
         // Concatenation lists the most significant word first.
@@ -792,9 +806,7 @@ impl Ff<'_, '_> {
                 first as usize,
                 bits as usize,
             ));
-            let wide = self.b.alloc_bit(64, false);
-            self.b
-                .emit(SIRInstruction::Unary(wide, UnaryOp::Ident, word));
+            let wide = self.heap_word(word);
             let wide = if complemented {
                 self.complement(wide, bits)
             } else {
@@ -879,7 +891,10 @@ impl Ff<'_, '_> {
         let complement = self.b.alloc_bit(64, false);
         self.b
             .emit(SIRInstruction::Unary(complement, UnaryOp::BitNot, plane));
-        let bits = self.constant64(u64::MAX >> (64 - width.min(64)));
+        if width >= 64 {
+            return complement;
+        }
+        let bits = self.constant64(u64::MAX >> (64 - width));
         let masked = self.b.alloc_bit(64, false);
         self.b.emit(SIRInstruction::Binary(
             masked,

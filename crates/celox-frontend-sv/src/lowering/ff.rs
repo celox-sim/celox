@@ -208,7 +208,7 @@ impl<'p, 'a> Ff<'p, 'a> {
             false_block: (inside, Vec::new()),
         });
         self.b.switch_to_block(error);
-        let code = self.m.runtime_error(message);
+        let code = self.m.guard_error(message);
         self.b.seal_block(SIRTerminator::Error(code));
         self.b.switch_to_block(inside);
     }
