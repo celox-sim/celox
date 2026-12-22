@@ -43,7 +43,7 @@ impl Module {
         &mut self,
         tree: &AnalysisContext<'_>,
         session: &mut Session,
-        own_classes: &[classes::Class],
+        own_classes: &[Arc<classes::Class>],
         inline_randomizations: &[classes::constraints::InlineRequest],
         view: &scope::ScopeSymbols,
     ) -> Result<(), Unlinkable> {
@@ -671,7 +671,7 @@ pub(in crate::ast) fn link_own(
     subroutines: &mut Vec<Arc<Subroutine>>,
     tree: &AnalysisContext<'_>,
     session: &Session,
-    own_classes: &[classes::Class],
+    own_classes: &[Arc<classes::Class>],
     inline_randomizations: &[classes::constraints::InlineRequest],
     view: &scope::ScopeSymbols,
 ) -> Result<(), Unlinkable> {
@@ -686,7 +686,7 @@ pub(in crate::ast) fn link_own(
         Some(Helper::Dispatch { owner, .. } | Helper::Cast { owner }) => own.contains(owner),
         None => true,
     });
-    let classes = Classes::new(own_classes, None, view);
+    let classes = Classes::new(own_classes.iter().map(Arc::as_ref), None, view);
     complete_helpers(subroutines, tree, &classes, view);
     link_inline_randomizations(subroutines, session, inline_randomizations, &classes, view)?;
     complete_randomizations(subroutines, session, &classes)?;

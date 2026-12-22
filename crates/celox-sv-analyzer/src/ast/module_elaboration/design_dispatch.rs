@@ -42,12 +42,12 @@ pub(super) struct Classes<'a> {
 
 impl<'a> Classes<'a> {
     pub(super) fn new(
-        own: &'a [classes::Class],
+        own: impl IntoIterator<Item = &'a classes::Class>,
         design: Option<&'a packages::DesignSubroutines>,
         imported: &'a scope::ScopeSymbols,
     ) -> Self {
         let mut by_name: HashMap<&str, &classes::Class> = own
-            .iter()
+            .into_iter()
             .map(|class| (class.name.as_str(), class))
             .collect();
         for class in design

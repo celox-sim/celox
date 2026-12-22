@@ -1700,7 +1700,10 @@ fn function_call(
                 method
             })
     } else {
-        methods.iter().find(|method| method.name == name).cloned()
+        methods
+            .iter()
+            .find(|method| method.name == name)
+            .map(|method| (**method).clone())
     }
     .ok_or_else(|| format!("a call of `{name}` in a constraint"))?;
     let unsupported = |what: &str| format!("function `{name}` in a constraint {what}");
