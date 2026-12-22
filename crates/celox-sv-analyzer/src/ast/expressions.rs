@@ -128,12 +128,12 @@ pub(super) fn numeric_system_function(
     match function {
         SystemFunction::Signed | SystemFunction::Unsigned => {
             let argument = arguments.pop().ok_or_else(operand_error)?;
-            let width = expr_static_width(tree, &argument, dimensions).ok_or_else(operand_error)?;
-            Ok(Expr::Resize {
-                expr: Box::new(argument),
-                width,
-                signed: function == SystemFunction::Signed,
-            })
+            casts::runtime_cast_target_expr(
+                tree,
+                casts::RuntimeCastTarget::Signing(function == SystemFunction::Signed),
+                argument,
+                dimensions,
+            )
         }
         // A sampled value has the type of its operand; the frontend reads
         // it from copies of the operand's variables (IEEE 1800-2023 16.9.3).

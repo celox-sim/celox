@@ -2,6 +2,27 @@ use super::*;
 
 sv_backends! {
 
+    // An unsigned, wider exponent must not change the type of the base.
+    // Compare against 8-bit wrapping arithmetic before the signing function
+    // zero-extends the shifted result into the 32-bit output.
+    fn signing_function_preserves_power_base_type(sim) {
+        @setup { let source = r#"
+            module Top(input logic [7:0] a, input logic [31:0] n, output wire [31:0] y);
+                assign y = $unsigned(($signed(a) ** n) >>> 5'd7);
+            endmodule
+        "#; }
+        @build Simulator::from_sv_sources(vec![(source, Path::new("power.sv"))], "Top").four_state(true);
+        for a in [-128i8, -21, -1, 0, 3, 127] {
+            sim.set(sim.signal("a"), a as u8);
+            for n in [0u32, 1, 2, 3, 31] {
+                sim.set(sim.signal("n"), n);
+                sim.eval_comb().unwrap();
+                let expected = (a.wrapping_pow(n) >> 7) as u8;
+                assert_eq!(sim.get_four_state(sim.signal("y")), (expected.into(), 0u8.into()), "a={a} n={n}");
+            }
+        }
+    }
+
     fn inside_dynamic_sets_size_the_left_expression_before_its_single_evaluation(sim) {
         @setup {
             let source = r#"

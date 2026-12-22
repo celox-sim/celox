@@ -800,6 +800,9 @@ add = ["tiered"]
 [sv.cases."latch::same_activation_change_return"]
 add = ["tiered"]
 
+[sv.cases."operators::signing_functions_preserve_operand_evaluation"]
+add = ["interpreter", "tiered"]
+
 [sv.cases."procedural::disable_block_after_wait_fork"]
 add = ["native-image", "interpreter"]
 

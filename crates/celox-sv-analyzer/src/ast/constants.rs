@@ -348,11 +348,14 @@ fn substitute_operands(
                 && let Some(constant) = expr_to_const(session, arg.clone())
                 && let Some(ty) = parameters::infer_const_expr_type_in(&constant, const_env)
             {
-                *node = Expr::Resize {
-                    expr: Box::new(std::mem::replace(arg, Expr::Literal(String::new()))),
-                    width: ty.width,
-                    signed: function == SystemFunction::Signed,
-                };
+                *node = casts::integral_cast(
+                    std::mem::replace(arg, Expr::Literal(String::new())),
+                    ty.signed,
+                    ExprType {
+                        width: ty.width,
+                        signed: function == SystemFunction::Signed,
+                    },
+                );
             } else if function == Some(SystemFunction::Countbits) {
                 let call = std::mem::replace(node, Expr::Literal(String::new()));
                 *node = fold_const_integral_expr_preserving_mask(tree, session, call, const_env);
