@@ -1346,6 +1346,45 @@
     (assert_eq ff_and_result and_value)
     (assert_eq ff_or_result or_value)))
 
+; A signing function changes the result type after evaluating its argument
+; (IEEE 1800-2023 20.5). An ordinary unsigned operand of | still affects >>>.
+(case signing_functions_preserve_operand_evaluation
+  (source "signing.sv" #"
+    module Top(input logic [31:0] a, input logic [4:0] n,
+               input logic signed [7:0] v,
+               output wire [31:0] exact, shifted, reversed, mixed, folded,
+               output wire [63:0] widened,
+               output wire [7:0] quotient, remainder);
+      assign exact = $unsigned($signed(a) >>> 5'd31);
+      assign shifted = $unsigned($signed(a) >>> n);
+      assign reversed = $signed($unsigned(a) >>> n);
+      assign mixed = ($signed(a) >>> n) | 32'd0;
+      localparam [31:0] K = $unsigned($signed(32'h80000000) >>> 5'd31);
+      assign folded = K;
+      assign widened = $unsigned($signed(a) >>> n);
+      assign quotient = $unsigned(v / 8'sd2);
+      assign remainder = $unsigned(v % 8'sd2);
+    endmodule
+  "#)
+  (top Top)
+  (modify (set a 0x80000000) (set n 31) (set v 0xeb))
+  (assert_eq exact 0xffffffff)
+  (assert_eq shifted 0xffffffff)
+  (assert_eq reversed 1)
+  (assert_eq mixed 1)
+  (assert_eq folded 0xffffffff)
+  (assert_eq widened 0x00000000ffffffff)
+  (assert_eq quotient 0xf6)
+  (assert_eq remainder 0xff)
+  (modify (set n 1))
+  (assert_eq shifted 0xc0000000)
+  (assert_eq reversed 0x40000000)
+  (assert_eq mixed 0x40000000)
+  (assert_eq widened 0x00000000c0000000)
+  (modify (set a 0x7fffffff))
+  (assert_eq exact 0)
+  (assert_eq shifted 0x3fffffff))
+
 ; Runtime arithmetic right shifts copy an unknown sign into every fill bit,
 ; also for counts beyond the vector width.
 (case wide_arithmetic_shift_preserves_unknown_sign
