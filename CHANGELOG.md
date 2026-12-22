@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.18.0 (2026-12-22)
+
+## What's Changed
+* chore(deps): update rust crate cc to v1.15.0 by @renovate[bot] in https://github.com/celox-sim/celox/pull/6782
+* fix(sv): sample property expressions at writes in compiled schedulers by @tignear in https://github.com/celox-sim/celox/pull/6787
+* fix(sv)!: preserve named event bindings across suspended calls by @tignear in https://github.com/celox-sim/celox/pull/6788
+* fix(sv): share disabled block generations with resumable task bodies by @tignear in https://github.com/celox-sim/celox/pull/6789
+* fix(runtime)!: wake concurrent callers when a named block is disabled by @tignear in https://github.com/celox-sim/celox/pull/6790
+* chore(deps): update rust crate codspeed-criterion-compat to v6.2.0 by @renovate[bot] in https://github.com/celox-sim/celox/pull/6794
+* fix(sv): fold constant tick expressions for real-valued $past by @tignear in https://github.com/celox-sim/celox/pull/6796
+* fix(deps): update rust crate wasmtime to v52 by @renovate[bot] in https://github.com/celox-sim/celox/pull/6735
+* test(bench): measure elapsed time to CoreMark clock milestones by @tignear in https://github.com/celox-sim/celox/pull/6799
+* test(bench): plot cumulative clocks and validate matching runs by @tignear in https://github.com/celox-sim/celox/pull/6800
+* test(bench): measure 100 CoreMark iterations from launch and first clock by @tignear in https://github.com/celox-sim/celox/pull/6801
+* docs: show startup and sustained RTL simulation performance by @tignear in https://github.com/celox-sim/celox/pull/6802
+* test(bench): reproduce the short four-state tests with released binaries by @tignear in https://github.com/celox-sim/celox/pull/6805
+* docs: compare Celox, Verilator and xezim across three RISC-V cores by @tignear in https://github.com/celox-sim/celox/pull/6806
+* fix(deps): update dependency release-please to v17.12.1 by @renovate[bot] in https://github.com/celox-sim/celox/pull/6809
+* test(bench): measure UVM transactions and peak RSS from source by @tignear in https://github.com/celox-sim/celox/pull/6812
+* perf(sv): share class declarations and release completed package analyses by @tignear in https://github.com/celox-sim/celox/pull/6813
+* perf(frontend): move scheduled units and share recursive call summaries by @tignear in https://github.com/celox-sim/celox/pull/6814
+* perf(sv): trim call frame storage and lower heap operands in words by @tignear in https://github.com/celox-sim/celox/pull/6815
+* perf(jit): share direct kernels during native scheduler compilation by @tignear in https://github.com/celox-sim/celox/pull/6816
+* perf(native): pack lazy function bodies during scheduler promotion by @tignear in https://github.com/celox-sim/celox/pull/6817
+* perf(runtime): stream live process roots and release retired frame storage by @tignear in https://github.com/celox-sim/celox/pull/6818
+
+
+**Full Changelog**: https://github.com/celox-sim/celox/compare/v0.17.0...v0.18.0
+
 ## 0.17.0 (2026-12-21)
 
 ## What's Changed
