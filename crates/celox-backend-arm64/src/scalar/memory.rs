@@ -2,6 +2,22 @@
 
 use super::*;
 
+// Select the bases at the first byte of each range. A backward copy starts
+// one byte past the range, which may already be outside its frame window.
+fn emit_copy_addresses(
+    ops: &mut VecAssembler<Aarch64Relocation>,
+    src_offset: i32,
+    dst_offset: i32,
+    advance: i64,
+    state_pages: StatePageBases,
+) {
+    for (reg, offset) in [(SCRATCH0, src_offset), (SCRATCH1, dst_offset)] {
+        let (base, relative) =
+            select_vector_memory_base(BaseReg::SimState, i64::from(offset), state_pages);
+        emit_address_to(ops, reg, base, relative + advance);
+    }
+}
+
 pub(super) fn emit_mem_copy(
     ops: &mut VecAssembler<Aarch64Relocation>,
     src_offset: i32,
@@ -23,12 +39,15 @@ pub(super) fn emit_mem_copy(
         && dst_offset > src_offset;
     let qwords = byte_len / 8;
     let remainder = byte_len % 8;
+    emit_copy_addresses(
+        ops,
+        src_offset,
+        dst_offset,
+        if copy_backward { byte_len as i64 } else { 0 },
+        state_pages,
+    );
 
     if copy_backward {
-        emit_load_imm(ops, SCRATCH0, src_end as u64);
-        dynasm!(ops ; .arch aarch64 ; add x16, x0, x16);
-        emit_load_imm(ops, SCRATCH1, dst_end as u64);
-        dynasm!(ops ; .arch aarch64 ; add x17, x0, x17);
         if remainder >= 4 {
             dynasm!(ops
                 ; .arch aarch64
@@ -50,48 +69,32 @@ pub(super) fn emit_mem_copy(
                 ; strb w30, [x17, #-1]!
             );
         }
-        if qwords != 0 {
-            let loop_label = ops.new_dynamic_label();
-            let done = ops.new_dynamic_label();
-            emit_load_imm(ops, 30, dst_offset as i64 as u64);
-            dynasm!(ops
-                ; .arch aarch64
-                ; add x30, x0, x30
-                ; =>loop_label
-                ; cmp x17, x30
-                ; b.ls =>done
-                ; ldr d0, [x16, #-8]!
-                ; str d0, [x17, #-8]!
-                ; b =>loop_label
-                ; =>done
-            );
-        }
-        return;
     }
-
-    emit_load_imm(ops, SCRATCH0, src_offset as i64 as u64);
-    dynasm!(ops ; .arch aarch64 ; add x16, x0, x16);
-    emit_load_imm(ops, SCRATCH1, dst_offset as i64 as u64);
-    dynasm!(ops ; .arch aarch64 ; add x17, x0, x17);
     if qwords != 0 {
         let loop_label = ops.new_dynamic_label();
-        let done = ops.new_dynamic_label();
-        emit_load_imm(
-            ops,
-            30,
-            (i64::from(dst_offset) + (qwords * 8) as i64) as u64,
-        );
+        emit_load_imm(ops, 30, qwords as u64);
+        dynasm!(ops ; .arch aarch64 ; =>loop_label);
+        if copy_backward {
+            dynasm!(ops
+                ; .arch aarch64
+                ; ldr d0, [x16, #-8]!
+                ; str d0, [x17, #-8]!
+            );
+        } else {
+            dynasm!(ops
+                ; .arch aarch64
+                ; ldr d0, [x16], #8
+                ; str d0, [x17], #8
+            );
+        }
         dynasm!(ops
             ; .arch aarch64
-            ; add x30, x0, x30
-            ; =>loop_label
-            ; cmp x17, x30
-            ; b.hs =>done
-            ; ldr d0, [x16], #8
-            ; str d0, [x17], #8
-            ; b =>loop_label
-            ; =>done
+            ; sub x30, x30, #1
+            ; cbnz x30, =>loop_label
         );
+    }
+    if copy_backward {
+        return;
     }
     if remainder >= 4 {
         dynasm!(ops ; .arch aarch64 ; ldr w30, [x16], #4 ; str w30, [x17], #4);
@@ -112,12 +115,7 @@ pub(super) fn emit_mem_copy_forward_vectors(
     state_pages: StatePageBases,
 ) {
     debug_assert!(byte_len <= 256);
-    let (src_base, src_relative) =
-        select_vector_memory_base(BaseReg::SimState, i64::from(src_offset), state_pages);
-    emit_address_to(ops, SCRATCH0, src_base, src_relative);
-    let (dst_base, dst_relative) =
-        select_vector_memory_base(BaseReg::SimState, i64::from(dst_offset), state_pages);
-    emit_address_to(ops, SCRATCH1, dst_base, dst_relative);
+    emit_copy_addresses(ops, src_offset, dst_offset, 0, state_pages);
 
     // Fixed offsets avoid a dependent address update after every vector.
     // Pair adjacent vectors while keeping forward memmove ordering.
