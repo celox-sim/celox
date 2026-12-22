@@ -2647,6 +2647,51 @@ mod tests {
     }
 
     #[test]
+    fn pending_native_run_builds_dynamic_processes_only_on_demand() {
+        let source = r#"
+            `timescale 1fs/1fs
+            package P;
+                int bias = 3;
+                class Box #(type T = int);
+                    T value;
+                    function new(T v); value = v + bias; endfunction
+                endclass
+            endpackage
+            module Leaf(input int x, output int result);
+                function automatic int fact(int n);
+                    if (n <= 1) return 1;
+                    return n * fact(n - 1);
+                endfunction
+                task automatic delayed(input int v);
+                    P::Box#(int) box;
+                    box = new(v);
+                    #4 result = fact(box.value);
+                endtask
+                // Sample the input after the time-zero continuous assignments.
+                initial #1 delayed(x);
+            endmodule
+            module Top(output wire [31:0] total);
+                wire [31:0] a, b;
+                Leaf first(1, a);
+                Leaf second(2, b);
+                assign total = a + b;
+            endmodule"#;
+        for four in [false, true] {
+            let mut sim = run(source, four);
+            sim.simulator.backend.start_deferred_hotspots();
+            let Phase::Interpreting(Some(interp)) = &mut sim.simulator.backend.phase else {
+                panic!("expected a direct image");
+            };
+            assert_eq!(interp.prepared_processes(), 0);
+            sim.run_until(2).unwrap();
+            compile(&mut sim);
+            adopt(&mut sim);
+            sim.run_until(5).unwrap();
+            assert_eq!(sim.get(sim.signal("total")), 144u32.into());
+        }
+    }
+
+    #[test]
     fn detached_tasks_share_only_their_own_lexical_cells() {
         let source = r#"
             `timescale 1fs/1fs

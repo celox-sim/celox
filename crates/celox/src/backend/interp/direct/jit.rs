@@ -55,6 +55,8 @@ pub(super) fn account_comb_pass(remaining: &mut usize, drivers: usize, evaluated
 }
 
 pub(super) struct Source {
+    /// A separate compiler owns the whole-design scheduler for this image.
+    native_pending: bool,
     service_slot: AbsoluteAddr,
     wait_flags: HashMap<usize, AbsoluteAddr>,
     addresses: Vec<AbsoluteAddr>,
@@ -322,12 +324,14 @@ enum DirectGroup {
     Owned(Vec<Unit>),
     Observe,
     Event(AbsoluteAddr, UpdateEntry),
+    Process(usize),
 }
 
 impl DirectGroup {
     fn materialize(self, program: Option<&SirProgram>) -> Vec<Unit> {
         match self {
             Self::Owned(units) => units,
+            Self::Process(id) => vec![program.expect("scheduled process").processes[id].clone()],
             Self::Observe => program
                 .expect("scheduled observation")
                 .updates
@@ -444,6 +448,7 @@ impl Source {
         addresses: &[AbsoluteAddr],
         domains: &[Domain],
         edge_widths: Option<Vec<Vec<usize>>>,
+        native_pending: bool,
         #[cfg(target_arch = "x86_64")] drivers: usize,
         options: &SimulatorOptions,
     ) -> Self {
@@ -574,6 +579,7 @@ impl Source {
         let service_slot = design.allocate_testbench_slot(64, false);
         schema.comb_writes.insert(service_slot);
         Self {
+            native_pending,
             service_slot,
             wait_flags,
             counters: Default::default(),
@@ -2713,6 +2719,21 @@ struct Job {
 }
 
 impl Job {
+    /// Kernels with dynamic locals need the activation service even in a
+    /// compiled time loop. During whole-design promotion, compile those
+    /// workloads one entry at a time. This keeps the direct worker from
+    /// building a second scheduler and materializing every cold body.
+    fn entries_only(&self) -> bool {
+        self.source.native_pending
+            && self
+                .runtime
+                .runtime_schema
+                .process_frames
+                .iter()
+                .flatten()
+                .any(|frame| !frame.locals.is_empty())
+    }
+
     /// Watch instrumentation reads the old output and its counter before
     /// storing either one. With one unconditional assignment, no early
     /// reader and no feedback, repeating that assignment cannot advance
@@ -2817,7 +2838,7 @@ impl Job {
 
     /// A selected entry retains its original process or event ordinal.
     /// Its units and private services are installed together. Only a full
-    /// build can publish a scheduler or a dense combinational entry.
+    /// build can publish a scheduler.
     fn prepare(
         &self,
         layout: &MemoryLayout,
@@ -2859,7 +2880,8 @@ impl Job {
             && (64..=1024).contains(&self.comb.len())
             && schema.processes.len() < 64;
         let mut comb = compiler();
-        let pure = selected.is_none()
+        let prepare_comb = matches!(selected, None | Some(EntryKey::Comb));
+        let pure = prepare_comb
             && self.feedback.is_empty()
             && self.comb.iter().enumerate().all(|(i, s)| {
                 if cancel.is_cancelled() {
@@ -2884,7 +2906,7 @@ impl Job {
             });
         if pure {
             sir.updates.observe.extend(comb.finish_unit());
-        } else if selected.is_none() && !cancel.is_cancelled() {
+        } else if prepare_comb && !cancel.is_cancelled() {
             let mut c = linked();
             let group = c.runtime_comb(self);
             // An entire feedback component is one observation. When all
@@ -3003,24 +3025,28 @@ impl Job {
                 units.detach_groups(&mut sir);
                 return units;
             }
-            if let Some(unit) = compiler().process(id, &self.kernels, &schema.processes[id], schema)
-            {
-                units.groups.insert(
-                    EntryKey::Process(id),
-                    DirectGroup::Owned(vec![unit.clone()]),
-                );
+            let key = EntryKey::Process(id);
+            let unit = compiler()
+                .process(id, &self.kernels, &schema.processes[id], schema)
+                .unwrap_or_else(|| {
+                    // Only this kernel needs the private service table.
+                    // Other kernels can run up to its wakeup.
+                    runtime_processes.insert(id);
+                    let mut c = linked();
+                    let unit = c
+                        .process(id, &self.kernels, &schema.processes[id], schema)
+                        .expect("bound process has full runtime services");
+                    units.link_services(key, c);
+                    unit
+                });
+            let group = if complete {
+                debug_assert_eq!(id, sir.processes.len());
                 sir.processes.push(unit);
+                DirectGroup::Process(id)
             } else {
-                // Preserve ordinals. Only this kernel needs the private
-                // service table. Other kernels can run up to its wakeup.
-                runtime_processes.insert(id);
-                let mut c = linked();
-                let unit = c
-                    .process(id, &self.kernels, &schema.processes[id], schema)
-                    .expect("bound process has full runtime services");
-                sir.processes.push(unit.clone());
-                units.insert(EntryKey::Process(id), unit, c);
-            }
+                DirectGroup::Owned(vec![unit])
+            };
+            units.groups.insert(key, group);
         }
         let expression = process.and_then(|id| id.checked_sub(self.kernels.len()));
         for index in range(expression, self.expressions.len()) {
@@ -3182,9 +3208,18 @@ impl Units {
     // If there is no scheduler, or compilation has released its last
     // reference, ordinary entries can own their inputs outright.
     fn detach_groups(&mut self, sir: &mut SirProgram) {
+        // Demanded groups have left the table. Give each remaining
+        // process its original unit, preserving the kernel's ordinal.
+        for (id, unit) in std::mem::take(&mut sir.processes).into_iter().enumerate() {
+            if let Some(group @ DirectGroup::Process(_)) =
+                self.groups.get_mut(&EntryKey::Process(id))
+            {
+                *group = DirectGroup::Owned(vec![unit]);
+            }
+        }
         for group in self.groups.values_mut() {
             let owned = match group {
-                DirectGroup::Owned(_) => continue,
+                DirectGroup::Owned(_) | DirectGroup::Process(_) => continue,
                 DirectGroup::Observe => std::mem::take(&mut sir.updates.observe),
                 DirectGroup::Event(signal, entry) => sir
                     .updates
@@ -3215,7 +3250,7 @@ impl Units {
         if runtime.plan_direct(
             key,
             Box::new(move |layout, cancel| {
-                let selected = (key != EntryKey::Comb).then_some(key);
+                let selected = (key != EntryKey::Comb || job.entries_only()).then_some(key);
                 let mut units = job.prepare(layout, cancel, selected);
                 if selected.is_none() {
                     // Promotion must not replace services or shadows of active
@@ -3300,6 +3335,9 @@ impl Units {
             return;
         }
         self.groups.insert(key, DirectGroup::Owned(group));
+        self.link_services(key, c);
+    }
+    fn link_services(&mut self, key: EntryKey, c: Compiler<'_>) {
         self.services.insert(
             key,
             Arc::new(Services::new(c.services.unwrap(), c.source.service_slot)),
@@ -3367,7 +3405,7 @@ impl InterpBackend {
             .flatten();
         self.hotspots = Some(
             HotspotRuntime::with_setup(&self.layout, &options, move |layout, cancel, _options| {
-                let units = if comb_warmup(job.comb.len()) == 0 {
+                let units = if !job.entries_only() && comb_warmup(job.comb.len()) == 0 {
                     // On a dense plan the full scheduler occupies the worker.
                     // Publish the short clock pairs first, while the direct
                     // simulator is still running the initial blocks.
@@ -3407,6 +3445,26 @@ impl InterpBackend {
         self.memory.resize_zeroed_within_capacity(image_words);
         self.direct_units = Some(Box::new(Compilation::Pending(rx)));
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(in crate::backend) fn prepared_processes(&mut self) -> usize {
+        let state = self
+            .direct_units
+            .as_deref_mut()
+            .expect("direct JIT started");
+        if let Compilation::Pending(rx) = state {
+            *state =
+                Compilation::Ready(rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap());
+        }
+        let Compilation::Ready(units) = state else {
+            unreachable!()
+        };
+        units
+            .groups
+            .keys()
+            .filter(|key| matches!(key, EntryKey::Process(_)))
+            .count()
     }
 
     #[cfg(all(test, target_arch = "x86_64"))]
@@ -4079,9 +4137,16 @@ mod tests {
             EntryKey::Apply(0),
             DirectGroup::Event(signal, UpdateEntry::Publish),
         );
+        let instructions =
+            |unit: &super::Unit| unit.blocks[&unit.entry_block_id].instructions.as_ptr();
+        let process = instructions(&unit);
+        inputs.processes = vec![unit.clone(), unit];
         units
             .groups
-            .insert(EntryKey::Process(0), DirectGroup::Owned(vec![unit]));
+            .insert(EntryKey::Process(0), DirectGroup::Process(0));
+        units
+            .groups
+            .insert(EntryKey::Process(1), DirectGroup::Process(1));
         // A demanded standalone group remains independent of a worker
         // that could still be reading the same input.
         let copy = units
@@ -4091,7 +4156,15 @@ mod tests {
             .materialize(Some(&inputs));
         assert_eq!(copy.len(), 1);
         assert_ne!(copy.as_ptr(), publish);
+        let copy = units
+            .groups
+            .remove(&EntryKey::Process(0))
+            .unwrap()
+            .materialize(Some(&inputs));
+        assert_ne!(instructions(&copy[0]), instructions(&inputs.processes[0]));
         units.detach_groups(&mut inputs);
+        assert!(inputs.processes.is_empty());
+        assert!(!units.groups.contains_key(&EntryKey::Process(0)));
         assert!(inputs.updates.observe.is_empty());
         assert!(inputs.updates.at(&signal, UpdateEntry::Sample).is_none());
         assert_eq!(
@@ -4107,7 +4180,7 @@ mod tests {
         assert_eq!(moved_observe.as_ptr(), observe);
         let moved_sample = take(EntryKey::EvalOnly(0));
         assert_eq!(moved_sample.as_ptr(), sample_ptr);
-        assert_eq!(take(EntryKey::Process(0)).len(), 1);
+        assert_eq!(instructions(&take(EntryKey::Process(1))[0]), process);
     }
 
     use super::{account_comb_pass, comb_warmup};
