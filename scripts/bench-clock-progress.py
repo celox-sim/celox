@@ -177,7 +177,7 @@ def measure_process(command, usage, phase, *, timeout=2400, **kwargs):
             signal.alarm(0)
 
 
-def capture(folder, build, cmd, env, *, run_timeout=2400):
+def capture(folder, build, cmd, env, *, run_timeout=2400, marker=MARK):
     times = []
     peak_kib = {}
     with (folder / "build.log").open("wb") as log, (folder / "warnings.log").open("wb") as err:
@@ -195,7 +195,7 @@ def capture(folder, build, cmd, env, *, run_timeout=2400):
             for line in proc.stdout:
                 received = time.monotonic_ns() - start
                 chunks.append(line)
-                for match in MARK.finditer(line):
+                for match in marker.finditer(line):
                     times.append([int(match[1]), received])
         elapsed = time.monotonic_ns() - start
     raw = b"".join(chunks)
