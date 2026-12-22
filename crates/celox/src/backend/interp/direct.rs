@@ -1314,6 +1314,7 @@ impl InterpBackend {
                 &addresses,
                 &domains,
                 widths,
+                projection.is_some(),
                 #[cfg(target_arch = "x86_64")]
                 plan.comb.len(),
                 options,
@@ -1464,13 +1465,15 @@ impl InterpBackend {
         )?;
         let schema = &runtime.runtime_schema;
         let mut calls = bindings.calls.into_iter();
-        let kernels: Vec<_> = plan
+        let mut kernels: Vec<_> = plan
             .processes
             .into_iter()
             .zip(&schema.processes)
             .zip(staging)
             .enumerate()
-            .map(|(index, ((process, slots), values))| {
+            .map(|(index, ((mut process, slots), values))| {
+                // The bound action stream is immutable throughout execution.
+                process.actions.shrink_to_fit();
                 let (continuations, waits) = if process.kind == celox_design::ProcessKind::Callable
                 {
                     let table = calls.next().expect("bound callable");
@@ -1588,6 +1591,25 @@ impl InterpBackend {
                 )
             })
             .collect();
+        #[cfg(hotspot_jit)]
+        let runtime = if _tiered {
+            let mut runtime = runtime;
+            jit::bind_static_frames(&mut runtime.runtime_schema, &kernels);
+            runtime
+        } else {
+            runtime
+        };
+        // The schema now owns the bound requests and slots. Keep the
+        // frame marker for driver eligibility, without retaining a second
+        // copy of each local's source name and request operands.
+        for kernel in &mut kernels {
+            if let Some(frame) = &mut kernel.process.frame {
+                frame.locals = Vec::new();
+                frame.private = Vec::new();
+                frame.requests = Vec::new();
+            }
+        }
+        let schema = &runtime.runtime_schema;
         backend.direct = Some(Box::new(Program {
             nba_forces,
             #[cfg(hotspot_jit)]
@@ -1621,17 +1643,6 @@ impl InterpBackend {
                 .collect(),
             time: schema.time_slots.first().map(|t| backend.resolve_signal(t)),
         }));
-        #[cfg(hotspot_jit)]
-        let runtime = if _tiered {
-            let mut runtime = runtime;
-            jit::bind_static_frames(
-                &mut runtime.runtime_schema,
-                &backend.direct.as_ref().unwrap().kernels,
-            );
-            runtime
-        } else {
-            runtime
-        };
         if let Some(program) = backend.direct.as_deref_mut() {
             comb_cache::Cache::bind_writes(program);
         }
