@@ -209,8 +209,8 @@ required-features = ["host-runtime"]
 [lints]
 workspace = true
 
-# `cargo binstall celox` downloads the archives that publish-cli.yml attaches
-# to the GitHub Release instead of compiling the command.
+# `cargo binstall celox` downloads the archives built by publish-cli.yml
+# and attached to the draft by release-candidate.yml.
 [package.metadata.binstall]
 pkg-url = "{ repo }/releases/download/v{ version }/celox-{ target }{ archive-suffix }"
 bin-dir = "celox-{ target }/{ bin }{ binary-ext }"
