@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { driverArgs, suite, verify } from "./run-upstream-uvm.mjs";
+import { driverArgs, suite, verify, verifyReport } from "./run-upstream-uvm.mjs";
 
 const axi = suite.cases.find(sample => sample.name === "tvip-axi");
 const recording = [...new Set(suite.cases.flatMap(sample => sample.streams ?? []))]
@@ -137,4 +137,14 @@ if (index === 1) process.exitCode = 3;
   assert.match(run(output, names).stderr, /EEXIST/);
   assert.match(run(output, ["unknown"]).stderr, /Expected unique sample/);
   assert.match(run(join(root, "dirty"), names, { DIRTY: "1" }).stderr, /Expected a clean/);
+});
+
+test("standalone UVM results share the gate without the sv-tests driver timer", () => {
+  const standalone = log(axi).split("[  1234.0 ms]")[0];
+  assert.deepEqual(verifyReport(axi, standalone, recording), { INFO: 2, WARNING: 0, ERROR: 0, FATAL: 0 });
+  assert.throws(() => verify(axi, standalone, recording), /Missing simulation end/);
+  assert.throws(() => verifyReport(axi, standalone.replace("reads=60", "reads=59"), recording), /Expected/);
+  assert.throws(() => verifyReport(axi, standalone, ""), /Missing transaction/);
+  assert.throws(() => verifyReport(axi, standalone.replace("UVM_ERROR :    0", "UVM_ERROR :    1"), recording),
+    /UVM errors=1/);
 });

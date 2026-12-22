@@ -29,7 +29,7 @@ def distribution(values):
     return {"median": statistics.median(values), "lo": min(values), "hi": max(values)}
 
 
-def metrics(row, iterations):
+def metrics(row, iterations=None):
     data = {
         "wall": row["elapsed_ns"] / 1e9,
         "peak_mib": max(row["peak_rss_kib"].values()) / 1024,
@@ -43,7 +43,8 @@ def metrics(row, iterations):
     if row["observed"]:
         pts = dict(row["points"])
         last = max(pts)
-        step = BENCH["marker_interval"](iterations)
+        # UVM progress probes include both the halfway point and the end.
+        step = BENCH["marker_interval"](iterations) if iterations is not None else 1
         start = last // (2 * step) * step
         stop = last // step * step
         data.update(
@@ -56,7 +57,7 @@ def metrics(row, iterations):
     return data
 
 
-def summarize(items, iterations):
+def summarize(items, iterations=None):
     values = [metrics(r, iterations) for r in items]
     result = {k: distribution([v[k] for v in values]) for k in values[0]}
     if items[0]["observed"]:
@@ -207,6 +208,15 @@ def render(cpu, panels, iterations, samples, versions, stacked):
     subtitle = f"{iterations} iteration{'s' if iterations != 1 else ''}  /  {clocks:,} cycles"
     if len(origins) > 1:
         subtitle = f"Two-state  /  {subtitle}"
+    unit = 1e6 if clocks >= 1e6 else 1e3
+    return render_panels(panels, versions, stacked, title=title, subtitle=subtitle, mode=mode,
+                         caption=caption, end=clocks, unit=unit, noun="clock", rate="cy/s",
+                         axis="Cycles (millions)" if unit == 1e6 else "Cycles (thousands)",
+                         description="Cumulative clock cycles", plural="cycles")
+
+
+def render_panels(panels, versions, stacked, *, title, subtitle, mode, caption, end, unit,
+                  noun, rate, axis, description, plural):
     width, height = (552, 1116) if stacked else (1088, 578)
     result = [
         (
@@ -215,8 +225,8 @@ def render(cpu, panels, iterations, samples, versions, stacked):
         ),
         f'<title id="title">{html.escape(title)} — {mode}</title>',
         (
-            f'<desc id="desc">Cumulative clock cycles by elapsed time in seconds. {caption} '
-            "A higher line means more cycles completed.</desc>"
+            f'<desc id="desc">{description} by elapsed time in seconds. {caption} '
+            f"A higher line means more {plural} completed.</desc>"
         ),
         '<style>text {font-family: Inter,Arial,"Liberation Sans",sans-serif;font-variant-numeric: tabular-nums}</style>',
         f'<rect width="{width}" height="{height}" rx="16" fill="#f5f8fc"/>',
@@ -242,18 +252,17 @@ def render(cpu, panels, iterations, samples, versions, stacked):
         text(width - 28, 40, subtitle, 19, "end", MUTED, 500)
         text(28, height - 23, caption, 15, color=MUTED)
         text(width - 28, height - 23, tools, 15, "end", MUTED)
-    unit = 1e6 if clocks >= 1e6 else 1e3
-    ys = ticks(clocks / unit)
+    ys = ticks(end / unit)
     for panel, (label, other, table, running) in enumerate(panels):
         stamp = 2 if running else 1
-        mode = "Time since first clock" if running else "Time from launch"
+        mode = f"Time since first {noun}" if running else "Time from launch"
         # Move the complete panel so both layouts share scales and point coordinates.
         x, y = (0, 32 + panel * 479) if stacked else (panel * 536, 0)
         add(f'<g transform="translate({x} {y})">')
         ox = 17
         add(f'<rect x="{ox}" y="64" width="518" height="463" rx="12" fill="#fff" stroke="#dce5ef"/>')
         text(ox + 24, 99, label, 22, weight=700)
-        text(ox + 492, 98, "Cycles (millions)" if unit == 1e6 else "Cycles (thousands)", 16, "end", MUTED)
+        text(ox + 492, 98, axis, 16, "end", MUTED)
         xmax = max(r["progress"]["points"][-1][stamp] for r in table.values())
         xs = ticks(xmax)
         left, right, top, bottom = ox + 61, ox + 488, 127, 321
@@ -271,9 +280,9 @@ def render(cpu, panels, iterations, samples, versions, stacked):
         rule(ox + 22, 390, ox + 496, 390)
         text(ox + 24, 416, "Simulator", 15, color=MUTED)
         for pos, heading in (
-            (235, "First clock"),
-            (356, "Run time" if running else "Last clock"),
-            (493, "2nd half (cy/s)"),
+            (235, f"First {noun}"),
+            (356, "Run time" if running else f"Last {noun}"),
+            (493, f"2nd half ({rate})"),
         ):
             text(ox + pos, 416, heading, 15, "end", MUTED)
         for i, (name, color) in enumerate([("celox", BLUE), (other, ORANGE)]):
@@ -294,7 +303,9 @@ def render(cpu, panels, iterations, samples, versions, stacked):
             text(ox + 65, y, ENGINES[name], 18, color=color, weight=700)
             text(ox + 235, y, duration(pg["first"]["median"]), 18, "end", INK, 500)
             text(ox + 356, y, duration(pg["active" if running else "final"]["median"]), 18, "end", INK, 500)
-            text(ox + 493, y, f"{pg['late_hz']['median']:,.0f}", 18, "end", INK, 500)
+            per_second = pg["late_hz"]["median"]
+            speed = f"{per_second:,.0f}" if per_second >= 10 else f"{per_second:.2f}"
+            text(ox + 493, y, speed, 18, "end", INK, 500)
         add("</g>")
     add("</svg>")
     return "\n".join(result) + "\n"
