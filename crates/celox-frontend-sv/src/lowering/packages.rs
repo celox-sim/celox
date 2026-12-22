@@ -204,7 +204,7 @@ fn lower_package_state(
         *report = Some(recursion::report(module, graph));
     }
     let mut lowered = lowered?;
-    if let Some(functions) = calls.as_ref().and_then(|graph| graph.out_of_line.as_ref()) {
+    if let Some(functions) = calls.as_mut().and_then(|graph| graph.out_of_line.as_mut()) {
         out_of_line::attach_functions(&mut lowered.sim_module, functions);
         // The variables that name those of the root's function
         // sites (see `ProcModule::list_home_sites`).

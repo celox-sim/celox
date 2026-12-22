@@ -91,7 +91,7 @@ pub(crate) struct Session {
     /// The methods of the classes whose constraints are being bound, the
     /// innermost last, the calls of them those constraints make, and the
     /// index of the block being bound (IEEE 1800-2023 18.5.11).
-    pub(super) constraint_methods: Vec<(Vec<classes::Method>, Vec<classes::ConstraintCall>, u32)>,
+    pub(super) constraint_methods: Vec<(classes::Methods, Vec<classes::ConstraintCall>, u32)>,
     /// The guards of the constraint operand being bound: the left operands
     /// of the `&&` and `||` it is the right operand of, as truths, so that
     /// a function call in it runs only while they hold (18.5.13).

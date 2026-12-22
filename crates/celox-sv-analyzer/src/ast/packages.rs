@@ -443,8 +443,9 @@ pub(super) struct PendingState {
     /// specialize, the module of its scope, which the state the
     /// specializations give it is linked from (see `link_specializations`).
     scope: Option<Module>,
-    /// The classes of the package, laid out.
-    classes: Vec<classes::Class>,
+    /// The same laid-out classes that the package exports. Linking only
+    /// reads them, including when later requests extend the list.
+    classes: Vec<Arc<classes::Class>>,
     /// The inline randomizations the analysis lowered, its own and those
     /// other scopes asked for (see `randomization::inline_subroutines`).
     pub(super) inline_randomizations: Vec<classes::constraints::InlineRequest>,
@@ -936,6 +937,41 @@ impl Packages {
     /// analyses of its modules continue.
     pub fn design(&self) -> Design {
         self.design.clone()
+    }
+
+    /// Finish specialization after every instance has an IR body. Port
+    /// binding still needs the design's type IDs and package lowering
+    /// needs the final state modules, names and time scales. Neither needs
+    /// the template scopes or the caches for analyzing another module.
+    #[doc(hidden)]
+    pub fn finish_analysis(&self, design: &mut Design) -> Self {
+        design.foreign = std::mem::take(&mut design.foreign).into_states();
+        design.published = Default::default();
+        design.body_facts = Default::default();
+        let packages = self
+            .packages
+            .iter()
+            .map(|(name, package)| {
+                let state = Package {
+                    name: package.name.clone(),
+                    own: Default::default(),
+                    exports: Default::default(),
+                    dependencies: Vec::new(),
+                    symbols: Default::default(),
+                    state_module: package.state_module.clone(),
+                    pending_state: None,
+                };
+                (name.clone(), Arc::new(state))
+            })
+            .collect();
+        Self {
+            packages,
+            timescales: self.timescales.clone(),
+            interface_plan: self.interface_plan.clone(),
+            units: self.units.clone(),
+            assertion_control: self.assertion_control.clone(),
+            ..Self::default()
+        }
     }
 
     /// Whether the state of a package, the initializers of its variables,
@@ -2046,11 +2082,7 @@ pub(super) fn analyze_package_or_specializations(
         pending_state = Some(Arc::new(PendingState {
             module,
             scope,
-            classes: symbols
-                .classes
-                .iter()
-                .map(|class| (**class).clone())
-                .collect(),
+            classes: symbols.classes.clone(),
             inline_randomizations: symbols.inline_randomizations.clone(),
             second: own_items.is_some(),
         }));
@@ -2079,7 +2111,7 @@ pub(super) fn analyze_package_or_specializations(
         symbols = symbols.without(&own.iter().chain(&own_locals).map(qualified).collect());
     }
     names.extend(aliases);
-    let symbols = symbols.renamed(&names);
+    let symbols = symbols.into_renamed(&names);
     Ok(Package {
         name: name.to_string(),
         own,
@@ -2142,6 +2174,36 @@ fn subroutine_local_names(subroutine: &Subroutine) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inherited_methods_share_declarations_until_overridden() {
+        let source = "package p;
+                class Base;
+                    virtual function int code(); return 1; endfunction
+                endclass
+                class Derived extends Base; endclass
+                class Revised extends Derived;
+                    function int code(); return 2; endfunction
+                endclass
+            endpackage";
+        let path = Path::new("inheritance.sv");
+        let tree = crate::source_tree::parse_source(source, path).unwrap();
+        let tree = AnalysisContext::unspecialized(&tree);
+        let packages = Packages::analyze(&[(&tree, path)]).unwrap();
+        let classes = &packages.packages["p"].symbols.classes;
+        let code = |name: &str| {
+            classes
+                .iter()
+                .find(|class| class.name == name)
+                .unwrap()
+                .method("code")
+                .unwrap()
+        };
+        assert!(std::ptr::eq(code("p::Base"), code("p::Derived")));
+        assert!(!std::ptr::eq(code("p::Base"), code("p::Revised")));
+        assert_eq!(code("p::Revised").owner, "p::Revised");
+        assert!(code("p::Revised").is_virtual);
+    }
 
     #[test]
     fn foreign_specialization_preserves_the_callers_package_error() {
