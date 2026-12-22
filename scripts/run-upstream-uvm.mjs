@@ -44,7 +44,7 @@ export function driverArgs(root, sample) {
 
 // UVM can report thousands of scoreboard failures and still call $finish
 // successfully. Require evidence from the test, the report and the driver.
-export function verify(sample, log, recording = "") {
+export function verifyReport(sample, log, recording = "") {
   const report = log.split("--- UVM Report Summary ---");
   if (report.length !== 2) throw new Error("Expected one UVM report");
   const lines = report[0].split(/\r?\n/);
@@ -72,9 +72,6 @@ export function verify(sample, log, recording = "") {
   if (!lines.some(line => line.startsWith("UVM_INFO ") && line.includes(sample.message))) {
     throw new Error(`Missing test message: ${sample.message}`);
   }
-  const end = report[1].match(/\[simulation\] end .* time=(\d+) steps=(\d+)\b/);
-  if (!end) throw new Error("Missing simulation end");
-  if (!sample.untimed && (end[1] === "0" || end[2] === "0")) throw new Error("Simulation time did not advance");
   if (sample.completion && !log.split(/\r?\n/).includes(sample.completion)) {
     throw new Error(`Expected ${sample.completion}`);
   }
@@ -85,6 +82,16 @@ export function verify(sample, log, recording = "") {
   for (const stream of sample.streams ?? []) {
     if (!recording.includes(`{NAME:${stream} `)) throw new Error(`Missing transaction stream: ${stream}`);
   }
+  return counts;
+}
+
+// The sv-tests driver supplies its own completion record. Standalone
+// simulators have different end markers but must pass the same UVM checks.
+export function verify(sample, log, recording = "") {
+  const counts = verifyReport(sample, log, recording);
+  const end = log.split("--- UVM Report Summary ---")[1].match(/\[simulation\] end .* time=(\d+) steps=(\d+)\b/);
+  if (!end) throw new Error("Missing simulation end");
+  if (!sample.untimed && (end[1] === "0" || end[2] === "0")) throw new Error("Simulation time did not advance");
   return { counts, time: end[1], steps: end[2] };
 }
 
