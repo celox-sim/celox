@@ -73,8 +73,9 @@ The release PR uses the lightweight merge queue. After it merges,
 `stage-release-candidate.yml` advances `release` to that exact merge commit.
 `release-candidate.yml` runs full Celox validation on that immutable candidate:
 Rust, language conformance, platform builds, NAPI, JS and browser tests.
-All required product checks must pass before promotion creates a stable tag
-and GitHub Release and dispatches npm and Rust publication.
+In parallel it builds and smoke-tests the five CLI archives at that same SHA.
+Once all product checks and CLI builds pass, promotion prepares a draft, verifies
+its assets, publishes the stable GitHub Release and dispatches npm and Rust publication.
 
 External simulator comparisons run separately in
 `external-comparisons.yml`, daily and on demand. They retain reports and open
@@ -188,24 +189,27 @@ Publisher configurations; existing crates continue to publish through OIDC.
 
 ## CLI binaries
 
-The `celox` crate also provides the `celox` command and its `veryl-celox`
-entry for Veryl's external subcommands. Promotion also dispatches
-**Publish CLI Binaries** (`publish-cli.yml`) at the stable tag. Like the crate
-publisher, it checks the tag, the published GitHub Release and the candidate's
-qualification. It then builds both binaries in release mode for each target in
-its matrix and smoke-tests them by running a SystemVerilog testbench through
-`veryl-celox`. Finally it attaches `celox-<target>.tar.gz` (`.zip` on Windows)
-and `celox-sha256sums.txt` to the GitHub Release. `cargo binstall celox`
-downloads these archives through `package.metadata.binstall` in
-`crates/celox/Cargo.toml`, so the archive names and that metadata must change
-together (`scripts/publish-cli-workflow.test.mjs`).
+Keep [immutable releases](https://docs.github.com/en/repositories/releasing-projects-on-github/preventing-changes-to-your-releases)
+enabled in the repository settings. Publication locks the release tag and its
+assets. Earlier public releases keep their original settings.
 
-The upload replaces assets of the same name, so a retry from the stable tag
-resumes a partial upload. A workflow fix uses the same numbered recovery tag
-and `source_tag` input as the crate publisher. Uploading after publication
-requires immutable releases to stay disabled in the repository settings.
-A pull request that edits the workflow builds and smoke-tests every target
-without uploading.
+**Build CLI Binaries** (`publish-cli.yml`) builds `celox` and `veryl-celox` in
+release mode and runs a SystemVerilog smoke test on each target. Pull requests
+that edit this workflow and manual dispatches only build workflow artifacts.
+The Release Candidate workflow downloads the five archives from its own run.
+Promotion uploads them and `celox-sha256sums.txt` to a draft at the qualified
+SHA. It checks GitHub's upload states, file names, byte counts and SHA-256
+digests against the local files and rechecks the candidate before publishing.
+Keep the archive names in `scripts/cli-release-assets.mjs` in sync with the
+matrix and the `cargo binstall celox` metadata in `crates/celox/Cargo.toml`.
+
+If promotion fails, rerun the failed jobs of **Release Candidate** to reuse
+the same build artifacts. A matching draft resumes with only the missing
+files. If any file conflicts, inspect the draft and the candidate SHA. Remove
+stale files from the verified draft before retrying. Never publish it by hand.
+After publication, a retry checks the existing release and resumes package
+dispatch without changing any assets. Ship CLI corrections in a new release.
+Numbered crate recovery tags do not change the CLI.
 
 ## Veryl dependency lanes
 
