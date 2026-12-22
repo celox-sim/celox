@@ -283,6 +283,23 @@ pub trait HostBoundary: UnitExecutor {
     /// Live values kept in dynamic process frames, outside backend state memory.
     fn retain_process_values(&mut self, _values: &[(crate::SignalRef, crate::timing::Value)]) {}
 
+    /// Visit the live values in frame order at one safepoint. Hosts that
+    /// only need heap handles can consume them as the frames are decoded.
+    /// The default delivers the complete slice to existing hosts.
+    #[doc(hidden)]
+    fn retain_live_process_values(
+        &mut self,
+        visit: impl FnOnce(&Self, &mut dyn FnMut(SignalRef, std::borrow::Cow<'_, Value>)),
+    ) where
+        Self: Sized,
+    {
+        let mut values = Vec::new();
+        visit(self, &mut |slot, value| {
+            values.push((slot, value.into_owned()))
+        });
+        self.retain_process_values(&values);
+    }
+
     /// Captured assignment payloads kept outside backend memory until their NBA region.
     fn retain_queued_nbas<'a>(&mut self, _updates: impl Iterator<Item = &'a super::NbaUpdate>)
     where

@@ -8,7 +8,7 @@ use crate::{
 };
 use celox_design::{ForkJoin, ProcessStatus};
 use frame_image::{FrameImage, ImageLayout};
-use std::{cmp::Reverse, sync::Arc};
+use std::{borrow::Cow, cmp::Reverse, sync::Arc};
 
 pub mod frame_image;
 
@@ -206,18 +206,18 @@ pub struct Activation {
 impl Activation {
     // Select by signal before decoding either plane. A single numeric
     // array in a suspended process can contain hundreds of MiB.
-    fn append_roots(
+    fn visit_roots(
         &self,
         frame: &celox_design::ProcessFrame<SignalRef>,
         cells: &[Value],
         needed: impl Fn(SignalRef) -> bool,
-        values: &mut Vec<(SignalRef, Value)>,
+        visit: &mut dyn FnMut(SignalRef, Cow<'_, Value>),
     ) {
         for (index, &slot) in frame.private.iter().take(self.private.len()).enumerate() {
             if needed(slot)
                 && let Some(value) = self.private.get(index)
             {
-                values.push((slot, value));
+                visit(slot, Cow::Owned(value));
             }
         }
         for call in &self.calls {
@@ -226,7 +226,7 @@ impl Activation {
                 if let Some(cell) = cell
                     && needed(slot)
                 {
-                    values.push((slot, cells[cell].clone()));
+                    visit(slot, Cow::Borrowed(&cells[cell]));
                 }
             }
         }
@@ -234,7 +234,7 @@ impl Activation {
             if let Some(cell) = cell
                 && needed(slot)
             {
-                values.push((slot, cells[cell].clone()));
+                visit(slot, Cow::Borrowed(&cells[cell]));
             }
         }
     }
@@ -827,8 +827,11 @@ impl<B: SimBackend> SimulationState<B> {
                     Some(value.0.to_u64_digits().first().copied().unwrap_or(0));
             }
             activation.private.clear();
-            activation.calls.clear();
-            activation.locals.clear();
+            // Reusing this slot installs a fresh child from its parent.
+            // The old frame's storage cannot be reused, even when the
+            // retired parent's identity must outlive it for a join.
+            activation.calls = Vec::new();
+            activation.locals = Vec::new();
             self.live_locals[id] = LiveLocals::default();
             if has_children {
                 break;
@@ -875,28 +878,27 @@ impl<B: SimBackend> SimulationState<B> {
         &self,
         executor: &mut E,
     ) {
-        let mut values = Vec::new();
         let activations = &self.process_state.activations;
         let roots = self
             .frame_kernels
             .iter()
             .copied()
             .take_while(|&id| id < activations.len());
-        for id in roots.chain(self.kernel_count..activations.len()) {
-            let activation = &activations[id];
-            if !activation.live {
-                continue;
+        executor.retain_live_process_values(|host, visit| {
+            for id in roots.chain(self.kernel_count..activations.len()) {
+                let activation = &activations[id];
+                if activation.live
+                    && let Some(frame) = &self.model.processes[id].frame
+                {
+                    activation.visit_roots(
+                        frame,
+                        &self.process_state.cells,
+                        |slot| host.needs_process_value(slot),
+                        visit,
+                    );
+                }
             }
-            if let Some(frame) = &self.model.processes[id].frame {
-                activation.append_roots(
-                    frame,
-                    &self.process_state.cells,
-                    |slot| executor.needs_process_value(slot),
-                    &mut values,
-                );
-            }
-        }
-        executor.retain_process_values(&values);
+        });
         let state = &self.process_state;
         executor.retain_queued_nbas(
             state
@@ -1349,11 +1351,25 @@ mod process_root_tests {
         );
         active.locals = vec![Some(0), Some(1), None, Some(0)];
         let cells = [value(4), value(5)];
+        let collect = |active: &Activation| {
+            let mut roots = Vec::new();
+            active.visit_roots(&frame, &cells, |_| true, &mut |slot, v| {
+                roots.push((slot, v.into_owned()));
+            });
+            roots
+        };
         let mut roots = Vec::new();
-        active.append_roots(&frame, &cells, |slot| slot != data && slot != a, &mut roots);
+        active.visit_roots(
+            &frame,
+            &cells,
+            |slot| slot != data && slot != a,
+            &mut |slot, v| {
+                assert_eq!(matches!(v, Cow::Borrowed(_)), slot != b);
+                roots.push((slot, v.into_owned()));
+            },
+        );
         assert_eq!(roots, [(b, value(3)), (c, value(4)), (d, value(4))]);
-        roots.clear();
-        active.append_roots(&frame, &cells, |_| true, &mut roots);
+        let roots = collect(&active);
         assert_eq!(
             roots,
             [
@@ -1365,9 +1381,8 @@ mod process_root_tests {
                 (d, value(4))
             ]
         );
-        roots.clear();
         active.private.clear();
-        active.append_roots(&frame, &cells, |_| true, &mut roots);
+        let roots = collect(&active);
         assert_eq!(roots, [(c, value(4)), (a, value(5)), (d, value(4))]);
     }
 }
