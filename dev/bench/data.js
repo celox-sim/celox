@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797903236319,
+  "lastUpdate": 1797903686847,
   "repoUrl": "https://github.com/celox-sim/celox",
   "entries": {
     "Rust Benchmarks": [
@@ -492444,6 +492444,32 @@ window.BENCHMARK_DATA = {
             "name": "heliodor-native-aarch64/heliodor_suite_66_linux_boot_execution",
             "unit": "ms",
             "value": 357505.843633
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "mergify[bot]",
+            "email": "37929162+mergify[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "email": "noreply@github.com"
+          },
+          "id": "014ff7f0f4983bfc7aa9024c1270f7d7d61668f0",
+          "message": "perf(slt): bound duplicated operators across net readers (#6591)",
+          "timestamp": "2026-12-20T08:37:10Z",
+          "url": "https://github.com/celox-sim/celox/commit/014ff7f0f4983bfc7aa9024c1270f7d7d61668f0"
+        },
+        "date": 1797903686847,
+        "cpu": "Neoverse-N2",
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "heliodor-celox-tiered-aarch64/heliodor_suite_66_linux_boot_end_to_end",
+            "unit": "ms",
+            "value": 408143.33881
           }
         ]
       }
