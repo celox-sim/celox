@@ -329,7 +329,7 @@ impl SharedNativeCode {
         if let Some(units) = function_options(&program, options)? {
             let image = compile_program_without_functions(&program, options, Some(cancel))?;
             let (functions, runtime) =
-                LazyFunctions::for_promotion(program, units, image.native_memory_size);
+                LazyFunctions::for_promotion(program, units, image.native_memory_size, cancel)?;
             // Safety: the image and its functions came from this program.
             let code =
                 unsafe { Self::from_image_parts(image, &options.dpi, Some(Arc::new(functions)))? };
