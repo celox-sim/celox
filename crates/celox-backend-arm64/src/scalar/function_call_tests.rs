@@ -626,6 +626,148 @@ fn passes_wide_four_state_values_through_a_frame() {
     }
 }
 
+const WINDOW: crate::function_unit::FrameWindow = crate::function_unit::FrameWindow {
+    base: 1024,
+    size: 384,
+};
+
+fn emit_bulk(instructions: impl IntoIterator<Item = MInst>) -> Result<EmitResult, EmitError> {
+    let mut block = crate::mir::MBlock::new(BlockId(0));
+    block.insts.extend(instructions);
+    block.push(MInst::Return);
+    let mut assignment = Assignment::default();
+    assignment.set(VReg(0), Arm64Reg::new(2));
+    emit_function(
+        &MFunction::new(vec![block], vec![]),
+        &assignment,
+        0,
+        960,
+        &EdgeCopyPlan::default(),
+        false,
+        false,
+        FunctionFrame {
+            window: Some(WINDOW),
+            call_stack: None,
+        },
+    )
+}
+
+#[cfg(target_arch = "aarch64")]
+fn run_bulk(emitted: &EmitResult, state: &mut [u8], frame: &mut [u8]) {
+    let jit = crate::jit_mem::JitCode::new(&emitted.code).unwrap();
+    assert!(state.len() >= emitted.required_state_size as usize);
+    assert_eq!(frame.len(), WINDOW.size as usize);
+    // SAFETY: emit_bulk builds a (state, frame) function. Both regions are
+    // live and sized for the ranges used by the test.
+    unsafe {
+        let entry = std::mem::transmute::<
+            unsafe extern "C" fn(*mut u8) -> i64,
+            unsafe extern "C" fn(*mut u8, *mut u8) -> i64,
+        >(jit.fn_ptr);
+        assert_eq!(entry(state.as_mut_ptr(), frame.as_mut_ptr()), 0);
+    }
+}
+
+#[test]
+fn copies_between_state_and_frame_and_within_a_frame() {
+    let end = WINDOW.base + WINDOW.size;
+    for len in [1, 7, 15, 16, 35, 256, 263] {
+        let last = end - len;
+        for (src, dst) in [(400, last), (last, 400), (last - 3, last), (last, last - 3)] {
+            let emitted = emit_bulk([MInst::MemCopy {
+                src_offset: src,
+                dst_offset: dst,
+                byte_len: len as usize,
+            }])
+            .unwrap();
+            assert_eq!(emitted.required_state_size, 960);
+            #[cfg(target_arch = "aarch64")]
+            {
+                // Keep the virtual addresses backed by canaries so an
+                // accidental state-relative frame access is observable.
+                let mut state = vec![0xa5; end as usize];
+                let base = WINDOW.base as usize;
+                let mut expected = (0..end)
+                    .map(|i| ((i * 37) ^ (i >> 7)) as u8)
+                    .collect::<Vec<_>>();
+                state[..base].copy_from_slice(&expected[..base]);
+                let mut frame = expected[base..].to_vec();
+                expected.copy_within(src as usize..(src + len) as usize, dst as usize);
+                run_bulk(&emitted, &mut state, &mut frame);
+                assert_eq!(&state[..base], &expected[..base]);
+                assert!(state[base..].iter().all(|&v| v == 0xa5));
+                assert_eq!(frame, expected[base..]);
+            }
+        }
+    }
+}
+
+#[test]
+fn bulk_operands_must_fit_one_region_each() {
+    let last = WINDOW.base + WINDOW.size - 16;
+    let fill = |dst_offset| MInst::MemFill {
+        dst_offset,
+        byte_len: 16,
+        value: 42,
+    };
+    let compare = |offset, rhs| MInst::PackedLaneCompare {
+        dst: VReg(0),
+        rhs: PackedLaneCompareRhs::Memory {
+            offset: rhs,
+            alias_range: None,
+        },
+        kind: CmpKind::Eq,
+        offset,
+        lane_count: 16,
+        element_stride: 1,
+        bit_offset: 0,
+        field_width: 8,
+        alias_range: None,
+    };
+    for bad in [WINDOW.base - 1, last + 1] {
+        for inst in [
+            fill(bad),
+            compare(bad, 400),
+            compare(400, bad),
+            MInst::MemCopy {
+                src_offset: bad,
+                dst_offset: 400,
+                byte_len: 16,
+            },
+            MInst::MemCopy {
+                src_offset: 400,
+                dst_offset: bad,
+                byte_len: 16,
+            },
+        ] {
+            assert!(matches!(emit_bulk([inst]), Err(EmitError::Range(_))));
+        }
+    }
+    for (lhs, rhs) in [(last, 400), (400, last)] {
+        let emitted = emit_bulk([
+            fill(last),
+            compare(lhs, rhs),
+            MInst::Store {
+                base: BaseReg::SimState,
+                offset: 448,
+                src: VReg(0),
+                size: OpSize::S16,
+            },
+        ])
+        .unwrap();
+        #[cfg(target_arch = "aarch64")]
+        {
+            let mut state = vec![0; (WINDOW.base + WINDOW.size) as usize];
+            let mut frame = vec![0; WINDOW.size as usize];
+            state[400..409].fill(42);
+            run_bulk(&emitted, &mut state, &mut frame);
+            assert_eq!(state[448..450], 0x1ff_u16.to_le_bytes());
+            assert_eq!(&frame[frame.len() - 16..], &[42; 16]);
+        }
+        let _ = emitted;
+    }
+}
+
 /// How many values `spilling` keeps live across its recursive call.
 const LIVE: u64 = 24;
 
@@ -1123,9 +1265,8 @@ fn clearing(width: usize) -> FunctionUnit<RegionedAbsoluteAddr> {
 
 #[test]
 fn clears_wide_frame_slots_with_one_store() {
-    // A whole-object zero store wider than 64 bits is what the sparse
-    // zero-fill plan turns into one fill of the state; a frame slot's must
-    // stay a store the emitter addresses from the frame register.
+    // Frame slots are excluded from the sparse zero-fill plan. Check
+    // ordinary stores that span more than one word in each plane.
     for (width, target) in [(100, WIDE), (200, PAIR)] {
         for four_state in [false, true] {
             let layout = layout(four_state);

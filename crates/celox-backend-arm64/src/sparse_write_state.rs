@@ -322,10 +322,8 @@ fn find_dead_zero_definitions(
 
 /// Whether whole-object zero stores to `address` may become one fill.
 ///
-/// A fill addresses its object from the state base, and the emitter of a
-/// function unit addresses frame slots from the frame register only for the
-/// accesses it can redirect one by one, which a fill is not. A frame slot's
-/// zero stores therefore stay ordinary stores.
+/// Frame slots also appear in STABLE during selection. They are private
+/// to one activation and never participate in sparse state commits.
 fn is_sparse_origin_zero_fill_object(address: &RegionedAbsoluteAddr) -> bool {
     (address.region == crate::SPARSE_WORKING_REGION || address.region == crate::STABLE_REGION)
         && !crate::function_unit::is_frame_slot(address)
