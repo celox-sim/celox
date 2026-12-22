@@ -1323,19 +1323,19 @@ fn schedule_sources_collecting(
         &analyzed[&top].packages,
         &mut design,
     )?;
-    // Direct binding consumes only the specialized analyses. If every
-    // reachable specialization is present, subsequent port diagnostics
-    // also use those analyses. Release the source trees before flattening
-    // the hierarchy and materializing the initial state.
+    // Once every specialization is present, both tiers can use these
+    // exact bodies, including during a level-list retry. Keep the resolved
+    // modules for the retry instead of retaining their class libraries
+    // and analyzing the same source again.
     let direct = interpretation != Interpretation::Disabled && force_signals.is_empty();
-    if direct
-        && tier.is_none()
-        && module_ids
-            .values()
-            .all(|id| analyses.contains_key(id) || discovery_analyses.contains_key(id))
-    {
+    let resolved = module_ids
+        .values()
+        .all(|id| analyses.contains_key(id) || discovery_analyses.contains_key(id));
+    if resolved && direct {
+        let packages = std::sync::Arc::new(analyzed[&top].packages.finish_analysis(&mut design));
         for module in analyzed.values_mut() {
             module.source = None;
+            module.packages = packages.clone();
         }
     }
     // Virtual member references and module-class dispatch use the same
@@ -1435,6 +1435,14 @@ fn schedule_sources_collecting(
     drop(forced_discovery);
     drop(elaborated);
     checkpoint!("hierarchy");
+
+    if resolved && direct {
+        // Both the initial schedule and any revised one use the same
+        // resolved IDs. A hierarchical analysis supersedes discovery.
+        for (id, ir) in discovery_analyses.drain() {
+            analyses.entry(id).or_insert(ir);
+        }
+    }
 
     // A store of a class property that a level wait reads, in any module,
     // wakes the wait (see `ff::property_changes`).
@@ -1783,7 +1791,7 @@ fn schedule_sources_collecting(
             }
             assignment_origins.insert(module_id, elaborated?);
             // Port expressions and processes share the module's call graph.
-            if let Some(functions) = calls.as_ref().and_then(|graph| graph.out_of_line.as_ref()) {
+            if let Some(functions) = calls.as_mut().and_then(|graph| graph.out_of_line.as_mut()) {
                 if *published && !functions.bodies.is_empty() {
                     bodies.insert(module_id, staging::bodies(functions));
                 }
@@ -1915,7 +1923,7 @@ fn schedule_sources_collecting(
                 bodies.insert(*module_id, staging::bodies(&functions));
             }
             module_names.insert(*module_id, name.clone());
-            modules.insert(*module_id, lowered.sim_module.clone());
+            modules.insert(*module_id, std::mem::take(&mut lowered.sim_module));
             packages.push((name.clone(), *module_id));
         }
         bind_package_variables(

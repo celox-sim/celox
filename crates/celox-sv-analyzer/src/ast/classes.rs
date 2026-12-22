@@ -398,6 +398,10 @@ impl Method {
     }
 }
 
+/// A subclass inherits each declaration until it supplies its own
+/// override. Share the resolved signatures across these method tables.
+pub(super) type Methods = Vec<Arc<Method>>;
+
 /// A class with the layout of its objects.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Class {
@@ -452,7 +456,7 @@ pub(super) struct Class {
     /// [`constraints::RESULT_INPUTS`]` + k` (IEEE 1800-2023 18.5.11).
     pub constraint_calls: Vec<ConstraintCall>,
     /// Methods visible in the class, overrides replacing inherited ones.
-    pub methods: Vec<Method>,
+    pub methods: Methods,
     /// The parameters and typedefs of an interface class, its own and
     /// those it inherits, each with the class that declares it (IEEE
     /// 1800-2023 8.26.3).
@@ -773,7 +777,10 @@ impl Class {
     }
 
     pub fn method(&self, name: &str) -> Option<&Method> {
-        self.methods.iter().find(|method| method.name == name)
+        self.methods
+            .iter()
+            .find(|method| method.name == name)
+            .map(Arc::as_ref)
     }
 
     /// The properties the class itself declares.
@@ -818,6 +825,7 @@ impl Class {
         self.methods
             .iter()
             .filter(|method| method.owner == self.name && method.is_virtual)
+            .map(Arc::as_ref)
     }
 
     /// Whether the class is `ancestor`, derives from it or implements it,
@@ -1934,7 +1942,7 @@ fn lay_out_shared_class(
         };
         methods.retain(|known| known.name != method_name);
         let (formals, result) = signature(tree, session, native_id, &context);
-        methods.push(Method {
+        methods.push(Arc::new(Method {
             name: method_name,
             owner: name.to_owned(),
             native: native_id,
@@ -1944,7 +1952,7 @@ fn lay_out_shared_class(
             result,
             qualifiers: method.qualifiers,
             is_virtual,
-        });
+        }));
     }
     // A method of an implemented interface class is virtual, and the class
     // implements it with the same return type (8.26.2, 8.26.6.1). An
@@ -1976,7 +1984,9 @@ fn lay_out_shared_class(
                         "method `{method_name}` of class `{name}` whose return type differs from its interface class"
                     )));
                 }
-                method.is_virtual = true;
+                if !method.is_virtual {
+                    Arc::make_mut(method).is_virtual = true;
+                }
             }
             None => {
                 return Err(unsupported(format!(
@@ -2185,7 +2195,7 @@ fn interface_class(
         .map(|own| (own, name.to_owned()))
         .collect::<Vec<_>>();
     let own = declarations.len();
-    let mut methods: Vec<Method> = Vec::new();
+    let mut methods = Methods::new();
     for interface in &interfaces {
         let interface = class(tree, session, interface, env, aliases)?;
         for method in &interface.methods {
@@ -2223,7 +2233,7 @@ fn interface_class(
         let method_name = instances::normalize_identifier(&subroutine.name.spelling);
         methods.retain(|known| known.name != method_name);
         let (formals, result) = signature(tree, session, method.subroutine, context);
-        methods.push(Method {
+        methods.push(Arc::new(Method {
             name: method_name,
             owner: name.to_owned(),
             native: method.subroutine,
@@ -2232,7 +2242,7 @@ fn interface_class(
             result,
             qualifiers: method.qualifiers,
             is_virtual: true,
-        });
+        }));
     }
     let class = Arc::new(Class {
         name: name.to_owned(),
