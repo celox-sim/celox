@@ -112,82 +112,73 @@ pub(super) fn relocate_executation_unit_with_errors<A, B>(
     extern_functions: &HashMap<u32, u32>,
     function_base: FunctionIds<'_>,
 ) -> ExecutionUnit<B> {
-    ExecutionUnit {
+    let mut unit = ExecutionUnit {
         entry_block_id: eu.entry_block_id,
         blocks: eu
             .blocks
             .iter()
-            .map(|(id, block)| {
+            .map(|(&id, block)| {
                 (
-                    *id,
+                    id,
                     BasicBlock {
                         id: block.id,
                         instructions: block
                             .instructions
                             .iter()
-                            .map(|inst| match inst {
-                                SIRInstruction::RuntimeEvent { site_id, args } => {
-                                    SIRInstruction::RuntimeEvent {
-                                        site_id: runtime_event_sites
-                                            .get(site_id)
-                                            .copied()
-                                            .unwrap_or(*site_id),
-                                        args: args.clone(),
-                                    }
-                                }
-                                SIRInstruction::CombCaptureEvent {
-                                    site_id,
-                                    args,
-                                    fatal_error_code,
-                                    consume_enabled,
-                                } => SIRInstruction::CombCaptureEvent {
-                                    site_id: runtime_event_sites
-                                        .get(site_id)
-                                        .copied()
-                                        .unwrap_or(*site_id),
-                                    args: args.clone(),
-                                    fatal_error_code: *fatal_error_code,
-                                    consume_enabled: *consume_enabled,
-                                },
-                                SIRInstruction::ExternCall { dst, func, args } => {
-                                    SIRInstruction::ExternCall {
-                                        dst: *dst,
-                                        // The heap helper is outside every
-                                        // module's extern function table.
-                                        func: if celox_sir::extern_abi::is_heap_helper(*func) {
-                                            *func
-                                        } else {
-                                            extern_functions[func]
-                                        },
-                                        args: args.clone(),
-                                    }
-                                }
-                                // A module's units name its functions by their index
-                                // in the module; each instance has its own copies,
-                                // from `function_base` on, and calls the imported
-                                // ones in their home instance.
-                                SIRInstruction::Call { .. } => {
-                                    let mut call = inst.map_addr(f);
-                                    if let SIRInstruction::Call { function, .. } = &mut call {
-                                        function.0 = function_base.global(function.0);
-                                    }
-                                    call
-                                }
-                                _ => inst.map_addr(f),
-                            })
+                            .map(|inst| inst.map_addr(f))
                             .collect(),
                         params: block.params.clone(),
-                        terminator: match block.terminator {
-                            SIRTerminator::Error(code) => SIRTerminator::Error(
-                                runtime_error_codes.get(&code).copied().unwrap_or(code),
-                            ),
-                            ref terminator => terminator.clone(),
-                        },
+                        terminator: block.terminator.clone(),
                     },
                 )
             })
             .collect(),
         register_map: eu.register_map.clone(),
+    };
+    relocate_ids(
+        &mut unit,
+        runtime_error_codes,
+        runtime_event_sites,
+        extern_functions,
+        function_base,
+    );
+    unit
+}
+
+/// Module-local identifiers use the same numbering for borrowed kernels
+/// and for functions that move into their last instance.
+fn relocate_ids<A>(
+    unit: &mut ExecutionUnit<A>,
+    runtime_error_codes: &HashMap<i64, i64>,
+    runtime_event_sites: &HashMap<u32, u32>,
+    extern_functions: &HashMap<u32, u32>,
+    function_base: FunctionIds<'_>,
+) {
+    for block in unit.blocks.values_mut() {
+        if let SIRTerminator::Error(code) = &mut block.terminator {
+            *code = runtime_error_codes.get(code).copied().unwrap_or(*code);
+        }
+        for inst in &mut block.instructions {
+            match inst {
+                SIRInstruction::RuntimeEvent { site_id, .. }
+                | SIRInstruction::CombCaptureEvent { site_id, .. } => {
+                    *site_id = runtime_event_sites
+                        .get(site_id)
+                        .copied()
+                        .unwrap_or(*site_id);
+                }
+                // The heap helper is outside the module's extern function table.
+                SIRInstruction::ExternCall { func, .. }
+                    if !celox_sir::extern_abi::is_heap_helper(*func) =>
+                {
+                    *func = extern_functions[func];
+                }
+                SIRInstruction::Call { function, .. } => {
+                    function.0 = function_base.global(function.0);
+                }
+                _ => {}
+            }
+        }
     }
 }
 
@@ -195,7 +186,7 @@ pub(super) fn relocate_units(
     bindings: &PackageBindings,
     expanded: &HashMap<InstancePath, InstanceId>,
     instance_modules: &HashMap<InstanceId, ModuleId>,
-    modules: &HashMap<ModuleId, SimModule>,
+    modules: &mut HashMap<ModuleId, SimModule>,
     root_name: &str,
     indexed_instances: &HashSet<InstanceId>,
     global_boundaries: &HashMap<AbsoluteAddr, std::collections::BTreeSet<usize>>,
@@ -269,9 +260,34 @@ pub(super) fn relocate_units(
     let mut gated_startup = false;
     let imported = imported_function_ids(expanded, instance_modules, modules)?;
 
+    // Number imports before consuming the first body. Keep a module's
+    // templates through all but its last instance in relocation order.
+    // A package has only one instance and can release each function as
+    // soon as its global copy is ready.
+    let last: HashMap<_, _> = if modules.values().any(|m| !m.functions.is_empty()) {
+        expanded
+            .values()
+            .map(|&id| (instance_modules[&id], id))
+            .collect()
+    } else {
+        HashMap::default()
+    };
     for (path, id) in expanded {
         let module_id = &instance_modules[id];
-        let sim_module = &modules[module_id];
+        let sim_module = modules.get_mut(module_id).expect("expanded module");
+        let function_base = FunctionIds {
+            base: u32::try_from(functions.len()).map_err(|_| {
+                ParserError::illegal_context(
+                    "function relocation",
+                    "function count exceeds u32",
+                    None,
+                )
+            })?,
+            local: sim_module.functions.len() as u32,
+            imported: imported.get(id).map_or(&[], Vec::as_slice),
+        };
+        let owned =
+            (last.get(module_id) == Some(id)).then(|| std::mem::take(&mut sim_module.functions));
         let instance = number_instance(
             path,
             id,
@@ -287,12 +303,10 @@ pub(super) fn relocate_units(
             &mut extern_function_indices,
             &mut extern_functions,
             &mut runtime_event_sites,
-            &functions,
-            imported.get(id).map_or(&[], Vec::as_slice),
+            function_base,
             homes,
         )?;
-        let function_base = instance.function_base;
-        relocate_functions(&instance, &mut functions);
+        relocate_functions(&instance, owned, &mut functions);
         // The callees of each copy are the copies in the same instance.
         let rebase = |calls: &[celox_design::CallResume]| {
             calls
@@ -404,8 +418,7 @@ fn number_instance<'a>(
     extern_function_indices: &mut HashMap<String, usize>,
     extern_functions: &mut Vec<ExternFunction>,
     runtime_event_sites: &mut Vec<RuntimeEventSite>,
-    functions: &[celox_sir::FunctionUnit<RegionedAbsoluteAddr>],
-    imported: &'a [u32],
+    function_base: FunctionIds<'a>,
     homes: &HomeNames<'_>,
 ) -> Result<InstanceRelocation<'a>, ParserError> {
     let runtime_event_site_base = u32::try_from(runtime_event_sites.len()).map_err(|_| {
@@ -487,13 +500,6 @@ fn number_instance<'a>(
         }
         runtime_event_sites.push(site);
     }
-    let function_base = FunctionIds {
-        base: u32::try_from(functions.len()).map_err(|_| {
-            ParserError::illegal_context("function relocation", "function count exceeds u32", None)
-        })?,
-        local: sim_module.functions.len() as u32,
-        imported,
-    };
     Ok(InstanceRelocation {
         id,
         sim_module,
@@ -565,6 +571,7 @@ fn imported_function_ids(
 /// Relocate the functions of the instance; each copy is its own function.
 fn relocate_functions(
     instance: &InstanceRelocation<'_>,
+    owned: Option<Vec<celox_sir::FunctionUnit<RegionedVarAddr>>>,
     functions: &mut Vec<celox_sir::FunctionUnit<RegionedAbsoluteAddr>>,
 ) {
     let &InstanceRelocation {
@@ -577,48 +584,34 @@ fn relocate_functions(
         ref extern_function_map,
         ..
     } = instance;
-    for function in &sim_module.functions {
-        // Frame slots are no state: each copy of a function names its
-        // own, unique in the design because the instance is part of the
-        // address, and package or hierarchical bindings do not apply.
-        let locate = |addr: &RegionedVarAddr| {
-            if addr.region == celox_design::FRAME_REGION {
-                RegionedAbsoluteAddr {
-                    region: addr.region,
-                    instance_id: *id,
-                    var_id: addr.var_id,
-                }
-            } else {
-                bindings.locate_regioned(addr.region, *id, addr.var_id)
+    // A frame slot belongs to this instance, even if a package or
+    // hierarchy binding maps a state object with the same local ID.
+    let locate = |addr: RegionedVarAddr| {
+        if addr.region == celox_design::FRAME_REGION {
+            RegionedAbsoluteAddr {
+                region: addr.region,
+                instance_id: *id,
+                var_id: addr.var_id,
             }
-        };
-        functions.push(celox_sir::FunctionUnit {
-            unit: relocate_executation_unit_with_errors(
-                &function.unit,
-                &locate,
-                runtime_error_codes,
-                runtime_event_site_map,
-                extern_function_map,
-                function_base,
-            ),
-            frame: celox_sir::FrameLayout {
-                size: function.frame.size,
-                slots: function
-                    .frame
-                    .slots
-                    .iter()
-                    .map(|slot| celox_sir::FrameSlot {
-                        addr: locate(&slot.addr),
-                        offset: slot.offset,
-                        width: slot.width,
-                        four_state: slot.four_state,
-                        handle: slot.handle,
-                        element_width: slot.element_width,
-                    })
-                    .collect(),
-            },
-            effects: Default::default(),
-        });
+        } else {
+            bindings.locate_regioned(addr.region, *id, addr.var_id)
+        }
+    };
+    let relocate = |function: celox_sir::FunctionUnit<RegionedVarAddr>| {
+        let mut global = function.into_map_addr(locate);
+        relocate_ids(
+            &mut global.unit,
+            runtime_error_codes,
+            runtime_event_site_map,
+            extern_function_map,
+            function_base,
+        );
+        global
+    };
+    if let Some(owned) = owned {
+        functions.extend(owned.into_iter().map(relocate));
+    } else {
+        functions.extend(sim_module.functions.iter().cloned().map(relocate));
     }
 }
 
