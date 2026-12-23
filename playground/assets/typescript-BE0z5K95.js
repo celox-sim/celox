@@ -1,1 +1,0 @@
-export{t as conf,n as language}from"./typescript-Boc0ctKD.js";
