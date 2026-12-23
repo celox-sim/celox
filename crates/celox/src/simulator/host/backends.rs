@@ -45,6 +45,15 @@ impl Simulator {
         SimulatorBuilder::<Simulator>::from_sv_sources(sources, top)
     }
 
+    /// Build a simulator from already-preprocessed SystemVerilog compilation
+    /// units ([`crate::preprocess_sv_sources`]) without re-preprocessing.
+    pub fn from_preprocessed_sv<'a>(
+        preprocessed: crate::PreprocessedSv,
+        top: &'a str,
+    ) -> SimulatorBuilder<'a, Simulator> {
+        SimulatorBuilder::<Simulator>::from_preprocessed_sv(preprocessed, top)
+    }
+
     /// Build a mixed Veryl/SystemVerilog hierarchy with a top in either language.
     pub fn from_mixed_sources<'a>(
         sources: Vec<(&'a str, &'a std::path::Path)>,
@@ -52,6 +61,16 @@ impl Simulator {
         top: &'a str,
     ) -> SimulatorBuilder<'a, Simulator> {
         SimulatorBuilder::<Simulator>::from_mixed_sources(sources, sv_sources, top)
+    }
+
+    /// Build a mixed Veryl/SystemVerilog hierarchy using already-preprocessed
+    /// SystemVerilog compilation units without re-preprocessing.
+    pub fn from_mixed_preprocessed<'a>(
+        sources: Vec<(&'a str, &'a std::path::Path)>,
+        sv_sources: crate::PreprocessedSv,
+        top: &'a str,
+    ) -> SimulatorBuilder<'a, Simulator> {
+        SimulatorBuilder::<Simulator>::from_mixed_preprocessed(sources, sv_sources, top)
     }
 }
 

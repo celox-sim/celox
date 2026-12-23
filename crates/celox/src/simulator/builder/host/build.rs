@@ -7,6 +7,8 @@ impl<'a> SimulatorBuilder<'a, Simulator> {
         Self {
             sources: vec![(code, Path::new(""))],
             sv_sources: Vec::new(),
+            preprocessed_sv: None,
+            sv_preprocess: None,
             top,
             ignored_loops: Vec::new(),
             true_loops: Vec::new(),
@@ -30,6 +32,8 @@ impl<'a> SimulatorBuilder<'a, Simulator> {
         Self {
             sources,
             sv_sources: Vec::new(),
+            preprocessed_sv: None,
+            sv_preprocess: None,
             top,
             ignored_loops: Vec::new(),
             true_loops: Vec::new(),
@@ -53,6 +57,8 @@ impl<'a> SimulatorBuilder<'a, Simulator> {
         Self {
             sources: Vec::new(),
             sv_sources: sources,
+            preprocessed_sv: None,
+            sv_preprocess: None,
             top,
             ignored_loops: Vec::new(),
             true_loops: Vec::new(),
@@ -70,6 +76,12 @@ impl<'a> SimulatorBuilder<'a, Simulator> {
             value_change_points: true,
             _marker: std::marker::PhantomData,
         }
+    }
+
+    /// Build a simulator from already-preprocessed SystemVerilog compilation
+    /// units ([`crate::preprocess_sv_sources`]) without re-preprocessing.
+    pub fn from_preprocessed_sv(preprocessed: crate::PreprocessedSv, top: &'a str) -> Self {
+        Self::from_sv_sources(Vec::new(), top).with_preprocessed_sv(preprocessed)
     }
 
     /// Combine native Veryl and SV sources, with a top in either language.
@@ -81,6 +93,8 @@ impl<'a> SimulatorBuilder<'a, Simulator> {
         Self {
             sources,
             sv_sources,
+            preprocessed_sv: None,
+            sv_preprocess: None,
             top,
             ignored_loops: Vec::new(),
             true_loops: Vec::new(),
@@ -100,6 +114,16 @@ impl<'a> SimulatorBuilder<'a, Simulator> {
         }
     }
 
+    /// Combine native Veryl sources with already-preprocessed SystemVerilog
+    /// compilation units without re-preprocessing.
+    pub fn from_mixed_preprocessed(
+        sources: Vec<(&'a str, &'a Path)>,
+        sv_sources: crate::PreprocessedSv,
+        top: &'a str,
+    ) -> Self {
+        Self::from_sources(sources, top).with_preprocessed_sv(sv_sources)
+    }
+
     /// Low-level adapter hook for a source-independent frontend artifact.
     ///
     /// Frontend crates should wrap this with an artifact-specific public API.
@@ -109,6 +133,8 @@ impl<'a> SimulatorBuilder<'a, Simulator> {
         SimulatorBuilder {
             sources: Vec::new(),
             sv_sources: Vec::new(),
+            preprocessed_sv: None,
+            sv_preprocess: None,
             top: "",
             ignored_loops: Vec::new(),
             true_loops: Vec::new(),
@@ -138,6 +164,8 @@ impl<'a> SimulatorBuilder<'a, Simulator> {
         Self {
             sources,
             sv_sources: Vec::new(),
+            preprocessed_sv: None,
+            sv_preprocess: None,
             top,
             ignored_loops: Vec::new(),
             true_loops: Vec::new(),
@@ -492,9 +520,8 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
         };
         // Only native images expand deferred edges and run wide commits.
         let native = tiered && crate::backend::tiered::native_is_default_target();
-        let pure_sv = self.frontend_artifact.is_none()
-            && self.sources.is_empty()
-            && !self.sv_sources.is_empty();
+        let pure_sv =
+            self.frontend_artifact.is_none() && self.sources.is_empty() && self.has_sv_sources();
         let direct = self.direct_execution(tiered);
         let (program, warnings, options, path, components) = if direct {
             let mode = if timed {
@@ -526,7 +553,7 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
             && self.injected_components.definitions.is_empty()
             && !options.dpi.has_imports()
             && (self.sources.is_empty()
-                || (self.sv_sources.is_empty() && self.frontend_artifact.is_none()))
+                || (!self.has_sv_sources() && self.frontend_artifact.is_none()))
             && self.ignored_loops.is_empty()
             && self.true_loops.is_empty()
             && options.signal_access == Default::default()
@@ -646,9 +673,14 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
             }
             .map(|(program, warnings)| (Lowered::Scheduled(program), warnings))
         } else {
-            lower_hdl(
+            let (resolved_sv, mut preprocess_warnings) = self.resolve_sv_input()?;
+            let sv_input = match &resolved_sv {
+                Some(preprocessed) => parser::SvInput::Preprocessed(preprocessed, &[]),
+                None => parser::SvInput::Raw(&self.sv_sources),
+            };
+            let result = lower_hdl(
                 &self.sources,
-                &self.sv_sources,
+                sv_input,
                 self.top,
                 &self.ignored_loops,
                 &self.true_loops,
@@ -674,7 +706,14 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
                 &self.options.top_level_modules,
                 interpretation,
                 tier,
-            )
+            );
+            match result {
+                Ok((program, warnings)) => {
+                    preprocess_warnings.extend(warnings);
+                    Ok((program, preprocess_warnings))
+                }
+                Err(error) => Err(error.prepend_warnings(preprocess_warnings)),
+            }
         };
         let (program, mut warnings) = compiled
             .map_err(|error| error.apply_diagnostic_policy(&self.options.diagnostic_policy))?;
@@ -1022,7 +1061,7 @@ impl<'a> SimulatorBuilder<'a, Simulator> {
         #[cfg(hotspot_jit)]
         if automatic
             && !self.sources.is_empty()
-            && self.sv_sources.is_empty()
+            && !self.has_sv_sources()
             && self.frontend_artifact.is_none()
             && self.direct_execution(true)
             && self.options.tier_promotion != crate::TierPromotion::Never
@@ -1534,36 +1573,50 @@ impl<'a> SimulatorBuilder<'a, Simulator> {
                 )
             }
         } else {
-            lower_hdl(
-                &self.sources,
-                &self.sv_sources,
-                self.top,
-                &self.ignored_loops,
-                &self.true_loops,
-                self.options.four_state,
-                &self.options.trace,
-                Some(&mut trace),
-                self.metadata,
-                self.clock_type,
-                self.reset_type,
-                &self.param_overrides,
-                &self.options.optimize_options,
-                &self.options.diagnostics,
-                &self.options.diagnostic_policy,
-                self.options.sv_timescale,
-                self.options.legacy_empty_reductions,
-                &injected_manifests,
-                layout_mode,
-                !self.options.native_force_support,
-                self.options.allow_always_ff_function_effects,
-                self.options.allow_inferred_latches,
-                &self.options.signal_access.force_signals,
-                &self.sv_param_literals,
-                &self.options.top_level_modules,
-                Interpretation::Disabled,
-                None,
-            )
-            .map(|(p, w)| (p.scheduled(), w))
+            match self.resolve_sv_input() {
+                Ok((resolved_sv, mut preprocess_warnings)) => {
+                    let sv_input = match &resolved_sv {
+                        Some(preprocessed) => parser::SvInput::Preprocessed(preprocessed, &[]),
+                        None => parser::SvInput::Raw(&self.sv_sources),
+                    };
+                    match lower_hdl(
+                        &self.sources,
+                        sv_input,
+                        self.top,
+                        &self.ignored_loops,
+                        &self.true_loops,
+                        self.options.four_state,
+                        &self.options.trace,
+                        Some(&mut trace),
+                        self.metadata,
+                        self.clock_type,
+                        self.reset_type,
+                        &self.param_overrides,
+                        &self.options.optimize_options,
+                        &self.options.diagnostics,
+                        &self.options.diagnostic_policy,
+                        self.options.sv_timescale,
+                        self.options.legacy_empty_reductions,
+                        &injected_manifests,
+                        layout_mode,
+                        !self.options.native_force_support,
+                        self.options.allow_always_ff_function_effects,
+                        self.options.allow_inferred_latches,
+                        &self.options.signal_access.force_signals,
+                        &self.sv_param_literals,
+                        &self.options.top_level_modules,
+                        Interpretation::Disabled,
+                        None,
+                    ) {
+                        Ok((p, w)) => {
+                            preprocess_warnings.extend(w);
+                            Ok((p.scheduled(), preprocess_warnings))
+                        }
+                        Err(error) => Err(error.prepend_warnings(preprocess_warnings)),
+                    }
+                }
+                Err(error) => Err(error),
+            }
         };
 
         write_settle_plan_output(self.options.trace.settle_plan_output.as_deref(), &trace);

@@ -24,6 +24,8 @@ pub use options::*;
 pub struct SimulatorBuilder<'a, Target = Simulator> {
     sources: Vec<(&'a str, &'a Path)>,
     sv_sources: Vec<(&'a str, &'a Path)>,
+    preprocessed_sv: Option<crate::PreprocessedSv>,
+    sv_preprocess: Option<crate::SvPreprocessOptions>,
     top: &'a str,
     ignored_loops: Vec<(
         (Vec<(String, usize)>, Vec<String>),
@@ -67,6 +69,7 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
     /// Replace the builder's SystemVerilog source set.
     pub fn with_sv_sources(mut self, sources: Vec<(&'a str, &'a Path)>) -> Self {
         self.sv_sources = sources;
+        self.preprocessed_sv = None;
         self
     }
 
@@ -75,7 +78,116 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
     pub fn into_sv_sources(mut self, sources: Vec<(&'a str, &'a Path)>) -> Self {
         self.sources.clear();
         self.sv_sources = sources;
+        self.preprocessed_sv = None;
         self
+    }
+
+    /// Replace the builder's SystemVerilog sources with already-preprocessed
+    /// compilation units from [`crate::preprocess_sv_sources`], keeping its
+    /// configuration and avoiding a second preprocessing pass.
+    pub fn with_preprocessed_sv(mut self, preprocessed: crate::PreprocessedSv) -> Self {
+        self.sv_sources.clear();
+        self.preprocessed_sv = Some(preprocessed);
+        self
+    }
+
+    /// Replace the builder's Veryl sources with already-preprocessed
+    /// SystemVerilog compilation units, keeping its configuration.
+    pub fn into_preprocessed_sv(mut self, preprocessed: crate::PreprocessedSv) -> Self {
+        self.sources.clear();
+        self.sv_sources.clear();
+        self.preprocessed_sv = Some(preprocessed);
+        self
+    }
+
+    /// Append a SystemVerilog include search directory (`-I`).
+    ///
+    /// When any preprocessing option is configured on the builder, raw SV
+    /// sources are preprocessed once into token units before parsing.
+    pub fn sv_include_dir(mut self, path: impl Into<PathBuf>) -> Self {
+        let options = self.sv_preprocess.take().unwrap_or_default();
+        self.sv_preprocess = Some(options.include_dir(path));
+        self
+    }
+
+    /// Append SystemVerilog include search directories (`-I`), in order.
+    pub fn sv_include_dirs(mut self, paths: impl IntoIterator<Item = impl Into<PathBuf>>) -> Self {
+        let options = self.sv_preprocess.take().unwrap_or_default();
+        self.sv_preprocess = Some(options.include_dirs(paths));
+        self
+    }
+
+    /// Define a SystemVerilog command-line macro (`-D NAME` or `-D NAME=VALUE`).
+    /// When `value` is `None`, the macro expands to `1`.
+    pub fn sv_define(mut self, name: impl Into<String>, value: Option<impl Into<String>>) -> Self {
+        let options = self.sv_preprocess.take().unwrap_or_default();
+        self.sv_preprocess = Some(options.define(name, value));
+        self
+    }
+
+    /// Define a SystemVerilog command-line macro with no explicit value
+    /// (expands to `1`).
+    pub fn sv_define_flag(mut self, name: impl Into<String>) -> Self {
+        let options = self.sv_preprocess.take().unwrap_or_default();
+        self.sv_preprocess = Some(options.define_flag(name));
+        self
+    }
+
+    /// Select the encoding policy used when reading included SystemVerilog
+    /// header files during preprocessing.
+    pub fn sv_source_encoding(mut self, encoding: crate::SvSourceEncoding) -> Self {
+        let options = self.sv_preprocess.take().unwrap_or_default();
+        self.sv_preprocess = Some(options.source_encoding(encoding));
+        self
+    }
+
+    /// Control whether raw SystemVerilog sources share one compilation unit
+    /// (`true`, the default) or each file is preprocessed independently.
+    pub fn sv_single_unit(mut self, single_unit: bool) -> Self {
+        let options = self.sv_preprocess.take().unwrap_or_default();
+        self.sv_preprocess = Some(options.single_unit(single_unit));
+        self
+    }
+
+    /// Configure SystemVerilog preprocessing from a complete
+    /// [`crate::SvPreprocessOptions`].
+    pub fn sv_preprocess(mut self, options: crate::SvPreprocessOptions) -> Self {
+        self.sv_preprocess = Some(options);
+        self
+    }
+
+    pub(super) fn has_sv_sources(&self) -> bool {
+        !self.sv_sources.is_empty()
+            || self
+                .preprocessed_sv
+                .as_ref()
+                .is_some_and(|preprocessed| !preprocessed.is_empty())
+    }
+
+    /// Resolve raw or pre-preprocessed SystemVerilog sources into a single-pass
+    /// preprocessed handle (when preprocessing is configured or already done)
+    /// and any preprocessor warnings.
+    pub(super) fn resolve_sv_input(
+        &self,
+    ) -> Result<(Option<crate::PreprocessedSv>, Vec<CompilationWarning>), SimulatorError> {
+        if self.preprocessed_sv.is_some() && self.sv_preprocess.is_some() {
+            return Err(crate::CodegenError::message(
+                "sv_preprocess options cannot be combined with already-preprocessed SV sources",
+            )
+            .into());
+        }
+        if let Some(preprocessed) = &self.preprocessed_sv {
+            let warnings = sv_compilation_warnings(preprocessed.warnings().to_vec());
+            return Ok((Some(preprocessed.clone()), warnings));
+        }
+        if let Some(options) = &self.sv_preprocess
+            && !self.sv_sources.is_empty()
+        {
+            let preprocessed = crate::preprocess_sv_sources(&self.sv_sources, options)?;
+            let warnings = sv_compilation_warnings(preprocessed.warnings().to_vec());
+            return Ok((Some(preprocessed), warnings));
+        }
+        Ok((None, Vec::new()))
     }
 
     /// Returns the top module name.

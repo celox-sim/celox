@@ -483,7 +483,7 @@ pub fn compile_sv_to_sir_with_diagnostic_policy(
     diagnostic_policy: &crate::DiagnosticPolicy,
 ) -> Result<(OptimizedSir, Vec<CompilationWarning>), SimulatorError> {
     let result = lower_sv(
-        sources,
+        parser::SvInput::Raw(sources),
         top,
         ignored_loops,
         true_loops,
@@ -515,7 +515,7 @@ pub fn compile_sv_to_sir_with_diagnostic_policy(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn lower_sv(
-    sources: &[(&str, &Path)],
+    sources: parser::SvInput<'_>,
     top: &str,
     ignored_loops: &[(
         (Vec<(String, usize)>, Vec<String>),
@@ -686,7 +686,7 @@ pub fn compile_mixed_to_sir_with_diagnostic_policy(
 ) -> Result<(OptimizedSir, Vec<CompilationWarning>), SimulatorError> {
     let result = compile_mixed_to_sir_with_layout_mode(
         sources,
-        sv_sources,
+        parser::SvInput::Raw(sv_sources),
         top,
         ignored_loops,
         true_loops,
@@ -717,7 +717,7 @@ pub fn compile_mixed_to_sir_with_diagnostic_policy(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn compile_mixed_to_sir_with_layout_mode(
     sources: &[(&str, &Path)],
-    sv_sources: &[(&str, &Path)],
+    sv_sources: parser::SvInput<'_>,
     top: &str,
     ignored_loops: &[(
         (Vec<(String, usize)>, Vec<String>),
@@ -834,7 +834,7 @@ pub(super) enum Staged<'a> {
 #[cfg(feature = "host-runtime")]
 pub(super) fn lower_hdl(
     sources: &[(&str, &Path)],
-    sv_sources: &[(&str, &Path)],
+    sv_sources: parser::SvInput<'_>,
     top: &str,
     ignored_loops: &[(
         (Vec<(String, usize)>, Vec<String>),
