@@ -41,9 +41,11 @@ pub(super) fn watched_write<B: SimBackend>(
 ) -> impl FnMut(&mut B, SignalRef, u8) + '_ {
     move |backend, signal, level| {
         if watch.is_empty() {
-            backend.set(signal, level);
+            celox_runtime::set_edge_level(backend, signal, level);
         } else {
-            watch.write(backend, signal, |backend| backend.set(signal, level));
+            watch.write(backend, signal, |backend| {
+                celox_runtime::set_edge_level(backend, signal, level);
+            });
         }
     }
 }

@@ -13,7 +13,10 @@
 //! so the inactive edge of a clock that only clocks flip-flops costs no
 //! settle on the next active edge.
 
-use celox_design::{DomainKind, EventTopology, GateOp, edges::LEVEL_UNKNOWN};
+use celox_design::{
+    DomainKind, EventTopology, GateOp,
+    edges::{LEVEL_UNKNOWN, settled_edge},
+};
 
 use crate::{
     AbsoluteAddr, SignalRef,
@@ -24,6 +27,62 @@ use crate::{
     simulation::{edge_level, event_level},
     timing::Halt,
 };
+
+/// A one-bit four-state logic level for event transitions (IEEE 1800-2023 Table 9-2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LogicLevel {
+    Zero,
+    One,
+    X,
+    Z,
+}
+
+impl LogicLevel {
+    /// Encoded edge level (`0`, `1`, `LEVEL_UNKNOWN | 1` for X, or
+    /// `LEVEL_UNKNOWN` for Z), matching [`celox_design::edges`].
+    pub const fn edge_level(self) -> u8 {
+        match self {
+            LogicLevel::Zero => 0,
+            LogicLevel::One => 1,
+            LogicLevel::X => LEVEL_UNKNOWN | 1,
+            LogicLevel::Z => LEVEL_UNKNOWN,
+        }
+    }
+
+    /// Decode an edge level produced by [`celox_design::edges`].
+    pub const fn from_edge_level(level: u8) -> Self {
+        match level {
+            0 => LogicLevel::Zero,
+            1 => LogicLevel::One,
+            l if l & LEVEL_UNKNOWN != 0 && l & 1 != 0 => LogicLevel::X,
+            _ => LogicLevel::Z,
+        }
+    }
+
+    /// Whether this level is unknown (`X` or `Z`).
+    pub const fn is_unknown(self) -> bool {
+        matches!(self, LogicLevel::X | LogicLevel::Z)
+    }
+}
+
+impl From<Edge> for LogicLevel {
+    fn from(edge: Edge) -> Self {
+        match edge {
+            Edge::Rising => LogicLevel::One,
+            Edge::Falling => LogicLevel::Zero,
+        }
+    }
+}
+
+impl From<bool> for LogicLevel {
+    fn from(value: bool) -> Self {
+        if value {
+            LogicLevel::One
+        } else {
+            LogicLevel::Zero
+        }
+    }
+}
 
 /// A transition of an event signal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -99,6 +158,16 @@ impl EventEdge {
                 | DomainKind::ResetAsyncLow,
             ) => edge == self.active_edge(),
             _ => old != Some(edge == Edge::Rising),
+        }
+    }
+
+    /// Whether transitioning from edge level `was` to `is` runs the event's own
+    /// domain under IEEE 1800-2023 Table 9-2.
+    pub fn fires_level(&self, four_state: bool, was: u8, is: u8) -> bool {
+        if four_state {
+            settled_edge::<true>(self.kind, was, is)
+        } else {
+            settled_edge::<false>(self.kind, was, is)
         }
     }
 }
@@ -298,6 +367,33 @@ pub fn set_level<B: SimBackend>(backend: &mut B, signal: SignalRef, level: u8) {
     backend.set(signal, level);
 }
 
+/// Write an encoded edge level (`0`, `1`, `LEVEL_UNKNOWN | 1` for X, or
+/// `LEVEL_UNKNOWN` for Z) to `signal`. Two-state signals collapse X/Z to `0`.
+pub fn set_edge_level<B: SimBackend>(backend: &mut B, signal: SignalRef, level: u8) {
+    if level & LEVEL_UNKNOWN != 0 {
+        if signal.is_4state && backend.layout().four_state {
+            backend.set_four_state(
+                signal,
+                num_bigint::BigUint::from(level & 1),
+                num_bigint::BigUint::from(1u8),
+            );
+        } else {
+            backend.set(signal, 0u8);
+        }
+    } else {
+        backend.set(signal, level);
+    }
+}
+
+fn normalize_target<B: SimBackend>(backend: &B, signal: SignalRef, target: LogicLevel) -> u8 {
+    let encoded = target.edge_level();
+    if encoded & LEVEL_UNKNOWN != 0 && !(signal.is_4state && backend.layout().four_state) {
+        0
+    } else {
+        encoded
+    }
+}
+
 /// Whether `info`'s signal is at the known level `edge` leaves it at.
 #[inline]
 pub fn at_level<B: SimBackend>(backend: &B, info: &EventEdge, edge: Edge) -> bool {
@@ -398,6 +494,103 @@ where
     Ok(EdgeOutcome::Settled)
 }
 
+/// Transition `event`'s signal to `to` (using `from` as the pre-edge level when
+/// supplied, or reading the current stored level otherwise) and run every
+/// sensitive domain under IEEE 1800-2023 Table 9-2 while retaining the four-state
+/// target level `to`.
+#[allow(clippy::too_many_arguments)]
+pub fn run_edge_level<X, E>(
+    executor: &mut X,
+    plan: Option<&DerivedTickPlan<E>>,
+    info: EventEdge,
+    scratch: &mut DerivedTickScratch,
+    event: E,
+    from: Option<LogicLevel>,
+    to: LogicLevel,
+    dirty: bool,
+    mut write: impl SignalWrite<X::Backend>,
+) -> Result<EdgeOutcome, Halt>
+where
+    X: TickExecutor,
+    X::Backend: SimBackend<Event = E>,
+    E: EventHandle,
+{
+    let current = level(executor.backend(), info.signal);
+    let old = from.map_or(current, |level| {
+        normalize_target(executor.backend(), info.signal, level)
+    });
+    let new = normalize_target(executor.backend(), info.signal, to);
+    if old == new {
+        if current != new {
+            write.write(executor.backend_mut(), info.signal, new);
+            let comb_read =
+                info.comb_read && (dirty || !executor.backend_mut().eval_clock_aliases(event)?);
+            return Ok(moved_only(comb_read));
+        }
+        return Ok(EdgeOutcome::Unchanged);
+    }
+    write.write(executor.backend_mut(), info.signal, new);
+    let four_state = info.signal.is_4state && executor.backend().layout().four_state;
+    let fires = info.fires_level(four_state, old, new);
+    let comb_read =
+        info.comb_read && (dirty || !executor.backend_mut().eval_clock_aliases(event)?);
+    let settle = dirty || comb_read;
+    if let Some(plan) = plan {
+        let transition = [(old, new)];
+        let transitions: &[(u8, u8)] = if plan.lever_signals().next().is_some() {
+            &transition
+        } else {
+            &[]
+        };
+        let settled = plan.run(
+            executor,
+            scratch,
+            settle,
+            EdgeRun {
+                transitions,
+                persist: true,
+                fire_sources: fires,
+            },
+        )?;
+        return Ok(if settled {
+            EdgeOutcome::Settled
+        } else {
+            moved_only(comb_read)
+        });
+    }
+    if !fires {
+        return Ok(moved_only(comb_read));
+    }
+    if settle {
+        executor.eval_comb_apply_ff_at(event)?;
+    } else {
+        executor.eval_apply_ff_at(event)?;
+    }
+    executor.eval_comb()?;
+    Ok(EdgeOutcome::Settled)
+}
+
+/// Move several event signals to four-state target levels at the same instant
+/// and run every sensitive domain under IEEE 1800-2023 Table 9-2 while
+/// retaining each signal's four-state target level.
+#[allow(clippy::too_many_arguments)]
+pub fn run_edges_levels<X, E>(
+    executor: &mut X,
+    plans: &DerivedTickPlans<E>,
+    edges: &[EventEdge],
+    scratch: &mut DerivedTickScratch,
+    moves: &[(E, Option<LogicLevel>, LogicLevel)],
+    dirty: bool,
+    write: impl SignalWrite<X::Backend>,
+) -> Result<EdgeOutcome, Halt>
+where
+    X: TickExecutor,
+    X::Backend: SimBackend<Event = E>,
+    E: EventHandle,
+{
+    run_edges_levels_impl(executor, plans, edges, scratch, moves, dirty, write, None)
+}
+
 /// Move several event signals at the same instant and run the domains
 /// sensitive to their edges: every domain evaluates against the state
 /// before the edge, then all of them commit. `write` moves the signals.
@@ -473,6 +666,42 @@ impl<E: EventHandle> CoincidentEdgeCache<E> {
         )
     }
 
+    /// Run explicit four-state level transitions while retaining up to eight
+    /// recurring combinations.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_levels<X>(
+        &mut self,
+        executor: &mut X,
+        plans: &DerivedTickPlans<E>,
+        edges: &EventEdges,
+        scratch: &mut DerivedTickScratch,
+        moves: &[(E, Option<LogicLevel>, LogicLevel)],
+        dirty: bool,
+        write: impl SignalWrite<X::Backend>,
+    ) -> Result<EdgeOutcome, Halt>
+    where
+        X: TickExecutor,
+        X::Backend: SimBackend<Event = E>,
+    {
+        if self.topology.as_ref().is_none_or(|(old_plans, old_edges)| {
+            !std::sync::Arc::ptr_eq(old_plans, plans) || !std::sync::Arc::ptr_eq(old_edges, edges)
+        }) {
+            self.entries.clear();
+            self.replace = 0;
+            self.topology = Some((std::sync::Arc::clone(plans), std::sync::Arc::clone(edges)));
+        }
+        run_edges_levels_impl(
+            executor,
+            plans,
+            edges,
+            scratch,
+            moves,
+            dirty,
+            write,
+            Some(self),
+        )
+    }
+
     fn plan(
         &mut self,
         changed: &[(E, bool)],
@@ -505,6 +734,142 @@ impl<E: EventHandle> CoincidentEdgeCache<E> {
         };
         &self.entries[index].1
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_edges_levels_impl<X, E>(
+    executor: &mut X,
+    plans: &DerivedTickPlans<E>,
+    edges: &[EventEdge],
+    scratch: &mut DerivedTickScratch,
+    moves: &[(E, Option<LogicLevel>, LogicLevel)],
+    dirty: bool,
+    mut write: impl SignalWrite<X::Backend>,
+    cache: Option<&mut CoincidentEdgeCache<E>>,
+) -> Result<EdgeOutcome, Halt>
+where
+    X: TickExecutor,
+    X::Backend: SimBackend<Event = E>,
+    E: EventHandle,
+{
+    if let [(event, from, to)] = moves {
+        let plan = plans.get(event.id()).and_then(Option::as_ref);
+        return run_edge_level(
+            executor,
+            plan,
+            edges[event.id()],
+            scratch,
+            *event,
+            *from,
+            *to,
+            dirty,
+            write,
+        );
+    }
+    let cached = cache.is_some();
+    let mut sources: Vec<EventDomain<E>> = Vec::with_capacity(if cached { 0 } else { moves.len() });
+    let mut moved_plans = Vec::new();
+    let mut changed = Vec::with_capacity(if cached { moves.len() } else { 0 });
+    let mut transitions: Vec<(SignalRef, (u8, u8))> = Vec::new();
+    let mut comb_read = false;
+    let mut any_moved = false;
+    for &(event, from, to) in moves {
+        let id = event.id();
+        let info = &edges[id];
+        if transitions.iter().any(|(signal, _)| *signal == info.signal) {
+            continue;
+        }
+        let current = level(executor.backend(), info.signal);
+        let old = from.map_or(current, |level| {
+            normalize_target(executor.backend(), info.signal, level)
+        });
+        let new = normalize_target(executor.backend(), info.signal, to);
+        if old == new {
+            if current != new {
+                any_moved = true;
+                write.write(executor.backend_mut(), info.signal, new);
+                comb_read |= info.comb_read
+                    && (dirty || !executor.backend_mut().eval_clock_aliases(event)?);
+            }
+            continue;
+        }
+        any_moved = true;
+        write.write(executor.backend_mut(), info.signal, new);
+        transitions.push((info.signal, (old, new)));
+        comb_read |=
+            info.comb_read && (dirty || !executor.backend_mut().eval_clock_aliases(event)?);
+        let four_state = info.signal.is_4state && executor.backend().layout().four_state;
+        let fires = info.fires_level(four_state, old, new);
+        if cached {
+            changed.push((event, fires));
+        } else {
+            if fires {
+                let address = executor.backend().id_to_addr_slice()[id];
+                sources.push(EventDomain {
+                    eval_apply: event,
+                    eval_only: executor.backend().resolve_eval_only_event(&address),
+                    apply: executor.backend().resolve_apply_event(&address),
+                });
+            }
+            if let Some(Some(plan)) = plans.get(id) {
+                moved_plans.push(plan);
+            }
+        }
+    }
+    if !any_moved {
+        return Ok(EdgeOutcome::Unchanged);
+    }
+    if transitions.is_empty() {
+        return Ok(moved_only(comb_read));
+    }
+    let uncached;
+    let make = || {
+        for &(event, fires) in &changed {
+            let id = event.id();
+            if fires {
+                let address = executor.backend().id_to_addr_slice()[id];
+                sources.push(EventDomain {
+                    eval_apply: event,
+                    eval_only: executor.backend().resolve_eval_only_event(&address),
+                    apply: executor.backend().resolve_apply_event(&address),
+                });
+            }
+            if let Some(Some(plan)) = plans.get(id) {
+                moved_plans.push(plan);
+            }
+        }
+        DerivedTickPlan::merge(sources, moved_plans)
+    };
+    let plan = if let Some(cache) = cache {
+        cache.plan(&changed, make)
+    } else {
+        uncached = make();
+        &uncached
+    };
+    let lever_transitions: Vec<(u8, u8)> = plan
+        .lever_signals()
+        .map(|signal| {
+            transitions
+                .iter()
+                .find(|(moved, _)| *moved == signal)
+                .map_or((0, 0), |(_, transition)| *transition)
+        })
+        .collect();
+    let settled = plan.run(
+        executor,
+        scratch,
+        dirty || comb_read,
+        EdgeRun {
+            transitions: &lever_transitions,
+            persist: true,
+            fire_sources: true,
+        },
+    )?;
+    Ok(if settled {
+        EdgeOutcome::Settled
+    } else {
+        moved_only(comb_read)
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
