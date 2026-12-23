@@ -255,7 +255,11 @@ test("Rust changes validate dependency exclusions even when script jobs are omit
   const lint = job("lint");
   assert.match(
     lint,
-    /name: Check CI runtime dependency exclusions and test scopes\n        if: .*outputs\.rust == 'true' && needs\.changes\.outputs\.scripts != 'true'\n        run: node --test scripts\/ci-changes\.test\.mjs scripts\/ci-rust-scope\.test\.mjs scripts\/ci-lydite-changes\.test\.mjs/,
+    /name: Check CI runtime dependency exclusions and test scopes\n        if: .*outputs\.rust == 'true' && needs\.changes\.outputs\.scripts != 'true'\n        run: node --test scripts\/ci-changes\.test\.mjs scripts\/ci-rust-scope\.test\.mjs/,
+  );
+  assert.match(
+    lint,
+    /name: Check independent Aplite version\n        if: .*outputs\.rust == 'true' \|\| needs\.changes\.outputs\.scripts == 'true'\n        run: node scripts\/check-aplite-release\.mjs/,
   );
 });
 
@@ -412,7 +416,7 @@ test("cache warming shares the Rust Tests key and builds without running tests",
   assert.match(warm, /"scripts\/run-vtest.py"/);
   assert.match(
     warm,
-    /cargo nextest list --locked --workspace --exclude 'lydite\*' --cargo-profile vtest --message-format json/,
+    /cargo nextest list --locked --workspace --cargo-profile vtest --message-format json/,
   );
   const features = job("rust-tests").match(/--features (\S+)/)[1];
   assert.ok(warm.includes(`--features ${features}`));
@@ -574,9 +578,9 @@ test("scoped checks preserve full-run fallbacks and use their own package scopes
   const lint = job("lint");
   assert.match(lint, /name: cargo clippy\n        if: .*outputs\.rust_full != 'false'/);
   assert.match(lint, /name: Build Rust API documentation\n        if: .*outputs\.rust_full != 'false'/);
-  assert.match(lint, /name: Lint the crates this pull request can affect\n        if: .*outputs\.rust_lint_packages != ''/);
-  assert.match(lint, /BUILDS: \$\{\{ needs\.changes\.outputs\.rust_lint_builds \}\}/);
-  assert.match(lint, /name: Build the API documentation this pull request can affect\n        if: .*outputs\.rust_doc_libraries != ''/);
+  assert.match(lint, /name: Lint the crates this pull request can affect\n        if: .*outputs\.rust_packages != ''/);
+  assert.match(lint, /BUILDS: \$\{\{ needs\.changes\.outputs\.rust_builds \}\}/);
+  assert.match(lint, /name: Build the API documentation this pull request can affect\n        if: .*outputs\.rust_libraries != ''/);
 });
 
 test("cocotb reuses the original scoped Cargo build", () => {
@@ -623,7 +627,7 @@ test("CI builds tests with the executor's profile and warms each platform's cach
   const full = rust.match(/--cargo-profile vtest -E "\$CELOX_BACKEND_FILTER"\n          --features (\S+)/);
   assert.equal(full?.[1], workspaceFeatures);
   // Documentation tests reuse the libraries of that build.
-  assert.match(rust, /cargo test --locked --workspace --exclude 'lydite\*' --doc --profile vtest\n          --features (\S+)/);
+  assert.match(rust, /cargo test --locked --workspace --doc --profile vtest\n          --features (\S+)/);
   assert.equal(rust.match(/--doc --profile vtest\n          --features (\S+)/)?.[1], workspaceFeatures);
   assert.match(rust, /cargo test --locked --doc --profile vtest "\$\{args\[@\]\}"/);
   assert.match(rust, /cargo test --locked --workspace/);
@@ -647,8 +651,8 @@ test("the suite with out-of-line calls runs only in full validation", () => {
   assert.doesNotMatch(job("rust"), /sv-out-of-line-calls/);
 });
 
-test("full Clippy validation excludes the disabled bridge", () => {
-  assert.match(job("lint"), /run: cargo clippy --locked --workspace --exclude lydite-celox --all-targets --features/);
+test("full Clippy validation checks the whole workspace", () => {
+  assert.match(job("lint"), /run: cargo clippy --locked --workspace --all-targets --features/);
 });
 
 test("upstream SV TB runs on full CI and feeds failure reporting", () => {

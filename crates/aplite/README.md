@@ -1,9 +1,8 @@
 # Aplite
 
 A bounded, in-process constraint solver for quantifier-free Boolean, bit-vector
-and finite-observation array expressions. Aplite is extracted from lydite's
-finite solver, including its existing bit blasting, CDCL search, decomposition,
-model replay and memory-expression normalization.
+and finite-observation array expressions, providing bit blasting, CDCL search,
+decomposition, model replay and memory-expression normalization.
 
 ```rust
 use aplite::{Env, Limits, SearchHint, Sort, Verdict, bv, eq, solve_with_hint, var};
@@ -55,11 +54,7 @@ SystemVerilog can use the seeded search for feasibility checks such as
 deciding whether to keep a soft constraint. Timing this search alone
 does not measure the cost of a SystemVerilog randomization call.
 
-The crate has no dependency on Celox, lydite, Z3, or an external executable.
-Lydite retains its proof-obligation generation, proof orchestration, structural
-kernel, external-Z3 route and frontend integration. Existing RV32I proof campaigns
-exercise that complete pipeline; extracting its finite backend does not turn
-those proofs into a standalone Aplite frontend feature.
+The crate has no dependency on Celox, Z3, or an external executable.
 
 ```rust
 use aplite::{Env, Limits, Sort, Verdict, boolv, solve_seeded, var};
@@ -634,8 +629,7 @@ Aplite is a member of the Celox Cargo workspace, sharing the lockfile, build
 cache and lint configuration. Its explicit package version, changelog and
 `aplite-vX.Y.Z` tags are independent of Celox's versions.
 
-Run `cargo test --locked -p aplite` and the lydite consumer tests after changes.
-The Lydite CI lane also tests Aplite directly. See [RELEASING.md](RELEASING.md)
+Run `cargo test --locked -p aplite` after changes. See [RELEASING.md](RELEASING.md)
 for its independent release process.
 
 ## Reusable constraints and temporary assumptions
