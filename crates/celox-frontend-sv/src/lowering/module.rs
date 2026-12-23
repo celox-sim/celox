@@ -42,16 +42,17 @@ pub(super) fn lower_module(
     )
 }
 
-pub(super) fn needs_host_request(
+fn has_host_request(
     module: &sv::ir::Module,
     body: &[sv::ir::Stmt],
     visited: &mut HashSet<String>,
+    combinational: bool,
 ) -> bool {
     let mut found = false;
     let mut calls = Vec::new();
     for stmt in body {
         stmt.walk(&mut |stmt| {
-            if let sv::ir::Stmt::SystemTask { task, .. } = stmt {
+            if !combinational && let sv::ir::Stmt::SystemTask { task, .. } = stmt {
                 found |= task.is_host_request();
             }
             procedural::stmt_calls(stmt, &mut calls);
@@ -63,8 +64,18 @@ pub(super) fn needs_host_request(
     let mut seen_defaults = procedural::SeenDefaults::default();
     while let Some((callee, args)) = calls.pop() {
         match callee {
-            sv::ir::Callee::System(function) if function.is_host_request() => return true,
-            sv::ir::Callee::String(sv::ir::StringOp::Format { .. }) => return true,
+            sv::ir::Callee::System(function)
+                if if combinational {
+                    function.is_combinational_host_request()
+                } else {
+                    function.is_host_request()
+                } =>
+            {
+                return true;
+            }
+            sv::ir::Callee::String(sv::ir::StringOp::Format { .. }) if !combinational => {
+                return true;
+            }
             sv::ir::Callee::Subroutine(name) => {
                 let Some(subroutine) = module.subroutines().iter().find(|sub| sub.name == name)
                 else {
@@ -80,7 +91,7 @@ pub(super) fn needs_host_request(
                     procedural::default_calls(subroutine, &args, &mut calls, &mut seen_defaults);
                 }
                 if visited.insert(format!("body:{name}"))
-                    && needs_host_request(module, &subroutine.body, visited)
+                    && has_host_request(module, &subroutine.body, visited, combinational)
                 {
                     return true;
                 }
@@ -89,6 +100,22 @@ pub(super) fn needs_host_request(
         }
     }
     false
+}
+
+pub(super) fn needs_host_request(
+    module: &sv::ir::Module,
+    body: &[sv::ir::Stmt],
+    visited: &mut HashSet<String>,
+) -> bool {
+    has_host_request(module, body, visited, false)
+}
+
+pub(super) fn needs_combinational_host_request(
+    module: &sv::ir::Module,
+    body: &[sv::ir::Stmt],
+    visited: &mut HashSet<String>,
+) -> bool {
+    has_host_request(module, body, visited, true)
 }
 
 /// Explicit event lists that must retain a process even when they cover all
@@ -645,16 +672,24 @@ fn lower_module_with_overrides(
                 sv::ir::CombProcessKind::AlwaysComb
                     | sv::ir::CombProcessKind::AlwaysLatch
                     | sv::ir::CombProcessKind::AlwaysStar
-            ) && needs_host_request(module, process.body(), &mut HashSet::default())
+            ) && needs_combinational_host_request(module, process.body(), &mut HashSet::default())
         })
         .then(|| {
             module
                 .clone()
                 .run_comb_and_latch_processes(|process| {
-                    needs_host_request(module, process.body(), &mut HashSet::default())
+                    needs_combinational_host_request(
+                        module,
+                        process.body(),
+                        &mut HashSet::default(),
+                    )
                 })
                 .run_comb_processes_as_processes(!four_state, |_, process| {
-                    needs_host_request(module, process.body(), &mut HashSet::default())
+                    needs_combinational_host_request(
+                        module,
+                        process.body(),
+                        &mut HashSet::default(),
+                    )
                 })
         });
     let module = scheduled_comb.as_ref().unwrap_or(module);

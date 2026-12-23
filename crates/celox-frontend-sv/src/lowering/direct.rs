@@ -326,7 +326,7 @@ pub(super) fn lower_with<'a>(
             || matches!(
                 p.kind(),
                 CombProcessKind::AlwaysLatch | CombProcessKind::AlwaysComb
-            ) && (needs_host_request(module, p.body(), &mut HashSet::default())
+            ) && (needs_combinational_host_request(module, p.body(), &mut HashSet::default())
                 || p.body().iter().any(|s| {
                     let mut needs_wait = false;
                     // Run tasks (including report and immediate assertion actions)
@@ -405,7 +405,7 @@ pub(super) fn lower_with<'a>(
     };
     let star = |p: &sv::ir::CombProcess| {
         p.kind() == CombProcessKind::AlwaysStar
-            && (needs_host_request(module, p.body(), &mut HashSet::default())
+            && (needs_combinational_host_request(module, p.body(), &mut HashSet::default())
                 || forwards(p.body())
                 || four_state
                 || rtl
@@ -421,7 +421,7 @@ pub(super) fn lower_with<'a>(
     };
     let settle_star = |p: &sv::ir::CombProcess| {
         (rtl || p.explicit_sensitivity().is_some() || forwards(p.body()))
-            && !needs_host_request(module, p.body(), &mut HashSet::default())
+            && !needs_combinational_host_request(module, p.body(), &mut HashSet::default())
     };
     let feedback = !rtl
         && module
