@@ -29,8 +29,9 @@ impl BodyBuilder<'_, '_, '_> {
     /// `timed_tasks::classify`, which checks their bodies once every
     /// subroutine of the scope is known. A `const ref` formal, which 16.6
     /// allows, would refer to the operand's hidden sampled copy, and is
-    /// not supported. Other calls with an effect, such as `$urandom` or a
-    /// class method, are rejected.
+    /// not supported. `$test$plusargs` only queries immutable simulation
+    /// arguments and has no side effects. Other calls with an effect, such
+    /// as `$value$plusargs`, `$urandom` or a class method, are rejected.
     pub(super) fn concurrent_operand(&mut self, expr: &Expr) -> Result<(), AnalyzerError> {
         let directions = self.state.subroutine_directions;
         let callees = &mut self.state.assertion_callees;
@@ -53,6 +54,7 @@ impl BodyBuilder<'_, '_, '_> {
                         callees.push(name.clone());
                     }
                 }
+                Callee::System(SystemFunction::TestPlusargs) => {}
                 callee if callee.is_effectful() => {
                     error = Some(format!("call `{callee}` in concurrent assertion operand"));
                 }
@@ -1496,5 +1498,55 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(error.contains("procedural concurrent assertion"), "{error}");
+    }
+
+    #[test]
+    fn plusargs_in_concurrent_assertion_operands_and_helper_functions() {
+        let analyze_plusargs = |body: &str| {
+            let source = format!(
+                "module Top(input bit clk, rst, a, b); int g;\n\
+                 function automatic bit flag(); return $test$plusargs(\"ON\"); endfunction\n\
+                 function automatic int limit();\n\
+                   int v = 2;\n\
+                   void'($value$plusargs(\"LIM=%d\", v));\n\
+                   return v;\n\
+                 endfunction\n\
+                 function automatic int bad_limit();\n\
+                   void'($value$plusargs(\"LIM=%d\", g));\n\
+                   return g;\n\
+                 endfunction\n\
+                 {body}\nendmodule"
+            );
+            crate::analyze_source(&source, std::path::Path::new("sva_plusargs.sv"))
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        };
+        for body in [
+            "assert property (@(posedge clk) $test$plusargs(\"ON\") |-> a);",
+            "assert property (@(posedge clk) disable iff (rst || $test$plusargs(\"OFF\")) a |=> b);",
+            "assert property (@(posedge clk) disable iff ($test$plusargs(\"OFF\")) a s_until b);",
+            "assert property (@(posedge clk) flag() && (g <= limit()));",
+            "property p; int x; @(posedge clk) (a, x = $test$plusargs(\"ON\")) ##1 (b == x); endproperty assert property (p);",
+            "initial expect (@(posedge clk) $test$plusargs(\"ON\") |-> a);",
+        ] {
+            if let Err(error) = analyze_plusargs(body) {
+                panic!("{body}: {error}");
+            }
+        }
+        for (body, expected) in [
+            (
+                "assert property (@(posedge clk) $value$plusargs(\"LIM=%d\", g));",
+                "call `$value$plusargs` in concurrent assertion operand",
+            ),
+            (
+                "assert property (@(posedge clk) bad_limit() > 0);",
+                "function `bad_limit` in a concurrent assertion operand has a side effect (writes `g`)",
+            ),
+        ] {
+            let Err(error) = analyze_plusargs(body) else {
+                panic!("{body} is accepted");
+            };
+            assert!(error.contains(expected), "{body}: {error}");
+        }
     }
 }

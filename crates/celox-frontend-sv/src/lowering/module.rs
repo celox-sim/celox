@@ -636,6 +636,28 @@ fn lower_module_with_overrides(
             })
         });
     let module = scheduled.as_ref().unwrap_or(module);
+    let scheduled_comb = module
+        .comb_processes()
+        .iter()
+        .any(|process| {
+            matches!(
+                process.kind(),
+                sv::ir::CombProcessKind::AlwaysComb
+                    | sv::ir::CombProcessKind::AlwaysLatch
+                    | sv::ir::CombProcessKind::AlwaysStar
+            ) && needs_host_request(module, process.body(), &mut HashSet::default())
+        })
+        .then(|| {
+            module
+                .clone()
+                .run_comb_and_latch_processes(|process| {
+                    needs_host_request(module, process.body(), &mut HashSet::default())
+                })
+                .run_comb_processes_as_processes(!four_state, |_, process| {
+                    needs_host_request(module, process.body(), &mut HashSet::default())
+                })
+        });
+    let module = scheduled_comb.as_ref().unwrap_or(module);
     let name = module.name().to_string();
     let Declarations {
         package_variables,

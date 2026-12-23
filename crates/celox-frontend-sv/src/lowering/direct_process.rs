@@ -144,7 +144,14 @@ pub(super) fn lower<'a>(
             else {
                 return None;
             };
-            if !init.is_empty() || !step.is_empty() || !suspends(context, repeated, 0) {
+            if !init.is_empty()
+                || !step.is_empty()
+                || !(suspends(context, repeated, 0)
+                    || (source.runs_assertion_actions()
+                        && repeated
+                            .iter()
+                            .any(|stmt| matches!(stmt, Stmt::AssertionRegion { reactive: false }))))
+            {
                 return None;
             }
             prefix = once;

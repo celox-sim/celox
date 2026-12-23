@@ -326,45 +326,46 @@ pub(super) fn lower_with<'a>(
             || matches!(
                 p.kind(),
                 CombProcessKind::AlwaysLatch | CombProcessKind::AlwaysComb
-            ) && p.body().iter().any(|s| {
-                let mut needs_wait = false;
-                // Run tasks (including report and immediate assertion actions)
-                // at activation, once per sensitivity event, even when a later
-                // write in the same slot restores the previous value.
-                s.walk(&mut |s| {
-                    needs_wait |= match s {
-                        // Deferred assertions wait for the slot to end. Keep
-                        // their observers in the settle pass so an idle settle
-                        // does not itself advance the simulation to Observed.
-                        SourceStmt::SystemTask {
-                            assertion: Some(a), ..
-                        } if p.kind() == CombProcessKind::AlwaysComb
-                            && a.deferral != celox_design::AssertionDeferral::None =>
-                        {
-                            false
-                        }
-                        // An explicit host settle must see termination before
-                        // it returns, even with no timed process ready.
-                        SourceStmt::SystemTask {
-                            task: sv::ir::SystemTask::Finish | sv::ir::SystemTask::Fatal,
-                            assertion: None,
-                            ..
-                        } => false,
-                        SourceStmt::Call { name, args, .. } => {
-                            p.kind() != CombProcessKind::AlwaysComb
-                                || !calls::combinational_call(
-                                    module,
-                                    name,
-                                    args,
-                                    matches!(p.body(), [SourceStmt::Call { .. }]),
-                                )
-                        }
-                        SourceStmt::SystemTask { .. } => true,
-                        _ => false,
-                    };
-                });
-                needs_wait
-            })
+            ) && (needs_host_request(module, p.body(), &mut HashSet::default())
+                || p.body().iter().any(|s| {
+                    let mut needs_wait = false;
+                    // Run tasks (including report and immediate assertion actions)
+                    // at activation, once per sensitivity event, even when a later
+                    // write in the same slot restores the previous value.
+                    s.walk(&mut |s| {
+                        needs_wait |= match s {
+                            // Deferred assertions wait for the slot to end. Keep
+                            // their observers in the settle pass so an idle settle
+                            // does not itself advance the simulation to Observed.
+                            SourceStmt::SystemTask {
+                                assertion: Some(a), ..
+                            } if p.kind() == CombProcessKind::AlwaysComb
+                                && a.deferral != celox_design::AssertionDeferral::None =>
+                            {
+                                false
+                            }
+                            // An explicit host settle must see termination before
+                            // it returns, even with no timed process ready.
+                            SourceStmt::SystemTask {
+                                task: sv::ir::SystemTask::Finish | sv::ir::SystemTask::Fatal,
+                                assertion: None,
+                                ..
+                            } => false,
+                            SourceStmt::Call { name, args, .. } => {
+                                p.kind() != CombProcessKind::AlwaysComb
+                                    || !calls::combinational_call(
+                                        module,
+                                        name,
+                                        args,
+                                        matches!(p.body(), [SourceStmt::Call { .. }]),
+                                    )
+                            }
+                            SourceStmt::SystemTask { .. } => true,
+                            _ => false,
+                        };
+                    });
+                    needs_wait
+                }))
     };
     let triggered;
     let module = if !rtl && module.comb_processes().iter().any(timed) {
@@ -404,7 +405,8 @@ pub(super) fn lower_with<'a>(
     };
     let star = |p: &sv::ir::CombProcess| {
         p.kind() == CombProcessKind::AlwaysStar
-            && (forwards(p.body())
+            && (needs_host_request(module, p.body(), &mut HashSet::default())
+                || forwards(p.body())
                 || four_state
                 || rtl
                 || timed_stimulus
@@ -417,8 +419,10 @@ pub(super) fn lower_with<'a>(
                     }]
                 ))
     };
-    let settle_star =
-        |p: &sv::ir::CombProcess| rtl || p.explicit_sensitivity().is_some() || forwards(p.body());
+    let settle_star = |p: &sv::ir::CombProcess| {
+        (rtl || p.explicit_sensitivity().is_some() || forwards(p.body()))
+            && !needs_host_request(module, p.body(), &mut HashSet::default())
+    };
     let feedback = !rtl
         && module
             .initial_processes()
@@ -1580,11 +1584,25 @@ impl<'module> Context<'module> {
         Some(SourceExpr::Ident(name))
     }
 
-    fn hidden(&self, name: &str) -> bool {
+    pub(super) fn hidden(&self, name: &str) -> bool {
         self.names
             .get(name)
             .and_then(|id| self.variables.get(id))
             .is_some_and(|v| v.hidden)
+    }
+
+    pub(super) fn is_static_task_formal(&self, name: &str) -> bool {
+        self.active_tasks
+            .iter()
+            .map(|id| id.resolve(self.module))
+            .filter(|task| task.is_task)
+            .any(|task| {
+                task.params.iter().any(|p| {
+                    p.name == name
+                        && !task.automatic_locals.contains(&p.name)
+                        && self.hidden(&p.name)
+                })
+            })
     }
 
     // Another activation may overwrite a static task argument during

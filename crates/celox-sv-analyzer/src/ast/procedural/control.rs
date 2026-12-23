@@ -2898,6 +2898,30 @@ impl BodyBuilder<'_, '_, '_> {
         ty.kind = TypeKind::Bit;
         let enabled_ticks = self.declare("enabled_ticks@sequence", ty);
         let seen = self.declare("seen@sequence", Type::new(TypeKind::Bit));
+        // A disable condition that calls `$test$plusargs` or a helper function
+        // (which may query plusargs) cannot be lowered as a combinational
+        // `$event[k]` expression when it also depends on module variables.
+        // Watch the variables it reads instead and re-evaluate in the watcher
+        // process.
+        let mut has_call = false;
+        const_functions::visit_expr_calls(disable, &mut |callee, _| {
+            has_call |= matches!(
+                callee,
+                Callee::Subroutine(_) | Callee::System(SystemFunction::TestPlusargs)
+            );
+        });
+        let wait = if has_call {
+            Stmt::WaitImplicit {
+                reads: vec![Stmt::Eval(disable.clone())],
+                always_comb: true,
+            }
+        } else {
+            Stmt::WaitEvent(vec![crate::procedural::EventItemBase {
+                edge: crate::procedural::EventEdge::Any,
+                expr: disable.clone(),
+                iff: None,
+            }])
+        };
         self.disable_watchers.push(vec![Stmt::Loop {
             kind: crate::procedural::LoopKind::Forever,
             init: Vec::new(),
@@ -2913,11 +2937,7 @@ impl BodyBuilder<'_, '_, '_> {
                     }],
                     else_body: Vec::new(),
                 },
-                Stmt::WaitEvent(vec![crate::procedural::EventItemBase {
-                    edge: crate::procedural::EventEdge::Any,
-                    expr: disable.clone(),
-                    iff: None,
-                }]),
+                wait,
             ],
         }]);
         assertions::DisableHistory {
