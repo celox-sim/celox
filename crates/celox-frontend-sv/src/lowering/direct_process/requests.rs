@@ -466,6 +466,26 @@ pub(super) fn stage_in_scope(
     use sv::ir::BinaryOp as Binary;
     match expr {
         SourceExpr::Call {
+            callee: Callee::System(SystemFunction::Sampled),
+            args,
+            ..
+        } => {
+            let [Some(arg)] = args.as_slice() else {
+                return None;
+            };
+            let mut names = HashSet::default();
+            procedural::expr_idents(arg, &mut names);
+            if names.iter().any(|name| {
+                context.lookup(name).is_some()
+                    && !context.hidden(name)
+                    && !context.sampled.contains_key(name)
+            }) {
+                return None;
+            }
+            *expr = ff::rename_idents_with_sampling(arg, &context.sampled, true);
+            return stage_in_scope(plan, context, process, expr, scope);
+        }
+        SourceExpr::Call {
             callee,
             args,
             arg_order,

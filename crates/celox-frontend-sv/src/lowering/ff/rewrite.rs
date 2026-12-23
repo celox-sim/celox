@@ -90,7 +90,7 @@ pub(in crate::lowering) fn rename_idents(
 
 /// When sampling, leave sampled-value calls to resolve their own operands.
 /// Ordinary renames (notably history reads) still descend through those calls.
-pub(super) fn rename_idents_with_sampling(
+pub(in crate::lowering) fn rename_idents_with_sampling(
     expr: &sv::ir::Expr,
     renames: &HashMap<String, String>,
     sampling: bool,
