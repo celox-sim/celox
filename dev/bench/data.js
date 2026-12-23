@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798017852410,
+  "lastUpdate": 1798019143068,
   "repoUrl": "https://github.com/celox-sim/celox",
   "entries": {
     "Rust Benchmarks": [
@@ -494846,6 +494846,37 @@ window.BENCHMARK_DATA = {
             "name": "heliodor-native-aarch64/heliodor_suite_66_smp_linux_boot_2hart_execution",
             "unit": "ms",
             "value": 2399749.492006
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "mergify[bot]",
+            "email": "37929162+mergify[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "email": "noreply@github.com"
+          },
+          "id": "c34eb173d2bfdedaeecba62c6fec30f5b4f2bc72",
+          "message": "fix(deps): update dependency release-please to v17.12.1 (#6809)",
+          "timestamp": "2026-12-21T23:58:23Z",
+          "url": "https://github.com/celox-sim/celox/commit/c34eb173d2bfdedaeecba62c6fec30f5b4f2bc72"
+        },
+        "date": 1798019143068,
+        "cpu": "Neoverse-N2",
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "heliodor-native-parallel-aarch64/heliodor_suite_66_smp_linux_boot_2hart_compilation",
+            "unit": "ms",
+            "value": 119624.157072
+          },
+          {
+            "name": "heliodor-native-parallel-aarch64/heliodor_suite_66_smp_linux_boot_2hart_execution",
+            "unit": "ms",
+            "value": 2185150.913783
           }
         ]
       }
