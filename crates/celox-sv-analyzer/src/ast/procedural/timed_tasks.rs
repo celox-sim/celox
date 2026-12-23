@@ -1139,6 +1139,27 @@ fn assertion_functions(
                     calls.push((callee, &[]));
                     bound_calls.push(callee);
                 }
+                (Callee::System(SystemFunction::TestPlusargs) | Callee::String(_), _) => {}
+                (
+                    Callee::System(SystemFunction::ValuePlusargs),
+                    const_functions::CallArguments::Expressions(args),
+                ) => {
+                    if let Some(Some(dest)) = args.get(1) {
+                        let written = target_names(dest);
+                        if written.is_empty() {
+                            if error.is_none() {
+                                *error = Some(side_effect("`$value$plusargs`".into()));
+                            }
+                        } else if let Some(outside) =
+                            written.into_iter().find(|name| !owned.contains(name))
+                            && error.is_none()
+                        {
+                            *error = Some(side_effect(format!("writes `{outside}`")));
+                        }
+                    } else if error.is_none() {
+                        *error = Some(side_effect("`$value$plusargs`".into()));
+                    }
+                }
                 (callee, _) if callee.is_effectful() && error.is_none() => {
                     *error = Some(side_effect(format!("`{callee}`")));
                 }
@@ -1208,6 +1229,7 @@ fn assertion_functions(
                 for bound in targets.iter().flat_map(lvalue_bounds) {
                     const_functions::visit_const_calls(bound, &mut |callee, _| match callee {
                         Callee::Subroutine(callee) => target_calls.push(callee),
+                        Callee::System(SystemFunction::TestPlusargs) | Callee::String(_) => {}
                         callee if callee.is_effectful() && error.is_none() => {
                             error = Some(side_effect(format!("`{callee}`")));
                         }

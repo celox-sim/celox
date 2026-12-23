@@ -441,6 +441,241 @@ fn probe(plan: &mut Plan, process: &mut Process, value: Expr) -> Option<usize> {
     Some(id)
 }
 
+fn reads_only_invariant_storage(context: &Context<'_>, expr: &sv::ir::Expr) -> bool {
+    let mut names = HashSet::default();
+    procedural::expr_idents(expr, &mut names);
+    !names.iter().any(|name| {
+        context.lookup(name).is_some()
+            && (!context.hidden(name) || context.is_static_task_formal(name))
+    })
+}
+
+fn is_invariant_plusargs_expr(context: &Context<'_>, expr: &sv::ir::Expr) -> bool {
+    if !reads_only_invariant_storage(context, expr) {
+        return false;
+    }
+    let mut calls = Vec::new();
+    procedural::collect_calls(expr, &mut calls);
+    calls.into_iter().all(|(callee, _)| match callee {
+        sv::ir::Callee::System(sv::ir::SystemFunction::TestPlusargs) => true,
+        sv::ir::Callee::System(function) => !function.reads_simulation_state(),
+        sv::ir::Callee::String(_) | sv::ir::Callee::Lookup { .. } | sv::ir::Callee::Stream(_) => {
+            true
+        }
+        sv::ir::Callee::Subroutine(name) => is_invariant_plusargs_subroutine(context, &name),
+        _ => false,
+    })
+}
+
+fn is_invariant_plusargs_subroutine(context: &Context<'_>, root: &str) -> bool {
+    fn target_names(expr: &sv::ir::Expr) -> Vec<&str> {
+        match expr {
+            sv::ir::Expr::Ident(name) => vec![name.as_str()],
+            sv::ir::Expr::Select { expr, .. } | sv::ir::Expr::Resize { expr, .. } => {
+                target_names(expr)
+            }
+            sv::ir::Expr::Concat(parts) => parts.iter().flat_map(target_names).collect(),
+            _ => Vec::new(),
+        }
+    }
+    let local_name = |name: &str| context.hidden(name) && !context.is_static_task_formal(name);
+    let mut pending = vec![root.to_string()];
+    let mut visited = HashSet::default();
+    let mut uses_plusargs = false;
+    while let Some(name) = pending.pop() {
+        if !visited.insert(name.clone()) {
+            continue;
+        }
+        if context
+            .module
+            .dpi_imports()
+            .iter()
+            .any(|import| import.name() == name)
+        {
+            return false;
+        }
+        let Some(subroutine) = context.subroutine(&name) else {
+            return false;
+        };
+        if subroutine.is_task
+            || !subroutine.persistent_locals.is_empty()
+            || subroutine
+                .params
+                .iter()
+                .any(|param| param.direction.is_written())
+        {
+            return false;
+        }
+        let mut exprs: Vec<sv::ir::Expr> = subroutine
+            .params
+            .iter()
+            .filter_map(|param| param.default.clone())
+            .collect();
+        let mut invalid = false;
+        for stmt in &subroutine.body {
+            stmt.walk(&mut |stmt| match stmt {
+                sv::ir::Stmt::Assign {
+                    lhs, nonblocking, ..
+                } => invalid |= *nonblocking || !local_name(lhs.name()),
+                sv::ir::Stmt::AssignConcat {
+                    parts, nonblocking, ..
+                } => {
+                    invalid |= *nonblocking || !parts.iter().all(|lhs| local_name(lhs.name()));
+                }
+                sv::ir::Stmt::Call { name, .. } => pending.push(name.clone()),
+                sv::ir::Stmt::DelayedNonblocking { .. }
+                | sv::ir::Stmt::ProceduralAssign { .. }
+                | sv::ir::Stmt::Deassign { .. }
+                | sv::ir::Stmt::Force { .. }
+                | sv::ir::Stmt::Release { .. }
+                | sv::ir::Stmt::ForceStore { .. }
+                | sv::ir::Stmt::DisableFork
+                | sv::ir::Stmt::WaitFork
+                | sv::ir::Stmt::Fork { .. }
+                | sv::ir::Stmt::SystemTask { .. }
+                | sv::ir::Stmt::Delay { .. }
+                | sv::ir::Stmt::WaitEvent(_)
+                | sv::ir::Stmt::WaitImplicit { .. }
+                | sv::ir::Stmt::Wait(_)
+                | sv::ir::Stmt::DeferActive
+                | sv::ir::Stmt::AssertionRegion { .. } => invalid = true,
+                _ => {}
+            });
+            stmt.clone().visit_mut(
+                &mut |expr| exprs.push(expr.clone()),
+                &mut |_| {},
+                &mut |_| {},
+            );
+        }
+        if invalid {
+            return false;
+        }
+        for expr in exprs {
+            if !reads_only_invariant_storage(context, &expr) {
+                return false;
+            }
+            let mut calls = Vec::new();
+            procedural::collect_calls(&expr, &mut calls);
+            for (callee, args) in calls {
+                match callee {
+                    sv::ir::Callee::System(sv::ir::SystemFunction::TestPlusargs) => {
+                        uses_plusargs = true;
+                    }
+                    sv::ir::Callee::System(sv::ir::SystemFunction::ValuePlusargs) => {
+                        let Some(Some(dest)) = args.get(1) else {
+                            return false;
+                        };
+                        let written = target_names(dest);
+                        if written.is_empty() || !written.into_iter().all(local_name) {
+                            return false;
+                        }
+                        uses_plusargs = true;
+                    }
+                    sv::ir::Callee::System(function) => {
+                        if function.reads_simulation_state() {
+                            return false;
+                        }
+                    }
+                    sv::ir::Callee::String(_)
+                    | sv::ir::Callee::Lookup { .. }
+                    | sv::ir::Callee::Stream(_) => {}
+                    sv::ir::Callee::Subroutine(callee) => pending.push(callee),
+                    sv::ir::Callee::Object(_)
+                    | sv::ir::Callee::Checked { .. }
+                    | sv::ir::Callee::ChandleConditional { .. } => return false,
+                }
+            }
+        }
+    }
+    uses_plusargs
+}
+
+fn stage_invariant_plusargs(
+    plan: &mut Plan,
+    context: &mut Context<'_>,
+    process: &mut Process,
+    expr: &mut sv::ir::Expr,
+) -> Option<()> {
+    if !requests::host_expression(context, expr) {
+        return Some(());
+    }
+    use sv::ir::Expr as SourceExpr;
+    let hoistable = match &*expr {
+        SourceExpr::Call {
+            callee: sv::ir::Callee::System(sv::ir::SystemFunction::TestPlusargs),
+            args,
+            ..
+        } => args
+            .iter()
+            .flatten()
+            .all(|arg| is_invariant_plusargs_expr(context, arg)),
+        SourceExpr::Call {
+            callee: sv::ir::Callee::Subroutine(name),
+            args,
+            ..
+        } => {
+            !context.is_string(expr)
+                && args
+                    .iter()
+                    .flatten()
+                    .all(|arg| is_invariant_plusargs_expr(context, arg))
+                && is_invariant_plusargs_subroutine(context, name)
+        }
+        _ => false,
+    };
+    if hoistable {
+        return requests::stage(plan, context, process, expr);
+    }
+    match expr {
+        SourceExpr::Unary { expr: inner, .. }
+        | SourceExpr::Resize { expr: inner, .. }
+        | SourceExpr::Select { expr: inner, .. } => {
+            stage_invariant_plusargs(plan, context, process, inner)
+        }
+        SourceExpr::Binary { left, right, .. } => {
+            stage_invariant_plusargs(plan, context, process, left)?;
+            stage_invariant_plusargs(plan, context, process, right)
+        }
+        SourceExpr::Mux {
+            condition,
+            then_expr,
+            else_expr,
+        } => {
+            stage_invariant_plusargs(plan, context, process, condition)?;
+            stage_invariant_plusargs(plan, context, process, then_expr)?;
+            stage_invariant_plusargs(plan, context, process, else_expr)
+        }
+        SourceExpr::Concat(parts) | SourceExpr::RepeatConcat { parts, .. } => {
+            for part in parts {
+                stage_invariant_plusargs(plan, context, process, part)?;
+            }
+            Some(())
+        }
+        SourceExpr::Call { args, .. } => {
+            for arg in args.iter_mut().flatten() {
+                stage_invariant_plusargs(plan, context, process, arg)?;
+            }
+            Some(())
+        }
+        SourceExpr::Inside { expr: inner, items } => {
+            stage_invariant_plusargs(plan, context, process, inner)?;
+            for item in items {
+                match item {
+                    sv::ir::InsideItem::Value(v) => {
+                        stage_invariant_plusargs(plan, context, process, v)?;
+                    }
+                    sv::ir::InsideItem::Range { low, high } => {
+                        stage_invariant_plusargs(plan, context, process, low)?;
+                        stage_invariant_plusargs(plan, context, process, high)?;
+                    }
+                }
+            }
+            Some(())
+        }
+        SourceExpr::Ident(_) | SourceExpr::Literal(_) => Some(()),
+    }
+}
+
 pub(super) fn event_wait(
     plan: &mut Plan,
     context: &mut Context<'_>,
@@ -474,7 +709,9 @@ pub(super) fn event_wait_with_terms(
     {
         context.check_event(item, process)?;
         if let Some(iff) = &item.iff {
-            let value = context.expr(iff, None)?;
+            let mut iff = iff.clone();
+            stage_invariant_plusargs(plan, context, process, &mut iff)?;
+            let value = context.expr(&iff, None)?;
             let i = match value {
                 Expr {
                     width: 1,

@@ -294,6 +294,13 @@ impl SystemFunction {
         )
     }
 
+    /// Host requests that query immutable simulation invocation state without
+    /// mutating host I/O, RNG, or process state, and are therefore allowed in
+    /// combinational procedures (`always_comb`, `always_latch`, `always @*`).
+    pub fn is_combinational_host_request(self) -> bool {
+        matches!(self, Self::TestPlusargs | Self::ValuePlusargs)
+    }
+
     /// The built-in name (`$` functions or `std::randomize`).
     pub const fn name(self) -> &'static str {
         match self {

@@ -567,6 +567,8 @@ impl Ff<'_, '_> {
         samples: &mut Vec<(String, sv::ir::Expr)>,
         at_trigger: bool,
     ) -> Result<SourceVarId, sv::AnalyzerError> {
+        let (hoisted_expr, hoisted_vars) = self.hoist_invariant_plusargs(expr, samples);
+        let expr = &hoisted_expr;
         self.check_event_purity(expr)?;
         // A real expression keeps its payload bits, so a change too small
         // to survive an integer conversion still wakes the process.
@@ -591,6 +593,9 @@ impl Ff<'_, '_> {
         let mut renames = HashMap::default();
         let mut locals = Vec::new();
         for name in names {
+            if hoisted_vars.contains(&name) {
+                continue;
+            }
             let Some(id) = self.m.id(&name) else { continue };
             if self.m.is_hidden(id) {
                 locals.push((name, id));
@@ -672,6 +677,376 @@ impl Ff<'_, '_> {
             }],
         ));
         Ok(event)
+    }
+
+    /// Replace simulation-invariant plusargs calls inside an event expression
+    /// (such as `$test$plusargs("NO_ASSERT")` or a pure helper function that
+    /// only queries plusargs) with hidden variables sampled in the suspending
+    /// process before it waits.
+    fn hoist_invariant_plusargs(
+        &mut self,
+        expr: &sv::ir::Expr,
+        samples: &mut Vec<(String, sv::ir::Expr)>,
+    ) -> (sv::ir::Expr, HashSet<String>) {
+        if !self.can_request() || !self.m.calls(expr) {
+            return (expr.clone(), HashSet::default());
+        }
+        let mut hoisted = HashSet::default();
+        let rewritten = self.hoist_invariant_plusargs_expr(expr, samples, &mut hoisted);
+        (rewritten, hoisted)
+    }
+
+    fn hoist_invariant_plusargs_expr(
+        &mut self,
+        expr: &sv::ir::Expr,
+        samples: &mut Vec<(String, sv::ir::Expr)>,
+        hoisted: &mut HashSet<String>,
+    ) -> sv::ir::Expr {
+        use sv::ir::Expr;
+        match expr {
+            Expr::Call {
+                callee: sv::ir::Callee::System(sv::ir::SystemFunction::TestPlusargs),
+                args,
+                ..
+            } if args
+                .iter()
+                .flatten()
+                .all(|arg| self.is_invariant_plusargs_expr(arg)) =>
+            {
+                let index = self.m.next_event_index();
+                let (_, name) = self.m.event_variable(
+                    index,
+                    Some("plusarg".to_string()),
+                    SvVariable {
+                        float: None,
+                        path: Vec::new(),
+                        width: 32,
+                        signed: true,
+                        is_4state: false,
+                        is_unpacked_struct: false,
+                        union_default: None,
+                        packed_ranges: vec![(31, 0)],
+                        array_dims: Vec::new(),
+                        unpacked_ranges: Vec::new(),
+                        domain_kind: DomainKind::Other,
+                        kind: VariableKind::Variable,
+                        type_kind: PortTypeKind::Bit,
+                        source: None,
+                        hidden: true,
+                        force_control: None,
+                        sampled_from: None,
+                        history_of: None,
+                        activation_scratch: false,
+                        value_kind: Default::default(),
+                    },
+                );
+                samples.push((name.clone(), expr.clone()));
+                hoisted.insert(name.clone());
+                Expr::Ident(name)
+            }
+            Expr::Call {
+                callee: sv::ir::Callee::Subroutine(sub_name),
+                args,
+                ..
+            } if !self.m.expr_is_string(expr)
+                && args
+                    .iter()
+                    .flatten()
+                    .all(|arg| self.is_invariant_plusargs_expr(arg))
+                && self.is_invariant_plusargs_subroutine(sub_name) =>
+            {
+                let float = self.m.expr_float_precision(expr);
+                let width = match float {
+                    Some(celox_sir::FloatPrecision::F64) => Some(64),
+                    Some(celox_sir::FloatPrecision::F32) => Some(32),
+                    None => sv_expr_natural_width(
+                        &self.m.typed_calls(expr),
+                        self.m.variables,
+                        self.m.name_to_id,
+                        self.m.constants,
+                        self.m.parameter_types,
+                    ),
+                };
+                if let Some(width) = width {
+                    let signed = self.expr_signed(expr);
+                    let index = self.m.next_event_index();
+                    let (_, name) = self.m.event_variable(
+                        index,
+                        Some("plusarg".to_string()),
+                        SvVariable {
+                            float,
+                            path: Vec::new(),
+                            width,
+                            signed,
+                            is_4state: float.is_none(),
+                            is_unpacked_struct: false,
+                            union_default: None,
+                            packed_ranges: vec![(width as i128 - 1, 0)],
+                            array_dims: Vec::new(),
+                            unpacked_ranges: Vec::new(),
+                            domain_kind: DomainKind::Other,
+                            kind: VariableKind::Variable,
+                            type_kind: if float.is_some() {
+                                PortTypeKind::Bit
+                            } else {
+                                PortTypeKind::Logic
+                            },
+                            source: None,
+                            hidden: true,
+                            force_control: None,
+                            sampled_from: None,
+                            history_of: None,
+                            activation_scratch: false,
+                            value_kind: Default::default(),
+                        },
+                    );
+                    samples.push((name.clone(), expr.clone()));
+                    hoisted.insert(name.clone());
+                    Expr::Ident(name)
+                } else {
+                    expr.clone()
+                }
+            }
+            Expr::Ident(_) | Expr::Literal(_) => expr.clone(),
+            Expr::Select {
+                expr: inner,
+                msb,
+                lsb,
+                signed,
+            } => Expr::Select {
+                expr: Box::new(self.hoist_invariant_plusargs_expr(inner, samples, hoisted)),
+                msb: msb.clone(),
+                lsb: lsb.clone(),
+                signed: *signed,
+            },
+            Expr::Concat(parts) => Expr::Concat(
+                parts
+                    .iter()
+                    .map(|part| self.hoist_invariant_plusargs_expr(part, samples, hoisted))
+                    .collect(),
+            ),
+            Expr::RepeatConcat { count, parts } => Expr::RepeatConcat {
+                count: count.clone(),
+                parts: parts
+                    .iter()
+                    .map(|part| self.hoist_invariant_plusargs_expr(part, samples, hoisted))
+                    .collect(),
+            },
+            Expr::Resize {
+                expr: inner,
+                width,
+                signed,
+            } => Expr::Resize {
+                expr: Box::new(self.hoist_invariant_plusargs_expr(inner, samples, hoisted)),
+                width: *width,
+                signed: *signed,
+            },
+            Expr::Unary { op, expr: inner } => Expr::Unary {
+                op: *op,
+                expr: Box::new(self.hoist_invariant_plusargs_expr(inner, samples, hoisted)),
+            },
+            Expr::Binary { left, op, right } => Expr::Binary {
+                left: Box::new(self.hoist_invariant_plusargs_expr(left, samples, hoisted)),
+                op: *op,
+                right: Box::new(self.hoist_invariant_plusargs_expr(right, samples, hoisted)),
+            },
+            Expr::Mux {
+                condition,
+                then_expr,
+                else_expr,
+            } => Expr::Mux {
+                condition: Box::new(
+                    self.hoist_invariant_plusargs_expr(condition, samples, hoisted),
+                ),
+                then_expr: Box::new(
+                    self.hoist_invariant_plusargs_expr(then_expr, samples, hoisted),
+                ),
+                else_expr: Box::new(
+                    self.hoist_invariant_plusargs_expr(else_expr, samples, hoisted),
+                ),
+            },
+            Expr::Call {
+                callee,
+                args,
+                arg_order,
+            } => Expr::Call {
+                callee: callee.clone(),
+                args: args
+                    .iter()
+                    .map(|arg| {
+                        arg.as_ref()
+                            .map(|arg| self.hoist_invariant_plusargs_expr(arg, samples, hoisted))
+                    })
+                    .collect(),
+                arg_order: arg_order.clone(),
+            },
+            Expr::Inside { expr: inner, items } => Expr::Inside {
+                expr: Box::new(self.hoist_invariant_plusargs_expr(inner, samples, hoisted)),
+                items: items
+                    .iter()
+                    .map(|item| {
+                        item.map(&mut |operand| {
+                            self.hoist_invariant_plusargs_expr(operand, samples, hoisted)
+                        })
+                    })
+                    .collect(),
+            },
+        }
+    }
+
+    fn reads_only_invariant_storage(&self, expr: &sv::ir::Expr) -> bool {
+        let mut names = HashSet::default();
+        expr_idents(expr, &mut names);
+        !names.iter().any(|name| {
+            self.m.id(name).is_some_and(|id| {
+                !self.m.is_hidden(id)
+                    || self.is_static_task_formal(id)
+                    || (self.activation.forked && self.activation.frame_locals.contains(&id))
+            })
+        })
+    }
+
+    fn is_invariant_plusargs_expr(&self, expr: &sv::ir::Expr) -> bool {
+        if !self.reads_only_invariant_storage(expr) {
+            return false;
+        }
+        let mut calls = Vec::new();
+        collect_calls(expr, &mut calls);
+        calls.into_iter().all(|(callee, _)| match callee {
+            sv::ir::Callee::System(sv::ir::SystemFunction::TestPlusargs) => true,
+            sv::ir::Callee::System(function) => !function.reads_simulation_state(),
+            sv::ir::Callee::String(_)
+            | sv::ir::Callee::Lookup { .. }
+            | sv::ir::Callee::Stream(_) => true,
+            sv::ir::Callee::Subroutine(name) => self.is_invariant_plusargs_subroutine(&name),
+            _ => false,
+        })
+    }
+
+    fn is_invariant_plusargs_subroutine(&self, root: &str) -> bool {
+        fn target_names(expr: &sv::ir::Expr) -> Vec<&str> {
+            match expr {
+                sv::ir::Expr::Ident(name) => vec![name.as_str()],
+                sv::ir::Expr::Select { expr, .. } | sv::ir::Expr::Resize { expr, .. } => {
+                    target_names(expr)
+                }
+                sv::ir::Expr::Concat(parts) => parts.iter().flat_map(target_names).collect(),
+                _ => Vec::new(),
+            }
+        }
+        let local_name = |name: &str| {
+            self.m.id(name).is_some_and(|id| {
+                self.m.is_hidden(id)
+                    && !self.is_static_task_formal(id)
+                    && !(self.activation.forked && self.activation.frame_locals.contains(&id))
+            })
+        };
+        let mut pending = vec![root.to_string()];
+        let mut visited = HashSet::default();
+        let mut uses_plusargs = false;
+        while let Some(name) = pending.pop() {
+            if !visited.insert(name.clone()) {
+                continue;
+            }
+            if self.m.dpi_imports.contains_key(&name) {
+                return false;
+            }
+            let Some(subroutine) = self.m.subroutine(&name) else {
+                return false;
+            };
+            if subroutine.is_task
+                || !subroutine.persistent_locals.is_empty()
+                || subroutine
+                    .params
+                    .iter()
+                    .any(|param| param.direction.is_written())
+            {
+                return false;
+            }
+            let mut exprs: Vec<sv::ir::Expr> = subroutine
+                .params
+                .iter()
+                .filter_map(|param| param.default.clone())
+                .collect();
+            let mut invalid = false;
+            for stmt in &subroutine.body {
+                stmt.walk(&mut |stmt| match stmt {
+                    sv::ir::Stmt::Assign {
+                        lhs, nonblocking, ..
+                    } => invalid |= *nonblocking || !local_name(lhs.name()),
+                    sv::ir::Stmt::AssignConcat {
+                        parts, nonblocking, ..
+                    } => {
+                        invalid |= *nonblocking || !parts.iter().all(|lhs| local_name(lhs.name()));
+                    }
+                    sv::ir::Stmt::Call { name, .. } => pending.push(name.clone()),
+                    sv::ir::Stmt::DelayedNonblocking { .. }
+                    | sv::ir::Stmt::ProceduralAssign { .. }
+                    | sv::ir::Stmt::Deassign { .. }
+                    | sv::ir::Stmt::Force { .. }
+                    | sv::ir::Stmt::Release { .. }
+                    | sv::ir::Stmt::ForceStore { .. }
+                    | sv::ir::Stmt::DisableFork
+                    | sv::ir::Stmt::WaitFork
+                    | sv::ir::Stmt::Fork { .. }
+                    | sv::ir::Stmt::SystemTask { .. }
+                    | sv::ir::Stmt::Delay { .. }
+                    | sv::ir::Stmt::WaitEvent(_)
+                    | sv::ir::Stmt::WaitImplicit { .. }
+                    | sv::ir::Stmt::Wait(_)
+                    | sv::ir::Stmt::DeferActive
+                    | sv::ir::Stmt::AssertionRegion { .. } => invalid = true,
+                    _ => {}
+                });
+                stmt.clone().visit_mut(
+                    &mut |expr| exprs.push(expr.clone()),
+                    &mut |_| {},
+                    &mut |_| {},
+                );
+            }
+            if invalid {
+                return false;
+            }
+            for expr in exprs {
+                if !self.reads_only_invariant_storage(&expr) {
+                    return false;
+                }
+                let mut calls = Vec::new();
+                collect_calls(&expr, &mut calls);
+                for (callee, args) in calls {
+                    match callee {
+                        sv::ir::Callee::System(sv::ir::SystemFunction::TestPlusargs) => {
+                            uses_plusargs = true;
+                        }
+                        sv::ir::Callee::System(sv::ir::SystemFunction::ValuePlusargs) => {
+                            let Some(Some(dest)) = args.get(1) else {
+                                return false;
+                            };
+                            let written = target_names(dest);
+                            if written.is_empty() || !written.into_iter().all(local_name) {
+                                return false;
+                            }
+                            uses_plusargs = true;
+                        }
+                        sv::ir::Callee::System(function) => {
+                            if function.reads_simulation_state() {
+                                return false;
+                            }
+                        }
+                        sv::ir::Callee::String(_)
+                        | sv::ir::Callee::Lookup { .. }
+                        | sv::ir::Callee::Stream(_) => {}
+                        sv::ir::Callee::Subroutine(callee) => pending.push(callee),
+                        sv::ir::Callee::Object(_)
+                        | sv::ir::Callee::Checked { .. }
+                        | sv::ir::Callee::ChandleConditional { .. } => {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        uses_plusargs
     }
 
     /// An event expression is evaluated whenever the host looks for its

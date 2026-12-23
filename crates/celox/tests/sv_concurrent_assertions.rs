@@ -1667,3 +1667,494 @@ endmodule"#;
         }
     }
 }
+
+#[test]
+fn plusargs_in_concurrent_assertions() {
+    let source = r#"`timescale 1ns/1ns
+module Top(
+    output int p_pred, f_pred,
+    output int p_dis1, f_dis1,
+    output int p_dis_seq, f_dis_seq,
+    output int p_dis_only, f_dis_only,
+    output int p_dis_fn, f_dis_fn,
+    output int p_until, f_until,
+    output int p_clk_iff, f_clk_iff,
+    output int p_clk_fn, f_clk_fn,
+    output int p_lim, f_lim,
+    output int p_mode, f_mode,
+    output int p_local, f_local,
+    output int p_mc, f_mc,
+    output int p_act, f_act,
+    output int covered, expect_ok
+);
+    bit clk, clk2, rst, en, a, b;
+    int cnt;
+
+    function automatic int get_limit();
+        int lim = 1;
+        void'($value$plusargs("LIMIT=%d", lim));
+        return lim;
+    endfunction
+
+    function automatic bit is_disabled_fn();
+        int dis = 0;
+        void'($value$plusargs("DIS_FN=%d", dis));
+        return rst || dis != 0;
+    endfunction
+
+    function automatic bit clk_enabled();
+        return !$test$plusargs("NO_CLK");
+    endfunction
+
+    function automatic bit is_strict_mode();
+        string mode;
+        return $value$plusargs("MODE=%s", mode) && mode == "strict";
+    endfunction
+
+    property p_named;
+        @(posedge clk) disable iff (rst || $test$plusargs("NO_SEQ")) a |=> b;
+    endproperty
+
+    sequence s_local;
+        int flag;
+        (a, flag = $test$plusargs("LOCAL_ON")) ##1 (b == flag[0]);
+    endsequence
+
+    // Boolean predicate, cover, and assume with $test$plusargs.
+    assert property (@(posedge clk) $test$plusargs("CHECK") |-> (a == b))
+        p_pred++; else f_pred++;
+    cover property (@(posedge clk) $test$plusargs("COV") && a)
+        covered++;
+    assume property (@(posedge clk) !$test$plusargs("STRICT") || a || !a);
+
+    // Single-tick and multi-tick disable iff with $test$plusargs and helper function.
+    assert property (@(posedge clk) disable iff (rst || $test$plusargs("NO_DIS1")) a == b)
+        p_dis1++; else f_dis1++;
+    assert property (p_named)
+        p_dis_seq++; else f_dis_seq++;
+    assert property (@(posedge clk) disable iff ($test$plusargs("NO_ONLY")) a |=> b)
+        p_dis_only++; else f_dis_only++;
+    assert property (@(posedge clk) disable iff (is_disabled_fn()) a |=> b)
+        p_dis_fn++; else f_dis_fn++;
+    assert property (@(posedge clk) disable iff ($test$plusargs("NO_UNTIL")) a s_until b)
+        p_until++; else f_until++;
+
+    // Clocking event iff with $test$plusargs and invariant helper function.
+    assert property (@(posedge clk iff (en && !$test$plusargs("NO_CLK"))) a == b)
+        p_clk_iff++; else f_clk_iff++;
+    assert property (@(posedge clk iff clk_enabled()) a == b)
+        p_clk_fn++; else f_clk_fn++;
+
+    // Helper function calling $value$plusargs into a local variable (int and string).
+    assert property (@(posedge clk) cnt <= get_limit())
+        p_lim++; else f_lim++;
+    assert property (@(posedge clk) is_strict_mode() |-> (a == b))
+        p_mode++; else f_mode++;
+
+    // Sequence local variable assigned from $test$plusargs.
+    assert property (@(posedge clk) s_local)
+        p_local++; else f_local++;
+
+    // Multiclocked sequence with $test$plusargs.
+    assert property (@(posedge clk) a ##1 @(posedge clk2) $test$plusargs("MC_OK"))
+        p_mc++; else f_mc++;
+
+    // Action block calling $test$plusargs and $value$plusargs.
+    assert property (@(posedge clk) a == b) begin
+        if ($test$plusargs("ACT_PASS")) p_act++;
+    end else begin
+        int w = 1;
+        void'($value$plusargs("ACT_WEIGHT=%d", w));
+        f_act += w;
+    end
+
+    initial begin
+        en = 1;
+        rst = 0;
+        a = 0; b = 0; cnt = 0;
+        // Tick 1 at t=5: a=1, b=0, cnt=1
+        #4 a = 1; b = 0; cnt = 1;
+        #1 clk = 1; #1 clk = 0;
+        // clk2 ticks at t=7
+        #1 clk2 = 1; #1 clk2 = 0;
+        // Tick 2 at t=10: a=0, b=1, cnt=3
+        #1 a = 0; b = 1; cnt = 3;
+        #1 clk = 1; #1 clk = 0;
+        // clk2 ticks at t=12
+        #1 clk2 = 1; #1 clk2 = 0;
+    end
+
+    initial begin
+        expect (@(posedge clk) $test$plusargs("EXPECT_ON") |-> (a == b))
+            expect_ok = 1;
+        else
+            expect_ok = 2;
+    end
+endmodule"#;
+
+    macro_rules! check_backend {
+        ($backend:ident) => {
+            for four_state in [false, true] {
+                // Case 1: no disabling plusargs; CHECK, COV, EXPECT_ON, ACT_PASS, MC_OK enabled;
+                // LIMIT=2 (cnt=1 passes, cnt=3 fails); ACT_WEIGHT=5.
+                let mut sim = celox::Simulation::from_sv_sources(
+                    vec![(source, Path::new("sva_plusargs.sv"))],
+                    "Top",
+                )
+                .four_state(four_state)
+                .plusargs([
+                    "+CHECK",
+                    "+COV",
+                    "+EXPECT_ON",
+                    "+ACT_PASS",
+                    "+ACT_WEIGHT=5",
+                    "+LIMIT=2",
+                    "+MODE=strict",
+                    "+LOCAL_ON",
+                    "+MC_OK",
+                ])
+                .$backend()
+                .unwrap();
+                sim.run_until(15).unwrap();
+                // Tick 1 (t=5): a=1, b=0, cnt=1 -> a!=b, cnt<=2
+                // Tick 2 (t=10): a=0, b=1, cnt=3 -> a!=b, cnt>2
+                // a |=> b: tick 1 starts attempt (a=1), tick 2 finishes (b=1 -> pass);
+                //          tick 2 starts attempt (a=0 -> vacuous pass)
+                for (name, expected) in [
+                    ("p_pred", 0u32),
+                    ("f_pred", 2),
+                    ("covered", 1),
+                    ("p_dis1", 0),
+                    ("f_dis1", 2),
+                    ("p_dis_seq", 2),
+                    ("f_dis_seq", 0),
+                    ("p_dis_only", 2),
+                    ("f_dis_only", 0),
+                    ("p_dis_fn", 2),
+                    ("f_dis_fn", 0),
+                    ("p_until", 2),
+                    ("f_until", 0),
+                    ("p_clk_iff", 0),
+                    ("f_clk_iff", 2),
+                    ("p_clk_fn", 0),
+                    ("f_clk_fn", 2),
+                    ("p_lim", 1),
+                    ("f_lim", 1),
+                    ("p_mode", 0),
+                    ("f_mode", 2),
+                    ("p_local", 1),
+                    ("f_local", 1),
+                    ("p_mc", 1),
+                    ("f_mc", 1),
+                    ("p_act", 0),
+                    ("f_act", 10),
+                    ("expect_ok", 2),
+                ] {
+                    assert_eq!(
+                        sim.get(sim.signal(name)),
+                        expected.into(),
+                        "{} case1 four_state={four_state} {name}",
+                        stringify!($backend)
+                    );
+                }
+
+                // Case 2: disabling plusargs enabled; CHECK/COV/EXPECT_ON/MC_OK absent;
+                // LIMIT=10 (both ticks pass).
+                let mut sim = celox::Simulation::from_sv_sources(
+                    vec![(source, Path::new("sva_plusargs.sv"))],
+                    "Top",
+                )
+                .four_state(four_state)
+                .plusargs([
+                    "+NO_DIS1",
+                    "+NO_SEQ",
+                    "+NO_ONLY",
+                    "+DIS_FN=1",
+                    "+NO_UNTIL",
+                    "+NO_CLK",
+                    "+LIMIT=10",
+                    "+MODE=relaxed",
+                ])
+                .$backend()
+                .unwrap();
+                sim.run_until(15).unwrap();
+                for (name, expected) in [
+                    ("p_pred", 2u32), // vacuous passes when CHECK is absent
+                    ("f_pred", 0),
+                    ("covered", 0),
+                    ("p_dis1", 0),
+                    ("f_dis1", 0),
+                    ("p_dis_seq", 0),
+                    ("f_dis_seq", 0),
+                    ("p_dis_only", 0),
+                    ("f_dis_only", 0),
+                    ("p_dis_fn", 0),
+                    ("f_dis_fn", 0),
+                    ("p_until", 0),
+                    ("f_until", 0),
+                    ("p_clk_iff", 0),
+                    ("f_clk_iff", 0),
+                    ("p_clk_fn", 0),
+                    ("f_clk_fn", 0),
+                    ("p_lim", 2),
+                    ("f_lim", 0),
+                    ("p_mode", 2),
+                    ("f_mode", 0),
+                    ("p_local", 0), // LOCAL_ON absent -> flag=0, tick 2 b=1 != 0 -> fail
+                    ("f_local", 2),
+                    ("p_mc", 0),
+                    ("f_mc", 2),
+                    ("p_act", 0),
+                    ("f_act", 2),     // default weight 1 * 2 failures
+                    ("expect_ok", 1), // vacuous pass when EXPECT_ON is absent
+                ] {
+                    assert_eq!(
+                        sim.get(sim.signal(name)),
+                        expected.into(),
+                        "{} case2 four_state={four_state} {name}",
+                        stringify!($backend)
+                    );
+                }
+            }
+        };
+    }
+
+    check_backend!(build_interpreter);
+    check_backend!(build);
+    #[cfg(target_arch = "x86_64")]
+    check_backend!(build_native);
+}
+
+#[test]
+fn disable_iff_with_plusargs_still_catches_async_reset_pulse() {
+    let source = r#"`timescale 1ns/1ns
+module Top(output int p_dir, f_dir, p_fn, f_fn);
+    bit clk, rst, a, b;
+
+    function automatic bit is_disabled();
+        int off = 0;
+        void'($value$plusargs("OFF=%d", off));
+        return rst || off != 0;
+    endfunction
+
+    assert property (@(posedge clk) disable iff (rst || $test$plusargs("OFF")) a |=> b)
+        p_dir++; else f_dir++;
+    assert property (@(posedge clk) disable iff (is_disabled()) a |=> b)
+        p_fn++; else f_fn++;
+
+    initial begin
+        // Tick 1 (t=5): a=1 starts an attempt; rst pulses between ticks at t=7..8,
+        // disabling the attempt before tick 2 (t=10) where b=0 would otherwise fail.
+        #4 a = 1; b = 0;
+        #1 clk = 1; #1 clk = 0;
+        #1 rst = 1; #1 rst = 0;
+        #1 a = 1; b = 0;
+        #1 clk = 1; #1 clk = 0;
+        // Tick 3 (t=15): no reset pulse; tick 2's attempt fails (b=0).
+        #4 a = 0; b = 0;
+        #1 clk = 1; #1 clk = 0;
+    end
+endmodule"#;
+
+    macro_rules! check_async {
+        ($backend:ident) => {
+            // Without +OFF: tick 1's attempt is disabled by the async rst pulse,
+            // tick 2's attempt fails at tick 3, tick 3's attempt passes vacuously (a=0).
+            let mut sim = celox::Simulation::from_sv_sources(
+                vec![(source, Path::new("sva_plusargs_async_disable.sv"))],
+                "Top",
+            )
+            .$backend()
+            .unwrap();
+            sim.run_until(20).unwrap();
+            for (name, expected) in [("p_dir", 1u32), ("f_dir", 1), ("p_fn", 1), ("f_fn", 1)] {
+                assert_eq!(
+                    sim.get(sim.signal(name)),
+                    expected.into(),
+                    "{} no-plusarg {name}",
+                    stringify!($backend)
+                );
+            }
+
+            // With +OFF=1: both assertions are completely disabled on every tick.
+            let mut sim = celox::Simulation::from_sv_sources(
+                vec![(source, Path::new("sva_plusargs_async_disable.sv"))],
+                "Top",
+            )
+            .plusargs(["+OFF=1"])
+            .$backend()
+            .unwrap();
+            sim.run_until(20).unwrap();
+            for (name, expected) in [("p_dir", 0u32), ("f_dir", 0), ("p_fn", 0), ("f_fn", 0)] {
+                assert_eq!(
+                    sim.get(sim.signal(name)),
+                    expected.into(),
+                    "{} with-plusarg {name}",
+                    stringify!($backend)
+                );
+            }
+        };
+    }
+
+    check_async!(build_interpreter);
+    check_async!(build);
+    #[cfg(target_arch = "x86_64")]
+    check_async!(build_native);
+}
+
+#[test]
+fn plusargs_in_deferred_and_comb_assertions() {
+    let source = r#"`timescale 1ns/1ns
+module Top;
+    bit a, b;
+    d_zero: assert #0 ($test$plusargs("NO_ASSERT") || a == b) else $error("d_zero");
+    d_final: assert final ($test$plusargs("NO_ASSERT") || a == b) else $error("d_final");
+    always_comb c_imm: assert ($test$plusargs("NO_ASSERT") || a == b) else $error("c_imm");
+    initial begin
+        // Glitch at t=1: deferred assertions flush when b catches up at #0.
+        #1 a = 1;
+        #0 b = 1;
+        // Real mismatch at t=2: all assertions report unless +NO_ASSERT.
+        #1 a = 0;
+    end
+endmodule"#;
+
+    macro_rules! check_deferred {
+        ($backend:ident) => {
+            // Without +NO_ASSERT: c_imm fires on the t=1 glitch and again at t=2;
+            // d_zero and d_final flush at t=1 and fire once at t=2.
+            let mut sim = celox::Simulation::from_sv_sources(
+                vec![(source, Path::new("deferred_plusargs.sv"))],
+                "Top",
+            )
+            .$backend()
+            .unwrap();
+            sim.run_until(3).unwrap();
+            let messages: Vec<String> = sim
+                .drain_runtime_events()
+                .into_iter()
+                .filter_map(|event| match event {
+                    celox::RuntimeEvent::Report(report) => {
+                        Some(String::from_utf8(report.message).unwrap())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                messages.iter().filter(|m| m.as_str() == "d_zero").count(),
+                1,
+                "{}: {messages:?}",
+                stringify!($backend)
+            );
+            assert_eq!(
+                messages.iter().filter(|m| m.as_str() == "d_final").count(),
+                1,
+                "{}: {messages:?}",
+                stringify!($backend)
+            );
+            assert_eq!(
+                messages.iter().filter(|m| m.as_str() == "c_imm").count(),
+                2,
+                "{}: {messages:?}",
+                stringify!($backend)
+            );
+
+            // With +NO_ASSERT: no assertion reports at all.
+            let mut sim = celox::Simulation::from_sv_sources(
+                vec![(source, Path::new("deferred_plusargs.sv"))],
+                "Top",
+            )
+            .plusargs(["+NO_ASSERT"])
+            .$backend()
+            .unwrap();
+            sim.run_until(3).unwrap();
+            let reports: Vec<_> = sim
+                .drain_runtime_events()
+                .into_iter()
+                .filter(|event| matches!(event, celox::RuntimeEvent::Report(_)))
+                .collect();
+            assert!(reports.is_empty(), "{}: {reports:?}", stringify!($backend));
+        };
+    }
+
+    check_deferred!(build_interpreter);
+    check_deferred!(build);
+    #[cfg(target_arch = "x86_64")]
+    check_deferred!(build_native);
+}
+
+#[test]
+fn aluvm_disable_iff_plusargs_with_past_implication() {
+    let source = r#"`timescale 1ns/1ns
+module alu_assertions(
+    input logic clock,
+    input logic reset,
+    input logic [7:0] a,
+    input logic [7:0] b,
+    input logic opcode,
+    input logic [7:0] result,
+    output int add_pass, add_fail, sub_pass, sub_fail
+);
+    property p_add_ext;
+        @(posedge clock) disable iff(reset || $test$plusargs("UVM_TESTNAME=alu_random_reset_test"))
+            (opcode == 1'b0) |=> (result == $past(a) + $past(b));
+    endproperty
+
+    property p_sub_ext;
+        @(posedge clock) disable iff(reset || $test$plusargs("UVM_TESTNAME=alu_random_reset_test"))
+            (opcode == 1'b1) |=> (result == $past(a) - $past(b));
+    endproperty
+
+    assert property (p_add_ext) add_pass++; else add_fail++;
+    assert property (p_sub_ext) sub_pass++; else sub_fail++;
+endmodule
+
+module Top(output int add_pass, add_fail, sub_pass, sub_fail);
+    bit clock, reset, opcode;
+    logic [7:0] a, b, result;
+    alu_assertions dut(clock, reset, a, b, opcode, result, add_pass, add_fail, sub_pass, sub_fail);
+
+    initial begin
+        reset = 0;
+        // Tick 1: ADD 3 + 4 (expected result 7 on next tick)
+        #4 opcode = 0; a = 8'd3; b = 8'd4; result = 8'd0;
+        #1 clock = 1; #1 clock = 0;
+        // Tick 2: result=7 passes ADD; start SUB 10 - 3 (expected 7 on next tick)
+        #3 opcode = 1; a = 8'd10; b = 8'd3; result = 8'd7;
+        #1 clock = 1; #1 clock = 0;
+        // Tick 3: wrong result=99 fails SUB; opcode=0 starts next ADD
+        #3 opcode = 0; a = 8'd1; b = 8'd2; result = 8'd99;
+        #1 clock = 1; #1 clock = 0;
+    end
+endmodule"#;
+
+    for four_state in [false, true] {
+        // Without the disabling plusarg: ADD passes (tick 1->2 + tick 2 vacuous), SUB fails (tick 2->3).
+        let mut sim = celox::Simulation::from_sv_sources(
+            vec![(source, Path::new("alu_assertions.sv"))],
+            "Top",
+        )
+        .four_state(four_state)
+        .build()
+        .unwrap();
+        sim.run_until(20).unwrap();
+        assert_eq!(sim.get(sim.signal("add_pass")), 2u32.into());
+        assert_eq!(sim.get(sim.signal("add_fail")), 0u32.into());
+        assert_eq!(sim.get(sim.signal("sub_pass")), 2u32.into());
+        assert_eq!(sim.get(sim.signal("sub_fail")), 1u32.into());
+
+        // With the disabling plusarg: all attempts are disabled.
+        let mut sim = celox::Simulation::from_sv_sources(
+            vec![(source, Path::new("alu_assertions.sv"))],
+            "Top",
+        )
+        .four_state(four_state)
+        .plusargs(["+UVM_TESTNAME=alu_random_reset_test"])
+        .build()
+        .unwrap();
+        sim.run_until(20).unwrap();
+        for name in ["add_pass", "add_fail", "sub_pass", "sub_fail"] {
+            assert_eq!(sim.get(sim.signal(name)), 0u32.into(), "{name}");
+        }
+    }
+}
