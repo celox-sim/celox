@@ -125,7 +125,7 @@ class Executor(unittest.TestCase):
                          ["-p", "celox", "--features", f"{rv.RUNTIME_CASES},celox/cranelift,celox/wasm-runtime"])
         for full in ["true", ""]:
             self.assertEqual(rv.executor_scope({"CELOX_RUST_FULL": full}),
-                             ["--workspace", "--exclude", "lydite*", "--features", rv.WORKSPACE_FEATURES, "--tests"])
+                             ["--workspace", "--features", rv.WORKSPACE_FEATURES, "--tests"])
         builds = [{"packages": ["celox-test-suite"], "features": [], "targets": []},
                   {"packages": ["celox"], "features": ["celox/cranelift"], "targets": ["latch", "systemverilog"]}]
         self.assertEqual(rv.executor_scope({"CELOX_RUST_FULL": "false", "BUILDS": json.dumps(builds)}), [

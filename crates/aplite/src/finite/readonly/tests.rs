@@ -204,8 +204,8 @@ fn all_read_addresses_are_congruent_but_distinct_arrays_are_not_aliased() {
 }
 #[test]
 fn context_arrays_reads_and_fresh_symbol_collisions_are_replayed() {
-    let a = mem("__lydite_readonly_0");
-    let x = var("__lydite_readonly_1".into(), Sort::Bv(1));
+    let a = mem("__aplite_readonly_0");
+    let x = var("__aplite_readonly_1".into(), Sort::Bv(1));
     let ctx = Env::from([
         ("array".into(), a.clone()),
         ("read".into(), read(a.clone(), x.clone())),
