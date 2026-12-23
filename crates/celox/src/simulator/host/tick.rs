@@ -481,6 +481,116 @@ impl<B: SimBackend> Simulator<B> {
         self.note_edge(result)
     }
 
+    /// Drive an event signal to a four-state [`LogicLevel`](celox_runtime::LogicLevel)
+    /// (`0`, `1`, `X`, or `Z`) and fire every sensitive domain under
+    /// IEEE 1800-2023 Table 9-2 while retaining the target level.
+    ///
+    /// For known targets (`Zero` / `One`), this is equivalent to
+    /// [`Self::edge`]. For unknown targets (`X` / `Z`) in a four-state design,
+    /// an active edge (such as `0 -> X` on an active-high async reset or
+    /// `1 -> Z` on an active-low async reset) wakes the sensitive domain while
+    /// preserving the `X` or `Z` level on the signal so the block observes the
+    /// real four-state input.
+    pub fn drive_event(
+        &mut self,
+        event: B::Event,
+        level: celox_runtime::LogicLevel,
+    ) -> Result<(), RuntimeErrorCode> {
+        match level {
+            celox_runtime::LogicLevel::Zero => self.edge(event, celox_runtime::Edge::Falling),
+            celox_runtime::LogicLevel::One => self.edge(event, celox_runtime::Edge::Rising),
+            celox_runtime::LogicLevel::X | celox_runtime::LogicLevel::Z => {
+                self.drive_events_impl(&[(event, None, level)])
+            }
+        }
+    }
+
+    /// Drive several event signals to four-state [`LogicLevel`](celox_runtime::LogicLevel)
+    /// values at the same instant, evaluating every domain sensitive to the
+    /// resulting IEEE 1800-2023 Table 9-2 transitions against the pre-edge
+    /// state while preserving each signal's four-state target level.
+    pub fn drive_events(
+        &mut self,
+        drives: &[(B::Event, celox_runtime::LogicLevel)],
+    ) -> Result<(), RuntimeErrorCode> {
+        if drives.is_empty() {
+            return Ok(());
+        }
+        let moves: Vec<_> = drives
+            .iter()
+            .map(|&(event, level)| (event, None, level))
+            .collect();
+        self.drive_events_impl(&moves)
+    }
+
+    /// Drive an event signal through an explicit `from -> to` four-state
+    /// transition without requiring the host to re-arm the signal to `from`
+    /// beforehand.
+    ///
+    /// Useful for split settle/commit loops that already wrote `to` and called
+    /// [`Self::eval_comb`] to observe pre-edge combinational outputs before
+    /// committing the edge.
+    pub fn drive_event_from(
+        &mut self,
+        event: B::Event,
+        from: celox_runtime::LogicLevel,
+        to: celox_runtime::LogicLevel,
+    ) -> Result<(), RuntimeErrorCode> {
+        self.drive_events_impl(&[(event, Some(from), to)])
+    }
+
+    /// Coincident version of [`Self::drive_event_from`]: evaluate and commit
+    /// multiple explicit `(event, from, to)` four-state transitions together
+    /// while preserving each signal's `to` level.
+    pub fn drive_events_from(
+        &mut self,
+        transitions: &[(
+            B::Event,
+            celox_runtime::LogicLevel,
+            celox_runtime::LogicLevel,
+        )],
+    ) -> Result<(), RuntimeErrorCode> {
+        if transitions.is_empty() {
+            return Ok(());
+        }
+        let moves: Vec<_> = transitions
+            .iter()
+            .map(|&(event, from, to)| (event, Some(from), to))
+            .collect();
+        self.drive_events_impl(&moves)
+    }
+
+    fn drive_events_impl(
+        &mut self,
+        moves: &[(
+            B::Event,
+            Option<celox_runtime::LogicLevel>,
+            celox_runtime::LogicLevel,
+        )],
+    ) -> Result<(), RuntimeErrorCode> {
+        if self.frozen {
+            return Ok(());
+        }
+        self.begin_host_slot()?;
+        let plans = std::sync::Arc::clone(&self.derived.ticks);
+        let edges = std::sync::Arc::clone(&self.event_edges);
+        let mut scratch = self.derived.scratch.take().unwrap_or_default();
+        let mut watch = std::mem::take(&mut self.host_watch);
+        let dirty = self.dirty;
+        let write = watched_write(&mut watch);
+        let result = if moves.len() < 2 {
+            celox_runtime::run_edges_levels(self, &plans, &edges, &mut scratch, moves, dirty, write)
+        } else {
+            let mut cache = std::mem::take(&mut self.derived.coincident_edges);
+            let result = cache.run_levels(self, &plans, &edges, &mut scratch, moves, dirty, write);
+            self.derived.coincident_edges = cache;
+            result
+        };
+        self.host_watch = watch;
+        self.derived.scratch = Some(scratch);
+        self.note_edge(result)
+    }
+
     /// Per event ID, its signal and polarity, for hosts that drive the
     /// backend without this facade.
     pub fn event_edges(&self) -> celox_runtime::EventEdges {
