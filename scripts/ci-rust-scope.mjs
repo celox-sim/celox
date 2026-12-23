@@ -162,13 +162,6 @@ export function rustTestScope(files, packages) {
     const path = raw.replace(/^\.\//, "");
     if (!classifyFiles([path]).rust) continue;
     if (/(?:^|\/)Cargo\.(?:toml|lock)$/.test(path)) return { full: true };
-    // lydite's tests read its examples and audits from the top-level folder.
-    if (path.startsWith("lydite/")) {
-      for (const pkg of packages) {
-        if (pkg.name.startsWith("lydite")) wholeTests.add(pkg.name);
-      }
-      continue;
-    }
     const owner = owners.find((pkg) => path.startsWith(`${pkg.dir}/`));
     if (!owner) return { full: true };
     const inner = path.slice(owner.dir.length + 1);

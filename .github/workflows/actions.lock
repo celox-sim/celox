@@ -71,12 +71,6 @@ workflows:
         - 'actions/upload-artifact@v7'
         - 'dtolnay/rust-toolchain@master'
         - 'swatinem/rust-cache@v2'
-    '.github/workflows/lydite-checks.yml':
-        - 'actions/checkout@v7'
-        - 'actions/setup-python@v7'
-        - 'actions/upload-artifact@v7'
-        - 'dtolnay/rust-toolchain@master'
-        - 'swatinem/rust-cache@v2'
     '.github/workflows/mention-agent.yml': []
     '.github/workflows/nightly.yml': []
     '.github/workflows/playground.yml':

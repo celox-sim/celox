@@ -57,13 +57,6 @@ test("Rust test infrastructure skips bindings while retaining Rust checks", () =
     "crates/celox/src/vpi/mod.rs",
     "crates/celox/src/bin/celox.rs",
     "crates/celox-wasm/src/lib.rs",
-    "crates/lydite/src/lib.rs",
-    "crates/lydite-ir/src/lib.rs",
-    "crates/lydite-solver/src/lib.rs",
-    "crates/lydite-syntax/src/lib.rs",
-    "crates/lydite-verify/src/lib.rs",
-    "crates/lydite-celox/src/lib.rs",
-    "lydite/conformance/veryl-proof/test_proof.py",
     "conformance/sv-tests/expected.tsv",
   ]) {
     assert.deepEqual(classifyFiles([path]), { ...none, rust: true }, path);
@@ -91,22 +84,18 @@ test("manifests and mixed runtime changes retain binding validation", () => {
     "Cargo.toml",
     "Cargo.lock",
     "crates/celox-test-suite/Cargo.toml",
-    "crates/lydite-ir/Cargo.toml",
     "crates/celox/tests/fixtures/custom/Cargo.toml",
     "crates/celox/tests/fixtures/custom/Cargo.lock",
-    "lydite/conformance/veryl/Cargo.toml",
     "crates/celox/src/tests.rs",
     "crates/new-crate/src/lib.rs",
   ]) {
     assert.deepEqual(
       classifyFiles([path]),
-      path.startsWith("lydite/")
-        ? all
-        : {
-            ...all,
-            docs: false,
-            scripts: false,
-          },
+      {
+        ...all,
+        docs: false,
+        scripts: false,
+      },
       path,
     );
   }
@@ -169,11 +158,6 @@ test("full validation overrides even an empty valid diff", () => {
       rust_packages: false,
       rust_targets: false,
       rust_builds: false,
-      rust_lint_builds: false,
-      rust_lint_packages: false,
-      rust_lint_features: false,
-      rust_lint_targets: false,
-      rust_doc_libraries: false,
       rust_sv_tests: true,
       rust_vpi_e2e: true,
       rust_features: false,
@@ -543,7 +527,6 @@ test("test and consumer PRs skip sv-tests; implementation and full runs retain i
     "crates/celox/src/vpi/mod.rs",
     "crates/celox/src/bin/celox.rs",
     "crates/celox-napi/src/lib.rs",
-    "crates/lydite/src/lib.rs",
   ]) {
     assert.equal(rustScopeOutputs([path]).rust_sv_tests, false, path);
   }
@@ -566,35 +549,12 @@ test("test and consumer PRs skip sv-tests; implementation and full runs retain i
   assert.equal(rustScopeOutputs(null).rust_full, true);
 });
 
-
-test("Lydite lint and API documentation remain selected in CI", () => {
-  const scope = rustScopeOutputs(["crates/lydite-ir/src/lib.rs"]);
-  assert.equal(scope.rust_packages, "");
-  assert.ok(scope.rust_lint_packages.split(" ").includes("lydite-ir"));
-  assert.ok(scope.rust_doc_libraries.split(" ").includes("lydite-ir"));
-  const mixed = rustScopeOutputs([
-    "crates/celox/tests/flip_flop.rs", "crates/lydite-ir/src/lib.rs",
-  ]);
-  assert.equal(mixed.rust_targets, "flip_flop");
-  assert.equal(mixed.rust_lint_targets, "");
-});
-
 test("VPI test-only edits do not select the unrelated ignored cocotb end-to-end test", () => {
   const tests = rustScopeOutputs(["crates/celox/tests/basic_vpi.rs"]);
   assert.equal(tests.rust_vpi_e2e, false);
   for (const path of ["crates/celox/src/vpi/mod.rs", "crates/celox/src/bin/celox.rs", "crates/celox/tests/cocotb_e2e.rs"])
     assert.equal(rustScopeOutputs([path]).rust_vpi_e2e, true);
   assert.equal(rustScopeOutputs(null).rust_vpi_e2e, true);
-});
-
-
-test("disabled bridge is absent from every scoped test, lint and documentation plan", () => {
-  for (const path of ["crates/lydite-celox/src/lib.rs", "crates/celox/src/lib.rs", "crates/lydite-ir/src/lib.rs"]) {
-    const scope = rustScopeOutputs([path]);
-    assert.equal(scope.rust_full, false, path);
-    for (const key of ["rust_packages", "rust_libraries", "rust_lint_packages", "rust_doc_libraries", "rust_builds", "rust_lint_builds"])
-      assert.ok(!scope[key].includes("lydite-celox"), `${path}: ${key}`);
-  }
 });
 
 test("the suite case scope carries the backends the change leaves out", () => {

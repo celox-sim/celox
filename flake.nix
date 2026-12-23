@@ -161,7 +161,6 @@
             (e.pkgs.mkShell.override { stdenv = e.stdenv; }) {
               packages = e.tools ++ extra;
               CELOX_COCOTB_PYTHON = "${e.python}/bin/python3";
-              Z3_BIN = "${e.pkgs.z3}/bin/z3";
               shellHook = ''
                 export NPM_CONFIG_PREFIX="''${NPM_CONFIG_PREFIX:-$HOME/.local/share/npm}"
                 export PATH="$NPM_CONFIG_PREFIX/bin:$PATH"

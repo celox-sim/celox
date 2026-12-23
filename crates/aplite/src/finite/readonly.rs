@@ -119,7 +119,7 @@ impl Reduction {
     fn fresh(&mut self, sort: Sort, b: &mut Budget) -> Res<Term> {
         loop {
             self.charge(b)?;
-            let name = format!("__lydite_readonly_{}", self.next);
+            let name = format!("__aplite_readonly_{}", self.next);
             self.next += 1;
             if self.names.insert(name.clone()) {
                 let t = var(name.clone(), sort);

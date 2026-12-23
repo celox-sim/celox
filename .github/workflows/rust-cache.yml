@@ -69,7 +69,7 @@ jobs:
       - name: Build test targets to populate dependencies
         if: steps.cache.outputs.cache-hit != 'true'
         run: >-
-          cargo nextest list --locked --workspace --exclude 'lydite*' --cargo-profile vtest --message-format json
+          cargo nextest list --locked --workspace --cargo-profile vtest --message-format json
           --features celox/cranelift,celox/wasm-runtime,celox/wasm-component,celox-bench/cranelift,celox-test-suite/verilator,celox-test-suite/icarus,celox-test-suite/xezim,celox-test-suite/runtime-cases
           > /dev/null
 
@@ -129,12 +129,12 @@ jobs:
       - name: Build Clippy dependencies with the CI command
         if: steps.cache.outputs.cache-hit != 'true'
         run: >-
-          cargo clippy --locked --workspace --exclude lydite-celox --all-targets
+          cargo clippy --locked --workspace --all-targets
           --features celox/cranelift,celox/wasm-runtime,celox/wasm-component,celox-bench/cranelift,celox-test-suite/verilator,celox-test-suite/icarus,celox-test-suite/xezim
           --no-deps
       - name: Build documentation dependencies with the CI command
         if: steps.cache.outputs.cache-hit != 'true'
-        run: cargo doc --locked --workspace --exclude lydite-celox --no-deps
+        run: cargo doc --locked --workspace --no-deps
 
   sv-tests:
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
