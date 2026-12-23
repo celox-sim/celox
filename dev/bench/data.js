@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798046312798,
+  "lastUpdate": 1798048054351,
   "repoUrl": "https://github.com/celox-sim/celox",
   "entries": {
     "Rust Benchmarks": [
@@ -495669,6 +495669,32 @@ window.BENCHMARK_DATA = {
             "name": "heliodor-celox-jit/heliodor_suite_smp_linux_boot_4hart_execution",
             "unit": "ms",
             "value": 1184239.860657
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "mergify[bot]",
+            "email": "37929162+mergify[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "email": "noreply@github.com"
+          },
+          "id": "9a0384883d5ab4d7e32fd540b678da13339968b8",
+          "message": "chore(deps): update rust crate libc to v0.2.192 (#6842)",
+          "timestamp": "2026-12-23T03:16:28Z",
+          "url": "https://github.com/celox-sim/celox/commit/9a0384883d5ab4d7e32fd540b678da13339968b8"
+        },
+        "date": 1798048054351,
+        "cpu": "Intel Xeon 6975P-C",
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "heliodor-celox-tiered/heliodor_suite_smp_linux_boot_4hart_end_to_end",
+            "unit": "ms",
+            "value": 1710077.344097
           }
         ]
       }
