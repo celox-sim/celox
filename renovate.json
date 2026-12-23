@@ -84,6 +84,19 @@
       "groupName": "cranelift crates"
     },
     {
+      "description": "mimalloc and libmimalloc-sys share the native mimalloc link name and must update together.",
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchPackageNames": [
+        "mimalloc",
+        "libmimalloc-sys"
+      ],
+      "groupName": "mimalloc crates",
+      "separateMajorMinor": false,
+      "separateMultipleMajor": false
+    },
+    {
       "matchManagers": [
         "cargo",
         "npm"
