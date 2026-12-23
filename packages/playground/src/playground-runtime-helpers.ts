@@ -17,10 +17,7 @@ export type PlaygroundSignalLayout = {
 };
 
 export type PlaygroundSignalValue =
-	| bigint
-	| number
-	| symbol
-	| { __fourState: true; value: bigint; mask: bigint };
+	bigint | number | symbol | { __fourState: true; value: bigint; mask: bigint };
 
 export type PlaygroundEventHandle = {
 	readonly name: string;
