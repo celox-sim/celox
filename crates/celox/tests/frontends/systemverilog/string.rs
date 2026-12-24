@@ -161,3 +161,47 @@ fn string_literals_replicated_by_a_variable_count() {
         );
     }
 }
+
+#[test]
+fn unused_automatic_input_preserves_actual_side_effects_and_static_formals() {
+    let source = r#"
+module Top(output int side_effects, output bit static_kept);
+    int calls = 0;
+
+    function automatic string bump();
+        calls = calls + 1;
+        return "hi";
+    endfunction
+
+    task automatic ignore_arg(input string unused_name);
+    endtask
+
+    task static record_static(input string kept);
+    endtask
+
+    initial begin
+        ignore_arg(bump());
+        record_static("saved");
+        side_effects = calls;
+        static_kept = (record_static.kept == "saved");
+    end
+endmodule"#;
+    for four_state in [false, true] {
+        let mut sim =
+            celox::Simulation::from_sv_sources(vec![(source, Path::new("side_effects.sv"))], "Top")
+                .four_state(four_state)
+                .build()
+                .unwrap();
+        sim.run_until(0).unwrap();
+        assert_eq!(
+            sim.get(sim.signal("side_effects")),
+            1u32.into(),
+            "four-state {four_state}"
+        );
+        assert_eq!(
+            sim.get(sim.signal("static_kept")),
+            1u8.into(),
+            "four-state {four_state}"
+        );
+    }
+}

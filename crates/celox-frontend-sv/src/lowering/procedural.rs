@@ -1058,6 +1058,52 @@ pub(super) fn expr_idents(expr: &sv::ir::Expr, names: &mut HashSet<String>) {
     }
 }
 
+/// Every identifier read or written anywhere in `subroutine`'s body or
+/// parameter defaults. An `automatic` input formal outside this set is never
+/// observed by an inlined call (IEEE 1800-2023 13.3).
+pub(in crate::lowering) fn subroutine_referenced_names(
+    subroutine: &sv::ir::Subroutine,
+) -> HashSet<String> {
+    let mut names = HashSet::default();
+    let mut lvalues = HashSet::default();
+    for param in &subroutine.params {
+        if let Some(default) = &param.default {
+            expr_idents(default, &mut names);
+        }
+    }
+    for stmt in &subroutine.body {
+        stmt.visit(
+            &mut |expr| expr_idents(expr, &mut names),
+            &mut |lhs| {
+                lvalues.insert(lhs.name().to_string());
+                if let sv::ir::LValue::Select {
+                    msb,
+                    lsb,
+                    array_slice_width,
+                    window,
+                    ..
+                } = lhs
+                {
+                    for expr in [
+                        Some(msb),
+                        Some(lsb),
+                        array_slice_width.as_deref(),
+                        window.as_ref().and_then(|w| w.at.as_deref()),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        const_idents(expr, &mut lvalues);
+                    }
+                }
+            },
+            &mut |_| {},
+        );
+    }
+    names.extend(lvalues);
+    names
+}
+
 /// Copy-in and copy-out transfer container contents independently of
 /// any live references to the caller's or callee's elements.
 pub(super) fn argument_value(param: &sv::ir::SubroutineParam, value: sv::ir::Expr) -> sv::ir::Expr {
