@@ -538,3 +538,170 @@ fn coverage_helper_calls_in_two_lanes_are_serialized() {
     // The helper call of unit 0, and the call stack unit 1 shares.
     assert_eq!(dependencies[3], vec![0, 1]);
 }
+
+#[test]
+fn repcut_eliminates_cross_lane_raw_wait_without_duplicating_store() {
+    use crate::ir::{BinaryOp, SIRValue};
+    let layout = layout(Vec::new());
+    // Producer on lane 0: r0 = load(in0); r1 = imm(1); r2 = r0 + r1; store(mid1, r2)
+    let producer = unit(
+        0,
+        vec![
+            SIRInstruction::Load(RegisterId(0), stable(0), SIROffset::Static(0), 16),
+            SIRInstruction::Imm(RegisterId(1), SIRValue::new(1u32)),
+            SIRInstruction::Binary(RegisterId(2), RegisterId(0), BinaryOp::Add, RegisterId(1)),
+            SIRInstruction::Store(
+                stable(1),
+                SIROffset::Static(0),
+                16,
+                RegisterId(2),
+                Vec::new(),
+                Vec::new(),
+            ),
+        ],
+    );
+    // Consumer on lane 1: r0 = load(mid1); r1 = imm(2); r2 = r0 + r1; store(out2, r2)
+    let consumer = unit(
+        1,
+        vec![
+            SIRInstruction::Load(RegisterId(0), stable(1), SIROffset::Static(0), 16),
+            SIRInstruction::Imm(RegisterId(1), SIRValue::new(2u32)),
+            SIRInstruction::Binary(RegisterId(2), RegisterId(0), BinaryOp::Add, RegisterId(1)),
+            SIRInstruction::Store(
+                stable(2),
+                SIROffset::Static(0),
+                16,
+                RegisterId(2),
+                Vec::new(),
+                Vec::new(),
+            ),
+        ],
+    );
+    // Independent filler work on lane 1 so the 15% replication budget covers the
+    // 3-instruction producer cleanly.
+    let mut filler_insts = vec![
+        SIRInstruction::Load(RegisterId(0), stable(0), SIROffset::Static(0), 16),
+        SIRInstruction::Imm(RegisterId(1), SIRValue::new(1u32)),
+    ];
+    for _ in 0..20 {
+        filler_insts.push(SIRInstruction::Binary(
+            RegisterId(2),
+            RegisterId(0),
+            BinaryOp::Xor,
+            RegisterId(1),
+        ));
+    }
+    filler_insts.push(SIRInstruction::Store(
+        stable(3),
+        SIROffset::Static(0),
+        16,
+        RegisterId(2),
+        Vec::new(),
+        Vec::new(),
+    ));
+    let filler = unit(1, filler_insts);
+
+    let mut units = vec![producer, consumer, filler];
+    let before_tasks = plan_parallel_kernel(
+        &units.iter().collect::<Vec<_>>(),
+        &layout,
+        2,
+        CodegenFootprint::Native,
+    )
+    .unwrap();
+    let before_waits: usize = before_tasks.iter().map(|t| t.waits.len()).sum();
+    assert_eq!(before_waits, 1, "baseline schedule must have 1 RAW wait");
+
+    let after_tasks =
+        apply_repcut_replication(&mut units, &layout, 2, CodegenFootprint::Native, 20).unwrap();
+    let after_waits: usize = after_tasks.iter().map(|t| t.waits.len()).sum();
+    assert_eq!(
+        after_waits, 0,
+        "RepCut should eliminate the cross-lane wait"
+    );
+
+    // Producer still stores home 1; consumer must NOT store home 1 or load home 1.
+    let prod_stores_1 = units[0].unit.blocks[&BlockId(0)]
+        .instructions
+        .iter()
+        .any(|i| matches!(i, SIRInstruction::Store(a, ..) if *a == stable(1)));
+    assert!(prod_stores_1, "original producer must retain its store");
+    let cons_touches_1 = units[1].unit.blocks[&BlockId(0)]
+        .instructions
+        .iter()
+        .any(|i| match i {
+            SIRInstruction::Load(_, a, ..) | SIRInstruction::Store(a, ..) => *a == stable(1),
+            _ => false,
+        });
+    assert!(
+        !cons_touches_1,
+        "replicated consumer must neither store nor load producer output home"
+    );
+}
+
+#[test]
+fn partition_sir_units_splits_independent_work_and_groups_aliasing_writers() {
+    use crate::ir::{BinaryOp, SIRValue};
+    let layout = layout(Vec::new());
+    let make_work = |dst: u32, insts: usize| {
+        let mut body = vec![
+            SIRInstruction::Load(RegisterId(0), stable(0), SIROffset::Static(0), 16),
+            SIRInstruction::Imm(RegisterId(1), SIRValue::new(3u32)),
+        ];
+        for _ in 0..insts {
+            body.push(SIRInstruction::Binary(
+                RegisterId(2),
+                RegisterId(0),
+                BinaryOp::Add,
+                RegisterId(1),
+            ));
+        }
+        body.push(SIRInstruction::Store(
+            stable(dst),
+            SIROffset::Static(0),
+            16,
+            RegisterId(2),
+            Vec::new(),
+            Vec::new(),
+        ));
+        unit(0, body).unit
+    };
+
+    // Units 0 and 1 both write home 1 (must share one lane); unit 2 writes
+    // home 2 and unit 3 writes home 3 (independent, can spread across lanes).
+    let u0 = make_work(1, 24);
+    let u1 = make_work(1, 24);
+    let u2 = make_work(2, 24);
+    let u3 = make_work(3, 24);
+    let seq = [&u0, &u1, &u2, &u3];
+
+    let (assigned, tasks) = partition_sir_units(
+        &seq,
+        &layout,
+        2,
+        Some(&[100, 100, 100, 100]),
+        CodegenFootprint::Native,
+    )
+    .unwrap()
+    .expect("independent post-opt SIR units should partition across 2 lanes");
+
+    let lanes: std::collections::BTreeSet<u32> = tasks.iter().map(|t| t.lane).collect();
+    assert_eq!(lanes.len(), 2);
+
+    // Every unit storing to home 1 must sit on the exact same lane.
+    let home1_lanes: std::collections::BTreeSet<u32> = assigned
+        .iter()
+        .filter(|lu| {
+            lu.unit.blocks[&BlockId(0)]
+                .instructions
+                .iter()
+                .any(|i| matches!(i, SIRInstruction::Store(a, ..) if *a == stable(1)))
+        })
+        .map(|lu| lu.lane)
+        .collect();
+    assert_eq!(
+        home1_lanes.len(),
+        1,
+        "aliasing writers of home 1 must stay on one owner lane"
+    );
+}
