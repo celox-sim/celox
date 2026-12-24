@@ -884,13 +884,14 @@ impl Design {
             .iter()
             .map(|(text, path)| (text.as_str(), path.as_path()))
             .collect();
-        let preprocessed = celox::preprocess_sv_sources(&borrowed, &options).map_err(|error| {
-            if single_unit {
-                format!("preprocessing compilation unit failed: {error}")
-            } else {
-                format!("preprocessing failed: {error}")
-            }
-        })?;
+        let preprocessed =
+            celox_frontend_sv::preprocess_sv_sources(&borrowed, &options).map_err(|error| {
+                if single_unit {
+                    format!("preprocessing compilation unit failed: {error}")
+                } else {
+                    format!("preprocessing failed: {error}")
+                }
+            })?;
         Ok(SvDesignSources::Preprocessed(preprocessed))
     }
 
