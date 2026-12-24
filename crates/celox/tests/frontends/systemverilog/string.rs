@@ -163,7 +163,51 @@ fn string_literals_replicated_by_a_variable_count() {
 }
 
 #[test]
-fn used_constant_string_in_comb_task_survives_state_file_and_tiered() {
+fn unused_automatic_string_argument_avoids_per_slot_native_service_calls() {
+    let source = r#"`timescale 1ns/1ns
+module Top(output logic [31:0] count_out);
+    bit clk;
+    logic [31:0] count = 0;
+    logic [31:0] next_count;
+    assign count_out = next_count;
+
+    task automatic step;
+        input string unused_name;
+        input logic [31:0] value;
+        next_count = value + 1;
+    endtask
+
+    always @* step("inc", count);
+    always #5 clk = ~clk;
+
+    always @(posedge clk) begin
+        count <= next_count;
+        if (count == 1999) begin
+            $finish;
+        end
+    end
+endmodule"#;
+    let mut native =
+        celox::Simulation::from_sv_sources(vec![(source, Path::new("unused_str.sv"))], "Top")
+            .four_state(false)
+            .build_native()
+            .unwrap();
+    native.run_until(100_000).unwrap();
+    assert_eq!(native.get(native.signal("count_out")), 2000u32.into());
+    let stats = native.scheduler_stats();
+    assert_eq!(stats.native_service_calls, 0, "{stats:?}");
+
+    let mut interp =
+        celox::Simulation::from_sv_sources(vec![(source, Path::new("unused_str.sv"))], "Top")
+            .four_state(false)
+            .build_interpreter()
+            .unwrap();
+    interp.run_until(100_000).unwrap();
+    assert_eq!(interp.get(interp.signal("count_out")), 2000u32.into());
+}
+
+#[test]
+fn used_constant_string_in_comb_task_avoids_native_service_calls_and_survives_state_file() {
     let source = r#"`timescale 1ns/1ns
 module Top(output logic [31:0] count_out, output bit matched);
     bit clk;
@@ -208,6 +252,8 @@ endmodule"#;
     restored.run_until(100_000).unwrap();
     assert_eq!(restored.get(restored.signal("count_out")), 2000u32.into());
     assert_eq!(restored.get(restored.signal("matched")), 1u8.into());
+    let stats = restored.scheduler_stats();
+    assert_eq!(stats.native_service_calls, 0, "{stats:?}");
 
     let mut tiered =
         celox::Simulation::from_sv_sources(vec![(source, Path::new("used_str.sv"))], "Top")
@@ -261,4 +307,65 @@ endmodule"#;
             "four-state {four_state}"
         );
     }
+}
+
+#[test]
+fn inline_heap_attention_still_triggers_gc_and_faults_in_compiled_scheduler() {
+    // Dynamic string allocation crossing MIN_COLLECTION_INTERVAL (1024) must
+    // still return to the host for garbage collection even without SLOT_END
+    // service calls.
+    let gc_source = r#"`timescale 1ns/1ns
+module Top(output int done_count);
+    bit clk;
+    int n = 0;
+    string s;
+    assign done_count = n;
+    always #5 clk = ~clk;
+    always @(posedge clk) begin
+        s.itoa(n);
+        n <= n + 1;
+        if (n == 1500) $finish;
+    end
+endmodule"#;
+    let mut sim =
+        celox::Simulation::from_sv_sources(vec![(gc_source, Path::new("inline_gc.sv"))], "Top")
+            .four_state(false)
+            .build_native()
+            .unwrap();
+    sim.run_until(100_000).unwrap();
+    assert_eq!(sim.get(sim.signal("done_count")), 1500u32.into());
+    let stats = sim.scheduler_stats();
+    assert_eq!(stats.native_service_calls, 0, "{stats:?}");
+    // Multiple compiled runs confirm the inline attention flag returned to host
+    // when the heap crossed the collection threshold.
+    assert!(stats.compiled_runs >= 2, "{stats:?}");
+
+    // A null dereference fault inside the compiled scheduler must still be
+    // surfaced immediately via the inline attention check.
+    let fault_source = r#"`timescale 1ns/1ns
+module Top;
+    class Box;
+        int x;
+    endclass
+    bit clk;
+    int n = 0;
+    Box b;
+    always #5 clk = ~clk;
+    always @(posedge clk) begin
+        n <= n + 1;
+        if (n == 5) b.x = 1;
+    end
+endmodule"#;
+    let mut fault_sim = celox::Simulation::from_sv_sources(
+        vec![(fault_source, Path::new("inline_fault.sv"))],
+        "Top",
+    )
+    .four_state(false)
+    .build_native()
+    .unwrap();
+    let err = fault_sim.run_until(200).unwrap_err();
+    assert!(
+        err.to_string().to_lowercase().contains("null"),
+        "expected null dereference error, got: {err}"
+    );
 }

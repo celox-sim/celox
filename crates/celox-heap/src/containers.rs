@@ -778,7 +778,7 @@ impl Heap {
         if let Some(digest) = digest {
             self.container_digests.insert(handle, digest);
         }
-        self.created += 1;
+        self.record_creation();
         if complete {
             self.finish_container(handle)
         } else {
@@ -993,7 +993,7 @@ impl Heap {
                 undo,
             },
         );
-        self.created += 1;
+        self.record_creation();
         self.last_set = Some((handle, a, index));
         Some(handle)
     }
@@ -1512,7 +1512,7 @@ impl Heap {
                 .get(&(a as Handle))
                 .map_or(0, |container| container.len());
             if size as u64 != b {
-                self.fault.get_or_insert(Fault::ArraySize);
+                self.record_fault(Fault::ArraySize);
             }
             return a;
         }
@@ -1794,7 +1794,7 @@ impl Heap {
                     }) = self.containers.get(&(source as Handle)).map(AsRef::as_ref)
                     {
                         if v.len() + source.len() > 1 << 24 {
-                            self.fault.get_or_insert(Fault::ContainerAllocationLimit);
+                            self.record_fault(Fault::ContainerAllocationLimit);
                             return 0;
                         }
                         v.extend(source.iter().copied());
@@ -1806,11 +1806,11 @@ impl Heap {
             NEW => {
                 // Bound allocation before converting to usize or reserving.
                 if (a as i64) < 0 {
-                    self.fault.get_or_insert(Fault::NegativeArraySize);
+                    self.record_fault(Fault::NegativeArraySize);
                     return 0;
                 }
                 if a > 1 << 24 {
-                    self.fault.get_or_insert(Fault::ContainerAllocationLimit);
+                    self.record_fault(Fault::ContainerAllocationLimit);
                     return 0;
                 }
                 let mut result = Container::empty(layout);
