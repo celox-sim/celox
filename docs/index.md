@@ -47,4 +47,4 @@ The charts show medians of four two-state runs per tool on a Ryzen 7 9800X3D.
 The first panel includes startup. The second starts at the first clock of each run.
 We measured total time separately without progress logging.
 
-[Compare throughput, memory and four-state runs against xezim](./benchmarks/clock-progress.md)
+[Compare throughput, memory and four-state runs against xezim](./benchmarks/clock-progress.md) · [Parallel execution benchmarks](./benchmarks/parallel.md)

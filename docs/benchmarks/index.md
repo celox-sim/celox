@@ -5,6 +5,11 @@ against elapsed time. Compare Celox with Verilator in two-state mode and
 xezim in four-state mode. The same page reports first-clock latency,
 second-half throughput and peak memory use.
 
+[Parallel execution benchmarks](./parallel.md) compare multi-threaded Celox
+(`--threads N`, Direct JIT + Tier 3 online-PGO parallel JIT) against Verilator
+5.054 (`--threads`, `--prof-pgo`, and GCC C++ PGO) across multi-core, NoC,
+crypto, SIMD, and single-core RTLMeter RISC-V SoCs.
+
 The dashboard below tracks changes across revisions. Its RTLMeter tab uses
 a separate set of daily workloads and settings.
 

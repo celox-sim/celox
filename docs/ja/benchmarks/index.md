@@ -4,6 +4,11 @@
 何サイクル進んだかをグラフで確認できます。二値では Verilator、四値では
 xezim と比較し、最初のクロックまでの時間、後半の実行速度、ピークメモリ使用量を示します。
 
+[並列実行ベンチマーク](./parallel.md) では、マルチスレッド Celox
+（`--threads N`、Direct JIT + Tier 3 オンライン PGO 並列 JIT）と Verilator
+5.054（`--threads`・`--prof-pgo`・GCC C++ PGO）を、マルチコア・NoC・暗号・
+SIMD および単コア RTLMeter RISC-V SoC で比較しています。
+
 下のダッシュボードはリビジョンごとの推移を追跡します。
 RTLMeter タブの日次計測には独自のワークロードと設定があります。
 
