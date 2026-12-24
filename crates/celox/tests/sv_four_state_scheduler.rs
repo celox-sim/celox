@@ -416,6 +416,174 @@ macro_rules! four_state_scheduler {
                     "t=21 r_uninit=0 wakes y_copy"
                 );
             }
+
+            #[test]
+            fn parameterized_unpacked_array_bounds_and_x_z_index_semantics() {
+                let mut sim = simulation(
+                    r#";
+  localparam ADDRWIDTH = 3;
+  localparam MEMDEPTH = 1 << ADDRWIDTH;
+
+  logic clk = 1'b0;
+  always #5 clk = ~clk;
+
+  logic [7:0] ram_desc [MEMDEPTH-1:0];
+  logic [7:0] ram_asc  [0:MEMDEPTH-1];
+  logic [7:0] ram_off  [5:2];
+
+  logic [3:0] raddr, waddr;
+  logic       we;
+  logic [7:0] wdata;
+  logic [7:0] q_desc, q_asc, q_off;
+
+  // Non-byte-multiple 4-state scalars to exercise canonical zero-padding.
+  logic [2:0] narrow3;
+  logic [12:0] narrow13;
+  logic [12:0] narrow_out;
+
+  always @(posedge clk) begin
+    if (we) begin
+      ram_desc[waddr[2:0]] <= wdata;
+      ram_asc[waddr[2:0]]  <= wdata ^ 8'hff;
+      ram_off[waddr]       <= wdata + 8'd1;
+    end
+  end
+
+  always_comb begin
+    q_desc = ram_desc[raddr[2:0]];
+    q_asc  = ram_asc[raddr[2:0]];
+    q_off  = ram_off[raddr];
+    narrow_out = narrow13 + {10'd0, narrow3};
+  end
+
+  initial begin
+    we = 1'b0;
+    waddr = 4'd0;
+    raddr = 4'd0;
+    wdata = 8'h00;
+    // Write valid entries into all three arrays.
+    #2  we = 1'b1; waddr = 4'd3; wdata = 8'ha5;
+    #10 waddr = 4'd5; wdata = 8'h3c;
+    // Attempt OOB, X, and Z writes to ram_off (valid range 2..5) and ram_desc/asc.
+    #10 waddr = 4'd6; wdata = 8'hee;
+    #10 waddr = 4'd1; wdata = 8'hdd;
+    #10 waddr = 4'b00x1; wdata = 8'hcc;
+    #10 waddr = 4'b00z1; wdata = 8'hbb;
+    #10 we = 1'b0;
+    // Read back valid entries, OOB, X, and Z indices.
+    #2  raddr = 4'd3; narrow3 = 3'd5; narrow13 = 13'h1234;
+    #10 raddr = 4'd5; narrow3 = 3'b1x0;
+    #10 raddr = 4'd6; narrow3 = 3'd2;
+    #10 raddr = 4'b001x;
+    #10 raddr = 4'b001z;
+    #10 raddr = 4'd3;
+  end"#,
+                );
+                sim.run_until(1).unwrap();
+                assert_eq!(value(&mut sim, "narrow_out"), (0x1fff, 0x1fff));
+
+                run(&mut sim, 70);
+                assert_eq!(value(&mut sim, "q_desc"), (0xa5, 0x00));
+                assert_eq!(value(&mut sim, "q_asc"), (0x5a, 0x00));
+                assert_eq!(value(&mut sim, "q_off"), (0xa6, 0x00));
+                assert_eq!(value(&mut sim, "narrow_out"), (0x1239, 0x0000));
+
+                run(&mut sim, 80);
+                assert_eq!(value(&mut sim, "q_desc"), (0x3c, 0x00));
+                assert_eq!(value(&mut sim, "q_asc"), (0xc3, 0x00));
+                assert_eq!(value(&mut sim, "q_off"), (0x3d, 0x00));
+                assert_eq!(value(&mut sim, "narrow_out"), (0x1fff, 0x1fff));
+
+                run(&mut sim, 90);
+                assert_eq!(value(&mut sim, "q_off"), (0xff, 0xff), "OOB read is X");
+                assert_eq!(value(&mut sim, "narrow_out"), (0x1236, 0x0000));
+
+                run(&mut sim, 100);
+                assert_eq!(value(&mut sim, "q_desc"), (0xff, 0xff), "X idx read is X");
+                assert_eq!(value(&mut sim, "q_asc"), (0xff, 0xff), "X idx read is X");
+                assert_eq!(value(&mut sim, "q_off"), (0xff, 0xff), "X idx read is X");
+
+                run(&mut sim, 110);
+                assert_eq!(value(&mut sim, "q_desc"), (0xff, 0xff), "Z idx read is X");
+                assert_eq!(value(&mut sim, "q_asc"), (0xff, 0xff), "Z idx read is X");
+                assert_eq!(value(&mut sim, "q_off"), (0xff, 0xff), "Z idx read is X");
+
+                run(&mut sim, 120);
+                assert_eq!(
+                    value(&mut sim, "q_desc"),
+                    (0xa5, 0x00),
+                    "X/Z writes must not corrupt ram_desc[3]"
+                );
+                assert_eq!(
+                    value(&mut sim, "q_off"),
+                    (0xa6, 0x00),
+                    "OOB/X/Z writes must not corrupt ram_off[3]"
+                );
+            }
+
+            #[test]
+            fn symbolic_wildcard_startup_elimination_preserves_ieee_boundaries() {
+                let mut sim = simulation(
+                    r#";
+  logic [7:0] a, b, r;
+
+  // Rule 2 positive: Z-normalizing continuous driver wakes @* at t=0.
+  wire [7:0] w_and = a & b;
+  logic [7:0] y_and;
+  always @* y_and = (w_and === 8'hxx) ? 8'h11 : w_and;
+
+  // Rule 2 transitive: direct wire copy of a guaranteed non-Z wire wakes @* at t=0.
+  wire [7:0] w_trans = w_and;
+  logic [7:0] y_trans;
+  always @* y_trans = (w_trans === 8'hxx) ? 8'h22 : w_trans;
+
+  // Rule 2 negative: direct wire copy of uninit logic stays X without waking @* at t=0.
+  wire [7:0] w_copy = r;
+  logic [7:0] y_copy;
+  always @* y_copy = (w_copy === 8'hxx) ? 8'h33 : w_copy;
+
+  // Rule 1 positive: default-preserving body (X -> X) can drop gate.
+  logic [7:0] y_def;
+  always @* y_def = a & b;
+
+  // Rule 1 negative: non-X initialized output must keep its init value until input changes.
+  logic [7:0] y_init = 8'h42;
+  always @* y_init = a & b;
+
+  initial begin
+    #5 a = 8'h0f; b = 8'h3c; r = 8'h55;
+  end"#,
+                );
+                sim.run_until(1).unwrap();
+                assert_eq!(
+                    value(&mut sim, "y_and"),
+                    (0x11, 0x00),
+                    "w_and Z->X wakes @*"
+                );
+                assert_eq!(
+                    value(&mut sim, "y_trans"),
+                    (0x22, 0x00),
+                    "w_trans Z->X wakes @*"
+                );
+                assert_eq!(
+                    value(&mut sim, "y_copy"),
+                    (0xff, 0xff),
+                    "transparent copy of X logic must NOT wake @* at t=0"
+                );
+                assert_eq!(value(&mut sim, "y_def"), (0xff, 0xff));
+                assert_eq!(
+                    value(&mut sim, "y_init"),
+                    (0x42, 0x00),
+                    "initialized @* output must keep 0x42 until inputs change"
+                );
+
+                run(&mut sim, 6);
+                assert_eq!(value(&mut sim, "y_and"), (0x0c, 0x00));
+                assert_eq!(value(&mut sim, "y_trans"), (0x0c, 0x00));
+                assert_eq!(value(&mut sim, "y_copy"), (0x55, 0x00));
+                assert_eq!(value(&mut sim, "y_def"), (0x0c, 0x00));
+                assert_eq!(value(&mut sim, "y_init"), (0x0c, 0x00));
+            }
         }
     };
 }
