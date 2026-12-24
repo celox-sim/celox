@@ -132,6 +132,56 @@ pub fn prepare_external_hierarchy_with_foreign_resolver_and_latch_policy(
     )
 }
 
+/// Prepare a mixed hierarchy from preprocessed compilation units without
+/// re-preprocessing them. Any generated `extra_sources` (such as interface
+/// behavior wrappers) are parsed alongside them.
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_external_hierarchy_preprocessed(
+    preprocessed: &crate::PreprocessedSv,
+    extra_sources: &[(&str, &Path)],
+    root_names: &HashSet<String>,
+    foreign: &ExternalHierarchy,
+    declarations: &[(&str, &Path)],
+    four_state: bool,
+    resolver: Option<&mut ForeignModuleResolver<'_>>,
+    top_parameters: Option<(&str, &[(String, u64)])>,
+    requests: &[SvModuleRequest],
+    allow_inferred_latches: bool,
+    warnings: &mut Vec<crate::FrontendWarning>,
+    analysis_options: sv::AnalysisOptions,
+) -> Result<ExternalHierarchy, FrontendError> {
+    let mut parsed = preprocessed.parse(analysis_options.first_duplicate_module)?;
+    if !extra_sources.is_empty() {
+        parsed.extend(sv::ParsedSource::parse_units(
+            extra_sources,
+            analysis_options.first_duplicate_module,
+        )?);
+    }
+    let mut found = Vec::new();
+    let hierarchy = prepare_external_hierarchy_collecting(
+        extra_sources,
+        Some(parsed),
+        root_names,
+        foreign,
+        declarations,
+        four_state,
+        resolver,
+        top_parameters,
+        requests,
+        allow_inferred_latches,
+        &mut found,
+        analysis_options,
+    );
+    append_error_warnings(&hierarchy, &mut found);
+    crate::warning::append_unique_warnings_with_preprocessed(
+        extra_sources,
+        Some(preprocessed),
+        warnings,
+        found,
+    );
+    hierarchy
+}
+
 /// Prepare a mixed hierarchy with both compatibility and latch options.
 #[allow(clippy::too_many_arguments)]
 pub fn prepare_external_hierarchy_with_foreign_resolver_with_options_and_latch_policy(
@@ -150,6 +200,7 @@ pub fn prepare_external_hierarchy_with_foreign_resolver_with_options_and_latch_p
     let mut found = Vec::new();
     let hierarchy = prepare_external_hierarchy_collecting(
         sources,
+        None,
         root_names,
         foreign,
         declarations,
@@ -169,6 +220,7 @@ pub fn prepare_external_hierarchy_with_foreign_resolver_with_options_and_latch_p
 #[allow(clippy::too_many_arguments)]
 fn prepare_external_hierarchy_collecting(
     sources: &[(&str, &Path)],
+    parsed: Option<Vec<sv::ParsedSource>>,
     root_names: &HashSet<String>,
     foreign: &ExternalHierarchy,
     declarations: &[(&str, &Path)],
@@ -187,7 +239,7 @@ fn prepare_external_hierarchy_collecting(
         declarations,
         requests,
         Some(&root_names.iter().map(String::as_str).collect::<Vec<_>>()),
-        None,
+        parsed,
         analysis_options,
     )?;
     package_warnings(&analyzed, warnings);

@@ -2,7 +2,7 @@
 
 use super::*;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct ModuleIndex {
     names: Vec<String>,
     locations: HashMap<String, Vec<SyntaxTree>>,

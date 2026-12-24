@@ -36,6 +36,31 @@ pub fn interface_signatures_for(
     interface_signatures_for_with_options(sources, names, warnings, sv::AnalysisOptions::default())
 }
 
+/// Probe interface signatures from preprocessed compilation units without
+/// re-preprocessing them.
+pub fn interface_signatures_preprocessed(
+    preprocessed: &crate::PreprocessedSv,
+    names: Option<&HashSet<String>>,
+    warnings: &mut Vec<crate::FrontendWarning>,
+    analysis_options: sv::AnalysisOptions,
+) -> Result<Vec<InterfaceSignature>, FrontendError> {
+    let parsed = preprocessed.parse(analysis_options.first_duplicate_module)?;
+    let refs: Vec<&sv::ParsedSource> = parsed.iter().collect();
+    let mut found = Vec::new();
+    let signatures = (|| {
+        let prototypes = sv::interface_prototypes_from_parsed(&refs, names, analysis_options)?;
+        lower_prototypes(prototypes, &mut found)
+    })();
+    append_error_warnings(&signatures, &mut found);
+    crate::warning::append_unique_warnings_with_preprocessed(
+        &[],
+        Some(preprocessed),
+        warnings,
+        found,
+    );
+    signatures
+}
+
 /// Probe interface signatures with explicit language compatibility options.
 pub fn interface_signatures_for_with_options(
     sources: &[(&str, &Path)],
@@ -57,6 +82,13 @@ fn interface_signatures_collecting(
     analysis_options: sv::AnalysisOptions,
 ) -> Result<Vec<InterfaceSignature>, FrontendError> {
     let prototypes = sv::interface_prototypes_with_options(sources, names, analysis_options)?;
+    lower_prototypes(prototypes, warnings)
+}
+
+fn lower_prototypes(
+    prototypes: Vec<sv::InterfacePrototype>,
+    warnings: &mut Vec<crate::warning::PendingWarning>,
+) -> Result<Vec<InterfaceSignature>, FrontendError> {
     if prototypes.is_empty() {
         return Ok(Vec::new());
     }

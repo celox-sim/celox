@@ -397,6 +397,24 @@ fn time_declarations(unit: Option<i32>, precision: Option<i32>) -> String {
     declarations
 }
 
+pub(crate) fn generated_source_declarations_from_parsed(
+    parsed: &[&crate::ParsedSource],
+    roots: Option<&[&str]>,
+    options: crate::AnalysisOptions,
+) -> Converted<String> {
+    let mut scales = Timescales::collect_with_options(
+        &parsed
+            .iter()
+            .map(|source| (source.tree(), source.path()))
+            .collect::<Vec<_>>(),
+        options,
+    )?;
+    if let Some(roots) = roots {
+        scales.select_roots(roots);
+    }
+    Ok(scales.generated_declarations())
+}
+
 pub(crate) fn generated_source_declarations(
     sources: &[(&str, &Path)],
     roots: Option<&[&str]>,

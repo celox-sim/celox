@@ -85,6 +85,17 @@ pub struct TokenView<'a> {
 }
 
 impl Token {
+    /// Construct a synthetic newline separator token anchored at `origin`.
+    pub fn newline(origin: Origin) -> Self {
+        Self {
+            kind: TokenKind::Newline,
+            text: "\n".to_owned(),
+            origin,
+            contributors: Vec::new(),
+            disabled_macros: DisabledMacros::default(),
+        }
+    }
+
     fn view(&self) -> TokenView<'_> {
         TokenView {
             kind: self.kind,

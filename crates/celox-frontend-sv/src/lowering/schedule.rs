@@ -4,7 +4,7 @@ mod direct_hierarchy;
 mod direct_mixed;
 pub use direct_mixed::{
     DirectExternalHierarchy, DirectExternalState, DirectSvChild, ForeignDirectLowerer,
-    prepare_direct_external_hierarchy,
+    prepare_direct_external_hierarchy, prepare_direct_external_hierarchy_preprocessed,
 };
 
 use super::*;
@@ -390,12 +390,118 @@ pub fn elaborate_sources(
     )
 }
 
+/// Like [`elaborate_sources_with_tiering`], consuming preprocessed compilation
+/// units directly from their token streams without re-lexing or
+/// re-preprocessing. Any `extra_sources` (such as a generated multi-top root)
+/// are parsed alongside them.
+#[allow(clippy::too_many_arguments)]
+pub fn elaborate_preprocessed_with_tiering(
+    preprocessed: &crate::PreprocessedSv,
+    extra_sources: &[(&str, &Path)],
+    top: &str,
+    parameter_overrides: &[(String, sv::ir::ConstExpr)],
+    ignored_loops: &[(
+        (Vec<(String, usize)>, Vec<String>),
+        (Vec<(String, usize)>, Vec<String>),
+    )],
+    true_loops: &[(
+        (Vec<(String, usize)>, Vec<String>),
+        (Vec<(String, usize)>, Vec<String>),
+        usize,
+    )],
+    four_state: bool,
+    parallel: impl Fn() -> celox_frontend_core::ParallelScheduleOptions,
+    trace_options: &FrontendTraceOptions,
+    trace: Option<&mut FrontendTrace>,
+    allow_inferred_latches: bool,
+    warnings: &mut Vec<crate::FrontendWarning>,
+    analysis_options: sv::AnalysisOptions,
+    force_signals: &[String],
+    execution: Option<Interpretation>,
+    tier: Option<&mut dyn TieredCompilation>,
+) -> Result<Option<Lowered<ScheduledRtlOutput>>, FrontendError> {
+    let mut parsed = preprocessed.parse(analysis_options.first_duplicate_module)?;
+    if !extra_sources.is_empty() {
+        parsed.extend(sv::ParsedSource::parse_units(
+            extra_sources,
+            analysis_options.first_duplicate_module,
+        )?);
+    }
+    elaborate_inner_with_tiering(
+        extra_sources,
+        Some(preprocessed),
+        Some(parsed),
+        top,
+        parameter_overrides,
+        ignored_loops,
+        true_loops,
+        four_state,
+        parallel,
+        trace_options,
+        trace,
+        allow_inferred_latches,
+        warnings,
+        analysis_options,
+        force_signals,
+        execution,
+        tier,
+    )
+}
+
 /// Like [`elaborate_sources`], optionally publishing a direct plan before
 /// scheduling the same elaboration. A receiver that finishes before
 /// scheduling releases the elaboration and this call returns `Ok(None)`.
 #[allow(clippy::too_many_arguments)]
 pub fn elaborate_sources_with_tiering(
     sources: &[(&str, &Path)],
+    top: &str,
+    parameter_overrides: &[(String, sv::ir::ConstExpr)],
+    ignored_loops: &[(
+        (Vec<(String, usize)>, Vec<String>),
+        (Vec<(String, usize)>, Vec<String>),
+    )],
+    true_loops: &[(
+        (Vec<(String, usize)>, Vec<String>),
+        (Vec<(String, usize)>, Vec<String>),
+        usize,
+    )],
+    four_state: bool,
+    parallel: impl Fn() -> celox_frontend_core::ParallelScheduleOptions,
+    trace_options: &FrontendTraceOptions,
+    trace: Option<&mut FrontendTrace>,
+    allow_inferred_latches: bool,
+    warnings: &mut Vec<crate::FrontendWarning>,
+    analysis_options: sv::AnalysisOptions,
+    force_signals: &[String],
+    execution: Option<Interpretation>,
+    tier: Option<&mut dyn TieredCompilation>,
+) -> Result<Option<Lowered<ScheduledRtlOutput>>, FrontendError> {
+    elaborate_inner_with_tiering(
+        sources,
+        None,
+        None,
+        top,
+        parameter_overrides,
+        ignored_loops,
+        true_loops,
+        four_state,
+        parallel,
+        trace_options,
+        trace,
+        allow_inferred_latches,
+        warnings,
+        analysis_options,
+        force_signals,
+        execution,
+        tier,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn elaborate_inner_with_tiering(
+    sources: &[(&str, &Path)],
+    preprocessed: Option<&crate::PreprocessedSv>,
+    pre_parsed: Option<Vec<sv::ParsedSource>>,
     top: &str,
     parameter_overrides: &[(String, sv::ir::ConstExpr)],
     ignored_loops: &[(
@@ -438,6 +544,7 @@ pub fn elaborate_sources_with_tiering(
         });
     let mut scheduled = schedule_sources_collecting(
         sources,
+        pre_parsed.clone(),
         top,
         parameter_overrides,
         ignored_loops,
@@ -467,6 +574,7 @@ pub fn elaborate_sources_with_tiering(
         }
         scheduled = schedule_sources_collecting(
             sources,
+            pre_parsed,
             top,
             parameter_overrides,
             ignored_loops,
@@ -492,13 +600,19 @@ pub fn elaborate_sources_with_tiering(
         found = retried;
     }
     append_error_warnings(&scheduled, &mut found);
-    crate::warning::append_unique_warnings(sources, warnings, found);
+    crate::warning::append_unique_warnings_with_preprocessed(
+        sources,
+        preprocessed,
+        warnings,
+        found,
+    );
     scheduled
 }
 
 #[allow(clippy::too_many_arguments)]
 fn schedule_sources_collecting(
     sources: &[(&str, &Path)],
+    pre_parsed: Option<Vec<sv::ParsedSource>>,
     top: &str,
     parameter_overrides: &[(String, sv::ir::ConstExpr)],
     ignored_loops: &[(
@@ -548,7 +662,45 @@ fn schedule_sources_collecting(
     // Both timed paths can keep trivia as spans in one private parse.
     // A staged run still needs the full elaboration for the shared
     // instance and procedure identities, even for a standalone module.
-    let parsed = if interpretation == Interpretation::Timed
+    let parsed = if let Some(pre_parsed) = pre_parsed {
+        if interpretation == Interpretation::Timed
+            && !hidden_root
+            && !analysis_options.shared_always_temporaries
+            && pre_parsed.len() == 1
+            && analysis_options.configuration.is_none()
+            && parameter_overrides.is_empty()
+            && force_signals.is_empty()
+            && tier.is_none()
+        {
+            let mut found = direct::Diagnostics::default();
+            if let [source] = pre_parsed.as_slice()
+                && let Some((module, scale)) = source.flat_module(top, &analysis_options)
+                && let Some(mut plan) = direct::lower_flat(
+                    &module,
+                    four_state,
+                    interpretation,
+                    allow_inferred_latches,
+                    &mut found,
+                )
+                .and_then(|mut plan| {
+                    bind_direct_events(&mut plan, interpretation)?;
+                    plan.schedule()
+                })
+            {
+                if !plan.forces.is_empty() {
+                    validate_forced_inputs(&module)?;
+                }
+                warnings.extend(found.warnings);
+                plan.precision = scale.precision;
+                plan.scale = scale;
+                if frontend_timing {
+                    tracing::debug!("[sv-frontend] flat module: {:?}", checkpoint.elapsed());
+                }
+                return Ok(Some(Lowered::Direct(Box::new(plan))));
+            }
+        }
+        Some(pre_parsed)
+    } else if interpretation == Interpretation::Timed
         && !hidden_root
         && !analysis_options.shared_always_temporaries
         && sources.len() == 1

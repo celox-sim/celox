@@ -313,9 +313,18 @@ pub(crate) fn analyzer_warnings(
 /// Appends `found` to `warnings` in source order, once for each construct:
 /// each specialization of a module and each lowering attempt of a process
 /// repeats the warnings of the same source. Spans are resolved against
-/// `sources`, or else the file at their path.
+/// `sources`, `preprocessed`, or else the file at their path.
 pub(crate) fn append_unique_warnings(
     sources: &[(&str, &Path)],
+    warnings: &mut Vec<FrontendWarning>,
+    found: Vec<PendingWarning>,
+) {
+    append_unique_warnings_with_preprocessed(sources, None, warnings, found);
+}
+
+pub(crate) fn append_unique_warnings_with_preprocessed(
+    sources: &[(&str, &Path)],
+    preprocessed: Option<&crate::PreprocessedSv>,
     warnings: &mut Vec<FrontendWarning>,
     mut found: Vec<PendingWarning>,
 ) {
@@ -341,6 +350,7 @@ pub(crate) fn append_unique_warnings(
                         .iter()
                         .find(|(_, path)| *path == span.path)
                         .map(|(code, _)| Arc::from(*code))
+                        .or_else(|| preprocessed.and_then(|pp| pp.find_source_text(&span.path)))
                         .or_else(|| std::fs::read_to_string(&span.path).ok().map(Arc::from))
                 })
                 .clone();

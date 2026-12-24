@@ -40,7 +40,7 @@ pub use ast::interfaces::{
 };
 pub use ast::interfaces::{
     InterfacePrototype, interface_prototypes, interface_prototypes_for,
-    interface_prototypes_with_options,
+    interface_prototypes_from_parsed, interface_prototypes_with_options,
 };
 pub use ast::packages::{Design, Packages, RefPortTypeError};
 pub use ast::virtual_interfaces::{
@@ -631,6 +631,15 @@ pub fn generated_time_declarations(
     roots: Option<&[&str]>,
 ) -> Result<String, AnalyzerError> {
     ast::generated_time_declarations(sources, roots)
+}
+
+/// Generate timing declarations from already-parsed compilation units.
+pub fn generated_time_declarations_from_parsed(
+    parsed: &[&ParsedSource],
+    roots: Option<&[&str]>,
+    options: AnalysisOptions,
+) -> Result<String, AnalyzerError> {
+    ast::timescales::generated_source_declarations_from_parsed(parsed, roots, options)
 }
 
 /// Generate timing declarations using the selected compatibility policy.

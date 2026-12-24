@@ -179,7 +179,7 @@ pub(in crate::simulator) fn elaborate_parameterized_module(
 
 pub(super) fn analyze(
     sources: &[(&str, &Path)],
-    sv_sources: Option<&[(&str, &Path)]>,
+    sv_sources: Option<parser::SvInput<'_>>,
     external_frontend: Option<&celox_frontend_core::symbolic::artifact::ExternalHierarchy>,
     top: &str,
     ignored_loops: &[(
@@ -296,12 +296,22 @@ pub(super) fn analyze(
         let references = super::super::mixed::referenced_sv_components(
             authored_parsers.iter().map(|parser| &parser.veryl),
         );
-        let contracts = celox_frontend_sv::interface_signatures_for_with_options(
-            sv_sources,
-            Some(&references),
-            &mut sv_probe_warnings,
-            diagnostic_policy.sv_options(sv_timescale, legacy_empty_reductions),
-        )
+        let contracts = match sv_sources {
+            parser::SvInput::Raw(raw) => celox_frontend_sv::interface_signatures_for_with_options(
+                raw,
+                Some(&references),
+                &mut sv_probe_warnings,
+                diagnostic_policy.sv_options(sv_timescale, legacy_empty_reductions),
+            ),
+            parser::SvInput::Preprocessed(preprocessed, _) => {
+                celox_frontend_sv::interface_signatures_preprocessed(
+                    preprocessed,
+                    Some(&references),
+                    &mut sv_probe_warnings,
+                    diagnostic_policy.sv_options(sv_timescale, legacy_empty_reductions),
+                )
+            }
+        }
         .map_err(|error| match error {
             celox_frontend_sv::FrontendError::Analyzer(error) => parser::sv_analysis_error(error),
             celox_frontend_sv::FrontendError::Lowering(error) => error.into(),
@@ -566,15 +576,24 @@ pub(super) fn analyze(
                 &mut context,
                 &mut used_names,
             )?;
-            let mut joint_sources = sv_sources.to_vec();
+            let mut joint_sources = match sv_sources {
+                parser::SvInput::Raw(raw) => raw.to_vec(),
+                parser::SvInput::Preprocessed(_, extra) => extra.to_vec(),
+            };
             joint_sources.extend(
                 behavior_sources
                     .iter()
                     .map(|source| (source.as_str(), Path::new("<sv-interface-behavior>"))),
             );
+            let joint_input = match sv_sources {
+                parser::SvInput::Raw(_) => parser::SvInput::Raw(&joint_sources),
+                parser::SvInput::Preprocessed(preprocessed, _) => {
+                    parser::SvInput::Preprocessed(preprocessed, &joint_sources)
+                }
+            };
             let requests = super::super::mixed::specialize_sv_instances(
                 &mut ir,
-                &joint_sources,
+                joint_input,
                 &mut context,
                 &mut used_names,
                 names,
@@ -583,7 +602,7 @@ pub(super) fn analyze(
             let declarations = super::super::mixed::sv_declaration_contracts(
                 &ir,
                 &mut context,
-                &joint_sources,
+                joint_input,
                 &requests,
                 names,
                 first_modules,
@@ -593,7 +612,7 @@ pub(super) fn analyze(
                 &mut ir,
                 &mut context,
                 &loop_provenance,
-                &joint_sources,
+                joint_input,
                 &[(
                     declarations.as_str(),
                     Path::new("<veryl-declaration-contracts>"),

@@ -121,9 +121,15 @@ impl Preprocessed {
     /// use tokens and their original origins instead of parsing this text again.
     /// Separators at expansion boundaries prevent adjacent tokens from merging.
     pub fn text(&self) -> String {
+        Self::render_tokens(&self.tokens)
+    }
+
+    /// Render a preprocessed token stream to text with separators at expansion
+    /// boundaries so adjacent tokens do not merge.
+    pub fn render_tokens(tokens: &[Token]) -> String {
         let mut text = String::new();
         let mut previous: Option<&Token> = None;
-        for token in &self.tokens {
+        for token in tokens {
             if let Some(left) = previous {
                 // Authored adjacent tokens already have the right lexical
                 // boundaries. Expansion/argument boundaries need a separator:
@@ -263,6 +269,18 @@ impl Preprocessor {
         path: impl AsRef<Path>,
     ) -> Result<Preprocessed, Error> {
         self.preprocess_file(code, path.as_ref(), 0, true)
+    }
+
+    /// Expand a source into parser tokens and warnings without cloning every
+    /// token into `observations`. Every read source and included header is
+    /// still recorded in `self.sources`.
+    pub fn preprocess_tokens(
+        &mut self,
+        code: &str,
+        path: impl AsRef<Path>,
+    ) -> Result<(Vec<Token>, Vec<PreprocessWarning>), Error> {
+        let preprocessed = self.preprocess_file(code, path.as_ref(), 0, false)?;
+        Ok((preprocessed.tokens, preprocessed.warnings))
     }
 
     /// Expand a source for a text consumer without retaining a second

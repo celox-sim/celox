@@ -15,6 +15,8 @@ impl<'a> SimulatorBuilder<'a, crate::Simulation> {
         Self {
             sources: vec![(code, Path::new(""))],
             sv_sources: Vec::new(),
+            preprocessed_sv: None,
+            sv_preprocess: None,
             top,
             ignored_loops: Vec::new(),
             true_loops: Vec::new(),
@@ -38,6 +40,8 @@ impl<'a> SimulatorBuilder<'a, crate::Simulation> {
         Self {
             sources,
             sv_sources: Vec::new(),
+            preprocessed_sv: None,
+            sv_preprocess: None,
             top,
             ignored_loops: Vec::new(),
             true_loops: Vec::new(),
@@ -63,6 +67,8 @@ impl<'a> SimulatorBuilder<'a, crate::Simulation> {
         SimulatorBuilder {
             sources: Vec::new(),
             sv_sources: Vec::new(),
+            preprocessed_sv: None,
+            sv_preprocess: None,
             top: "",
             ignored_loops: Vec::new(),
             true_loops: Vec::new(),
@@ -270,7 +276,7 @@ impl<'a> SimulatorBuilder<'a, crate::Simulation> {
     #[cfg(hotspot_jit)]
     pub fn stages_native_run(&self) -> bool {
         self.sources.is_empty()
-            && !self.sv_sources.is_empty()
+            && self.has_sv_sources()
             && self.frontend_artifact.is_none()
             && self.direct_execution(true)
             && self.options.tier_promotion != crate::TierPromotion::Never
@@ -309,6 +315,8 @@ impl<'a> SimulatorBuilder<'a, crate::Simulation> {
         let top = self.top.to_owned();
         let params = self.param_overrides;
         let literals = self.sv_param_literals;
+        let preprocessed_sv = self.preprocessed_sv;
+        let sv_preprocess = self.sv_preprocess;
         let sources: Vec<_> = self
             .sv_sources
             .into_iter()
@@ -316,11 +324,19 @@ impl<'a> SimulatorBuilder<'a, crate::Simulation> {
             .collect();
         let waveform = self.vcd_path;
         Worker::build(options, waveform.clone(), move |options, compiler| {
-            let refs = sources
-                .iter()
-                .map(|(s, p)| (s.as_str(), p.as_path()))
-                .collect();
-            let mut builder = crate::Simulation::from_sv_sources(refs, &top);
+            let mut builder = if let Some(preprocessed) = preprocessed_sv {
+                let mut builder = crate::Simulation::from_preprocessed_sv(preprocessed, &top);
+                builder.sv_preprocess = sv_preprocess;
+                builder
+            } else {
+                let refs = sources
+                    .iter()
+                    .map(|(s, p)| (s.as_str(), p.as_path()))
+                    .collect();
+                let mut builder = crate::Simulation::from_sv_sources(refs, &top);
+                builder.sv_preprocess = sv_preprocess;
+                builder
+            };
             builder.options = options;
             builder.vcd_path = waveform;
             builder.native_file_calls = true;
@@ -403,22 +419,24 @@ impl<'a> SimulatorBuilder<'a, crate::Simulation> {
     /// parameter overrides, all selected roots and the diagnostic policy.
     /// Does not schedule the design, link DPI imports or run initializers.
     pub fn check_sv_elaboration(self) -> Result<Vec<CompilationWarning>, SimulatorError> {
-        if !self.sources.is_empty()
-            || self.sv_sources.is_empty()
-            || self.frontend_artifact.is_some()
-        {
+        if !self.sources.is_empty() || !self.has_sv_sources() || self.frontend_artifact.is_some() {
             return Err(crate::CodegenError::message(
                 "SystemVerilog elaboration requires pure SystemVerilog sources",
             )
             .into());
         }
+        let (resolved_sv, mut warnings) = self.resolve_sv_input()?;
+        let sv_input = match &resolved_sv {
+            Some(preprocessed) => parser::SvInput::Preprocessed(preprocessed, &[]),
+            None => parser::SvInput::Raw(&self.sv_sources),
+        };
         let options = &self.options;
         let top = match options.top_level_modules.as_slice() {
             [one] => one.as_str(),
             _ => self.top,
         };
-        let (_, mut warnings) = lower_sv(
-            &self.sv_sources,
+        let (_, lower_warnings) = lower_sv(
+            sv_input,
             top,
             &[],
             &[],
@@ -442,7 +460,12 @@ impl<'a> SimulatorBuilder<'a, crate::Simulation> {
             None,
             None,
         )
-        .map_err(|error| error.apply_diagnostic_policy(&options.diagnostic_policy))?;
+        .map_err(|error| {
+            error
+                .prepend_warnings(std::mem::take(&mut warnings))
+                .apply_diagnostic_policy(&options.diagnostic_policy)
+        })?;
+        warnings.extend(lower_warnings);
         options.diagnostic_policy.apply(&mut warnings)?;
         Ok(warnings)
     }
