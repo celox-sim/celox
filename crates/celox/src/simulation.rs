@@ -761,6 +761,17 @@ impl Simulation {
             .into_sv_sources(sources)
     }
 
+    /// Build a timed simulation from a mixed Veryl/SystemVerilog hierarchy
+    /// with a top in either language.
+    pub fn from_mixed_sources<'a>(
+        sources: Vec<(&'a str, &'a std::path::Path)>,
+        sv_sources: Vec<(&'a str, &'a std::path::Path)>,
+        top: &'a str,
+    ) -> crate::SimulatorBuilder<'a, Simulation> {
+        crate::SimulatorBuilder::<Simulation>::from_sources(sources, top)
+            .with_sv_sources(sv_sources)
+    }
+
     /// Low-level adapter hook for a timed simulation from an external artifact.
     ///
     /// Frontend crates should wrap this with a constructor named for their own
@@ -2132,5 +2143,117 @@ mod slots_within_tests {
             }
         }
         assert!(super::slots_within(&[], 0, 8).is_empty());
+    }
+
+    #[test]
+    fn from_mixed_sources_runs_both_top_languages() {
+        use std::path::Path;
+
+        let veryl_top = r#"
+            module Top (
+                clk: input clock,
+                d: input logic<8>,
+                q: output logic<8>,
+            ) {
+                inst child: $sv::Reg (
+                    clk: clk,
+                    d: d,
+                    q: q,
+                );
+            }
+        "#;
+        let sv_child = r#"
+            module Reg (
+                input logic clk,
+                input logic [7:0] d,
+                output logic [7:0] q
+            );
+                always_ff @(posedge clk) q <= d;
+            endmodule
+        "#;
+        fn check_veryl_top<B: super::SimBackend>(mut sim: super::Simulation<B>) {
+            let d = sim.signal("d");
+            let q = sim.signal("q");
+
+            sim.add_clock("clk", 10, 5);
+            sim.modify(|io| io.set(d, 0x5au8)).unwrap();
+            assert_eq!(sim.step().unwrap(), Some(5));
+            assert_eq!(sim.get(q), num_bigint::BigUint::from(0x5au8));
+
+            sim.modify(|io| io.set(d, 0xa5u8)).unwrap();
+            assert_eq!(sim.step().unwrap(), Some(10));
+            assert_eq!(sim.get(q), num_bigint::BigUint::from(0x5au8));
+            assert_eq!(sim.step().unwrap(), Some(15));
+            assert_eq!(sim.get(q), num_bigint::BigUint::from(0xa5u8));
+        }
+
+        check_veryl_top(
+            super::Simulation::from_mixed_sources(
+                vec![(veryl_top, Path::new("top.veryl"))],
+                vec![(sv_child, Path::new("child.sv"))],
+                "Top",
+            )
+            .build_interpreter()
+            .unwrap(),
+        );
+        #[cfg(any(
+            all(target_arch = "x86_64", not(feature = "arm64-codegen")),
+            all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
+        ))]
+        check_veryl_top(
+            super::Simulation::from_mixed_sources(
+                vec![(veryl_top, Path::new("top.veryl"))],
+                vec![(sv_child, Path::new("child.sv"))],
+                "Top",
+            )
+            .build_native()
+            .unwrap(),
+        );
+
+        let veryl_child = r#"
+            module Child (
+                a: input logic<8>,
+                y: output logic<8>,
+            ) {
+                assign y = a + 8'd1;
+            }
+        "#;
+        let sv_top = r#"
+            module SvTop (
+                input logic [7:0] a,
+                output logic [7:0] y
+            );
+                prj_Child u_child(.a(a), .y(y));
+            endmodule
+        "#;
+        fn check_sv_top<B: super::SimBackend>(mut sim: super::Simulation<B>) {
+            let a = sim.signal("a");
+            let y = sim.signal("y");
+            sim.modify(|io| io.set(a, 41u8)).unwrap();
+            assert_eq!(sim.get(y), num_bigint::BigUint::from(42u8));
+        }
+
+        check_sv_top(
+            super::Simulation::from_mixed_sources(
+                vec![(veryl_child, Path::new("child.veryl"))],
+                vec![(sv_top, Path::new("top.sv"))],
+                "SvTop",
+            )
+            .build_interpreter()
+            .unwrap(),
+        );
+        #[cfg(any(
+            all(target_arch = "x86_64", not(feature = "arm64-codegen")),
+            all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
+        ))]
+        check_sv_top(
+            super::Simulation::from_mixed_sources(
+                vec![(veryl_child, Path::new("child.veryl"))],
+                vec![(sv_top, Path::new("top.sv"))],
+                "SvTop",
+            )
+            .build_native()
+            .unwrap(),
+        );
     }
 }
