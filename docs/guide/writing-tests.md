@@ -286,12 +286,6 @@ const sim = Simulator.fromSource(source, "Top", {
   parameters: [         // Top-level parameter overrides
     { name: "WIDTH", value: 16 },
   ],
-
-  // Legacy API remains available for compatibility
-  optimize: true,
-  optimizeOptions: {
-    reschedule: true,
-  },
   craneliftOptLevel: "speed", // "none" | "speed" | "speedAndSize"
   regallocAlgorithm: "backtracking", // "backtracking" | "singlePass"
   enableAliasAnalysis: true, // alias analysis in egraph pass
@@ -299,13 +293,11 @@ const sim = Simulator.fromSource(source, "Top", {
 });
 ```
 
-The current recommended entry point is `optLevel` plus `passOverrides`.
+Use `optLevel` plus `passOverrides` to configure SIR optimizations:
 
 - `optLevel: "O0"` prioritizes compile time over simulation speed.
 - `optLevel: "O1"` is the standard default.
 - `optLevel: "O2"` adds dead store elimination on top of `O1`.
-
-`optimize` and `optimizeOptions` still exist for backward compatibility, but new code is clearer when it uses `optLevel` / `passOverrides`.
 
 ### Compile-Time Tuning
 

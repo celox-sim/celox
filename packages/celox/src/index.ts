@@ -83,7 +83,6 @@ export type {
 	NativeSimulationCheckpoint,
 	NativeSimulationHandle,
 	NativeSimulatorHandle,
-	OptimizeOptions,
 	ParamOverride,
 	PortInfo,
 	Report,
