@@ -361,7 +361,7 @@ impl VirtualInterfaces {
     /// `parsed` name, from the interface signatures of `sources`, with no
     /// instances yet; `None` if there are none.
     pub fn declarations_of(
-        sources: &[(&str, &std::path::Path)],
+        _sources: &[(&str, &std::path::Path)],
         parsed: &[&crate::ParsedSource],
         options: &crate::AnalysisOptions,
     ) -> Result<Option<Arc<VirtualInterfaces>>, AnalyzerError> {
@@ -375,11 +375,14 @@ impl VirtualInterfaces {
         let mut declarations = VirtualInterfaces::default();
         // Building the prototypes needs the packages only when an interface
         // names one of their declarations.
-        let prototypes =
-            interfaces::prototypes_without_packages(sources, Some(&names), options.clone())
-                .or_else(|_| {
-                    interfaces::prototypes_with_packages(sources, Some(&names), options.clone())
-                })?;
+        let prototypes = interfaces::prototypes_from_parsed_without_packages(
+            parsed,
+            Some(&names),
+            options.clone(),
+        )
+        .or_else(|_| {
+            interfaces::prototypes_from_parsed_with_packages(parsed, Some(&names), options.clone())
+        })?;
         for interfaces::Prototype {
             prototype,
             properties,

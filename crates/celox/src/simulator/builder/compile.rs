@@ -483,7 +483,7 @@ pub fn compile_sv_to_sir_with_diagnostic_policy(
     diagnostic_policy: &crate::DiagnosticPolicy,
 ) -> Result<(OptimizedSir, Vec<CompilationWarning>), SimulatorError> {
     let result = lower_sv(
-        sources,
+        parser::SvInput::Raw(sources),
         top,
         ignored_loops,
         true_loops,
@@ -515,7 +515,7 @@ pub fn compile_sv_to_sir_with_diagnostic_policy(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn lower_sv(
-    sources: &[(&str, &Path)],
+    sources: parser::SvInput<'_>,
     top: &str,
     ignored_loops: &[(
         (Vec<(String, usize)>, Vec<String>),
@@ -686,7 +686,7 @@ pub fn compile_mixed_to_sir_with_diagnostic_policy(
 ) -> Result<(OptimizedSir, Vec<CompilationWarning>), SimulatorError> {
     let result = compile_mixed_to_sir_with_layout_mode(
         sources,
-        sv_sources,
+        parser::SvInput::Raw(sv_sources),
         top,
         ignored_loops,
         true_loops,
@@ -717,7 +717,7 @@ pub fn compile_mixed_to_sir_with_diagnostic_policy(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn compile_mixed_to_sir_with_layout_mode(
     sources: &[(&str, &Path)],
-    sv_sources: &[(&str, &Path)],
+    sv_sources: parser::SvInput<'_>,
     top: &str,
     ignored_loops: &[(
         (Vec<(String, usize)>, Vec<String>),
@@ -746,6 +746,67 @@ pub(super) fn compile_mixed_to_sir_with_layout_mode(
     allow_always_ff_function_effects: bool,
     allow_inferred_latches: bool,
 ) -> Result<(OptimizedSir, Vec<CompilationWarning>), SimulatorError> {
+    lower_mixed(
+        sources,
+        sv_sources,
+        top,
+        ignored_loops,
+        true_loops,
+        four_state,
+        trace_opts,
+        trace_out,
+        metadata,
+        clock_type,
+        reset_type,
+        param_overrides,
+        optimize_options,
+        diagnostics,
+        diagnostic_policy,
+        sv_timescale,
+        legacy_empty_reductions,
+        injected_manifests,
+        layout_mode,
+        recover_comb_loops,
+        allow_always_ff_function_effects,
+        allow_inferred_latches,
+        Interpretation::Disabled,
+    )
+    .map(|(program, warnings)| (program.scheduled(), warnings))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn lower_mixed(
+    sources: &[(&str, &Path)],
+    sv_sources: crate::parser::SvInput<'_>,
+    top: &str,
+    ignored_loops: &[(
+        (Vec<(String, usize)>, Vec<String>),
+        (Vec<(String, usize)>, Vec<String>),
+    )],
+    true_loops: &[(
+        (Vec<(String, usize)>, Vec<String>),
+        (Vec<(String, usize)>, Vec<String>),
+        usize,
+    )],
+    four_state: bool,
+    trace_opts: &crate::debug::TraceOptions,
+    trace_out: Option<&mut crate::debug::CompilationTrace>,
+    metadata: Option<Metadata>,
+    clock_type: Option<ClockType>,
+    reset_type: Option<ResetType>,
+    param_overrides: &[(String, u64)],
+    optimize_options: &crate::optimizer::OptimizeOptions,
+    diagnostics: &crate::RuntimeDiagnostics,
+    diagnostic_policy: &crate::DiagnosticPolicy,
+    sv_timescale: Option<crate::SvTimescale>,
+    legacy_empty_reductions: bool,
+    injected_manifests: &[(String, veryl_metadata::ComponentManifest)],
+    layout_mode: crate::backend::memory_layout::MemoryLayoutMode,
+    recover_comb_loops: bool,
+    allow_always_ff_function_effects: bool,
+    allow_inferred_latches: bool,
+    interpretation: Interpretation,
+) -> Result<(Lowered<OptimizedSir>, Vec<CompilationWarning>), SimulatorError> {
     let (sir, errors, frontend_diagnostics, elaboration_warnings) = analyze(
         sources,
         Some(sv_sources),
@@ -770,7 +831,7 @@ pub(super) fn compile_mixed_to_sir_with_layout_mode(
         recover_comb_loops,
         allow_always_ff_function_effects,
         allow_inferred_latches,
-        Interpretation::Disabled,
+        interpretation,
         None,
     );
     let (real_errors, analyzer_warnings): (Vec<_>, Vec<_>) =
@@ -800,7 +861,7 @@ pub(super) fn compile_mixed_to_sir_with_layout_mode(
         );
     }
     match sir {
-        Ok(program) => Ok((program.scheduled(), warnings)),
+        Ok(program) => Ok((program, warnings)),
         Err(error) => Err(error.with_warnings(warnings)),
     }
 }
@@ -834,7 +895,7 @@ pub(super) enum Staged<'a> {
 #[cfg(feature = "host-runtime")]
 pub(super) fn lower_hdl(
     sources: &[(&str, &Path)],
-    sv_sources: &[(&str, &Path)],
+    sv_sources: parser::SvInput<'_>,
     top: &str,
     ignored_loops: &[(
         (Vec<(String, usize)>, Vec<String>),
@@ -949,7 +1010,7 @@ pub(super) fn lower_hdl(
             }),
         )
         .map(|(program, warnings)| (program.expect("execution requested"), warnings)),
-        (false, false) => compile_mixed_to_sir_with_layout_mode(
+        (false, false) => lower_mixed(
             sources,
             sv_sources,
             top,
@@ -972,7 +1033,7 @@ pub(super) fn lower_hdl(
             recover_comb_loops,
             allow_always_ff_function_effects,
             allow_inferred_latches,
-        )
-        .map(|(program, warnings)| (Lowered::Scheduled(program), warnings)),
+            interpretation,
+        ),
     }
 }

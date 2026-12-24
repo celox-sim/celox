@@ -59,6 +59,56 @@ pub fn interface_prototypes_for(
     interface_prototypes_with_options(sources, selected, crate::AnalysisOptions::default())
 }
 
+/// Analyze interface prototypes from already-parsed compilation units.
+pub fn interface_prototypes_from_parsed(
+    parsed: &[&crate::ParsedSource],
+    selected: Option<&HashSet<String>>,
+    options: crate::AnalysisOptions,
+) -> Result<Vec<InterfacePrototype>, AnalyzerError> {
+    Ok(
+        prototypes_from_parsed(parsed, selected, options, Packages::Full)?
+            .into_iter()
+            .map(|prototype| prototype.prototype)
+            .collect(),
+    )
+}
+
+pub(super) fn prototypes_from_parsed_without_packages(
+    parsed: &[&crate::ParsedSource],
+    selected: Option<&HashSet<String>>,
+    options: crate::AnalysisOptions,
+) -> Result<Vec<Prototype>, AnalyzerError> {
+    prototypes_from_parsed(parsed, selected, options, Packages::None)
+}
+
+pub(super) fn prototypes_from_parsed_with_packages(
+    parsed: &[&crate::ParsedSource],
+    selected: Option<&HashSet<String>>,
+    options: crate::AnalysisOptions,
+) -> Result<Vec<Prototype>, AnalyzerError> {
+    prototypes_from_parsed(parsed, selected, options, Packages::Declarations)
+}
+
+fn prototypes_from_parsed(
+    parsed: &[&crate::ParsedSource],
+    selected: Option<&HashSet<String>>,
+    options: crate::AnalysisOptions,
+    analyze_packages: Packages,
+) -> Result<Vec<Prototype>, AnalyzerError> {
+    if selected.is_some_and(HashSet::is_empty) {
+        return Ok(Vec::new());
+    }
+    let files = parsed
+        .iter()
+        .map(|source| File::of_tree(source.code(), source.tree().clone()))
+        .collect::<Vec<_>>();
+    let paths = parsed
+        .iter()
+        .map(|source| source.path())
+        .collect::<Vec<_>>();
+    prototypes_from_files(&files, &paths, selected, options, analyze_packages)
+}
+
 /// Analyze interface prototypes using the selected compatibility policy.
 pub fn interface_prototypes_with_options(
     sources: &[(&str, &Path)],
@@ -69,34 +119,6 @@ pub fn interface_prototypes_with_options(
         .into_iter()
         .map(|prototype| prototype.prototype)
         .collect())
-}
-
-/// The prototypes of the interfaces in `selected`, analyzing the
-/// declarations of the packages and compilation units their declarations
-/// need, but no executable body of them: a virtual interface type is
-/// declared from these prototypes, which the packages' class methods use,
-/// as a bus functional model's package holds its driver's virtual
-/// interface; their declarations do not.
-pub(super) fn prototypes_with_packages(
-    sources: &[(&str, &Path)],
-    selected: Option<&HashSet<String>>,
-    options: crate::AnalysisOptions,
-) -> Result<Vec<Prototype>, AnalyzerError> {
-    prototypes(sources, selected, options, Packages::Declarations)
-}
-
-/// The prototypes of the interfaces in `selected`, built without analyzing
-/// any package or compilation unit when their declarations need none,
-/// which [`super::virtual_interfaces::VirtualInterfaces::declarations_of`]
-/// tries first: analyzing the packages of a large design such as UVM takes
-/// most of an elaboration. An interface that names a package's declaration
-/// fails here; build it with [`interface_prototypes_with_options`] then.
-pub(super) fn prototypes_without_packages(
-    sources: &[(&str, &Path)],
-    selected: Option<&HashSet<String>>,
-    options: crate::AnalysisOptions,
-) -> Result<Vec<Prototype>, AnalyzerError> {
-    prototypes(sources, selected, options, Packages::None)
 }
 
 /// What of the packages building prototypes analyzes.
@@ -124,6 +146,17 @@ fn prototypes(
         .zip(sources)
         .map(|((tree, _), (code, _))| File::of_tree(code, tree))
         .collect();
+    let paths: Vec<_> = sources.iter().map(|(_, path)| *path).collect();
+    prototypes_from_files(&files, &paths, selected, options, analyze_packages)
+}
+
+fn prototypes_from_files(
+    files: &[File<'_>],
+    paths: &[&Path],
+    selected: Option<&HashSet<String>>,
+    options: crate::AnalysisOptions,
+    analyze_packages: Packages,
+) -> Result<Vec<Prototype>, AnalyzerError> {
     let declaration_warnings: Vec<_> = files
         .iter()
         .map(|file| super::warnings::components(&file.syntax_tree))
@@ -136,7 +169,7 @@ fn prototypes(
             }
         }
     }
-    let design = Design::collect_selected(&files, selected)
+    let design = Design::collect_selected(files, selected)
         .map_err(|error| error.with_warnings(source_warnings.clone()))?;
     let mut declarations = design
         .interfaces
@@ -151,8 +184,8 @@ fn prototypes(
             super::timescales::Timescales::collect_with_options(
                 &files
                     .iter()
-                    .zip(sources)
-                    .map(|(file, (_, path))| (&file.syntax_tree, *path))
+                    .zip(paths)
+                    .map(|(file, path)| (&file.syntax_tree, *path))
                     .collect::<Vec<_>>(),
                 options.clone(),
             )?,
@@ -160,8 +193,8 @@ fn prototypes(
     };
     let trees = files
         .iter()
-        .zip(sources)
-        .map(|(file, (_, path))| (&file.syntax_tree, *path))
+        .zip(paths)
+        .map(|(file, path)| (&file.syntax_tree, *path))
         .collect::<Vec<_>>();
     let packages = if analyze_packages != Packages::None {
         // Only the packages the interfaces name, and those they depend on:
@@ -176,7 +209,7 @@ fn prototypes(
             let tree = &files[interface.file].syntax_tree;
             let scoped = tree.scoped(interface.scope)?;
             needed.extend(super::imports::ScopeImports::from_scope(&scoped)?.packages);
-            if units.insert(sources[interface.file].1.to_path_buf()) {
+            if units.insert(paths[interface.file].to_path_buf()) {
                 let unit = tree.compilation_scope();
                 needed.extend(super::imports::ScopeImports::from_scope(&unit)?.packages);
             }
@@ -251,7 +284,7 @@ fn prototypes(
                         .collect::<Vec<_>>();
                     interface_ast::signature(
                         &scoped,
-                        sources[interface.file].1,
+                        paths[interface.file],
                         &packages,
                         &mut package_design,
                         probe_name.clone(),
@@ -579,10 +612,10 @@ impl<'a> File<'a> {
         let mut tokens = Vec::new();
         let mut identifiers = HashSet::default();
         let mut type_names = HashSet::default();
-        let bound = native
-            .sources
-            .has_imported_sources()
-            .then(|| BoundTokens::new(native));
+        let bound = (native.sources.has_imported_sources()
+            || native.sources.files().len() > 1
+            || code.is_empty())
+        .then(|| BoundTokens::new(native));
         for (i, token) in native.token_slice().iter().enumerate() {
             if token.is_trivia() {
                 continue;

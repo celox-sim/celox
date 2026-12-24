@@ -114,7 +114,7 @@ impl FrontendDiagnostic {
         )
     }
 
-    pub(crate) fn same_site(&self, other: &Self) -> bool {
+    pub fn same_site(&self, other: &Self) -> bool {
         let a = self.source_location();
         let b = other.source_location();
         std::mem::discriminant(self) == std::mem::discriminant(other)
@@ -472,6 +472,13 @@ impl From<celox_frontend_core::ParserError> for ParserError {
             CoreError::ProcessRequiresSimulation(origin) => Self::ProcessRequiresSimulation(origin),
             CoreError::TopNotFound { name } => Self::TopNotFound { name },
             CoreError::GenericTop { name } => Self::GenericTop { name },
+            CoreError::MissingExternalModule {
+                name,
+                source_location,
+            } => Self::MissingExternalModule {
+                name,
+                source_location: source_location.map(Into::into),
+            },
             CoreError::SirVerify {
                 phase,
                 group,

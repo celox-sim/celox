@@ -171,8 +171,6 @@ describe("Simulation", () => {
 			vcd: "default.vcd",
 			optLevel: "O2",
 			passOverrides: ["-sir:gvn"],
-			optimize: true,
-			optimizeOptions: { reschedule: true },
 			craneliftOptLevel: "speed",
 			regallocAlgorithm: "backtracking",
 			enableAliasAnalysis: true,
@@ -190,7 +188,7 @@ describe("Simulation", () => {
 		const sim = Simulation.create(module, {
 			__nativeCreate: mock.create,
 			optLevel: "O0",
-			optimizeOptions: { reschedule: false },
+			passOverrides: ["-sir:reschedule"],
 			craneliftOptLevel: "none",
 			regallocAlgorithm: "singlePass",
 			enableAliasAnalysis: false,
@@ -201,7 +199,7 @@ describe("Simulation", () => {
 		expect(mock.create).toHaveBeenCalledWith(module.sources, module.name, {
 			...defaultOptions,
 			optLevel: "O0",
-			optimizeOptions: { reschedule: false },
+			passOverrides: ["-sir:reschedule"],
 			craneliftOptLevel: "none",
 			regallocAlgorithm: "singlePass",
 			enableAliasAnalysis: false,

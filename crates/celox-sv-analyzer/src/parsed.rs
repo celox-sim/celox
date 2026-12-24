@@ -43,7 +43,46 @@ enum ModuleAnalysis<'a> {
     DeclarationsOnly,
 }
 
+impl Clone for ParsedSource {
+    fn clone(&self) -> Self {
+        Self {
+            code: self.code.clone(),
+            path: self.path.clone(),
+            tree: self.tree.clone(),
+            inspection: Default::default(),
+            index: self.index.clone(),
+            warnings: self.warnings.clone(),
+            duplicate_modules: self.duplicate_modules.clone(),
+        }
+    }
+}
+
 impl ParsedSource {
+    pub(crate) fn tree(&self) -> &source_tree::SourceTree {
+        &self.tree
+    }
+
+    pub(crate) fn code(&self) -> &str {
+        &self.code
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Parse preprocessed compilation units directly from their token streams,
+    /// without re-lexing or re-preprocessing.
+    pub fn parse_preprocessed_units(
+        units: &[crate::syntax::PreprocessedUnit],
+        first_modules: bool,
+    ) -> Result<Vec<Self>, AnalyzerError> {
+        source_tree::parse_preprocessed_units(units, first_modules)?
+            .into_iter()
+            .zip(units)
+            .map(|((tree, names), unit)| Self::index(tree, names, "", &unit.path))
+            .collect()
+    }
+
     /// Implicit-net permissions for the module declarations retained by the
     /// parser. Absence of an entry means the default wire rule applies.
     pub fn implicit_net_permissions(&self) -> Result<Vec<(String, bool)>, AnalyzerError> {

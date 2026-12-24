@@ -57,11 +57,12 @@ impl EmittedNames {
 }
 
 pub(super) fn component_names(
-    sources: &[(&str, &std::path::Path)],
+    sources: crate::parser::SvInput<'_>,
     names: EmittedNames,
     first_modules: bool,
 ) -> Result<fxhash::FxHashSet<String>, ParserError> {
-    let mut used = celox_frontend_sv::component_names(sources, first_modules)
+    let mut used = sources
+        .component_names(first_modules)
         .map_err(|error| crate::parser::sv_analysis_error(error, sources))?;
     for symbol in veryl_analyzer::symbol_table::get_all() {
         used.insert(symbol.token.text.to_string());
@@ -983,7 +984,7 @@ pub(crate) fn attach_sv_interface_behavior(
 pub(super) fn sv_declaration_contracts(
     ir: &veryl_analyzer::ir::Ir,
     context: &mut veryl_analyzer::Context,
-    sources: &[(&str, &std::path::Path)],
+    sources: crate::parser::SvInput<'_>,
     requests: &[celox_frontend_sv::SvModuleRequest],
     names: EmittedNames,
     first_modules: bool,
@@ -994,9 +995,11 @@ pub(super) fn sv_declaration_contracts(
         symbol_table,
     };
     let mut source = String::new();
-    let referenced = celox_frontend_sv::component_references(sources, first_modules)
+    let referenced = sources
+        .component_references(first_modules)
         .map_err(|error| crate::parser::sv_analysis_error(error, sources))?;
-    let authored = celox_frontend_sv::module_interfaces(sources, first_modules)
+    let authored = sources
+        .module_interfaces(first_modules)
         .map_err(|error| crate::parser::sv_analysis_error(error, sources))?;
     let mut needed_interfaces = referenced.clone();
     needed_interfaces.extend(requests.iter().flat_map(|request| {
@@ -1377,7 +1380,7 @@ fn sv_parameters(
 
 pub(crate) fn specialize_sv_instances(
     ir: &mut veryl_analyzer::ir::Ir,
-    sources: &[(&str, &std::path::Path)],
+    sources: crate::parser::SvInput<'_>,
     context: &mut veryl_analyzer::Context,
     used_names: &mut fxhash::FxHashSet<String>,
     names: EmittedNames,
@@ -1385,7 +1388,8 @@ pub(crate) fn specialize_sv_instances(
 ) -> Result<Vec<celox_frontend_sv::SvModuleRequest>, ParserError> {
     use veryl_analyzer::{ir::*, symbol::SymbolKind, symbol_table};
     use veryl_parser::resource_table;
-    let interfaces = celox_frontend_sv::module_interfaces(sources, first_modules)
+    let interfaces = sources
+        .module_interfaces(first_modules)
         .map_err(|error| crate::parser::sv_analysis_error(error, sources))?;
     used_names.extend(
         ir.components
@@ -1991,7 +1995,12 @@ mod tests {
         let mut sibling = child.clone();
         sibling.name = resource_table::insert_str("__sv_logic_bus_0");
         module.declarations.push(Declaration::Inst(sibling));
-        let mut names = component_names(&sources, EmittedNames::new(&metadata), false).unwrap();
+        let mut names = component_names(
+            crate::parser::SvInput::Raw(&sources),
+            EmittedNames::new(&metadata),
+            false,
+        )
+        .unwrap();
         let generated =
             attach_sv_interface_behavior(&mut ir, &signatures, &mut context, &mut names).unwrap();
         assert_eq!(generated.len(), 1);

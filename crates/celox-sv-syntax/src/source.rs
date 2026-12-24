@@ -145,6 +145,9 @@ impl SourceMap {
         }
     }
 
+    pub fn files(&self) -> &[SourceFile] {
+        &self.files
+    }
     pub fn file(&self, id: FileId) -> &SourceFile {
         &self.files[id.0]
     }

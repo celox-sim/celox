@@ -28,10 +28,12 @@ pub(super) fn analyze_sources_with_requests(
     parsed: Option<Vec<sv::ParsedSource>>,
     analysis_options: sv::AnalysisOptions,
 ) -> Result<(HashMap<String, AnalyzedSvModule>, HashMap<String, String>), sv::AnalyzerError> {
+    let base_parsed = match parsed {
+        Some(parsed) => parsed,
+        None => sv::ParsedSource::parse_units(sources, analysis_options.first_duplicate_module)?,
+    };
     if !declarations.is_empty() {
-        for parsed in
-            sv::ParsedSource::parse_units(sources, analysis_options.first_duplicate_module)?
-        {
+        for parsed in &base_parsed {
             if let Some(name) = parsed
                 .module_names()
                 .iter()
@@ -54,8 +56,9 @@ pub(super) fn analyze_sources_with_requests(
             .collect::<Vec<_>>()
     });
     let time_declarations = if declarations.iter().any(|(code, _)| !code.is_empty()) {
-        sv::generated_time_declarations_with_options(
-            sources,
+        let base_refs: Vec<&sv::ParsedSource> = base_parsed.iter().collect();
+        sv::generated_time_declarations_from_parsed(
+            &base_refs,
             selected_roots.as_deref(),
             analysis_options.clone(),
         )?
@@ -66,13 +69,10 @@ pub(super) fn analyze_sources_with_requests(
         .iter()
         .map(|(code, path)| (format!("{time_declarations}{code}"), *path))
         .collect::<Vec<_>>();
-    let mut joint_sources = sources.to_vec();
-    joint_sources.extend(
-        declarations
-            .iter()
-            .map(|(code, path)| (code.as_str(), *path)),
-    );
-    let sources = joint_sources.as_slice();
+    let declaration_refs: Vec<(&str, &Path)> = declarations
+        .iter()
+        .map(|(code, path)| (code.as_str(), *path))
+        .collect();
     let bindings = requests
         .iter()
         .map(|request| {
@@ -97,28 +97,27 @@ pub(super) fn analyze_sources_with_requests(
     } else {
         None
     };
-    let parsed = match parsed {
-        Some(parsed) => {
-            debug_assert!(declarations.is_empty() && parsed.len() == sources.len());
-            parsed
-        }
-        None => sv::ParsedSource::parse_units(sources, analysis_options.first_duplicate_module)?,
-    };
-    let sources: Vec<_> = parsed
+    let mut parsed = base_parsed;
+    if !declaration_refs.is_empty() {
+        parsed.extend(sv::ParsedSource::parse_units(
+            &declaration_refs,
+            analysis_options.first_duplicate_module,
+        )?);
+    }
+    let sources: Vec<std::sync::Arc<sv::ParsedSource>> = parsed
         .into_iter()
-        .zip(sources)
-        .map(|(mut parsed, (code, path))| {
+        .map(|mut parsed| {
             if let Some(plan) = &analysis_options.configuration
                 && !generated_root
                     .is_some_and(|root| parsed.module_names().iter().any(|name| name == root))
             {
                 parsed.bind_configuration(plan)?;
             }
-            Ok((std::sync::Arc::new(parsed), *code, *path))
+            Ok(std::sync::Arc::new(parsed))
         })
         .collect::<Result<_, sv::AnalyzerError>>()?;
     step("parse");
-    let parsed: Vec<&sv::ParsedSource> = sources.iter().map(|(source, ..)| &**source).collect();
+    let parsed: Vec<&sv::ParsedSource> = sources.iter().map(|source| &**source).collect();
     let (mut elaboration, mut interface_member_paths) =
         sv::ParsedSource::plan_interfaces_with_member_paths(&parsed, &bindings)?;
     if let Some(plan) = &analysis_options.configuration {
@@ -133,7 +132,7 @@ pub(super) fn analyze_sources_with_requests(
     let root_names = elaboration.root_names.clone();
     let mut modules = HashMap::default();
     let mut interfaces = sv::ModuleInterfaces::default();
-    for (source, _, _) in &sources {
+    for source in &sources {
         interfaces.extend(source.module_interfaces().clone());
     }
     for (name, id) in &foreign.roots {
@@ -167,13 +166,9 @@ pub(super) fn analyze_sources_with_requests(
     // The interfaces that virtual interface types name, before their
     // instances are known (see `virtual_interfaces`).
     let analysis_options = if analysis_options.virtual_interfaces.is_none() {
-        let texts = sources
-            .iter()
-            .map(|(_, code, path)| (*code, *path))
-            .collect::<Vec<_>>();
         sv::AnalysisOptions {
             virtual_interfaces: sv::VirtualInterfaces::declarations_of(
-                &texts,
+                &[],
                 &parsed,
                 &analysis_options,
             )?,
@@ -219,7 +214,7 @@ pub(super) fn analyze_sources_with_requests(
         return Err(error.clone());
     }
     let packages = std::sync::Arc::new(packages);
-    for (source, _, _) in &sources {
+    for source in &sources {
         let permissions = source.implicit_net_permissions()?;
         let mut implicit_net_permissions = HashMap::default();
         for (name, allowed) in permissions {

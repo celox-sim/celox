@@ -321,6 +321,53 @@ pub(crate) fn parse_source_with_first_modules(
     Ok((one_unit(declarations, path)?, names))
 }
 
+pub(crate) fn parse_preprocessed_units(
+    units: &[crate::syntax::PreprocessedUnit],
+    first_modules: bool,
+) -> Result<Vec<(SourceTree, Vec<String>)>, AnalyzerError> {
+    let mut declared = fxhash::FxHashSet::default();
+    let (parsed_units, duplicates): (Vec<_>, Vec<_>) = units
+        .iter()
+        .map(|unit| {
+            let (tokens, names) = if first_modules {
+                let (dropped, mut names) = later_module_declarations(
+                    celox_sv_syntax::TokenSlice::new(&unit.tokens),
+                    &mut declared,
+                );
+                names.sort();
+                names.dedup();
+                let retained = if dropped.is_empty() {
+                    unit.tokens.clone()
+                } else {
+                    let mut retained = Vec::with_capacity(unit.tokens.len());
+                    let mut kept = 0;
+                    for range in dropped {
+                        retained.extend_from_slice(&unit.tokens[kept..range.start]);
+                        kept = range.end;
+                    }
+                    retained.extend_from_slice(&unit.tokens[kept..]);
+                    retained
+                };
+                (retained, names)
+            } else {
+                (unit.tokens.clone(), Vec::new())
+            };
+            let declarations =
+                celox_sv_syntax::Declarations::from_tokens(unit.sources.clone(), tokens)
+                    .map_err(parse_error)?;
+            Ok((declarations, names))
+        })
+        .collect::<Result<Vec<_>, AnalyzerError>>()?
+        .into_iter()
+        .unzip();
+    binds::apply(parsed_units)?
+        .into_iter()
+        .zip(duplicates)
+        .zip(units)
+        .map(|((unit, names), source)| Ok((source_tree(unit, &source.path)?, names)))
+        .collect()
+}
+
 pub(crate) fn parse_units(
     sources: &[(&str, &Path)],
     first_modules: bool,

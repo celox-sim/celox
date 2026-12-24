@@ -315,31 +315,55 @@ fn run_sv(arguments: RunConfig) -> Result<(), String> {
             clap::Error::raw(clap::error::ErrorKind::ArgumentConflict, message).exit()
         });
     arguments.execution.report_jit(force_signals, hotspot);
-    let mut sources = arguments.design.sv_sources()?;
-    let native = celox::DpiSources::prepare(
-        &mut sources,
-        &arguments.dpi_sources,
-        &arguments.design.include_dirs,
-        &arguments.design.dpi_libraries,
-    )
-    .map_err(|error| error.to_string())?;
-    let source_refs = sources
-        .iter()
-        .map(|(text, path)| (text.as_str(), path.as_path()))
-        .collect();
-    let builder = celox::Simulation::from_sv_sources(source_refs, &arguments.design.top)
-        .tops(arguments.design.tops.clone())
-        .diagnostics_from_env()
-        .four_state(arguments.design.four_state.unwrap_or(false))
-        .direct_jit(hotspot && arguments.execution.direct_jit())
-        .threads(arguments.execution.threads as usize)
-        .opt_level(arguments.opt_level)
-        .diagnostic_policy(arguments.design.diagnostics.clone())
-        .legacy_empty_reductions(arguments.design.legacy_empty_reductions)
-        .sv_timescale(arguments.design.timescale)
-        .signal_access(arguments.design.signal_access.clone())
-        .plusargs(arguments.plusargs.iter().cloned())
-        .defer_initialization(arguments.save_state.restore_checkpoint.is_some());
+    let has_dpi = !arguments.dpi_sources.is_empty() || !arguments.design.dpi_libraries.is_empty();
+    let mut raw_sources = Vec::new();
+    let native = if has_dpi {
+        raw_sources = arguments.design.sv_sources()?;
+        Some(
+            celox::DpiSources::prepare(
+                &mut raw_sources,
+                &arguments.dpi_sources,
+                &arguments.design.include_dirs,
+                &arguments.design.dpi_libraries,
+            )
+            .map_err(|error| error.to_string())?,
+        )
+    } else {
+        None
+    };
+    let builder = if has_dpi {
+        let source_refs = raw_sources
+            .iter()
+            .map(|(text, path)| (text.as_str(), path.as_path()))
+            .collect();
+        celox::Simulation::from_sv_sources(source_refs, &arguments.design.top)
+    } else {
+        match arguments.design.sv_design_sources()? {
+            project::SvDesignSources::Raw(sources) => {
+                raw_sources = sources;
+                let source_refs = raw_sources
+                    .iter()
+                    .map(|(text, path)| (text.as_str(), path.as_path()))
+                    .collect();
+                celox::Simulation::from_sv_sources(source_refs, &arguments.design.top)
+            }
+            project::SvDesignSources::Preprocessed(preprocessed) => {
+                celox::Simulation::from_preprocessed_sv(preprocessed, &arguments.design.top)
+            }
+        }
+    }
+    .tops(arguments.design.tops.clone())
+    .diagnostics_from_env()
+    .four_state(arguments.design.four_state.unwrap_or(false))
+    .direct_jit(hotspot && arguments.execution.direct_jit())
+    .threads(arguments.execution.threads as usize)
+    .opt_level(arguments.opt_level)
+    .diagnostic_policy(arguments.design.diagnostics.clone())
+    .legacy_empty_reductions(arguments.design.legacy_empty_reductions)
+    .sv_timescale(arguments.design.timescale)
+    .signal_access(arguments.design.signal_access.clone())
+    .plusargs(arguments.plusargs.iter().cloned())
+    .defer_initialization(arguments.save_state.restore_checkpoint.is_some());
     let builder = match arguments.execution.compile_threads {
         Some(threads) => builder.compile_threads(threads as usize),
         None => builder,
@@ -350,9 +374,13 @@ fn run_sv(arguments: RunConfig) -> Result<(), String> {
     } else {
         builder
     };
-    // SAFETY: the user supplies trusted C implementations of the
-    // prepared design's imports.
-    let builder = unsafe { builder.dpi_sources(&native) }.map_err(|error| error.to_string())?;
+    let builder = if let Some(native) = &native {
+        // SAFETY: the user supplies trusted C implementations of the
+        // prepared design's imports.
+        unsafe { builder.dpi_sources(native) }.map_err(|error| error.to_string())?
+    } else {
+        builder
+    };
     let builder =
         arguments
             .execution
@@ -1384,21 +1412,28 @@ fn configure_sv<'a, T>(
 
 fn compile_native_design(design: &Design) -> Result<NativeProgramImage, String> {
     if design.is_sv() {
-        let sources = design.sv_sources()?;
-        let refs: Vec<_> = sources
-            .iter()
-            .map(|(text, path)| (text.as_str(), path.as_path()))
-            .collect();
+        let raw_sources;
+        let builder = match design.sv_design_sources()? {
+            project::SvDesignSources::Raw(sources) => {
+                raw_sources = sources;
+                let refs: Vec<_> = raw_sources
+                    .iter()
+                    .map(|(text, path)| (text.as_str(), path.as_path()))
+                    .collect();
+                celox::Simulation::from_sv_sources(refs, &design.top)
+            }
+            project::SvDesignSources::Preprocessed(preprocessed) => {
+                celox::Simulation::from_preprocessed_sv(preprocessed, &design.top)
+            }
+        }
+        .tops(design.tops.clone());
         // VPI advances time and dispatches callbacks even for a process-free
         // DUT. Compile its process-capable image directly, rather than first
         // compiling an untimed image and repeating analysis and optimization
         // when that builder discovers a process.
-        let simulation = configure_sv(
-            design,
-            celox::Simulation::from_sv_sources(refs, &design.top).tops(design.tops.clone()),
-        )
-        .compile_native()
-        .map_err(|error| format!("compilation failed:\n{error}"))?;
+        let simulation = configure_sv(design, builder)
+            .compile_native()
+            .map_err(|error| format!("compilation failed:\n{error}"))?;
         report_warnings(simulation.warnings())?;
         let image = simulation.into_program_image();
         return Ok(image);

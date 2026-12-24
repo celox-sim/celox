@@ -761,6 +761,17 @@ impl Simulation {
             .into_sv_sources(sources)
     }
 
+    /// Build a timed simulation from already-preprocessed SystemVerilog
+    /// compilation units ([`crate::preprocess_sv_sources`]) without
+    /// re-preprocessing.
+    pub fn from_preprocessed_sv<'a>(
+        preprocessed: crate::PreprocessedSv,
+        top: &'a str,
+    ) -> crate::SimulatorBuilder<'a, Simulation> {
+        crate::SimulatorBuilder::<Simulation>::from_sources(Vec::new(), top)
+            .into_preprocessed_sv(preprocessed)
+    }
+
     /// Build a timed simulation from a mixed Veryl/SystemVerilog hierarchy
     /// with a top in either language.
     pub fn from_mixed_sources<'a>(
@@ -770,6 +781,18 @@ impl Simulation {
     ) -> crate::SimulatorBuilder<'a, Simulation> {
         crate::SimulatorBuilder::<Simulation>::from_sources(sources, top)
             .with_sv_sources(sv_sources)
+    }
+
+    /// Build a timed mixed Veryl/SystemVerilog simulation using
+    /// already-preprocessed SystemVerilog compilation units without
+    /// re-preprocessing.
+    pub fn from_mixed_preprocessed<'a>(
+        sources: Vec<(&'a str, &'a std::path::Path)>,
+        sv_sources: crate::PreprocessedSv,
+        top: &'a str,
+    ) -> crate::SimulatorBuilder<'a, Simulation> {
+        crate::SimulatorBuilder::<Simulation>::from_sources(sources, top)
+            .with_preprocessed_sv(sv_sources)
     }
 
     /// Low-level adapter hook for a timed simulation from an external artifact.
@@ -2211,15 +2234,25 @@ mod slots_within_tests {
             assert_eq!(sim.get(q), num_bigint::BigUint::from(0xa5u8));
         }
 
-        check_veryl_top(
-            super::Simulation::from_mixed_sources(
-                vec![(veryl_top, Path::new("top.veryl"))],
-                vec![(sv_child, Path::new("child.sv"))],
-                "Top",
-            )
-            .build_interpreter()
-            .unwrap(),
-        );
+        let interp = super::Simulation::from_mixed_sources(
+            vec![(veryl_top, Path::new("top.veryl"))],
+            vec![(sv_child, Path::new("child.sv"))],
+            "Top",
+        )
+        .build_interpreter()
+        .unwrap();
+        assert!(interp.simulator.backend_ref().is_direct());
+        check_veryl_top(interp);
+        let tiered = super::Simulation::from_mixed_sources(
+            vec![(veryl_top, Path::new("top.veryl"))],
+            vec![(sv_child, Path::new("child.sv"))],
+            "Top",
+        )
+        .build_tiered()
+        .unwrap();
+        #[cfg(hotspot_jit)]
+        assert!(tiered.simulator.backend_ref().is_direct());
+        check_veryl_top(tiered);
         #[cfg(any(
             all(target_arch = "x86_64", not(feature = "arm64-codegen")),
             all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
@@ -2257,15 +2290,25 @@ mod slots_within_tests {
             assert_eq!(sim.get(y), num_bigint::BigUint::from(42u8));
         }
 
-        check_sv_top(
-            super::Simulation::from_mixed_sources(
-                vec![(veryl_child, Path::new("child.veryl"))],
-                vec![(sv_top, Path::new("top.sv"))],
-                "SvTop",
-            )
-            .build_interpreter()
-            .unwrap(),
-        );
+        let interp = super::Simulation::from_mixed_sources(
+            vec![(veryl_child, Path::new("child.veryl"))],
+            vec![(sv_top, Path::new("top.sv"))],
+            "SvTop",
+        )
+        .build_interpreter()
+        .unwrap();
+        assert!(interp.simulator.backend_ref().is_direct());
+        check_sv_top(interp);
+        let tiered = super::Simulation::from_mixed_sources(
+            vec![(veryl_child, Path::new("child.veryl"))],
+            vec![(sv_top, Path::new("top.sv"))],
+            "SvTop",
+        )
+        .build_tiered()
+        .unwrap();
+        #[cfg(hotspot_jit)]
+        assert!(tiered.simulator.backend_ref().is_direct());
+        check_sv_top(tiered);
         #[cfg(any(
             all(target_arch = "x86_64", not(feature = "arm64-codegen")),
             all(target_arch = "aarch64", not(feature = "x86_64-codegen"))

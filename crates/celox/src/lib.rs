@@ -72,8 +72,38 @@ pub use celox_frontend_sdk::FrontendArtifact;
 /// Warnings of the SystemVerilog frontend, in [`CompilationWarning::SystemVerilog`].
 pub use celox_frontend_sv::{
     FrontendWarning as SvFrontendWarning, FrontendWarningKind as SvFrontendWarningKind,
+    PreprocessedSv, PreprocessedSvFile, SvPreprocessOptions, SvSourceEncoding,
     WarningLocation as SvWarningLocation,
 };
+
+/// Preprocess SystemVerilog sources into reusable token-bearing compilation
+/// units without rendering back to text. Pass the result directly to
+/// [`Simulator::from_preprocessed_sv`], [`Simulator::from_mixed_preprocessed`],
+/// [`Simulation::from_preprocessed_sv`], or [`Simulation::from_mixed_preprocessed`]
+/// to avoid a second preprocessing or lexing pass.
+pub fn preprocess_sv_sources(
+    sources: &[(&str, &std::path::Path)],
+    options: &SvPreprocessOptions,
+) -> Result<PreprocessedSv, SimulatorError> {
+    celox_frontend_sv::preprocess_sv_sources(sources, options).map_err(|error| {
+        SimulatorError::from(parser::sv_analysis_error(
+            error,
+            parser::SvInput::Raw(sources),
+        ))
+    })
+}
+
+/// Report whether `code` contains any SystemVerilog preprocessor directive or
+/// macro invocation token outside comments, string literals, and escaped
+/// identifiers.
+pub fn sv_has_directives(code: &str, path: &std::path::Path) -> Result<bool, SimulatorError> {
+    celox_frontend_sv::sv_has_directives(code, path).map_err(|error| {
+        SimulatorError::from(parser::sv_analysis_error(
+            error,
+            parser::SvInput::Raw(&[(code, path)]),
+        ))
+    })
+}
 pub use celox_frontend_veryl::{FrontendDiagnostic, LoweringPhase, ParserError};
 /// The functional coverage of covergroups (IEEE 1800-2023 clause 19), as
 /// [`Simulator::coverage`] and [`Simulation::coverage`] report it.

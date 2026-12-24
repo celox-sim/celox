@@ -179,7 +179,7 @@ pub(in crate::simulator) fn elaborate_parameterized_module(
 
 pub(super) fn analyze(
     sources: &[(&str, &Path)],
-    sv_sources: Option<&[(&str, &Path)]>,
+    sv_sources: Option<parser::SvInput<'_>>,
     external_frontend: Option<&celox_frontend_core::symbolic::artifact::ExternalHierarchy>,
     top: &str,
     ignored_loops: &[(
@@ -296,12 +296,22 @@ pub(super) fn analyze(
         let references = super::super::mixed::referenced_sv_components(
             authored_parsers.iter().map(|parser| &parser.veryl),
         );
-        let contracts = celox_frontend_sv::interface_signatures_for_with_options(
-            sv_sources,
-            Some(&references),
-            &mut sv_probe_warnings,
-            diagnostic_policy.sv_options(sv_timescale, legacy_empty_reductions),
-        )
+        let contracts = match sv_sources {
+            parser::SvInput::Raw(raw) => celox_frontend_sv::interface_signatures_for_with_options(
+                raw,
+                Some(&references),
+                &mut sv_probe_warnings,
+                diagnostic_policy.sv_options(sv_timescale, legacy_empty_reductions),
+            ),
+            parser::SvInput::Preprocessed(preprocessed, _) => {
+                celox_frontend_sv::interface_signatures_preprocessed(
+                    preprocessed,
+                    Some(&references),
+                    &mut sv_probe_warnings,
+                    diagnostic_policy.sv_options(sv_timescale, legacy_empty_reductions),
+                )
+            }
+        }
         .map_err(|error| match error {
             celox_frontend_sv::FrontendError::Analyzer(error) => {
                 parser::sv_analysis_error(error, sv_sources)
@@ -444,7 +454,10 @@ pub(super) fn analyze(
     build_config.parallel_lanes = optimize_options.parallel_lanes();
     // Retain inferred state for all policies. The common diagnostic pass
     // decides whether a retained value is allowed, warned about, or rejected.
-    if interpretation != Interpretation::Disabled {
+    if interpretation != Interpretation::Disabled
+        && sv_sources.is_none()
+        && external_frontend.is_none()
+    {
         let mut instances = Vec::new();
         let result = if errors.iter().any(AnalyzerError::is_error) {
             let (fatal, warnings) = errors.into_iter().partition(AnalyzerError::is_error);
@@ -534,7 +547,21 @@ pub(super) fn analyze(
             component_libraries,
             component_file_base,
         )
+        .map(|(sir, diagnostics)| (Lowered::Scheduled(sir), diagnostics))
     } else if let Some(sv_sources) = sv_sources {
+        if interpretation != Interpretation::Disabled && errors.iter().any(AnalyzerError::is_error)
+        {
+            let (fatal, warnings) = errors.into_iter().partition(AnalyzerError::is_error);
+            errors = warnings;
+            return (
+                Err(SimulatorError::new(crate::SimulatorErrorKind::Analyzer(
+                    fatal,
+                ))),
+                errors,
+                frontend_diagnostics,
+                sv_compilation_warnings(sv_probe_warnings),
+            );
+        }
         (|| {
             let names = super::super::mixed::EmittedNames::new(&metadata);
             // The checks before the SystemVerilog analysis see the modules it
@@ -551,15 +578,24 @@ pub(super) fn analyze(
                 &mut context,
                 &mut used_names,
             )?;
-            let mut joint_sources = sv_sources.to_vec();
+            let mut joint_sources = match sv_sources {
+                parser::SvInput::Raw(raw) => raw.to_vec(),
+                parser::SvInput::Preprocessed(_, extra) => extra.to_vec(),
+            };
             joint_sources.extend(
                 behavior_sources
                     .iter()
                     .map(|source| (source.as_str(), Path::new("<sv-interface-behavior>"))),
             );
+            let joint_input = match sv_sources {
+                parser::SvInput::Raw(_) => parser::SvInput::Raw(&joint_sources),
+                parser::SvInput::Preprocessed(preprocessed, _) => {
+                    parser::SvInput::Preprocessed(preprocessed, &joint_sources)
+                }
+            };
             let requests = super::super::mixed::specialize_sv_instances(
                 &mut ir,
-                &joint_sources,
+                joint_input,
                 &mut context,
                 &mut used_names,
                 names,
@@ -568,7 +604,7 @@ pub(super) fn analyze(
             let declarations = super::super::mixed::sv_declaration_contracts(
                 &ir,
                 &mut context,
-                &joint_sources,
+                joint_input,
                 &requests,
                 names,
                 first_modules,
@@ -578,7 +614,7 @@ pub(super) fn analyze(
                 &mut ir,
                 &mut context,
                 &loop_provenance,
-                &joint_sources,
+                joint_input,
                 &[(
                     declarations.as_str(),
                     Path::new("<veryl-declaration-contracts>"),
@@ -604,6 +640,7 @@ pub(super) fn analyze(
                 component_libraries,
                 component_file_base,
                 &mut sv_warnings,
+                interpretation,
             )
         })()
     } else {
@@ -625,11 +662,12 @@ pub(super) fn analyze(
             component_file_base,
             tier.map(|compiler| compiler.bindings()),
         )
+        .map(|(sir, diagnostics)| (Lowered::Scheduled(sir), diagnostics))
     };
     let sir = sir
-        .map(|(sir, mut elaborated_diagnostics)| {
+        .map(|(lowered, mut elaborated_diagnostics)| {
             frontend_diagnostics.append(&mut elaborated_diagnostics);
-            Lowered::Scheduled(sir)
+            lowered
         })
         .map_err(SimulatorError::from);
     let elaboration_warnings = {

@@ -8,6 +8,173 @@ use std::path::Path;
 use crate::AnalyzerError;
 pub use celox_sv_syntax::{PreprocessWarningKind, SourceEncoding};
 
+/// A source file or included header observed during preprocessing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObservedFile {
+    pub path: std::path::PathBuf,
+    pub text: std::sync::Arc<str>,
+}
+
+/// One preprocessed SystemVerilog compilation unit, retaining its token stream
+/// and original source map so downstream parsers avoid re-lexing or
+/// re-preprocessing expanded text.
+#[derive(Debug, Clone)]
+pub struct PreprocessedUnit {
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) sources: celox_sv_syntax::SourceMap,
+    pub(crate) tokens: Vec<celox_sv_syntax::Token>,
+}
+
+impl PreprocessedUnit {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn text(&self) -> String {
+        celox_sv_syntax::Preprocessed::render_tokens(&self.tokens)
+    }
+
+    pub fn files(&self) -> &[celox_sv_syntax::SourceFile] {
+        self.sources.files()
+    }
+}
+
+/// Preprocessed compilation units together with all observed source and header
+/// files and any preprocessor warnings.
+#[derive(Debug, Clone)]
+pub struct PreprocessedSources {
+    pub units: Vec<PreprocessedUnit>,
+    pub observed_files: Vec<ObservedFile>,
+    pub warnings: Vec<SourceWarning>,
+}
+
+impl PreprocessedSources {
+    pub fn text(&self) -> String {
+        let mut rendered = String::new();
+        for unit in &self.units {
+            if self.units.len() > 1 {
+                rendered.push_str(&format!("\n`line 1 {:?} 0\n", unit.path.to_string_lossy()));
+            }
+            rendered.push_str(&unit.text());
+            if !rendered.ends_with('\n') {
+                rendered.push('\n');
+            }
+        }
+        rendered
+    }
+}
+
+fn push_observed_files(
+    sources: &celox_sv_syntax::SourceMap,
+    skip_prefix: usize,
+    seen: &mut fxhash::FxHashSet<(std::path::PathBuf, std::sync::Arc<str>)>,
+    out: &mut Vec<ObservedFile>,
+) {
+    for file in &sources.files()[skip_prefix..] {
+        if seen.insert((file.path.clone(), file.text.clone())) {
+            out.push(ObservedFile {
+                path: file.path.clone(),
+                text: file.text.clone(),
+            });
+        }
+    }
+}
+
+fn append_unit_tokens(all: &mut Vec<celox_sv_syntax::Token>, next: Vec<celox_sv_syntax::Token>) {
+    if !all.is_empty()
+        && !next.is_empty()
+        && all
+            .last()
+            .is_some_and(|token| token.kind != celox_sv_syntax::TokenKind::Newline)
+    {
+        let origin = all.last().expect("non-empty token stream").origin;
+        all.push(celox_sv_syntax::Token::newline(origin));
+    }
+    all.extend(next);
+}
+
+/// Expand ordered SystemVerilog sources into token-bearing compilation units
+/// without rendering them back to text.
+///
+/// When `single_unit` is true, all sources share one compilation unit (IEEE
+/// 1800-2023 3.12.1) and macro state persists across files. When false, each
+/// source is preprocessed in its own compilation unit seeded with `macros`.
+pub fn preprocess_units(
+    sources: &[(&str, &Path)],
+    macros: &[(String, Option<String>)],
+    includes: &[&Path],
+    source_encoding: SourceEncoding,
+    single_unit: bool,
+) -> Result<PreprocessedSources, AnalyzerError> {
+    let mut observed_files = Vec::new();
+    let mut seen = fxhash::FxHashSet::default();
+    let mut warnings = Vec::new();
+    if sources.is_empty() {
+        return Ok(PreprocessedSources {
+            units: Vec::new(),
+            observed_files,
+            warnings,
+        });
+    }
+    if single_unit {
+        let mut unit = preprocessor(macros, includes, source_encoding)?;
+        let cmd_files = unit.sources.files().len();
+        let mut tokens = Vec::new();
+        for (code, path) in sources {
+            let (file_tokens, diagnostics) = unit
+                .preprocess_tokens(code, path)
+                .map_err(|error| AnalyzerError::Parse(error.to_string()))?;
+            append_unit_tokens(&mut tokens, file_tokens);
+            warnings.extend(source_warnings(&unit, &diagnostics));
+        }
+        push_observed_files(&unit.sources, cmd_files, &mut seen, &mut observed_files);
+        let first_path = sources[0].1.to_path_buf();
+        return Ok(PreprocessedSources {
+            units: vec![PreprocessedUnit {
+                path: first_path,
+                sources: unit.sources,
+                tokens,
+            }],
+            observed_files,
+            warnings,
+        });
+    }
+    let mut units = Vec::with_capacity(sources.len());
+    for (code, path) in sources {
+        let mut unit = preprocessor(macros, includes, source_encoding)?;
+        let cmd_files = unit.sources.files().len();
+        let (tokens, diagnostics) = unit
+            .preprocess_tokens(code, path)
+            .map_err(|error| AnalyzerError::Parse(error.to_string()))?;
+        warnings.extend(source_warnings(&unit, &diagnostics));
+        push_observed_files(&unit.sources, cmd_files, &mut seen, &mut observed_files);
+        units.push(PreprocessedUnit {
+            path: (*path).to_path_buf(),
+            sources: unit.sources,
+            tokens,
+        });
+    }
+    Ok(PreprocessedSources {
+        units,
+        observed_files,
+        warnings,
+    })
+}
+
+/// Report whether `code` contains any SystemVerilog preprocessor directive or
+/// macro invocation token outside comments, string literals, and escaped
+/// identifiers.
+pub fn has_directives(code: &str, path: &Path) -> Result<bool, AnalyzerError> {
+    if !code.contains('`') {
+        return Ok(false);
+    }
+    let mut map = celox_sv_syntax::SourceMap::default();
+    let file = map.add(path, code);
+    let tokens = celox_sv_syntax::lex(&map, file)
+        .map_err(|error| AnalyzerError::Parse(error.to_string()))?;
+    Ok(tokens.iter().any(|token| token.text.starts_with('`')))
+}
+
 /// Source the preprocessor expanded, with the non-standard source it
 /// accepted on the way.
 #[derive(Debug, Clone)]

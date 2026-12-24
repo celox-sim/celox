@@ -957,9 +957,15 @@ impl InterpBackend {
             }
             Input::Time => reads_time = true,
         };
+        let has_callable = plan
+            .processes
+            .iter()
+            .any(|p| p.kind == celox_design::ProcessKind::Callable);
         for stmt in &plan.comb {
             stmt.accesses(&mut read, &mut |i| {
-                if matches!(stmt, Stmt::OnChange(_, _, Some(_))) {
+                if matches!(stmt, Stmt::OnChange(_, _, Some(_)))
+                    || (has_callable && matches!(stmt, Stmt::OnChange(..)))
+                {
                     // The low phase can change a latch before the next
                     // sample. The testbench must settle both phases.
                     schema.persistent_comb_state.insert(addr(i));

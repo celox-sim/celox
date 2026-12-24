@@ -713,8 +713,79 @@ pub fn parse(
     Ok((program, dynamic_for_diagnostics))
 }
 
+/// SystemVerilog input to the lowering pipeline: either raw source text or
+/// already-preprocessed token units (optionally accompanied by small generated
+/// SV wrappers such as a multi-top root or mixed-language interface behavior).
+#[derive(Clone, Copy)]
+pub(crate) enum SvInput<'a> {
+    Raw(&'a [(&'a str, &'a std::path::Path)]),
+    Preprocessed(
+        &'a celox_frontend_sv::PreprocessedSv,
+        &'a [(&'a str, &'a std::path::Path)],
+    ),
+}
+
+impl<'a> SvInput<'a> {
+    #[cfg(feature = "host-runtime")]
+    pub(crate) fn is_empty(&self) -> bool {
+        match self {
+            Self::Raw(sources) => sources.is_empty(),
+            Self::Preprocessed(preprocessed, extra) => preprocessed.is_empty() && extra.is_empty(),
+        }
+    }
+
+    pub(crate) fn component_names(
+        &self,
+        first_modules: bool,
+    ) -> Result<fxhash::FxHashSet<String>, celox_frontend_sv::AnalyzerError> {
+        match self {
+            Self::Raw(sources) => celox_frontend_sv::component_names(sources, first_modules),
+            Self::Preprocessed(preprocessed, extra) => {
+                let mut names =
+                    celox_frontend_sv::component_names_preprocessed(preprocessed, first_modules)?;
+                if !extra.is_empty() {
+                    names.extend(celox_frontend_sv::component_names(extra, first_modules)?);
+                }
+                Ok(names)
+            }
+        }
+    }
+
+    pub(crate) fn component_references(
+        &self,
+        first_modules: bool,
+    ) -> Result<fxhash::FxHashSet<String>, celox_frontend_sv::AnalyzerError> {
+        match self {
+            Self::Raw(sources) => celox_frontend_sv::component_references(sources, first_modules),
+            Self::Preprocessed(preprocessed, extra) => {
+                celox_frontend_sv::component_references_preprocessed(
+                    preprocessed,
+                    extra,
+                    first_modules,
+                )
+            }
+        }
+    }
+
+    pub(crate) fn module_interfaces(
+        &self,
+        first_modules: bool,
+    ) -> Result<celox_frontend_sv::ModuleInterfaces, celox_frontend_sv::AnalyzerError> {
+        match self {
+            Self::Raw(sources) => celox_frontend_sv::module_interfaces(sources, first_modules),
+            Self::Preprocessed(preprocessed, extra) => {
+                celox_frontend_sv::module_interfaces_preprocessed(
+                    preprocessed,
+                    extra,
+                    first_modules,
+                )
+            }
+        }
+    }
+}
+
 pub fn parse_sv(
-    sources: &[(&str, &std::path::Path)],
+    sources: SvInput<'_>,
     top: &str,
     parameter_overrides: &[(String, celox_frontend_sv::analyzer_ir::ConstExpr)],
     config: &BuildConfig,
@@ -773,11 +844,20 @@ pub fn parse_sv(
         && let Some(name) = top.strip_suffix(":config")
         && tops.len() <= 1
     {
-        let plan = celox_frontend_sv::configuration_plan(
-            sources,
-            name,
-            analysis_options.first_duplicate_module,
-        )
+        let plan = match sources {
+            SvInput::Raw(raw) => celox_frontend_sv::configuration_plan(
+                raw,
+                name,
+                analysis_options.first_duplicate_module,
+            ),
+            SvInput::Preprocessed(preprocessed, _) => {
+                celox_frontend_sv::configuration_plan_preprocessed(
+                    preprocessed,
+                    name,
+                    analysis_options.first_duplicate_module,
+                )
+            }
+        }
         .map_err(|error| sv_analysis_error(error, sources))?;
         configured = std::sync::Arc::new(plan);
         analysis_options.configuration = Some(configured.clone());
@@ -799,16 +879,37 @@ pub fn parse_sv(
             ));
         }
         let names: Vec<_> = tops.iter().map(String::as_str).collect();
-        (root_name, root_source) =
-            celox_frontend_sv::top_level_root_source(sources, &names, analysis_options.clone())
-                .map_err(|error| sv_analysis_error(error, sources))?;
+        (root_name, root_source) = match sources {
+            SvInput::Raw(raw) => {
+                celox_frontend_sv::top_level_root_source(raw, &names, analysis_options.clone())
+            }
+            SvInput::Preprocessed(preprocessed, _) => {
+                celox_frontend_sv::top_level_root_source_preprocessed(
+                    preprocessed,
+                    &names,
+                    analysis_options.clone(),
+                )
+            }
+        }
+        .map_err(|error| sv_analysis_error(error, sources))?;
         analysis_options.generated_root = true;
-        joint_sources = sources.to_vec();
-        joint_sources.push((
+        let root_entry = (
             root_source.as_str(),
             std::path::Path::new("<top-level modules>"),
-        ));
-        (joint_sources.as_slice(), root_name.as_str())
+        );
+        let sv_input = match sources {
+            SvInput::Raw(raw) => {
+                joint_sources = raw.to_vec();
+                joint_sources.push(root_entry);
+                SvInput::Raw(joint_sources.as_slice())
+            }
+            SvInput::Preprocessed(preprocessed, extra) => {
+                joint_sources = extra.to_vec();
+                joint_sources.push(root_entry);
+                SvInput::Preprocessed(preprocessed, joint_sources.as_slice())
+            }
+        };
+        (sv_input, root_name.as_str())
     } else if let [top] = tops {
         (sources, top.as_str())
     } else {
@@ -840,23 +941,45 @@ pub fn parse_sv(
         schedule_options
     };
     let frontend_start = diagnostics.phase_timing.then(crate::timing::now);
-    let scheduled = celox_frontend_sv::elaborate_sources_with_tiering(
-        sources,
-        top,
-        parameter_overrides,
-        ignored_loops,
-        true_loops,
-        four_state,
-        schedule_options,
-        &frontend_trace_options,
-        trace.is_some().then_some(&mut frontend_trace),
-        config.allow_inferred_latches,
-        warnings,
-        analysis_options,
-        force_signals,
-        execution,
-        tier,
-    )
+    let scheduled = match sources {
+        SvInput::Raw(raw) => celox_frontend_sv::elaborate_sources_with_tiering(
+            raw,
+            top,
+            parameter_overrides,
+            ignored_loops,
+            true_loops,
+            four_state,
+            schedule_options,
+            &frontend_trace_options,
+            trace.is_some().then_some(&mut frontend_trace),
+            config.allow_inferred_latches,
+            warnings,
+            analysis_options,
+            force_signals,
+            execution,
+            tier,
+        ),
+        SvInput::Preprocessed(preprocessed, extra) => {
+            celox_frontend_sv::elaborate_preprocessed_with_tiering(
+                preprocessed,
+                extra,
+                top,
+                parameter_overrides,
+                ignored_loops,
+                true_loops,
+                four_state,
+                schedule_options,
+                &frontend_trace_options,
+                trace.is_some().then_some(&mut frontend_trace),
+                config.allow_inferred_latches,
+                warnings,
+                analysis_options,
+                force_signals,
+                execution,
+                tier,
+            )
+        }
+    }
     .map_err(|error| match error {
         celox_frontend_sv::FrontendError::Lowering(error) => error.into(),
         celox_frontend_sv::FrontendError::Analyzer(error) => sv_analysis_error(error, sources),
@@ -975,20 +1098,28 @@ fn parse_location_prefix(text: &str) -> Option<(&str, usize, usize)> {
     None
 }
 
-fn find_source_text(
-    path: &std::path::Path,
-    sources: &[(&str, &std::path::Path)],
-) -> Option<std::sync::Arc<str>> {
-    sources
-        .iter()
+fn find_source_text(path: &std::path::Path, sources: SvInput<'_>) -> Option<std::sync::Arc<str>> {
+    let raw = match sources {
+        SvInput::Raw(raw) => raw,
+        SvInput::Preprocessed(_, extra) => extra,
+    };
+    raw.iter()
         .find(|(_, candidate)| *candidate == path)
         .map(|(code, _)| std::sync::Arc::from(*code))
+        .or_else(|| match sources {
+            SvInput::Raw(_) => None,
+            SvInput::Preprocessed(preprocessed, _) => preprocessed
+                .observed_files()
+                .iter()
+                .find(|file| file.path == path)
+                .map(|file| file.text.clone()),
+        })
         .or_else(|| std::fs::read_to_string(path).ok().map(std::sync::Arc::from))
 }
 
 fn sv_source_location_from_span(
     span: &celox_frontend_sv::analyzer_ir::SourceSpan,
-    sources: &[(&str, &std::path::Path)],
+    sources: SvInput<'_>,
 ) -> Option<celox_frontend_veryl::SourceLocation> {
     let text = find_source_text(&span.path, sources)?;
     let start = span.start.min(text.len());
@@ -1010,7 +1141,7 @@ fn sv_source_location_from_span(
 
 fn sv_source_location_from_prefix(
     message: &str,
-    sources: &[(&str, &std::path::Path)],
+    sources: SvInput<'_>,
 ) -> Option<celox_frontend_veryl::SourceLocation> {
     let (path_str, line, col) = parse_location_prefix(message)?;
     let path = std::path::Path::new(path_str);
@@ -1047,7 +1178,7 @@ fn sv_source_location_from_prefix(
 /// support stays unsupported, and anything else is an error in the source.
 pub(crate) fn sv_analysis_error(
     error: celox_frontend_sv::AnalyzerError,
-    sources: &[(&str, &std::path::Path)],
+    sources: SvInput<'_>,
 ) -> ParserError {
     let issue = error.tracking_issue();
     let (inner, span, _) = error.into_parts();
@@ -1098,12 +1229,12 @@ pub(crate) fn sv_analysis_error(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn parse_mixed(
+pub(crate) fn parse_mixed(
     top: &StrId,
     ir: &mut veryl_analyzer::ir::Ir,
     context: &mut veryl_analyzer::Context,
     loop_provenance: &loop_provenance::LoopProvenance,
-    sv_sources: &[(&str, &std::path::Path)],
+    sv_sources: SvInput<'_>,
     foreign_declarations: &[(&str, &std::path::Path)],
     top_parameters: &[(String, u64)],
     requests: &[celox_frontend_sv::SvModuleRequest],
@@ -1133,9 +1264,10 @@ pub fn parse_mixed(
     component_libraries: Vec<celox_testbench::ComponentLibrary>,
     component_file_base: Option<std::path::PathBuf>,
     sv_warnings: &mut Vec<celox_frontend_sv::FrontendWarning>,
+    interpretation: celox_frontend_core::direct::Interpretation,
 ) -> Result<
     (
-        crate::ir::OptimizedSir,
+        celox_frontend_core::direct::Lowered<crate::ir::OptimizedSir>,
         Vec<celox_frontend_veryl::FrontendDiagnostic>,
     ),
     ParserError,
@@ -1170,10 +1302,307 @@ pub fn parse_mixed(
         celox_frontend_core::symbolic::artifact::ExternalModule,
     > = fxhash::FxHashMap::default();
     let mut requests = requests.to_vec();
-    let mut sources = sv_sources
-        .iter()
-        .map(|(source, path)| (source.to_string(), path.to_path_buf()))
-        .collect::<Vec<_>>();
+    let (preprocessed_sv, mut sources) = match sv_sources {
+        SvInput::Raw(raw) => (
+            None,
+            raw.iter()
+                .map(|(source, path)| (source.to_string(), path.to_path_buf()))
+                .collect::<Vec<_>>(),
+        ),
+        SvInput::Preprocessed(preprocessed, extra) => (
+            Some(preprocessed),
+            extra
+                .iter()
+                .map(|(source, path)| (source.to_string(), path.to_path_buf()))
+                .collect::<Vec<_>>(),
+        ),
+    };
+    let sv_options = diagnostic_policy.sv_options(sv_timescale, legacy_empty_reductions);
+
+    if interpretation != celox_frontend_core::direct::Interpretation::Disabled {
+        let mut pass_warnings = Vec::new();
+        let (sv_hierarchy, mut sv_state) = loop {
+            let mut warnings = Vec::new();
+            let borrowed_sources = sources
+                .iter()
+                .map(|(source, path)| (source.as_str(), path.as_path()))
+                .collect::<Vec<_>>();
+            let mut pending_sources = Vec::new();
+            let mut pending_requests = Vec::new();
+            let mut pending_roots = Vec::new();
+            let mut resolver =
+                |name: &str, parameters: &[(String, celox_frontend_sv::SvParameterValue)]| {
+                    let key = (name.to_string(), parameters.to_vec());
+                    if let Some(signature) = signatures.get(&key) {
+                        return Ok(signature.clone());
+                    }
+                    if signatures
+                        .keys()
+                        .filter(|(module, _)| module == name)
+                        .count()
+                        >= 64
+                    {
+                        return Err(celox_frontend_core::ParserError::illegal_context(
+                            "foreign module specialization",
+                            format!("too many specializations of `{name}`"),
+                            None,
+                        ));
+                    }
+                    let mut prepare = || -> Result<_, ParserError> {
+                        let &index = native_modules.get(name).ok_or_else(|| {
+                            ParserError::illegal_context(
+                                "foreign module specialization",
+                                format!("`{name}` is not a Veryl module"),
+                                None,
+                            )
+                        })?;
+                        let module = crate::simulator::mixed::specialize_foreign_module(
+                            &base, context, index, name, parameters, used_names,
+                        )?;
+                        let mut specialized = veryl_analyzer::ir::Ir {
+                            components: vec![veryl_analyzer::ir::Component::Module(module)],
+                        };
+                        let behavior = crate::simulator::mixed::attach_sv_interface_behavior(
+                            &mut specialized,
+                            sv_interfaces,
+                            context,
+                            used_names,
+                        )?;
+                        let mut joint_sources = borrowed_sources.clone();
+                        joint_sources.extend(behavior.iter().map(|source| {
+                            (
+                                source.as_str(),
+                                std::path::Path::new("<sv-interface-behavior>"),
+                            )
+                        }));
+                        let joint_input = match preprocessed_sv {
+                            Some(preprocessed) => {
+                                SvInput::Preprocessed(preprocessed, &joint_sources)
+                            }
+                            None => SvInput::Raw(&joint_sources),
+                        };
+                        let requests = crate::simulator::mixed::specialize_sv_instances(
+                            &mut specialized,
+                            joint_input,
+                            context,
+                            used_names,
+                            names,
+                            sv_options.first_duplicate_module,
+                        )?;
+                        let exported =
+                            celox_frontend_veryl::external_signatures(&specialized, config)?;
+                        let signature =
+                            exported.modules.values().next().cloned().ok_or_else(|| {
+                                ParserError::illegal_context(
+                                    "foreign module specialization",
+                                    format!("no concrete signature for `{name}`"),
+                                    None,
+                                )
+                            })?;
+                        pending_roots.extend(signature.unresolved_instances.iter().cloned());
+                        pending_sources.extend(behavior);
+                        pending_requests.extend(requests);
+                        specializations.extend(specialized.components);
+                        Ok(signature)
+                    };
+                    let signature = prepare().map_err(|error| {
+                        celox_frontend_core::ParserError::illegal_context(
+                            "foreign module specialization",
+                            error.to_string(),
+                            None,
+                        )
+                    })?;
+                    signatures.insert(key, signature.clone());
+                    Ok(signature)
+                };
+            let prepared = match preprocessed_sv {
+                Some(preprocessed) => {
+                    celox_frontend_sv::prepare_direct_external_hierarchy_preprocessed(
+                        preprocessed,
+                        &borrowed_sources,
+                        &external_roots,
+                        &foreign,
+                        foreign_declarations,
+                        four_state,
+                        Some(&mut resolver),
+                        sv_top_parameters,
+                        &requests,
+                        config.allow_inferred_latches,
+                        &mut warnings,
+                        sv_options.clone(),
+                    )
+                }
+                None => celox_frontend_sv::prepare_direct_external_hierarchy(
+                    &borrowed_sources,
+                    &external_roots,
+                    &foreign,
+                    foreign_declarations,
+                    four_state,
+                    Some(&mut resolver),
+                    sv_top_parameters,
+                    &requests,
+                    config.allow_inferred_latches,
+                    &mut warnings,
+                    sv_options.clone(),
+                ),
+            };
+            let prepared = match prepared {
+                Ok(prepared) => prepared,
+                Err(error) => {
+                    for warning in warnings {
+                        if !pass_warnings.contains(&warning) {
+                            pass_warnings.push(warning);
+                        }
+                    }
+                    sv_warnings.extend(pass_warnings);
+                    return Err(match error {
+                        celox_frontend_sv::FrontendError::Lowering(error) => error.into(),
+                        celox_frontend_sv::FrontendError::Analyzer(error) => sv_analysis_error(
+                            error,
+                            match preprocessed_sv {
+                                Some(preprocessed) => {
+                                    SvInput::Preprocessed(preprocessed, &borrowed_sources)
+                                }
+                                None => SvInput::Raw(&borrowed_sources),
+                            },
+                        ),
+                    });
+                }
+            };
+            pass_warnings = warnings;
+            if pending_sources.is_empty() && pending_requests.is_empty() {
+                break prepared;
+            }
+            external_roots.extend(pending_roots);
+            external_roots.extend(pending_requests.iter().map(|request| request.alias.clone()));
+            requests.extend(pending_requests);
+            sources.extend(
+                pending_sources
+                    .into_iter()
+                    .map(|source| (source, std::path::PathBuf::from("<sv-interface-behavior>"))),
+            );
+        };
+        for (index, component) in specializations.iter().enumerate() {
+            if let veryl_analyzer::ir::Component::Module(module) = component {
+                native_modules.insert(module.name.to_string(), ir.components.len() + index);
+            }
+        }
+        ir.components.append(&mut specializations);
+
+        let borrowed_sources = sources
+            .iter()
+            .map(|(source, path)| (source.as_str(), path.as_path()))
+            .collect::<Vec<_>>();
+        let direct_sv_input = match preprocessed_sv {
+            Some(preprocessed) => SvInput::Preprocessed(preprocessed, &borrowed_sources),
+            None => SvInput::Raw(&borrowed_sources),
+        };
+        let mut direct_diagnostics = Vec::new();
+        let mut active_veryl = Vec::new();
+        let direct_plan = if native_top {
+            let top_index = ir
+                .components
+                .iter()
+                .rposition(|component| matches!(component, veryl_analyzer::ir::Component::Module(module) if module.name.to_string() == top_name))
+                .ok_or_else(|| ParserError::TopNotFound {
+                    name: top_name.clone(),
+                })?;
+            let veryl_analyzer::ir::Component::Module(top_module) = &ir.components[top_index]
+            else {
+                unreachable!();
+            };
+            if top_module
+                .variables
+                .values()
+                .any(|variable| variable.r#type.is_unknown())
+            {
+                return Err(ParserError::GenericTop { name: top_name });
+            }
+            active_veryl.push(top_index);
+            let plan = lower_veryl_mixed_direct(
+                top_module,
+                ir,
+                &native_modules,
+                &sv_hierarchy,
+                direct_sv_input,
+                &mut sv_state,
+                &mut active_veryl,
+                config,
+                four_state,
+                interpretation,
+                &mut direct_diagnostics,
+            )?;
+            active_veryl.pop();
+            plan
+        } else if sv_hierarchy.contains_sv_root(&top_name) {
+            let mut foreign_lowerer =
+                |veryl_name: &str, state: &mut celox_frontend_sv::DirectExternalState| {
+                    lower_veryl_by_name_direct(
+                        veryl_name,
+                        ir,
+                        &native_modules,
+                        &sv_hierarchy,
+                        direct_sv_input,
+                        state,
+                        &mut active_veryl,
+                        config,
+                        four_state,
+                        interpretation,
+                        &mut direct_diagnostics,
+                    )
+                    .map_err(veryl_error_to_core)
+                };
+            sv_hierarchy
+                .lower_root(
+                    &top_name,
+                    interpretation,
+                    true,
+                    &mut sv_state,
+                    &mut foreign_lowerer,
+                )
+                .map_err(|error| match error {
+                    celox_frontend_sv::FrontendError::Lowering(error) => error.into(),
+                    celox_frontend_sv::FrontendError::Analyzer(error) => {
+                        sv_analysis_error(error, direct_sv_input)
+                    }
+                })?
+                .map(|child| child.plan)
+        } else {
+            return Err(ParserError::TopNotFound { name: top_name });
+        };
+
+        if let Some(plan) = direct_plan {
+            let finalized = sv_hierarchy
+                .finalize_root(
+                    plan,
+                    interpretation,
+                    (!native_top).then_some(top_name.as_str()),
+                    &mut sv_state,
+                )
+                .map_err(|error| match error {
+                    celox_frontend_sv::FrontendError::Lowering(error) => error.into(),
+                    celox_frontend_sv::FrontendError::Analyzer(error) => {
+                        sv_analysis_error(error, direct_sv_input)
+                    }
+                })?;
+            if let Some(mut plan) = finalized {
+                sv_warnings.extend(pass_warnings);
+                sv_state.drain_warnings_with_preprocessed(
+                    &borrowed_sources,
+                    preprocessed_sv,
+                    sv_warnings,
+                );
+                plan.testbench_random_seed = testbench_random_seed;
+                return Ok((
+                    celox_frontend_core::direct::Lowered::Direct(Box::new(plan)),
+                    direct_diagnostics,
+                ));
+            }
+        }
+        // Direct lowering declined a construct outside its scope; fall back
+        // to the symbolic mixed-language pipeline using the already-resolved
+        // specializations.
+    }
     // A native specialization can introduce further SV specializations and
     // interface behavior. Analyze the expanded requests until every alternating
     // language boundary has been prepared; cache native elaboration by key.
@@ -1235,15 +1664,17 @@ pub fn parse_mixed(
                             std::path::Path::new("<sv-interface-behavior>"),
                         )
                     }));
+                    let joint_input = match preprocessed_sv {
+                        Some(preprocessed) => SvInput::Preprocessed(preprocessed, &joint_sources),
+                        None => SvInput::Raw(&joint_sources),
+                    };
                     let requests = crate::simulator::mixed::specialize_sv_instances(
                         &mut specialized,
-                        &joint_sources,
+                        joint_input,
                         context,
                         used_names,
                         names,
-                        diagnostic_policy
-                            .sv_options(sv_timescale, legacy_empty_reductions)
-                            .first_duplicate_module,
+                        sv_options.first_duplicate_module,
                     )?;
                     let exported = celox_frontend_veryl::external_signatures(&specialized, config)?;
                     let signature = exported.modules.values().next().cloned().ok_or_else(|| {
@@ -1269,8 +1700,9 @@ pub fn parse_mixed(
                 signatures.insert(key, signature.clone());
                 Ok(signature)
             };
-        let external =
-            celox_frontend_sv::prepare_external_hierarchy_with_foreign_resolver_with_options_and_latch_policy(
+        let external = match preprocessed_sv {
+            Some(preprocessed) => celox_frontend_sv::prepare_external_hierarchy_preprocessed(
+                preprocessed,
                 &borrowed_sources,
                 &external_roots,
                 &foreign,
@@ -1281,8 +1713,24 @@ pub fn parse_mixed(
                 &requests,
                 config.allow_inferred_latches,
                 &mut warnings,
-                diagnostic_policy.sv_options(sv_timescale, legacy_empty_reductions),
-            );
+                sv_options.clone(),
+            ),
+            None => {
+                celox_frontend_sv::prepare_external_hierarchy_with_foreign_resolver_with_options_and_latch_policy(
+                    &borrowed_sources,
+                    &external_roots,
+                    &foreign,
+                    foreign_declarations,
+                    four_state,
+                    Some(&mut resolver),
+                    sv_top_parameters,
+                    &requests,
+                    config.allow_inferred_latches,
+                    &mut warnings,
+                    sv_options.clone(),
+                )
+            }
+        };
         let external = match external {
             Ok(external) => external,
             Err(error) => {
@@ -1294,9 +1742,15 @@ pub fn parse_mixed(
                 sv_warnings.extend(pass_warnings);
                 return Err(match error {
                     celox_frontend_sv::FrontendError::Lowering(error) => error.into(),
-                    celox_frontend_sv::FrontendError::Analyzer(error) => {
-                        sv_analysis_error(error, &borrowed_sources)
-                    }
+                    celox_frontend_sv::FrontendError::Analyzer(error) => sv_analysis_error(
+                        error,
+                        match preprocessed_sv {
+                            Some(preprocessed) => {
+                                SvInput::Preprocessed(preprocessed, &borrowed_sources)
+                            }
+                            None => SvInput::Raw(&borrowed_sources),
+                        },
+                    ),
                 });
             }
         };
@@ -1320,7 +1774,7 @@ pub fn parse_mixed(
         }
     }
     ir.components.extend(specializations);
-    parse_with_external_hierarchy(
+    let (sir, diagnostics) = parse_with_external_hierarchy(
         top,
         ir,
         loop_provenance,
@@ -1338,7 +1792,172 @@ pub fn parse_mixed(
         testbench_random_seed,
         component_libraries,
         component_file_base,
-    )
+    )?;
+    Ok((
+        celox_frontend_core::direct::Lowered::Scheduled(sir),
+        diagnostics,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn lower_veryl_by_name_direct(
+    veryl_name: &str,
+    ir: &veryl_analyzer::ir::Ir,
+    native_modules: &crate::HashMap<String, usize>,
+    sv_hierarchy: &celox_frontend_sv::DirectExternalHierarchy,
+    sv_sources: SvInput<'_>,
+    sv_state: &mut celox_frontend_sv::DirectExternalState,
+    active_veryl: &mut Vec<usize>,
+    config: &BuildConfig,
+    four_state: bool,
+    interpretation: celox_frontend_core::direct::Interpretation,
+    diagnostics: &mut Vec<celox_frontend_veryl::FrontendDiagnostic>,
+) -> Result<Option<celox_frontend_core::direct::Plan>, ParserError> {
+    let &index =
+        native_modules
+            .get(veryl_name)
+            .ok_or_else(|| ParserError::MissingExternalModule {
+                name: veryl_name.to_owned(),
+                source_location: None,
+            })?;
+    if active_veryl.contains(&index) {
+        return Err(ParserError::illegal_context(
+            "recursive mixed-language module instantiation",
+            veryl_name.to_owned(),
+            None,
+        ));
+    }
+    let veryl_analyzer::ir::Component::Module(child) = &ir.components[index] else {
+        return Ok(None);
+    };
+    active_veryl.push(index);
+    let result = lower_veryl_mixed_direct(
+        child,
+        ir,
+        native_modules,
+        sv_hierarchy,
+        sv_sources,
+        sv_state,
+        active_veryl,
+        config,
+        four_state,
+        interpretation,
+        diagnostics,
+    );
+    active_veryl.pop();
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn lower_veryl_mixed_direct(
+    module: &veryl_analyzer::ir::Module,
+    ir: &veryl_analyzer::ir::Ir,
+    native_modules: &crate::HashMap<String, usize>,
+    sv_hierarchy: &celox_frontend_sv::DirectExternalHierarchy,
+    sv_sources: SvInput<'_>,
+    sv_state: &mut celox_frontend_sv::DirectExternalState,
+    active_veryl: &mut Vec<usize>,
+    config: &BuildConfig,
+    four_state: bool,
+    interpretation: celox_frontend_core::direct::Interpretation,
+    diagnostics: &mut Vec<celox_frontend_veryl::FrontendDiagnostic>,
+) -> Result<Option<celox_frontend_core::direct::Plan>, ParserError> {
+    let mut local_diagnostics = Vec::new();
+    let timed = interpretation == celox_frontend_core::direct::Interpretation::Timed;
+    let plan = {
+        let mut external = |sv_name: &str| {
+            let mut foreign =
+                |veryl_name: &str, state: &mut celox_frontend_sv::DirectExternalState| {
+                    lower_veryl_by_name_direct(
+                        veryl_name,
+                        ir,
+                        native_modules,
+                        sv_hierarchy,
+                        sv_sources,
+                        state,
+                        active_veryl,
+                        config,
+                        four_state,
+                        interpretation,
+                        diagnostics,
+                    )
+                    .map_err(veryl_error_to_core)
+                };
+            match sv_hierarchy.lower_root(sv_name, interpretation, false, sv_state, &mut foreign) {
+                Ok(Some(child)) => Ok(Some(celox_frontend_veryl::direct::ExternalChildPlan {
+                    plan: child.plan,
+                    port_order: child.port_order,
+                })),
+                Ok(None) => Ok(None),
+                Err(celox_frontend_sv::FrontendError::Lowering(error)) => Err(error.into()),
+                Err(celox_frontend_sv::FrontendError::Analyzer(error)) => {
+                    Err(sv_analysis_error(error, sv_sources))
+                }
+            }
+        };
+        celox_frontend_veryl::direct::lower_module_with_external(
+            module,
+            config,
+            four_state,
+            timed,
+            &mut external,
+            &mut local_diagnostics,
+        )?
+    };
+    for diagnostic in local_diagnostics {
+        if !diagnostics.iter().any(|d| d.same_site(&diagnostic)) {
+            diagnostics.push(diagnostic);
+        }
+    }
+    Ok(plan)
+}
+
+fn veryl_error_to_core(error: ParserError) -> celox_frontend_core::ParserError {
+    match error {
+        ParserError::ProcessRequiresSimulation(origin) => {
+            celox_frontend_core::ParserError::ProcessRequiresSimulation(origin)
+        }
+        ParserError::MissingExternalModule { name, .. } => {
+            celox_frontend_core::ParserError::MissingExternalModule {
+                name,
+                source_location: None,
+            }
+        }
+        ParserError::TopNotFound { name } => celox_frontend_core::ParserError::TopNotFound { name },
+        ParserError::GenericTop { name } => celox_frontend_core::ParserError::GenericTop { name },
+        ParserError::Unsupported {
+            issue,
+            phase,
+            feature,
+            detail,
+            ..
+        } => {
+            let phase = match phase {
+                celox_frontend_veryl::LoweringPhase::FfLowering => {
+                    celox_frontend_core::LoweringPhase::FfLowering
+                }
+                celox_frontend_veryl::LoweringPhase::CombLowering => {
+                    celox_frontend_core::LoweringPhase::CombLowering
+                }
+                celox_frontend_veryl::LoweringPhase::SimulatorParser => {
+                    celox_frontend_core::LoweringPhase::SimulatorParser
+                }
+            };
+            celox_frontend_core::ParserError::unsupported(issue, phase, feature, detail, None)
+        }
+        ParserError::IllegalContext {
+            feature, detail, ..
+        } => celox_frontend_core::ParserError::illegal_context(feature, detail, None),
+        ParserError::MemoryFile { detail, .. } => celox_frontend_core::ParserError::MemoryFile {
+            detail,
+            source_location: None,
+        },
+        other => celox_frontend_core::ParserError::illegal_context(
+            "mixed-language direct lowering",
+            other.to_string(),
+            None,
+        ),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
