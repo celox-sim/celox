@@ -66,6 +66,7 @@ impl StateImage {
         // the state.
         let reader = backend.heap_mut().take_memory_file_reader();
         backend.heap_mut().clone_from(&self.heap);
+        backend.heap_mut().refresh_attention();
         if let Some(reader) = reader {
             backend.heap_mut().set_memory_file_reader(reader);
         }

@@ -426,11 +426,24 @@ impl Plan<'_> {
         self.drain_woken(&mut g, &cx, &guards, time, pick, internal_exit);
         self.assertion_regions(&mut g, &cx, pick);
         // The slot's deferred assertion reports mature, and the heap may
-        // want the host (`native_slot_end`).
-        let heap_returns = self
-            .service_function
-            .filter(|_| super::native_slot_end(&program.runtime))
-            .map(|service| {
+        // want the host (`native_slot_end_mode`).
+        let heap_returns = match super::native_slot_end_mode(&program.runtime) {
+            super::NativeSlotEnd::None => None,
+            super::NativeSlotEnd::HeapOnly => {
+                // Read `Heap::attention` (`has_fault() || should_collect()`)
+                // directly from memory via the state header's heap pointer so
+                // designs without deferred assertions incur no host call.
+                use celox_sir::native_memory::NativeMemoryOp as Memory;
+                let heap_offset =
+                    g.constant(celox_state_layout::STATE_HEADER_HEAP_ADDR_OFFSET as u64, 64);
+                let heap_ptr = g.native_load(Memory::ReadState, vec![heap_offset]);
+                let attention_offset = g.constant(celox_heap::Heap::ATTENTION_OFFSET as u64, 64);
+                let attention =
+                    g.native_load(Memory::ReadIndirect, vec![heap_ptr, attention_offset]);
+                let zero = g.constant(0, 64);
+                Some(g.binary(1, attention, BinaryOp::Ne, zero))
+            }
+            super::NativeSlotEnd::ServiceCall => self.service_function.map(|service| {
                 let context = g.load_at(
                     slots.defer_limit_settle,
                     celox_design::SCHEDULER_HOST_CONTEXT_BIT,
@@ -454,7 +467,8 @@ impl Plan<'_> {
                 });
                 g.b.switch_to_block(next);
                 g.equals(result, 2)
-            });
+            }),
+        };
         // The run returns after the slot that reaches its budget, or in
         // which its runtime events reach a batch, so that the host drains
         // them before the ring buffer overflows.

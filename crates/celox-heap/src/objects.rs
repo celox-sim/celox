@@ -246,7 +246,7 @@ impl Heap {
                 handles: Vec::new(),
             },
         );
-        self.created += 1;
+        self.record_creation();
         handle
     }
 
@@ -353,7 +353,7 @@ impl Heap {
             .filter(|digits| digits.len() == 16)
             .and_then(|digits| u64::from_str_radix(digits, 16).ok());
         let Some(state) = parsed else {
-            self.fault.get_or_insert(Fault::InvalidRandomState);
+            self.record_fault(Fault::InvalidRandomState);
             return;
         };
         if let Some(object) = self.object_mut(handle) {
@@ -586,7 +586,7 @@ impl Heap {
             return false;
         };
         if class != 0 && object.class != class {
-            self.fault.get_or_insert(Fault::RandomizationClassMismatch);
+            self.record_fault(Fault::RandomizationClassMismatch);
             return false;
         }
         true
@@ -704,13 +704,16 @@ impl Heap {
         let object = self.objects.get_mut(&handle);
         if object.is_none() {
             self.fault.get_or_insert(Fault::NullDereference);
+            self.attention = 1;
         }
         object
     }
 
     /// The first fault since the last call, if any.
     pub fn take_fault(&mut self) -> Option<Fault> {
-        self.fault.take()
+        let fault = self.fault.take();
+        self.refresh_attention();
+        fault
     }
 
     /// Whether a fault is waiting for [`Self::take_fault`].
