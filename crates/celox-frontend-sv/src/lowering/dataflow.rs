@@ -9,6 +9,7 @@ use celox_slt::canon::Reinterner;
 pub(super) fn optimize(
     module: &mut SimModule,
     wires: &HashSet<SourceVarId>,
+    four_state: bool,
 ) -> Result<HashMap<NodeId, NodeId>, String> {
     let roots: Vec<_> = module
         .next_state
@@ -16,6 +17,30 @@ pub(super) fn optimize(
         .iter()
         .flat_map(|(_, form)| form.nodes())
         .collect();
+    if four_state {
+        // In four-state mode, nets initialize to Z and variables to X before
+        // the first settle, so two-state zero-wire propagation and pre-settle
+        // wire substitution below are unsound. Still reintern the edge DAG
+        // canonically so next-state forms share nodes within the module arena.
+        let mut shared = SLTNodeArena::new();
+        let mut copier = Reinterner::new(&module.arena);
+        let mut values = HashMap::default();
+        for root in roots {
+            let canonical = copier.copy(&mut shared, root).map_err(|e| e.to_string())?;
+            values.insert(root, canonical);
+        }
+        let mut restore = HashMap::default();
+        for value in values.values_mut() {
+            *value = shared
+                .get(*value)
+                .map_addr(*value, &shared, &mut module.arena, &mut restore, &|id| *id)
+                .map_err(|err| err.to_string())?;
+        }
+        for (_, form) in &mut module.next_state.forms {
+            *form = form.map(|id| *id, |node| Ok::<_, String>(values[&node]))?;
+        }
+        return Ok(values);
+    }
     let mut definitions = HashMap::default();
     let mut multiple = HashSet::default();
     for path in &module.comb_blocks {

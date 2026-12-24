@@ -573,9 +573,10 @@ fn try_comb_alternatives(
 
 /// In two-state mode an `always @*` whose variables it alone drives is
 /// lowered symbolically like an `always_comb`, with the imperative
-/// alternative for a watched target; in four-state mode, where it waits
-/// for its first source event, and where it refuses the symbolic form,
-/// it stays the guarded unit, which has no alternative.
+/// alternative for a watched target; in four-state mode it also lowers
+/// symbolically behind a sticky startup gate (preserving IEEE 1800-2023
+/// 9.2.2.2 first-event startup) and keeps the imperative alternative for a
+/// watched target, while latching processes stay guarded.
 #[test]
 fn wildcard_always_is_combinational_in_two_state() {
     let watched = |process: &str| {
@@ -594,7 +595,7 @@ fn wildcard_always_is_combinational_in_two_state() {
             .contains("y")
     );
     assert!(
-        !try_comb_alternatives(&wildcard, true)
+        try_comb_alternatives(&wildcard, true)
             .unwrap()
             .contains("y")
     );

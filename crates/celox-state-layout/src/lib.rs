@@ -725,13 +725,21 @@ where
         let mut address_aliases = requirements.state_aliases.into_iter().collect::<Vec<_>>();
         address_aliases.sort_unstable();
         for (alias, canonical) in address_aliases {
-            let fourstate_ok = !four_state
-                || (is_4states.get(&alias) == Some(&false)
-                    && is_4states.get(&canonical) == Some(&false));
-            let alias_fits = widths
-                .get(&alias)
-                .zip(widths.get(&canonical))
-                .is_some_and(|(&alias_width, &canonical_width)| alias_width <= canonical_width);
+            let alias_4state = is_4states.get(&alias).copied().unwrap_or(false);
+            let canonical_4state = is_4states.get(&canonical).copied().unwrap_or(false);
+            let fourstate_ok = !four_state || alias_4state == canonical_4state;
+            let alias_fits = widths.get(&alias).zip(widths.get(&canonical)).is_some_and(
+                |(&alias_width, &canonical_width)| {
+                    if four_state && alias_4state {
+                        // Four-state objects store value and mask planes back-to-back,
+                        // so sharing a home requires identical plane sizes.
+                        alias_width == canonical_width
+                            && unpacked_arrays.get(&alias) == unpacked_arrays.get(&canonical)
+                    } else {
+                        alias_width <= canonical_width
+                    }
+                },
+            );
             if fourstate_ok
                 && alias_fits
                 && !ff_referenced_addresses.contains(&alias)
