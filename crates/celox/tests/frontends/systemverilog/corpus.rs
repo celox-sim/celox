@@ -55,7 +55,7 @@ fn compiled_scheduler_coverage() {
                     // Inspect the compiler's scheduler plan without starting a
                     // worker. The direct interpreter has no compiled scheduler.
                     let Ok(sim) = builder
-                        .hotspot_jit(true)
+                        .direct_jit(false)
                         .tier_promotion(celox::TierPromotion::Never)
                         .build_tiered()
                     else {

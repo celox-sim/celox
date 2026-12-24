@@ -121,7 +121,7 @@ console.log(${JSON.stringify(celox)});
 
 test('hotspot execution and cold completion retain evidence without whole-image promotion', () => {
   const whole = celox.replace('promotion=pending', 'promotion=disabled');
-  const hot = 'CELOX_HOTSPOT_STATS test=tb interpreted_calls=4 compiled_calls=8 compiled_block_calls=0 compiled_entries=2 rejected_entries=0 failed_entries=0 code_bytes=128 compile_ns=1000 frame_bytes_transferred=0';
+  const hot = 'CELOX_HOTSPOT_STATS test=tb interpreted_calls=4 compiled_calls=8 compiled_entries=2 rejected_entries=0 failed_entries=0 code_bytes=128 compile_ns=1000';
   const log = `${whole}\n${hot}`;
   const stats = parseTiered(log, 'tb', 'celox-tiered');
   assert.equal(stats.hotspot_compiled_calls, '8');
@@ -140,11 +140,11 @@ test('hotspot execution and cold completion retain evidence without whole-image 
 
 test('hotspot evidence surviving whole-image promotion is valid', () => {
   const promoted = 'CELOX_TIERED_STATS test=tb tier=compiled promotion=promoted interpreted_evaluations=10 compiled_evaluations=200';
-  const hot = 'CELOX_HOTSPOT_STATS test=tb interpreted_calls=4 compiled_calls=0 compiled_block_calls=8 compiled_entries=2 rejected_entries=0 failed_entries=0 code_bytes=128 compile_ns=1000 frame_bytes_transferred=0';
+  const hot = 'CELOX_HOTSPOT_STATS test=tb interpreted_calls=4 compiled_calls=8 compiled_entries=2 rejected_entries=0 failed_entries=0 code_bytes=128 compile_ns=1000';
   const log = `${promoted}\n${hot}`;
   const stats = parseTiered(log, 'tb', 'celox-tiered');
   assert.equal(stats.promotion, 'promoted');
-  assert.equal(stats.hotspot_compiled_block_calls, '8');
+  assert.equal(stats.hotspot_compiled_calls, '8');
   const saved = `CELOX_TIERED_STATS ${Object.entries(stats).map(([k, v]) => `${k}=${v}`).join(' ')}`;
   assert.deepEqual(parseTiered(saved, 'tb', 'celox-tiered'), stats);
   for (const bad of [log.replace('failed_entries=0', 'failed_entries=1'),

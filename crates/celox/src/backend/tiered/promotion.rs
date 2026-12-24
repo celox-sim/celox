@@ -555,7 +555,6 @@ mod tests {
     fn run(source: &str, four: bool) -> Run {
         Simulation::from_sv_sources(vec![(source, Path::new("switch.sv"))], "Top")
             .four_state(four)
-            .hotspot_jit(true)
             .direct_jit(true)
             .build_tiered_run()
             .unwrap()
@@ -1188,7 +1187,6 @@ mod tests {
                     let builder =
                         Simulation::from_sv_sources(vec![(&source, Path::new("trace.sv"))], "Top")
                             .four_state(four)
-                            .hotspot_jit(true)
                             .direct_jit(true);
                     let builder = if mode == "host" {
                         builder.vcd(&path)
@@ -1469,7 +1467,6 @@ mod tests {
                 Simulation::from_sv_sources(vec![(&source, Path::new("clock.sv"))], "Top")
                     .four_state(four)
                     .dead_store_policy(crate::DeadStorePolicy::PreserveTopPorts)
-                    .hotspot_jit(true)
                     .direct_jit(true)
                     .build_tiered_run()
                     .unwrap();

@@ -19,7 +19,7 @@ fn default_opts() -> ParsedOptions {
         },
         cranelift_options: celox::CraneliftOptions::default(),
         dead_store_policy: celox::DeadStorePolicy::Off,
-        hotspot_jit: true,
+        direct_jit: true,
     }
 }
 
@@ -170,7 +170,7 @@ fn native_handle_dumps_consume_activity_until_memory_is_exposed() {
             dead_store_policy: None,
             threads: None,
             compile_threads: None,
-            hotspot_jit: None,
+            direct_jit: None,
         });
         let mut handle = if mode == "tiered" {
             NativeSimulatorHandle::new_tiered(napi_sources(source), "Top".into(), options)
@@ -236,7 +236,7 @@ fn fst_option_records_a_parseable_waveform_and_conflicts_with_vcd() {
             dead_store_policy: None,
             threads: None,
             compile_threads: None,
-            hotspot_jit: None,
+            direct_jit: None,
         })
     }
     let dir = tempfile::tempdir().unwrap();

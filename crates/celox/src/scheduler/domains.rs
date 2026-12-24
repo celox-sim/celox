@@ -40,7 +40,7 @@ endmodule"#
                             "Top",
                         )
                         .four_state(four_state)
-                        .hotspot_jit(hotspot)
+                        .direct_jit(hotspot)
                         .scheduler_mode(mode)
                         .build_scheduler_test()
                         .unwrap()
@@ -122,7 +122,7 @@ endmodule"#
                         "Top",
                     )
                     .four_state(four_state)
-                    .hotspot_jit(hotspot)
+                    .direct_jit(hotspot)
                     .scheduler_mode(mode)
                     .build_scheduler_test()
                     .unwrap()

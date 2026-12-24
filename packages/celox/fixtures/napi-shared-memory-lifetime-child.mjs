@@ -35,11 +35,11 @@ function createHandle() {
 			"function",
 			"newTiered is not available",
 		);
-		// Views must survive whole-image promotion; hotspot JIT never adopts
+		// Views must survive whole-image promotion; direct JIT never adopts
 		// an image.
 		const handle = Handle.newTiered(SOURCES, "Lifetime", {
 			optLevel: "O0",
-			hotspotJit: false,
+			directJit: false,
 		});
 		assert.equal(handle.isTiered, true);
 		assert.equal(handle.tierCompiled, false);

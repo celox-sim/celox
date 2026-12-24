@@ -167,9 +167,9 @@ Use `--report` to check which code actually ran.
 `--jit direct` keeps the direct state layout and can compile hot code
 against it. Embedded Rust callers of `build_tiered()` retain their signal
 handles. The standalone runner owns all its handles and can replace the
-layout. Use `--jit hotspot` (also `--hotspot-jit`) for scheduled hotspots
-or `--jit whole-image` to compile the entire design. The matching Rust
-options are `hotspot_jit(true)` and `hotspot_jit(false)`.
+layout. Use `--jit whole-image` to compile the entire design on a single
+layout. The matching Rust options are `direct_jit(true)` and
+`direct_jit(false)`.
 
 ```sh
 celox run test/Top.sv --top Top --backend tiered --threads 4
@@ -292,10 +292,10 @@ with `--report --unlimited`; no separate Celox benchmark executable is used.
 The report preserves compile/execute/generated-code timing intervals, and tiered
 execution time includes background compilation and promotion. Short tiered runs
 need not compile unless `--require-compiled` is requested. That check accepts
-executed hotspot groups or regions as well as whole-image compiled execution;
+executed direct JIT entries as well as whole-image compiled execution;
 publishing code without executing it does not satisfy the check.
 `CELOX_JIT_CONFIG` reports the selected strategy and any automatic fallback reason.
-Hotspot runs also emit `CELOX_HOTSPOT_STATS` with interpreted/native calls,
+Direct JIT runs also emit `CELOX_HOTSPOT_STATS` with interpreted/native calls,
 published, rejected and failed entries, code bytes, and completed compilation work time.
 Compilation work may overlap execution, so it is not an additional wall-time
 interval. `CELOX_TIERED_*` records retain their whole-image meaning. For individual

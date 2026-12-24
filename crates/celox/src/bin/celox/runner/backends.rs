@@ -258,7 +258,7 @@ pub(super) fn run_tiered(
         all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
     ))]
     if let Some(hotspot) = sim.hotspot_stats() {
-        *generated_code_exercised |= hotspot.compiled_calls > 0 || hotspot.compiled_block_calls > 0;
+        *generated_code_exercised |= hotspot.compiled_calls > 0;
         if opts.report {
             print_hotspot_stats(&opts.test, &hotspot);
         }

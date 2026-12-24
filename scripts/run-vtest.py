@@ -28,11 +28,11 @@ LANGUAGES = ("veryl", "sv")
 # only these, whether or not this build includes them.
 KNOWN_BACKENDS = {
     "veryl": {
-        "native", "native-baseline", "native-parallel", "hotspot", "tiered", "cranelift",
+        "native", "native-baseline", "native-parallel", "tiered", "cranelift",
         "cranelift-parallel", "wasm", "interp", "sv", "veryl",
     },
     "sv": {
-        "native", "native-image", "native-parallel", "interpreter", "hotspot", "tiered",
+        "native", "native-image", "native-parallel", "interpreter", "tiered",
         "cranelift", "cranelift-parallel", "wasm",
     },
 }

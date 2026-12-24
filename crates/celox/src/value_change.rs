@@ -398,8 +398,7 @@ endmodule"#;
         )
         .observable_updates(true)
         .value_change_signals(["Top.x"])
-        .hotspot_jit(true)
-        .build_tiered()
+        .build_unpublished_scheduler_test()
         .unwrap();
         let signal = sim.signal("x");
         let seen = Arc::new(Mutex::new(vec![(0, 0)]));

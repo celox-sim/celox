@@ -73,14 +73,12 @@ pub struct SimulatorOptions {
     pub dead_store_policy: DeadStorePolicy,
     /// When the tiered backend adopts background-compiled code.
     pub tier_promotion: TierPromotion,
-    /// Compile hot execution groups independently on the tiered backend
-    /// (native x86-64 and AArch64 hosts), keeping cold work interpreted.
+    /// Start tiered execution on the direct interpreter's state layout and
+    /// compile hot RTL incrementally on native x86-64 and AArch64 hosts.
     /// On by default; `false` selects whole-image tiered compilation.
     /// Configurations it does not support (other hosts, parallel lanes,
     /// force targets, deferred promotion, codegen traces) keep whole-image
     /// tiering.
-    pub hotspot_jit: bool,
-    /// Start the incremental JIT on the direct interpreter's state layout.
     pub direct_jit: bool,
     /// Allow Celox to lower function side effects that Veryl rejects in
     /// `always_ff` for SystemVerilog compatibility.
@@ -136,7 +134,6 @@ impl Default for SimulatorOptions {
             signal_access: crate::SignalAccessOptions::default(),
             dead_store_policy: DeadStorePolicy::Off,
             tier_promotion: TierPromotion::Always,
-            hotspot_jit: true,
             direct_jit: true,
             allow_always_ff_function_effects: false,
             allow_inferred_latches: false,

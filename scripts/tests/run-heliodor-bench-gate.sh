@@ -720,7 +720,7 @@ MOCK_MUTATE_RUNNER=0
 # Require the full scheduler, even when individual hotspots already ran.
 promoted_stats='CELOX_TIERED_STATS test=hot tier=compiled promotion=promoted interpreted_evaluations=10 compiled_evaluations=200 promoted_after_interpreted_evaluations=10 promotion_elapsed_ns=12 safe_point_polls=11 split_apply_deferrals=0 threshold_deferrals=0'
 mixed_stats='CELOX_TIERED_STATS test=hot tier=interpreter promotion=disabled interpreted_evaluations=10 compiled_evaluations=0 promoted_after_interpreted_evaluations=NA promotion_elapsed_ns=NA safe_point_polls=11 split_apply_deferrals=0 threshold_deferrals=0'
-hotspot_stats='CELOX_HOTSPOT_STATS test=hot interpreted_calls=10 compiled_calls=20 compiled_block_calls=0 compiled_entries=2 rejected_entries=0 failed_entries=0 code_bytes=128 compile_ns=1000 frame_bytes_transferred=0'
+hotspot_stats='CELOX_HOTSPOT_STATS test=hot interpreted_calls=10 compiled_calls=20 compiled_entries=2 rejected_entries=0 failed_entries=0 code_bytes=128 compile_ns=1000'
 hotspot_log="$TMP/hotspot.log"
 for status in pending disabled failed; do
     printf '%s\n' "${mixed_stats/promotion=disabled/promotion=$status}" "$hotspot_stats" >"$hotspot_log"
@@ -728,8 +728,6 @@ for status in pending disabled failed; do
         fail "gate accepted $status promotion alongside hotspot calls"
     fi
 done
-printf '%s\n' "$promoted_stats" "${hotspot_stats/compiled_calls=20 compiled_block_calls=0/compiled_calls=0 compiled_block_calls=20}" >"$hotspot_log"
-validate_gate_tiered_stats "$hotspot_log" hot || fail "gate rejected promotion with hotspot regions"
 for invalid in \
     "${hotspot_stats/compiled_calls=20/compiled_calls=0}" \
     "${hotspot_stats/compiled_entries=2/compiled_entries=0}" \

@@ -115,9 +115,7 @@ For script tests run `python3 -B -m unittest scripts.tests.test_bench_runtime sc
   in the number of compiled entries during measurement invalidates the run.
 - **RTLMeter** uses the upstream program, success marker and exact clock
   count in two-state mode by default. Each revision runs its own tiered
-  default. An independent candidate run explicitly selects `--jit hotspot`
-  as a control for changes in strategy. This control runs regardless of the
-  default result. It never substitutes for a missing measurement.
+  default.
 - **Memory** is per-process resident memory, including shared mappings.
   CLI peak RSS is measured by GNU time in separate trials. The steady probe
   reads Linux `VmRSS` after the first cycle, after warm-up and after the last

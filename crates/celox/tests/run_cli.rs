@@ -1429,8 +1429,6 @@ fn jit_strategy_defaults_and_overrides_reach_both_frontends() {
             (vec![], "direct"),
             (vec!["--jit", "auto"], "direct"),
             (vec!["--jit", "direct"], "direct"),
-            (vec!["--jit", "hotspot"], "hotspot"),
-            (vec!["--hotspot-jit"], "hotspot"),
             (vec!["--jit", "whole-image"], "whole-image"),
             (vec!["--threads", "2"], "whole-image"),
             (vec!["--backend", "native"], "none"),
@@ -1447,15 +1445,13 @@ fn jit_strategy_defaults_and_overrides_reach_both_frontends() {
             );
             assert_eq!(
                 report.contains("CELOX_HOTSPOT_STATS "),
-                matches!(expected, "hotspot" | "direct"),
+                expected == "direct",
                 "{report}"
             );
         }
         for args in [
             vec!["--jit", "direct", "--threads", "2"],
-            vec!["--jit", "hotspot", "--threads", "2"],
-            vec!["--jit", "hotspot", "--backend", "native"],
-            vec!["--hotspot-jit", "--jit", "whole-image"],
+            vec!["--jit", "direct", "--backend", "native"],
             vec!["--jit", "whole-image", "--backend", "interpreter"],
         ] {
             let output = run(&[(name, source)], &args);
@@ -1498,12 +1494,12 @@ fn veryl_auto_starts_direct_with_the_native_scheduler_pending() {
     all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
 ))]
 #[test]
-fn require_compiled_accepts_hotspot_execution_and_rejects_cold_runs() {
+fn require_compiled_accepts_direct_execution_and_rejects_cold_runs() {
     let args = [
         "--report",
         "--require-compiled",
         "--jit",
-        "hotspot",
+        "direct",
         "--unlimited",
     ];
     let cold = run(
@@ -2227,7 +2223,7 @@ fn sv_coverage_report_of_a_run_that_does_not_start_is_untouched() {
         (
             "arguments",
             COVERAGE_SAMPLES_SOURCE,
-            vec!["--jit", "hotspot", "--backend", "native"],
+            vec!["--jit", "direct", "--backend", "native"],
             2,
         ),
     ];
