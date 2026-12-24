@@ -246,7 +246,7 @@ export interface NapiOptions {
     deadStorePolicy?: string;
     threads?: number;
     compileThreads?: number;
-    hotspotJit?: boolean;
+    directJit?: boolean;
 }
 export interface NapiSourceFile {
     content: string;
@@ -1582,13 +1582,13 @@ export interface SimulatorOptions {
      */
     tier?: boolean;
     /**
-     * With \`tier\`, enable automatic JIT selection (default true). Eligible
-     * single-threaded designs start on the direct interpreter on native
-     * x86-64 and AArch64 hosts. The compiler can promote hot execution
-     * groups or the entire scheduler. Set \`false\` for whole-image tiering,
-     * whose adoption \`tierCompiled()\` reports.
+     * With \`tier\`, enable automatic direct JIT selection (default true).
+     * Eligible single-threaded designs start on the direct interpreter on
+     * native x86-64 and AArch64 hosts, where the compiler can promote hot
+     * execution groups or the entire scheduler. Set \`false\` for whole-image
+     * tiering, whose adoption \`tierCompiled()\` reports.
      */
-    hotspotJit?: boolean;
+    directJit?: boolean;
 }
 /** A parameter override for a top-level module parameter. */
 export interface ParamOverride {
