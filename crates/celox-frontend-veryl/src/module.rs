@@ -841,7 +841,7 @@ impl<'a> ModuleParser<'a> {
         let child = self.external_modules.get(&module_id).ok_or_else(|| {
             ParserError::MissingExternalModule {
                 name: external_name.to_string(),
-                source_location: None,
+                source_location: Some(crate::error::SourceLocation::from_token(&decl.token)),
             }
         })?;
         let Component::SystemVerilog(system_verilog) = decl.component.as_ref() else {
@@ -855,11 +855,11 @@ impl<'a> ModuleParser<'a> {
             return Err(ParserError::illegal_context(
                 "external module port connections",
                 format!(
-                    "module \"{external_name}\" has {} ports but the instance connects {}",
+                    "module `{external_name}` has {} ports, but the instance connects {}",
                     child.port_order.len(),
                     system_verilog.connects.len()
                 ),
-                None,
+                Some(&decl.token),
             ));
         }
 

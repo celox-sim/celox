@@ -294,6 +294,26 @@ impl std::fmt::Display for LoweringPhase {
     }
 }
 
+fn format_unsupported(feature: &str, detail: &str, issue: u32) -> String {
+    if detail.starts_with("Unsupported ") {
+        format!("{detail} [tracking issue #{issue}]")
+    } else if detail.is_empty() {
+        format!("Unsupported {feature} [tracking issue #{issue}]")
+    } else {
+        format!("Unsupported {feature}: {detail} [tracking issue #{issue}]")
+    }
+}
+
+fn format_illegal_context(feature: &str, detail: &str) -> String {
+    if feature == "SystemVerilog analysis" || detail.contains(feature) {
+        detail.to_string()
+    } else if detail.is_empty() {
+        feature.to_string()
+    } else {
+        format!("{feature}: {detail}")
+    }
+}
+
 #[derive(Error, Debug)]
 pub enum ParserError {
     #[error("process requires timed simulation")]
@@ -307,7 +327,7 @@ pub enum ParserError {
         source_locations: Vec<SourceLocation>,
     },
 
-    #[error("Unsupported in {phase}: {feature} [tracking issue #{issue}] ({detail})")]
+    #[error("{}", format_unsupported(.feature, .detail, *.issue))]
     Unsupported {
         issue: u32,
         phase: LoweringPhase,
@@ -316,7 +336,7 @@ pub enum ParserError {
         source_location: Option<SourceLocation>,
     },
 
-    #[error("Illegal in current context: {feature} ({detail})")]
+    #[error("{}", format_illegal_context(.feature, .detail))]
     IllegalContext {
         feature: &'static str,
         detail: String,
@@ -373,7 +393,7 @@ pub enum ParserError {
         second: String,
     },
 
-    #[error("Top module `{name}` not found in IR")]
+    #[error("Top module `{name}` not found")]
     TopNotFound { name: String },
 
     #[error("Top module `{name}` is generic and cannot be used as a top-level module")]
@@ -548,15 +568,12 @@ impl ParserError {
 impl miette::Diagnostic for ParserError {
     fn code<'a>(&'a self) -> Option<Box<dyn std::fmt::Display + 'a>> {
         match self {
-            ParserError::Unsupported { phase, .. } => Some(Box::new(format!(
-                "unsupported_{}",
-                match phase {
-                    LoweringPhase::FfLowering => "ff_lowering",
-                    LoweringPhase::CombLowering => "comb_lowering",
-                    LoweringPhase::SimulatorParser => "simulator_parser",
-                }
-            ))),
-            ParserError::IllegalContext { .. } => Some(Box::new("illegal_context")),
+            ParserError::Unsupported { .. } => Some(Box::new("unsupported_feature")),
+            ParserError::IllegalContext { feature, .. } => Some(Box::new(match *feature {
+                "SystemVerilog syntax error" => "sv_syntax_error",
+                "SystemVerilog analysis" => "sv_analysis_error",
+                _ => "illegal_context",
+            })),
             ParserError::Internal { .. } => Some(Box::new("internal")),
             ParserError::MissingExternalModule { .. } => Some(Box::new("missing_external_module")),
             ParserError::MemoryFile { .. } => Some(Box::new("memory_file")),
@@ -564,8 +581,12 @@ impl miette::Diagnostic for ParserError {
                 Some(Box::new("invalid_function_argument_binding"))
             }
             ParserError::UnresolvedWidth { .. } => Some(Box::new("unresolved_width")),
-            ParserError::Scheduler(_) | ParserError::SchedulerWithLocation { .. } => {
-                Some(Box::new("scheduler"))
+            ParserError::Scheduler(error) | ParserError::SchedulerWithLocation { error, .. } => {
+                Some(Box::new(match error {
+                    SchedulerError::CombinationalLoop { .. } => "combinational_loop",
+                    SchedulerError::MultipleDriver { .. } => "multiple_driver",
+                    SchedulerError::InvalidDependencyGraph => "scheduler",
+                }))
             }
             ParserError::ExternSignatureMismatch { .. } => {
                 Some(Box::new("extern_signature_mismatch"))
@@ -584,6 +605,30 @@ impl miette::Diagnostic for ParserError {
 
     fn severity(&self) -> Option<miette::Severity> {
         Some(miette::Severity::Error)
+    }
+
+    fn help<'a>(&'a self) -> Option<Box<dyn std::fmt::Display + 'a>> {
+        match self {
+            ParserError::Unsupported { issue, .. } => Some(Box::new(format!(
+                "tracked at https://github.com/celox-sim/celox/issues/{issue}"
+            ))),
+            ParserError::Internal { .. } => Some(Box::new(
+                "this is a Celox compiler bug; please report it at https://github.com/celox-sim/celox/issues",
+            )),
+            ParserError::MissingExternalModule { name, .. } => Some(Box::new(format!(
+                "supply the SystemVerilog source defining `{name}` alongside the Veryl sources"
+            ))),
+            ParserError::TopNotFound { .. } => Some(Box::new(
+                "check that the top module name matches a module declared in the provided sources",
+            )),
+            ParserError::GenericTop { name } => Some(Box::new(format!(
+                "instantiate `{name}` inside a non-generic wrapper module and simulate the wrapper instead"
+            ))),
+            ParserError::UnresolvedWidth { .. } => Some(Box::new(
+                "ensure all width expressions and type parameters resolve to compile-time constants",
+            )),
+            _ => None,
+        }
     }
 
     fn source_code(&self) -> Option<&dyn miette::SourceCode> {
@@ -618,52 +663,64 @@ impl miette::Diagnostic for ParserError {
     }
 
     fn labels(&self) -> Option<Box<dyn Iterator<Item = miette::LabeledSpan> + '_>> {
-        let location = match self {
+        let (location, label) = match self {
             ParserError::Unsupported {
                 source_location, ..
-            }
-            | ParserError::IllegalContext {
+            } => (source_location.as_ref(), "unsupported construct"),
+            ParserError::IllegalContext {
+                feature,
+                source_location,
+                ..
+            } => (
+                source_location.as_ref(),
+                if *feature == "SystemVerilog syntax error" {
+                    "syntax error here"
+                } else {
+                    "invalid here"
+                },
+            ),
+            ParserError::Internal {
                 source_location, ..
-            }
-            | ParserError::Internal {
+            } => (source_location.as_ref(), "internal error occurred here"),
+            ParserError::MissingExternalModule {
                 source_location, ..
-            }
-            | ParserError::MissingExternalModule {
+            } => (source_location.as_ref(), "external module not supplied"),
+            ParserError::MemoryFile {
                 source_location, ..
-            }
-            | ParserError::MemoryFile {
+            } => (source_location.as_ref(), "invalid memory file reference"),
+            ParserError::InvalidFunctionArgumentBinding {
                 source_location, ..
-            }
-            | ParserError::InvalidFunctionArgumentBinding {
+            } => (source_location.as_ref(), "invalid argument binding"),
+            ParserError::UnresolvedWidth {
                 source_location, ..
-            }
-            | ParserError::UnresolvedWidth {
-                source_location, ..
-            } => source_location.as_ref(),
-            _ => None,
+            } => (
+                source_location.as_ref(),
+                "width cannot be determined at compile time",
+            ),
+            _ => (None, ""),
         };
         if let Some(location) = location {
             return Some(Box::new(std::iter::once(
-                miette::LabeledSpan::new_with_span(
-                    Some("Error location".to_string()),
-                    location.span,
-                ),
+                miette::LabeledSpan::new_with_span(Some(label.to_string()), location.span),
             )));
         }
 
         match self {
             ParserError::SchedulerWithLocation {
-                source_locations, ..
+                error,
+                source_locations,
             } => {
                 let first_path = source_locations.first().and_then(SourceLocation::path)?;
+                let label = match error {
+                    SchedulerError::CombinationalLoop { .. } => "involved in combinational loop",
+                    SchedulerError::MultipleDriver { .. } => "multiple drivers for this signal",
+                    SchedulerError::InvalidDependencyGraph => "dependency graph error",
+                };
                 let labels = source_locations
                     .iter()
                     .filter(move |location| location.path() == Some(first_path))
-                    .map(|location| {
-                        miette::LabeledSpan::new_with_span(
-                            Some("loop participant".to_string()),
-                            location.span,
-                        )
+                    .map(move |location| {
+                        miette::LabeledSpan::new_with_span(Some(label.to_string()), location.span)
                     })
                     .collect::<Vec<_>>();
                 if labels.is_empty() {

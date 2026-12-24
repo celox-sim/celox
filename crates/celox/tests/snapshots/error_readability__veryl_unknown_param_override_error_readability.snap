@@ -1,0 +1,14 @@
+---
+source: crates/celox/tests/error_readability.rs
+expression: err
+---
+illegal_context
+
+  × unknown top-level parameter override `WIDHT`
+   ╭─[:2:16]
+ 1 │ 
+ 2 │         module Top #(
+   ·                ─┬─
+   ·                 ╰── invalid here
+ 3 │             param WIDTH: u32 = 8,
+   ╰────

@@ -437,14 +437,14 @@ fn sampler_of<'a>(
     );
     // What the analysis does not support of the event is rejected as a
     // covergroup construct, which the tracking issue of covergroups keys on.
-    let mut body = builder
-        .timing_control_statements(event)
-        .map_err(|error| match error {
+    let mut body = builder.timing_control_statements(event).map_err(|error| {
+        error.map_source(|error| match error {
             AnalyzerError::Unsupported(text) if !text.starts_with("covergroup ") => {
                 unsupported(format!("covergroup sampling event ({text})"))
             }
             error => error,
-        })?;
+        })
+    })?;
     let mut sample = sample(&mut builder);
     drop(builder);
     let bit = matches!(body.as_slice(), [Stmt::WaitEvent(items)]

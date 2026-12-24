@@ -301,6 +301,7 @@ impl Signal {
             hierarchical: None,
             shared_process_control: false,
             force_control: None,
+            site: None,
         }
     }
 
@@ -317,7 +318,17 @@ impl Signal {
             hierarchical: None,
             shared_process_control: false,
             force_control: None,
+            site: None,
         }
+    }
+
+    pub(crate) fn site(&self) -> Option<&crate::procedural::SourceSpan> {
+        self.site.as_ref()
+    }
+
+    pub(crate) fn with_site(mut self, site: Option<crate::procedural::SourceSpan>) -> Self {
+        self.site = site;
+        self
     }
 
     pub(super) fn process_control(name: String, r#type: Type) -> Self {
@@ -424,7 +435,17 @@ impl Port {
             net_resolution: NetResolution::Wire,
             default: None,
             expression: None,
+            site: None,
         }
+    }
+
+    pub(crate) fn site(&self) -> Option<&crate::procedural::SourceSpan> {
+        self.site.as_ref()
+    }
+
+    pub(crate) fn with_site(mut self, site: Option<crate::procedural::SourceSpan>) -> Self {
+        self.site = site;
+        self
     }
 
     pub(crate) fn is_const(&self) -> bool {

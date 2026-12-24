@@ -282,7 +282,9 @@ fn parse_external_hierarchy<'a>(
                         let local_id = external.roots.get(&external_name).ok_or_else(|| {
                             ParserError::MissingExternalModule {
                                 name: external_name.clone(),
-                                source_location: None,
+                                source_location: Some(crate::error::SourceLocation::from_token(
+                                    &inst_decl.token,
+                                )),
                             }
                         })?;
                         validate_external_module_graph(

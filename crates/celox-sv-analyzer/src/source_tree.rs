@@ -269,14 +269,26 @@ fn one_unit(
     source_tree(declarations, path)
 }
 
+pub(crate) fn syntax_error_span(error: &celox_sv_syntax::Error) -> crate::procedural::SourceSpan {
+    crate::procedural::SourceSpan {
+        path: error.physical.path.clone(),
+        start: error.physical.start,
+        end: error.physical.end,
+        logical_path: error.path.clone(),
+        line: error.line,
+    }
+}
+
 /// Preserve the distinction between malformed and unsupported syntax.
 pub(crate) fn parse_error(error: celox_sv_syntax::ParseError) -> AnalyzerError {
-    match error.kind {
+    let span = syntax_error_span(&error.diagnostic);
+    let inner = match error.kind {
         celox_sv_syntax::ParseErrorKind::MalformedHeader => AnalyzerError::Parse(error.to_string()),
         celox_sv_syntax::ParseErrorKind::UnsupportedSyntax => {
             AnalyzerError::Unsupported(error.to_string())
         }
-    }
+    };
+    inner.with_location(Some(span))
 }
 
 fn source_tree(

@@ -1497,7 +1497,7 @@ mod shape_struct_tests {
             let error =
                 crate::analyze_source(&source, std::path::Path::new("real.sv")).unwrap_err();
             assert!(
-                matches!(&error, AnalyzerError::Unsupported(message) if message.contains(reason)),
+                matches!(error.source_error(), AnalyzerError::Unsupported(message) if message.contains(reason)),
                 "{error}"
             );
         }

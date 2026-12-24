@@ -272,7 +272,8 @@ fn implicit_modules(
             }
             let name = normalize_identifier(&child.name.spelling);
             if !names.insert(name.clone()) {
-                return Err(AnalyzerError::DuplicateModule { name });
+                return Err(AnalyzerError::DuplicateModule { name }
+                    .with_location(procedural::source_span_in(child.header, native)));
             }
             if child.ports.is_empty() {
                 implicit.insert(child.tokens.start);

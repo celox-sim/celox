@@ -778,7 +778,7 @@ pub fn parse_sv(
             name,
             analysis_options.first_duplicate_module,
         )
-        .map_err(sv_analysis_error)?;
+        .map_err(|error| sv_analysis_error(error, sources))?;
         configured = std::sync::Arc::new(plan);
         analysis_options.configuration = Some(configured.clone());
         configured.tops.as_slice()
@@ -795,12 +795,13 @@ pub fn parse_sv(
                 celox_frontend_sv::AnalyzerError::Unsupported(
                     "parameter overrides of a design with several top-level modules".into(),
                 ),
+                sources,
             ));
         }
         let names: Vec<_> = tops.iter().map(String::as_str).collect();
         (root_name, root_source) =
             celox_frontend_sv::top_level_root_source(sources, &names, analysis_options.clone())
-                .map_err(sv_analysis_error)?;
+                .map_err(|error| sv_analysis_error(error, sources))?;
         analysis_options.generated_root = true;
         joint_sources = sources.to_vec();
         joint_sources.push((
@@ -858,7 +859,7 @@ pub fn parse_sv(
     )
     .map_err(|error| match error {
         celox_frontend_sv::FrontendError::Lowering(error) => error.into(),
-        celox_frontend_sv::FrontendError::Analyzer(error) => sv_analysis_error(error),
+        celox_frontend_sv::FrontendError::Analyzer(error) => sv_analysis_error(error, sources),
     })?;
     if let Some(start) = frontend_start {
         tracing::debug!("[phase-timing] sv_frontend: {:?}", start.elapsed());
@@ -927,22 +928,172 @@ fn sv_reflection_scope_segments(segments: &[String]) -> Vec<String> {
     result
 }
 
+/// Strip a leading `<path>:<line>:<column>: ` prefix when a structured source
+/// location has already been resolved for miette rendering.
+fn strip_location_prefix(text: &str) -> &str {
+    let mut rest = text;
+    while let Some(at) = rest.find(": ") {
+        let (before, after) = (&rest[..at], &rest[at + 2..]);
+        let mut fields = before.rsplitn(3, ':');
+        let Some(column) = fields.next() else {
+            break;
+        };
+        let line = fields.next();
+        let numeric =
+            |field: &str| !field.is_empty() && field.bytes().all(|byte| byte.is_ascii_digit());
+        if numeric(column) && line.is_some_and(numeric) && fields.next().is_some() {
+            return after;
+        }
+        rest = after;
+    }
+    text
+}
+
+/// Parse a leading `<path>:<line>:<column>: ` location from a diagnostic
+/// string when no structured span was attached.
+fn parse_location_prefix(text: &str) -> Option<(&str, usize, usize)> {
+    let mut offset = 0;
+    while let Some(rel) = text[offset..].find(": ") {
+        let at = offset + rel;
+        let before = &text[..at];
+        let mut fields = before.rsplitn(3, ':');
+        let column = fields.next()?;
+        let line = fields.next();
+        let path = fields.next();
+        if let (Some(path), Some(line_str)) = (path, line)
+            && !column.is_empty()
+            && !line_str.is_empty()
+            && column.bytes().all(|b| b.is_ascii_digit())
+            && line_str.bytes().all(|b| b.is_ascii_digit())
+            && let (Ok(line_num), Ok(col_num)) =
+                (line_str.parse::<usize>(), column.parse::<usize>())
+        {
+            return Some((path, line_num, col_num));
+        }
+        offset = at + 2;
+    }
+    None
+}
+
+fn find_source_text(
+    path: &std::path::Path,
+    sources: &[(&str, &std::path::Path)],
+) -> Option<std::sync::Arc<str>> {
+    sources
+        .iter()
+        .find(|(_, candidate)| *candidate == path)
+        .map(|(code, _)| std::sync::Arc::from(*code))
+        .or_else(|| std::fs::read_to_string(path).ok().map(std::sync::Arc::from))
+}
+
+fn sv_source_location_from_span(
+    span: &celox_frontend_sv::analyzer_ir::SourceSpan,
+    sources: &[(&str, &std::path::Path)],
+) -> Option<celox_frontend_veryl::SourceLocation> {
+    let text = find_source_text(&span.path, sources)?;
+    let start = span.start.min(text.len());
+    let end = span.end.clamp(start, text.len());
+    let len = if end > start {
+        end - start
+    } else {
+        usize::from(start < text.len())
+    };
+    Some(
+        celox_frontend_core::SourceLocation {
+            path: span.path.display().to_string(),
+            text,
+            span: miette::SourceSpan::new(start.into(), len),
+        }
+        .into(),
+    )
+}
+
+fn sv_source_location_from_prefix(
+    message: &str,
+    sources: &[(&str, &std::path::Path)],
+) -> Option<celox_frontend_veryl::SourceLocation> {
+    let (path_str, line, col) = parse_location_prefix(message)?;
+    let path = std::path::Path::new(path_str);
+    let text = find_source_text(path, sources)?;
+    let mut current_line = 1usize;
+    let mut line_start = 0usize;
+    if line > 1 {
+        for (idx, byte) in text.bytes().enumerate() {
+            if byte == b'\n' {
+                current_line += 1;
+                if current_line == line {
+                    line_start = idx + 1;
+                    break;
+                }
+            }
+        }
+        if current_line != line {
+            return None;
+        }
+    }
+    let start = (line_start + col.saturating_sub(1)).min(text.len());
+    let len = usize::from(start < text.len());
+    Some(
+        celox_frontend_core::SourceLocation {
+            path: path_str.to_string(),
+            text,
+            span: miette::SourceSpan::new(start.into(), len),
+        }
+        .into(),
+    )
+}
+
 /// An analyzer error as a parser error: a construct the analyzer does not
 /// support stays unsupported, and anything else is an error in the source.
-pub(crate) fn sv_analysis_error(error: celox_frontend_sv::AnalyzerError) -> ParserError {
-    match error.into_error() {
-        error @ celox_frontend_sv::AnalyzerError::Unsupported(_) => ParserError::unsupported(
-            error.tracking_issue(),
-            celox_frontend_veryl::LoweringPhase::SimulatorParser,
-            "systemverilog analysis",
-            error.to_string(),
-            None,
-        ),
+pub(crate) fn sv_analysis_error(
+    error: celox_frontend_sv::AnalyzerError,
+    sources: &[(&str, &std::path::Path)],
+) -> ParserError {
+    let issue = error.tracking_issue();
+    let (inner, span, _) = error.into_parts();
+    let span_location = span
+        .as_ref()
+        .and_then(|span| sv_source_location_from_span(span, sources));
+    match inner {
+        celox_frontend_sv::AnalyzerError::Unsupported(message) => {
+            let source_location =
+                span_location.or_else(|| sv_source_location_from_prefix(&message, sources));
+            let clean = if source_location.is_some() {
+                strip_location_prefix(&message)
+            } else {
+                message.as_str()
+            };
+            ParserError::Unsupported {
+                issue,
+                phase: celox_frontend_veryl::LoweringPhase::SimulatorParser,
+                feature: "SystemVerilog",
+                detail: format!("Unsupported SystemVerilog construct: {clean}"),
+                source_location,
+            }
+        }
+        celox_frontend_sv::AnalyzerError::Parse(message) => {
+            let source_location =
+                span_location.or_else(|| sv_source_location_from_prefix(&message, sources));
+            let clean = if source_location.is_some() {
+                strip_location_prefix(&message)
+            } else {
+                message.as_str()
+            };
+            ParserError::IllegalContext {
+                feature: "SystemVerilog syntax error",
+                detail: clean.to_string(),
+                source_location,
+            }
+        }
         celox_frontend_sv::AnalyzerError::MemoryFile(detail) => ParserError::MemoryFile {
             detail,
-            source_location: None,
+            source_location: span_location,
         },
-        error => ParserError::illegal_context("systemverilog analysis", error.to_string(), None),
+        error => ParserError::IllegalContext {
+            feature: "SystemVerilog analysis",
+            detail: error.to_string(),
+            source_location: span_location,
+        },
     }
 }
 
@@ -1143,7 +1294,9 @@ pub fn parse_mixed(
                 sv_warnings.extend(pass_warnings);
                 return Err(match error {
                     celox_frontend_sv::FrontendError::Lowering(error) => error.into(),
-                    celox_frontend_sv::FrontendError::Analyzer(error) => sv_analysis_error(error),
+                    celox_frontend_sv::FrontendError::Analyzer(error) => {
+                        sv_analysis_error(error, &borrowed_sources)
+                    }
                 });
             }
         };

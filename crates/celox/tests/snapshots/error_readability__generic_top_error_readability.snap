@@ -1,0 +1,8 @@
+---
+source: crates/celox/tests/error_readability.rs
+expression: err
+---
+generic_top
+
+  × Top module `GenericPass` is generic and cannot be used as a top-level module
+  help: instantiate `GenericPass` inside a non-generic wrapper module and simulate the wrapper instead

@@ -296,6 +296,7 @@ impl Source {
                                     )),
                                     shared_process_control: false,
                                     force_control: None,
+                                    site: None,
                                 });
                             }
                             continue;
@@ -321,6 +322,7 @@ impl Source {
                             hierarchical: signal.paths.first().cloned(),
                             shared_process_control: false,
                             force_control: None,
+                            site: None,
                         });
                     }
                     // A hierarchical name calls the subroutine of the other

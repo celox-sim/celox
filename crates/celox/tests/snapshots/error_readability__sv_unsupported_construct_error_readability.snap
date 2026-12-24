@@ -1,0 +1,16 @@
+---
+source: crates/celox/tests/error_readability.rs
+expression: err
+---
+unsupported_feature
+
+  × Unsupported SystemVerilog construct: gate primitive instantiation: bidirectional switch terminal `y` requires a
+  │ locally driven wire or tri net [tracking issue #457]
+   ╭─[gates.sv:4:5]
+ 3 │     input  logic b,
+ 4 │     output logic y
+   ·     ───────┬──────
+   ·            ╰── unsupported construct
+ 5 │ );
+   ╰────
+  help: tracked at https://github.com/celox-sim/celox/issues/457

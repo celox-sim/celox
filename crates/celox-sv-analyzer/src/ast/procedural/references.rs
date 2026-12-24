@@ -873,7 +873,9 @@ mod tests {
 
     fn invalid(body: &str) -> String {
         let source = format!("module Top; {body} endmodule");
-        match analyze_source(&source, Path::new("ref_arguments.sv")) {
+        match analyze_source(&source, Path::new("ref_arguments.sv"))
+            .map_err(AnalyzerError::into_error)
+        {
             Err(error @ AnalyzerError::InvalidRefArgument { .. }) => error.to_string(),
             other => panic!("{body}: expected an invalid ref argument, got {other:?}"),
         }
@@ -959,7 +961,7 @@ mod tests {
             Path::new("ref_queue_bounds.sv"),
         );
         assert!(
-            matches!(&result, Err(AnalyzerError::Unsupported(construct)) if construct.contains("different bounds")),
+            matches!(result.as_ref().map_err(AnalyzerError::source_error), Err(AnalyzerError::Unsupported(construct)) if construct.contains("different bounds")),
             "{result:?}"
         );
     }

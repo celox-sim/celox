@@ -1578,11 +1578,10 @@ pub(super) fn substitute_stmt_constants(
 }
 
 /// Original invocation span of a native token range, when it belongs to one file.
-pub(crate) fn source_span(
+pub(crate) fn source_span_in(
     tokens: celox_sv_syntax::TokenRange,
-    tree: &SyntaxTree,
+    native: &celox_sv_syntax::Declarations,
 ) -> Option<crate::procedural::SourceSpan> {
-    let native = tree.declarations();
     let mut spans = native
         .token_slice()
         .get_range(tokens.range())?
@@ -1607,6 +1606,14 @@ pub(crate) fn source_span(
         start,
         end,
     })
+}
+
+/// Original invocation span of a native token range, when it belongs to one file.
+pub(crate) fn source_span(
+    tokens: celox_sv_syntax::TokenRange,
+    tree: &SyntaxTree,
+) -> Option<crate::procedural::SourceSpan> {
+    source_span_in(tokens, tree.declarations())
 }
 
 /// A `logic` vector of `width` bits.

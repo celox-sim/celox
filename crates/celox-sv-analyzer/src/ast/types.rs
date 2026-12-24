@@ -186,11 +186,15 @@ fn type_aliases_in_scope(
                 ) {
                     // A packed parameter member in a range is resolved once its
                     // declaration and value have been collected (6.20.2, 7.2.1).
-                    Err(AnalyzerError::HierarchicalReference { components, .. })
+                    Err(error)
                         if defer_class_defaults
-                            && components.first().is_some_and(|name| {
-                                is_scope_value_parameter(syntax_tree, name)
-                            }) =>
+                            && matches!(
+                                error.source_error(),
+                                AnalyzerError::HierarchicalReference { components, .. }
+                                    if components.first().is_some_and(|name| {
+                                        is_scope_value_parameter(syntax_tree, name)
+                                    })
+                            ) =>
                     {
                         continue;
                     }
@@ -686,7 +690,13 @@ pub(super) fn bind_alias(
             let base = match interface_alias_type(id, syntax_tree, session, const_env, aliases) {
                 // Parameter values for a constant port index become available
                 // after the initial declaration pass.
-                Err(AnalyzerError::InvalidInterfaceSelection { .. }) if defer_class_defaults => {
+                Err(error)
+                    if defer_class_defaults
+                        && matches!(
+                            error.source_error(),
+                            AnalyzerError::InvalidInterfaceSelection { .. }
+                        ) =>
+                {
                     return Ok(None);
                 }
                 result => result?,

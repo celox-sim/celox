@@ -646,11 +646,13 @@ impl Construction<'_> {
         relative: bool,
         place: &str,
     ) -> Converted<(heap::Operand, heap::Operand)> {
-        let integral = |error: AnalyzerError| match error {
-            AnalyzerError::Unsupported(_) => unsupported(
-                "covergroup bin range with a tolerance that is not integral (IEEE 1800-2023 19.5.1, 11.4.13)",
-            ),
-            error => error,
+        let integral = |error: AnalyzerError| {
+            error.map_source(|error| match error {
+                AnalyzerError::Unsupported(_) => unsupported(
+                    "covergroup bin range with a tolerance that is not integral (IEEE 1800-2023 19.5.1, 11.4.13)",
+                ),
+                error => error,
+            })
         };
         self.check_operand(builder, center, place, false)?;
         self.check_operand(builder, tolerance, place, false)?;

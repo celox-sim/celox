@@ -180,12 +180,14 @@ fn publish(
             .with_unresolved_net(port.is_unresolved_net())
             .with_net_resolution(port.net_resolution())
             .with_default(port.default_with_parameter_literals(&parameter_literals))
-            .with_pattern_target(port.r#type().pattern_target(
-                &ast::const_functions::Environment {
-                    constants: &constants,
-                    functions: &tree.functions,
-                },
-            ));
+            .with_pattern_target(
+                port.r#type()
+                    .pattern_target(&ast::const_functions::Environment {
+                        constants: &constants,
+                        functions: &tree.functions,
+                    }),
+            )
+            .with_site(port.site());
             published.tran_links.clone_from(&port.tran_links);
             ports.push(published);
         }
@@ -249,7 +251,8 @@ fn publish(
                 .with_net_resolution(signal.net_resolution())
                 .with_package_variable(signal.package_variable())
                 .with_hierarchical(signal.hierarchical())
-                .with_force_control(signal.force_role());
+                .with_force_control(signal.force_role())
+                .with_site(signal.site());
                 declared.shared_process_control = signal.shared_process_control;
                 declared
             })

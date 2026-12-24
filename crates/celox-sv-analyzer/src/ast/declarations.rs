@@ -238,6 +238,7 @@ pub(super) fn ports_from_scope(
         } else {
             inherited_resolution
         };
+        let port_site = procedural::source_span_in(native.tokens, syntax_tree.declarations());
         let mut port = Port::new(
             native_port_name(native)?,
             direction,
@@ -248,7 +249,8 @@ pub(super) fn ports_from_scope(
         .with_unresolved_net(inherited_unresolved)
         .with_net_resolution(inherited_resolution)
         .with_default(default)
-        .with_expression(expression.flatten());
+        .with_expression(expression.flatten())
+        .with_site(port_site);
         port.randomizable = variable && direction != PortDirection::Input && !native.constant;
         ports.push(port);
     }
@@ -695,23 +697,30 @@ pub(super) fn signals_from_body_item(
             .collect(),
         _ => Vec::new(),
     };
+    let owner_site = procedural::source_span_in(owner.tokens, native);
     substitute_signal_local_constants(&mut declared, env);
-    for signal in declared {
+    for mut signal in declared {
+        if signal.site.is_none() {
+            signal.site = owner_site.clone();
+        }
         if !signal.r#type.is_unpacked_struct_in(&session.types) {
             signals.push(signal);
             continue;
         }
         if signal.is_net {
-            return Err(unsupported("net of unpacked structure type"));
+            return Err(unsupported("net of unpacked structure type").with_location(owner_site));
         }
         if signal.is_const {
-            return Err(unsupported("const variable of unpacked structure type"));
+            return Err(
+                unsupported("const variable of unpacked structure type").with_location(owner_site)
+            );
         }
         if signal.package_variable.is_some() || signal.hierarchical.is_some() {
-            return Err(unsupported("shared variable of unpacked structure type"));
+            return Err(
+                unsupported("shared variable of unpacked structure type").with_location(owner_site)
+            );
         }
         if !signal.r#type.unpacked_ranges.is_empty() {
-            let mut signal = signal;
             let dims = PackedDimensions {
                 const_env: env.clone().into(),
                 ..Default::default()
@@ -729,10 +738,12 @@ pub(super) fn signals_from_body_item(
             .expect("checked above")
             .leaves();
         for (name, r#type) in unpacked_structs::aggregates(&signal.name, &signal.r#type) {
-            signals.push(Signal::new(name, r#type));
+            signals.push(Signal::new(name, r#type).with_site(owner_site.clone()));
         }
         for leaf in leaves {
-            signals.push(Signal::new(leaf.name(&signal.name), leaf.r#type));
+            signals.push(
+                Signal::new(leaf.name(&signal.name), leaf.r#type).with_site(owner_site.clone()),
+            );
         }
     }
     Ok(())

@@ -491,6 +491,10 @@ fn virtual_interface_reference(error: AnalyzerError, interface: &str) -> Analyze
             error: Box::new(virtual_interface_reference(*error, interface)),
             warnings,
         },
+        AnalyzerError::WithLocation { error, location } => AnalyzerError::WithLocation {
+            error: Box::new(virtual_interface_reference(*error, interface)),
+            location,
+        },
         error => error,
     }
 }

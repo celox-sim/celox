@@ -62,7 +62,7 @@ pub(super) fn component_names(
     first_modules: bool,
 ) -> Result<fxhash::FxHashSet<String>, ParserError> {
     let mut used = celox_frontend_sv::component_names(sources, first_modules)
-        .map_err(crate::parser::sv_analysis_error)?;
+        .map_err(|error| crate::parser::sv_analysis_error(error, sources))?;
     for symbol in veryl_analyzer::symbol_table::get_all() {
         used.insert(symbol.token.text.to_string());
         used.insert(names.symbol(&symbol));
@@ -995,9 +995,9 @@ pub(super) fn sv_declaration_contracts(
     };
     let mut source = String::new();
     let referenced = celox_frontend_sv::component_references(sources, first_modules)
-        .map_err(crate::parser::sv_analysis_error)?;
+        .map_err(|error| crate::parser::sv_analysis_error(error, sources))?;
     let authored = celox_frontend_sv::module_interfaces(sources, first_modules)
-        .map_err(crate::parser::sv_analysis_error)?;
+        .map_err(|error| crate::parser::sv_analysis_error(error, sources))?;
     let mut needed_interfaces = referenced.clone();
     needed_interfaces.extend(requests.iter().flat_map(|request| {
         request
@@ -1386,7 +1386,7 @@ pub(crate) fn specialize_sv_instances(
     use veryl_analyzer::{ir::*, symbol::SymbolKind, symbol_table};
     use veryl_parser::resource_table;
     let interfaces = celox_frontend_sv::module_interfaces(sources, first_modules)
-        .map_err(crate::parser::sv_analysis_error)?;
+        .map_err(|error| crate::parser::sv_analysis_error(error, sources))?;
     used_names.extend(
         ir.components
             .iter()

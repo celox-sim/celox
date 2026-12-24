@@ -1,0 +1,14 @@
+---
+source: crates/celox/tests/error_readability.rs
+expression: err
+---
+sv_analysis_error
+
+  × procedural assignment to net `y`
+   ╭─[design.sv:3:5]
+ 2 │     input  logic a,
+ 3 │     output wire  y
+   ·     ───────┬──────
+   ·            ╰── invalid here
+ 4 │ );
+   ╰────

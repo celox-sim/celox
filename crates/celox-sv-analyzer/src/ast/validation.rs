@@ -278,7 +278,8 @@ fn validate_procedure(
                 return Err(AnalyzerError::TimingControlOutsideProcess {
                     construct: "event control",
                     context: "an always_comb or always_ff body",
-                });
+                }
+                .with_location(procedural::source_span_in(statement.tokens, native)));
             }
             _ => {}
         }
@@ -2697,7 +2698,7 @@ mod traversal_tests {
                 result.unwrap();
             } else {
                 assert!(matches!(
-                    result,
+                    result.as_ref().map_err(AnalyzerError::source_error),
                     Err(AnalyzerError::TimingControlOutsideProcess { .. })
                 ));
             }

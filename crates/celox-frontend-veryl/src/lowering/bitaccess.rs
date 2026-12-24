@@ -687,12 +687,24 @@ pub fn select_geometry(
     let mut strides = collect_dims(module, var_id)?;
     let dimensions_len = strides.len();
     let total_width = dimensions_to_strides(&mut strides)?;
+    let fallback_token = select
+        .0
+        .last()
+        .or_else(|| index.indices.last())
+        .map(veryl_analyzer::ir::Expression::token_range);
+    let fallback_token = fallback_token
+        .as_ref()
+        .or_else(|| module.variables.get(&var_id).map(|var| &var.token));
     let total_indices = index
         .indices
         .len()
         .checked_add(select.0.len())
         .ok_or_else(|| {
-            ParserError::illegal_context("variable select", "index count overflows usize", None)
+            ParserError::illegal_context(
+                "variable select",
+                "index count overflows usize",
+                fallback_token,
+            )
         })?;
 
     let Some((op, range_expr)) = &select.1 else {
@@ -703,7 +715,7 @@ pub fn select_geometry(
                     "{total_indices} indices exceed the variable's {} dimensions",
                     dimensions_len
                 ),
-                None,
+                fallback_token,
             ));
         }
         let selected_width = if total_indices == 0 {
@@ -713,7 +725,7 @@ pub fn select_geometry(
                 ParserError::illegal_context(
                     "variable select",
                     "selected dimension is absent from the stride table",
-                    None,
+                    fallback_token,
                 )
             })?
         };

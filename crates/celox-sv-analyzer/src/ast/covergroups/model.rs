@@ -318,7 +318,7 @@ pub(in crate::ast) fn in_covergroup_terms(
     error: AnalyzerError,
     names: &HashMap<String, Named>,
 ) -> AnalyzerError {
-    match error {
+    error.map_source(|error| match error {
         AnalyzerError::InvalidCallArguments { subroutine, detail }
             if let Some(named) = names.get(&subroutine) =>
         {
@@ -352,7 +352,7 @@ pub(in crate::ast) fn in_covergroup_terms(
             }
         }
         error => error,
-    }
+    })
 }
 
 /// The rejection of a `new` of a covergroup with a `ref` formal that is not
@@ -366,24 +366,24 @@ pub(in crate::ast) fn outside_a_site() -> AnalyzerError {
 /// A rejection of something the analysis does not support in a covergroup:
 /// every one starts with `covergroup `, which the tracking issues key on.
 fn deferred(error: AnalyzerError) -> AnalyzerError {
-    match error {
+    error.map_source(|error| match error {
         AnalyzerError::Unsupported(text) if !text.starts_with("covergroup ") => {
             unsupported(format!("covergroup argument ({text})"))
         }
         error => error,
-    }
+    })
 }
 
 /// The error of making the subroutines of a covergroup type. What the
 /// analysis does not support of the expressions of its items starts with
 /// `covergroup `, as every rejection of a covergroup does.
 pub(in crate::ast) fn rejected(error: AnalyzerError) -> AnalyzerError {
-    match error {
+    error.map_source(|error| match error {
         AnalyzerError::Unsupported(text) if !text.starts_with("covergroup ") => {
             unsupported(format!("covergroup expression ({text})"))
         }
         error => error,
-    }
+    })
 }
 
 /// The formals `ports` of `what` of the covergroup, bound in `context`.

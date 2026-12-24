@@ -1,0 +1,14 @@
+---
+source: crates/celox/tests/error_readability.rs
+expression: err
+---
+illegal_context
+
+  × external module port connections: module `sub` has 2 ports, but the instance connects 1
+   ╭─[top.veryl:6:18]
+ 5 │         ) {
+ 6 │             inst u0: $sv::sub (
+   ·                  ─┬
+   ·                   ╰── invalid here
+ 7 │                 a,
+   ╰────

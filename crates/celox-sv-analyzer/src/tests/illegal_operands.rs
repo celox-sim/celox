@@ -133,7 +133,7 @@ fn array_queries_diagnose_dynamically_sized_array_type_identifiers() {
         );
         let error = analyze_source(&source, Path::new("array_query_types.sv")).unwrap_err();
         assert!(
-            matches!(&error, AnalyzerError::InvalidSystemTfCall { name, detail }
+            matches!(error.source_error(), AnalyzerError::InvalidSystemTfCall { name, detail }
                 if name == function && detail.contains("dynamically sized array type identifier")),
             "{function}({operand}): {error}"
         );
@@ -180,7 +180,7 @@ fn bound_queries_require_integral_associative_indices() {
         );
         let error = analyze_source(&source, Path::new("associative_bound.sv")).unwrap_err();
         assert!(
-            matches!(&error, AnalyzerError::InvalidSystemTfCall { name, detail }
+            matches!(error.source_error(), AnalyzerError::InvalidSystemTfCall { name, detail }
                 if name == function && detail.contains("integral index")),
             "{function}: {error}"
         );

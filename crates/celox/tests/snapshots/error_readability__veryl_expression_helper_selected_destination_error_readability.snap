@@ -1,0 +1,15 @@
+---
+source: crates/celox/tests/error_readability.rs
+expression: err
+---
+illegal_context
+
+  × selected destination in expression testbench function: read-modify-write selected destinations are only supported
+  │ for statement-level function calls
+    ╭─[:14:17]
+ 13 │                 tmp = 8'ha0;
+ 14 │                 tmp[3:0] = x;
+    ·                 ────┬───
+    ·                     ╰── invalid here
+ 15 │                 return tmp;
+    ╰────

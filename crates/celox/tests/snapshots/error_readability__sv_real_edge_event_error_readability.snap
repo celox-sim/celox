@@ -1,0 +1,14 @@
+---
+source: crates/celox/tests/error_readability.rs
+expression: err
+---
+sv_analysis_error
+
+  × `posedge` of a real expression: edge event controls do not apply to reals
+   ╭─[tb.sv:4:9]
+ 3 │     initial begin
+ 4 │         @(posedge r);
+   ·         ──────┬──────
+   ·               ╰── invalid here
+ 5 │         $finish;
+   ╰────

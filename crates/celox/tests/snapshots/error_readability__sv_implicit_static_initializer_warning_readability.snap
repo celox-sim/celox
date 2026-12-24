@@ -1,0 +1,16 @@
+---
+source: crates/celox/tests/error_readability.rs
+expression: render_diagnostic(warning)
+---
+implicit_static_initializer
+
+  ⚠ static variable `count` has an initializer but is not declared `static`
+   ╭─[static_init.sv:7:13]
+ 6 │     task run_static();
+ 7 │         int count = 0;
+   ·             ────┬────
+   ·                 ╰── initializer without explicit `static`
+ 8 │         count = count + 1;
+   ╰────
+  help: IEEE 1800-2023 6.21 requires an explicit `static` when a declaration specifies an initialization value;
+        declare the variable `static`, or silence with implicit_static_initializer=allow

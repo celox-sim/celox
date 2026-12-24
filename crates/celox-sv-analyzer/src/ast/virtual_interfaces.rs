@@ -1090,6 +1090,7 @@ pub(super) fn member_signals(
             hierarchical: None,
             shared_process_control: false,
             force_control: None,
+            site: None,
         }));
     }
     for (interface, declaration) in interfaces {
@@ -1116,6 +1117,7 @@ pub(super) fn member_signals(
             net_drive: NetDrive::None,
             is_const: false,
             package_variable: None,
+            site: None,
         });
         signals.extend(declaration.members.iter().map(|member| {
             let name = VirtualInterfaceSignal::Placeholder {
@@ -1137,6 +1139,7 @@ pub(super) fn member_signals(
                 net_drive: NetDrive::None,
                 is_const: false,
                 package_variable: None,
+                site: None,
             }
         }));
     }
@@ -1745,6 +1748,7 @@ pub(super) fn identity_signal(
         hierarchical: None,
         shared_process_control: false,
         force_control: None,
+        site: None,
     })
 }
 

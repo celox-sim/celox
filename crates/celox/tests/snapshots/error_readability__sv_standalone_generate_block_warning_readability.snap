@@ -1,0 +1,15 @@
+---
+source: crates/celox/tests/error_readability.rs
+expression: render_diagnostic(warning)
+---
+standalone_generate_block
+
+  ⚠ standalone generate block elaborated as `if (1)`
+   ╭─[gen.sv:6:9]
+ 5 │     generate
+ 6 │         begin : blk
+   ·         ──┬──
+   ·           ╰── standalone generate block
+ 7 │             assign y = a;
+   ╰────
+  help: use an if, case or for generate construct as required by IEEE 1800-2023 27.3

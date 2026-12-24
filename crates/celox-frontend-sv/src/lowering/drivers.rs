@@ -978,6 +978,13 @@ impl ModuleDrivers {
 
 /// Where process `driver` of [`ModuleDrivers::local`] is written, as
 /// `path:line` or `path:line:column`.
+pub(super) fn driver_span(module: &sv::ir::Module, driver: usize) -> Option<sv::ir::SourceSpan> {
+    module
+        .comb_processes()
+        .get(driver)
+        .and_then(|process| process.site().cloned())
+}
+
 pub(super) fn driver_site(module: &sv::ir::Module, driver: usize) -> Option<String> {
     let combinational = module.comb_processes().len();
     let edge = combinational + module.ff_processes().len();

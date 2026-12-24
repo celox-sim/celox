@@ -662,6 +662,7 @@ mod tests {
             &format!("module Top; {body} endmodule"),
             Path::new("chandle.sv"),
         )
+        .map_err(AnalyzerError::into_error)
     }
 
     #[test]
@@ -892,7 +893,9 @@ mod tests {
             };
             analyze_source(&module(&accepted), Path::new("chandle.sv"))
                 .unwrap_or_else(|error| panic!("{accepted}: {error}"));
-            let error = analyze_source(&module(&rejected), Path::new("chandle.sv")).unwrap_err();
+            let error = analyze_source(&module(&rejected), Path::new("chandle.sv"))
+                .unwrap_err()
+                .into_error();
             assert!(
                 matches!(error, AnalyzerError::IllegalChandleUse { .. }),
                 "{rejected}: {error:?}"
