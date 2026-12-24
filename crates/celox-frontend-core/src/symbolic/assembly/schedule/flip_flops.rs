@@ -130,39 +130,43 @@ pub(super) fn plan_parallel_sir(
     parallel_eval_comb: Vec<LaneUnit<RegionedAbsoluteAddr>>,
     object_sizes: super::super::super::parallel::ObjectSizes<'_>,
 ) -> Option<ParallelSirProgram<AbsoluteAddr, RegionedAbsoluteAddr>> {
-    parallel.enabled().then(|| {
-        let mut events = updates
-            .groups(UpdateEntry::Transition)
-            .filter(|(_, units)| !units.is_empty())
-            .map(|(event, _)| *event)
-            .collect::<Vec<_>>();
-        events.sort_unstable();
-        let eval_apply_ffs = super::super::super::parallel::plan_parallel_ff_kernels(
-            &events,
-            parallel_ff_units,
-            lane0_objects
-                .as_ref()
-                .expect("parallel scheduling computes lane-0 objects"),
-            &parallel_eval_comb,
-            object_sizes,
-            parallel,
+    if !parallel.enabled() {
+        return None;
+    }
+    let mut events = updates
+        .groups(UpdateEntry::Transition)
+        .filter(|(_, units)| !units.is_empty())
+        .map(|(event, _)| *event)
+        .collect::<Vec<_>>();
+    events.sort_unstable();
+    let eval_apply_ffs = super::super::super::parallel::plan_parallel_ff_kernels(
+        &events,
+        parallel_ff_units,
+        lane0_objects
+            .as_ref()
+            .expect("parallel scheduling computes lane-0 objects"),
+        &parallel_eval_comb,
+        object_sizes,
+        parallel,
+    );
+    for (event, kernel) in &eval_apply_ffs {
+        let lanes = kernel
+            .units()
+            .map(|unit| unit.lane)
+            .collect::<BTreeSet<_>>();
+        tracing::debug!(
+            "[parallel] event={event} evaluations={} applications={} lanes={lanes:?}",
+            kernel.evaluations.len(),
+            kernel.applications.len(),
         );
-        for (event, kernel) in &eval_apply_ffs {
-            let lanes = kernel
-                .units()
-                .map(|unit| unit.lane)
-                .collect::<BTreeSet<_>>();
-            tracing::debug!(
-                "[parallel] event={event} evaluations={} applications={} lanes={lanes:?}",
-                kernel.evaluations.len(),
-                kernel.applications.len(),
-            );
-        }
-        ParallelSirProgram {
-            lanes: parallel.lanes,
-            observe: parallel_eval_comb,
-            events: eval_apply_ffs,
-        }
+    }
+    if parallel_eval_comb.is_empty() && eval_apply_ffs.is_empty() {
+        return None;
+    }
+    Some(ParallelSirProgram {
+        lanes: parallel.lanes,
+        observe: parallel_eval_comb,
+        events: eval_apply_ffs,
     })
 }
 

@@ -596,7 +596,8 @@ impl TieredBackend {
                     // upfront lane-kernel compilation and let the optimizing
                     // / Tier 3 stages adopt parallel kernels asynchronously.
                     baseline_options.compile_lane_kernels = false;
-                    let lazy_tier3 = options.optimize_options.parallel_lanes() > 1
+                    let lazy_tier3 = laid_out.sir.parallel.is_some()
+                        && options.optimize_options.parallel_lanes() > 1
                         && options.optimize_options.parallel_partition()
                             != crate::ParallelPartition::Always;
                     let mut optimizing_options = options.clone();
@@ -665,7 +666,8 @@ impl TieredBackend {
                         },
                     );
                 }
-                let lazy_tier3 = options.optimize_options.parallel_lanes() > 1
+                let lazy_tier3 = laid_out.sir.parallel.is_some()
+                    && options.optimize_options.parallel_lanes() > 1
                     && options.optimize_options.parallel_partition()
                         != crate::ParallelPartition::Always;
                 let single_program = lazy_tier3.then(|| {

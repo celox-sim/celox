@@ -2257,7 +2257,13 @@ impl OptimizedSir {
             .design
             .events
             .execution_order(self.sir.updates.events.keys().copied());
-        if self.sir.parallel.is_none() && events.len() >= 8 {
+        if self
+            .sir
+            .parallel
+            .as_ref()
+            .is_none_or(|p| p.observe.is_empty() && p.events.is_empty())
+            && events.len() >= 8
+        {
             for signal in events {
                 let next = u32::try_from(rank.len()).unwrap_or(u32::MAX);
                 rank.entry(signal).or_insert(next);
