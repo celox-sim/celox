@@ -2030,3 +2030,64 @@ fn mixed_hierarchies_resolve_generic_interconnects() {
     sim.modify(|io| io.set(a, 0x3cu8)).unwrap();
     assert_eq!(sim.get(y), BigUint::from(0x3cu8));
 }
+
+#[test]
+fn mixed_designs_use_direct_interpreter_across_boundaries() {
+    // Veryl top -> SV child with shared SV package
+    let veryl_pkg =
+        "module Top(t: output logic<32>) { inst s: $sv::Setter; inst r: $sv::Reader(t); }";
+    let sv_pkg = module_class_override_sources("5");
+    let mut sim = celox::Simulation::from_mixed_sources(
+        vec![(veryl_pkg, Path::new("top.veryl"))],
+        vec![(&sv_pkg, Path::new("agent.sv"))],
+        "Top",
+    )
+    .build_tiered()
+    .unwrap();
+    #[cfg(any(
+        all(target_arch = "x86_64", not(feature = "arm64-codegen")),
+        all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
+    ))]
+    assert!(sim.hotspot_stats().is_some());
+    sim.run_until(2).unwrap();
+    assert_eq!(sim.get(sim.signal("t")), BigUint::from(5u8));
+
+    // Veryl top -> SV interface with behavior
+    let veryl_if = "module Top(a: input logic<8>, y: output logic<8>) { inst bus: $sv::Bus; assign bus.req = a; assign y = bus.rsp; }";
+    let sv_if = "interface Bus; logic [7:0] req, rsp; assign rsp = req + 8'd3; endinterface";
+    let mut sim = Simulator::from_mixed_sources(
+        vec![(veryl_if, Path::new("top.veryl"))],
+        vec![(sv_if, Path::new("bus.sv"))],
+        "Top",
+    )
+    .build_interpreter()
+    .unwrap();
+    assert!(sim.backend_ref().is_direct());
+    let a = sim.signal("a");
+    sim.modify(|io| io.set(a, 10u8)).unwrap();
+    assert_eq!(sim.get(sim.signal("y")), BigUint::from(13u8));
+
+    // Veryl top -> SV interconnect child
+    let veryl_ic =
+        "module Top(a: input logic<8>, y: output logic<8>) { inst sv_top: $sv::SvTop(a, y); }";
+    let sv_ic = r#"
+        module Src(input logic [7:0] a, output logic [7:0] y); assign y = a; endmodule
+        module Sink(input logic [7:0] a, output logic [7:0] y); assign y = a; endmodule
+        module SvTop(input logic [7:0] a, output logic [7:0] y);
+            interconnect bus;
+            Src src(.a(a), .y(bus));
+            Sink sink(.a(bus), .y(y));
+        endmodule
+    "#;
+    let mut sim = Simulator::from_mixed_sources(
+        vec![(veryl_ic, Path::new("top.veryl"))],
+        vec![(sv_ic, Path::new("sv.sv"))],
+        "Top",
+    )
+    .build_interpreter()
+    .unwrap();
+    assert!(sim.backend_ref().is_direct());
+    let a = sim.signal("a");
+    sim.modify(|io| io.set(a, 0x5au8)).unwrap();
+    assert_eq!(sim.get(sim.signal("y")), BigUint::from(0x5au8));
+}
