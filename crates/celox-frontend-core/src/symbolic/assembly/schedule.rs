@@ -399,7 +399,8 @@ pub fn schedule_with_hierarchy(
         &clock_nets,
         &write_domains,
     );
-    let graph_ticks = if settle_flags.is_none()
+    let graph_ticks = if !parallel.enabled()
+        && settle_flags.is_none()
         && counted.is_empty()
         && occurrence_probes.is_empty()
         && declaration_probes.is_empty()

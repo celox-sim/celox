@@ -358,7 +358,6 @@ pub(super) fn inline_unobserved_nets(
     let mut inlined_nets: Vec<AbsoluteAddr> = Vec::new();
     if parallel.unobserved_nets != celox_design::DeadStorePolicy::Off
         && !four_state
-        && !parallel.enabled()
         && !timing
             .host_request_sites
             .iter()

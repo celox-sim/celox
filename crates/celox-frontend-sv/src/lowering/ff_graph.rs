@@ -158,6 +158,10 @@ pub(super) struct EdgeSchedule {
 type EdgeBatch = EdgeEvaluation<SourceVarId, RegionedVarAddr>;
 
 impl EdgeSchedule {
+    pub fn has_trigger(&self, trigger: &TriggerSet<SourceVarId>) -> bool {
+        self.batches.contains_key(trigger)
+    }
+
     /// Keep symbolic batches and procedural barriers together until all of
     /// their instance inputs have producers in the design graph.
     pub fn finish(

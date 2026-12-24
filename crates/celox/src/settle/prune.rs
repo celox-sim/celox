@@ -47,10 +47,6 @@ pub(crate) fn prune_stale_marks(
     let Some(settle) = layout.settle.as_mut() else {
         return;
     };
-    // Lane-partitioned programs carry their own copies of the settle.
-    if sir.parallel.is_some() {
-        return;
-    }
     let flags = RegionedAbsoluteAddr::from_absolute_addr(STABLE_REGION, schema.flags);
     let partitions = settle.partitions;
     // What each partition touches and writes, once every body found for it
