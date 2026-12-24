@@ -1,0 +1,6 @@
+Revision history for #6893:
+
+rev 2 (content) 2026-12-24 08:05 UTC — Update jit_policy_tests in runner.rs for --jit auto --threads N direct JIT startup
+rev 1 (initial) 2026-12-24 08:05 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6893,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"3b792b606a34dbb74ec286e1f00ddd6af83abeab","timestamp_iso":"2026-12-24T08:05:48Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"3b792b606a34dbb74ec286e1f00ddd6af83abeab","new_sha":"e08c3ccc676af6fa2136f505143721b3d84ed0d8","timestamp_iso":"2026-12-24T08:05:48Z","reason":"Update jit_policy_tests in runner.rs for --jit auto --threads N direct JIT startup","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/3b792b606a34dbb74ec286e1f00ddd6af83abeab...e08c3ccc676af6fa2136f505143721b3d84ed0d8"}]} -->
