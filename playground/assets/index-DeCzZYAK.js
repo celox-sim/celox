@@ -106,7 +106,7 @@ export { Simulator } from "./simulator.js";
 export type { InjectedTbComponent, RunTestOptions, TbComponentContext, TbComponentDefinition, TbComponentEffects, TbFourStateValue, TbMethodArgument, TbMethodDefinition, TbMethodResult, TbOutputValue, TbParameter, TbPort, } from "./testbench.js";
 export { defineTbComponent, runTest, runTestFromProject, runTestWithFrontendArtifact, } from "./testbench.js";
 /** @internal */
-export type { AssertionSite, BinReport, ClockEdge, CoverageReport, CovergroupInstanceReport, CovergroupReport, CoverItemReport, CreateResult, EventHandle, FourStateSignalValue, FourStateValue, FrontendSimulatorHandle, LoopBreak, ModuleDefinition, NativeCheckpoint, NativeFrontendSimulatorHandle, NativeHandle, NativeSimulationCheckpoint, NativeSimulationHandle, NativeSimulatorHandle, OptimizeOptions, ParamOverride, PortInfo, Report, RuntimeEvent, Severity, SignalLayout, SimulatorOptions, SourceFile, TrueLoopSpec, WasmFrontendSimulatorHandle, } from "./types.js";
+export type { AssertionSite, BinReport, ClockEdge, CoverageReport, CovergroupInstanceReport, CovergroupReport, CoverItemReport, CreateResult, EventHandle, FourStateSignalValue, FourStateValue, FrontendSimulatorHandle, LoopBreak, ModuleDefinition, NativeCheckpoint, NativeFrontendSimulatorHandle, NativeHandle, NativeSimulationCheckpoint, NativeSimulationHandle, NativeSimulatorHandle, ParamOverride, PortInfo, Report, RuntimeEvent, Severity, SignalLayout, SimulatorOptions, SourceFile, TrueLoopSpec, WasmFrontendSimulatorHandle, } from "./types.js";
 export { FourState, isFourStateValue, SimulationTimeoutError, X, Z, } from "./types.js";
 /** @internal */
 export type { RawWasmSimulatorHandle, WasmBridgeResult, } from "./wasm-bridge.js";
@@ -210,18 +210,6 @@ export interface NapiParamOverride {
     name: string;
     value: number;
 }
-export interface NapiOptimizeOptions {
-    storeLoadForwarding?: boolean;
-    hoistCommonBranchLoads?: boolean;
-    bitExtractPeephole?: boolean;
-    optimizeBlocks?: boolean;
-    splitWideCommits?: boolean;
-    commitSinking?: boolean;
-    inlineCommitForwarding?: boolean;
-    eliminateDeadWorkingStores?: boolean;
-    reschedule?: boolean;
-    coalesceStores?: boolean;
-}
 export interface NapiOptions {
     plusargs?: string[];
     fourState?: boolean;
@@ -231,8 +219,6 @@ export interface NapiOptions {
     fst?: string;
     optLevel?: string;
     passOverrides?: string[];
-    optimize?: boolean;
-    optimizeOptions?: NapiOptimizeOptions;
     craneliftOptLevel?: string;
     regallocAlgorithm?: string;
     enableAliasAnalysis?: boolean;
@@ -1426,29 +1412,6 @@ export interface CreateResult<H extends NativeHandle = NativeHandle> {
     /** Analyzer warnings emitted during compilation. */
     readonly warnings?: string[];
 }
-/** Per-pass optimizer control flags. All default to \`true\` when omitted. */
-export interface OptimizeOptions {
-    /** Store-load forwarding: propagates stored values to subsequent loads. */
-    storeLoadForwarding?: boolean;
-    /** Hoists loads shared across all branches to the branch entry. */
-    hoistCommonBranchLoads?: boolean;
-    /** Converts \`(value >> shift) & mask\` patterns into direct ranged loads. */
-    bitExtractPeephole?: boolean;
-    /** General block-level optimizations (dead block removal, merging). */
-    optimizeBlocks?: boolean;
-    /** Splits wide commit operations into narrower ones for efficiency. */
-    splitWideCommits?: boolean;
-    /** Sinks commit operations closer to their use site. */
-    commitSinking?: boolean;
-    /** Inlines values forwarded through commit operations. */
-    inlineCommitForwarding?: boolean;
-    /** Removes working-memory stores that are never read. */
-    eliminateDeadWorkingStores?: boolean;
-    /** Reorders instructions for better Cranelift code generation. */
-    reschedule?: boolean;
-    /** Merges consecutive narrow stores into wider Concat+Store operations. */
-    coalesceStores?: boolean;
-}
 export interface SimulatorOptions {
     /** Enable 4-state (X) simulation. Default: false. */
     fourState?: boolean;
@@ -1505,18 +1468,6 @@ export interface SimulatorOptions {
      * @example ["-sir:reschedule", "+sir:gvn"]
      */
     passOverrides?: string[];
-    /**
-     * Shorthand to enable/disable all SIRT optimization passes.
-     * \`true\` = all on (O1), \`false\` = all off (O0).
-     * Overridden by \`optLevel\` or \`optimizeOptions\` if set.
-     * @deprecated Use \`optLevel\` instead.
-     */
-    optimize?: boolean;
-    /**
-     * Per-pass SIRT optimizer flags. Takes precedence over \`optimize\`.
-     * @deprecated Use \`optLevel\` + \`passOverrides\` instead.
-     */
-    optimizeOptions?: OptimizeOptions;
     /** Cranelift backend optimization level. Default: "speed". */
     craneliftOptLevel?: "none" | "speed" | "speedAndSize";
     /**
