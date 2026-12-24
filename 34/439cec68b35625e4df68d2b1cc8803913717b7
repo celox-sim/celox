@@ -1,0 +1,6 @@
+Revision history for #6876:
+
+rev 2 (rebase) 2026-12-24 03:26 UTC — Rebase onto CI doctest scope fix
+rev 1 (initial) 2026-12-24 03:26 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6876,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"e254aac2a352e79c2f36cc37f6b1c1527c85b261","timestamp_iso":"2026-12-24T03:26:57Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"e254aac2a352e79c2f36cc37f6b1c1527c85b261","new_sha":"ee76631ee6515cc0d792fb10715de8d1028eb88f","timestamp_iso":"2026-12-24T03:26:57Z","reason":"Rebase onto CI doctest scope fix","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/e254aac2a352e79c2f36cc37f6b1c1527c85b261...ee76631ee6515cc0d792fb10715de8d1028eb88f"}]} -->
