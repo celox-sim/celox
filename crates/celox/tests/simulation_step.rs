@@ -223,3 +223,255 @@ fn test_simulation_by_id_methods_reject_ids_when_no_events_exist() {
     sim.add_clock_by_id(0, 10, 0);
     assert_eq!(sim.next_event_time(), None);
 }
+
+#[test]
+fn host_writes_settle_combinationally_driven_events() {
+    use std::path::Path;
+
+    // 1. Gated clock driven by enabling `en` while `clk` stays high (2-state & 4-state, JIT & interp).
+    let gated_sv = r#"
+        module Top(
+            input logic clk,
+            input logic en,
+            input logic [7:0] d,
+            output logic [7:0] q
+        );
+            wire gclk = clk & en;
+            always_ff @(posedge gclk) q <= d;
+        endmodule
+    "#;
+    fn check_gated<B: celox::SimBackend>(mut sim: Simulation<B>, four_state: bool) {
+        let clk = sim.signal("clk");
+        let en = sim.signal("en");
+        let d = sim.signal("d");
+        let q = sim.signal("q");
+
+        sim.modify(|io| {
+            io.set(clk, 1u8);
+            io.set(en, 0u8);
+            io.set(d, 0x5au8);
+        })
+        .unwrap();
+        // In 2-state, `gclk` stays 0 so no event changed; in 4-state it moved X -> 0.
+        assert_eq!(sim.step().unwrap(), four_state.then_some(0));
+        if four_state {
+            // In 4-state, `gclk` went X -> 0 (falling edge only), so `q` stays X.
+            let (_, mask) = sim.get_four_state(q);
+            assert_ne!(mask, 0u8.into());
+        } else {
+            assert_eq!(sim.get(q), 0u8.into());
+        }
+
+        // Changing unrelated data `d` does not schedule a spurious host step.
+        sim.modify(|io| io.set(d, 0x5au8)).unwrap();
+        assert_eq!(sim.next_event_time(), None);
+
+        // Raising `en` while `clk` is high creates a rising edge on `gclk`.
+        sim.modify(|io| io.set(en, 1u8)).unwrap();
+        assert_eq!(sim.next_event_time(), Some(0));
+        assert_eq!(sim.step().unwrap(), Some(0));
+        assert_eq!(sim.get(q), 0x5au8.into());
+        assert_eq!(sim.next_event_time(), None);
+    }
+
+    for four_state in [false, true] {
+        check_gated(
+            Simulation::from_sv_sources(vec![(gated_sv, Path::new("gated.sv"))], "Top")
+                .four_state(four_state)
+                .build_interpreter()
+                .unwrap(),
+            four_state,
+        );
+        check_gated(
+            Simulation::from_sv_sources(vec![(gated_sv, Path::new("gated.sv"))], "Top")
+                .four_state(four_state)
+                .build()
+                .unwrap(),
+            four_state,
+        );
+    }
+
+    // 2. Pure data-driven clock (`wire c = a & b`) with no parent clock event at all.
+    let data_clk_sv = r#"
+        module Top(
+            input logic a,
+            input logic b,
+            input logic [7:0] d,
+            output logic [7:0] q
+        );
+            wire c = a & b;
+            always_ff @(posedge c) q <= d;
+        endmodule
+    "#;
+    for interp in [true, false] {
+        let builder =
+            Simulation::from_sv_sources(vec![(data_clk_sv, Path::new("data_clk.sv"))], "Top");
+        if interp {
+            let mut sim = builder.build_interpreter().unwrap();
+            let (a, b, d, q) = (
+                sim.signal("a"),
+                sim.signal("b"),
+                sim.signal("d"),
+                sim.signal("q"),
+            );
+            sim.modify(|io| {
+                io.set(a, 1u8);
+                io.set(b, 0u8);
+                io.set(d, 0x3cu8);
+            })
+            .unwrap();
+            sim.step().unwrap();
+            assert_eq!(sim.get(q), 0u8.into());
+            sim.modify(|io| io.set(b, 1u8)).unwrap();
+            assert_eq!(sim.step().unwrap(), Some(0));
+            assert_eq!(sim.get(q), 0x3cu8.into());
+        } else {
+            let mut sim = builder.build().unwrap();
+            let (a, b, d, q) = (
+                sim.signal("a"),
+                sim.signal("b"),
+                sim.signal("d"),
+                sim.signal("q"),
+            );
+            sim.modify(|io| {
+                io.set(a, 1u8);
+                io.set(b, 0u8);
+                io.set(d, 0x3cu8);
+            })
+            .unwrap();
+            sim.step().unwrap();
+            assert_eq!(sim.get(q), 0u8.into());
+            sim.modify(|io| io.set(b, 1u8)).unwrap();
+            assert_eq!(sim.step().unwrap(), Some(0));
+            assert_eq!(sim.get(q), 0x3cu8.into());
+        }
+    }
+
+    // 3. Combinational async reset (`wire rst_int = rst_a | rst_b`).
+    let comb_rst_sv = r#"
+        module Top(
+            input logic clk,
+            input logic rst_a,
+            input logic rst_b,
+            input logic [7:0] d,
+            output logic [7:0] q
+        );
+            wire rst_int = rst_a | rst_b;
+            always_ff @(posedge clk or posedge rst_int) begin
+                if (rst_int) q <= 8'h77;
+                else q <= d;
+            end
+        endmodule
+    "#;
+    {
+        let mut sim =
+            Simulation::from_sv_sources(vec![(comb_rst_sv, Path::new("comb_rst.sv"))], "Top")
+                .build()
+                .unwrap();
+        let (clk, rst_b, d, q) = (
+            sim.signal("clk"),
+            sim.signal("rst_b"),
+            sim.signal("d"),
+            sim.signal("q"),
+        );
+        sim.modify(|io| {
+            io.set(clk, 1u8);
+            io.set(d, 0x12u8);
+        })
+        .unwrap();
+        sim.step().unwrap();
+        assert_eq!(sim.get(q), 0x12u8.into());
+
+        sim.modify(|io| io.set(rst_b, 1u8)).unwrap();
+        assert_eq!(sim.step().unwrap(), Some(0));
+        assert_eq!(sim.get(q), 0x77u8.into());
+    }
+
+    // 4. Raw memory write + `note_raw_writes` also triggers the gated clock.
+    {
+        let mut sim = Simulation::from_sv_sources(vec![(gated_sv, Path::new("gated.sv"))], "Top")
+            .build()
+            .unwrap();
+        let (clk, en, d, q) = (
+            sim.signal("clk"),
+            sim.signal("en"),
+            sim.signal("d"),
+            sim.signal("q"),
+        );
+        sim.modify(|io| {
+            io.set(clk, 1u8);
+            io.set(en, 0u8);
+            io.set(d, 0xa5u8);
+        })
+        .unwrap();
+        sim.step().unwrap();
+        let (ptr, len) = sim.memory_as_mut_ptr();
+        assert!(en.offset < len);
+        // SAFETY: `en` is a 1-bit scalar located within the simulation memory buffer.
+        unsafe { *ptr.add(en.offset) = 1 };
+        sim.note_raw_writes();
+        assert_eq!(sim.step().unwrap(), Some(0));
+        assert_eq!(sim.get(q), 0xa5u8.into());
+    }
+
+    // 5. With a periodic clock, a host write to `en` settles at the current time
+    //    before advancing to the next scheduled clock edge.
+    {
+        let periodic_gated_sv = r#"
+            module Top(
+                input logic clk,
+                input logic en,
+                input logic [7:0] d,
+                output logic [7:0] direct,
+                output logic [7:0] q
+            );
+                wire gclk = clk & en;
+                always_ff @(posedge clk) direct <= d;
+                always_ff @(posedge gclk) q <= d;
+            endmodule
+        "#;
+        let mut sim = Simulation::from_sv_sources(
+            vec![(periodic_gated_sv, Path::new("periodic_gated.sv"))],
+            "Top",
+        )
+        .build()
+        .unwrap();
+        let (en, d, q) = (sim.signal("en"), sim.signal("d"), sim.signal("q"));
+        sim.add_clock("clk", 10, 5);
+        sim.modify(|io| {
+            io.set(en, 0u8);
+            io.set(d, 0x44u8);
+        })
+        .unwrap();
+        assert_eq!(sim.next_event_time(), Some(5));
+        assert_eq!(sim.step().unwrap(), Some(5));
+        assert_eq!(sim.get(q), 0u8.into());
+
+        // At t=5 `clk` is high; enabling `en` fires `gclk` at t=5, then `step` advances to t=10.
+        sim.modify(|io| io.set(en, 1u8)).unwrap();
+        assert_eq!(sim.next_event_time(), Some(5));
+        assert_eq!(sim.step().unwrap(), Some(10));
+        assert_eq!(sim.get(q), 0x44u8.into());
+    }
+
+    // 6. Ordinary synchronous designs without combinational events do NOT mark
+    //    `host_pending` on non-event data writes.
+    {
+        let sync_sv = r#"
+            module Top(
+                input logic clk,
+                input logic [7:0] d,
+                output logic [7:0] q
+            );
+                always_ff @(posedge clk) q <= d;
+            endmodule
+        "#;
+        let mut sim = Simulation::from_sv_sources(vec![(sync_sv, Path::new("sync.sv"))], "Top")
+            .build()
+            .unwrap();
+        let d = sim.signal("d");
+        sim.add_clock("clk", 10, 5);
+        sim.modify(|io| io.set(d, 0x99u8)).unwrap();
+        assert_eq!(sim.next_event_time(), Some(5));
+    }
+}
