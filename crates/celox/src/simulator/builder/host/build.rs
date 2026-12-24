@@ -301,7 +301,7 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
     /// Compile SIR, finalize its state layout, and return the typed artifact
     /// along with the remaining builder state.
     /// Consumes self.
-    pub(super) fn into_laid_out_program(
+    pub(crate) fn into_laid_out_program(
         self,
         layout_mode: crate::backend::memory_layout::MemoryLayoutMode,
         defer_derived_edges: bool,
@@ -393,10 +393,18 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
     }
 
     pub(super) fn use_direct_jit(&self) -> bool {
+        self.use_direct_jit_inner(false)
+    }
+
+    pub(super) fn use_staged_direct_jit(&self) -> bool {
+        self.use_direct_jit_inner(true)
+    }
+
+    fn use_direct_jit_inner(&self, allow_parallel: bool) -> bool {
         let options = &self.options;
         cfg!(hotspot_jit)
             && options.direct_jit
-            && options.optimize_options.parallel_lanes() == 1
+            && (allow_parallel || options.optimize_options.parallel_lanes() == 1)
             && !options.native_force_support
             && options.signal_access.force_signals.is_empty()
             && !options.trace.native
@@ -544,11 +552,28 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
     }
 
     pub(super) fn direct_execution(&self, tiered: bool) -> bool {
+        self.direct_execution_inner(tiered, false)
+    }
+
+    /// Direct startup eligibility for standalone staged runs
+    /// (`build_tiered_run` / `build_tiered_testbench`), where a background
+    /// compiler promotes to a native image that supports parallel lanes.
+    #[cfg(hotspot_jit)]
+    pub(super) fn direct_execution_staged(&self) -> bool {
+        self.direct_execution_inner(true, true)
+    }
+
+    fn direct_execution_inner(&self, tiered: bool, allow_parallel: bool) -> bool {
         let options = &self.options;
         // Compiler instrumentation and external-artifact testbenches are
         // explicit build modes. Select those before asking a frontend for a
         // direct plan.
-        let direct = (!tiered || self.use_direct_jit())
+        let direct = (!tiered
+            || if allow_parallel {
+                self.use_staged_direct_jit()
+            } else {
+                self.use_direct_jit()
+            })
             && self.injected_components.definitions.is_empty()
             && !options.dpi.has_imports()
             && (self.sources.is_empty() || self.frontend_artifact.is_none())
@@ -1061,7 +1086,7 @@ impl<'a> SimulatorBuilder<'a, Simulator> {
             && !self.sources.is_empty()
             && !self.has_sv_sources()
             && self.frontend_artifact.is_none()
-            && self.direct_execution(true)
+            && self.direct_execution_staged()
             && self.options.tier_promotion != crate::TierPromotion::Never
         {
             return self
@@ -1652,32 +1677,42 @@ impl<'a> SimulatorBuilder<'a, Simulator> {
                 all(target_arch = "x86_64", not(feature = "arm64-codegen")),
                 all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
             ))]
-            let backend =
-                if self.options.trace.mir || !self.options.trace.native_profile_blocks.is_empty() {
-                    let (backend, native_trace) =
-                        crate::backend::native::NativeBackend::new_with_codegen_trace(
-                            &laid_out,
-                            &self.options,
-                        )
+            let (backend, runtime) = if self.options.trace.mir
+                || !self.options.trace.native_profile_blocks.is_empty()
+            {
+                let (backend, native_trace) =
+                    crate::backend::native::NativeBackend::new_with_codegen_trace(
+                        &laid_out,
+                        &self.options,
+                    )
+                    .map_err(|error| error.with_warnings(std::mem::take(&mut warnings)))?;
+                trace.native_optimized_sir = Some(native_trace.optimized_sir);
+                trace.mir = Some(native_trace.mir);
+                trace.reactive_event_graph = Some(native_trace.reactive_graph);
+                trace.native_state_layout = Some(native_trace.state_layout);
+                (backend, laid_out.into_runtime())
+            } else {
+                let laid_out_arc = std::sync::Arc::new(laid_out);
+                let backend =
+                    crate::backend::native::NativeBackend::new_shared(&laid_out_arc, &self.options)
                         .map_err(|error| error.with_warnings(std::mem::take(&mut warnings)))?;
-                    trace.native_optimized_sir = Some(native_trace.optimized_sir);
-                    trace.mir = Some(native_trace.mir);
-                    trace.reactive_event_graph = Some(native_trace.reactive_graph);
-                    trace.native_state_layout = Some(native_trace.state_layout);
-                    backend
-                } else {
-                    crate::backend::native::NativeBackend::new(&laid_out, &self.options)
-                        .map_err(|error| error.with_warnings(std::mem::take(&mut warnings)))?
+                let runtime = match std::sync::Arc::try_unwrap(laid_out_arc) {
+                    Ok(program) => program.into_runtime(),
+                    Err(shared) => shared.runtime().clone(),
                 };
+                (backend, runtime)
+            };
             #[cfg(not(any(
                 all(target_arch = "x86_64", not(feature = "arm64-codegen")),
                 all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
             )))]
-            let backend = JitBackend::new(&laid_out, &self.options, None)
-                .map_err(|error| error.with_warnings(std::mem::take(&mut warnings)))?;
+            let (backend, runtime) = {
+                let backend = JitBackend::new(&laid_out, &self.options, None)
+                    .map_err(|error| error.with_warnings(std::mem::take(&mut warnings)))?;
+                (backend, laid_out.into_runtime())
+            };
 
-            let mut sim =
-                Simulator::with_backend_and_program(backend, laid_out.into_runtime(), warnings);
+            let mut sim = Simulator::with_backend_and_program(backend, runtime, warnings);
             sim.components
                 .set_injected(self.injected_components.clone());
             sim.diagnostics = self.options.diagnostics.clone();

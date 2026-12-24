@@ -168,7 +168,7 @@ impl ExecutionArgs {
             all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
         )) {
             Some("direct JIT requires a native x86-64 or AArch64 build")
-        } else if self.threads != 1 {
+        } else if self.threads != 1 && self.jit == JitMode::Direct {
             Some("direct JIT requires --threads 1")
         } else if force_signals {
             Some("direct JIT does not support force targets")
@@ -1323,24 +1323,22 @@ mod jit_policy_tests {
 
     #[test]
     fn auto_respects_force_targets_threads_and_explicit_backends() {
+        let native_host = cfg!(any(
+            all(target_arch = "x86_64", not(feature = "arm64-codegen")),
+            all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
+        ));
         let mut args = ExecutionArgs {
             threads: 1,
             ..Default::default()
         };
-        assert_eq!(
-            args.use_hotspot(false),
-            Ok(cfg!(all(
-                target_arch = "x86_64",
-                not(feature = "arm64-codegen")
-            )))
-        );
+        assert_eq!(args.use_hotspot(false), Ok(native_host));
         assert_eq!(args.use_hotspot(true), Ok(false));
         args.jit = JitMode::Direct;
         assert!(args.use_hotspot(true).is_err());
         args.threads = 4;
         assert!(args.use_hotspot(false).is_err());
         args.jit = JitMode::Auto;
-        assert_eq!(args.use_hotspot(false), Ok(false));
+        assert_eq!(args.use_hotspot(false), Ok(native_host));
         args.threads = 1;
         args.backend = Some(Backend::Native);
         assert_eq!(args.use_hotspot(false), Ok(false));

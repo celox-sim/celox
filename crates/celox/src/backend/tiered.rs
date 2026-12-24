@@ -592,11 +592,32 @@ impl TieredBackend {
                 {
                     let mut baseline_options = options.clone();
                     baseline_options.x86_options.baseline = true;
+                    // Baseline is the low-latency first native tier: skip
+                    // upfront lane-kernel compilation and let the optimizing
+                    // / Tier 3 stages adopt parallel kernels asynchronously.
+                    baseline_options.compile_lane_kernels = false;
+                    let lazy_tier3 = options.optimize_options.parallel_lanes() > 1
+                        && options.optimize_options.parallel_partition()
+                            != crate::ParallelPartition::Always;
                     let mut optimizing_options = options.clone();
                     optimizing_options.x86_options.baseline = false;
+                    if lazy_tier3 {
+                        // Optimizing tier skips upfront parallel compilation too:
+                        // Tier 3 compiles only hot heavy kernels on demand from
+                        // Online PGO once the optimizing image is running.
+                        optimizing_options.compile_lane_kernels = false;
+                    }
                     let program = shared
                         .cloned()
                         .unwrap_or_else(|| Arc::new(laid_out.clone()));
+                    let tier3_source = lazy_tier3.then(|| {
+                        Arc::new(crate::backend::native::parallel_jit::Tier3ParallelSource {
+                            program: Arc::clone(&program),
+                            options: options.clone(),
+                            max_lanes: options.optimize_options.parallel_lanes(),
+                            trigger_min_ns: None,
+                        })
+                    });
                     #[cfg(lazy_native_functions)]
                     let mut lazy_images = LazyUnitImages::new(&program, &optimizing_options);
                     #[cfg(lazy_native_functions)]
@@ -612,30 +633,64 @@ impl TieredBackend {
                             use crate::backend::native::{NativeBackend, SharedNativeCode};
                             #[cfg(lazy_native_functions)]
                             if let Some(images) = &mut lazy_images {
-                                return images.compile(laid_out, options, cancel);
+                                let code = images.compile(laid_out, options, cancel)?;
+                                if !options.x86_options.baseline
+                                    && let Some(source) = &tier3_source
+                                    && let CompiledCode::Native(shared) = code
+                                {
+                                    let shared = match Arc::try_unwrap(shared) {
+                                        Ok(inner) => {
+                                            Arc::new(inner.with_tier3_parallel(Arc::clone(source)))
+                                        }
+                                        Err(shared) => shared,
+                                    };
+                                    return Ok(CompiledCode::Native(shared));
+                                }
+                                return Ok(code);
                             }
                             // Safety: the image was produced in-process by the
                             // Celox compiler above.
                             let image = NativeBackend::compile_image_with_cancel(
                                 laid_out, options, cancel,
                             )?;
-                            let shared = Arc::new(unsafe {
+                            let mut shared = unsafe {
                                 SharedNativeCode::from_image_with_dpi(image, &options.dpi)?
-                            });
-                            Ok(CompiledCode::Native(shared))
+                            };
+                            if !options.x86_options.baseline
+                                && let Some(source) = &tier3_source
+                            {
+                                shared = shared.with_tier3_parallel(Arc::clone(source));
+                            }
+                            Ok(CompiledCode::Native(Arc::new(shared)))
                         },
                     );
                 }
-                Self::with_compiler(laid_out, options, |laid_out, options, cancel| {
+                let lazy_tier3 = options.optimize_options.parallel_lanes() > 1
+                    && options.optimize_options.parallel_partition()
+                        != crate::ParallelPartition::Always;
+                let single_program = lazy_tier3.then(|| {
+                    shared
+                        .cloned()
+                        .unwrap_or_else(|| Arc::new(laid_out.clone()))
+                });
+                let single_options = options.clone();
+                Self::with_compiler(laid_out, options, move |laid_out, options, cancel| {
                     use crate::backend::native::{NativeBackend, SharedNativeCode};
+                    let mut compile_options = options.clone();
+                    if lazy_tier3 {
+                        compile_options.compile_lane_kernels = false;
+                    }
                     // Honor native/MIR tracing requests the same way the
                     // direct compile_native path does: capture the codegen
                     // trace and print it when output was requested.
-                    let wants_native_trace = options.trace.native || options.trace.mir;
+                    let wants_native_trace =
+                        compile_options.trace.native || compile_options.trace.mir;
                     let image = if wants_native_trace {
                         let (image, native_trace) =
                             NativeBackend::compile_image_with_cancel_and_trace(
-                                laid_out, options, cancel,
+                                laid_out,
+                                &compile_options,
+                                cancel,
                             )?;
                         let compilation = crate::debug::CompilationTrace {
                             native_optimized_sir: Some(native_trace.optimized_sir),
@@ -644,19 +699,33 @@ impl TieredBackend {
                             native_state_layout: Some(native_trace.state_layout),
                             ..crate::debug::CompilationTrace::default()
                         };
-                        if options.trace.output_to_stdout {
+                        if compile_options.trace.output_to_stdout {
                             compilation.print();
                         }
                         image
                     } else {
-                        NativeBackend::compile_image_with_cancel(laid_out, options, cancel)?
+                        NativeBackend::compile_image_with_cancel(
+                            laid_out,
+                            &compile_options,
+                            cancel,
+                        )?
                     };
                     // Safety: the image was produced in-process by the Celox
                     // compiler above.
-                    let shared = Arc::new(unsafe {
-                        SharedNativeCode::from_image_with_dpi(image, &options.dpi)?
-                    });
-                    Ok(CompiledCode::Native(shared))
+                    let mut shared = unsafe {
+                        SharedNativeCode::from_image_with_dpi(image, &compile_options.dpi)?
+                    };
+                    if let Some(program) = single_program {
+                        shared = shared.with_tier3_parallel(Arc::new(
+                            crate::backend::native::parallel_jit::Tier3ParallelSource {
+                                program,
+                                options: single_options,
+                                max_lanes: compile_options.optimize_options.parallel_lanes(),
+                                trigger_min_ns: None,
+                            },
+                        ));
+                    }
+                    Ok(CompiledCode::Native(Arc::new(shared)))
                 })
             }
             #[cfg(not(any(
@@ -907,10 +976,17 @@ impl TieredBackend {
         // Two-stage builds must fit both native images inside one
         // allocation. The baseline image omits the optimizing tier's
         // cross-unit cleanup, so its spill arenas run larger; reserve double
-        // the single-stage slack before the image can be observed.
+        // the single-stage slack scaled by the lane count before the image can
+        // be observed, so upgrading to a lane-partitioned optimizing image
+        // never outgrows the live allocation.
         let len = interp.image_word_len();
-        let slack = len.max(1024) / 4;
-        interp.reserve_image_capacity(len + slack.max(1024));
+        let lanes = baseline_options.optimize_options.parallel_lanes() as usize;
+        let slack = (len.max(1024) / 4).saturating_mul(lanes).max(if lanes > 1 {
+            lanes.saturating_mul(4096)
+        } else {
+            1024
+        });
+        interp.reserve_image_capacity(len + slack);
         let events = interp
             .id_to_event_slice()
             .iter()
@@ -1218,6 +1294,20 @@ impl TieredBackend {
             self.design_profile.total_instructions,
             self.design_profile.requires_whole_image_escalation(),
         )
+    }
+
+    /// Return deterministic Tier 3 lazy parallel JIT and compiled-scheduler
+    /// parallel dispatch diagnostics when the compiled native tier is active.
+    #[cfg(any(
+        target_arch = "x86_64",
+        feature = "arm64-codegen",
+        target_arch = "aarch64"
+    ))]
+    pub fn tier3_parallel_stats(&self) -> Option<crate::backend::native::Tier3ParallelStats> {
+        match &self.phase {
+            Phase::Compiled(CompiledTier::Native(native)) => Some(native.tier3_parallel_stats()),
+            _ => None,
+        }
     }
 
     /// Return deterministic lifecycle and execution measurements.

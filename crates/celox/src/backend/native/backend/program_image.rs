@@ -24,9 +24,9 @@ pub(super) struct NativeEventImageRef {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(in crate::backend::native) struct NativeCodeSymbol {
-    pub(super) offset: usize,
-    pub(super) size: usize,
-    pub(super) name: String,
+    pub(in crate::backend::native) offset: usize,
+    pub(in crate::backend::native) size: usize,
+    pub(in crate::backend::native) name: String,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]

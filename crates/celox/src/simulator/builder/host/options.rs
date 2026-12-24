@@ -39,6 +39,9 @@ pub struct SimulatorOptions {
     pub sv_timescale: Option<crate::SvTimescale>,
     /// Return zero from every empty SV array reduction for compatibility.
     pub legacy_empty_reductions: bool,
+    /// When `false`, native compilation skips eager lane-partitioned kernels
+    /// (used by low-latency JIT tiers before Tier 3 parallelization).
+    pub(crate) compile_lane_kernels: bool,
     /// When true, JIT-compiled functions emit trigger detection code for
     /// edge-based event discovery. Only needed by [`crate::Simulation`].
     pub emit_triggers: bool,
@@ -121,6 +124,7 @@ impl Default for SimulatorOptions {
             diagnostic_policy: Default::default(),
             sv_timescale: None,
             legacy_empty_reductions: false,
+            compile_lane_kernels: true,
             emit_triggers: false,
             host_edges: true,
             #[cfg(all(test, feature = "cranelift"))]
