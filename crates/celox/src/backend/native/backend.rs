@@ -339,7 +339,8 @@ impl SharedNativeCode {
         options: &SimulatorOptions,
         cancel: &CompileCancel,
     ) -> Result<(Self, crate::ir::RuntimeProgram), SimulatorError> {
-        let lazy_tier3 = options.optimize_options.parallel_lanes() > 1
+        let lazy_tier3 = program.sir.parallel.is_some()
+            && options.optimize_options.parallel_lanes() > 1
             && options.optimize_options.parallel_partition() != crate::ParallelPartition::Always;
         let mut compile_options = options.clone();
         if lazy_tier3 {
@@ -1066,7 +1067,8 @@ impl NativeBackend {
         laid_out: &Arc<LaidOutProgram>,
         options: &SimulatorOptions,
     ) -> Result<Self, SimulatorError> {
-        let lazy_tier3 = options.compile_lane_kernels
+        let lazy_tier3 = laid_out.sir.parallel.is_some()
+            && options.compile_lane_kernels
             && options.optimize_options.parallel_lanes() > 1
             && options.optimize_options.parallel_partition() != crate::ParallelPartition::Always
             && !tracing::enabled!(target: "celox::parallel", tracing::Level::TRACE);

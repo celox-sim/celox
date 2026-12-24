@@ -473,11 +473,23 @@ pub(crate) fn plan_parallel_ff_kernels(
         }
 
         let makespan = loads.iter().copied().max().unwrap_or(0);
+        // When combinational logic is already partitioned, FF units fuse onto
+        // the same thread-pool dispatch; standalone FF events pay a full
+        // dispatch/barrier and compete with wide-commit sequential packing, so
+        // they need substantial bulk work (e.g. large memories) to amortize it.
+        let ff_sync_cost = if comb_units.is_empty() && options.minimum_speedup_percent > 100 {
+            options.synchronization_cost.saturating_mul(128)
+        } else {
+            options.synchronization_cost
+        };
+        let parallel_cost = makespan.saturating_add(ff_sync_cost);
         tracing::trace!(target: "celox::parallel", event = "ff_decision", makespan, total,
+            ff_sync_cost, parallel_cost,
             groups = ?group_of_unit, lanes = ?group_lanes, loads = ?loads,
-            accepted = makespan != 0 && total.saturating_mul(100) >= makespan.saturating_mul(options.minimum_speedup_percent));
+            accepted = makespan != 0 && total.saturating_mul(100) >= parallel_cost.saturating_mul(options.minimum_speedup_percent));
         if makespan == 0
-            || total.saturating_mul(100) < makespan.saturating_mul(options.minimum_speedup_percent)
+            || total.saturating_mul(100)
+                < parallel_cost.saturating_mul(options.minimum_speedup_percent)
         {
             continue;
         }
