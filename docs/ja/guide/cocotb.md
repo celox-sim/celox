@@ -186,10 +186,12 @@ Heliodorベンチも専用Celoxバイナリではなく、このCLIを呼びま�
 
 `--project`は`celox.toml`のほか、Verylプロジェクトディレクトリや`Veryl.toml`を受け取ります。
 `--source-file PATH`はプロジェクトからの相対パスでVerylソースを選択します（複数指定可）。
-native用の`--build-cache-dir DIR`はVeryl.tomlプロジェクトのコンパイルをキャッシュし、
-`--compile-only --native-image-output FILE`でイメージを書き出し、
-`--native-image-input FILE`でHDLソースなしに実行できます。
-`--dump-ir-dir DIR`でIRを保存し、`--dump-ir-and-run`でそのまま実行できます。
+native用の`--build-cache-dir DIR`（または環境変数`CELOX_BUILD_CACHE_DIR`）はSystemVerilog・Veryl（`Veryl.toml`）・`celox vpi build`のコンパイルをキャッシュします。
+`--no-build-cache`で環境変数経由のキャッシュを無効化でき、`--build-cache-max-size SIZE`（または`CELOX_BUILD_CACHE_MAX_SIZE`、例: `512M`、`2G`、`0`で無制限）でLRUによるサイズ上限を設定できます。
+`--target-cpu native|portable|x86-64-v3`（または`CELOX_TARGET_CPU`）でx86-64ネイティブコードのISAプロファイルを選択でき、異なるCPUのCIランナー間でもキャッシュとネイティブイメージを共有できます。
+`--compile-only --native-image-output FILE`でネイティブイメージを書き出し、
+`--native-image-input FILE`でSystemVerilog・VerylともにHDLソースなしに実行できます。
+`--dump-ir-dir DIR`でIRを保存し、`--dump-ir-and-run`でそのまま実行できます（Veryl testbench向け）。
 
 
 ## 複数ファイルのプロジェクトを管理する

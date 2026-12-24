@@ -267,17 +267,20 @@ celox run c906.v --top tb --save-state-on tb.clk --save-state-at 1000,2000 --sav
 celox state diff states/tb.clk-1000.state other/tb.clk-1000.state
 ```
 
-For Veryl native testbenches it also provides:
+Both languages also support native build artifacts, build caching, and reporting options (Veryl-only flags are noted below):
 
 | Options | Purpose |
 | --- | --- |
-| `--report` | Emit machine-readable `CELOX_*` configuration, timing, tiered statistics and result records on stdout. |
-| `--require-compiled` | With `--report --backend tiered`, require generated code to be exercised in a completed run. Normal tiered runs can finish on the interpreter. |
+| `--report` | Emit machine-readable `CELOX_*` configuration, timing, build-cache, tiered statistics and result records on stdout. |
+| `--require-compiled` | With `--report --backend tiered`, require generated code to be exercised in a completed run (Veryl testbenches). Normal tiered runs can finish on the interpreter. |
 | `--compile-only` | Compile native, Cranelift or WASM code without executing the testbench. |
-| `--build-cache-dir DIR` | Cache native compilation for a Veryl.toml project in a trusted local directory. |
+| `--build-cache-dir DIR` | Cache native compilation for SystemVerilog, Veryl (`Veryl.toml`), and `celox vpi build` in a trusted local directory (or set `CELOX_BUILD_CACHE_DIR`). |
+| `--no-build-cache` | Disable the build cache even when `CELOX_BUILD_CACHE_DIR` is set. |
+| `--build-cache-max-size SIZE` | Cap total `*.cache` bytes retained via LRU eviction, e.g. `512M`, `2G`, or `0` for unlimited (or set `CELOX_BUILD_CACHE_MAX_SIZE`). |
+| `--target-cpu CPU` | Select native x86-64 ISA profile: `native` (default), `portable` (baseline x86-64, no FSGSBASE), or `x86-64-v3` (BMI1/BMI2/AVX/POPCNT, no FSGSBASE) for heterogeneous CI runners (or set `CELOX_TARGET_CPU`). |
 | `--native-image-output FILE` | Export a native image with `--compile-only`. |
-| `--native-image-input FILE` | Execute an image without reading HDL sources. |
-| `--dump-ir-dir DIR` | Write native compiler diagnostics; add `--dump-ir-and-run` to execute as well. |
+| `--native-image-input FILE` | Execute a native image (SystemVerilog or Veryl) without reading HDL sources. |
+| `--dump-ir-dir DIR` | Write native compiler diagnostics (Veryl testbenches); add `--dump-ir-and-run` to execute as well. |
 
 ```sh
 celox run --project /path/to/veryl-project --top smoke --backend tiered --threads 4
