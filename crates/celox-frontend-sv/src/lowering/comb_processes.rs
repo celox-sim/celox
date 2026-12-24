@@ -31,6 +31,7 @@ pub(super) fn lower_comb_processes(
         Vec<LogicPath<SourceVarId>>,
         SLTNodeArena<SourceVarId>,
         Vec<SourceVarId>,
+        Vec<InitialStateValue<SourceVarId>>,
         Vec<CombObserver<SourceVarId>>,
         Vec<RuntimeEventSite>,
         Vec<CombAlternative>,
@@ -592,7 +593,16 @@ pub(super) fn lower_comb_processes(
     *runtime_errors = std::mem::take(&mut pm.runtime.errors);
     *extern_functions = std::mem::take(&mut pm.externs.functions);
     let created = std::mem::take(&mut pm.created);
-    Ok((comb_blocks, arena, created, observers, sites, alternatives))
+    let initial_strings = std::mem::take(&mut pm.initial_strings);
+    Ok((
+        comb_blocks,
+        arena,
+        created,
+        initial_strings,
+        observers,
+        sites,
+        alternatives,
+    ))
 }
 
 /// `seeds` and every variable a combinational process or a port assignment

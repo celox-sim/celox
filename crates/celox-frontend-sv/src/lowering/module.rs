@@ -872,6 +872,7 @@ fn lower_module_with_overrides(
         mut runtime_event_sites,
         mut runtime_errors,
         mut extern_functions,
+        ff_initial_strings,
     ) = {
         let mut pm = procedural::ProcModule::new(
             module,
@@ -911,8 +912,10 @@ fn lower_module_with_overrides(
             std::mem::take(&mut pm.runtime.event_sites),
             std::mem::take(&mut pm.runtime.errors),
             std::mem::take(&mut pm.externs.functions),
+            std::mem::take(&mut pm.initial_strings),
         )
     };
+    initial_memory_values.extend(ff_initial_strings);
     mark_ff_event_domains(&event_vars, &mut variables);
     let (
         initial_values,

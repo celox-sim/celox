@@ -77,7 +77,8 @@ pub(super) fn initial_values<'a>(
                     }
                     // Memory files are loaded by `initial` procedures, which
                     // run after the declarations these snapshots precede.
-                    InitialStateData::MemoryFile(_) => {}
+                    // Interned string literal slots are constant handles.
+                    InitialStateData::MemoryFile(_) | InitialStateData::String(_) => {}
                 }
             }
             result.push(InitialStateValue {

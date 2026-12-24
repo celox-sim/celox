@@ -462,6 +462,13 @@ impl<B: SimBackend> Simulator<B> {
         self.state_schema()
             .load(&mut self.backend, file)
             .map_err(StateError::Mismatch)?;
+        for init in self.program.design.initial_state() {
+            if let celox_design::InitialStateData::String(bytes) = &init.data {
+                let signal = self.backend.resolve_signal(&init.address);
+                let handle = self.backend.heap_mut().intern(bytes);
+                self.backend.set(signal, u64::from(handle));
+            }
+        }
         self.replace_deferred_execution();
         for address in &self.program.runtime_schema.time_slots {
             self.backend.set(
@@ -500,7 +507,11 @@ impl<B: SimBackend> Simulator<B> {
             schema
                 .time_slots
                 .iter()
-                .chain(schema.scheduler.iter().flat_map(|s| s.slots.iter())),
+                .chain(schema.scheduler.iter().flat_map(|s| s.slots.iter()))
+                .chain(program.design.initial_state().iter().filter_map(|init| {
+                    matches!(init.data, celox_design::InitialStateData::String(_))
+                        .then_some(&init.address)
+                })),
         )
     }
 

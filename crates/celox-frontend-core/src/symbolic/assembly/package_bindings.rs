@@ -687,6 +687,9 @@ pub(super) fn check_package_variable_drivers(
                     .written_bits()
                     .map(|(lsb, msb)| vec![BitAccess::new(lsb, msb)])
                     .unwrap_or_default(),
+                celox_design::InitialStateData::String(_) => {
+                    vec![BitAccess::new(0, celox_design::HANDLE_WIDTH - 1)]
+                }
             };
             for access in accesses {
                 initial_writes.push(((instance, usize::MAX), address, access));
