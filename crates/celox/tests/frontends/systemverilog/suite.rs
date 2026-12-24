@@ -387,7 +387,7 @@ pub fn backends() -> Vec<&'static str> {
         all(target_arch = "x86_64", not(feature = "arm64-codegen")),
         all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
     ))]
-    backends.extend(["hotspot", "tiered"]);
+    backends.push("tiered");
     #[cfg(feature = "cranelift")]
     backends.extend(["cranelift", "cranelift-parallel"]);
     #[cfg(feature = "wasm-runtime")]
@@ -441,11 +441,6 @@ fn build_with_scheduler(
             |builder, (name, value)| builder.param(name, *value),
         );
         return Ok(match backend {
-            #[cfg(any(
-                all(target_arch = "x86_64", not(feature = "arm64-codegen")),
-                all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
-            ))]
-            "hotspot" => Box::new(TimedBackend::new(builder.hotspot_jit(true).build_tiered()?)),
             // Preserve reference and differential loops, as well as
             // instrumentation that requires a scheduled program.
             #[cfg(hotspot_jit)]
@@ -538,13 +533,6 @@ fn build_with_scheduler(
         }
     };
     Ok(match backend {
-        #[cfg(any(
-            all(target_arch = "x86_64", not(feature = "arm64-codegen")),
-            all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
-        ))]
-        "hotspot" => Box::new(CeloxBackend(
-            builder.hotspot_jit(true).build_tiered().map_err(rejected)?,
-        )),
         "tiered" => Box::new(CeloxBackend(builder.build_tiered().map_err(rejected)?)),
         "interpreter" => Box::new(CeloxBackend(builder.build_interpreter().map_err(rejected)?)),
         "native" => Box::new(CeloxBackend(builder.build_native().map_err(rejected)?)),

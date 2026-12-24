@@ -55,17 +55,10 @@ pub(super) struct ExecutionArgs {
     /// Auto starts eligible single-threaded runs on the direct interpreter
     /// on x86-64 and AArch64. Longer standalone Veryl and SystemVerilog
     /// runs switch to the native scheduler after background compilation.
-    /// Use direct to keep the direct layout.
-    #[arg(
-        long,
-        value_enum,
-        default_value = "auto",
-        conflicts_with = "hotspot_jit"
-    )]
+    /// Use direct to keep the direct layout, or whole-image to compile the
+    /// entire design on a single layout.
+    #[arg(long, value_enum, default_value = "auto")]
     jit: JitMode,
-    /// Alias for --jit hotspot.
-    #[arg(long)]
-    hotspot_jit: bool,
     #[arg(long)]
     compile_only: bool,
     /// Write a pointer-free native image during compile-only mode.
@@ -138,7 +131,6 @@ pub(super) struct ExecutionArgs {
 enum JitMode {
     #[default]
     Auto,
-    Hotspot,
     /// Start directly and compile hot RTL on the interpreter's live state.
     Direct,
     WholeImage,
@@ -146,22 +138,18 @@ enum JitMode {
 
 impl ExecutionArgs {
     pub(super) fn automatic_jit(&self) -> bool {
-        self.jit == JitMode::Auto && !self.hotspot_jit
+        self.jit == JitMode::Auto
     }
 
     pub(super) fn direct_jit(&self) -> bool {
-        !self.hotspot_jit && matches!(self.jit, JitMode::Auto | JitMode::Direct)
+        matches!(self.jit, JitMode::Auto | JitMode::Direct)
     }
 
     /// Resolve after project settings, including force targets, are applied.
     pub(super) fn use_hotspot(&self, force_signals: bool) -> Result<bool, &'static str> {
-        let mode = if self.hotspot_jit {
-            JitMode::Hotspot
-        } else {
-            self.jit
-        };
+        let mode = self.jit;
         let reason = self.hotspot_unavailable(force_signals);
-        if matches!(mode, JitMode::Hotspot | JitMode::Direct)
+        if mode == JitMode::Direct
             && let Some(reason) = reason
         {
             return Err(reason);
@@ -174,34 +162,32 @@ impl ExecutionArgs {
 
     fn hotspot_unavailable(&self, force_signals: bool) -> Option<&'static str> {
         if self.backend() != Backend::Tiered {
-            Some("hotspot JIT requires --backend tiered")
+            Some("direct JIT requires --backend tiered")
         } else if !cfg!(any(
             all(target_arch = "x86_64", not(feature = "arm64-codegen")),
             all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
         )) {
-            Some("hotspot JIT requires a native x86-64 or AArch64 build")
+            Some("direct JIT requires a native x86-64 or AArch64 build")
         } else if self.threads != 1 {
-            Some("hotspot JIT requires --threads 1")
+            Some("direct JIT requires --threads 1")
         } else if force_signals {
-            Some("hotspot JIT does not support force targets")
+            Some("direct JIT does not support force targets")
         } else if !self.native_profile_blocks.is_empty() {
-            Some("hotspot JIT does not support --native-profile-block")
+            Some("direct JIT does not support --native-profile-block")
         } else {
             None
         }
     }
 
-    pub(super) fn report_jit(&self, force_signals: bool, hotspot: bool) {
-        let mode = if hotspot && self.direct_jit() {
+    pub(super) fn report_jit(&self, force_signals: bool, direct: bool) {
+        let mode = if direct {
             "direct"
-        } else if hotspot {
-            "hotspot"
         } else if self.backend() == Backend::Tiered {
             "whole-image"
         } else {
             "none"
         };
-        let fallback = (self.jit == JitMode::Auto && !self.hotspot_jit)
+        let fallback = (self.jit == JitMode::Auto)
             .then(|| self.hotspot_unavailable(force_signals))
             .flatten();
         report!(
@@ -261,7 +247,6 @@ impl ExecutionArgs {
 
 struct Options {
     report: bool,
-    hotspot_jit: bool,
     direct_jit: bool,
     automatic_jit: bool,
     require_compiled: bool,
@@ -479,7 +464,6 @@ pub(super) fn run(
         .legacy_empty_reductions(opts.design.legacy_empty_reductions)
         .signal_access(opts.design.signal_access.clone())
         .four_state(opts.four_state)
-        .hotspot_jit(opts.hotspot_jit)
         .direct_jit(opts.direct_jit)
         .threads(opts.threads as usize)
         .diagnostics_from_env();
@@ -630,14 +614,13 @@ fn resolve_options(
 ) -> Result<Options, RunError> {
     let backend = cli.backend();
     let force_signals = !design.signal_access.force_signals.is_empty();
-    let hotspot_jit = cli
+    let direct_jit = cli
         .use_hotspot(force_signals)
         .map_err(|message| RunError::InvalidConfiguration { message })?;
-    cli.report_jit(force_signals, hotspot_jit);
+    cli.report_jit(force_signals, direct_jit);
     Ok(Options {
         report: cli.report,
-        hotspot_jit,
-        direct_jit: hotspot_jit && cli.direct_jit(),
+        direct_jit: direct_jit && cli.direct_jit(),
         automatic_jit: cli.automatic_jit(),
         require_compiled: cli.require_compiled,
         project: design.project_root.clone().unwrap_or_else(|| {
@@ -1323,16 +1306,14 @@ fn load_sources(
 pub(super) fn print_hotspot_stats(test: &str, stats: &celox::HotspotStats) {
     report!(
         true,
-        "CELOX_HOTSPOT_STATS test={test} interpreted_calls={} compiled_calls={} compiled_block_calls={} compiled_entries={} rejected_entries={} failed_entries={} code_bytes={} compile_ns={} frame_bytes_transferred={}",
+        "CELOX_HOTSPOT_STATS test={test} interpreted_calls={} compiled_calls={} compiled_entries={} rejected_entries={} failed_entries={} code_bytes={} compile_ns={}",
         stats.interpreted_calls,
         stats.compiled_calls,
-        stats.compiled_block_calls,
         stats.compiled_entries,
         stats.rejected_entries,
         stats.failed_entries,
         stats.code_bytes,
         stats.compile_time.as_nanos(),
-        stats.frame_bytes_transferred
     );
 }
 
@@ -1354,7 +1335,7 @@ mod jit_policy_tests {
             )))
         );
         assert_eq!(args.use_hotspot(true), Ok(false));
-        args.jit = JitMode::Hotspot;
+        args.jit = JitMode::Direct;
         assert!(args.use_hotspot(true).is_err());
         args.threads = 4;
         assert!(args.use_hotspot(false).is_err());

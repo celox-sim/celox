@@ -46,7 +46,7 @@ export const VTEST_VARIANTS = Object.freeze({
 });
 // vtest backends no variant crate narrows, as the integration tests that are
 // not generated per variant: they run whenever the suite runs on Celox.
-export const VTEST_UNNARROWED = Object.freeze(["native-baseline", "native-image", "interpreter", "hotspot"]);
+export const VTEST_UNNARROWED = Object.freeze(["native-baseline", "native-image", "interpreter"]);
 
 // A tiered run can adopt code produced by either host compiler.
 const NATIVE = Object.freeze({ variants: ["native", "native_parallel", "tiered"] });

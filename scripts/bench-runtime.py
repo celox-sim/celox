@@ -209,11 +209,8 @@ def rtl_command(name, spec, cwd, binary, state, mode):
             command.insert(1, "--relax-use-before-decl")
         return command
     command = RTL["commands"]("celox", state, spec, files, cwd, {"celox": binary}, plusargs)[0]
-    # Only the hotspot control overrides the default JIT policy.
     backend = command.index("--backend") + 1
-    if mode == "hotspot":
-        command[backend + 1:backend + 1] = ["--jit", "hotspot"]
-    elif mode == "interpreter":
+    if mode == "interpreter":
         command[backend] = mode
     elif mode != "tiered":
         raise ValueError(f"unexpected Celox benchmark mode for {name}: {mode}")
@@ -348,7 +345,6 @@ def engines(suite, xezim, rtl_state=None, rtl_interpreter=False):
     if suite in ("startup", "length", "fanout") and xezim:
         pairs.append(("xezim", "vm"))
     if suite in RTL_SUITES:
-        pairs.append(("candidate", "hotspot"))
         if rtl_interpreter:
             pairs.append(("candidate", "interpreter"))
         if xezim and rtl_state == "four-state":

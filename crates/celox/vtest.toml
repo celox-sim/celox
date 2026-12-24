@@ -840,19 +840,19 @@ add = ["native-image"]
 add = ["native-image"]
 
 [sv.cases."string::character_nba_edge"]
-add = ["native-image", "interpreter", "hotspot"]
+add = ["native-image", "interpreter"]
 
 [sv.cases."string::character_nba_fixed_array"]
-add = ["native-image", "interpreter", "hotspot"]
+add = ["native-image", "interpreter"]
 
 [sv.cases."string::character_nba_order"]
-add = ["native-image", "interpreter", "hotspot"]
+add = ["native-image", "interpreter"]
 
 [sv.cases."string::character_nba_timing"]
-add = ["native-image", "interpreter", "hotspot"]
+add = ["native-image", "interpreter"]
 
 [sv.cases."string::character_nba_unknown_array_index"]
-add = ["native-image", "interpreter", "hotspot"]
+add = ["native-image", "interpreter"]
 
 [sv.cases."string::fixed_array_subroutine_suspension"]
 add = ["tiered"]
@@ -864,7 +864,7 @@ add = ["native-image"]
 add = ["native-image"]
 
 [sv.cases."timing::coincident_direct_and_derived_resets"]
-add = ["interpreter", "hotspot", "tiered"]
+add = ["interpreter", "tiered"]
 
 [sv.cases."timing::comb_startup_ignores_final_four_state"]
 add = ["interpreter"]

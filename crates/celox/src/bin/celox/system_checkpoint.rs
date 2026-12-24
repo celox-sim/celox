@@ -167,7 +167,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut sim = Simulation::from_sv_sources(vec![(source, Path::new("clock.sv"))], "Top")
             .file_system(|| Box::<crate::checkpoint_fs::CheckpointFs>::default())
-            .hotspot_jit(true)
             .direct_jit(true)
             .build_tiered_run()
             .unwrap();
@@ -234,7 +233,6 @@ mod tests {
                 Simulation::from_sv_sources(vec![(source, Path::new("tiered.sv"))], "Top")
                     .defer_initialization(trace.is_some())
                     .file_system(|| Box::<crate::checkpoint_fs::CheckpointFs>::default())
-                    .hotspot_jit(true)
                     .direct_jit(true);
             match trace {
                 Some(path) if path.extension().is_some_and(|ext| ext == "fst") => builder.fst(path),

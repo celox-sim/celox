@@ -543,7 +543,7 @@ endmodule"#
                             expected,
                             |_| {},
                         );
-                        let sim = make().hotspot_jit(true).build_tiered().unwrap();
+                        let sim = make().build_unpublished_scheduler_test().unwrap();
                         check(sim, mode, finish, expected, |backend| {
                             if mode == SchedulerMode::Compiled {
                                 backend.publish_scheduler_for_test();
@@ -715,7 +715,7 @@ endmodule"#;
                     };
                     host_clock(make().build_native().unwrap(), mode, finish, |_| {});
                     host_clock(
-                        make().hotspot_jit(true).build_tiered().unwrap(),
+                        make().build_unpublished_scheduler_test().unwrap(),
                         mode,
                         finish,
                         |backend| {

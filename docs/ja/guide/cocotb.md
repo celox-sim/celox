@@ -138,9 +138,8 @@ SystemVerilog や Veryl の単独実行が続くと、CLI は設計とスケジ�
 `--jit direct` は直接実行時のメモリ配置を維持したまま、頻繁に使う処理をコンパイルします。
 Rust の `build_tiered()` で取得した信号ハンドルは有効なままです。
 単独実行では CLI が全ハンドルを所有するため、メモリ配置も切り替えられます。
-`--jit hotspot`（別名 `--hotspot-jit`）はスケジュール済みの処理を個別に、
-`--jit whole-image` は設計全体をコンパイルします。Rust ではそれぞれ
-`hotspot_jit(true)` と `hotspot_jit(false)` に対応します。
+`--jit whole-image` は単一のメモリ配置で設計全体をコンパイルします。
+Rust では `direct_jit(true)` と `direct_jit(false)` に対応します。
 
 両言語とも `--threads N`（1〜64、既定 1）でシミュレーションの並列度を指定します。
 シミュレーションが 1 レーンでも、コンパイルには複数のコアを使えます。

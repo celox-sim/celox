@@ -1645,7 +1645,7 @@ module Top {
     let gate = Gate::closed();
     let worker_gate = gate.0.clone();
     let mut sim: Simulator<TieredBackend> = SimulatorBuilder::<Simulator>::new(&code, "Top")
-        .hotspot_jit(false)
+        .direct_jit(false)
         .build_tiered_with_compiler(move |laid_out, options, cancel| {
             wait_for_gate_or_cancel(&worker_gate, cancel)?;
             let image = NativeBackend::compile_image(laid_out, options)?;
