@@ -1027,9 +1027,17 @@ fn block(
             } => process.actions.push(Action::Stop),
             Stmt::SystemTask {
                 task: sv::ir::SystemTask::Exit,
+                site,
                 ..
-            } if process.program.is_some() => {
-                process.actions.push(Action::Exit);
+            } => {
+                if process.program.is_some() {
+                    process.actions.push(Action::Exit);
+                } else {
+                    context
+                        .diagnostic
+                        .warnings
+                        .push((crate::FrontendWarningKind::ExitOutsideProgram, site.clone()));
+                }
             }
             Stmt::SystemTask {
                 task,
