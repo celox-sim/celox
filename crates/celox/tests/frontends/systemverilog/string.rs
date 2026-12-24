@@ -163,6 +163,63 @@ fn string_literals_replicated_by_a_variable_count() {
 }
 
 #[test]
+fn used_constant_string_in_comb_task_survives_state_file_and_tiered() {
+    let source = r#"`timescale 1ns/1ns
+module Top(output logic [31:0] count_out, output bit matched);
+    bit clk;
+    logic [31:0] count = 0;
+    logic [31:0] next_count;
+    string last_op;
+    assign count_out = next_count;
+    assign matched = (last_op == "inc");
+
+    task automatic step;
+        input string name;
+        input logic [31:0] value;
+        next_count = value + 1;
+        last_op = name;
+    endtask
+
+    always @* step("inc", count);
+    always #5 clk = ~clk;
+
+    always @(posedge clk) begin
+        count <= next_count;
+        if (count == 1999) begin
+            $finish;
+        end
+    end
+endmodule"#;
+    let mut native =
+        celox::Simulation::from_sv_sources(vec![(source, Path::new("used_str.sv"))], "Top")
+            .four_state(false)
+            .build_native()
+            .unwrap();
+    native.run_until(500).unwrap();
+    assert_eq!(native.get(native.signal("matched")), 1u8.into());
+    let saved = native.save_state().unwrap();
+
+    let mut restored =
+        celox::Simulation::from_sv_sources(vec![(source, Path::new("used_str.sv"))], "Top")
+            .four_state(false)
+            .build_native()
+            .unwrap();
+    restored.load_state(&saved).unwrap();
+    restored.run_until(100_000).unwrap();
+    assert_eq!(restored.get(restored.signal("count_out")), 2000u32.into());
+    assert_eq!(restored.get(restored.signal("matched")), 1u8.into());
+
+    let mut tiered =
+        celox::Simulation::from_sv_sources(vec![(source, Path::new("used_str.sv"))], "Top")
+            .four_state(false)
+            .build_tiered()
+            .unwrap();
+    tiered.run_until(100_000).unwrap();
+    assert_eq!(tiered.get(tiered.signal("count_out")), 2000u32.into());
+    assert_eq!(tiered.get(tiered.signal("matched")), 1u8.into());
+}
+
+#[test]
 fn unused_automatic_input_preserves_actual_side_effects_and_static_formals() {
     let source = r#"
 module Top(output int side_effects, output bit static_kept);

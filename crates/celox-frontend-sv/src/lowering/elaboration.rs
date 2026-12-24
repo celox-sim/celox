@@ -264,45 +264,52 @@ pub(crate) fn elaborate_instances(
     });
     let gated_waits = design_waits.gated;
     let mut origins = hierarchical_net_drivers::DriverOrigins::default();
-    let (comb_blocks, arena, created, comb_observers, comb_sites, comb_alternatives) =
-        lower_comb_processes(
-            std::mem::take(&mut module.arena),
-            &lowered.source,
-            &tables,
-            module_ids[current_key],
-            port_drivers,
-            &port_assignments,
-            &mut parent_variables,
-            &mut signal_names,
-            &lowered.constants,
-            &lowered.parameter_types,
-            four_state,
-            allow_inferred_latches,
-            &mut module.runtime_errors,
-            &mut module.extern_functions,
-            warnings,
-            waits,
-            watch_seeds.as_ref(),
-            gated_waits,
-            same_instance_aliased,
-            same_instance_alias_partitions,
-            &mut origins.assignments,
-            calls,
-            guards,
-        )
-        .map_err(|error| match error {
-            sv::AnalyzerError::MemoryFile(detail) => ParserError::MemoryFile {
-                detail,
-                source_location: None,
-            },
-            error => ParserError::unsupported(
-                error.tracking_issue(),
-                LoweringPhase::SimulatorParser,
-                "systemverilog combinational process lowering",
-                error.to_string(),
-                None,
-            ),
-        })?;
+    let (
+        comb_blocks,
+        arena,
+        created,
+        initial_strings,
+        comb_observers,
+        comb_sites,
+        comb_alternatives,
+    ) = lower_comb_processes(
+        std::mem::take(&mut module.arena),
+        &lowered.source,
+        &tables,
+        module_ids[current_key],
+        port_drivers,
+        &port_assignments,
+        &mut parent_variables,
+        &mut signal_names,
+        &lowered.constants,
+        &lowered.parameter_types,
+        four_state,
+        allow_inferred_latches,
+        &mut module.runtime_errors,
+        &mut module.extern_functions,
+        warnings,
+        waits,
+        watch_seeds.as_ref(),
+        gated_waits,
+        same_instance_aliased,
+        same_instance_alias_partitions,
+        &mut origins.assignments,
+        calls,
+        guards,
+    )
+    .map_err(|error| match error {
+        sv::AnalyzerError::MemoryFile(detail) => ParserError::MemoryFile {
+            detail,
+            source_location: None,
+        },
+        error => ParserError::unsupported(
+            error.tracking_issue(),
+            LoweringPhase::SimulatorParser,
+            "systemverilog combinational process lowering",
+            error.to_string(),
+            None,
+        ),
+    })?;
     let (mut comb_blocks, mut arena) = (comb_blocks, arena);
     push_event_copies(&lowered.event_copies, &mut comb_blocks, &mut arena)?;
     module.comb_boundaries = comb_boundaries(&comb_blocks);
@@ -312,6 +319,12 @@ pub(crate) fn elaborate_instances(
         module
             .variables
             .insert(id, parent_variables[&id].to_symbolic_variable());
+    }
+    if !initial_strings.is_empty() {
+        module
+            .declaration_initial_memory_values
+            .extend(initial_strings.iter().cloned());
+        module.initial_memory_values.extend(initial_strings);
     }
     let interconnect_ids: HashSet<SourceVarId> = lowered
         .interconnect_names

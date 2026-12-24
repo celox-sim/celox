@@ -947,7 +947,8 @@ fn initial_memory_image_reads_readmem_x_and_z_as_zero_in_two_state() {
         let program =
             sir.into_laid_out_with_mode(four_state, celox::MemoryLayoutMode::ElementStrided);
         let layout = program.layout();
-        let memory = crate::initial_memory::initial_memory_bytes(&program, layout, four_state);
+        let memory =
+            crate::initial_memory::initial_memory_bytes(&program, layout, four_state, None);
         let initial = program
             .design
             .initial_state

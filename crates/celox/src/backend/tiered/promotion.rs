@@ -483,6 +483,15 @@ impl Image {
         let from = &old.simulator.backend;
         let to = &mut next.simulator.backend;
         transfer.variables.copy(from, to);
+        // Intern compile-time string literals into the promoted heap and
+        // populate their constant handle slots in the compiled image.
+        for init in next.simulator.program.design.initial_state() {
+            if let celox_design::InitialStateData::String(bytes) = &init.data {
+                let signal = to.resolve_signal(&init.address);
+                let handle = to.heap_mut().intern(bytes);
+                to.set(signal, u64::from(handle));
+            }
+        }
         for &(owner, src, dst) in &transfer.captures {
             let (value, mask) = old
                 .state

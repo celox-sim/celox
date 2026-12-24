@@ -304,6 +304,17 @@ impl Heap {
         handle
     }
 
+    /// The handle of `bytes` if it is already interned, stripping NUL bytes
+    /// as [`Self::intern`] does.
+    pub fn lookup_string(&self, bytes: &[u8]) -> Option<Handle> {
+        if bytes.contains(&0) {
+            let stripped: Vec<u8> = bytes.iter().copied().filter(|&byte| byte != 0).collect();
+            self.lookup.get(stripped.as_slice()).copied()
+        } else {
+            self.lookup.get(bytes).copied()
+        }
+    }
+
     /// The contents of `handle`. A handle that names no string reads as `""`,
     /// so a value written into a handle slot by the host cannot crash a read.
     pub fn string(&self, handle: Handle) -> &[u8] {

@@ -574,6 +574,11 @@ pub(super) fn lower_initial_processes(
     *runtime_event_sites = std::mem::take(&mut pm.runtime.event_sites);
     *runtime_errors = std::mem::take(&mut pm.runtime.errors);
     *extern_functions = std::mem::take(&mut pm.externs.functions);
+    let initial_strings = std::mem::take(&mut pm.initial_strings);
+    if !initial_strings.is_empty() {
+        declaration_values.extend(initial_strings.iter().cloned());
+        values.extend(initial_strings);
+    }
     Ok((
         values,
         declaration_values,
