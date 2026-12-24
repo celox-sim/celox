@@ -70,6 +70,11 @@ pub enum ParserError {
     TopNotFound { name: String },
     #[error("Top module `{name}` is generic and cannot be used as a top-level module")]
     GenericTop { name: String },
+    #[error("External module `{name}` was not supplied")]
+    MissingExternalModule {
+        name: String,
+        source_location: Option<SourceLocation>,
+    },
     #[error("SIR verification failed {phase} in {group} unit {unit}: {error}")]
     SirVerify {
         phase: &'static str,

@@ -17,10 +17,10 @@ impl Plan {
     pub(super) fn declare_waited_inputs(&mut self, swapped: &mut dyn FnMut(usize, usize)) {
         use celox_design::{DomainKind, ValueKind};
         if self.processes.iter().all(|p| p.waits.is_empty())
-            && !self
-                .comb
-                .iter()
-                .any(|s| matches!(s, Stmt::OnChange(_, _, Some(_))))
+            && !self.comb.iter().any(|s| {
+                matches!(s, Stmt::OnChange(_, _, Some(_)))
+                    || (!self.processes.is_empty() && matches!(s, Stmt::OnChange(..)))
+            })
         {
             return;
         }
@@ -57,7 +57,9 @@ impl Plan {
         // A retained process must observe a pulse even when its input
         // port has not yet settled from the parent process's last write.
         for stmt in &mut self.comb {
-            if let Stmt::OnChange(terms, _, Some(_)) = stmt {
+            if let Stmt::OnChange(terms, _, state) = stmt
+                && (state.is_some() || !self.processes.is_empty())
+            {
                 for (i, _, _) in terms {
                     if !procedural[roots[*i]] {
                         *i = roots[*i];
