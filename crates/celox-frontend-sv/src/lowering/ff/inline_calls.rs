@@ -296,6 +296,9 @@ impl Ff<'_, '_> {
         // An out-of-line call keeps its automatic storage in its frame.
         let mut activation = Vec::new();
         let bindings_before = self.m.activation_bindings.len();
+        let referenced = out_of_line
+            .is_none()
+            .then(|| procedural::subroutine_referenced_names(&subroutine));
         if out_of_line.is_none()
             && self.kernel.is_some()
             && (subroutine.is_task || self.activation.forked)
@@ -307,6 +310,13 @@ impl Ff<'_, '_> {
                     param.direction.is_reference()
                         && (&param.name == name || param.leaves.contains(name))
                 }) {
+                    continue;
+                }
+                if !self.sites.locations.enabled()
+                    && referenced
+                        .as_ref()
+                        .is_some_and(|names| !names.contains(name))
+                {
                     continue;
                 }
                 let original = self
@@ -465,6 +475,20 @@ impl Ff<'_, '_> {
                 } else {
                     actual
                 };
+                if out_of_line.is_none()
+                    && !param.direction.is_written()
+                    && param.leaves.is_empty()
+                    && (!subroutine.class_member || position > 0)
+                    && subroutine.automatic_locals.contains(&param.name)
+                    && self.m.is_hidden(id)
+                    && referenced
+                        .as_ref()
+                        .is_some_and(|names| !names.contains(&param.name))
+                    && !procedural::expr_calls(&actual, &mut |_| true)
+                    && tagged_actual_guards(&actual).is_empty()
+                {
+                    continue;
+                }
                 let actual = self.string_conversion(id, actual);
                 let defaulted = matches!(args.get(position), None | Some(None));
                 let actual = if self.m.calls(&actual) {
