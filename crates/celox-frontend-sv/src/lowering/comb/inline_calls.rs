@@ -71,6 +71,7 @@ impl Comb<'_, '_> {
             )));
         }
         // Copy the inputs in, left to right, in the caller's scope.
+        let referenced = procedural::subroutine_referenced_names(&subroutine);
         let mut outputs = Vec::new();
         let mut copied = Vec::new();
         let mut references = Vec::new();
@@ -147,6 +148,16 @@ impl Comb<'_, '_> {
                         param.source_name
                     ))
                 })?;
+                if !param.direction.is_written()
+                    && param.leaves.is_empty()
+                    && (!subroutine.class_member || position > 0)
+                    && subroutine.automatic_locals.contains(&param.name)
+                    && self.m.is_hidden(id)
+                    && !referenced.contains(&param.name)
+                    && !procedural::expr_calls(&actual, &mut |_| true)
+                {
+                    continue;
+                }
                 let defaulted = matches!(args.get(position), None | Some(None));
                 let actual = if self.m.calls(&actual) {
                     if defaulted {

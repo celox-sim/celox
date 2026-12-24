@@ -812,6 +812,7 @@ impl<'a> Context<'a> {
         if retained {
             self.calls.retained.insert(id);
         }
+        let referenced = procedural::subroutine_referenced_names(sub);
         let mut references = Vec::new();
         let mut outputs = Vec::new();
         let mut actuals = Vec::new();
@@ -842,6 +843,18 @@ impl<'a> Context<'a> {
                 && let Some(actual) = arg
             {
                 self.copy_out(param, actual, combinational, &mut outputs)?;
+            }
+            if param.direction == Input
+                && param.leaves.is_empty()
+                && (!sub.class_member || i > 0)
+                && sub.automatic_locals.contains(&param.name)
+                && self.hidden(&param.name)
+                && !referenced.contains(&param.name)
+                && let Some(actual) = arg
+                && !procedural::expr_calls(actual, &mut |_| true)
+                && !matches!(actual, SourceExpr::Call { .. })
+            {
+                continue;
             }
             let (slot, value) = match param.direction {
                 Input if args.get(i).is_none_or(Option::is_none) => {
