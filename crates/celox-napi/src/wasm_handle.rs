@@ -382,6 +382,7 @@ impl NativeSimulatorHandle {
             &self.program,
             self.program.layout(),
             self.four_state,
+            Some(&self.heap),
         )
     }
 
@@ -436,6 +437,11 @@ impl NativeSimulatorHandle {
         heap.set_memory_file_reader(
             celox::HostMemoryFileReader::new(&program.design.memory_file_bases).into_heap_reader(),
         );
+        for init in &program.design.initial_state {
+            if let celox_design::InitialStateData::String(bytes) = &init.data {
+                heap.intern(bytes);
+            }
+        }
         heap
     }
 

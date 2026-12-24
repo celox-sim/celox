@@ -77,8 +77,14 @@ impl Root {
 }
 
 /// Dynamic strings, value containers and class objects referenced by [`Handle`].
+#[repr(C)]
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Heap {
+    /// Non-zero when [`Self::has_fault`] or [`Self::should_collect`] is true.
+    /// Kept at byte offset 0 so compiled schedulers can check it with a single
+    /// indirect load at slot end instead of calling into the host every slot.
+    #[serde(default)]
+    attention: u64,
     strings: HashMap<Handle, Arc<[u8]>>,
     lookup: HashMap<Arc<[u8]>, Handle>,
     /// The handle the next string gets.
@@ -228,6 +234,10 @@ impl Default for Heap {
 }
 
 impl Heap {
+    /// Byte offset of the host-attention flag inside [`Heap`] (non-zero when a
+    /// heap fault is pending or garbage collection should run).
+    pub const ATTENTION_OFFSET: usize = std::mem::offset_of!(Self, attention);
+
     pub fn new() -> Self {
         let empty: Arc<[u8]> = Arc::from(&[][..]);
         let mut lookup = HashMap::default();
@@ -235,6 +245,7 @@ impl Heap {
         let mut strings = HashMap::default();
         strings.insert(EMPTY_STRING, empty);
         Self {
+            attention: 0,
             strings,
             lookup,
             next: EMPTY_STRING + 1,
@@ -300,8 +311,19 @@ impl Heap {
             .expect("the heap created more strings than handles can name");
         self.strings.insert(handle, value.clone());
         self.lookup.insert(value, handle);
-        self.created += 1;
+        self.record_creation();
         handle
+    }
+
+    /// The handle of `bytes` if it is already interned, stripping NUL bytes
+    /// as [`Self::intern`] does.
+    pub fn lookup_string(&self, bytes: &[u8]) -> Option<Handle> {
+        if bytes.contains(&0) {
+            let stripped: Vec<u8> = bytes.iter().copied().filter(|&byte| byte != 0).collect();
+            self.lookup.get(stripped.as_slice()).copied()
+        } else {
+            self.lookup.get(bytes).copied()
+        }
     }
 
     /// The contents of `handle`. A handle that names no string reads as `""`,
@@ -398,6 +420,32 @@ impl Heap {
         self.created >= MIN_COLLECTION_INTERVAL.max(self.live_after_collection)
     }
 
+    /// Recompute the cached host-attention flag from `fault` and `created`.
+    #[inline]
+    pub fn refresh_attention(&mut self) {
+        self.attention = u64::from(self.has_fault() || self.should_collect());
+    }
+
+    #[inline]
+    pub(crate) fn record_fault(&mut self, fault: Fault) {
+        self.fault.get_or_insert(fault);
+        self.attention = 1;
+    }
+
+    #[inline]
+    pub(crate) fn record_fault_with(&mut self, fault: impl FnOnce() -> Fault) {
+        self.fault.get_or_insert_with(fault);
+        self.attention = 1;
+    }
+
+    #[inline]
+    pub(crate) fn record_creation(&mut self) {
+        self.created += 1;
+        if self.should_collect() {
+            self.attention = 1;
+        }
+    }
+
     /// The number of collections so far: an entry that a holder of handles
     /// outside the heap knows of is unreachable once it is gone after a
     /// collection.
@@ -469,6 +517,7 @@ impl Heap {
         self.collections += 1;
         self.live_after_collection =
             self.len() + self.objects.len() + self.containers.len() + self.superseded.len();
+        self.refresh_attention();
     }
 
     pub(crate) fn new_buffer(&mut self, bytes: Vec<u8>) -> u64 {
@@ -613,5 +662,36 @@ mod tests {
         heap.collect([]);
         assert!(!heap.should_collect());
         assert_eq!(heap.len(), 1);
+    }
+
+    #[test]
+    fn attention_flag_tracks_collection_and_faults() {
+        assert_eq!(Heap::ATTENTION_OFFSET, 0);
+        let read_attention = |heap: &Heap| unsafe {
+            let base = (heap as *const Heap).cast::<u8>();
+            base.add(Heap::ATTENTION_OFFSET).cast::<u64>().read()
+        };
+
+        let mut heap = Heap::new();
+        assert_eq!(read_attention(&heap), 0);
+        let handle = heap.intern(b"hello");
+        assert_eq!(heap.lookup_string(b"hello"), Some(handle));
+        assert_eq!(heap.lookup_string(b"he\0llo"), Some(handle));
+        assert_eq!(heap.lookup_string(b"missing"), None);
+
+        for index in 1..MIN_COLLECTION_INTERVAL - 1 {
+            heap.intern(index.to_string().as_bytes());
+        }
+        assert_eq!(read_attention(&heap), 0);
+        heap.intern(b"threshold");
+        assert_eq!(read_attention(&heap), 1);
+
+        heap.collect([Root::string(handle)]);
+        assert_eq!(read_attention(&heap), 0);
+
+        heap.record_fault(Fault::NullDereference);
+        assert_eq!(read_attention(&heap), 1);
+        assert_eq!(heap.take_fault(), Some(Fault::NullDereference));
+        assert_eq!(read_attention(&heap), 0);
     }
 }

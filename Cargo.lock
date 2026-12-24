@@ -535,11 +535,11 @@ dependencies = [
  "celox-design",
  "celox-sir",
  "celox-state-layout",
- "cranelift",
- "cranelift-frontend 0.138.2",
+ "cranelift 0.139.0",
+ "cranelift-frontend 0.139.0",
  "cranelift-jit",
- "cranelift-module",
- "cranelift-native 0.138.2",
+ "cranelift-module 0.139.0",
+ "cranelift-native 0.139.0",
  "fxhash",
  "libc",
  "num-bigint",
@@ -1204,7 +1204,18 @@ checksum = "7f96e064ca0ad0eaff50a074b9e5b5872281cfbec65f5a52afc43e0f7fabf5e3"
 dependencies = [
  "cranelift-codegen 0.138.2",
  "cranelift-frontend 0.138.2",
- "cranelift-module",
+ "cranelift-module 0.138.2",
+]
+
+[[package]]
+name = "cranelift"
+version = "0.139.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ce823599b0244792ffef3d712c093a70b33fb50592ab0d27893f0e2ca928a39f"
+dependencies = [
+ "cranelift-codegen 0.139.0",
+ "cranelift-frontend 0.139.0",
+ "cranelift-module 0.139.0",
 ]
 
 [[package]]
@@ -1466,22 +1477,22 @@ checksum = "c5e33458103c6ba2dd35ef2532438182a25000ab4651f7ef6fdec1415d3a69e3"
 
 [[package]]
 name = "cranelift-jit"
-version = "0.138.2"
+version = "0.139.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "30608637593b6257065d3ab82dab893873e58a60717261322c53c460e845f5f6"
+checksum = "76c9dac473ce3f52fc45a4b0bef0e6ccb840287a1e573c6b4a96b265c5319e12"
 dependencies = [
  "anyhow",
- "cranelift-codegen 0.138.2",
- "cranelift-control 0.138.2",
- "cranelift-entity 0.138.2",
- "cranelift-module",
- "cranelift-native 0.138.2",
+ "cranelift-codegen 0.139.0",
+ "cranelift-control 0.139.0",
+ "cranelift-entity 0.139.0",
+ "cranelift-module 0.139.0",
+ "cranelift-native 0.139.0",
  "libc",
  "log",
  "memmap2",
  "region",
  "target-lexicon",
- "wasmtime-internal-jit-icache-coherence 51.0.2",
+ "wasmtime-internal-jit-icache-coherence 52.0.0",
  "windows-sys 0.61.2",
 ]
 
@@ -1494,6 +1505,18 @@ dependencies = [
  "anyhow",
  "cranelift-codegen 0.138.2",
  "cranelift-control 0.138.2",
+ "hashbrown 0.17.1",
+]
+
+[[package]]
+name = "cranelift-module"
+version = "0.139.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "24d1b19692bd84129a2460636f330793a2e157050cec08cd66285ea32884fb52"
+dependencies = [
+ "anyhow",
+ "cranelift-codegen 0.139.0",
+ "cranelift-control 0.139.0",
  "hashbrown 0.17.1",
 ]
 
@@ -4674,7 +4697,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1d869f0babeb02b779a32113ea5e6d66d5cbfdbf408edf03952edb93cf2e0d42"
 dependencies = [
  "clap",
- "cranelift",
+ "cranelift 0.138.2",
  "cranelift-native 0.138.2",
  "daggy",
  "fst-writer",

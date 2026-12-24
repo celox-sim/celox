@@ -772,6 +772,17 @@ impl Simulation {
             .into_preprocessed_sv(preprocessed)
     }
 
+    /// Build a timed simulation from a mixed Veryl/SystemVerilog hierarchy
+    /// with a top in either language.
+    pub fn from_mixed_sources<'a>(
+        sources: Vec<(&'a str, &'a std::path::Path)>,
+        sv_sources: Vec<(&'a str, &'a std::path::Path)>,
+        top: &'a str,
+    ) -> crate::SimulatorBuilder<'a, Simulation> {
+        crate::SimulatorBuilder::<Simulation>::from_sources(sources, top)
+            .with_sv_sources(sv_sources)
+    }
+
     /// Build a timed mixed Veryl/SystemVerilog simulation using
     /// already-preprocessed SystemVerilog compilation units without
     /// re-preprocessing.
@@ -1160,6 +1171,19 @@ impl<B: SimBackend> Simulation<B> {
         result?;
         finished?;
         let logged = self.simulator.host_watch.has_log();
+        if self.state.needs_comb_for_host_writes(logged) && self.simulator.dirty {
+            let settled = self.simulator.eval_comb_checked();
+            self.simulator.dirty = false;
+            if let Err(error) = &settled {
+                self.finalize_fatal(error);
+            }
+            let finished = self.sync_finish_checked();
+            if settled.is_err() {
+                self.flush_error_output();
+            }
+            settled?;
+            finished?;
+        }
         self.state.note_host_writes(&self.simulator.backend, logged);
         Ok(())
     }
@@ -1820,6 +1844,17 @@ impl<B: SimBackend> Simulation<B> {
     pub fn note_raw_writes(&mut self) {
         self.state
             .note_gated_host_writes(&mut self.simulator.backend, true);
+        if self.state.needs_comb_for_host_writes(false) {
+            if let Err(error) = self.simulator.eval_comb_checked() {
+                self.finalize_fatal(&error);
+                self.flush_error_output();
+                self.simulator.dirty = true;
+                self.state.set_host_pending(true);
+                return;
+            }
+            self.simulator.dirty = false;
+            let _ = self.sync_finish_checked();
+        }
         self.state.note_host_writes(&self.simulator.backend, false);
     }
 
@@ -2155,5 +2190,117 @@ mod slots_within_tests {
             }
         }
         assert!(super::slots_within(&[], 0, 8).is_empty());
+    }
+
+    #[test]
+    fn from_mixed_sources_runs_both_top_languages() {
+        use std::path::Path;
+
+        let veryl_top = r#"
+            module Top (
+                clk: input clock,
+                d: input logic<8>,
+                q: output logic<8>,
+            ) {
+                inst child: $sv::Reg (
+                    clk: clk,
+                    d: d,
+                    q: q,
+                );
+            }
+        "#;
+        let sv_child = r#"
+            module Reg (
+                input logic clk,
+                input logic [7:0] d,
+                output logic [7:0] q
+            );
+                always_ff @(posedge clk) q <= d;
+            endmodule
+        "#;
+        fn check_veryl_top<B: super::SimBackend>(mut sim: super::Simulation<B>) {
+            let d = sim.signal("d");
+            let q = sim.signal("q");
+
+            sim.add_clock("clk", 10, 5);
+            sim.modify(|io| io.set(d, 0x5au8)).unwrap();
+            assert_eq!(sim.step().unwrap(), Some(5));
+            assert_eq!(sim.get(q), num_bigint::BigUint::from(0x5au8));
+
+            sim.modify(|io| io.set(d, 0xa5u8)).unwrap();
+            assert_eq!(sim.step().unwrap(), Some(10));
+            assert_eq!(sim.get(q), num_bigint::BigUint::from(0x5au8));
+            assert_eq!(sim.step().unwrap(), Some(15));
+            assert_eq!(sim.get(q), num_bigint::BigUint::from(0xa5u8));
+        }
+
+        check_veryl_top(
+            super::Simulation::from_mixed_sources(
+                vec![(veryl_top, Path::new("top.veryl"))],
+                vec![(sv_child, Path::new("child.sv"))],
+                "Top",
+            )
+            .build_interpreter()
+            .unwrap(),
+        );
+        #[cfg(any(
+            all(target_arch = "x86_64", not(feature = "arm64-codegen")),
+            all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
+        ))]
+        check_veryl_top(
+            super::Simulation::from_mixed_sources(
+                vec![(veryl_top, Path::new("top.veryl"))],
+                vec![(sv_child, Path::new("child.sv"))],
+                "Top",
+            )
+            .build_native()
+            .unwrap(),
+        );
+
+        let veryl_child = r#"
+            module Child (
+                a: input logic<8>,
+                y: output logic<8>,
+            ) {
+                assign y = a + 8'd1;
+            }
+        "#;
+        let sv_top = r#"
+            module SvTop (
+                input logic [7:0] a,
+                output logic [7:0] y
+            );
+                prj_Child u_child(.a(a), .y(y));
+            endmodule
+        "#;
+        fn check_sv_top<B: super::SimBackend>(mut sim: super::Simulation<B>) {
+            let a = sim.signal("a");
+            let y = sim.signal("y");
+            sim.modify(|io| io.set(a, 41u8)).unwrap();
+            assert_eq!(sim.get(y), num_bigint::BigUint::from(42u8));
+        }
+
+        check_sv_top(
+            super::Simulation::from_mixed_sources(
+                vec![(veryl_child, Path::new("child.veryl"))],
+                vec![(sv_top, Path::new("top.sv"))],
+                "SvTop",
+            )
+            .build_interpreter()
+            .unwrap(),
+        );
+        #[cfg(any(
+            all(target_arch = "x86_64", not(feature = "arm64-codegen")),
+            all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
+        ))]
+        check_sv_top(
+            super::Simulation::from_mixed_sources(
+                vec![(veryl_child, Path::new("child.veryl"))],
+                vec![(sv_top, Path::new("top.sv"))],
+                "SvTop",
+            )
+            .build_native()
+            .unwrap(),
+        );
     }
 }

@@ -146,6 +146,10 @@ const FORCE_VALUE: &str = "@force-value:";
 /// The prefix of the variables `$event[k]` that hold the value of an event
 /// expression, and of their copies of process-local operands.
 const EVENT_PREFIX: &str = "$event[";
+/// Prefix of hidden module-level constant string literal slots initialized at
+/// startup (`InitialStateData::String`). They live in stable state, not
+/// process-local working scratch.
+const STRING_LITERAL_PREFIX: &str = "$str_lit[";
 
 /// The variables of a module being lowered, by name. A lookup that misses a
 /// local the module does not carry, as nothing the module carries declares
@@ -357,6 +361,7 @@ impl SvVariable {
             && self.sampled_from.is_none()
             && self.history_of.is_none()
             && !self.path[0].starts_with(EVENT_PREFIX)
+            && !self.path[0].starts_with(STRING_LITERAL_PREFIX)
     }
 }
 

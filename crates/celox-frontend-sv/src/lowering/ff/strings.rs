@@ -72,9 +72,20 @@ impl Ff<'_, '_> {
                 self.heap_call(ops::FREEZE, &[buffer])
             }
             StringOp::FromBits => {
-                let buffer = self.heap_call(ops::NEW, &[]);
-                let buffer = self.append_bits(buffer, &args[0])?;
-                self.heap_call(ops::FREEZE, &[buffer])
+                if let Some(bytes) = self.const_string_bytes(&args[0])? {
+                    if self.frame.is_none() {
+                        let (_, name) = self.m.string_literal(bytes);
+                        return Ok(sv::ir::Expr::Ident(name));
+                    } else if bytes.is_empty() {
+                        self.constant64(u64::from(celox_heap::EMPTY_STRING))
+                    } else {
+                        self.frozen_bytes(&bytes)
+                    }
+                } else {
+                    let buffer = self.heap_call(ops::NEW, &[]);
+                    let buffer = self.append_bits(buffer, &args[0])?;
+                    self.heap_call(ops::FREEZE, &[buffer])
+                }
             }
             StringOp::WildcardKeyText => {
                 let key = self.handle(&args[0])?;
@@ -217,10 +228,53 @@ impl Ff<'_, '_> {
         }
     }
 
-    /// A frozen string of `bytes`, built eight bytes per heap call.
+    /// If `expr` is a compile-time known 2-state byte-aligned integral literal
+    /// (such as a SystemVerilog string literal), return its NUL-stripped bytes.
+    fn const_string_bytes(
+        &mut self,
+        expr: &sv::ir::Expr,
+    ) -> Result<Option<Vec<u8>>, sv::AnalyzerError> {
+        if self.m.calls(expr) {
+            return Ok(None);
+        }
+        let mut arena = SLTNodeArena::new();
+        let natural = self.expr_slt(expr, None, &mut arena)?;
+        let width = celox_slt::get_width(natural, &arena);
+        if width.is_multiple_of(8)
+            && let SLTNode::Constant(value, mask, _, _) = arena.get(natural)
+            && mask.is_zero()
+        {
+            let bytes = width / 8;
+            let mut data = value.to_bytes_le();
+            data.resize(bytes, 0);
+            data.reverse();
+            data.retain(|&b| b != 0);
+            return Ok(Some(data));
+        }
+        Ok(None)
+    }
+
+    /// A frozen string of `bytes`. Outside an out-of-line function frame,
+    /// constant bytes are interned once at startup into a hidden `StrRef`
+    /// slot and loaded directly without any runtime heap call.
     pub(super) fn frozen_bytes(&mut self, bytes: &[u8]) -> RegisterId {
+        let stripped: Vec<u8> = bytes.iter().copied().filter(|&b| b != 0).collect();
+        if stripped.is_empty() {
+            return self.constant64(u64::from(celox_heap::EMPTY_STRING));
+        }
+        if self.frame.is_none() {
+            let (slot, _) = self.m.string_literal(stripped);
+            let handle = self.b.alloc_bit(celox_design::HANDLE_WIDTH, false);
+            self.b.emit(SIRInstruction::Load(
+                handle,
+                stable(slot),
+                SIROffset::Static(0),
+                celox_design::HANDLE_WIDTH,
+            ));
+            return self.heap_word(handle);
+        }
         let buffer = self.heap_call(ops::NEW, &[]);
-        let buffer = self.append_bytes(buffer, bytes);
+        let buffer = self.append_bytes(buffer, &stripped);
         self.heap_call(ops::FREEZE, &[buffer])
     }
 

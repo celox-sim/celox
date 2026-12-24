@@ -497,6 +497,9 @@ pub enum InitialStateData {
     /// an `initial` `$readmemh` or `$readmemb` that runs at time zero
     /// (IEEE 1800-2023 21.4).
     MemoryFile(MemoryFileLoad),
+    /// A constant string literal interned into the simulator's heap at
+    /// startup, writing its 32-bit handle into the target slot.
+    String(Vec<u8>),
 }
 
 /// A four-state member of an enumerated memory element type.

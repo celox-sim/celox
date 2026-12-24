@@ -374,7 +374,7 @@ fn expression_slots(e: &Expr, design: &mut RuntimeDesign, temp: &mut Temps<'_>) 
             }
             return;
         }
-        Op::String(_) => true,
+        Op::String(_) => return,
         Op::Resolve(_, args)
         | Op::TimeFormat(_, args)
         | Op::ReadSequence(_, args)

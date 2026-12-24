@@ -36,6 +36,12 @@ pub struct ScheduleModel<A> {
     /// The design has process kernels. Without them, a round of the
     /// scheduler is the batch step, which also checks counted signals.
     pub timed: bool,
+    /// Some event domain signal (such as a gated or data-driven clock or a
+    /// combinational asynchronous reset) is computed by combinational logic.
+    /// Host writes to non-event inputs can move it once combinational logic
+    /// settles.
+    #[serde(default)]
+    pub has_combinational_events: bool,
     /// Some nonblocking site has a pending flag.
     pub has_pending_nba_sites: bool,
     /// The design can execute `$finish`.
@@ -210,12 +216,15 @@ impl<A: Copy + Eq + std::hash::Hash> ScheduleModel<A> {
         let has_pending_nba_sites = processes
             .iter()
             .any(|process| process.nbas.iter().any(|site| site.pending.is_some()));
+        let has_combinational_events = !design.events.combinational_derived.is_empty()
+            || design.events.ordered_events.iter().any(combinational);
         Self {
             events: design.events.clone(),
             kinds: design.event_kinds(),
             timed: processes
                 .iter()
                 .any(|process| process.slots.kind != crate::ProcessKind::Callable),
+            has_combinational_events,
             counted,
             probes: schema.occurrence_probes.clone(),
             processes,

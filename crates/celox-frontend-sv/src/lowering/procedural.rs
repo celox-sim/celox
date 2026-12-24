@@ -172,6 +172,10 @@ pub(super) struct ProcModule<'a> {
     pub procedurally_forced: HashSet<SourceVarId>,
     /// Hidden variables created while lowering, for the caller to publish.
     pub created: Vec<SourceVarId>,
+    /// Initial string-literal handle bindings created while lowering.
+    pub initial_strings: Vec<InitialStateValue<SourceVarId>>,
+    /// Constant string literals deduplicated into module-level handle slots.
+    string_literals: HashMap<Vec<u8>, (SourceVarId, String)>,
     temp_counter: usize,
     capture_counter: u64,
     /// What the module reports at run time.
@@ -767,6 +771,8 @@ impl<'a> ProcModule<'a> {
             no_covergroups: tables.no_covergroups,
             program: module.is_program(),
             created: Vec::new(),
+            initial_strings: Vec::new(),
+            string_literals: HashMap::default(),
             temp_counter: 0,
             capture_counter: 0,
             runtime: RuntimeReports::default(),
@@ -782,6 +788,33 @@ impl<'a> ProcModule<'a> {
             requesting_subroutines: Default::default(),
             activation_bindings: Vec::new(),
         }
+    }
+
+    /// Return (or allocate) a hidden module-level `StrRef` slot initialized
+    /// with the interned handle of `bytes` at startup.
+    pub fn string_literal(&mut self, bytes: Vec<u8>) -> (SourceVarId, String) {
+        if let Some(existing) = self.string_literals.get(&bytes) {
+            return existing.clone();
+        }
+        let mut index = self.initial_strings.len();
+        while self
+            .name_to_id
+            .contains_key(&format!("{STRING_LITERAL_PREFIX}{index}]"))
+        {
+            index += 1;
+        }
+        let name = format!("{STRING_LITERAL_PREFIX}{index}]");
+        let id = self.hidden(name.clone(), celox_design::HANDLE_WIDTH, false, false);
+        self.variables
+            .get_mut(&id)
+            .expect("a new string literal slot")
+            .value_kind = celox_design::ValueKind::StrRef;
+        self.initial_strings.push(InitialStateValue {
+            address: id,
+            data: InitialStateData::String(bytes.clone()),
+        });
+        self.string_literals.insert(bytes, (id, name.clone()));
+        (id, name)
     }
 
     /// Report a warning of the statement at `site`.
