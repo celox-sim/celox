@@ -1,0 +1,1 @@
+Exclude string literal slots from SvVariable::is_scratch so always_ff reads them from STABLE_REGION (fixes sv_dpi::arrays::string_elements), and drop phantom Op::String scratch slots in direct/frame.rs so portable StateFiles match between direct and native (fixes sv_fork_state_file::pending_string_character_updates_resume_in_queue_order).
