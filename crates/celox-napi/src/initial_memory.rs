@@ -20,6 +20,7 @@ pub(crate) fn initial_memory_bytes(
     program: &celox::LaidOutProgram,
     layout: &celox::MemoryLayout,
     four_state: bool,
+    heap: Option<&celox_heap::Heap>,
 ) -> Vec<u8> {
     let mut memory = vec![0u8; layout.merged_total_size];
 
@@ -82,6 +83,14 @@ pub(crate) fn initial_memory_bytes(
                         );
                     }
                 }
+            }
+            celox_design::InitialStateData::String(bytes) => {
+                let handle = heap
+                    .and_then(|heap| heap.lookup_string(bytes))
+                    .unwrap_or(celox_heap::EMPTY_STRING);
+                let handle_bytes = handle.to_le_bytes();
+                let copy = handle_bytes.len().min(plane_size);
+                memory[offset..offset + copy].copy_from_slice(&handle_bytes[..copy]);
             }
             celox_design::InitialStateData::Writes(_)
             | celox_design::InitialStateData::MemoryFile(_) => {

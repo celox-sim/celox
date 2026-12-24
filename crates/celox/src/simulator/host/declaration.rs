@@ -49,6 +49,10 @@ impl<B: SimBackend> Simulator<B> {
                     let runs = self.initial_memory_file(record.address, load, occurrences);
                     self.apply_initial_memory_writes(signal, &runs);
                 }
+                InitialStateData::String(bytes) => {
+                    let handle = self.backend.heap_mut().intern(bytes);
+                    self.backend.set(signal, u64::from(handle));
+                }
             }
         }
         self.dirty |= !records.is_empty();

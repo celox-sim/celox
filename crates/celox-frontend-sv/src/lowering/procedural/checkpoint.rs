@@ -7,6 +7,7 @@ use super::*;
 pub(in crate::lowering) struct Checkpoint {
     pub(super) next_id: SourceVarId,
     pub(super) created: usize,
+    pub(super) initial_strings: usize,
     pub(super) temp_counter: usize,
     pub(super) capture_counter: u64,
     pub(super) runtime_event_sites: usize,
@@ -63,6 +64,8 @@ impl ProcModule<'_> {
             procedurally_forced: _,
             force_holds: _,
             created,
+            initial_strings,
+            string_literals: _,
             temp_counter,
             capture_counter,
             runtime:
@@ -97,6 +100,7 @@ impl ProcModule<'_> {
         Checkpoint {
             next_id: *next_id,
             created: created.len(),
+            initial_strings: initial_strings.len(),
             temp_counter: *temp_counter,
             capture_counter: *capture_counter,
             runtime_event_sites: runtime_event_sites.len(),
@@ -123,6 +127,7 @@ impl ProcModule<'_> {
         let Checkpoint {
             next_id,
             created,
+            initial_strings,
             temp_counter,
             capture_counter,
             runtime_event_sites,
@@ -143,6 +148,11 @@ impl ProcModule<'_> {
         }
         self.next_id = next_id;
         self.created.truncate(created);
+        for record in self.initial_strings.drain(initial_strings..) {
+            if let InitialStateData::String(bytes) = record.data {
+                self.string_literals.remove(&bytes);
+            }
+        }
         self.temp_counter = temp_counter;
         self.capture_counter = capture_counter;
         self.runtime.event_sites.truncate(runtime_event_sites);
