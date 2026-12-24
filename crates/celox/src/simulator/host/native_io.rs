@@ -81,6 +81,7 @@ pub(super) struct Metadata {
     pub host_inputs: crate::HashMap<SignalRef, Vec<usize>>,
     pub flagged: Vec<(usize, usize)>,
     pub deferred_groups: Vec<(u32, usize)>,
+    pub has_deferred: bool,
 }
 
 pub(crate) fn supported<A>(site: &HostRequestSite<A>) -> bool {
@@ -272,6 +273,12 @@ impl Metadata {
                 .or_default()
                 .push(id);
         }
+        let has_deferred = !deferred_groups.is_empty()
+            || program
+                .runtime_schema
+                .runtime_event_sites
+                .iter()
+                .any(|site| site.deferred.is_some());
         Some(Arc::new(Self {
             host_inputs,
             native_nbas: program
@@ -281,6 +288,7 @@ impl Metadata {
                 .map(|site| site.map(|address| backend.resolve_signal(&address)))
                 .collect(),
             deferred_groups,
+            has_deferred,
             nbas,
             flagged,
             layout: backend.layout().clone(),
@@ -996,7 +1004,8 @@ impl Scope<'_> {
         // earlier records have been committed.
         let pointer = unsafe { self.state.add(offset).cast::<*const u8>().read_unaligned() };
         let layout = &self.metadata.layout;
-        let mut read_seq = self.read_seq.load(Ordering::Acquire);
+        let initial_read_seq = self.read_seq.load(Ordering::Acquire);
+        let mut read_seq = initial_read_seq;
         #[expect(
             clippy::disallowed_types,
             reason = "FFI/JIT: loads sequence words of the runtime-event ring buffer that JIT-compiled code publishes with release stores"
@@ -1017,13 +1026,17 @@ impl Scope<'_> {
                 },
             )
         };
-        self.read_seq.store(read_seq, Ordering::Release);
-        let heap = self.heap()?;
-        for event in &mut events {
-            event.resolve_handles(heap);
+        if read_seq != initial_read_seq {
+            self.read_seq.store(read_seq, Ordering::Release);
         }
-        pending.extend(events, layout.runtime_event_capacity);
-        pending.resolve_deferred_handles(heap);
+        if !events.is_empty() {
+            let heap = self.heap()?;
+            for event in &mut events {
+                event.resolve_handles(heap);
+            }
+            pending.extend(events, layout.runtime_event_capacity);
+            pending.resolve_deferred_handles(heap);
+        }
         Ok(())
     }
 
@@ -1116,7 +1129,7 @@ impl Scope<'_> {
     /// the heap holds a fault or wants a collection, both of which the host
     /// takes between slots.
     fn end_slot(&mut self) -> Result<u64, RuntimeErrorCode> {
-        {
+        if self.metadata.has_deferred {
             let mut pending = self.pending.lock().unwrap();
             self.drain_events(&mut pending)?;
             let capacity = self.metadata.layout.runtime_event_capacity;
@@ -1572,6 +1585,7 @@ mod tests {
             process_names: vec![],
             flagged: vec![(0, 0), (0, 1)],
             deferred_groups: Vec::new(),
+            has_deferred: false,
             native_nbas: Vec::new(),
             host_inputs: crate::HashMap::default(),
             nbas: vec![

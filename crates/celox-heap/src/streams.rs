@@ -205,8 +205,7 @@ impl Heap {
     }
 
     fn stream_fault(&mut self, reason: &str) {
-        self.fault
-            .get_or_insert_with(|| Fault::Stream(reason.to_owned()));
+        self.record_fault_with(|| Fault::Stream(reason.to_owned()));
     }
 
     /// The elements of a new sequence of `layout` holding `bits`, the last
@@ -385,7 +384,7 @@ impl Heap {
                 let unread = self.stream(a).unread().len() as u64;
                 match parameter >> 40 {
                     ASSIGNMENT if unread != width => {
-                        self.fault.get_or_insert(Fault::ArraySize);
+                        self.record_fault(Fault::ArraySize);
                     }
                     _ if unread > width => {
                         self.stream_fault("the stream is wider than its fixed-size target")

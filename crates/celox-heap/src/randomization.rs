@@ -4321,8 +4321,7 @@ impl Heap {
         match result {
             Ok(success) => success,
             Err(reason) => {
-                self.fault
-                    .get_or_insert(Fault::ConstraintRandomization(reason));
+                self.record_fault(Fault::ConstraintRandomization(reason));
                 false
             }
         }
