@@ -410,16 +410,25 @@ pub(crate) fn enable_native_services(program: &mut LaidOutProgram) {
     }
 }
 
-/// Whether the compiled scheduler ends each of its slots with a call of its
-/// native services (`native_io::SLOT_END`): one that matures the deferred
-/// assertion reports of the slot (IEEE 1800-2023 16.4.1: the observed ones
-/// in its Observed region, then the final ones in its Postponed region) and
-/// asks to return to the host when the heap holds a fault or wants a
-/// collection. With it a run spans many slots of a design with deferred
-/// assertions or heap handles, which the host otherwise ends at every slot.
-/// The reports it matures are those of combinational processes and none of
-/// them is fatal; other designs keep the host's slot ends.
-pub(crate) fn native_slot_end(program: &crate::ir::RuntimeProgram) -> bool {
+/// How the compiled scheduler ends each of its slots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NativeSlotEnd {
+    /// No per-slot end handling is available or needed in compiled code.
+    None,
+    /// Only the heap needs checking (no deferred assertions): the compiled
+    /// scheduler reads [`celox_heap::Heap::ATTENTION_OFFSET`] directly from
+    /// memory instead of issuing a per-slot host call.
+    HeapOnly,
+    /// Deferred assertions (and possibly the heap) need maturing via a host
+    /// `native_io::SLOT_END` call.
+    ServiceCall,
+}
+
+/// How the compiled scheduler ends each of its slots: maturing deferred
+/// assertion reports (IEEE 1800-2023 16.4.1: Observed then Final) via
+/// `native_io::SLOT_END`, or checking inline whether the heap holds a fault or
+/// wants a collection.
+pub(crate) fn native_slot_end_mode(program: &crate::ir::RuntimeProgram) -> NativeSlotEnd {
     let schema = &program.runtime_schema;
     if !cfg!(all(target_arch = "x86_64", not(feature = "arm64-codegen")))
         || !schema
@@ -427,10 +436,10 @@ pub(crate) fn native_slot_end(program: &crate::ir::RuntimeProgram) -> bool {
             .iter()
             .any(|function| function.name == crate::simulator::native_io::SYMBOL)
     {
-        return false;
+        return NativeSlotEnd::None;
     }
     if program.direct_comb_deferrals {
-        return true;
+        return NativeSlotEnd::ServiceCall;
     }
     let observed: HashSet<u32> = schema
         .comb_observers
@@ -446,12 +455,29 @@ pub(crate) fn native_slot_end(program: &crate::ir::RuntimeProgram) -> bool {
     let has_deferred = deferred.peek().is_some();
     let maturable =
         deferred.all(|(index, site)| observed.contains(&(index as u32)) && !site.kind.is_fatal());
+    if !maturable {
+        return NativeSlotEnd::None;
+    }
+    if has_deferred {
+        return NativeSlotEnd::ServiceCall;
+    }
     let handles = program
         .design
         .state_objects
         .values()
         .any(|metadata| metadata.value_kind != celox_design::ValueKind::Bits);
-    maturable && (has_deferred || handles)
+    if handles {
+        NativeSlotEnd::HeapOnly
+    } else {
+        NativeSlotEnd::None
+    }
+}
+
+/// Whether the compiled scheduler handles slot-end work itself (either via
+/// `native_io::SLOT_END` for deferred assertions or via an inline heap
+/// attention check), allowing a run to span multiple slots.
+pub(crate) fn native_slot_end(program: &crate::ir::RuntimeProgram) -> bool {
+    native_slot_end_mode(program) != NativeSlotEnd::None
 }
 
 /// Declare the native services of `program`, unless it already does.

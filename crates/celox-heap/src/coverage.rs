@@ -1871,7 +1871,7 @@ impl Heap {
     fn cover_instance(&mut self, object: Handle) -> Option<usize> {
         let index = self.coverage.by_handle.get(&object).copied();
         if index.is_none() {
-            self.fault.get_or_insert(Fault::NullDereference);
+            self.record_fault(Fault::NullDereference);
         }
         index.map(|index| index as usize)
     }
@@ -1886,8 +1886,7 @@ impl Heap {
     }
 
     fn cover_fault(&mut self, reason: impl Into<String>) {
-        self.fault
-            .get_or_insert_with(|| Fault::Coverage(reason.into()));
+        self.record_fault_with(|| Fault::Coverage(reason.into()));
     }
 
     /// Record the error of an operation on instance `instance`, if any.

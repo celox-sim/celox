@@ -491,10 +491,7 @@ impl Heap {
                 ) {
                     Ok(program) => self.register_program(a as u32, program),
                     Err(error) => {
-                        self.fault
-                            .get_or_insert(crate::Fault::ConstraintRandomization(
-                                error.to_string(),
-                            ));
+                        self.record_fault(crate::Fault::ConstraintRandomization(error.to_string()));
                     }
                 }
                 0
@@ -556,8 +553,7 @@ impl Heap {
                 match result {
                     Ok(success) => u64::from(success),
                     Err(error) => {
-                        self.fault
-                            .get_or_insert(crate::Fault::ConstraintRandomization(error));
+                        self.record_fault(crate::Fault::ConstraintRandomization(error));
                         0
                     }
                 }
@@ -578,10 +574,7 @@ impl Heap {
                 match serde_json::from_slice::<Vec<(u32, u32)>>(self.string(b as Handle)) {
                     Ok(blocks) => self.register_static_blocks(a as u32, blocks),
                     Err(error) => {
-                        self.fault
-                            .get_or_insert(crate::Fault::ConstraintRandomization(
-                                error.to_string(),
-                            ));
+                        self.record_fault(crate::Fault::ConstraintRandomization(error.to_string()));
                     }
                 }
                 0
