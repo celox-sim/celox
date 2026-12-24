@@ -114,6 +114,9 @@ pub struct ResolvedSchedule<B: SimBackend> {
     /// Per event ID, the event IDs of clocks computed combinationally from
     /// the event's signal. Empty when the design has none.
     pub(crate) combinational_derived: Vec<Box<[usize]>>,
+    /// Some event domain signal is computed by combinational logic, so host
+    /// writes to non-event inputs may trigger an edge once settled.
+    pub(crate) has_combinational_events: bool,
     /// The design has process kernels. Without them, a round is the batch
     /// step and skips every process check.
     pub(crate) timed: bool,
@@ -789,6 +792,7 @@ impl<B: SimBackend> ResolvedSchedule<B> {
                 .flat_map(|process| process.waits.iter().flatten())
                 .any(|term| term.named),
             combinational_derived,
+            has_combinational_events: model.has_combinational_events,
             timed: model.timed,
             active_commits,
             time_slots: model.time_slots.iter().map(resolve).collect(),

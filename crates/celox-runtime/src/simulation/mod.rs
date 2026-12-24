@@ -931,6 +931,18 @@ impl<B: SimBackend> SimulationState<B> {
         }
     }
 
+    /// Whether [`Self::note_host_writes`] needs settled combinational values to
+    /// detect changes on combinationally driven event signals (such as gated or
+    /// data-driven clocks and combinational asynchronous resets).
+    pub fn needs_comb_for_host_writes(&self, logged: bool) -> bool {
+        !self.finished
+            && self.model.has_combinational_events
+            && self.suspended.is_none()
+            && !logged
+            && self.process_state.waiters.is_empty()
+            && self.model.counted.is_empty()
+    }
+
     /// The host changed state since the last step: note whether the next
     /// step must settle the current time first because an event signal
     /// changed or a process may be woken.
