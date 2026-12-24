@@ -2302,7 +2302,7 @@ impl OptimizedSir {
         {
             visit(unit, &mut rank);
         }
-        if self.sir.parallel.is_none() && self.runtime_schema.settle_partitions.is_some() {
+        if self.runtime_schema.settle_partitions.is_some() {
             rank_working_pairs(&mut rank, working);
         }
         bank_layout::rank_shared_banks(self, &mut rank);
