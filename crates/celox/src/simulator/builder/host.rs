@@ -710,6 +710,31 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
         self
     }
 
+    /// Select the target CPU ISA profile for native code generation.
+    ///
+    /// Use [`crate::NativeTargetCpu::Portable`] or
+    /// [`crate::NativeTargetCpu::X86_64V3`] when sharing compiled native images
+    /// or build-cache entries across heterogeneous CI runner pools.
+    #[cfg(any(
+        target_arch = "x86_64",
+        feature = "arm64-codegen",
+        target_arch = "aarch64"
+    ))]
+    pub fn target_cpu(mut self, cpu: crate::NativeTargetCpu) -> Self {
+        self.options.x86_options.target_cpu = cpu;
+        self
+    }
+
+    #[cfg(not(any(
+        target_arch = "x86_64",
+        feature = "arm64-codegen",
+        target_arch = "aarch64"
+    )))]
+    pub fn target_cpu(self, cpu: crate::NativeTargetCpu) -> Self {
+        let _ = cpu;
+        self
+    }
+
     /// Set fine-grained Cranelift backend options.
     pub fn cranelift_options(mut self, options: crate::backend::CraneliftOptions) -> Self {
         self.options.cranelift_options = options;

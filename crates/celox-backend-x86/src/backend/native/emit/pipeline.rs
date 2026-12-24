@@ -37,8 +37,7 @@ fn target_features(options: &crate::X86BackendOptions) -> crate::native::feature
     if let Some(features) = options.target_features {
         return features;
     }
-    let _ = options;
-    crate::native::features::X86Features::detect()
+    crate::native::features::X86Features::for_target_cpu(options.target_cpu)
 }
 
 /// Consume the prepared SIR so its storage can be released after instruction

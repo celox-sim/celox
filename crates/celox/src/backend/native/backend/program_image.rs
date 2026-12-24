@@ -272,6 +272,24 @@ impl NativeProgramImage {
         self.options.four_state
     }
 
+    /// Host CPU feature bitmask required to execute this image's machine code.
+    pub fn required_native_features(&self) -> u8 {
+        self.required_native_features
+    }
+
+    /// Whether this image carries a Veryl `$tb` testbench program.
+    pub fn has_veryl_testbench(&self) -> bool {
+        self.testbench.is_some()
+    }
+
+    /// Name of the primary top-level module retained in this image.
+    pub fn top_name(&self) -> Option<&str> {
+        self.design
+            .top_instances()
+            .first()
+            .map(|instance| instance.module_name.as_str())
+    }
+
     /// Canonical event-domain topology used by the runtime scheduler.
     pub(crate) fn event_topology(&self) -> &celox_design::EventTopology<AbsoluteAddr> {
         &self.design.events
