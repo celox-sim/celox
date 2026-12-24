@@ -1,0 +1,6 @@
+Revision history for #6875:
+
+rev 2 (rebase) 2026-12-24 03:26 UTC — Rebase onto CI doctest scope fix so celox-bench binary-only changes pass Rust Tests
+rev 1 (initial) 2026-12-24 03:26 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6875,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"291e3c62f60c728d1369f519f38de93fc90cb893","timestamp_iso":"2026-12-24T03:26:57Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"rebase","old_sha":"291e3c62f60c728d1369f519f38de93fc90cb893","new_sha":"bef9f724b0b6b4cba94044626342496d4667f1f8","timestamp_iso":"2026-12-24T03:26:57Z","reason":"Rebase onto CI doctest scope fix so celox-bench binary-only changes pass Rust Tests","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/291e3c62f60c728d1369f519f38de93fc90cb893...bef9f724b0b6b4cba94044626342496d4667f1f8"}]} -->
