@@ -1149,6 +1149,10 @@ impl NativeBackend {
                 // The simulator that runs the instance loads the file through
                 // its file system, applying the initial state again.
                 InitialStateData::MemoryFile(_) => {}
+                InitialStateData::String(bytes) => {
+                    let handle = self.heap.intern(bytes);
+                    self.set(signal, u64::from(handle));
+                }
             }
         }
     }

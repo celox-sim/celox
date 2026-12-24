@@ -83,6 +83,10 @@ impl<B: SimBackend> Simulator<B> {
                     let runs = self.initial_memory_file(init.address, load, &mut occurrences);
                     self.apply_initial_memory_writes(signal, &runs);
                 }
+                InitialMemoryData::String(bytes) => {
+                    let handle = self.backend.heap_mut().intern(bytes);
+                    self.backend.set(signal, u64::from(handle));
+                }
             }
         }
         if applied {
