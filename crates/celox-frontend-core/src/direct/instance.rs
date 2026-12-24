@@ -1357,6 +1357,14 @@ impl Plan {
         append_child(&mut self.variables, child.variables);
         self.imports
             .extend(child.imports.into_iter().map(|(i, p, v)| (base + i, p, v)));
+        self.bindings.extend(
+            child
+                .bindings
+                .into_iter()
+                .map(|(formal, actual)| (base + formal, base + actual)),
+        );
+        self.allow_undriven_parts |= child.allow_undriven_parts;
+        self.reactive_comb |= child.reactive_comb;
         self.call_writes.append(&mut child.call_writes);
         self.forces.append(&mut child.forces);
         self.testbench_locals.append(&mut child.testbench_locals);

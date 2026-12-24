@@ -99,13 +99,61 @@ pub use testbench::{
 };
 pub(crate) use testbench::{InitialBlock, StatementBinding};
 
+/// Direct lowering result for an external (e.g. SystemVerilog) child module.
+pub struct ExternalChildPlan {
+    pub plan: Plan,
+    /// Declared port order: `(slot_index_in_plan_variables, restored_path_segments)`.
+    pub port_order: Vec<(usize, Vec<String>)>,
+}
+
+/// Callback resolving a `$sv::*` instantiation into an unscheduled direct `Plan`.
+pub type ExternalLowerer<'a> =
+    dyn FnMut(&str) -> Result<Option<ExternalChildPlan>, crate::ParserError> + 'a;
+
 #[derive(Default)]
 struct Binding {
     instances: Option<Vec<InstanceBindings>>,
     warnings: Vec<crate::FrontendDiagnostic>,
+    error: Option<crate::ParserError>,
     module: Option<StrId>,
     stage: &'static str,
     declaration: Option<usize>,
+}
+
+/// Lower one analyzed Veryl module (and its descendants, delegating `$sv::*`
+/// instantiations to `external`) into an unscheduled direct `Plan`.
+/// Callers link any shared packages, resolve bindings, bind events, and
+/// schedule the combined root `Plan`.
+pub fn lower_module_with_external(
+    module: &Module,
+    config: &BuildConfig,
+    four_state: bool,
+    timed: bool,
+    external: &mut ExternalLowerer<'_>,
+    diagnostics_out: &mut Vec<crate::FrontendDiagnostic>,
+) -> Result<Option<Plan>, crate::ParserError> {
+    let mut diagnostics = Binding::default();
+    let mode = if timed { Mode::Timed } else { Mode::Rtl };
+    let result = lower_module(
+        module,
+        config,
+        four_state,
+        mode,
+        &mut diagnostics,
+        Some(external),
+    );
+    if let Some(error) = diagnostics.error {
+        return Err(error);
+    }
+    let Some((plan, _)) = result else {
+        return Ok(None);
+    };
+    for diagnostic in diagnostics.warnings {
+        if !diagnostics_out.iter().any(|d| d.same_site(&diagnostic)) {
+            diagnostics_out.push(diagnostic);
+        }
+    }
+    Ok(Some(plan))
 }
 
 impl Binding {
@@ -206,7 +254,7 @@ fn lower_design(
     if roots.next().is_some() {
         return None;
     }
-    let (mut plan, _) = lower_module(module, config, four_state, mode, diagnostics)?;
+    let (mut plan, _) = lower_module(module, config, four_state, mode, diagnostics, None)?;
     if !plan.instances.is_empty() {
         diagnostics.enter(module.name, "clock and reset connections");
         plan.bind_events(false)?;
@@ -231,6 +279,7 @@ fn lower_module(
     four_state: bool,
     mode: Mode,
     diagnostics: &mut Binding,
+    external: Option<&mut ExternalLowerer<'_>>,
 ) -> Option<(Plan, HashMap<VarId, usize>)> {
     diagnostics.enter(module.name, "variable types and initial values");
     if module.variables.values().any(|v| {
@@ -438,6 +487,7 @@ fn lower_module(
         four_state,
         mode,
         diagnostics,
+        external,
     )?;
     if let Some(id) = instance {
         diagnostics.instances.as_mut().unwrap()[id].children = children;

@@ -452,7 +452,10 @@ pub(super) fn analyze(
     build_config.parallel_lanes = optimize_options.parallel_lanes();
     // Retain inferred state for all policies. The common diagnostic pass
     // decides whether a retained value is allowed, warned about, or rejected.
-    if interpretation != Interpretation::Disabled {
+    if interpretation != Interpretation::Disabled
+        && sv_sources.is_none()
+        && external_frontend.is_none()
+    {
         let mut instances = Vec::new();
         let result = if errors.iter().any(AnalyzerError::is_error) {
             let (fatal, warnings) = errors.into_iter().partition(AnalyzerError::is_error);
@@ -542,7 +545,21 @@ pub(super) fn analyze(
             component_libraries,
             component_file_base,
         )
+        .map(|(sir, diagnostics)| (Lowered::Scheduled(sir), diagnostics))
     } else if let Some(sv_sources) = sv_sources {
+        if interpretation != Interpretation::Disabled && errors.iter().any(AnalyzerError::is_error)
+        {
+            let (fatal, warnings) = errors.into_iter().partition(AnalyzerError::is_error);
+            errors = warnings;
+            return (
+                Err(SimulatorError::new(crate::SimulatorErrorKind::Analyzer(
+                    fatal,
+                ))),
+                errors,
+                frontend_diagnostics,
+                sv_compilation_warnings(sv_probe_warnings),
+            );
+        }
         (|| {
             let names = super::super::mixed::EmittedNames::new(&metadata);
             // The checks before the SystemVerilog analysis see the modules it
@@ -621,6 +638,7 @@ pub(super) fn analyze(
                 component_libraries,
                 component_file_base,
                 &mut sv_warnings,
+                interpretation,
             )
         })()
     } else {
@@ -642,11 +660,12 @@ pub(super) fn analyze(
             component_file_base,
             tier.map(|compiler| compiler.bindings()),
         )
+        .map(|(sir, diagnostics)| (Lowered::Scheduled(sir), diagnostics))
     };
     let sir = sir
-        .map(|(sir, mut elaborated_diagnostics)| {
+        .map(|(lowered, mut elaborated_diagnostics)| {
             frontend_diagnostics.append(&mut elaborated_diagnostics);
-            Lowered::Scheduled(sir)
+            lowered
         })
         .map_err(SimulatorError::from);
     let elaboration_warnings = {

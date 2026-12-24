@@ -519,8 +519,7 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
         };
         // Only native images expand deferred edges and run wide commits.
         let native = tiered && crate::backend::tiered::native_is_default_target();
-        let pure_sv =
-            self.frontend_artifact.is_none() && self.sources.is_empty() && self.has_sv_sources();
+        let has_sv = self.frontend_artifact.is_none() && self.has_sv_sources();
         let direct = self.direct_execution(tiered);
         let (program, warnings, options, path, components) = if direct {
             let mode = if timed {
@@ -541,18 +540,18 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
             )
         };
         tracing::debug!(target: "celox::interpreter", direct = matches!(program, Lowered::Direct(_)), "interpreter plan");
-        Ok((program, pure_sv, warnings, options, path, components))
+        Ok((program, has_sv, warnings, options, path, components))
     }
 
     pub(super) fn direct_execution(&self, tiered: bool) -> bool {
         let options = &self.options;
-        // Mixed-language linking and compiler instrumentation are explicit
-        // build modes. Select those before asking a frontend for a direct plan.
+        // Compiler instrumentation and external-artifact testbenches are
+        // explicit build modes. Select those before asking a frontend for a
+        // direct plan.
         let direct = (!tiered || self.use_direct_jit())
             && self.injected_components.definitions.is_empty()
             && !options.dpi.has_imports()
-            && (self.sources.is_empty()
-                || (!self.has_sv_sources() && self.frontend_artifact.is_none()))
+            && (self.sources.is_empty() || self.frontend_artifact.is_none())
             && self.ignored_loops.is_empty()
             && self.true_loops.is_empty()
             && options.signal_access == Default::default()

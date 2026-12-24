@@ -112,10 +112,6 @@ pub const MAX_FILTER_CANDIDATES: usize = 1 << 20;
 /// needs more is a [`Fault::Coverage`].
 pub const MAX_WILDCARD_EXPANSION: usize = 1 << 16;
 
-/// Former limit on the number of values tracked by a `default[]` bin.
-#[deprecated(note = "default bin arrays now track every distinct sampled value")]
-pub const MAX_DEFAULT_ARRAY: usize = 1 << 12;
-
 /// The most classes of cross products that the bins of a cross tell apart
 /// (19.6.1). The bins of a crossed coverpoint are of one class when every
 /// `binsof` term of the cross selects all of them or none, and the cross
@@ -143,10 +139,6 @@ pub const MAX_CROSS_CLASSES: usize = 1 << 20;
 /// once for each set of bins the instances of a type have, and the report
 /// and [`Heap::overall_coverage`] find it however many steps it takes.
 pub const MAX_CROSS_WORK: u64 = 1 << 26;
-
-/// Former limit on the uncovered automatic bins listed in a cross report.
-#[deprecated(note = "cross_num_print_missing now controls the number of missing rows")]
-pub const MAX_CROSS_MISSING_ROWS: usize = 1 << 12;
 
 /// The most states the transitions of a coverpoint have (19.5.2): a step
 /// whose repetition has the high count `n` has `n + 1`, twice as many for a

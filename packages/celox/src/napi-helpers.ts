@@ -158,19 +158,6 @@ export interface NapiParamOverride {
 	value: number;
 }
 
-export interface NapiOptimizeOptions {
-	storeLoadForwarding?: boolean;
-	hoistCommonBranchLoads?: boolean;
-	bitExtractPeephole?: boolean;
-	optimizeBlocks?: boolean;
-	splitWideCommits?: boolean;
-	commitSinking?: boolean;
-	inlineCommitForwarding?: boolean;
-	eliminateDeadWorkingStores?: boolean;
-	reschedule?: boolean;
-	coalesceStores?: boolean;
-}
-
 export interface NapiOptions {
 	plusargs?: string[];
 	fourState?: boolean;
@@ -180,8 +167,6 @@ export interface NapiOptions {
 	fst?: string;
 	optLevel?: string;
 	passOverrides?: string[];
-	optimize?: boolean;
-	optimizeOptions?: NapiOptimizeOptions;
 	craneliftOptLevel?: string;
 	regallocAlgorithm?: string;
 	enableAliasAnalysis?: boolean;
@@ -470,10 +455,6 @@ export function buildNapiOpts(
 		});
 		hasOpt = true;
 	}
-	if (options.optimize != null) {
-		napiOpts.optimize = options.optimize;
-		hasOpt = true;
-	}
 	if (options.falseLoops && options.falseLoops.length > 0) {
 		napiOpts.falseLoops = options.falseLoops.map((lb: LoopBreak) => ({
 			from: parseSignalPath(lb.from),
@@ -533,28 +514,6 @@ export function buildNapiOpts(
 	}
 	if (options.enableVerifier != null) {
 		napiOpts.enableVerifier = options.enableVerifier;
-		hasOpt = true;
-	}
-	if (options.optimizeOptions) {
-		const oo = options.optimizeOptions;
-		const napiOo: NapiOptimizeOptions = {};
-		if (oo.storeLoadForwarding != null)
-			napiOo.storeLoadForwarding = oo.storeLoadForwarding;
-		if (oo.hoistCommonBranchLoads != null)
-			napiOo.hoistCommonBranchLoads = oo.hoistCommonBranchLoads;
-		if (oo.bitExtractPeephole != null)
-			napiOo.bitExtractPeephole = oo.bitExtractPeephole;
-		if (oo.optimizeBlocks != null) napiOo.optimizeBlocks = oo.optimizeBlocks;
-		if (oo.splitWideCommits != null)
-			napiOo.splitWideCommits = oo.splitWideCommits;
-		if (oo.commitSinking != null) napiOo.commitSinking = oo.commitSinking;
-		if (oo.inlineCommitForwarding != null)
-			napiOo.inlineCommitForwarding = oo.inlineCommitForwarding;
-		if (oo.eliminateDeadWorkingStores != null)
-			napiOo.eliminateDeadWorkingStores = oo.eliminateDeadWorkingStores;
-		if (oo.reschedule != null) napiOo.reschedule = oo.reschedule;
-		if (oo.coalesceStores != null) napiOo.coalesceStores = oo.coalesceStores;
-		napiOpts.optimizeOptions = napiOo;
 		hasOpt = true;
 	}
 	if (options.deadStorePolicy && options.deadStorePolicy !== "off") {
