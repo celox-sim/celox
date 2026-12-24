@@ -141,7 +141,7 @@ pub fn backends() -> Vec<&'static str> {
         all(target_arch = "x86_64", not(feature = "arm64-codegen")),
         all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
     ))]
-    backends.extend(["hotspot", "tiered"]);
+    backends.push("tiered");
     #[cfg(feature = "cranelift")]
     backends.extend(["cranelift", "cranelift-parallel"]);
     #[cfg(feature = "wasm-runtime")]
@@ -181,16 +181,6 @@ pub fn build(design: &Design, backend: &str) -> Result<Box<dyn Backend>> {
     Ok(match backend {
         "tiered" => Box::new(CeloxBackend(
             builder.build_tiered().map_err(classify_build_error)?,
-        )),
-        #[cfg(any(
-            all(target_arch = "x86_64", not(feature = "arm64-codegen")),
-            all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
-        ))]
-        "hotspot" => Box::new(CeloxBackend(
-            builder
-                .hotspot_jit(true)
-                .build_tiered()
-                .map_err(classify_build_error)?,
         )),
         #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         "native" => Box::new(CeloxBackend(

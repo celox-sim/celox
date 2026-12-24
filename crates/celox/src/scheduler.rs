@@ -273,13 +273,9 @@ pub(crate) const DIRECT_INLINE_BUDGET: usize = 4096;
 #[cfg(hotspot_jit)]
 pub(crate) fn scheduler_inline_budget(
     requested: Option<usize>,
-    shared_comb: bool,
     units: impl Iterator<Item = usize>,
 ) -> Option<usize> {
-    if requested.is_some()
-        || shared_comb
-        || !cfg!(all(target_arch = "x86_64", not(feature = "arm64-codegen")))
-    {
+    if requested.is_some() || !cfg!(all(target_arch = "x86_64", not(feature = "arm64-codegen"))) {
         return requested;
     }
     // Count the bodies whose placement the budget can actually change.
@@ -304,16 +300,14 @@ pub(crate) fn scheduler_inline_budget(
 ))]
 #[test]
 fn large_direct_upgrades_bound_inlining_without_another_baseline() {
-    let budget = |shared, requested, units: &[usize]| {
-        scheduler_inline_budget(requested, shared, units.iter().copied())
-    };
+    let budget =
+        |requested, units: &[usize]| scheduler_inline_budget(requested, units.iter().copied());
     let large = [8192; 8];
-    assert_eq!(budget(false, None, &large), Some(4096));
-    assert_eq!(budget(false, None, &large[..7]), None);
-    assert_eq!(budget(false, Some(0), &large), Some(0));
-    assert_eq!(budget(true, None, &large), None);
+    assert_eq!(budget(None, &large), Some(4096));
+    assert_eq!(budget(None, &large[..7]), None);
+    assert_eq!(budget(Some(0), &large), Some(0));
     // A body above the single-unit cutoff is always a separate callee.
-    assert_eq!(budget(false, None, &[65536, 8192]), None);
+    assert_eq!(budget(None, &[65536, 8192]), None);
 }
 
 /// The narrowest event mask: one 64-bit word, which every design with at

@@ -43,7 +43,7 @@ allow = [
 ]
 
 [licenses.private]
-# Unpublished crates (lydite, examples, benches) are not redistributed.
+# Unpublished crates (examples, benches) are not redistributed.
 ignore = true
 
 [bans]

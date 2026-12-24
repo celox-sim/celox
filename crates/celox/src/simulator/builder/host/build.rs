@@ -396,7 +396,6 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
         let options = &self.options;
         cfg!(hotspot_jit)
             && options.direct_jit
-            && options.hotspot_jit
             && options.optimize_options.parallel_lanes() == 1
             && !options.native_force_support
             && options.signal_access.force_signals.is_empty()

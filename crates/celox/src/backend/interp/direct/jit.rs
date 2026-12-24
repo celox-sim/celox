@@ -3064,7 +3064,20 @@ impl Job {
             units.groups.insert(EntryKey::Comb, DirectGroup::Observe);
         }
         if complete && !cancel.is_cancelled() {
-            let mut laid_out = LaidOutProgram::from_layout(sir, runtime.clone(), layout.clone());
+            // Direct JIT compiles unpartitioned combinational and process units;
+            // do not advertise direct-interpreter settle partitions to the
+            // generated scheduler, which would skip dirty-flag snapshots.
+            let (sched_runtime, sched_layout) =
+                if runtime.runtime_schema.settle_partitions.is_some() || layout.settle.is_some() {
+                    let mut rt = runtime.clone();
+                    rt.runtime_schema.settle_partitions = None;
+                    let mut lay = layout.clone();
+                    lay.settle = None;
+                    (rt, lay)
+                } else {
+                    (runtime.clone(), layout.clone())
+                };
+            let mut laid_out = LaidOutProgram::from_layout(sir, sched_runtime, sched_layout);
             laid_out.runtime_processes = runtime_processes;
             if split_drivers && !self.source.watches.is_empty() {
                 laid_out.idempotent_observations = self.idempotent_observations(layout);

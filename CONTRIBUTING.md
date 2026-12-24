@@ -48,7 +48,6 @@ not evidence that validation is complete.
 | Shared frontend, IR, optimizer, layout, or runtime | Run affected unit tests and common behavioral regressions through every affected backend. Broaden to the full common suite when the impact spans language groups or cannot be bounded. Include NAPI/JS integration when the public simulator behavior changes. |
 | Shared language cases | Run added or changed executable cases through Celox's backend harness and the available external simulator adapters. Script comments, formatting and source-location shifts alone do not require simulation. Retain existing backend exclusions and unchanged expected behavior. A case-only change does not require rebuilding NAPI. |
 | JS or NAPI | Run affected package tests, lint, and type checks; build NAPI and run boundary integration tests when the change uses it. Include WASI/browser or other host targets when the changed behavior affects them. |
-| lydite | Run affected Rust tests and the applicable proof/conformance gates from `lydite/`; include Celox replay when the bridge or shared design contract changes. Solver tests require `Z3_BIN`. |
 | Dependencies, manifests, toolchain, or an uncertain impact | Use the broader workspace and integration checks. Verify relevant feature and target configurations rather than assuming host tests cover them. |
 
 Tests of portable language behavior belong in `crates/celox-test-suite`; tests of
@@ -300,8 +299,6 @@ chain on the stack root, bottom-up. Queueing the top member queues every member
 below it. The batch validator resolves each member's root through the same
 marker chain, so a stack branch without it is still refused.
 
-Lydite tests use the independent change-selected and daily cadence described
-below, including on Mergify queue draft PRs.
 The `Queue validation` merge condition requires the selected checks in `ci.yml` to pass;
 ordinary PR checks cannot satisfy it. The queue checks the combined tree with
 format/script checks, default workspace compilation, a bounded native/SV test
@@ -347,8 +344,8 @@ full coverage on its next push. Unrelated paths may still skip queue jobs.
 
 Job selection:
 
-- Rust tests, benches, the common test suite, benchmark crates, VPI, the separate
-  wasm binding crate, and lydite retain Rust checks without triggering NAPI and
+- Rust tests, benches, the common test suite, benchmark crates, VPI, and the separate
+  wasm binding crate retain Rust checks without triggering NAPI and
   JavaScript builds. Crate exclusions are checked against NAPI's transitive
   runtime/build dependencies, including optional and target-specific edges.
 - Runtime source changes keep binding and JS coverage. Changes under `src/`,
@@ -362,37 +359,6 @@ Job selection:
 - Rust-only changes still pass through the existing `Rust Test & NAPI Build`
   required check. Only explicitly unneeded producers may be skipped; failures
   and cancellations fail the check.
-
-Lydite has its own test cadence (`scripts/ci-lydite-changes.mjs`):
-
-- Lydite core sources and fixtures select proof-engine Rust tests, editor and
-  standalone Veryl conformance. Celox bridge/replay/proof-corpus CI is disabled
-  for PRs, merge queues, scheduled runs and manual workflow dispatches.
-  `lydite-celox` remains available for explicit local development, but normal
-  CI does not build, lint, document or test it. The routine pre-push Cargo
-  check also excludes it.
-- Daily and manual core runs on `master` and `develop` report failures in the
-  issue "Lydite validation is failing on <branch>". Celox and bridge-crate
-  changes do not select core gates.
-- Version-only Release Please diffs, including their queue drafts, skip Lydite.
-- PR workflows come from the PR's merge ref, so branches based on an older base
-  still carry the earlier `lydite.yml`, which selected every lane. That
-  workflow file stays disabled in repository settings; `lydite-checks.yml`
-  replaces it. Re-enable nothing under the old path.
-- Shared dependency/toolchain configuration runs the core lane; an unreadable
-  diff or dependency graph runs the core lane. The graph includes optional, build
-  and dev edges. A `Cargo.lock` diff selects a lane only when a changed lock
-  entry is in that lane's lockfile dependency closure, so adding a dependency
-  to a Celox crate does not run Lydite. The Nix flake and `ci.yml` do not
-  select Lydite; its jobs use neither. Celox's `conformance/sv-tests/` corpus
-  also skips Lydite; Lydite's fixtures live under `lydite/conformance/`.
-- Ordinary `ci.yml` tests exclude `lydite*`, including daily and release runs;
-  lint and API documentation also exclude `lydite-celox`. The dedicated
-  workflow tests only core Lydite packages, including doctests, and installs
-  its solver. Cache warming excludes `lydite*`.
-- `Lydite checks` accepts skipped lanes only when change detection explicitly
-  excludes them, and fails on selected-job failures or cancellations. Repository
-  branch protection must require this check to make it a merge gate.
 
 Ordinary PRs normally execute native serial Rust tests. Cranelift, Wasm and
 parallel variants, their dedicated test binaries and backend-crate tests are
@@ -431,7 +397,7 @@ Ordinary PRs also scope Rust compilation and execution:
 - VPI integration test edits select their binaries. The ignored cocotb test
   and Python setup run only when that binary or VPI's whole-package coverage
   is selected. Its Celox features match the preceding nextest build.
-- Clippy selects affected crates and test targets, including Lydite. Rust API
+- Clippy selects affected crates and test targets. Rust API
   documentation and doctests select libraries reached through runtime/build
   dependencies; dev-only consumers still run tests but do not rebuild their
   API documentation. Test-only changes skip API documentation and doctests.
@@ -461,7 +427,6 @@ Local validation uses the behavior-based matrix above.
 | Every full CI run | Run the pinned upstream `common_cells` Gray code SV TB through `celox run --project`, plus an assertion negative control. Logs are retained for 14 days and failures feed the Full CI issue. See [the reproduction instructions](conformance/common-cells/README.md). |
 | Every full CI run | Run [upstream UVM testbenches](conformance/upstream-uvm/README.md) with the sv-tests release driver. Check actual transfers, sample verdicts and UVM error counts before qualifying a release. |
 | Daily at 03:47 UTC (12:47 JST) on the default branch, and on demand | Independent `external-comparisons.yml` runs every shared Veryl and SystemVerilog case against Verilator, Icarus, and xezim, with locked Nix tools. Run the live adapter tests normally marked ignored because they need external tools. Preserve reports and per-case diagnostics as artifacts for 14 days, including on failure; matrix failures do not cancel the other comparisons. |
-| Affected pull requests and merge groups; daily at 03:41 UTC (12:41 JST); on demand | `lydite-checks.yml` owns Lydite Rust tests, proof, conformance, editor, and mutation gates. Unrelated changes skip these jobs. Bridge gates are disabled; daily and manual runs enable only core lanes and report failures in an issue. |
 | On demand | Dispatch `ci.yml` on the desired branch to run full product CI, regardless of its diff. Dispatch `external-comparisons.yml` separately for external comparisons. |
 
 Full runs have a separate concurrency group so ordinary pushes cannot cancel

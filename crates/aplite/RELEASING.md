@@ -34,6 +34,4 @@ draft releases and prereleases are rejected. Keep Aplite's release cadence
 independent of Celox.
 
 The shared workspace remains the development environment. Changes to the solver
-also run the lydite consumer tests and proof gates. The full RV32I acceptance
-campaign requires the pinned frontend and release checker documented under
-`lydite/docs/rv32i.md`; unit tests are not a replacement for that campaign.
+also run Aplite and its Celox consumers through workspace CI.

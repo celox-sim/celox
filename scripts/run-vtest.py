@@ -28,11 +28,11 @@ LANGUAGES = ("veryl", "sv")
 # only these, whether or not this build includes them.
 KNOWN_BACKENDS = {
     "veryl": {
-        "native", "native-baseline", "native-parallel", "hotspot", "tiered", "cranelift",
+        "native", "native-baseline", "native-parallel", "tiered", "cranelift",
         "cranelift-parallel", "wasm", "interp", "sv", "veryl",
     },
     "sv": {
-        "native", "native-image", "native-parallel", "interpreter", "hotspot", "tiered",
+        "native", "native-image", "native-parallel", "interpreter", "tiered",
         "cranelift", "cranelift-parallel", "wasm",
     },
 }
@@ -246,7 +246,7 @@ def executor_scope(env):
     dev-dependencies, so the two builds resolve the same features."""
     full = env.get("CELOX_RUST_FULL")
     if full is not None and full != "false":
-        return ["--workspace", "--exclude", "lydite*", "--features", WORKSPACE_FEATURES, "--tests"]
+        return ["--workspace", "--features", WORKSPACE_FEATURES, "--tests"]
     if full == "false":
         builds = json.loads(env.get("BUILDS") or "[]")
         celox = next((b for b in builds if isinstance(b, dict) and "celox" in (b.get("packages") or [])), None)

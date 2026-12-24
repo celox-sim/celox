@@ -355,7 +355,6 @@ fn run_sv(arguments: RunConfig) -> Result<(), String> {
     .tops(arguments.design.tops.clone())
     .diagnostics_from_env()
     .four_state(arguments.design.four_state.unwrap_or(false))
-    .hotspot_jit(hotspot)
     .direct_jit(hotspot && arguments.execution.direct_jit())
     .threads(arguments.execution.threads as usize)
     .opt_level(arguments.opt_level)

@@ -389,18 +389,26 @@ impl<'a> SimulatorBuilder<'a, crate::Simulation> {
     }
 
     #[cfg(all(test, target_arch = "x86_64", not(feature = "arm64-codegen")))]
-    pub(crate) fn build_scheduler_test(
+    pub(crate) fn build_unpublished_scheduler_test(
         mut self,
     ) -> Result<crate::Simulation<crate::backend::TieredBackend>, SimulatorError> {
         self.native_file_calls = true;
-        let publish =
-            self.options.hotspot_jit && self.options.scheduler != crate::SchedulerMode::Reference;
-        let mut simulation = self.build_with_backend(
+        self.value_change_points = false;
+        self.build_with_backend(
             crate::backend::memory_layout::MemoryLayoutMode::ElementStrided,
             false,
             false,
             crate::backend::TieredBackend::for_scheduler_test,
-        )?;
+        )
+    }
+
+    #[cfg(all(test, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+    pub(crate) fn build_scheduler_test(
+        self,
+    ) -> Result<crate::Simulation<crate::backend::TieredBackend>, SimulatorError> {
+        let publish =
+            self.options.direct_jit && self.options.scheduler != crate::SchedulerMode::Reference;
+        let mut simulation = self.build_unpublished_scheduler_test()?;
         if publish {
             simulation.simulator.backend.publish_scheduler_for_test();
         }

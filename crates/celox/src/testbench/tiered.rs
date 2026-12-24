@@ -172,7 +172,6 @@ mod tests {
             .collect();
         let builder = Simulator::from_sources(sources, &design.top)
             .four_state(design.four_state)
-            .hotspot_jit(true)
             .direct_jit(true);
         let run = builder.build_tiered_testbench(true).unwrap().unwrap();
         assert!(run.sim.backend.is_direct());
@@ -253,7 +252,6 @@ mod tests {
         assert_eq!(check(&design, 2, Some(4)), 4);
         let short = source.replace("start(5)", "start(3)");
         let run = Simulator::builder(&short, "Top")
-            .hotspot_jit(true)
             .direct_jit(true)
             .build_tiered_testbench(true)
             .unwrap()
@@ -289,7 +287,6 @@ mod tests {
                 let path = dir.path().join("clock.vcd");
                 let run = Simulator::builder(source, "Top")
                     .four_state(four)
-                    .hotspot_jit(true)
                     .direct_jit(true)
                     .vcd(&path)
                     .build_tiered_testbench(true)

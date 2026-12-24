@@ -75,7 +75,7 @@ endmodule"#
                 "Top",
             )
             .four_state(four_state)
-            .hotspot_jit(hotspot)
+            .direct_jit(hotspot)
             .scheduler_mode(SchedulerMode::DifferentialRuns)
             .build_scheduler_test()
             .unwrap();
@@ -178,7 +178,7 @@ endmodule"#
                 "Top",
             )
             .four_state(four_state)
-            .hotspot_jit(hotspot)
+            .direct_jit(hotspot)
             .scheduler_mode(SchedulerMode::DifferentialRuns)
             .build_scheduler_test()
             .unwrap();
@@ -277,7 +277,7 @@ endmodule"#
                 "Top",
             )
             .four_state(four_state)
-            .hotspot_jit(hotspot)
+            .direct_jit(hotspot)
             .scheduler_mode(SchedulerMode::DifferentialRuns)
             .build_scheduler_test()
             .unwrap();
@@ -335,7 +335,7 @@ endmodule"#;
                     "Top",
                 )
                 .four_state(four_state)
-                .hotspot_jit(hotspot)
+                .direct_jit(hotspot)
                 .scheduler_mode(mode)
                 .build_scheduler_test()
                 .unwrap()
@@ -453,7 +453,7 @@ endmodule"#;
                     "Top",
                 )
                 .four_state(four_state)
-                .hotspot_jit(hotspot)
+                .direct_jit(hotspot)
                 .scheduler_mode(mode)
                 .build_scheduler_test()
                 .unwrap()
@@ -557,12 +557,10 @@ endmodule"#;
         );
         check(
             make(SchedulerMode::Reference)
-                .hotspot_jit(true)
-                .build_tiered()
+                .build_unpublished_scheduler_test()
                 .unwrap(),
             make(SchedulerMode::Compiled)
-                .hotspot_jit(true)
-                .build_tiered()
+                .build_unpublished_scheduler_test()
                 .unwrap(),
             |backend| backend.publish_scheduler_for_test(),
         );
@@ -597,9 +595,8 @@ fn hotspot_scheduler_replaces_its_budgeted_stage_with_inlined_kernels() {
                 "Top",
             )
             .four_state(four_state)
-            .hotspot_jit(true)
             .scheduler_mode(mode)
-            .build_tiered()
+            .build_unpublished_scheduler_test()
             .unwrap()
         };
         let mut reference = make(SchedulerMode::Reference);

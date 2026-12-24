@@ -227,7 +227,7 @@ endmodule"#
                     "Top",
                 )
                 .four_state(four_state)
-                .hotspot_jit(hotspot)
+                .direct_jit(hotspot)
                 .scheduler_mode(SchedulerMode::DifferentialRuns);
                 // SAFETY: the imported signature is int increment(int).
                 let build = unsafe { build.dpi_function("increment", increment as *const ()) };
@@ -313,7 +313,7 @@ endmodule"#
                     "Top",
                 )
                 .four_state(four_state)
-                .hotspot_jit(hotspot)
+                .direct_jit(hotspot)
                 .scheduler_mode(SchedulerMode::DifferentialRuns)
                 .build_scheduler_test()
                 .unwrap();

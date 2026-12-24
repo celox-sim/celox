@@ -641,16 +641,7 @@ impl<E: EventHandle> DerivedTickPlan<E> {
                 scratch.flags[saved + 2 * index + 1] = u8::try_from(&mask).unwrap_or(0);
             }
             if edge_level::<FOUR_STATE, _>(executor.backend(), signal) != from {
-                if FOUR_STATE && from & LEVEL_UNKNOWN != 0 {
-                    // The lever leaves x or z.
-                    executor.backend_mut().set_four_state(
-                        signal,
-                        num_bigint::BigUint::from(from & 1),
-                        num_bigint::BigUint::from(1u8),
-                    );
-                } else {
-                    executor.backend_mut().set(signal, from);
-                }
+                crate::edge::set_edge_level(executor.backend_mut(), signal, from);
                 moved = true;
             }
         }
@@ -662,7 +653,7 @@ impl<E: EventHandle> DerivedTickPlan<E> {
             scratch.flags[base + index] = flags(level, false);
         }
         for (index, &(signal, _)) in self.levers.iter().enumerate() {
-            executor.backend_mut().set(signal, run.transitions[index].1);
+            crate::edge::set_edge_level(executor.backend_mut(), signal, run.transitions[index].1);
         }
         executor.eval_comb()?;
         scratch.ready.clear();

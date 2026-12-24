@@ -187,9 +187,9 @@ mod host_api {
     pub use celox_macros::veryl_test;
     pub use celox_runtime::{
         BackendExecutor, DerivedTickPlan, DerivedTickPlans, DerivedTickScratch, Edge, EdgeOutcome,
-        EventEdge, EventEdges, FstWriter, Halt, SignalWrite, VcdSignalDesc, VcdStatistics,
-        VcdWriter, WaveformStatistics, WaveformWriter, move_signal, run_edge, run_edges, run_tick,
-        set_level,
+        EventEdge, EventEdges, FstWriter, Halt, LogicLevel, SignalWrite, VcdSignalDesc,
+        VcdStatistics, VcdWriter, WaveformStatistics, WaveformWriter, move_signal, run_edge,
+        run_edge_level, run_edges, run_edges_levels, run_tick, set_edge_level, set_level,
     };
 
     pub struct IOContext<'a, B: SimBackend = DefaultBackend> {

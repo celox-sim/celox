@@ -48,17 +48,11 @@ const RUST_ONLY_CRATES = new Set([
   "celox-bench",
   "celox-bench-sv",
   "celox-wasm",
-  "lydite",
-  "lydite-celox",
-  "lydite-ir",
-  "lydite-solver",
-  "lydite-syntax",
-  "lydite-verify",
 ]);
 
 function isRustOnlyPath(path) {
   if (/(?:^|\/)Cargo\.(?:toml|lock)$/.test(path)) return false;
-  if (startsWithAny(path, ["lydite/", "conformance/"])) return true;
+  if (startsWithAny(path, ["conformance/"])) return true;
   // The `celox` command and its VPI host: celox-napi disables the `cli`
   // feature that builds them.
   if (/^crates\/celox\/src\/(?:bin|vpi)\//.test(path)) return true;
@@ -313,44 +307,24 @@ export function vtestScope(selection, excluded) {
   return JSON.stringify(excluded.length ? { ...scope, exclude_backends: excluded } : scope);
 }
 
-// Lydite core tests run independently; bridge CI is disabled.
-export function celoxRustTestScope(files, packages) {
-  return rustTestScope(
-    files.filter((path) => !/^(?:\.\/)?(?:lydite\/|crates\/lydite(?:-|\/))/.test(path)),
-    packages.filter((pkg) => !/^lydite(?:-|$)/.test(pkg.name)),
-  );
-}
-
-// Full validation keeps the Celox workspace; PR and queue lint use change scopes.
-// Lydite tests run independently in lydite-checks.yml.
+// Full validation keeps the full workspace; PR and queue lint use change scopes.
 export function rustScopeOutputs(files) {
   let scope = { full: true };
-  let checks;
   if (files !== null) {
     try {
       const root = fileURLToPath(new URL("../", import.meta.url));
       const packages = readWorkspace(root);
-      scope = celoxRustTestScope(files, packages);
-      // Lydite owns its tests, but lint and API documentation still live here.
-      checks = rustTestScope(
-        files.filter((path) => !/^(?:\.\/)?crates\/lydite-celox\//.test(path)),
-        packages.filter((pkg) => pkg.name !== "lydite-celox"),
-      );
+      scope = rustTestScope(files, packages);
     } catch (error) {
       console.warn(`Unable to scope the Rust tests: ${error.message}`);
     }
   }
-  if (scope.full || !checks || checks.full) {
+  if (scope.full) {
     return {
       rust_full: true,
       rust_packages: "",
       rust_targets: "",
       rust_builds: "",
-      rust_lint_builds: "",
-      rust_lint_packages: "",
-      rust_lint_features: "",
-      rust_lint_targets: "",
-      rust_doc_libraries: "",
       rust_sv_tests: true,
       rust_vpi_e2e: true,
       rust_features: "",
@@ -367,11 +341,6 @@ export function rustScopeOutputs(files) {
     rust_packages: scope.packages.join(" "),
     rust_targets: scope.targets.join(" "),
     rust_builds: JSON.stringify(scope.builds),
-    rust_lint_builds: JSON.stringify(checks.builds),
-    rust_lint_packages: checks.packages.join(" "),
-    rust_lint_features: checks.features.join(","),
-    rust_lint_targets: checks.targets.join(" "),
-    rust_doc_libraries: checks.libraries.join(" "),
     // Test-only and consumer changes cannot change sv-tests results.
     rust_sv_tests: scope.libraries.includes("celox") || files.some((path) =>
       /^(?:\.\/)?(?:conformance\/sv-tests\/|crates\/celox\/examples\/sv_tests\.rs$)/.test(path)),

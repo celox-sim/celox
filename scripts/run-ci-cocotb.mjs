@@ -10,7 +10,7 @@ export const cocotbFilter = 'binary_id(celox::cocotb_e2e) & test(/^cocotb_/)';
 // Narrowing -p to celox would resolve a different dependency feature graph.
 export function cocotbCommands(full, builds) {
   if (full !== "false") return [[
-    "nextest", "run", "--locked", "--workspace", "--exclude", "lydite*",
+    "nextest", "run", "--locked", "--workspace",
     "--profile", "ci", "--cargo-profile", testProfile,
     "--features", workspaceFeatures,
     "--run-ignored", "only", "-E", cocotbFilter,

@@ -899,7 +899,7 @@ endmodule
             let build = || {
                 Simulation::from_sv_sources(vec![(source, Path::new("ordered-growth.sv"))], "Top")
                     .four_state(four_state)
-                    .hotspot_jit(hotspot)
+                    .direct_jit(hotspot)
                     .scheduler_mode(SchedulerMode::DifferentialRuns)
             };
             let mut sim = build().build_scheduler_test().unwrap();
@@ -960,7 +960,7 @@ endmodule
                     )
                     .four_state(four_state)
                     .opt_level(level)
-                    .hotspot_jit(hotspot)
+                    .direct_jit(hotspot)
                     .scheduler_mode(SchedulerMode::DifferentialRuns)
                     .build_scheduler_test()
                     .unwrap();
@@ -1207,7 +1207,7 @@ endmodule"#
                     "Top",
                 )
                 .four_state(four_state)
-                .hotspot_jit(hotspot)
+                .direct_jit(hotspot)
                 .scheduler_mode(SchedulerMode::DifferentialRuns)
                 .build_scheduler_test()
                 .unwrap();
@@ -1267,7 +1267,7 @@ endmodule"#
                         "Top",
                     )
                     .four_state(four_state)
-                    .hotspot_jit(hotspot)
+                    .direct_jit(hotspot)
                     .scheduler_mode(mode)
                     .build_scheduler_test()
                     .unwrap()

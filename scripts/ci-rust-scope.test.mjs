@@ -42,7 +42,7 @@ const workspace = [
     dependencies: ["celox"],
     tests: ["e2e"],
   },
-  { name: "lydite", dir: "crates/lydite", dependencies: [], tests: [] },
+  { name: "aplite", dir: "crates/aplite", dependencies: [], tests: [] },
 ];
 
 const PLAIN = `not test(/::(${VARIANTS.join("|")})$/)`;
@@ -119,16 +119,9 @@ test("a test file change runs only that binary and nothing downstream", () => {
 });
 
 test("features are passed only to packages that can see them", () => {
-  const scope = rustTestScope(["crates/lydite/src/lib.rs"], workspace);
+  const scope = rustTestScope(["crates/aplite/src/lib.rs"], workspace);
   assert.deepEqual(scope.features, []);
-  assert.equal(scope.filter, "package(lydite)");
-});
-
-test("lydite's shared folder runs every lydite package", () => {
-  assert.equal(
-    rustTestScope(["lydite/examples/sum.lyd"], workspace).filter,
-    "package(lydite)",
-  );
+  assert.equal(scope.filter, "package(aplite)");
 });
 
 test("changes outside the workspace graph run every test", () => {
@@ -235,7 +228,7 @@ test("shared case data selects its group's cases instead of every library consum
   assert.equal(scope.full, false);
   assert.deepEqual(scope.libraries, []);
   // No Celox test reads the group by name; the runner runs its cases.
-  assert.equal(scope.filter, "package(celox-test-suite) | package(lydite-celox)");
+  assert.equal(scope.filter, "package(celox-test-suite)");
   assert.deepEqual(scope.vtest, { select: [{ groups: ["veryl/param_override"] }] });
   assert.ok(!scope.builds.some((build) => build.packages.includes("celox")));
   assert.ok(scope.builds.some((build) => build.packages.includes("celox-test-suite")));

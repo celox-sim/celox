@@ -54,11 +54,6 @@ jobs:
       rust_packages: ${{ steps.classify.outputs.rust_packages }}
       rust_targets: ${{ steps.classify.outputs.rust_targets }}
       rust_builds: ${{ steps.classify.outputs.rust_builds }}
-      rust_lint_builds: ${{ steps.classify.outputs.rust_lint_builds }}
-      rust_lint_packages: ${{ steps.classify.outputs.rust_lint_packages }}
-      rust_lint_features: ${{ steps.classify.outputs.rust_lint_features }}
-      rust_lint_targets: ${{ steps.classify.outputs.rust_lint_targets }}
-      rust_doc_libraries: ${{ steps.classify.outputs.rust_doc_libraries }}
       rust_sv_tests: ${{ steps.classify.outputs.rust_sv_tests }}
       rust_vpi_e2e: ${{ steps.classify.outputs.rust_vpi_e2e }}
       rust_features: ${{ steps.classify.outputs.rust_features }}
@@ -149,6 +144,10 @@ jobs:
         if: needs.changes.result != 'success' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.scripts == 'true'
         run: node scripts/check-package-includes.mjs
 
+      - name: Check independent Aplite version
+        if: needs.changes.result != 'success' || needs.changes.outputs.rust == 'true' || needs.changes.outputs.scripts == 'true'
+        run: node scripts/check-aplite-release.mjs
+
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
@@ -192,12 +191,12 @@ jobs:
 
       - name: cargo clippy
         if: needs.changes.outputs.fast_queue != 'true' && ((needs.changes.result != 'success' || needs.changes.outputs.rust == 'true') && needs.changes.outputs.rust_full != 'false')
-        run: cargo clippy --locked --workspace --exclude lydite-celox --all-targets --features celox/cranelift,celox/wasm-runtime,celox/wasm-component,celox-bench/cranelift,celox-test-suite/verilator,celox-test-suite/icarus,celox-test-suite/xezim --no-deps
+        run: cargo clippy --locked --workspace --all-targets --features celox/cranelift,celox/wasm-runtime,celox/wasm-component,celox-bench/cranelift,celox-test-suite/verilator,celox-test-suite/icarus,celox-test-suite/xezim --no-deps
 
       - name: Lint the crates this pull request can affect
-        if: needs.changes.outputs.fast_queue != 'true' && (needs.changes.outputs.rust_full == 'false' && needs.changes.outputs.rust_lint_packages != '')
+        if: needs.changes.outputs.fast_queue != 'true' && (needs.changes.outputs.rust_full == 'false' && needs.changes.outputs.rust_packages != '')
         env:
-          BUILDS: ${{ needs.changes.outputs.rust_lint_builds }}
+          BUILDS: ${{ needs.changes.outputs.rust_builds }}
         run: |
           node scripts/run-ci-rust-scope.mjs lint
 
@@ -205,13 +204,13 @@ jobs:
         if: needs.changes.outputs.fast_queue != 'true' && ((needs.changes.result != 'success' || needs.changes.outputs.rust == 'true') && needs.changes.outputs.rust_full != 'false')
         env:
           RUSTDOCFLAGS: -D warnings
-        run: cargo doc --locked --workspace --exclude lydite-celox --no-deps
+        run: cargo doc --locked --workspace --no-deps
 
       - name: Build the API documentation this pull request can affect
-        if: needs.changes.outputs.fast_queue != 'true' && (needs.changes.outputs.rust_full == 'false' && needs.changes.outputs.rust_doc_libraries != '')
+        if: needs.changes.outputs.fast_queue != 'true' && (needs.changes.outputs.rust_full == 'false' && needs.changes.outputs.rust_libraries != '')
         env:
           RUSTDOCFLAGS: -D warnings
-          LIBRARIES: ${{ needs.changes.outputs.rust_doc_libraries }}
+          LIBRARIES: ${{ needs.changes.outputs.rust_libraries }}
         run: |
           args=()
           for package in $LIBRARIES; do args+=(-p "$package"); done
@@ -252,12 +251,12 @@ jobs:
       # backend and frontend variants that pull requests narrow celox to.
       - name: Check CI runtime dependency exclusions and test scopes
         if: needs.changes.result == 'success' && needs.changes.outputs.rust == 'true' && needs.changes.outputs.scripts != 'true'
-        run: node --test scripts/ci-changes.test.mjs scripts/ci-rust-scope.test.mjs scripts/ci-lydite-changes.test.mjs
+        run: node --test scripts/ci-changes.test.mjs scripts/ci-rust-scope.test.mjs
 
       - name: Check default workspace integration
         if: needs.changes.outputs.fast_queue == 'true' && needs.changes.outputs.rust == 'true'
         timeout-minutes: 20
-        run: cargo check --locked --workspace --exclude 'lydite*'
+        run: cargo check --locked --workspace
 
   rust-tests:
     name: Rust Tests
@@ -312,12 +311,12 @@ jobs:
       # runs the binaries one after another.
       # A pull request builds and runs only the tests its changes can affect
       # (scripts/ci-rust-scope.mjs); post-merge and release validation keep the
-      # Celox workspace. lydite-checks.yml owns Lydite tests at its own cadence.
+      # full workspace.
       - name: Run workspace tests with CI features
         id: workspace-tests
         if: needs.changes.outputs.fast_queue != 'true' && (needs.changes.outputs.rust_full != 'false')
         run: >-
-          cargo nextest run --locked --workspace --exclude 'lydite*' --profile ci --cargo-profile vtest -E "$CELOX_BACKEND_FILTER"
+          cargo nextest run --locked --workspace --profile ci --cargo-profile vtest -E "$CELOX_BACKEND_FILTER"
           --features celox/cranelift,celox/wasm-runtime,celox/wasm-component,celox-bench/cranelift,celox-test-suite/verilator,celox-test-suite/icarus,celox-test-suite/xezim,celox-test-suite/runtime-cases
 
       - name: Run the tests this pull request can affect
@@ -418,7 +417,7 @@ jobs:
       - name: Run workspace documentation tests with CI features
         if: needs.changes.outputs.fast_queue != 'true' && (needs.changes.outputs.rust_full != 'false')
         run: >-
-          cargo test --locked --workspace --exclude 'lydite*' --doc --profile vtest
+          cargo test --locked --workspace --doc --profile vtest
           --features celox/cranelift,celox/wasm-runtime,celox/wasm-component,celox-bench/cranelift,celox-test-suite/verilator,celox-test-suite/icarus,celox-test-suite/xezim,celox-test-suite/runtime-cases
 
       - name: Run the documentation tests of the changed libraries

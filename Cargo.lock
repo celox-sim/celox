@@ -1109,7 +1109,7 @@ version = "3.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "faf9468729b8cbcea668e36183cb69d317348c2e08e994829fb56ebfdfbaac34"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1932,7 +1932,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2566,7 +2566,7 @@ checksum = "3640c1c38b8e4e43584d8df18be5fc6b0aa314ce6ebf51b53313d4306cca8e46"
 dependencies = [
  "hermit-abi",
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2770,11 +2770,12 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "libmimalloc-sys"
-version = "0.1.49"
+version = "3.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a45a52f43e1c16f667ccfe4dd8c85b7f7c204fd5e3bf46c5b0db9a5c3c0b8e9"
+checksum = "0c332fe7553efa50a4235f786c4d1c4f84c7d22ad125e0d5eeaaaf2bea28bbd2"
 dependencies = [
  "cc",
+ "rustversion",
 ]
 
 [[package]]
@@ -2812,77 +2813,6 @@ name = "log"
 version = "0.4.33"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0ceec5bc11778974d1bcb055b18002eba7f4b3518b6a0081b3af5f21666da9ad"
-
-[[package]]
-name = "lydite"
-version = "0.18.0"
-dependencies = [
- "lydite-ir",
- "lydite-solver",
- "lydite-syntax",
- "lydite-verify",
- "serde_json",
-]
-
-[[package]]
-name = "lydite-celox"
-version = "0.18.0"
-dependencies = [
- "celox",
- "celox-design",
- "celox-frontend-core",
- "celox-frontend-veryl",
- "celox-runtime",
- "celox-sir",
- "celox-test-suite",
- "lydite-ir",
- "lydite-solver",
- "num-bigint",
- "serde",
- "serde_json",
- "veryl-analyzer",
- "veryl-metadata",
- "veryl-parser",
-]
-
-[[package]]
-name = "lydite-ir"
-version = "0.18.0"
-dependencies = [
- "aplite",
- "serde_json",
-]
-
-[[package]]
-name = "lydite-solver"
-version = "0.18.0"
-dependencies = [
- "aplite",
- "lydite-ir",
- "serde_json",
-]
-
-[[package]]
-name = "lydite-syntax"
-version = "0.18.0"
-dependencies = [
- "lydite-ir",
- "parol",
- "parol_runtime",
- "scnr2",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "lydite-verify"
-version = "0.18.0"
-dependencies = [
- "lydite-ir",
- "lydite-solver",
- "lydite-syntax",
- "serde_json",
-]
 
 [[package]]
 name = "lz4_flex"
@@ -2994,11 +2924,12 @@ dependencies = [
 
 [[package]]
 name = "mimalloc"
-version = "0.1.52"
+version = "3.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d4139bb28d14ad1facf21d5eb8825051b326e172d216b39f6d31df53cc97862"
+checksum = "e946aba5f3f43cc5637f603fb533f7506a17908d3a0a23a9c034892fb6602217"
 dependencies = [
  "libmimalloc-sys",
+ "rustversion",
 ]
 
 [[package]]
@@ -3854,7 +3785,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4256,7 +4187,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5485,7 +5416,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

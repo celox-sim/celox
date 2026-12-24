@@ -198,8 +198,7 @@ export interface WasmFrontendSimulatorHandle
  * Frontend packages pass this to `Simulator.fromFrontendHandle`.
  */
 export type FrontendSimulatorHandle =
-	| NativeFrontendSimulatorHandle
-	| WasmFrontendSimulatorHandle;
+	NativeFrontendSimulatorHandle | WasmFrontendSimulatorHandle;
 
 /**
  * Opaque handle returned by NAPI for event-based simulation.
@@ -621,13 +620,13 @@ export interface SimulatorOptions {
 	 */
 	tier?: boolean;
 	/**
-	 * With `tier`, enable automatic JIT selection (default true). Eligible
-	 * single-threaded designs start on the direct interpreter on native
-	 * x86-64 and AArch64 hosts. The compiler can promote hot execution
-	 * groups or the entire scheduler. Set `false` for whole-image tiering,
-	 * whose adoption `tierCompiled()` reports.
+	 * With `tier`, enable automatic direct JIT selection (default true).
+	 * Eligible single-threaded designs start on the direct interpreter on
+	 * native x86-64 and AArch64 hosts, where the compiler can promote hot
+	 * execution groups or the entire scheduler. Set `false` for whole-image
+	 * tiering, whose adoption `tierCompiled()` reports.
 	 */
-	hotspotJit?: boolean;
+	directJit?: boolean;
 }
 
 /** A parameter override for a top-level module parameter. */
@@ -676,10 +675,7 @@ export interface FourStateValue {
 
 /** Values assignable to a writable 4-state signal. */
 export type FourStateSignalValue =
-	| bigint
-	| typeof X
-	| typeof Z
-	| FourStateValue;
+	bigint | typeof X | typeof Z | FourStateValue;
 
 /**
  * Construct a 4-state value with explicit value and mask.
