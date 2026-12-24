@@ -358,6 +358,7 @@ pub(super) fn declare(
         } else {
             continue;
         }
+        let track_pulses = matches!(stmt, Stmt::OnChange(_, _, None)) && !processes.is_empty();
         let mut inputs = Vec::new();
         for (i, lsb, width) in reads {
             let signal = addresses[i];
@@ -367,6 +368,16 @@ pub(super) fn declare(
                 design.allocate_testbench_slot(width, false)
             };
             inputs.push((signal, lsb, copy));
+            if track_pulses {
+                let counter = design.allocate_testbench_slot(EVENT_COUNTER_WIDTH, false);
+                let seen = design.allocate_testbench_slot(EVENT_COUNTER_WIDTH, false);
+                declaration.slices.entry(i).or_default().push(SliceCounter {
+                    lsb,
+                    width,
+                    counter,
+                });
+                inputs.push((counter, 0, seen));
+            }
         }
         declaration.sensitivity.insert(
             index,
