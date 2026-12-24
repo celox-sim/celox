@@ -1001,17 +1001,27 @@ pub fn sort_lanes<Addr: Clone + Eq + Ord + Hash + Debug + Copy + Display>(
     };
     // Starting and joining the lanes costs about one synchronization.
     let parallel_cost = estimated_makespan.saturating_add(options.synchronization_cost);
+    let total_waits: usize = tasks.iter().map(|task| task.waits.len()).sum();
+    // In estimated mode (`minimum_speedup_percent > 100`), reject heavily
+    // coupled schedules with dozens of cross-lane waits before lowering and
+    // optimizing their duplicate SIR units.
+    let wait_heavy = options.minimum_speedup_percent > 100
+        && total_waits > (options.lanes as usize).saturating_mul(8)
+        && sequential_cost < (total_waits as u64).saturating_mul(512);
+    let accepted = estimated_makespan != 0
+        && !wait_heavy
+        && sequential_cost.saturating_mul(100)
+            >= parallel_cost.saturating_mul(options.minimum_speedup_percent);
     tracing::trace!(target: "celox::parallel", event = "partition_decision", sequential_cost, task_budget,
-        estimated_makespan, parallel_cost, minimum_speedup_percent = options.minimum_speedup_percent,
-        accepted = estimated_makespan != 0 && sequential_cost.saturating_mul(100) >= parallel_cost.saturating_mul(options.minimum_speedup_percent),
+        estimated_makespan, parallel_cost, total_waits, minimum_speedup_percent = options.minimum_speedup_percent,
+        accepted,
         lanes = ?plan.item_lanes, order = ?plan.order);
-    if estimated_makespan == 0
-        || sequential_cost.saturating_mul(100)
-            < parallel_cost.saturating_mul(options.minimum_speedup_percent)
-    {
+    if !accepted {
         tracing::debug!(
             sequential_cost,
             estimated_makespan,
+            total_waits,
+            wait_heavy,
             items = items.len(),
             "[parallel] comb partition declined"
         );
