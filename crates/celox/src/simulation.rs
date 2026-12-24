@@ -1148,6 +1148,19 @@ impl<B: SimBackend> Simulation<B> {
         result?;
         finished?;
         let logged = self.simulator.host_watch.has_log();
+        if self.state.needs_comb_for_host_writes(logged) && self.simulator.dirty {
+            let settled = self.simulator.eval_comb_checked();
+            self.simulator.dirty = false;
+            if let Err(error) = &settled {
+                self.finalize_fatal(error);
+            }
+            let finished = self.sync_finish_checked();
+            if settled.is_err() {
+                self.flush_error_output();
+            }
+            settled?;
+            finished?;
+        }
         self.state.note_host_writes(&self.simulator.backend, logged);
         Ok(())
     }
@@ -1808,6 +1821,17 @@ impl<B: SimBackend> Simulation<B> {
     pub fn note_raw_writes(&mut self) {
         self.state
             .note_gated_host_writes(&mut self.simulator.backend, true);
+        if self.state.needs_comb_for_host_writes(false) {
+            if let Err(error) = self.simulator.eval_comb_checked() {
+                self.finalize_fatal(&error);
+                self.flush_error_output();
+                self.simulator.dirty = true;
+                self.state.set_host_pending(true);
+                return;
+            }
+            self.simulator.dirty = false;
+            let _ = self.sync_finish_checked();
+        }
         self.state.note_host_writes(&self.simulator.backend, false);
     }
 
