@@ -8,27 +8,47 @@ and how the runtime executes and selects them.
 
 ## Overview
 
+Celox combines static SLT-level partitioning with lazy online-PGO SIR-level
+parallel compilation (Tier 3), sharing the same physical happens-before
+planner, native task ABI, and runtime pool:
+
+- **SLT-level partitioning** (`SimulatorBuilder::threads`): partitions
+  LogicPaths and FF parts during lowering before SIR optimization. When
+  `ParallelPartition::Always` or `celox::parallel=trace` is active, parallel
+  lane kernels are compiled upfront; otherwise `NativeBackend` compiles the
+  sequential native kernels quickly and attaches a `Tier3ParallelSource` so
+  cold/unvisited phases pay no parallel codegen cost.
+- **Tiered JIT + Online-PGO Tier 3** (`--jit auto --threads N`): starts
+  immediately on Direct JIT (Tier 1), promotes to optimized sequential native
+  code (Tier 2), and lets `ParallelDispatchState` time hot kernels and compile
+  only heavy phases asynchronously on a background worker via
+  `celox_sir_opt::parallel::partition_sir_units`.
+
 ```text
-LogicPath graph (MemorySSA) ──► lane assignment ──► per-task lowering ──┐
-FF trigger groups ─────────────► FF parts ─────────► part placement ────┤
-                                                                        ▼
-                                         ParallelSirProgram (lane units)
-                                                                        │
-                       per-unit optimization (same pipelines as split phases)
-                                                                        │
-                        lane writers ──► lane-segmented state layout ◄──┤
-                                                                        │
-                final effects ──► happens-before ──► lane tasks ◄───────┘
-                                                                        │
-                one function per task, one native arena per lane        │
-                                                                        ▼
-                     LanePool execution + measured kernel selection
+SLT lowering path:
+  LogicPath graph (MemorySSA) ─► RepCut + lane assignment ─► per-task lowering ──┐
+  FF trigger groups ──────────► FF parts ─────────────────► part placement ──────┤
+                                                                                 ▼
+Tier 3 JIT path (hot heavy phases):                       ParallelSirProgram (lane units)
+  ParallelDispatchState ─► partition_sir_units (celox_sir_opt::parallel) ────────┤
+                                                                                 │
+                               per-unit optimization (activity-aware, net inline)│
+                                                                                 │
+                                lane writers ──► lane-segmented state layout ◄───┤
+                                                                                 │
+                        final effects ──► happens-before ──► lane tasks ◄────────┘
+                                                                                 │
+                one function per task, one native arena per lane                 │
+                                                                                 ▼
+      LanePool::run / run_many + Compiled Scheduler trampolines + KernelSelector
 ```
 
 The sequential kernels are compiled unchanged. The partitioned kernels are
 alternatives: every unit list is a valid sequential order, so running a
 partitioned kernel's units one after another is equivalent to its sequential
-kernel.
+kernel. When no phase passes the cost model, `ParallelSirProgram` is dropped
+(`None`), so single-core or tightly coupled designs retain the unmodified
+single-threaded state layout and fast paths.
 
 ## Partitioning the combinational settle
 
@@ -68,7 +88,11 @@ exactly that graph and order:
    Writers of disjoint bytes, such as separate array elements, may be split.
    Runtime events and stores to event signals stay in lane 0 because they
    update shared buffers.
-5. Each lane's items are cut into tasks: maximal runs that need no new wait
+5. **RepCut cross-lane producer replication**: Small read-only producer items
+   whose outputs are consumed across multiple lanes are replicated into each
+   consumer lane (within a bounded cost budget) to eliminate cross-lane
+   synchronization edges without violating write-lane isolation.
+6. Each lane's items are cut into tasks: maximal runs that need no new wait
    on another lane. Each candidate is then charged for the task boundaries
    and waits it actually creates, and the cheaper one is kept. Every task is
    lowered through its own SIR builder.
@@ -77,8 +101,39 @@ Costs count 64-bit words per value, capped at a few dozen words: wider
 values are arrays and memories, which lowering only accesses element by
 element.
 
-If the estimated makespan plus one synchronization does not beat the
-single-lane cost by a margin, the phase keeps only its sequential kernel.
+If the estimated makespan plus synchronization does not beat the single-lane
+cost by a margin, or if the candidate's estimated wait overhead dominates the
+critical path, the phase keeps only its sequential kernel.
+
+## Online-PGO SIR Partitioning (Tier 3 JIT)
+
+When running under Tiered JIT (`--jit auto --threads N`), startup uses Tier 1
+Direct JIT sequential kernels so simulation begins immediately without waiting
+for upfront parallel partitioning. Even in `NativeBackend`, `Tier3ParallelSource`
+defers parallel kernel codegen for non-forced runs so cold/unvisited phases
+never pay compilation cost. At runtime, `ParallelDispatchState` profiles each
+kernel:
+
+- Cold events (never or rarely triggered) are never compiled in parallel.
+- Fast kernels whose sampled median sequential duration is below ~1.5 µs
+  cold-skip parallel compilation and re-sample periodically in case the
+  workload phase shifts; for heavier kernels, the effective lane count
+  `2..=max_lanes` is scaled from the measured duration (`~500 ns` target per
+  lane) so moderately sized designs use 2–4 lanes instead of over-splitting.
+- A background worker runs `celox_sir_opt::parallel::partition_sir_units` and
+  `apply_repcut_replication` on the already-lowered SIR units (incorporating
+  live settle weights when available), compiles the resulting lane tasks, and
+  installs the finished `DynamicLaneKernel` into both direct backend calls and
+  the compiled scheduler's extern dispatch table without recompiling the
+  scheduler.
+
+## Activity-Aware Settle Coexistence
+
+Parallel builds keep Activity-Aware Settle (`dirty_groups`), net inlining, and
+FF graph lowering enabled. Whenever a parallel task writes to state tracked by
+a comb settle group, code generation emits the corresponding dirty-group flag
+invalidation so subsequent sequential or activity-aware comb evaluations never
+observe stale settle state.
 
 ## Partitioning sequential updates
 
@@ -165,6 +220,14 @@ consumers and the dispatching thread acquire them, so completion never
 contends on a shared counter. Idle workers spin briefly and then park. After a
 task fails, pending tasks are skipped and the lowest-indexed failure is
 reported.
+
+For multi-cycle clock loops (`clk.next(N)` / `tick_deferred_comb_many`),
+`LanePool::run_many` dispatches persistent batches of consecutive cycles inside
+a single pool acquisition (checking a continuation predicate between cycles so
+workers stay warm without per-cycle wake-ups). For SystemVerilog timed
+testbenches, the compiled scheduler installs `parallel_comb_trampoline` and
+`parallel_event_trampoline` entries in its extern dispatch table, routing calls
+directly through `ParallelDispatchState` without recompiling the scheduler.
 
 A `KernelSelector` measures each partitioned kernel against its sequential
 version in alternating blocks of calls, discarding the first calls of each
