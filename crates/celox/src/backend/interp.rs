@@ -20,7 +20,7 @@
 #![cfg(feature = "host-runtime")]
 
 #[cfg(hotspot_jit)]
-use super::hotspot::{EntryKey, HotspotRuntime, HotspotStats, RegionSource};
+use super::hotspot::{EntryKey, HotspotRuntime, HotspotStats};
 use celox_sir::UpdateEntry;
 mod direct;
 #[cfg(hotspot_jit)]
@@ -1802,20 +1802,13 @@ impl UnitGroup {
 struct PreparedUnit {
     unit: Arc<ExecutionUnit<RegionedAbsoluteAddr>>,
     registers: Registers,
-    #[cfg(hotspot_jit)]
-    region_source: Arc<RegionSource>,
 }
 
 impl PreparedUnit {
     fn new(unit: ExecutionUnit<RegionedAbsoluteAddr>, four_state: bool) -> Self {
         let registers = Registers::new(&unit.register_map, four_state);
         let unit = Arc::new(unit);
-        Self {
-            #[cfg(hotspot_jit)]
-            region_source: Arc::new(RegionSource::new(Arc::clone(&unit))),
-            unit,
-            registers,
-        }
+        Self { unit, registers }
     }
 }
 
@@ -1845,16 +1838,7 @@ fn run_units<'u>(
     emit_triggers: bool,
     calls: &mut Calls,
     scheduler_callees: &[ExecutionUnit<RegionedAbsoluteAddr>],
-    #[cfg(hotspot_jit)] hotspots: (&mut Option<HotspotRuntime>, EntryKey),
 ) -> Result<(), SimulatorErrorCode> {
-    #[cfg(hotspot_jit)]
-    let (mut sample_start, mut compile_units) = if let Some(runtime) = hotspots.0 {
-        runtime.begin(hotspots.1)
-    } else {
-        (None, None)
-    };
-    #[cfg(hotspot_jit)]
-    let mut compile_instructions = 0;
     let Calls {
         functions,
         slots,
@@ -1897,16 +1881,7 @@ fn run_units<'u>(
         }
     }
 
-    for (_unit_index, prepared) in units.into_iter().enumerate() {
-        #[cfg(hotspot_jit)]
-        if let Some(runtime) = hotspots.0 {
-            runtime.collect(
-                hotspots.1,
-                &mut compile_units,
-                &prepared.unit,
-                &mut compile_instructions,
-            );
-        }
+    for prepared in units {
         let mut machine = Machine {
             // Reborrow through the mutable references so a fresh Machine can
             // be constructed for every execution unit in the loop.
@@ -1930,35 +1905,6 @@ fn run_units<'u>(
         // Entry blocks of top-level execution units take no parameters: the
         // compiled ABI passes only the memory pointer, so all inputs arrive
         // through loads.
-        #[cfg(hotspot_jit)]
-        if let Some(runtime) = hotspots
-            .0
-            .as_mut()
-            // This invocation has reserved a group compilation. Do not let
-            // a region request take its worker slot before finish queues it.
-            .filter(|runtime| compile_units.is_none() && runtime.has_regions(hotspots.1))
-        {
-            crate::interpreter::execute_prepared_unit_with_hook(
-                &prepared.unit,
-                &mut machine,
-                &[],
-                four_state,
-                &mut prepared.registers,
-                functions,
-                &mut |_unit, block, registers, machine| {
-                    runtime.try_block(
-                        hotspots.1,
-                        _unit_index,
-                        &prepared.region_source,
-                        block,
-                        registers,
-                        machine.memory,
-                    )
-                },
-            )
-            .map_err(error_code)?;
-            continue;
-        }
         execute_prepared_unit(
             &prepared.unit,
             &mut machine,
@@ -1968,10 +1914,6 @@ fn run_units<'u>(
             functions,
         )
         .map_err(error_code)?;
-    }
-    #[cfg(hotspot_jit)]
-    if let Some(runtime) = hotspots.0 {
-        runtime.finish(hotspots.1, sample_start.take(), compile_units);
     }
     Ok(())
 }
@@ -2283,19 +2225,19 @@ impl InterpBackend {
             }
     }
 
-    #[cfg(hotspot_jit)]
-    pub(crate) fn enable_hotspots(
+    #[cfg(all(test, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+    pub(crate) fn enable_scheduler_for_test(
         &mut self,
+        program: &LaidOutProgram,
         options: &SimulatorOptions,
     ) -> Result<(), SimulatorError> {
         let words = self.memory.len_words() + super::hotspot::SCRATCH_BYTES / 8;
         self.memory.reserve_total(words);
         self.memory.resize_zeroed_within_capacity(words);
-        self.hotspots = Some(
-            HotspotRuntime::with_setup(&self.layout, options, |_, _, _| {}).map_err(|error| {
-                crate::CodegenError::message(format!("hotspot worker: {error}"))
-            })?,
-        );
+        let mut runtime = HotspotRuntime::with_setup(&self.layout, options, |_, _, _| {})
+            .map_err(|error| crate::CodegenError::message(format!("hotspot worker: {error}")))?;
+        runtime.prepare_scheduler(program, None);
+        self.hotspots = Some(runtime);
         Ok(())
     }
 
@@ -2322,29 +2264,8 @@ impl InterpBackend {
     }
 
     #[cfg(hotspot_jit)]
-    pub(crate) fn prepare_hotspot_scheduler(
-        &mut self,
-        program: &LaidOutProgram,
-        shared: Option<&Arc<LaidOutProgram>>,
-    ) {
-        if let Some(runtime) = &mut self.hotspots {
-            runtime.prepare_scheduler(program, shared);
-        }
-    }
-
-    #[cfg(hotspot_jit)]
     pub(crate) fn cancel_hotspots(&mut self) -> bool {
         self.hotspots.as_mut().is_some_and(HotspotRuntime::cancel)
-    }
-
-    #[cfg(hotspot_jit)]
-    fn run_hotspot(&mut self, key: EntryKey) -> Option<Result<(), SimulatorErrorCode>> {
-        // Do not borrow heap or capture storage here. Native code accesses
-        // those allocations through state-header pointers; run_units borrows
-        // them exclusively for the interpreter and must not contain this call.
-        self.hotspots
-            .as_mut()?
-            .try_run(key, self.memory.as_mut_slice())
     }
 
     /// Publish the real Hotspot scheduler without executing HDL during test
@@ -2354,17 +2275,10 @@ impl InterpBackend {
     pub(crate) fn publish_scheduler_for_test(&mut self) {
         let runtime = self.hotspots.as_mut().expect("Hotspot must be enabled");
         assert!(runtime.scheduler_is_prepared_for_test());
-        let units = self
-            .eval_comb_units
-            .iter()
-            .map(|unit| unit.unit.as_ref().clone())
-            .collect::<Vec<_>>();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while !runtime.has_compiled_scheduler() {
-            runtime.request_comb_for_test(&units);
-            // Poll publication through an absent entry, without running Comb
-            // or changing any simulation state. The production request path
-            // then links the scheduler against the published Comb group.
+            // Poll publication through an absent entry, without running HDL
+            // or changing any simulation state.
             assert!(
                 runtime
                     .try_run(EntryKey::Process(usize::MAX), self.memory.as_mut_slice())
@@ -2410,6 +2324,7 @@ impl InterpBackend {
         let runtime = self.hotspots.as_mut().expect("Hotspot must be enabled");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while runtime.scheduler_stages_for_test() < stages {
+            runtime.trigger_scheduler_upgrade_for_test();
             assert!(
                 runtime
                     .try_run(EntryKey::Process(usize::MAX), self.memory.as_mut_slice())
@@ -2495,8 +2410,10 @@ impl InterpBackend {
         if let Some(result) = self.run_direct(|p, backend| p.process(backend, index)) {
             return result;
         }
-        #[cfg(hotspot_jit)]
-        if let Some(result) = self.run_hotspot(EntryKey::Process(index)) {
+        #[cfg(all(test, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+        if let Some(result) = self.hotspots.as_mut().and_then(|runtime| {
+            runtime.try_run(EntryKey::Process(index), self.memory.as_mut_slice())
+        }) {
             return result;
         }
         let unit = self
@@ -2518,8 +2435,6 @@ impl InterpBackend {
             false,
             &mut self.calls,
             &self.scheduler_callees,
-            #[cfg(hotspot_jit)]
-            (&mut self.hotspots, EntryKey::Process(index)),
         )
     }
 
@@ -2603,10 +2518,6 @@ impl SimBackend for InterpBackend {
         if let Some(result) = self.run_direct(direct::Program::comb) {
             return result;
         }
-        #[cfg(hotspot_jit)]
-        if let Some(result) = self.run_hotspot(EntryKey::Comb) {
-            return result;
-        }
         run_units(
             self.memory.as_mut_slice(),
             &self.layout,
@@ -2623,17 +2534,11 @@ impl SimBackend for InterpBackend {
             self.emit_triggers,
             &mut self.calls,
             &self.scheduler_callees,
-            #[cfg(hotspot_jit)]
-            (&mut self.hotspots, EntryKey::Comb),
         )
     }
 
     fn eval_apply_ff_at(&mut self, event: InterpEventRef) -> Result<(), SimulatorErrorCode> {
         if let Some(result) = self.run_direct(|p, backend| p.transition(backend, event.id())) {
-            return result;
-        }
-        #[cfg(hotspot_jit)]
-        if let Some(result) = self.run_hotspot(EntryKey::EvalApply(event.id())) {
             return result;
         }
         let UnitGroup {
@@ -2660,8 +2565,6 @@ impl SimBackend for InterpBackend {
             self.emit_triggers,
             &mut self.calls,
             &self.scheduler_callees,
-            #[cfg(hotspot_jit)]
-            (&mut self.hotspots, EntryKey::EvalApply(event.id())),
         )
     }
 
@@ -2670,10 +2573,6 @@ impl SimBackend for InterpBackend {
             p.comb(backend)?;
             p.transition(backend, event.id())
         }) {
-            return result;
-        }
-        #[cfg(hotspot_jit)]
-        if let Some(result) = self.run_hotspot(EntryKey::CombApply(event.id())) {
             return result;
         }
         let (first, second, trigger_addrs): (&mut [PreparedUnit], &mut [PreparedUnit], _) =
@@ -2721,17 +2620,11 @@ impl SimBackend for InterpBackend {
             self.emit_triggers,
             &mut self.calls,
             &self.scheduler_callees,
-            #[cfg(hotspot_jit)]
-            (&mut self.hotspots, EntryKey::CombApply(event.id())),
         )
     }
 
     fn eval_only_ff_at(&mut self, event: InterpEventRef) -> Result<(), SimulatorErrorCode> {
         if let Some(result) = self.run_direct(|p, backend| p.sample(backend, event.id())) {
-            return result;
-        }
-        #[cfg(hotspot_jit)]
-        if let Some(result) = self.run_hotspot(EntryKey::EvalOnly(event.id())) {
             return result;
         }
         let UnitGroup {
@@ -2758,17 +2651,11 @@ impl SimBackend for InterpBackend {
             self.emit_triggers,
             &mut self.calls,
             &self.scheduler_callees,
-            #[cfg(hotspot_jit)]
-            (&mut self.hotspots, EntryKey::EvalOnly(event.id())),
         )
     }
 
     fn apply_ff_at(&mut self, event: InterpEventRef) -> Result<(), SimulatorErrorCode> {
         if let Some(result) = self.run_direct(|p, backend| p.publish(backend, event.id())) {
-            return result;
-        }
-        #[cfg(hotspot_jit)]
-        if let Some(result) = self.run_hotspot(EntryKey::Apply(event.id())) {
             return result;
         }
         let UnitGroup {
@@ -2795,8 +2682,6 @@ impl SimBackend for InterpBackend {
             self.emit_triggers,
             &mut self.calls,
             &self.scheduler_callees,
-            #[cfg(hotspot_jit)]
-            (&mut self.hotspots, EntryKey::Apply(event.id())),
         )
     }
 

@@ -20,7 +20,7 @@ endmodule"#;
                             "Top",
                         )
                         .four_state(four_state)
-                        .hotspot_jit(hotspot)
+                        .direct_jit(hotspot)
                         .scheduler_mode(mode)
                         .build_scheduler_test()
                         .unwrap()
@@ -70,7 +70,7 @@ endmodule"#;
                     vec![(source, std::path::Path::new("native-host-only-step.sv"))],
                     "Top",
                 )
-                .hotspot_jit(hotspot)
+                .direct_jit(hotspot)
                 .scheduler_mode(mode)
                 .build_scheduler_test()
                 .unwrap()

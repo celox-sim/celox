@@ -40,7 +40,7 @@ type TieredSimulator = Simulator<TieredBackend>;
 
 fn build_tiered_counter() -> TieredSimulator {
     SimulatorBuilder::new(COUNTER, "Top")
-        .hotspot_jit(false)
+        .direct_jit(false)
         .build_tiered()
         .unwrap()
 }
@@ -127,7 +127,7 @@ module Top (
 }
 "#;
     let mut sim: Simulator<TieredBackend> = SimulatorBuilder::new(code, "Top")
-        .hotspot_jit(false)
+        .direct_jit(false)
         .build_tiered()
         .unwrap();
     let clk = sim.event("clk");
@@ -212,7 +212,7 @@ module Top (
 "#;
     let mut sim = SimulatorBuilder::new(code, "Top")
         .four_state(true)
-        .hotspot_jit(false)
+        .direct_jit(false)
         .build_tiered()
         .unwrap();
     let clk = sim.event("clk");
@@ -339,7 +339,7 @@ fn tiered_promotion_with_lane_partitioned_kernels() {
     let mut sim = SimulatorBuilder::new(LANES, "Top")
         .threads(4)
         .parallel_partition(celox::ParallelPartition::Always)
-        .hotspot_jit(false)
+        .direct_jit(false)
         .build_tiered()
         .unwrap();
     let mut reference = SimulatorBuilder::new(LANES, "Top").build().unwrap();
@@ -372,7 +372,7 @@ endmodule
         celox::Simulator::from_sv_sources(vec![(code, std::path::Path::new("wildcard.sv"))], "Top")
             .four_state(true)
             .tier_promotion(celox::TierPromotion::AfterSteps(32))
-            .hotspot_jit(false)
+            .direct_jit(false)
             .build_tiered()
             .unwrap();
     let x = sim.signal("x");
@@ -445,7 +445,7 @@ module Top (
 fn tiered_derived_edges_switch_to_generated_units() {
     use celox::SimBackend as _;
     let mut tiered: Simulator<TieredBackend> = SimulatorBuilder::new(DERIVED, "Top")
-        .hotspot_jit(false)
+        .direct_jit(false)
         .build_tiered()
         .unwrap();
     let mut walked = Simulator::builder(DERIVED, "Top")

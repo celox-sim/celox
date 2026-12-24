@@ -112,9 +112,9 @@ pub struct NapiOptions {
     /// Compile threads (see `SimulatorBuilder::compile_threads`). Default:
     /// the available parallelism of the host.
     pub compile_threads: Option<u32>,
-    /// Tiered handles use automatic JIT selection by default, including
-    /// direct execution on supported hosts. Set `false` for whole-image tiering.
-    pub hotspot_jit: Option<bool>,
+    /// Tiered handles use automatic direct JIT selection by default on
+    /// supported hosts. Set `false` for whole-image tiering.
+    pub direct_jit: Option<bool>,
 }
 
 /// Parsed builder options from NapiOptions (common fields available on all targets).
@@ -148,7 +148,7 @@ pub(super) struct ParsedOptions {
     pub(super) common: ParsedOptionsCommon,
     pub(super) cranelift_options: celox::CraneliftOptions,
     pub(super) dead_store_policy: celox::DeadStorePolicy,
-    pub(super) hotspot_jit: bool,
+    pub(super) direct_jit: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -501,14 +501,14 @@ pub(super) fn parse_options(options: &Option<NapiOptions>) -> Result<ParsedOptio
                 common,
                 cranelift_options,
                 dead_store_policy,
-                hotspot_jit: o.hotspot_jit.unwrap_or(true),
+                direct_jit: o.direct_jit.unwrap_or(true),
             })
         }
         None => Ok(ParsedOptions {
             common,
             cranelift_options: celox::CraneliftOptions::default(),
             dead_store_policy: celox::DeadStorePolicy::Off,
-            hotspot_jit: true,
+            direct_jit: true,
         }),
     }
 }
@@ -554,10 +554,8 @@ pub(super) fn apply_options<'a, T>(
         builder = builder.param(name, *value);
     }
     builder = builder.dead_store_policy(opts.dead_store_policy);
-    // Preserve automatic selection for both the default and explicit true.
-    // Calling hotspot_jit(true) would force the scheduled hotspot compiler.
-    if !opts.hotspot_jit {
-        builder = builder.hotspot_jit(false);
+    if !opts.direct_jit {
+        builder = builder.direct_jit(false);
     }
     builder
 }

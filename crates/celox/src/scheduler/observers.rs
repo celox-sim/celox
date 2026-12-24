@@ -307,7 +307,7 @@ endmodule"#
                     "Top",
                 )
                 .four_state(four_state)
-                .hotspot_jit(hotspot)
+                .direct_jit(hotspot)
                 .scheduler_mode(SchedulerMode::DifferentialRuns)
                 .build_scheduler_test()
                 .unwrap();

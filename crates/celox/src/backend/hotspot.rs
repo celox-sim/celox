@@ -1,8 +1,8 @@
-//! Incremental compilation at complete interpreter invocation boundaries.
+//! Incremental compilation for the direct interpreter at invocation boundaries.
 //!
 //! The simulation thread alone installs and calls entries. The worker owns no
-//! live state. Bounded jobs select hot groups and unconditional block regions;
-//! cold or unsupported work remains interpreted.
+//! live state. Bounded jobs compile direct groups, drivers, and standalone
+//! schedulers; cold or unsupported work remains interpreted.
 
 use std::{
     collections::BTreeMap,
@@ -10,9 +10,6 @@ use std::{
     thread::JoinHandle,
     time::{Duration, Instant},
 };
-mod region;
-pub(crate) use region::RegionSource;
-use region::{BlockCode, BlockRequest, RegionUses};
 
 use super::{
     SimulatorErrorCode,
@@ -26,12 +23,9 @@ use crate::{
 
 pub(crate) const SCRATCH_BYTES: usize = 1024 * 1024;
 const MAX_INSTRUCTIONS: usize = 32_768;
-const MAX_LARGE_INSTRUCTIONS: usize = 1_048_576;
-const LARGE_HOT_COST: Duration = Duration::from_millis(500);
 // Large four-state RTL needs room for both Comb and its compiled scheduler
-// (including outlined kernels), in addition to startup block regions.
+// (including outlined kernels).
 const MAX_CODE_BYTES: usize = 64 * 1024 * 1024;
-const HOT_COST: Duration = Duration::from_millis(2);
 // Wait for reuse before duplicating an installed scheduler's bodies
 // or preparing an expensive, infrequently woken process.
 const DIRECT_REUSE_CALLS: u64 = 32;
@@ -53,32 +47,14 @@ fn direct_upgrade_slots(image_bytes: usize) -> u64 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum EntryKey {
     Comb,
-    CombApply(usize),
     Driver(usize),
     EvalApply(usize),
     EvalOnly(usize),
     Apply(usize),
     Process(usize),
-    Block(u8, usize, usize, celox_sir::BlockId),
 }
 
-impl EntryKey {
-    fn block(self, unit: usize, block: celox_sir::BlockId) -> Self {
-        let (kind, event) = match self {
-            Self::Comb => (0, 0),
-            Self::CombApply(id) => (1, id),
-            Self::EvalApply(id) => (2, id),
-            Self::EvalOnly(id) => (3, id),
-            Self::Apply(id) => (4, id),
-            Self::Process(id) => (5, id),
-            Self::Driver(id) => (6, id),
-            Self::Block(..) => unreachable!("block keys do not contain groups"),
-        };
-        Self::Block(kind, event, unit, block)
-    }
-}
-
-/// Progress of experimental incremental compilation, separate from whole-image
+/// Progress of incremental direct compilation, separate from whole-image
 /// promotion: compiled calls can coexist with interpreted calls permanently.
 #[derive(Debug, Clone, Default)]
 pub struct HotspotStats {
@@ -89,18 +65,12 @@ pub struct HotspotStats {
     pub failed_entries: usize,
     pub code_bytes: usize,
     pub compile_time: Duration,
-    pub compiled_block_calls: u64,
-    pub frame_bytes_transferred: u64,
 }
 
 #[derive(Default)]
 struct Entry {
     calls: u64,
-    estimated_cost: Duration,
-    unavailable: bool,
-    block_regions: bool,
-    large_attempted: bool,
-    code: Option<EntryCode>,
+    code: Option<Arc<HotspotCode>>,
 }
 
 impl Entry {
@@ -113,19 +83,6 @@ impl Entry {
     }
 }
 
-enum EntryCode {
-    Group(Arc<HotspotCode>),
-    Block(Box<BlockCode>),
-}
-impl EntryCode {
-    fn native(&self) -> &HotspotCode {
-        match self {
-            Self::Group(code) => code,
-            Self::Block(code) => &code.code,
-        }
-    }
-}
-
 type Preparation = Box<dyn FnOnce(&crate::backend::MemoryLayout, &CompileCancel) + Send>;
 
 enum Work {
@@ -135,9 +92,8 @@ enum Work {
         staged: bool,
     },
     Group(Vec<ExecutionUnit<RegionedAbsoluteAddr>>),
-    Block(BlockRequest),
     /// A scheduler, and the inline budget of one still to be prepared.
-    Scheduler(SchedulerState, Option<Arc<HotspotCode>>, Option<usize>),
+    Scheduler(SchedulerState, Option<usize>),
 }
 
 struct Request {
@@ -156,7 +112,7 @@ enum Stage {
 
 struct Completed {
     key: EntryKey,
-    code: Result<EntryCode, String>,
+    code: Result<Arc<HotspotCode>, String>,
     elapsed: Duration,
     stage: Stage,
 }
@@ -229,8 +185,6 @@ pub(crate) struct HotspotRuntime {
     stats: HotspotStats,
     scheduler: Option<SchedulerState>,
     scheduler_index: Option<usize>,
-    /// Direct startup can compile a scheduler before any other entry.
-    standalone_scheduler: bool,
     scheduler_warmup: u64,
     // Remaining native slots before starting the optimizing stage.
     upgrade_after_slots: Option<u64>,
@@ -294,7 +248,6 @@ impl HotspotRuntime {
                     setup(&layout, &worker_cancel, &worker_options);
                 }
                 let options = worker_options;
-                let mut uses = RegionUses::default();
                 while let Ok(request) = receiver.recv() {
                     if worker_cancel.is_cancelled() {
                         break;
@@ -306,14 +259,13 @@ impl HotspotRuntime {
                             build(&layout, &worker_cancel);
                             continue;
                         }
-                        Work::Scheduler(state, comb, inline_budget) => {
+                        Work::Scheduler(state, inline_budget) => {
                             let prepared = match state {
                                 SchedulerState::Pending(program) => PreparedHotspotScheduler::new(
                                     program,
                                     &options,
                                     &worker_cancel,
                                     inline_budget,
-                                    comb.is_some(),
                                 )
                                 .map(Box::new),
                                 SchedulerState::Prepared(prepared) => Ok(prepared),
@@ -328,18 +280,12 @@ impl HotspotRuntime {
                                     }
                                     HotspotCode::compile_scheduler(
                                         *prepared,
-                                        comb,
                                         &options,
                                         &worker_cancel,
                                     )
                                 })
                                 .map(Arc::new)
-                                .map(EntryCode::Group)
                         }
-                        Work::Block(block) => block
-                            .compile(&layout, &options, &worker_cancel, &mut uses)
-                            .map(Box::new)
-                            .map(EntryCode::Block),
                         Work::DirectComb { units, staged } => {
                             let compile = |baseline| {
                                 HotspotCode::compile_direct_comb(
@@ -351,7 +297,6 @@ impl HotspotRuntime {
                                     baseline,
                                 )
                                 .map(Arc::new)
-                                .map(EntryCode::Group)
                             };
                             if staged {
                                 // Optimization of a large pass can take seconds.
@@ -377,7 +322,6 @@ impl HotspotRuntime {
                         Work::Group(units) => {
                             HotspotCode::compile(&units, &layout, &options, &worker_cancel)
                                 .map(Arc::new)
-                                .map(EntryCode::Group)
                         }
                     }
                     .map_err(|error| error.to_string());
@@ -416,7 +360,6 @@ impl HotspotRuntime {
             stats: HotspotStats::default(),
             scheduler: None,
             scheduler_index: None,
-            standalone_scheduler: false,
             scheduler_warmup: 0,
             upgrade_after_slots: None,
             scheduler_program: None,
@@ -455,19 +398,6 @@ impl HotspotRuntime {
     }
 
     #[cfg(all(test, target_arch = "x86_64", not(feature = "arm64-codegen")))]
-    pub(crate) fn request_comb_for_test(&mut self, units: &[ExecutionUnit<RegionedAbsoluteAddr>]) {
-        if !self.busy
-            && self
-                .entries
-                .get(&EntryKey::Comb)
-                .is_none_or(|entry| entry.code.is_none())
-        {
-            self.begin(EntryKey::Comb);
-            self.finish(EntryKey::Comb, None, Some(units.to_vec()));
-        }
-    }
-
-    #[cfg(all(test, target_arch = "x86_64", not(feature = "arm64-codegen")))]
     pub(crate) fn set_inline_budget_for_test(&mut self, budget: usize) {
         self.inline_budget = budget;
     }
@@ -475,6 +405,13 @@ impl HotspotRuntime {
     #[cfg(all(test, target_arch = "x86_64", not(feature = "arm64-codegen")))]
     pub(crate) fn scheduler_stages_for_test(&self) -> usize {
         self.scheduler_stages
+    }
+
+    #[cfg(all(test, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+    pub(crate) fn trigger_scheduler_upgrade_for_test(&mut self) {
+        if let Some(left) = self.upgrade_after_slots {
+            self.account_scheduler_slots(left);
+        }
     }
 
     /// Complete the scheduler entry's job with a failure, or with code the
@@ -491,7 +428,7 @@ impl HotspotRuntime {
                 .map_err(|error| error.to_string())
                 .unwrap();
             self.stats.code_bytes = MAX_CODE_BYTES;
-            Ok(EntryCode::Group(Arc::new(code)))
+            Ok(Arc::new(code))
         } else {
             Err("injected".to_string())
         };
@@ -523,7 +460,7 @@ impl HotspotRuntime {
     ))]
     pub(crate) fn scheduler_image_for_test(&self) -> std::sync::Weak<HotspotCode> {
         let key = EntryKey::Process(self.scheduler_index.expect("scheduler prepared"));
-        let Some(EntryCode::Group(image)) = &self.entries[&key].code else {
+        let Some(image) = &self.entries[&key].code else {
             panic!("scheduler not published")
         };
         Arc::downgrade(image)
@@ -535,48 +472,6 @@ impl HotspotRuntime {
                 .get(&EntryKey::Process(index))
                 .is_some_and(|entry| entry.code.is_some())
         })
-    }
-
-    /// Plan and allocate the first scheduler stage while the single worker
-    /// compiles an admitted large Comb. Small groups keep the original lazy
-    /// worker path, so short simulations do no extra planning.
-    ///
-    /// With another CPU it is prepared on its own thread and the simulation
-    /// keeps running. On a single CPU the interpreter would only slow it
-    /// down: compiled slots then start soonest when the simulation thread
-    /// prepares it.
-    fn prepare_large_scheduler(&mut self) {
-        let Some(state) = self.scheduler.take() else {
-            return;
-        };
-        let SchedulerState::Pending(program) = state else {
-            self.scheduler = Some(state);
-            return;
-        };
-        let budget = Some(self.inline_budget);
-        if !single_cpu() {
-            self.prepare_scheduler_stage(program, budget);
-            return;
-        }
-        let start = Instant::now();
-        let prepared =
-            PreparedHotspotScheduler::new(program, &self.options, &self.cancel, budget, true);
-        let elapsed = start.elapsed();
-        self.stats.compile_time += elapsed;
-        match prepared {
-            Ok(prepared) => {
-                tracing::debug!(
-                    ?elapsed,
-                    budgeted = prepared.budgeted,
-                    "hotspot scheduler prepared"
-                );
-                self.scheduler = Some(SchedulerState::Prepared(Box::new(prepared)));
-            }
-            Err(error) => {
-                tracing::debug!(%error, "hotspot scheduler preparation failed");
-                self.scheduler_failed();
-            }
-        }
     }
 
     fn prepare_scheduler_stage(
@@ -594,7 +489,6 @@ impl HotspotRuntime {
         // The final stage is an optimization of running code. On a single
         // CPU it must not halve the speed of the stage it replaces.
         let background = inline_budget.is_none() && single_cpu();
-        let share_comb = !self.standalone_scheduler;
         let spawned = std::thread::Builder::new()
             .name("celox-jit-hotspot-scheduler".into())
             .spawn(move || {
@@ -602,13 +496,8 @@ impl HotspotRuntime {
                     lower_priority();
                 }
                 let start = Instant::now();
-                let prepared = PreparedHotspotScheduler::new(
-                    program,
-                    &options,
-                    &cancel,
-                    inline_budget,
-                    share_comb,
-                );
+                let prepared =
+                    PreparedHotspotScheduler::new(program, &options, &cancel, inline_budget);
                 let _ = sender.send((prepared, start.elapsed()));
             });
         match spawned {
@@ -631,7 +520,6 @@ impl HotspotRuntime {
         // A published earlier stage keeps running.
         if entry.code.is_none() {
             self.stats.failed_entries += 1;
-            entry.unavailable = true;
         }
     }
 
@@ -682,27 +570,12 @@ impl HotspotRuntime {
         {
             return;
         }
-        let comb = if self.standalone_scheduler {
-            None
-        } else if let Some(EntryCode::Group(comb)) = self
-            .entries
-            .get(&EntryKey::Comb)
-            .and_then(|entry| entry.code.as_ref())
-        {
-            Some(Arc::clone(comb))
-        } else {
-            return;
-        };
         let Some(sender) = &self.requests else {
             return;
         };
         let request = Request {
             key: EntryKey::Process(self.scheduler_index.unwrap()),
-            work: Work::Scheduler(
-                self.scheduler.take().unwrap(),
-                comb,
-                Some(self.inline_budget),
-            ),
+            work: Work::Scheduler(self.scheduler.take().unwrap(), Some(self.inline_budget)),
         };
         match sender.try_send(request) {
             Ok(()) => self.busy = true,
@@ -721,7 +594,6 @@ impl HotspotRuntime {
     /// Prioritize the full time loop. A direct program need not have a
     /// combinational entry, and its scheduler can inline or outline its own.
     pub(crate) fn start_scheduler(&mut self, program: &Arc<crate::ir::LaidOutProgram>) {
-        self.standalone_scheduler = true;
         // The initial direct scheduler has no shared compiled Comb.
         // Outline repeated datapaths early so they use one optimizing
         // callee even while the time loop uses the linear allocator.
@@ -915,8 +787,10 @@ impl HotspotRuntime {
         if let Some(unit) = lower() {
             self.driver_entries += 1;
             let key = EntryKey::Driver(id);
-            self.entries.entry(key).or_default();
-            self.finish(key, None, Some(vec![unit]));
+            let entry = self.entries.entry(key).or_default();
+            if !self.busy && entry.code.is_none() {
+                self.queue_group(key, Work::Group(vec![unit]));
+            }
         }
         None
     }
@@ -961,7 +835,7 @@ impl HotspotRuntime {
             // Finishing that slot rarely needs a second copy of Comb or
             // the clocked processes. Keep the input for callers that continue
             // driving individual entries after the handoff.
-            let covered = self.standalone_scheduler && self.has_compiled_scheduler();
+            let covered = self.has_compiled_scheduler();
             let entry = self.entries.entry(key).or_default();
             if covered && entry.wait_for_reuse() {
                 return;
@@ -971,7 +845,7 @@ impl HotspotRuntime {
                 // A pending scheduler owns its own first stage. Avoid
                 // duplicating that work for its stand-alone entry.
                 let staged = cfg!(all(target_arch = "x86_64", not(feature = "arm64-codegen")))
-                    && !self.standalone_scheduler
+                    && self.scheduler_index.is_none()
                     && group
                         .iter()
                         .flat_map(|unit| unit.blocks.values())
@@ -984,10 +858,9 @@ impl HotspotRuntime {
                         units: group,
                         staged,
                     },
-                    false,
                 );
-            } else {
-                self.finish(key, None, Some(group));
+            } else if !group.is_empty() && entry.code.is_none() {
+                self.queue_group(key, Work::Group(group));
             }
         }
     }
@@ -1010,6 +883,7 @@ impl HotspotRuntime {
     /// This point is between complete invocations; no native activation can
     /// retain a pointer to an entry being installed here. Dirty metadata is
     /// intentionally preserved, including across split evaluate/apply calls.
+    #[cfg(test)]
     pub(crate) fn try_run(
         &mut self,
         key: EntryKey,
@@ -1035,64 +909,52 @@ impl HotspotRuntime {
                     }
                     let entry = self.entries.entry(completed.key).or_default();
                     // A later stage replaces the published image at this safe point.
-                    let replaced = entry
-                        .code
-                        .as_ref()
-                        .map_or(0, |code| code.native().code_size);
+                    let replaced = entry.code.as_ref().map_or(0, |code| code.code_size);
                     match completed.code {
                         Ok(code)
-                            if code.native().required_state_size <= state_size
+                            if code.required_state_size <= state_size
                                 && (self.stats.code_bytes - replaced)
-                                    .saturating_add(code.native().code_size)
+                                    .saturating_add(code.code_size)
                                     <= MAX_CODE_BYTES =>
                         {
                             tracing::debug!(key = ?completed.key, elapsed = ?completed.elapsed,
-                                bytes = code.native().code_size, replaced_bytes = replaced,
+                                bytes = code.code_size, replaced_bytes = replaced,
                                 "hotspot entry published");
-                            let image_bytes = code.native().code_size;
+                            let image_bytes = code.code_size;
                             self.stats.code_bytes = self.stats.code_bytes - replaced + image_bytes;
                             if entry.code.is_none() {
                                 self.stats.compiled_entries += 1;
                             }
-                            if let (EntryKey::Driver(id), EntryCode::Group(native)) =
-                                (completed.key, &code)
-                            {
-                                self.drivers[id] = Driver::Native(native.clone());
+                            if let EntryKey::Driver(id) = completed.key {
+                                self.drivers[id] = Driver::Native(code.clone());
                             }
                             entry.code = Some(code);
                             if scheduler {
                                 self.scheduler_stages += 1;
                                 self.upgrade_after_slots = None;
-                                match self.scheduler_program.take() {
-                                    // The final scheduler optimizes and inlines
-                                    // the first image. Only run it on a single
-                                    // CPU when it can yield.
-                                    Some(program)
-                                        if completed.stage == Stage::BudgetedScheduler
-                                            && (CAN_LOWER_PRIORITY || !single_cpu()) =>
-                                    {
-                                        if self.standalone_scheduler {
-                                            // Short runs should only pay for one compiler pass.
-                                            self.upgrade_after_slots =
-                                                Some(direct_upgrade_slots(image_bytes));
-                                            self.scheduler_program = Some(program);
-                                        } else {
-                                            self.prepare_scheduler_stage(program, None);
-                                        }
-                                    }
-                                    _ => {}
+                                // The final scheduler optimizes and inlines
+                                // the first image. Short runs should only pay
+                                // for one compiler pass; only run the upgrade
+                                // on a single CPU when it can yield.
+                                if completed.stage == Stage::BudgetedScheduler
+                                    && (CAN_LOWER_PRIORITY || !single_cpu())
+                                    && self.scheduler_program.is_some()
+                                {
+                                    self.upgrade_after_slots =
+                                        Some(direct_upgrade_slots(image_bytes));
+                                } else {
+                                    self.scheduler_program = None;
                                 }
                             }
                         }
                         Ok(code) => {
                             tracing::debug!(key = ?completed.key,
-                                required_state_bytes = code.native().required_state_size,
+                                required_state_bytes = code.required_state_size,
                                 available_state_bytes = state_size,
-                                code_bytes = code.native().code_size,
+                                code_bytes = code.code_size,
                                 published_bytes = self.stats.code_bytes,
                                 code_budget_bytes = MAX_CODE_BYTES,
                                 "hotspot publication exceeded its memory or code budget");
-                            entry.unavailable = true;
                             self.stats.rejected_entries += 1;
                             if scheduler {
                                 self.scheduler_program = None;
@@ -1101,7 +963,6 @@ impl HotspotRuntime {
                         }
                         Err(error) => {
                             tracing::debug!(key = ?completed.key, error, "hotspot compilation failed");
-                            entry.unavailable = true;
                             self.stats.failed_entries += 1;
                         }
                     }
@@ -1125,9 +986,11 @@ impl HotspotRuntime {
         state_size: usize,
     ) -> Result<[&Arc<HotspotCode>; 2], EntryKey> {
         self.poll_compiler(state_size);
-        let code = |key| match self.entries.get(&key).and_then(|e| e.code.as_ref()) {
-            Some(EntryCode::Group(code)) => Ok(code),
-            _ => Err(key),
+        let code = |key| {
+            self.entries
+                .get(&key)
+                .and_then(|e| e.code.as_ref())
+                .ok_or(key)
         };
         let entries = [code(EntryKey::EvalOnly(id))?, code(EntryKey::Apply(id))?];
         Ok(entries)
@@ -1150,9 +1013,7 @@ impl HotspotRuntime {
         state_size: usize,
     ) -> Option<&Arc<HotspotCode>> {
         self.poll_compiler(state_size);
-        if let Some(EntryCode::Group(code)) =
-            self.entries.get(&key).and_then(|entry| entry.code.as_ref())
-        {
+        if let Some(code) = self.entries.get(&key).and_then(|entry| entry.code.as_ref()) {
             self.stats.compiled_calls = self.stats.compiled_calls.saturating_add(1);
             Some(code)
         } else {
@@ -1160,182 +1021,16 @@ impl HotspotRuntime {
         }
     }
 
-    pub(crate) fn begin(
-        &mut self,
-        key: EntryKey,
-    ) -> (
-        Option<Instant>,
-        Option<Vec<ExecutionUnit<RegionedAbsoluteAddr>>>,
-    ) {
-        self.stats.interpreted_calls = self.stats.interpreted_calls.saturating_add(1);
-        let entry = self.entries.entry(key).or_default();
-        entry.calls = entry.calls.saturating_add(1);
-        let sample = entry.calls <= 4 || entry.calls.is_multiple_of(64);
-        // Persistent interpreter cost justifies a larger compilation job. Small
-        // regions remain useful while it runs; the size limit is still finite.
-        let escalate =
-            entry.block_regions && !entry.large_attempted && entry.estimated_cost >= LARGE_HOT_COST;
-        let request = !self.busy
-            && !self.cancel.is_cancelled()
-            && entry.code.is_none()
-            && (!entry.unavailable || escalate)
-            && entry.calls >= 2
-            && entry.estimated_cost >= HOT_COST;
-        if request && escalate {
-            entry.large_attempted = true;
-        }
-        (sample.then(Instant::now), request.then(Vec::new))
-    }
-
-    pub(crate) fn collect(
-        &mut self,
-        key: EntryKey,
-        units: &mut Option<Vec<ExecutionUnit<RegionedAbsoluteAddr>>>,
-        unit: &ExecutionUnit<RegionedAbsoluteAddr>,
-        instructions: &mut usize,
-    ) {
-        if units.is_none() {
-            return;
-        }
-        *instructions = instructions.saturating_add(
-            unit.blocks
-                .values()
-                .map(|b| b.instructions.len())
-                .sum::<usize>(),
-        );
-        let unsupported = unit.register_map.values().any(|ty| ty.width() > 4096)
-            || unit.blocks.values().any(|block| {
-                block
-                    .instructions
-                    .iter()
-                    .any(|inst| matches!(inst, celox_sir::SIRInstruction::Call { .. }))
-            });
-        let limit = if self.entries[&key].large_attempted {
-            MAX_LARGE_INSTRUCTIONS
-        } else {
-            MAX_INSTRUCTIONS
-        };
-        if *instructions > limit || unsupported {
-            tracing::debug!(
-                ?key,
-                instructions = *instructions,
-                limit,
-                unsupported,
-                "hotspot group deferred to interpreter or block regions"
-            );
-            *units = None;
-            self.entries
-                .get_mut(&key)
-                .expect("entry was sampled")
-                .unavailable = true;
-            self.entries.get_mut(&key).unwrap().block_regions = true;
-            self.stats.rejected_entries += 1;
-        } else {
-            units.as_mut().unwrap().push(unit.clone());
-        }
-    }
-
-    pub(crate) fn finish(
-        &mut self,
-        key: EntryKey,
-        start: Option<Instant>,
-        units: Option<Vec<ExecutionUnit<RegionedAbsoluteAddr>>>,
-    ) {
-        let entry = self.entries.get_mut(&key).expect("entry was sampled");
-        if let Some(start) = start {
-            let weight = if entry.calls <= 4 { 1 } else { 64 };
-            entry.estimated_cost = entry
-                .estimated_cost
-                .saturating_add(start.elapsed().saturating_mul(weight));
-        }
-        let prepare_scheduler = key == EntryKey::Comb && entry.large_attempted;
-        // A region may have queued work or published this group while its
-        // interpreted invocation was running. Never queue a second job behind
-        // that work: `busy` represents exactly one outstanding completion.
-        if let Some(units) =
-            units.filter(|units| !units.is_empty() && !self.busy && entry.code.is_none())
-        {
-            self.queue_group(key, Work::Group(units), prepare_scheduler);
-        }
-    }
-
-    fn queue_group(&mut self, key: EntryKey, work: Work, prepare_scheduler: bool) {
+    fn queue_group(&mut self, key: EntryKey, work: Work) {
         if let Some(sender) = &self.requests {
             match sender.try_send(Request { key, work }) {
-                Ok(()) => {
-                    self.busy = true;
-                    if prepare_scheduler {
-                        self.prepare_large_scheduler();
-                    }
-                }
+                Ok(()) => self.busy = true,
                 Err(mpsc::TrySendError::Disconnected(_)) => {
                     self.cancel();
                 }
                 Err(mpsc::TrySendError::Full(_)) => {}
             }
         }
-    }
-
-    pub(crate) fn has_regions(&self, group: EntryKey) -> bool {
-        self.entries
-            .get(&group)
-            .is_some_and(|entry| entry.block_regions)
-    }
-
-    pub(crate) fn try_block(
-        &mut self,
-        group: EntryKey,
-        unit_index: usize,
-        source: &std::sync::Arc<RegionSource>,
-        block: celox_sir::BlockId,
-        registers: &mut crate::interpreter::Registers,
-        memory: &mut [u64],
-    ) -> Result<Option<celox_sir::BlockId>, crate::interpreter::InterpError> {
-        let key = group.block(unit_index, block);
-        // Poll publication without invoking a whole-group entry. Block keys
-        // can only name block code, which needs the explicit register frame.
-        let group_result = self.try_run(key, memory);
-        debug_assert!(group_result.is_none());
-        if let Some(EntryCode::Block(code)) =
-            self.entries.get(&key).and_then(|entry| entry.code.as_ref())
-        {
-            code.run(memory, registers)?;
-            self.stats.compiled_block_calls = self.stats.compiled_block_calls.saturating_add(1);
-            self.stats.frame_bytes_transferred = self
-                .stats
-                .frame_bytes_transferred
-                .saturating_add(code.transferred_bytes as u64);
-            return Ok(Some(code.tail));
-        }
-        if self.entries.len() >= 65_536 && !self.entries.contains_key(&key) {
-            return Ok(None);
-        }
-        let entry = self.entries.entry(key).or_default();
-        entry.calls = entry.calls.saturating_add(1);
-        if entry.calls >= 8
-            && !entry.unavailable
-            && !self.busy
-            && !self.cancel.is_cancelled()
-            && self.stats.code_bytes < MAX_CODE_BYTES
-        {
-            if let Some(block) = BlockRequest::new(source, block) {
-                if let Some(sender) = &self.requests {
-                    match sender.try_send(Request {
-                        key,
-                        work: Work::Block(block),
-                    }) {
-                        Ok(()) => self.busy = true,
-                        Err(mpsc::TrySendError::Disconnected(_)) => {
-                            self.cancel();
-                        }
-                        Err(mpsc::TrySendError::Full(_)) => {}
-                    }
-                }
-            } else {
-                entry.unavailable = true;
-            }
-        }
-        Ok(None)
     }
 }
 
@@ -1522,7 +1217,6 @@ module Top (
         let unit = builder.flush_eu().unwrap();
         for installed in [false, true] {
             let mut runtime = HotspotRuntime::new(layout, &options).unwrap();
-            runtime.standalone_scheduler = true;
             runtime.scheduler_index = Some(3);
             if installed {
                 let code =
@@ -1531,7 +1225,7 @@ module Top (
                     .entries
                     .entry(EntryKey::Process(3))
                     .or_default()
-                    .code = Some(EntryCode::Group(Arc::new(code)));
+                    .code = Some(Arc::new(code));
             }
             let key = EntryKey::Comb;
             let mut groups = BTreeMap::from([(key, vec![unit.clone(), unit.clone()])]);
@@ -1605,7 +1299,7 @@ module Top (
             assert_eq!(runtime.stats.compiled_calls, n as u64 + 1);
             let byte = |i: usize| image[i / 8].to_ne_bytes()[i % 8];
             assert_eq!((byte(offset + 1), byte(offset + 2)), (input, previous));
-            let Some(EntryCode::Group(code)) = runtime.entries[&key].code.as_ref() else {
+            let Some(code) = runtime.entries[&key].code.as_ref() else {
                 panic!()
             };
             assert_eq!(runtime.stats.code_bytes, code.code_size);
@@ -1760,7 +1454,7 @@ endmodule
             } else {
                 builder()
             };
-            let mut mixed = mixed_builder.hotspot_jit(true).build_tiered().unwrap();
+            let mut mixed = mixed_builder.build_tiered().unwrap();
             let mut reference = reference_builder.build_interpreter().unwrap();
             let deadline = Instant::now() + Duration::from_secs(15);
             let mut time = 0;
@@ -1789,11 +1483,7 @@ endmodule
             // Restore a state captured after actual native scheduler execution into
             // a fresh mixed executor. The checkpoint contains no JIT code or frames.
             let checkpoint = mixed.save_state().unwrap();
-            let mut resumed = builder()
-                .hotspot_jit(true)
-                .defer_initialization(true)
-                .build_tiered()
-                .unwrap();
+            let mut resumed = builder().defer_initialization(true).build_tiered().unwrap();
             resumed.load_state(&checkpoint).unwrap();
             assert_eq!(resumed.time(), mixed.time());
             // Cancelling future work must not invalidate already linked code.
@@ -1823,7 +1513,6 @@ endmodule
     fn mixed_entries_preserve_wide_unknowns_and_state_address() {
         let mut mixed = crate::SimulatorBuilder::<Simulator>::new(WIDE, "Top")
             .four_state(true)
-            .hotspot_jit(true)
             .build_tiered()
             .unwrap();
         let mut reference = crate::SimulatorBuilder::<Simulator>::new(WIDE, "Top")
@@ -1884,7 +1573,6 @@ endmodule
     #[test]
     fn never_policy_does_not_start_incremental_compilation() {
         let sim = crate::SimulatorBuilder::<Simulator>::new(WIDE, "Top")
-            .hotspot_jit(true)
             .tier_promotion(crate::TierPromotion::Never)
             .build_tiered()
             .unwrap();
@@ -1910,7 +1598,7 @@ endmodule
             sender
                 .send(Completed {
                     key: EntryKey::Comb,
-                    code: Ok(EntryCode::Group(Arc::new(code))),
+                    code: Ok(Arc::new(code)),
                     elapsed: Duration::ZERO,
                     stage: Stage::Final,
                 })
@@ -1925,81 +1613,5 @@ endmodule
             assert_eq!(runtime.stats.compiled_calls, 0);
             assert_eq!(runtime.stats.rejected_entries, usize::from(!cancelled));
         }
-    }
-
-    #[test]
-    fn admission_needs_observed_cost_and_does_not_duplicate_an_inflight_job() {
-        let sim = crate::SimulatorBuilder::<Simulator>::new(WIDE, "Top")
-            .build_interpreter()
-            .unwrap();
-        let mut runtime =
-            HotspotRuntime::new(sim.backend.layout(), &SimulatorOptions::default()).unwrap();
-        assert!(runtime.begin(EntryKey::Comb).1.is_none());
-        runtime
-            .entries
-            .get_mut(&EntryKey::Comb)
-            .unwrap()
-            .estimated_cost = HOT_COST;
-        assert!(runtime.begin(EntryKey::Comb).1.is_some());
-        runtime.busy = true;
-        assert!(runtime.begin(EntryKey::Comb).1.is_none());
-        runtime.busy = false;
-        runtime
-            .entries
-            .get_mut(&EntryKey::Comb)
-            .unwrap()
-            .unavailable = true;
-        assert!(runtime.begin(EntryKey::Comb).1.is_none());
-    }
-
-    #[test]
-    fn hotspot_finish_does_not_queue_behind_a_region_or_recompile_published_code() {
-        let sim = crate::SimulatorBuilder::<Simulator>::new(WIDE, "Top")
-            .build_interpreter()
-            .unwrap();
-        let options = SimulatorOptions::default();
-        let mut runtime = HotspotRuntime::new(sim.backend.layout(), &options).unwrap();
-        let (sender, receiver) = mpsc::sync_channel(1);
-        runtime.requests = Some(sender);
-        runtime.begin(EntryKey::Comb);
-        runtime.busy = true;
-        let unit = ExecutionUnit {
-            entry_block_id: celox_sir::BlockId(0),
-            blocks: [(
-                celox_sir::BlockId(0),
-                celox_sir::BasicBlock {
-                    id: celox_sir::BlockId(0),
-                    params: Vec::new(),
-                    instructions: Vec::new(),
-                    terminator: celox_sir::SIRTerminator::Return,
-                },
-            )]
-            .into_iter()
-            .collect(),
-            register_map: Default::default(),
-        };
-        runtime.finish(EntryKey::Comb, None, Some(vec![unit.clone()]));
-        assert!(matches!(
-            receiver.try_recv(),
-            Err(mpsc::TryRecvError::Empty)
-        ));
-        runtime.busy = false;
-        let entry = runtime.entries.get_mut(&EntryKey::Comb).unwrap();
-        entry.estimated_cost = LARGE_HOT_COST;
-        entry.code = Some(EntryCode::Group(Arc::new(
-            HotspotCode::compile(
-                std::slice::from_ref(&unit),
-                sim.backend.layout(),
-                &options,
-                &CompileCancel::new(),
-            )
-            .unwrap(),
-        )));
-        assert!(runtime.begin(EntryKey::Comb).1.is_none());
-        runtime.finish(EntryKey::Comb, None, Some(vec![unit]));
-        assert!(matches!(
-            receiver.try_recv(),
-            Err(mpsc::TryRecvError::Empty)
-        ));
     }
 }

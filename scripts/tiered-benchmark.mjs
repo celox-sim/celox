@@ -41,9 +41,9 @@ export function parseTiered(log, top, runner) {
   // publication validators to revalidate it without inventing a promotion.
   const hotspot = fields.hotspot_test !== undefined;
   if (hotspot) {
-    const names = ['interpreted_calls', 'compiled_calls', 'compiled_block_calls',
+    const names = ['interpreted_calls', 'compiled_calls',
       'compiled_entries', 'rejected_entries', 'failed_entries', 'code_bytes',
-      'compile_ns', 'frame_bytes_transferred'];
+      'compile_ns'];
     // Hotspot statistics snapshot the interpreting phase and survive
     // whole-image promotion, so they may accompany either record.
     const mixed = fields.tier === 'interpreter' && fields.promotion === 'disabled' &&
@@ -59,12 +59,12 @@ export function parseTiered(log, top, runner) {
         !names.every(n => /^\d+$/.test(fields[`hotspot_${n}`] ?? '') &&
           Number.isSafeInteger(Number(fields[`hotspot_${n}`]))) ||
         Number(fields.hotspot_failed_entries) !== 0 ||
-        (Number(fields.hotspot_compiled_calls) + Number(fields.hotspot_compiled_block_calls) > 0 &&
+        (Number(fields.hotspot_compiled_calls) > 0 &&
           (Number(fields.hotspot_compiled_entries) === 0 || Number(fields.hotspot_code_bytes) === 0))) {
       throw new Error('Invalid or failed hotspot execution');
     }
   }
-  const names = hotspot ? ['hotspot_compiled_calls', 'hotspot_compiled_block_calls', 'hotspot_interpreted_calls']
+  const names = hotspot ? ['hotspot_compiled_calls', 'hotspot_interpreted_calls']
     : runner === 'veryl-tiered' ? ['compiled_dispatches', 'fallback_dispatches'] : ['compiled_evaluations', 'interpreted_evaluations'];
   const counts = names.map(n => /^\d+$/.test(fields[n] ?? '') ? Number(fields[n]) : NaN);
   if (!counts.every(n => Number.isSafeInteger(n) && n >= 0) || counts.every(n => n === 0) ||

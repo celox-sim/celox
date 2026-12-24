@@ -572,31 +572,6 @@ impl TieredBackend {
         shared: Option<&Arc<LaidOutProgram>>,
         options: &SimulatorOptions,
     ) -> Self {
-        #[cfg(hotspot_jit)]
-        if options.hotspot_jit
-            && matches!(options.tier_promotion, crate::TierPromotion::Always)
-            && !options.trace.native
-            && !options.trace.mir
-            && options.optimize_options.parallel_lanes() == 1
-            && !options.native_force_support
-            && options.signal_access.force_signals.is_empty()
-            && !DesignProfile::analyze(laid_out).requires_whole_image_escalation()
-        {
-            let mut interpreting = options.clone();
-            interpreting.tier_promotion = crate::TierPromotion::Never;
-            let mut backend = Self::with_compiler(laid_out, &interpreting, |_, _, _| {
-                unreachable!("incremental execution does not start a whole-image compiler")
-            });
-            if let Phase::Interpreting(Some(interp)) = &mut backend.phase {
-                if let Err(error) = interp.enable_hotspots(options) {
-                    backend.promotion = Promotion::Failed(error);
-                } else {
-                    interp.prepare_hotspot_scheduler(laid_out, shared);
-                }
-            }
-            return backend;
-        }
-
         if native_is_default_target() {
             #[cfg(any(
                 target_arch = "x86_64",
@@ -728,15 +703,14 @@ impl TieredBackend {
         laid_out: &LaidOutProgram,
         options: &SimulatorOptions,
     ) -> Result<Self, SimulatorError> {
-        if options.hotspot_jit {
+        if options.direct_jit {
             let mut interpreting = options.clone();
             interpreting.tier_promotion = crate::TierPromotion::Never;
             let mut backend = Self::with_compiler(laid_out, &interpreting, |_, _, _| {
                 unreachable!("scheduler test requires the mixed executor")
             });
             if let Phase::Interpreting(Some(interp)) = &mut backend.phase {
-                interp.enable_hotspots(options)?;
-                interp.prepare_hotspot_scheduler(laid_out, None);
+                interp.enable_scheduler_for_test(laid_out, options)?;
             }
             Ok(backend)
         } else {
@@ -793,33 +767,7 @@ impl TieredBackend {
             let len = interp.image_word_len();
             let lanes = options.optimize_options.parallel_lanes() as usize;
             let slack = (len.max(1024) / 8).saturating_mul(lanes);
-            #[cfg(hotspot_jit)]
-            let hotspot_slack = if options.hotspot_jit {
-                crate::backend::hotspot::SCRATCH_BYTES / 8
-            } else {
-                0
-            };
-            #[cfg(not(hotspot_jit))]
-            let hotspot_slack = 0;
-            interp.reserve_image_capacity(len + slack.max(1024) + hotspot_slack);
-        }
-        #[cfg(hotspot_jit)]
-        if options.hotspot_jit
-            && !matches!(
-                options.tier_promotion,
-                crate::simulator::TierPromotion::Never
-            )
-            && !options.trace.native
-            && !options.trace.mir
-            && options.optimize_options.parallel_lanes() == 1
-            && !options.native_force_support
-            && options.signal_access.force_signals.is_empty()
-        {
-            if let Err(error) = interp.enable_hotspots(options) {
-                tracing::warn!("failed to enable hotspot JIT on tiered backend: {error}");
-            } else {
-                interp.prepare_hotspot_scheduler(laid_out, None);
-            }
+            interp.reserve_image_capacity(len + slack.max(1024));
         }
         let events = interp
             .id_to_event_slice()
@@ -962,33 +910,7 @@ impl TieredBackend {
         // the single-stage slack before the image can be observed.
         let len = interp.image_word_len();
         let slack = len.max(1024) / 4;
-        #[cfg(hotspot_jit)]
-        let hotspot_slack = if baseline_options.hotspot_jit {
-            crate::backend::hotspot::SCRATCH_BYTES / 8
-        } else {
-            0
-        };
-        #[cfg(not(hotspot_jit))]
-        let hotspot_slack = 0;
-        interp.reserve_image_capacity(len + slack.max(1024) + hotspot_slack);
-        #[cfg(hotspot_jit)]
-        if baseline_options.hotspot_jit
-            && !matches!(
-                baseline_options.tier_promotion,
-                crate::simulator::TierPromotion::Never
-            )
-            && !baseline_options.trace.native
-            && !baseline_options.trace.mir
-            && baseline_options.optimize_options.parallel_lanes() == 1
-            && !baseline_options.native_force_support
-            && baseline_options.signal_access.force_signals.is_empty()
-        {
-            if let Err(error) = interp.enable_hotspots(baseline_options) {
-                tracing::warn!("failed to enable hotspot JIT in two-stage tiered backend: {error}");
-            } else {
-                interp.prepare_hotspot_scheduler(laid_out, Some(laid_out));
-            }
-        }
+        interp.reserve_image_capacity(len + slack.max(1024));
         let events = interp
             .id_to_event_slice()
             .iter()

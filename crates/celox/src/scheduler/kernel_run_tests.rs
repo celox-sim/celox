@@ -196,8 +196,7 @@ fn hotspot_scheduler_links_nested_wait_scans() {
             "Top",
         )
         .scheduler_mode(mode)
-        .hotspot_jit(true)
-        .build_tiered()
+        .build_unpublished_scheduler_test()
         .unwrap()
     };
     let mut reference = make(SchedulerMode::Reference);

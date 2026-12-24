@@ -254,7 +254,7 @@ mod tests {
                 };
                 check_host_active_order(make().build_native().unwrap(), mode, |_| {});
                 check_host_active_order(
-                    make().hotspot_jit(true).build_tiered().unwrap(),
+                    make().build_unpublished_scheduler_test().unwrap(),
                     mode,
                     |backend| {
                         if mode == SchedulerMode::Compiled {
@@ -284,7 +284,7 @@ endmodule"#;
                             "Top",
                         )
                         .four_state(four_state)
-                        .hotspot_jit(hotspot)
+                        .direct_jit(hotspot)
                         .scheduler_mode(mode)
                         .build_scheduler_test()
                         .unwrap()
@@ -492,7 +492,7 @@ endmodule"#;
                         "Top",
                     )
                     .four_state(four_state)
-                    .hotspot_jit(hotspot)
+                    .direct_jit(hotspot)
                     .scheduler_mode(mode)
                     .build_scheduler_test()
                     .unwrap()

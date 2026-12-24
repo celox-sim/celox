@@ -195,7 +195,7 @@ export interface NapiOptions {
 	deadStorePolicy?: string;
 	threads?: number;
 	compileThreads?: number;
-	hotspotJit?: boolean;
+	directJit?: boolean;
 }
 
 export interface NapiSourceFile {
@@ -574,8 +574,8 @@ export function buildNapiOpts(
 		napiOpts.compileThreads = options.compileThreads;
 		hasOpt = true;
 	}
-	if (options.hotspotJit === false) {
-		napiOpts.hotspotJit = false;
+	if (options.directJit === false) {
+		napiOpts.directJit = false;
 		hasOpt = true;
 	}
 

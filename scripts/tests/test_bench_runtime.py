@@ -102,14 +102,13 @@ CELOX_HOTSPOT_STATS test=tb failed_entries=0 code_bytes=405 compile_ns=61
         self.assertNotIn("median", rows["candidate/tiered"])
         self.assertIn("error", rows["candidate/tiered"])
 
-    def test_rtlmeter_compares_default_and_explicit_hotspot(self):
+    def test_rtlmeter_selects_tiered_and_interpreter_modes(self):
         from tempfile import TemporaryDirectory
         spec = {"args": [], "maxCycles": 100, "includes": [], "defines": {},
                 "top": "tb", "sources": [], "files": []}
         with TemporaryDirectory() as tmp:
             args = ("test", spec, Path(tmp), "celox", "two-state")
             default = bench.rtl_command(*args, "tiered")
-            control = bench.rtl_command(*args, "hotspot")
             direct = bench.rtl_command(*args, "interpreter")
             with self.assertRaisesRegex(ValueError, "unexpected Celox benchmark mode"):
                 bench.rtl_command(*args, "unknown")
@@ -117,9 +116,6 @@ CELOX_HOTSPOT_STATS test=tb failed_entries=0 code_bytes=405 compile_ns=61
         self.assertEqual(direct[direct.index("--backend") + 1], "interpreter")
         self.assertNotIn("--jit", default)
         self.assertEqual(default[default.index("--backend") + 1], "tiered")
-        i = control.index("--jit")
-        self.assertEqual(control[i + 1], "hotspot")
-        self.assertEqual(control[:i] + control[i + 2:], default)
         self.assertIn("--two-state", default)
 
     def test_rtlmeter_interpreter_is_optional_and_xezim_requires_four_state(self):

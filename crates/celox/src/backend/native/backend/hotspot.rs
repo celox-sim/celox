@@ -9,9 +9,7 @@ pub(crate) struct PreparedHotspotScheduler {
     /// A later stage can inline more units or optimize the initial image.
     pub(crate) budgeted: bool,
     pub(super) allocated: emit::AllocatedFunction,
-    // Only the shared Comb entry is unresolved. All other outlined kernels
-    // can compile independently while that entry is still on the worker.
-    pub(super) callees: Vec<Option<Arc<HotspotCode>>>,
+    pub(super) callees: Vec<Arc<HotspotCode>>,
 }
 
 // Exact comparisons can introduce temporary X/Z bits into a unit whose
@@ -30,18 +28,16 @@ fn needs_operand_masks(unit: &ExecutionUnit<RegionedAbsoluteAddr>) -> bool {
 
 #[cfg(hotspot_jit)]
 impl PreparedHotspotScheduler {
-    /// Optimize, allocate and compile independent callees while Comb compiles.
-    /// Only linking and emission wait for its actual scratch extent.
+    /// Optimize, allocate and compile independent callees.
+    /// Linking and emission use each callee's actual scratch extent.
     pub(crate) fn new(
         program: Arc<LaidOutProgram>,
         options: &SimulatorOptions,
         cancel: &CompileCancel,
         inline_budget: Option<usize>,
-        share_comb: bool,
     ) -> Result<Self, SimulatorError> {
         let outline_budget = crate::scheduler::scheduler_inline_budget(
             inline_budget,
-            share_comb,
             program
                 .sir
                 .units()
@@ -61,16 +57,9 @@ impl PreparedHotspotScheduler {
             },
         )?;
         let base = program.runtime().runtime_schema.extern_functions.len();
-        let mut shared: Vec<_> = outlined
-            .iter()
-            .map(|unit| {
-                share_comb && matches!(&program.sir.updates.observe[..], [comb] if std::ptr::eq(unit.as_ref(),comb)||unit.as_ref()==comb)
-            })
-            .collect();
         // A kernel run can call an outlined scan or wait body. The generator
         // adds a caller after its children, so their scratch sizes will be
-        // known when compiling it. Even a body equal to Comb must be private
-        // here: the host may still be compiling its copy.
+        // known when compiling it.
         let mut children = Vec::with_capacity(outlined.len());
         for (index, body) in outlined.iter().enumerate() {
             let mut called = Vec::new();
@@ -78,22 +67,18 @@ impl PreparedHotspotScheduler {
                 if child >= index {
                     return Err(codegen_message("invalid hotspot scheduler callee order"));
                 }
-                shared[child] = false;
                 called.push(child);
             }
             children.push(called);
         }
-        let calls = shared
-            .iter()
-            .enumerate()
-            .map(|(i, shared)| kernel_call(base + i, !shared))
+        let calls = (0..outlined.len())
+            .map(|i| kernel_call(base + i, true))
             .collect::<Result<Vec<_>, _>>()?;
         bind_scheduler_callees(&mut unit, base as u32, &calls)?;
         HotspotCode::validate_units(std::slice::from_ref(&unit))?;
         let mut native = options.x86_options.clone();
-        // Sharing Comb still leaves the whole time loop to compile. Use the
-        // linear allocator for a large first image and its private callees,
-        // then optimize while it runs. A shared Comb keeps its own code.
+        // Use the linear allocator for a large first image and its private
+        // callees, then optimize while it runs.
         native.baseline = cfg!(target_arch = "x86_64")
             && inline_budget.is_some()
             && unit
@@ -143,43 +128,32 @@ impl PreparedHotspotScheduler {
             || cancel.is_cancelled(),
         )
         .map_err(hotspot_pipeline_error)?;
-        let mut callees: Vec<Option<Arc<HotspotCode>>> = Vec::with_capacity(outlined.len());
-        for ((mut body, shared), called) in outlined.into_iter().zip(shared).zip(children) {
+        let mut callees: Vec<Arc<HotspotCode>> = Vec::with_capacity(outlined.len());
+        for (mut body, called) in outlined.into_iter().zip(children) {
             if cancel.is_cancelled() {
                 return Err(crate::backend::compile_cancel::cancelled_error());
             }
-            let code = if shared {
-                None
+            let mut nested;
+            let options = if called.is_empty() {
+                options
             } else {
-                let mut nested;
-                let options = if called.is_empty() {
-                    options
-                } else {
-                    // Match the entry convention of the actual callee. A
-                    // private region already has the state base installed.
-                    bind_scheduler_callees(body.to_mut(), base as u32, &calls)?;
-                    nested = options.clone();
-                    nested.x86_options =
-                        nested
-                            .x86_options
-                            .with_native_callees(called.iter().map(|&child| {
-                                callees[child]
-                                    .as_ref()
-                                    .expect("private scheduler callee")
-                                    .arena_end
-                            }));
-                    &nested
-                };
-                Some(Arc::new(HotspotCode::compile_entry(
-                    std::slice::from_ref(body.as_ref()),
-                    program.layout(),
-                    options,
-                    cancel,
-                    NATIVE_REGIONS,
-                    native.baseline,
-                )?))
+                // Match the entry convention of the actual callee. A
+                // private region already has the state base installed.
+                bind_scheduler_callees(body.to_mut(), base as u32, &calls)?;
+                nested = options.clone();
+                nested.x86_options = nested
+                    .x86_options
+                    .with_native_callees(called.iter().map(|&child| callees[child].arena_end));
+                &nested
             };
-            callees.push(code);
+            callees.push(Arc::new(HotspotCode::compile_entry(
+                std::slice::from_ref(body.as_ref()),
+                program.layout(),
+                options,
+                cancel,
+                NATIVE_REGIONS,
+                native.baseline,
+            )?));
         }
         Ok(Self {
             program,
@@ -404,29 +378,21 @@ impl HotspotCode {
 
     pub(crate) fn compile_scheduler(
         prepared: PreparedHotspotScheduler,
-        comb: Option<Arc<HotspotCode>>,
         options: &SimulatorOptions,
         cancel: &CompileCancel,
     ) -> Result<Self, SimulatorError> {
         let PreparedHotspotScheduler {
             program,
             allocated,
-            callees: prepared_callees,
+            callees,
             ..
         } = prepared;
-        let mut callees = Vec::with_capacity(prepared_callees.len());
         let mut additional_bytes = 0usize;
-        for prepared in prepared_callees {
+        for code in &callees {
             if cancel.is_cancelled() {
                 return Err(crate::backend::compile_cancel::cancelled_error());
             }
-            let code = if let Some(code) = prepared {
-                additional_bytes = additional_bytes.saturating_add(code.code_size);
-                code
-            } else {
-                Arc::clone(comb.as_ref().expect("shared settle was requested"))
-            };
-            callees.push(code);
+            additional_bytes = additional_bytes.saturating_add(code.code_size);
         }
         let mut caller_options = options.clone();
         caller_options.x86_options = caller_options

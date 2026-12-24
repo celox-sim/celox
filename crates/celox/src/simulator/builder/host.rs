@@ -708,22 +708,13 @@ impl<'a, Target> SimulatorBuilder<'a, Target> {
         self
     }
 
-    /// Select the scheduled hotspot compiler explicitly, or whole-image
-    /// tiered compilation with `false`. The default uses direct startup.
-    /// Unsupported configurations retain whole-image tiering.
-    pub fn hotspot_jit(mut self, enabled: bool) -> Self {
-        self.options.hotspot_jit = enabled;
-        self.options.direct_jit = false;
-        self
-    }
-
     /// Start tiered execution on the direct interpreter and compile hot
-    /// RTL on its live image. On eligible timed designs, the worker
-    /// compiles the scheduler and its kernels together. Requires single-lane
-    /// native hotspot support.
+    /// RTL on its live image, or select whole-image tiered compilation with
+    /// `false`. On eligible timed designs, the worker compiles the scheduler
+    /// and its kernels together. Unsupported configurations retain whole-image
+    /// tiering.
     pub fn direct_jit(mut self, enabled: bool) -> Self {
         self.options.direct_jit = enabled;
-        self.options.hotspot_jit |= enabled;
         self
     }
 
