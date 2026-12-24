@@ -95,6 +95,28 @@ Each short workload ran eight times. Results depend on the design and host.
 [Raw data](benchmarks/clock-progress/v0.17.0) ·
 [Run the benchmark](scripts/bench-clock-progress.py)
 
+### Parallel execution (`--threads`)
+
+With `--threads N`, Celox starts in direct JIT mode (`--jit auto`), compiles hot
+heavy kernels asynchronously via online-PGO Tier 3 parallel JIT, dispatches them
+from the compiled scheduler or persistent multi-cycle `LanePool::run_many` batches,
+and cold-skips fast single-core workloads automatically.
+
+Measured on the same Ryzen 7 9800X3D host (`--release` LTO vs Verilator 5.054
+with `--threads`, `--prof-pgo`, and GCC C++ PGO):
+
+| Workload | Celox (`native`) | Celox (`tiered`) | Verilator 5.054 |
+| --- | --- | --- | --- |
+| Veryl 16-Core (`clk.next(500k)`) | `t=8`: **595 ms** sim (**4.45x** vs `t=1`), 2.39 s wall | `t=8`: 299 ms start, **2.17 s** wall | — |
+| SV 16-Core Independent (500k cyc) | `t=4`: **636 ms** sim (**3.36x** vs `t=1`), **1.27 s** wall | `t=4`: 96 ms start, 1.46 s wall | `t=4`: 508 ms sim, 6.10 s wall (`+vpgo+cpgo`: 506 ms / 19.5 s) |
+| SV 16-Core Shared + Ring (300k cyc) | `t=4`: **476 ms** sim, **0.91 s** wall (`t=8`: **483 ms**) | `t=4`: 77 ms start, 0.98 s wall | `t=4 +vpgo+cpgo`: 494 ms / 18.6 s (`t=8`: 928 ms / 6.40 s) |
+| SV 8-Channel AES-like (200k cyc) | `t=8`: **408 ms** sim, **1.04 s** wall | `t=4`: 11 ms start, 1.24 s wall | `t=4`: 305 ms / 8.84 s (`t=8`: 721 ms / 10.2 s) |
+| XuanTie E902 CoreMark (`t=4`) | `t=4`: **1.06 s** sim, **3.27 s** wall (`t=1`: 0.97 s) | `t=4`: 161 ms start, 3.41 s wall | `t=4 +vpgo+cpgo`: 1.16 s sim, 47.1 s wall |
+| XuanTie E906 CoreMark (`t=4`) | `t=4`: 1.93 s sim, **10.0 s** wall (`t=1`: **1.72 s**) | `t=4`: 469 ms start, **9.72 s** wall | `t=4`: 1.31 s / 26.9 s (`+vpgo+cpgo`: 1.24 s / 84.7 s) |
+
+[Parallel execution benchmarks](https://celox-sim.github.io/celox/benchmarks/parallel) ·
+[Parallel simulation guide](https://celox-sim.github.io/celox/guide/parallel-simulation)
+
 ## Run a million clock cycles
 
 Save this SystemVerilog testbench as `counter.sv`.
@@ -276,6 +298,8 @@ and sources that created it.
 - [Celox CLI and cocotb](https://celox-sim.github.io/celox/guide/cocotb)
 - [External Frontends and Rust Binaries](https://celox-sim.github.io/celox/guide/external-frontends)
 - [Four-State Simulation](https://celox-sim.github.io/celox/guide/four-state)
+- [Parallel Simulation](https://celox-sim.github.io/celox/guide/parallel-simulation)
+- [Parallel Execution Benchmarks](https://celox-sim.github.io/celox/benchmarks/parallel)
 - [VCD and FST Waveforms](https://celox-sim.github.io/celox/guide/vcd)
 - [TypeScript API](https://celox-sim.github.io/celox/api/)
 - [Simulator Internals](https://celox-sim.github.io/celox/internals/architecture)
