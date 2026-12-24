@@ -1,6 +1,11 @@
 //! Lowering and scheduling of a complete SystemVerilog design.
 
 mod direct_hierarchy;
+mod direct_mixed;
+pub use direct_mixed::{
+    DirectExternalHierarchy, DirectExternalState, DirectSvChild, ForeignDirectLowerer,
+    prepare_direct_external_hierarchy,
+};
 
 use super::*;
 use celox_frontend_core::direct::{Interpretation, Lowered, Plan};

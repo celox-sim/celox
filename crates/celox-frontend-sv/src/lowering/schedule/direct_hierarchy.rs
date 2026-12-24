@@ -51,7 +51,7 @@ fn nonblocking_port(process: &sv::ir::FfProcess) -> bool {
 /// Declaration initializers supply the starting values for each initial
 /// block. A block may only read those values or its own prior assignments.
 /// Keep this check after relocation so child blocks use absolute slots.
-fn constant_initializers(plan: &mut Plan) -> Option<()> {
+pub(super) fn constant_initializers(plan: &mut Plan) -> Option<()> {
     use celox_frontend_core::direct::{Action, Input};
     let mut declarations = HashSet::default();
     let mut overwritten = HashSet::default();
@@ -838,7 +838,7 @@ impl Hierarchy<'_> {
                         ctx,
                         plan,
                         child,
-                        source,
+                        Some(source),
                         &connections,
                         instance,
                         index,
@@ -913,7 +913,7 @@ fn split_drive(plan: &mut Plan, value: Expr, low: usize, four_state: bool) -> Op
 
 /// Move each formal's raw drives to the matching range of the actual
 /// (23.3.3). A wider formal resolves its unconnected bits locally.
-fn join_inouts(
+pub(super) fn join_inouts(
     plan: &mut Plan,
     ports: std::collections::BTreeMap<usize, (usize, usize)>,
     four_state: bool,
@@ -1019,16 +1019,23 @@ fn join_inouts(
     Some(())
 }
 
-fn connect(
+pub(super) fn connect(
     ctx: &mut direct::Context<'_>,
     parent: &mut Plan,
     mut child: Plan,
-    source: &sv::ir::Module,
+    source: Option<&sv::ir::Module>,
     connections: &[LoweredSvPortConnection],
     instance: &LoweredSvInstance,
     element: usize,
     resized_nets: &mut std::collections::BTreeMap<usize, (usize, usize)>,
 ) -> Option<()> {
+    fn port_formal(path: &[String]) -> Option<std::borrow::Cow<'_, str>> {
+        match path {
+            [single] => Some(std::borrow::Cow::Borrowed(single.as_str())),
+            [] => None,
+            parts => Some(std::borrow::Cow::Owned(parts.join("$"))),
+        }
+    }
     let first_child = child
         .instances
         .first()
@@ -1037,7 +1044,7 @@ fn connect(
         .iter()
         .enumerate()
         .filter(|(_, v)| v.var_kind.is_port())
-        .map(|(i, v)| Some((v.path.first()?.as_str(), (i, None))))
+        .map(|(i, v)| Some((port_formal(&v.path)?, (i, None))))
         .collect::<Option<HashMap<_, _>>>()?;
     let base = parent.variables.len();
     parent.bindings.extend(
@@ -1063,7 +1070,9 @@ fn connect(
             let Some(expr) = &conn.actual_expr else {
                 continue;
             };
-            if let sv::ir::Expr::Ident(name) = expr {
+            if let sv::ir::Expr::Ident(name) = expr
+                && let Some(source) = source
+            {
                 use sv::ast::NetResolution::Wire;
                 let formal = source.ports().iter().find(|p| p.name() == conn.formal)?;
                 let wire = ctx.module.signals().iter().any(|s| {
@@ -1320,10 +1329,11 @@ fn connect(
     // Declaration binding has already evaluated each default with the
     // child's parameter overrides. Undriven inputs without defaults see Z.
     for (index, port) in child.variables[..first_child].iter().enumerate() {
+        let formal_name = port_formal(&port.path)?;
         if !matches!(
             port.var_kind,
             VariableKind::Input | VariableKind::Ref | VariableKind::Inout
-        ) || ports.get(port.path.first()?.as_str())?.1 == Some(true)
+        ) || ports.get(formal_name.as_ref())?.1 == Some(true)
         {
             continue;
         }
@@ -1339,8 +1349,32 @@ fn connect(
                 continue;
             }
         }
-        let formal = source.ports().iter().find(|p| p.name() == port.path[0])?;
-        let (value, mask) = if formal.default().is_some() {
+        let has_default = match source {
+            Some(source) => {
+                let Some(formal) = source
+                    .ports()
+                    .iter()
+                    .find(|p| p.name() == formal_name.as_ref())
+                else {
+                    continue;
+                };
+                formal.default().is_some()
+            }
+            None => {
+                // Veryl interface-capture expansion retains a modport handle
+                // input alongside the flattened `handle$member` ports; skip
+                // that handle placeholder when its members exist.
+                if port.path.len() == 1
+                    && child.variables[..first_child]
+                        .iter()
+                        .any(|other| other.path.len() > 1 && other.path[0] == port.path[0])
+                {
+                    continue;
+                }
+                false
+            }
+        };
+        let (value, mask) = if has_default {
             let init = child.initial.iter().find(|init| init.address == index)?;
             let InitialStateData::Packed { value, mask, .. } = &init.data else {
                 return None;
