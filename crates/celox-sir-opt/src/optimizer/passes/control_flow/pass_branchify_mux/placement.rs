@@ -2,9 +2,18 @@
 
 use super::*;
 
+#[cfg(test)]
 pub(super) fn find_atomic_priority_placement(
     eu: &ExecutionUnit<RegionedAbsoluteAddr>,
     placement: &PlacementAnalysis,
+) -> Option<AtomicPriorityPlacementPlan> {
+    find_atomic_priority_placement_with_filter(eu, placement, None)
+}
+
+pub(super) fn find_atomic_priority_placement_with_filter(
+    eu: &ExecutionUnit<RegionedAbsoluteAddr>,
+    placement: &PlacementAnalysis,
+    allowed_conditions: Option<&HashSet<RegisterId>>,
 ) -> Option<AtomicPriorityPlacementPlan> {
     let locations = instruction_def_locations(eu);
     let use_locations = register_use_locations(eu);
@@ -18,6 +27,10 @@ pub(super) fn find_atomic_priority_placement(
                 index += 1;
                 continue;
             };
+            if allowed_conditions.is_some_and(|allowed| !allowed.contains(cond)) {
+                index += 1;
+                continue;
+            }
             let mut muxes = vec![PriorityChainMux {
                 mux_idx: index,
                 dst: *dst,
@@ -29,6 +42,9 @@ pub(super) fn find_atomic_priority_placement(
             while let Some(SIRInstruction::Mux(dst, cond, true_val, false_val)) =
                 block.instructions.get(next)
             {
+                if allowed_conditions.is_some_and(|allowed| !allowed.contains(cond)) {
+                    break;
+                }
                 if *false_val != muxes.last().expect("chain has a first Mux").dst {
                     break;
                 }

@@ -45,6 +45,79 @@ pub fn get_width<A: std::hash::Hash + Eq + Clone>(node: NodeId, arena: &SLTNodeA
         .unwrap_or_else(|| panic!("SLT node id n{} is outside the arena", node.0))
 }
 
+/// Whether `node` is statically guaranteed to produce an all-zero four-state
+/// X/Z mask on every execution (e.g. `ToTwoState` from procedural `if`,
+/// `EqCase`/`NeCase` from `case`, known constants, and pure combinations).
+pub fn is_known_two_state_node<A: std::hash::Hash + Eq + Clone>(
+    root: NodeId,
+    arena: &SLTNodeArena<A>,
+) -> bool {
+    use celox_design::{BinaryOp, UnaryOp};
+    use num_traits::Zero;
+
+    fn visit<A: std::hash::Hash + Eq + Clone>(
+        node: NodeId,
+        arena: &SLTNodeArena<A>,
+        memo: &mut HashMap<NodeId, bool>,
+    ) -> bool {
+        if let Some(&known) = memo.get(&node) {
+            return known;
+        }
+        // Guard against any unexpected cycle; SLT arenas are DAGs.
+        memo.insert(node, false);
+        let known = match arena.get(node) {
+            SLTNode::Constant(_, mask, _, _) => mask.is_zero(),
+            SLTNode::Unary(UnaryOp::ToTwoState, _) => true,
+            SLTNode::Binary(_, BinaryOp::EqCase | BinaryOp::NeCase, _) => true,
+            SLTNode::Unary(op, inner)
+                if !matches!(
+                    op,
+                    UnaryOp::FromPlanes | UnaryOp::ToPlanes | UnaryOp::Float { .. }
+                ) =>
+            {
+                visit(*inner, arena, memo)
+            }
+            SLTNode::Binary(lhs, BinaryOp::EqWildcard | BinaryOp::NeWildcard, _) => {
+                visit(*lhs, arena, memo)
+            }
+            SLTNode::Binary(
+                lhs,
+                BinaryOp::DivU | BinaryOp::DivS | BinaryOp::RemU | BinaryOp::RemS,
+                rhs,
+            ) => {
+                let nonzero_const = matches!(
+                    arena.get(*rhs),
+                    SLTNode::Constant(val, mask, _, _) if mask.is_zero() && !val.is_zero()
+                );
+                nonzero_const && visit(*lhs, arena, memo)
+            }
+            SLTNode::Binary(_, BinaryOp::Float { .. }, _) => false,
+            SLTNode::Binary(lhs, _, rhs) => visit(*lhs, arena, memo) && visit(*rhs, arena, memo),
+            SLTNode::Mux {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                visit(*cond, arena, memo)
+                    && visit(*then_expr, arena, memo)
+                    && visit(*else_expr, arena, memo)
+            }
+            SLTNode::Slice { expr, .. } => visit(*expr, arena, memo),
+            SLTNode::Concat(parts) => parts.iter().all(|(part, _)| visit(*part, arena, memo)),
+            SLTNode::Input { .. }
+            | SLTNode::Capture { .. }
+            | SLTNode::Unary(..)
+            | SLTNode::ForFold { .. }
+            | SLTNode::ForFoldGroup { .. } => false,
+        };
+        memo.insert(node, known);
+        known
+    }
+
+    let mut memo = HashMap::default();
+    visit(root, arena, &mut memo)
+}
+
 /// Symbolic state keyed by a frontend-independent semantic address.
 ///
 /// `N` is the symbolic expression identity. It remains generic until the SLT

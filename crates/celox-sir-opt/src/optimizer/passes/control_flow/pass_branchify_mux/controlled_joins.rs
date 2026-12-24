@@ -2,11 +2,20 @@
 
 use super::*;
 
+#[cfg(test)]
 pub(super) fn eliminate_controlled_join_muxes(
     eu: &mut ExecutionUnit<RegionedAbsoluteAddr>,
     controlled_join_after: Option<usize>,
 ) {
-    let Some(cfg) = CfgAnalysis::compute(eu) else {
+    eliminate_controlled_join_muxes_with_filter(eu, controlled_join_after, None);
+}
+
+pub(super) fn eliminate_controlled_join_muxes_with_filter(
+    eu: &mut ExecutionUnit<RegionedAbsoluteAddr>,
+    controlled_join_after: Option<usize>,
+    allowed_conditions: Option<&HashSet<RegisterId>>,
+) {
+    let Some(cfg) = CfgAnalysis::compute(eu, allowed_conditions) else {
         return;
     };
     let def_blocks = all_def_blocks(eu);
@@ -42,7 +51,7 @@ pub(super) fn eliminate_controlled_join_muxes(
         else {
             continue;
         };
-        let (root, _) = resolve_boolean_alias(eu, &def_locations, *cond);
+        let (root, _) = resolve_boolean_alias(eu, &def_locations, *cond, allowed_conditions);
         branches_by_root.entry(root).or_default().push(BranchInfo {
             source: block_id,
             true_target: true_block.0,
@@ -63,7 +72,11 @@ pub(super) fn eliminate_controlled_join_muxes(
             let SIRInstruction::Mux(dst, condition, true_val, false_val) = inst else {
                 continue;
             };
-            let (root, _) = resolve_boolean_alias(eu, &def_locations, *condition);
+            if allowed_conditions.is_some_and(|allowed| !allowed.contains(condition)) {
+                continue;
+            }
+            let (root, _) =
+                resolve_boolean_alias(eu, &def_locations, *condition, allowed_conditions);
             let plan = branches_by_root
                 .get(&root)
                 .into_iter()
@@ -83,9 +96,13 @@ pub(super) fn eliminate_controlled_join_muxes(
                         *false_val,
                         &use_counts,
                         &first_effect,
+                        allowed_conditions,
                     )
                 })
                 .or_else(|| {
+                    if allowed_conditions.is_some() {
+                        return None;
+                    }
                     plan_path_conditioned_join_mux(
                         eu,
                         &cfg,
@@ -233,6 +250,7 @@ fn plan_controlled_join_mux(
     false_val: RegisterId,
     use_counts: &HashMap<RegisterId, usize>,
     first_effect: &HashMap<BlockId, usize>,
+    allowed_conditions: Option<&HashSet<RegisterId>>,
 ) -> Option<ControlledMuxPlan> {
     if branch.source == join
         || !cfg.graph.dominates(branch.source, join)
@@ -272,10 +290,16 @@ fn plan_controlled_join_mux(
         // identify which occurrence controls this edge: a CFG-only walk sees
         // infeasible paths that flip the same SSA boolean later.  Derive the
         // Mux's truth value from the actual incoming edge facts instead.
-        let facts =
-            cfg.path_facts
-                .facts_on_edge(eu, def_locations, predecessor, join, edge_truth)?;
-        let selected = known_condition_truth(eu, def_locations, &facts, condition)?;
+        let facts = cfg.path_facts.facts_on_edge(
+            eu,
+            def_locations,
+            predecessor,
+            join,
+            edge_truth,
+            allowed_conditions,
+        )?;
+        let selected =
+            known_condition_truth(eu, def_locations, &facts, condition, allowed_conditions)?;
         let selected_value = if selected { true_val } else { false_val };
         for definition in controlled_value_availability(
             eu,
@@ -470,7 +494,7 @@ fn plan_path_conditioned_join_mux(
     let Some(SIRInstruction::Mux(_, condition, ..)) = block.instructions.get(mux_idx) else {
         return None;
     };
-    let (_, condition_inverted) = resolve_boolean_alias(eu, def_locations, *condition);
+    let (_, condition_inverted) = resolve_boolean_alias(eu, def_locations, *condition, None);
     let mut incoming = Vec::with_capacity(incoming_edges.len());
     let mut seen_predecessors = HashSet::default();
     for (predecessor, edge_truth) in incoming_edges {
@@ -479,8 +503,8 @@ fn plan_path_conditioned_join_mux(
         }
         let facts =
             cfg.path_facts
-                .facts_on_edge(eu, def_locations, predecessor, join, edge_truth)?;
-        let condition_truth = known_condition_truth(eu, def_locations, &facts, *condition)?;
+                .facts_on_edge(eu, def_locations, predecessor, join, edge_truth, None)?;
+        let condition_truth = known_condition_truth(eu, def_locations, &facts, *condition, None)?;
         let select_true = condition_truth ^ condition_inverted;
         let selected_value = if select_true { true_val } else { false_val };
         let def_block = def_blocks.get(&selected_value)?;

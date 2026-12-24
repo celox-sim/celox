@@ -7,6 +7,7 @@ pub(super) fn plan_block(
     block_id: BlockId,
     cfg: &SirCfg,
     uses: &HashMap<RegisterId, Vec<UseSite>>,
+    allowed_conditions: Option<&HashSet<RegisterId>>,
 ) -> Option<GuardedRegionPlan> {
     let block = &eu.blocks[&block_id];
     let cost = |plan: &GuardedRegionPlan| {
@@ -24,10 +25,10 @@ pub(super) fn plan_block(
     // Every rewrite inserts one edge block on the executed path.  A lone
     // constant/copy cannot repay that control transfer even though it forms a
     // technically closed region.
-    let true_plan =
-        plan_block_for_edge(eu, block_id, cfg, uses, true).filter(|plan| cost(plan) > 1);
-    let false_plan =
-        plan_block_for_edge(eu, block_id, cfg, uses, false).filter(|plan| cost(plan) > 1);
+    let true_plan = plan_block_for_edge(eu, block_id, cfg, uses, true, allowed_conditions)
+        .filter(|plan| cost(plan) > 1);
+    let false_plan = plan_block_for_edge(eu, block_id, cfg, uses, false, allowed_conditions)
+        .filter(|plan| cost(plan) > 1);
     match (true_plan, false_plan) {
         (Some(true_plan), Some(false_plan)) => {
             if cost(&false_plan) > cost(&true_plan) {
@@ -47,6 +48,7 @@ pub(super) fn plan_block_for_edge(
     cfg: &SirCfg,
     uses: &HashMap<RegisterId, Vec<UseSite>>,
     selected_true: bool,
+    allowed_conditions: Option<&HashSet<RegisterId>>,
 ) -> Option<GuardedRegionPlan> {
     let block = eu.blocks.get(&block_id)?;
     let SIRTerminator::Branch {
@@ -94,6 +96,7 @@ pub(super) fn plan_block_for_edge(
         };
         if result == *source
             && mux_cond == *cond
+            && allowed_conditions.is_none_or(|allowed| allowed.contains(&mux_cond))
             && mux_index < index
             && *width != 0
             && eu
