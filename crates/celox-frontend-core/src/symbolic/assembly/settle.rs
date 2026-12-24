@@ -43,10 +43,6 @@ pub(super) fn settle_partitioning(
     arena: &SLTNodeArena<AbsoluteAddr>,
     events: usize,
 ) -> Option<usize> {
-    // Lane-partitioned kernels run the comb program as lane tasks.
-    if parallel.enabled() {
-        return None;
-    }
     match parallel.settle {
         SettlePartitionMode::Off => None,
         SettlePartitionMode::Always => Some(1),

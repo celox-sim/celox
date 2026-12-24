@@ -74,7 +74,7 @@ impl StateGraph {
                 (event, writes)
             })
             .collect();
-        let graph_clocks = if !four_state && !parallel.enabled() {
+        let graph_clocks = if !four_state {
             self.evaluations
                 .iter()
                 .filter_map(|(&event, plan)| {
@@ -117,7 +117,7 @@ impl StateGraph {
             four_state,
         )?;
         for (&event, plan) in &self.evaluations {
-            if graph_clocks.contains(&event) || measure_graphs {
+            if (!parallel.enabled() && graph_clocks.contains(&event)) || measure_graphs {
                 let form = self.transitions.entry(event).or_default();
                 for batch in plan {
                     if let EdgeEvaluation::Graph(graph) = batch {

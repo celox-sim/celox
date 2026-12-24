@@ -308,7 +308,7 @@ pub(super) fn lower_ff_processes(
         edge_only_memories(module, pm.constants, pm.parameter_types, foreign_writes);
     let window_writes = kernel_window_writes(module, foreign_writes);
     let random_seeds = process_random_seeds(module);
-    let graph_first = next_state_options.forms && !pm.four_state && !ff_parts;
+    let graph_first = next_state_options.forms && !pm.four_state;
     let mut excluded_graph_targets = HashSet::default();
     if graph_first {
         excluded_graph_targets.extend(window_writes.union(shared_variables).cloned());
@@ -556,8 +556,11 @@ pub(super) fn lower_ff_processes(
             &mut nba_ff_blocks,
         );
     }
-    // One process is the whole trigger group.
-    parallel_ff_parts.retain(|_, parts| parts.len() > 1);
+    // One process is the whole trigger group. When a trigger used the
+    // symbolic FF graph, drop partial procedural parts so relocation builds
+    // the complete per-instance part from `next_state.evaluations`.
+    parallel_ff_parts
+        .retain(|trigger, parts| parts.len() > 1 && !graph.schedule.has_trigger(trigger));
     let measured = next_state.map(|report| report.finish());
     let (arena, next_state_forms) = if graph_first {
         (graph.arena, graph.forms)

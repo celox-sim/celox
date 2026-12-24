@@ -10,8 +10,7 @@ pub(crate) struct Predicate {
 pub(crate) fn homes(program: &LaidOutProgram) -> crate::HashMap<usize, Predicate> {
     let layout = program.layout();
     let schema = &program.runtime.runtime_schema;
-    // Parallel lanes have additional settle bodies outside the observation schedule.
-    if layout.four_state || program.sir.parallel.is_some() {
+    if layout.four_state {
         return Default::default();
     }
     let mut excluded = crate::HashSet::default();
