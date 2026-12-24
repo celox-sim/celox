@@ -203,13 +203,22 @@ struct Job {
     schedule: *const LaneSchedule,
     runner: *const (dyn LaneTaskRunner + 'static),
     trace: *const ExecutionTrace,
+    /// Consecutive cycles executed in one dispatch (`1` for [`LanePool::run`]).
+    iterations: u64,
 }
+
+/// Progress value of a lane that has finished one cycle of a multi-cycle batch.
+const LANE_CYCLE_DONE: u64 = (u32::MAX - 1) as u64;
 
 /// Progress value of a lane that has finished every task of its epoch.
 const LANE_DONE: u64 = u32::MAX as u64;
 
 /// Largest epoch before the counters restart.
 const MAX_EPOCH: u64 = u32::MAX as u64;
+
+/// Maximum consecutive cycles executed in one multi-cycle dispatch so epoch
+/// wrap-around stays simple and bounded.
+const MAX_BATCH_ITERS: u64 = 1 << 20;
 
 struct Shared {
     lanes: usize,
@@ -225,9 +234,10 @@ struct Shared {
         reason = "cross-thread: the dispatching thread writes the job slot while workers are idle and the celox-lane worker threads read it after acquiring the epoch"
     )]
     job: UnsafeCell<Option<Job>>,
-    /// Per lane: `epoch << 32 | completed tasks`, or `epoch << 32 |
-    /// LANE_DONE` once the lane has finished the epoch. Each lane writes only
-    /// its own counter, so completion never contends on a shared line.
+    /// Per lane: `epoch << 32 | completed tasks`, `epoch << 32 |
+    /// LANE_CYCLE_DONE` at a multi-cycle barrier, or `epoch << 32 | LANE_DONE`
+    /// once the lane has finished the epoch. Each lane writes only its own
+    /// counter, so completion never contends on a shared line.
     #[expect(
         clippy::disallowed_types,
         reason = "cross-thread: each lane thread publishes its completed task count and the other lane threads wait on it"
@@ -238,6 +248,13 @@ struct Shared {
         reason = "cross-thread: a failing lane thread raises it and every other lane thread polls it to skip remaining tasks"
     )]
     abort: Padded<AtomicBool>,
+    /// Written by lane 0 before releasing the cycle barrier in `run_many` to
+    /// stop all active lanes at the exact same cycle boundary.
+    #[expect(
+        clippy::disallowed_types,
+        reason = "cross-thread: lane 0 publishes multi-cycle stop decisions before releasing the cycle barrier and worker lanes acquire it after the barrier"
+    )]
+    batch_stop: Padded<AtomicBool>,
     #[expect(
         clippy::disallowed_types,
         reason = "cross-thread: any lane thread records its task failure and the dispatching thread takes it after the run"
@@ -389,6 +406,7 @@ impl LanePool {
             job: UnsafeCell::new(None),
             progress: (0..lanes).map(|_| Padded(AtomicU64::new(0))).collect(),
             abort: Padded(AtomicBool::new(false)),
+            batch_stop: Padded(AtomicBool::new(false)),
             failure: Mutex::new(None),
             sleeping: (0..lanes).map(|_| Padded(AtomicBool::new(false))).collect(),
             shutdown: AtomicBool::new(false),
@@ -476,6 +494,7 @@ impl LanePool {
             trace: trace
                 .as_ref()
                 .map_or(std::ptr::null(), |trace| trace as *const ExecutionTrace),
+            iterations: 1,
         };
         // SAFETY: every worker finished the previous epoch (see the wait at
         // the end of the previous call) and reads `job` only after acquiring
@@ -535,6 +554,163 @@ impl LanePool {
             None => Ok(()),
         }
     }
+
+    /// Execute up to `count` consecutive cycles of `schedule` in persistent
+    /// worker batches, avoiding per-cycle host dispatch and worker wake-ups.
+    ///
+    /// Between cycles, all active lanes synchronize with an acquire/release
+    /// two-phase barrier rooted at lane 0. After each successful cycle `c`,
+    /// `should_continue(c)` is called on lane 0 (with all lanes' writes from
+    /// that cycle visible); returning `false` cleanly stops every lane at the
+    /// same cycle boundary.
+    ///
+    /// Returns `(completed_cycles, result)`. A failing cycle is not counted as
+    /// completed.
+    pub fn run_many(
+        &mut self,
+        schedule: &LaneSchedule,
+        runner: &dyn LaneTaskRunner,
+        count: u64,
+        mut should_continue: impl FnMut(u64) -> bool,
+    ) -> (u64, Result<(), LaneTaskFailure>) {
+        if count == 0 {
+            return (0, Ok(()));
+        }
+        if count == 1 || tracing::enabled!(target: "celox::parallel", tracing::Level::TRACE) {
+            let mut completed = 0;
+            while completed < count {
+                if let Err(failure) = self.run(schedule, runner) {
+                    return (completed, Err(failure));
+                }
+                completed += 1;
+                if completed < count && !should_continue(completed) {
+                    break;
+                }
+            }
+            return (completed, Ok(()));
+        }
+        if schedule.lanes as usize > self.shared.lanes {
+            tracing::trace!(
+                target: "celox::parallel",
+                event = "pool_fallback",
+                reason = "insufficient_workers",
+                requested = schedule.lanes,
+                available = self.shared.lanes
+            );
+            let mut completed = 0;
+            while completed < count {
+                if let Err(failure) = schedule.run_sequential(runner) {
+                    return (completed, Err(failure));
+                }
+                completed += 1;
+                if completed < count && !should_continue(completed) {
+                    break;
+                }
+            }
+            return (completed, Ok(()));
+        }
+
+        let shared = &*self.shared;
+        let active_lanes = (schedule.lanes as usize).clamp(1, shared.lanes);
+        let mut completed = 0u64;
+        let mut remaining = count;
+
+        // SAFETY: lifetime erasure only; referents outlive this call, which
+        // joins every worker before returning.
+        let erased_runner: &'static dyn LaneTaskRunner = unsafe {
+            std::mem::transmute::<&dyn LaneTaskRunner, &'static dyn LaneTaskRunner>(runner)
+        };
+
+        while remaining > 0 {
+            let batch = remaining.min(MAX_BATCH_ITERS);
+            if self.epoch.saturating_add(batch) >= MAX_EPOCH {
+                for progress in shared.progress.iter() {
+                    progress.0.store(0, Ordering::Relaxed);
+                }
+                self.epoch = 0;
+            }
+            let start_epoch = self.epoch + 1;
+            let end_epoch = start_epoch + batch - 1;
+            self.epoch = end_epoch;
+
+            let job = Job {
+                schedule: schedule as *const LaneSchedule,
+                runner: erased_runner as *const dyn LaneTaskRunner,
+                trace: std::ptr::null(),
+                iterations: batch,
+            };
+            // SAFETY: every worker finished the previous epoch and reads `job`
+            // only after acquiring `start_epoch` published below.
+            unsafe {
+                *shared.job.get() = Some(job);
+            }
+            shared.abort.0.store(false, Ordering::Relaxed);
+            shared.batch_stop.0.store(false, Ordering::Relaxed);
+            shared.job_epoch.0.store(start_epoch, Ordering::SeqCst);
+            for (index, worker) in self.workers.iter().enumerate() {
+                let sleeping = &shared.sleeping[index + 1].0;
+                if sleeping.load(Ordering::SeqCst) && sleeping.swap(false, Ordering::SeqCst) {
+                    worker.thread().unpark();
+                }
+            }
+
+            let mut stopped_early = false;
+            for iter in 0..batch {
+                let iter_epoch = start_epoch + iter;
+                shared.execute_lane(0, iter_epoch, job);
+
+                let cycle_done = (iter_epoch << 32) | LANE_CYCLE_DONE;
+                for lane in 1..active_lanes {
+                    let mut spins = 0u32;
+                    while shared.progress[lane].0.load(Ordering::Acquire) < cycle_done {
+                        wait_pause(&mut spins);
+                    }
+                }
+
+                let aborted = shared.abort.0.load(Ordering::Acquire);
+                if !aborted {
+                    completed += 1;
+                    remaining -= 1;
+                }
+                let is_last = iter + 1 == batch;
+                let stop = aborted || is_last || !should_continue(completed);
+                if stop {
+                    shared.batch_stop.0.store(true, Ordering::Release);
+                    if !is_last && !aborted {
+                        stopped_early = true;
+                    }
+                }
+                shared.progress[0].0.store(cycle_done, Ordering::Release);
+                if stop {
+                    break;
+                }
+            }
+
+            let done = (end_epoch << 32) | LANE_DONE;
+            for lane in 1..shared.lanes {
+                let mut spins = 0u32;
+                while shared.progress[lane].0.load(Ordering::Acquire) != done {
+                    wait_pause(&mut spins);
+                }
+            }
+            // SAFETY: every worker is idle again.
+            unsafe {
+                *shared.job.get() = None;
+            }
+            let failure = shared
+                .failure
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take();
+            if let Some(failure) = failure {
+                return (completed, Err(failure));
+            }
+            if stopped_early {
+                return (completed, Ok(()));
+            }
+        }
+        (completed, Ok(()))
+    }
 }
 
 fn worker(shared: &Shared, lane: usize) {
@@ -575,12 +751,40 @@ fn worker(shared: &Shared, lane: usize) {
         // SAFETY: published before the epoch acquired above.
         let job = unsafe { *shared.job.get() };
         if let Some(job) = job {
-            shared.execute_lane(lane, epoch, job);
+            if job.iterations <= 1 {
+                shared.execute_lane(lane, epoch, job);
+                // The dispatching thread may replace `job` once every lane is done.
+                shared.progress[lane]
+                    .0
+                    .store((epoch << 32) | LANE_DONE, Ordering::Release);
+            } else {
+                // SAFETY: `job.schedule` stays alive until every worker publishes `LANE_DONE`.
+                let active_lanes = unsafe { (&*job.schedule).lanes as usize };
+                let end_epoch = epoch + job.iterations - 1;
+                if lane < active_lanes {
+                    for iter in 0..job.iterations {
+                        let iter_epoch = epoch + iter;
+                        shared.execute_lane(lane, iter_epoch, job);
+                        let cycle_done = (iter_epoch << 32) | LANE_CYCLE_DONE;
+                        shared.progress[lane].0.store(cycle_done, Ordering::Release);
+                        let mut spins = 0u32;
+                        while shared.progress[0].0.load(Ordering::Acquire) < cycle_done {
+                            wait_pause(&mut spins);
+                        }
+                        if shared.batch_stop.0.load(Ordering::Acquire) {
+                            break;
+                        }
+                    }
+                }
+                shared.progress[lane]
+                    .0
+                    .store((end_epoch << 32) | LANE_DONE, Ordering::Release);
+            }
+        } else {
+            shared.progress[lane]
+                .0
+                .store((epoch << 32) | LANE_DONE, Ordering::Release);
         }
-        // The dispatching thread may replace `job` once every lane is done.
-        shared.progress[lane]
-            .0
-            .store((epoch << 32) | LANE_DONE, Ordering::Release);
     }
 }
 
@@ -696,6 +900,117 @@ mod tests {
             pool.run(&schedule, &runner).unwrap();
             assert_eq!(runner.log.lock().unwrap().len(), 4);
         }
+    }
+
+    #[test]
+    fn run_many_honours_waits_and_cycle_barriers() {
+        let (schedule, predecessors) = chain_schedule();
+        let mut pool = LanePool::with_idle_spin(3, Duration::from_micros(0)).unwrap();
+        let task_cycles: [AtomicU64; 4] = std::array::from_fn(|_| AtomicU64::new(0));
+        struct CycleVerifier<'a> {
+            predecessors: &'a [Vec<usize>],
+            task_cycles: &'a [AtomicU64; 4],
+        }
+        impl LaneTaskRunner for CycleVerifier<'_> {
+            fn run_task(&self, task: usize) -> i64 {
+                let my_next = self.task_cycles[task].load(Ordering::Acquire) + 1;
+                for &pred in &self.predecessors[task] {
+                    assert_eq!(
+                        self.task_cycles[pred].load(Ordering::Acquire),
+                        my_next,
+                        "task {task} ran cycle {my_next} before predecessor {pred}"
+                    );
+                }
+                for (other, counter) in self.task_cycles.iter().enumerate() {
+                    if other != task {
+                        let other_cycle = counter.load(Ordering::Acquire);
+                        assert!(
+                            other_cycle + 1 >= my_next && other_cycle <= my_next,
+                            "cycle barrier violated between task {task} (cycle {my_next}) and {other} ({other_cycle})"
+                        );
+                    }
+                }
+                self.task_cycles[task].store(my_next, Ordering::Release);
+                0
+            }
+        }
+        let runner = CycleVerifier {
+            predecessors: &predecessors,
+            task_cycles: &task_cycles,
+        };
+        let (completed, res) = pool.run_many(&schedule, &runner, 1500, |_| true);
+        assert!(res.is_ok());
+        assert_eq!(completed, 1500);
+        for counter in &task_cycles {
+            assert_eq!(counter.load(Ordering::Acquire), 1500);
+        }
+    }
+
+    #[test]
+    fn run_many_stops_early_and_skips_unused_workers() {
+        // Pool has 4 lanes, schedule only uses 2 lanes.
+        let schedule = LaneSchedule::new(
+            2,
+            vec![
+                LaneTaskSpec {
+                    lane: 0,
+                    waits: vec![],
+                },
+                LaneTaskSpec {
+                    lane: 1,
+                    waits: vec![(0, 1)],
+                },
+            ],
+        )
+        .unwrap();
+        let mut pool = LanePool::with_idle_spin(4, Duration::from_micros(0)).unwrap();
+        let counts = [AtomicU64::new(0), AtomicU64::new(0)];
+        struct Counter<'a>(&'a [AtomicU64; 2]);
+        impl LaneTaskRunner for Counter<'_> {
+            fn run_task(&self, task: usize) -> i64 {
+                self.0[task].fetch_add(1, Ordering::Relaxed);
+                0
+            }
+        }
+        let runner = Counter(&counts);
+        let (completed, res) = pool.run_many(&schedule, &runner, 500, |done| done < 37);
+        assert!(res.is_ok());
+        assert_eq!(completed, 37);
+        assert_eq!(counts[0].load(Ordering::Acquire), 37);
+        assert_eq!(counts[1].load(Ordering::Acquire), 37);
+
+        // Subsequent single-cycle execution still succeeds cleanly.
+        pool.run(&schedule, &runner).unwrap();
+        assert_eq!(counts[0].load(Ordering::Acquire), 38);
+        assert_eq!(counts[1].load(Ordering::Acquire), 38);
+    }
+
+    #[test]
+    fn run_many_reports_exact_completed_count_on_mid_batch_failure() {
+        let (schedule, _) = chain_schedule();
+        let mut pool = LanePool::with_idle_spin(3, Duration::from_micros(0)).unwrap();
+        let cycle = AtomicU64::new(0);
+        struct FailOnCycle<'a>(&'a AtomicU64);
+        impl LaneTaskRunner for FailOnCycle<'_> {
+            fn run_task(&self, task: usize) -> i64 {
+                if task == 0 {
+                    self.0.fetch_add(1, Ordering::Release);
+                }
+                if task == 1 && self.0.load(Ordering::Acquire) == 15 {
+                    return 7;
+                }
+                0
+            }
+        }
+        let (completed, res) = pool.run_many(&schedule, &FailOnCycle(&cycle), 100, |_| true);
+        assert_eq!(completed, 14);
+        assert_eq!(res, Err(LaneTaskFailure { task: 1, code: 7 }));
+
+        // Pool remains healthy after mid-batch failure.
+        let ok_cycle = AtomicU64::new(0);
+        let (ok_done, ok_res) = pool.run_many(&schedule, &FailOnCycle(&ok_cycle), 10, |_| true);
+        assert!(ok_res.is_ok());
+        assert_eq!(ok_done, 10);
     }
 
     #[test]
@@ -962,6 +1277,22 @@ impl KernelSelector {
     pub fn decided(&self) -> Option<KernelChoice> {
         match self.state {
             SelectorState::Decided { choice, .. } => Some(choice),
+            SelectorState::Calibrating { .. } => None,
+        }
+    }
+
+    /// If decided, returns the chosen implementation and how many consecutive
+    /// calls may execute in a batch before the selector wants to recalibrate.
+    pub fn batch_choice(&self) -> Option<(KernelChoice, u64)> {
+        match self.state {
+            SelectorState::Decided { choice, remaining } => {
+                let budget = if self.recheck_interval == 0 {
+                    u64::MAX
+                } else {
+                    remaining.max(1)
+                };
+                Some((choice, budget))
+            }
             SelectorState::Calibrating { .. } => None,
         }
     }

@@ -20,17 +20,18 @@
 
 use celox_analysis::dependence::MemoryDependencyTracker;
 use celox_analysis::lanes::{
-    LaneError, TaskFormationOptions, form_lane_tasks_separated, form_lane_tasks_with_options,
+    LaneAssignmentInput, LaneAssignmentOptions, LaneError, TaskFormationOptions,
+    form_lane_tasks_separated, form_lane_tasks_with_options, list_schedule_lanes,
     verify_lane_tasks,
 };
-use celox_analysis::memory::{MemoryEffect, MemoryLocation};
+use celox_analysis::memory::{MemoryEffect, MemoryLocation, effects_may_alias};
 use celox_state_layout::MemoryLayout;
 
 pub use celox_analysis::lanes::{LaneTask, LaneWait};
 
 use crate::ir::{
-    AbsoluteAddr, ExecutionUnit, LaneUnit, RegionedAbsoluteAddr, SIRInstruction, SIROffset,
-    SPARSE_WORKING_REGION, STABLE_REGION,
+    AbsoluteAddr, ExecutionUnit, LaneUnit, RegionedAbsoluteAddr, RegisterId, RegisterType,
+    SIRInstruction, SIROffset, SIRTerminator, SPARSE_WORKING_REGION, STABLE_REGION,
 };
 
 /// Storage domains compared by the dependency analysis.
@@ -723,6 +724,654 @@ pub fn plan_fixed_tasks(
         .map_err(|(predecessor, unit)| ParallelPlanError::Unordered { predecessor, unit })?;
     debug_assert_eq!(tasks.len(), task_lanes.len());
     Ok(tasks)
+}
+
+/// Default RepCut-style instruction replication budget as a percentage of a
+/// kernel's total instruction count.
+pub const DEFAULT_REPCUT_BUDGET_PERCENT: u64 = 15;
+
+/// Maximum non-store instructions in a pure single-block producer eligible for
+/// cross-lane replication.
+const MAX_REPCUT_PRODUCER_INSTS: usize = 64;
+
+/// Estimated cost (in SIR instructions) of one cross-lane synchronization wait
+/// used by the post-opt SIR list scheduler.
+const SIR_PARTITION_SYNC_COST: u64 = 64;
+
+/// Locality slack (in SIR instructions) used by the post-opt SIR list scheduler.
+const SIR_PARTITION_LOCALITY_SLACK: u64 = 8;
+
+/// Summary of a pure single-block producer eligible for RepCut-style
+/// cross-lane SSA replication.
+struct PureProducerInfo {
+    /// Non-store instructions forming the producer's computation.
+    non_store_insts: usize,
+    /// Map from canonical physical byte offset (`layout.offsets[addr]`) to
+    /// `(source_register, object_bit_width, source_register_type)`.
+    stored_homes: crate::HashMap<usize, (RegisterId, usize, RegisterType)>,
+}
+
+fn effects_conflict(left: &[MemoryEffect<Storage>], right: &[MemoryEffect<Storage>]) -> bool {
+    left.iter()
+        .any(|&a| right.iter().any(|&b| effects_may_alias(a, b)))
+}
+
+fn footprints_have_hazard(producer: &Footprint, consumer: &Footprint) -> bool {
+    effects_conflict(&producer.writes, &consumer.reads)
+        || effects_conflict(&producer.reads, &consumer.writes)
+        || effects_conflict(&producer.writes, &consumer.writes)
+}
+
+/// Analyze whether `unit` is a pure single-block producer whose computation can
+/// be replicated into cross-lane consumers without duplicating its stores.
+fn analyze_pure_producer(
+    unit: &ExecutionUnit<RegionedAbsoluteAddr>,
+    layout: &MemoryLayout<AbsoluteAddr>,
+) -> Option<PureProducerInfo> {
+    if unit.blocks.len() != 1 {
+        return None;
+    }
+    let block = unit.blocks.get(&unit.entry_block_id)?;
+    if !block.params.is_empty() || !matches!(block.terminator, SIRTerminator::Return) {
+        return None;
+    }
+    let mut stored_homes = crate::HashMap::default();
+    let mut loaded_homes = crate::HashSet::default();
+    let mut non_store_insts = 0usize;
+
+    for inst in &block.instructions {
+        if inst.host_effects() != celox_sir::HostEffects::default() {
+            return None;
+        }
+        match inst {
+            SIRInstruction::Imm(..)
+            | SIRInstruction::Binary(..)
+            | SIRInstruction::Unary(..)
+            | SIRInstruction::Concat(..)
+            | SIRInstruction::Slice(..)
+            | SIRInstruction::Mux(..) => {
+                non_store_insts += 1;
+            }
+            SIRInstruction::Load(_, addr, offset, _) => {
+                if addr.region != STABLE_REGION || offset.constant_bit_offset().is_none() {
+                    return None;
+                }
+                let home = *layout.offsets.get(&addr.absolute_addr())?;
+                loaded_homes.insert(home);
+                non_store_insts += 1;
+            }
+            SIRInstruction::Store(addr, offset, width, src, triggers, _) => {
+                if addr.region != STABLE_REGION || !triggers.is_empty() {
+                    return None;
+                }
+                if offset.constant_bit_offset() != Some(0) {
+                    return None;
+                }
+                let object = addr.absolute_addr();
+                if layout.unpacked_arrays.contains_key(&object) {
+                    return None;
+                }
+                let obj_width = *layout.widths.get(&object)?;
+                if *width != obj_width || obj_width == 0 {
+                    return None;
+                }
+                let home = *layout.offsets.get(&object)?;
+                let src_ty = unit.register_map.get(src)?.clone();
+                if stored_homes
+                    .insert(home, (*src, obj_width, src_ty))
+                    .is_some()
+                {
+                    return None;
+                }
+            }
+            SIRInstruction::Commit(..)
+            | SIRInstruction::Call { .. }
+            | SIRInstruction::RuntimeEvent { .. }
+            | SIRInstruction::CombCaptureEvent { .. }
+            | SIRInstruction::CombCaptureEnableIfChanged { .. }
+            | SIRInstruction::ExternCall { .. } => return None,
+        }
+    }
+    if stored_homes.is_empty()
+        || non_store_insts == 0
+        || non_store_insts > MAX_REPCUT_PRODUCER_INSTS
+    {
+        return None;
+    }
+    // Reject self-referential producers that read any home they also write.
+    if stored_homes.keys().any(|home| loaded_homes.contains(home)) {
+        return None;
+    }
+    Some(PureProducerInfo {
+        non_store_insts,
+        stored_homes,
+    })
+}
+
+/// True if no terminator in `unit` branches or jumps back to `entry_block_id`.
+fn entry_has_no_predecessors(unit: &ExecutionUnit<RegionedAbsoluteAddr>) -> bool {
+    let entry = unit.entry_block_id;
+    !unit.blocks.values().any(|block| match &block.terminator {
+        SIRTerminator::Jump(target, _) => *target == entry,
+        SIRTerminator::Branch {
+            true_block,
+            false_block,
+            ..
+        } => true_block.0 == entry || false_block.0 == entry,
+        SIRTerminator::Switch { cases, default, .. } => {
+            *default == entry || cases.iter().any(|case| case.target == entry)
+        }
+        SIRTerminator::Return | SIRTerminator::Error(_) => false,
+    })
+}
+
+fn next_fresh_register_id(unit: &ExecutionUnit<RegionedAbsoluteAddr>) -> usize {
+    let mut next = unit
+        .register_map
+        .keys()
+        .map(|reg| reg.0 + 1)
+        .max()
+        .unwrap_or(0);
+    for block in unit.blocks.values() {
+        for &param in &block.params {
+            next = next.max(param.0 + 1);
+        }
+        for inst in &block.instructions {
+            if let Some(def) = inst.defined_register() {
+                next = next.max(def.0 + 1);
+            }
+            inst.for_each_use(|r| next = next.max(r.0 + 1));
+        }
+        block.terminator.for_each_use(|r| next = next.max(r.0 + 1));
+    }
+    next
+}
+
+/// Inline pure single-block `producer` at the start of `consumer`'s entry block
+/// (dropping all `Store`s from the replicated copy) and rewrite every matching
+/// `Load` of `producer`'s outputs in `consumer` to read the replicated SSA
+/// registers directly.
+fn replicate_producer_into_consumer(
+    producer: &ExecutionUnit<RegionedAbsoluteAddr>,
+    info: &PureProducerInfo,
+    consumer: &mut ExecutionUnit<RegionedAbsoluteAddr>,
+    layout: &MemoryLayout<AbsoluteAddr>,
+) -> bool {
+    let Some(prod_block) = producer.blocks.get(&producer.entry_block_id) else {
+        return false;
+    };
+    let mut next_reg = next_fresh_register_id(consumer);
+    let mut reg_remap: crate::HashMap<RegisterId, RegisterId> = crate::HashMap::default();
+    let mut prefix: Vec<SIRInstruction<RegionedAbsoluteAddr>> =
+        Vec::with_capacity(info.non_store_insts);
+
+    for inst in &prod_block.instructions {
+        if matches!(inst, SIRInstruction::Store(..)) {
+            continue;
+        }
+        let mut cloned = inst.clone();
+        let mut remap = |reg: &mut RegisterId| {
+            let mapped = *reg_remap.entry(*reg).or_insert_with(|| {
+                let id = RegisterId(next_reg);
+                next_reg += 1;
+                if let Some(ty) = producer.register_map.get(reg) {
+                    consumer.register_map.insert(id, ty.clone());
+                }
+                id
+            });
+            *reg = mapped;
+        };
+        cloned.for_each_use_mut(&mut remap);
+        if let Some(def) = cloned.defined_register_mut() {
+            remap(def);
+        }
+        prefix.push(cloned);
+    }
+
+    // Resolve remapped SSA registers for every stored home of `producer`.
+    let mut home_values: crate::HashMap<usize, (RegisterId, usize, RegisterType)> =
+        crate::HashMap::default();
+    for (&home, &(orig_src, width, ref ty)) in &info.stored_homes {
+        let Some(&mapped_src) = reg_remap.get(&orig_src) else {
+            return false;
+        };
+        home_values.insert(home, (mapped_src, width, ty.clone()));
+    }
+
+    let mut replacements: crate::HashMap<RegisterId, RegisterId> = crate::HashMap::default();
+    let mut replaced_any = false;
+    for block in consumer.blocks.values_mut() {
+        let mut new_insts = Vec::with_capacity(block.instructions.len());
+        for inst in std::mem::take(&mut block.instructions) {
+            if let SIRInstruction::Load(dst, addr, ref offset, width) = inst
+                && addr.region == STABLE_REGION
+                && let Some(bit_off) = offset.constant_bit_offset()
+                && !layout.unpacked_arrays.contains_key(&addr.absolute_addr())
+                && let Some(&home) = layout.offsets.get(&addr.absolute_addr())
+                && let Some(&(src_reg, obj_width, ref src_ty)) = home_values.get(&home)
+                && let Some(dst_ty) = consumer.register_map.get(&dst)
+            {
+                if bit_off == 0 && width == obj_width && dst_ty == src_ty {
+                    replacements.insert(dst, src_reg);
+                    replaced_any = true;
+                    continue;
+                }
+                let same_state_kind = matches!(
+                    (src_ty, dst_ty),
+                    (
+                        RegisterType::Bit { signed: false, .. },
+                        RegisterType::Bit { signed: false, .. }
+                    ) | (RegisterType::Logic { .. }, RegisterType::Logic { .. })
+                );
+                if same_state_kind && width > 0 && bit_off.saturating_add(width) <= obj_width {
+                    new_insts.push(SIRInstruction::Slice(dst, src_reg, bit_off, width));
+                    replaced_any = true;
+                    continue;
+                }
+            }
+            new_insts.push(inst);
+        }
+        block.instructions = new_insts;
+    }
+
+    if !replaced_any {
+        return false;
+    }
+
+    if !replacements.is_empty() {
+        for block in consumer.blocks.values_mut() {
+            for inst in &mut block.instructions {
+                inst.for_each_use_mut(|reg| {
+                    while let Some(&next) = replacements.get(reg) {
+                        *reg = next;
+                    }
+                });
+            }
+            block.terminator.for_each_use_mut(|reg| {
+                while let Some(&next) = replacements.get(reg) {
+                    *reg = next;
+                }
+            });
+        }
+    }
+
+    if let Some(entry) = consumer.blocks.get_mut(&consumer.entry_block_id) {
+        prefix.append(&mut entry.instructions);
+        entry.instructions = prefix;
+        true
+    } else {
+        false
+    }
+}
+
+/// Eliminate cross-lane RAW waits by replicating small, pure single-block
+/// producers into cross-lane consumers without duplicating their stores
+/// (RepCut-style replication).
+///
+/// Replicated copies compute into local SSA registers and drop every `Store`,
+/// preventing any concurrent WAW hazard while the original producer continues
+/// updating architectural state on its owning lane. The final concurrency plan
+/// is always verified against exact physical bit/envelope footprints by
+/// [`plan_parallel_kernel`], and the original units/plan are kept unchanged
+/// unless total cross-lane waits strictly decrease.
+pub fn apply_repcut_replication(
+    units: &mut [LaneUnit<RegionedAbsoluteAddr>],
+    layout: &MemoryLayout<AbsoluteAddr>,
+    lanes: u32,
+    codegen: CodegenFootprint,
+    replication_budget_percent: u64,
+) -> Result<Vec<LaneTask>, ParallelPlanError> {
+    let refs: Vec<&LaneUnit<RegionedAbsoluteAddr>> = units.iter().collect();
+    let baseline_tasks = plan_parallel_kernel(&refs, layout, lanes, codegen)?;
+    let baseline_waits: usize = baseline_tasks.iter().map(|t| t.waits.len()).sum();
+    if baseline_waits == 0 || replication_budget_percent == 0 || units.len() < 2 {
+        return Ok(baseline_tasks);
+    }
+
+    let footprints: Vec<Footprint> = units
+        .iter()
+        .map(|u| Footprint::of_unit(&u.unit, layout, codegen))
+        .collect();
+    let predecessors = footprint_dependencies(footprints.iter().cloned());
+    let pure_info: Vec<Option<PureProducerInfo>> = units
+        .iter()
+        .enumerate()
+        .map(|(idx, u)| {
+            predecessors[idx]
+                .is_empty()
+                .then(|| analyze_pure_producer(&u.unit, layout))
+                .flatten()
+        })
+        .collect();
+
+    let total_insts: usize = units
+        .iter()
+        .map(|u| {
+            u.unit
+                .blocks
+                .values()
+                .map(|b| b.instructions.len())
+                .sum::<usize>()
+        })
+        .sum();
+    let max_replicated =
+        ((total_insts as u128 * u128::from(replication_budget_percent)) / 100).max(1) as usize;
+
+    let mut candidate_units: Vec<LaneUnit<RegionedAbsoluteAddr>> = units.to_vec();
+    let mut replicated_insts = 0usize;
+    let mut modified_any = false;
+
+    for v in 0..units.len() {
+        if replicated_insts >= max_replicated
+            || !entry_has_no_predecessors(&candidate_units[v].unit)
+        {
+            continue;
+        }
+        let consumer_lane = units[v].lane;
+        // Group cross-lane predecessors of `v` by their owning lane so we can
+        // eliminate an entire remote-lane wait edge in one step.
+        let mut by_remote_lane: std::collections::BTreeMap<u32, Vec<usize>> =
+            std::collections::BTreeMap::new();
+        for &u in &predecessors[v] {
+            if units[u].lane != consumer_lane {
+                by_remote_lane.entry(units[u].lane).or_default().push(u);
+            }
+        }
+        for producers in by_remote_lane.values() {
+            let group_cost: usize = producers
+                .iter()
+                .filter_map(|&u| pure_info[u].as_ref().map(|info| info.non_store_insts))
+                .sum();
+            let all_eligible = producers.iter().all(|&u| {
+                let Some(info) = pure_info[u].as_ref() else {
+                    return false;
+                };
+                if info.non_store_insts == 0 {
+                    return false;
+                }
+                // No WAR or WAW conflict between `u` and `v`.
+                if effects_conflict(&footprints[u].reads, &footprints[v].writes)
+                    || effects_conflict(&footprints[u].writes, &footprints[v].writes)
+                {
+                    return false;
+                }
+                // No earlier unit `k < v` may write anything read by `u`, and no
+                // intervening unit `u < k < v` may overwrite `u`'s outputs.
+                for (k, fp) in footprints.iter().enumerate().take(v) {
+                    if k != u && effects_conflict(&fp.writes, &footprints[u].reads) {
+                        return false;
+                    }
+                    if k > u && effects_conflict(&fp.writes, &footprints[u].writes) {
+                        return false;
+                    }
+                }
+                true
+            });
+            if !all_eligible || replicated_insts + group_cost > max_replicated {
+                continue;
+            }
+            let mut trial_consumer = candidate_units[v].unit.clone();
+            let mut ok = true;
+            for &u in producers {
+                let info = pure_info[u].as_ref().expect("checked pure producer");
+                if !replicate_producer_into_consumer(
+                    &units[u].unit,
+                    info,
+                    &mut trial_consumer,
+                    layout,
+                ) {
+                    ok = false;
+                    break;
+                }
+            }
+            if !ok {
+                continue;
+            }
+            let trial_fp = Footprint::of_unit(&trial_consumer, layout, codegen);
+            if producers
+                .iter()
+                .any(|&u| footprints_have_hazard(&footprints[u], &trial_fp))
+            {
+                continue;
+            }
+            candidate_units[v].unit = trial_consumer;
+            replicated_insts += group_cost;
+            modified_any = true;
+        }
+    }
+
+    if !modified_any {
+        return Ok(baseline_tasks);
+    }
+
+    let candidate_refs: Vec<&LaneUnit<RegionedAbsoluteAddr>> = candidate_units.iter().collect();
+    let candidate_tasks = plan_parallel_kernel(&candidate_refs, layout, lanes, codegen)?;
+    let candidate_waits: usize = candidate_tasks.iter().map(|t| t.waits.len()).sum();
+    let candidate_used_lanes: std::collections::BTreeSet<u32> =
+        candidate_tasks.iter().map(|t| t.lane).collect();
+    if candidate_waits < baseline_waits && candidate_used_lanes.len() > 1 {
+        tracing::debug!(
+            "[parallel-repcut] waits {} -> {} replicated_insts={}/{}",
+            baseline_waits,
+            candidate_waits,
+            replicated_insts,
+            total_insts
+        );
+        units.clone_from_slice(&candidate_units);
+        Ok(candidate_tasks)
+    } else {
+        Ok(baseline_tasks)
+    }
+}
+
+struct UnionFind {
+    parent: Vec<usize>,
+}
+
+impl UnionFind {
+    fn new(n: usize) -> Self {
+        Self {
+            parent: (0..n).collect(),
+        }
+    }
+
+    fn find(&mut self, mut x: usize) -> usize {
+        while self.parent[x] != x {
+            let p = self.parent[x];
+            self.parent[x] = self.parent[p];
+            x = p;
+        }
+        x
+    }
+
+    fn union(&mut self, a: usize, b: usize) {
+        let ra = self.find(a);
+        let rb = self.find(b);
+        if ra != rb {
+            self.parent[rb] = ra;
+        }
+    }
+}
+
+/// Partition already-optimized sequential SIR execution units across `lanes`
+/// using exact physical footprints, aliasing write ownership groups, optional
+/// Online PGO activity weights, critical-path list scheduling, and
+/// RepCut-style producer replication.
+///
+/// Returns `Ok(None)` when dependencies, write ownership, or lane count leave
+/// all work in a single lane.
+pub fn partition_sir_units(
+    units: &[&ExecutionUnit<RegionedAbsoluteAddr>],
+    layout: &MemoryLayout<AbsoluteAddr>,
+    lanes: u32,
+    pgo_weights: Option<&[u64]>,
+    codegen: CodegenFootprint,
+) -> Result<Option<(Vec<LaneUnit<RegionedAbsoluteAddr>>, Vec<LaneTask>)>, ParallelPlanError> {
+    if lanes < 2 || units.len() < 2 {
+        return Ok(None);
+    }
+
+    let footprints: Vec<Footprint> = units
+        .iter()
+        .map(|unit| Footprint::of_unit(unit, layout, codegen))
+        .collect();
+    let predecessors = footprint_dependencies(footprints.iter().cloned());
+
+    // Union units that write overlapping physical state bits or write
+    // envelopes into the same ownership group so every state word has a single
+    // writer lane, preventing false sharing and WAW ping-pong.
+    let mut uf = UnionFind::new(units.len());
+    let mut state_intervals: Vec<(i64, i64, usize)> = Vec::new();
+    let mut env_intervals: Vec<(i64, i64, usize)> = Vec::new();
+    let mut pin_lane0 = vec![false; units.len()];
+
+    for (idx, (unit, fp)) in units.iter().zip(&footprints).enumerate() {
+        let has_serial_op = unit.blocks.values().flat_map(|b| &b.instructions).any(|i| {
+            i.host_effects() != celox_sir::HostEffects::default()
+                || matches!(
+                    i,
+                    SIRInstruction::Call { .. }
+                        | SIRInstruction::ExternCall { .. }
+                        | SIRInstruction::RuntimeEvent { .. }
+                        | SIRInstruction::CombCaptureEvent { .. }
+                        | SIRInstruction::CombCaptureEnableIfChanged { .. }
+                )
+        });
+        if has_serial_op {
+            pin_lane0[idx] = true;
+        }
+        for effect in &fp.writes {
+            match *effect {
+                MemoryEffect::Exact(MemoryLocation {
+                    object: Storage::StateBits,
+                    offset,
+                    byte_len,
+                }) => {
+                    let end =
+                        offset.saturating_add(i64::try_from(byte_len.max(1)).unwrap_or(i64::MAX));
+                    state_intervals.push((offset, end, idx));
+                }
+                MemoryEffect::Exact(MemoryLocation {
+                    object: Storage::WriteEnvelope,
+                    offset,
+                    byte_len,
+                }) => {
+                    let end =
+                        offset.saturating_add(i64::try_from(byte_len.max(1)).unwrap_or(i64::MAX));
+                    env_intervals.push((offset, end, idx));
+                }
+                MemoryEffect::Exact(_)
+                | MemoryEffect::UnknownObject(_)
+                | MemoryEffect::UnknownAll => {
+                    pin_lane0[idx] = true;
+                }
+            }
+        }
+    }
+
+    let union_overlapping = |intervals: &mut Vec<(i64, i64, usize)>, uf: &mut UnionFind| {
+        intervals.sort_unstable_by_key(|&(start, end, _)| (start, end));
+        let mut active_end = i64::MIN;
+        let mut active_unit = 0usize;
+        for &(start, end, idx) in intervals.iter() {
+            if start < active_end {
+                uf.union(active_unit, idx);
+                if end > active_end {
+                    active_end = end;
+                    active_unit = idx;
+                }
+            } else {
+                active_end = end;
+                active_unit = idx;
+            }
+        }
+    };
+    union_overlapping(&mut state_intervals, &mut uf);
+    union_overlapping(&mut env_intervals, &mut uf);
+
+    let mut root_to_group = crate::HashMap::default();
+    let mut groups = Vec::with_capacity(units.len());
+    let mut group_lanes: Vec<Option<u32>> = Vec::new();
+    for (idx, &pinned) in pin_lane0.iter().enumerate() {
+        let root = uf.find(idx);
+        let group = *root_to_group.entry(root).or_insert_with(|| {
+            let id = group_lanes.len();
+            group_lanes.push(None);
+            id
+        });
+        if pinned {
+            group_lanes[group] = Some(0);
+        }
+        groups.push(group);
+    }
+
+    // Weight each unit by its post-optimization SIR instruction count, scaled
+    // by Online PGO activity counts when available so active cones balance
+    // across lanes instead of letting idle logic skew placement.
+    let max_weight = pgo_weights
+        .filter(|w| w.len() == units.len())
+        .and_then(|w| w.iter().copied().max())
+        .unwrap_or(0);
+    let costs: Vec<u64> = units
+        .iter()
+        .enumerate()
+        .map(|(idx, unit)| {
+            let base = unit
+                .blocks
+                .values()
+                .map(|b| b.instructions.len() as u64)
+                .sum::<u64>()
+                .max(1);
+            if max_weight > 0
+                && let Some(weights) = pgo_weights
+            {
+                let scale = 1u64.saturating_add(weights[idx].saturating_mul(16) / max_weight);
+                base.saturating_mul(scale)
+            } else {
+                base
+            }
+        })
+        .collect();
+
+    let schedule = list_schedule_lanes(
+        LaneAssignmentInput {
+            costs: &costs,
+            predecessors: &predecessors,
+            groups: &groups,
+            group_lanes: &group_lanes,
+        },
+        LaneAssignmentOptions {
+            lanes,
+            synchronization_cost: SIR_PARTITION_SYNC_COST,
+            locality_slack: SIR_PARTITION_LOCALITY_SLACK,
+        },
+    )
+    .map_err(ParallelPlanError::Lanes)?;
+
+    let used_initial: std::collections::BTreeSet<u32> =
+        schedule.item_lanes.iter().copied().collect();
+    if used_initial.len() <= 1 {
+        return Ok(None);
+    }
+
+    let mut lane_units: Vec<LaneUnit<RegionedAbsoluteAddr>> = schedule
+        .order
+        .into_iter()
+        .map(|idx| LaneUnit::new(schedule.item_lanes[idx], units[idx].clone()))
+        .collect();
+
+    let tasks = apply_repcut_replication(
+        &mut lane_units,
+        layout,
+        lanes,
+        codegen,
+        DEFAULT_REPCUT_BUDGET_PERCENT,
+    )?;
+    let used_lanes: std::collections::BTreeSet<u32> = tasks.iter().map(|t| t.lane).collect();
+    if used_lanes.len() <= 1 {
+        return Ok(None);
+    }
+    Ok(Some((lane_units, tasks)))
 }
 
 #[cfg(test)]
