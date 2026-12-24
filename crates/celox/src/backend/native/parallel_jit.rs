@@ -864,7 +864,7 @@ const PARALLEL_EVENT_TRAMPOLINES: [NativeSimFunc; MAX_PARALLEL_EVENT_TRAMPOLINES
 mod tests {
     use super::*;
     use crate::backend::native::NativeBackend;
-    use crate::{ParallelPartition, SchedulerMode, Simulation, Simulator};
+    use crate::{ParallelPartition, SchedulerMode, SettlePartition, Simulation, Simulator};
     use celox_runtime::backend::SimBackend;
 
     /// Independent multi-lane Veryl design with combinational + sequential work
@@ -1197,6 +1197,131 @@ endmodule"#;
             hot_backend.get_as::<u32>(out_sig),
             ref_backend.get_as::<u32>(out_sig),
             "Tier 3 parallel kernel output must match sequential bit-for-bit"
+        );
+    }
+
+    #[test]
+    fn phase3_activity_aware_settle_coexists_with_parallel_execution() {
+        let src = multi_bank_veryl(false);
+
+        let mut seq = Simulator::builder(&src, "Top")
+            .threads(1)
+            .settle_partition(SettlePartition::Estimated)
+            .build_native()
+            .unwrap();
+        let seq_clk = seq.event("clk");
+        let seq_rst = seq.signal("rst");
+        let seq_out = seq.signal("out_sum");
+
+        let mut both = Simulator::builder(&src, "Top")
+            .threads(4)
+            .parallel_partition(ParallelPartition::Always)
+            .settle_partition(SettlePartition::Always)
+            .build_native()
+            .unwrap();
+        let both_clk = both.event("clk");
+        let both_rst = both.signal("rst");
+        let both_out = both.signal("out_sum");
+
+        assert!(
+            both.program().runtime_schema.settle_partitions.is_some(),
+            "activity-aware settle partitions must coexist with threads(4)"
+        );
+
+        seq.modify(|io| io.set(seq_rst, 0u8)).unwrap();
+        both.modify(|io| io.set(both_rst, 0u8)).unwrap();
+        seq.tick(seq_clk).unwrap();
+        both.tick(both_clk).unwrap();
+        seq.modify(|io| io.set(seq_rst, 1u8)).unwrap();
+        both.modify(|io| io.set(both_rst, 1u8)).unwrap();
+
+        for cycle in 0..60 {
+            seq.tick(seq_clk).unwrap();
+            both.tick(both_clk).unwrap();
+            assert_eq!(
+                both.get_as::<u32>(both_out),
+                seq.get_as::<u32>(seq_out),
+                "mismatch at cycle {cycle}"
+            );
+        }
+        let mut seq_rem = 40u64;
+        while seq_rem > 0 {
+            let (d, r) = seq.tick_deferred_comb_many(seq_clk, seq_rem);
+            r.unwrap();
+            seq_rem -= d;
+        }
+        seq.eval_comb().unwrap();
+        let mut both_rem = 40u64;
+        while both_rem > 0 {
+            let (d, r) = both.tick_deferred_comb_many(both_clk, both_rem);
+            r.unwrap();
+            both_rem -= d;
+        }
+        both.eval_comb().unwrap();
+        assert_eq!(both.get_as::<u32>(both_out), seq.get_as::<u32>(seq_out));
+
+        // Also verify coexistence inside the compiled scheduler with SV edge waits!
+        let sv = r#"`timescale 1ns/1ns
+module Top;
+    logic clk = 0;
+    logic [31:0] r0 = 32'd1, r1 = 32'd2, r2 = 32'd3, r3 = 32'd4;
+    logic [31:0] c0, c1, c2, c3, out_sum;
+    int seen = 0;
+    assign c0 = ((r0 ^ 32'h1111_2222) + 32'd3) ^ (r0 >> 2);
+    assign c1 = ((r1 ^ 32'h3333_4444) + 32'd5) ^ (r1 >> 2);
+    assign c2 = ((r2 ^ 32'h5555_6666) + 32'd7) ^ (r2 >> 2);
+    assign c3 = ((r3 ^ 32'h7777_8888) + 32'd9) ^ (r3 >> 2);
+    assign out_sum = c0 ^ c1 ^ c2 ^ c3;
+    always @(posedge clk) begin
+        r0 <= c0 + 32'd1;
+        r1 <= c1 + 32'd2;
+        r2 <= c2 + 32'd3;
+        r3 <= c3 + 32'd4;
+    end
+    initial forever begin
+        @(out_sum);
+        seen = seen + 1;
+    end
+    initial begin
+        repeat (30) begin
+            #5 clk = 1;
+            #5 clk = 0;
+        end
+        $finish;
+    end
+endmodule"#;
+
+        let mut sv_seq = Simulation::from_sv_sources(
+            vec![(sv, std::path::Path::new("settle-par-sv.sv"))],
+            "Top",
+        )
+        .threads(1)
+        .settle_partition(SettlePartition::Estimated)
+        .scheduler_mode(SchedulerMode::Compiled)
+        .build_native()
+        .unwrap();
+        sv_seq.run_until(400).unwrap();
+
+        let mut sv_both = Simulation::from_sv_sources(
+            vec![(sv, std::path::Path::new("settle-par-sv.sv"))],
+            "Top",
+        )
+        .threads(4)
+        .parallel_partition(ParallelPartition::Always)
+        .settle_partition(SettlePartition::Always)
+        .scheduler_mode(SchedulerMode::Compiled)
+        .build_native()
+        .unwrap();
+        assert!(sv_both.program().runtime_schema.settle_partitions.is_some());
+        sv_both.run_until(400).unwrap();
+        assert_eq!(
+            sv_both.get(sv_both.signal("out_sum")),
+            sv_seq.get(sv_seq.signal("out_sum"))
+        );
+        assert_eq!(
+            sv_both.get(sv_both.signal("seen")),
+            sv_seq.get(sv_seq.signal("seen")),
+            "edge waits watching combinational signals must wake accurately under parallel+settle"
         );
     }
 }
