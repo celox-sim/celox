@@ -46,6 +46,11 @@ use super::{emit, jit_mem};
 mod comb_split;
 mod compile_program;
 mod compile_units;
+#[cfg(any(
+    feature = "x86_64-codegen",
+    all(target_arch = "x86_64", not(feature = "arm64-codegen"))
+))]
+mod four_state_fast_path;
 #[cfg(hotspot_jit)]
 mod hotspot;
 #[cfg(lazy_native_functions)]

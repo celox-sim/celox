@@ -468,6 +468,18 @@ impl AllocatedFunction {
         self
     }
 
+    pub(super) fn region_entry(&self) -> bool {
+        self.function.region_entry
+    }
+
+    pub(super) fn tick_loop(&self) -> bool {
+        self.tick_loop
+    }
+
+    pub(super) fn target_features(&self) -> crate::native::features::X86Features {
+        self.function.target_features
+    }
+
     /// The layout used for selection also owns the scratch reservation.
     /// Its bounds cannot be replaced between allocation and linking.
     pub fn emit_for_image(
