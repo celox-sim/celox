@@ -278,7 +278,7 @@ impl<'a> SimulatorBuilder<'a, crate::Simulation> {
         self.sources.is_empty()
             && self.has_sv_sources()
             && self.frontend_artifact.is_none()
-            && self.direct_execution(true)
+            && self.direct_execution_staged()
             && self.options.tier_promotion != crate::TierPromotion::Never
             && self.metadata.is_none()
             && self.clock_type.is_none()

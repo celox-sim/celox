@@ -260,6 +260,20 @@ pub struct SharedNativeCode {
     four_state_inits: Vec<(usize, usize)>,
     /// The extern functions the code calls.
     extern_functions: crate::dpi::ExternFunctionTable,
+    /// Extern function table slots whose offset equals `comb_offset`
+    /// (`NATIVE_KERNEL_CALL_TAG`), eligible for compiled-scheduler parallel
+    /// dispatch.
+    comb_dispatch_slots: Vec<usize>,
+    /// `(event_id, extern_slot)` pairs whose offset equals an event's
+    /// `func_offset`, eligible for compiled-scheduler parallel dispatch.
+    event_dispatch_slots: Vec<(usize, usize)>,
+    /// Byte offset of `scheduler.slots.dirty` in the state image, when a
+    /// compiled scheduler exists. Used to keep dirty tracking sound after
+    /// uninstrumented parallel FF kernels run alongside activity-aware settle.
+    scheduler_dirty_offset: Option<usize>,
+    /// Lazy Tier 3 parallel compilation inputs attached by tiered/promoted
+    /// builds so hot kernels parallelize asynchronously from Online PGO.
+    tier3_parallel: Option<Arc<super::parallel_jit::Tier3ParallelSource>>,
     /// The function units that compile at their first call, and the stubs
     /// their table slots reach until then.
     #[cfg(lazy_native_functions)]
@@ -325,19 +339,43 @@ impl SharedNativeCode {
         options: &SimulatorOptions,
         cancel: &CompileCancel,
     ) -> Result<(Self, crate::ir::RuntimeProgram), SimulatorError> {
+        let lazy_tier3 = options.optimize_options.parallel_lanes() > 1
+            && options.optimize_options.parallel_partition() != crate::ParallelPartition::Always;
+        let mut compile_options = options.clone();
+        if lazy_tier3 {
+            // Promote quickly on sequential native code and let Tier 3
+            // parallelize hot phases asynchronously via Online PGO.
+            compile_options.compile_lane_kernels = false;
+        }
+        let tier3_program = lazy_tier3.then(|| Arc::new(program.clone()));
+        let make_tier3 = |prog: Arc<LaidOutProgram>| {
+            Arc::new(super::parallel_jit::Tier3ParallelSource {
+                program: prog,
+                options: options.clone(),
+                max_lanes: options.optimize_options.parallel_lanes(),
+                trigger_min_ns: None,
+            })
+        };
         #[cfg(lazy_native_functions)]
-        if let Some(units) = function_options(&program, options)? {
-            let image = compile_program_without_functions(&program, options, Some(cancel))?;
+        if let Some(units) = function_options(&program, &compile_options)? {
+            let image =
+                compile_program_without_functions(&program, &compile_options, Some(cancel))?;
             let (functions, runtime) =
                 LazyFunctions::for_promotion(program, units, image.native_memory_size, cancel)?;
             // Safety: the image and its functions came from this program.
-            let code =
+            let mut code =
                 unsafe { Self::from_image_parts(image, &options.dpi, Some(Arc::new(functions)))? };
+            if let Some(prog) = tier3_program {
+                code.tier3_parallel = Some(make_tier3(prog));
+            }
             return Ok((code, runtime));
         }
-        let image = NativeBackend::compile_image_with_cancel(&program, options, cancel)?;
+        let image = NativeBackend::compile_image_with_cancel(&program, &compile_options, cancel)?;
         // Safety: the compiler in this process produced the image.
-        let code = unsafe { Self::from_image_with_dpi(image, &options.dpi)? };
+        let mut code = unsafe { Self::from_image_with_dpi(image, &options.dpi)? };
+        if let Some(prog) = tier3_program {
+            code.tier3_parallel = Some(make_tier3(prog));
+        }
         Ok((code, program.into_runtime()))
     }
 
@@ -617,6 +655,32 @@ impl SharedNativeCode {
                 clock_alias_funcs[id] = Some(native_function_at(&jit_image, entry.offset)?);
             }
         }
+        let extern_base = program_image.runtime_schema.extern_functions.len();
+        let mut comb_dispatch_slots = Vec::new();
+        let mut event_dispatch_slots = Vec::new();
+        for (kernel_index, &offset) in program_image
+            .runtime_schema
+            .native_kernel_offsets
+            .iter()
+            .enumerate()
+        {
+            let slot = extern_base + kernel_index;
+            if offset == program_image.comb_offset {
+                comb_dispatch_slots.push(slot);
+            } else if let Some(ev) = program_image
+                .id_to_event
+                .iter()
+                .find(|ev| ev.func_offset == offset)
+            {
+                event_dispatch_slots.push((ev.id, slot));
+            }
+        }
+        let scheduler_dirty_offset = program_image
+            .runtime_schema
+            .scheduler
+            .as_ref()
+            .and_then(|scheduler| program_image.layout.offsets.get(&scheduler.slots.dirty))
+            .copied();
         Ok(Self {
             comb_func,
             clock_alias_funcs,
@@ -635,9 +699,72 @@ impl SharedNativeCode {
             four_state_inits: program_image.four_state_inits.clone(),
             program_image,
             extern_functions,
+            comb_dispatch_slots,
+            event_dispatch_slots,
+            scheduler_dirty_offset,
+            tier3_parallel: None,
             #[cfg(lazy_native_functions)]
             lazy_functions,
         })
+    }
+
+    /// Synchronize activity-aware settle flags and (for event/fused kernels)
+    /// the compiled scheduler's dirty byte after an uninstrumented parallel
+    /// lane kernel executes against `state`.
+    pub(super) fn mark_parallel_state_dirty(&self, state: *mut u8, mark_scheduler_dirty: bool) {
+        if let Some(settle) = self.layout.settle.as_ref() {
+            // SAFETY: `state` points to the live state image described by `self.layout`.
+            unsafe { settle.mark_all_partitions_and_waits(state) };
+        }
+        if mark_scheduler_dirty && let Some(dirty_offset) = self.scheduler_dirty_offset {
+            // SAFETY: `dirty_offset` is a 1-byte scheduler flag slot inside `state`.
+            unsafe { *state.add(dirty_offset) = 1 };
+        }
+    }
+
+    /// Attach a lazy Tier 3 parallel compilation source to this compiled image.
+    pub(crate) fn with_tier3_parallel(
+        mut self,
+        source: Arc<super::parallel_jit::Tier3ParallelSource>,
+    ) -> Self {
+        self.tier3_parallel = Some(source);
+        self
+    }
+
+    pub(super) fn comb_func(&self) -> NativeSimFunc {
+        self.comb_func
+    }
+
+    pub(super) fn event_by_id(&self, id: usize) -> Option<NativeEventRef> {
+        self.id_to_event.get(id).copied()
+    }
+
+    pub(super) fn event_count(&self) -> usize {
+        self.id_to_event.len()
+    }
+
+    pub(super) fn lane_kernels(&self) -> Option<&super::lanes::NativeLaneKernels> {
+        self.lane_kernels.as_ref()
+    }
+
+    pub(super) fn kernel_selection(&self) -> celox_runtime::parallel::KernelSelection {
+        self.options.kernel_selection
+    }
+
+    pub(super) fn extern_functions(&self) -> &crate::dpi::ExternFunctionTable {
+        &self.extern_functions
+    }
+
+    pub(super) fn comb_dispatch_slots(&self) -> &[usize] {
+        &self.comb_dispatch_slots
+    }
+
+    pub(super) fn event_dispatch_slots(&self) -> &[(usize, usize)] {
+        &self.event_dispatch_slots
+    }
+
+    pub(super) fn tier3_parallel(&self) -> Option<&Arc<super::parallel_jit::Tier3ParallelSource>> {
+        self.tier3_parallel.as_ref()
     }
 
     /// The function units that compile at their first call.
@@ -716,10 +843,9 @@ pub struct NativeBackend {
     /// Whether generated calls go through [`Self::call_func_slow`]: timing
     /// is on, or settles are cross-checked.
     slow_calls: bool,
-    /// Worker threads for lane-partitioned kernels, started on first use.
-    lane_pool: Option<celox_runtime::parallel::LanePool>,
-    /// Per-kernel choice between partitioned and sequential code.
-    lane_selectors: Box<super::super::lanes::LaneSelectors>,
+    /// Per-instance parallel worker pool, selectors, Tier 3 lazy parallel JIT,
+    /// and compiled-scheduler dispatch trampolines. Boxed for address stability.
+    parallel_dispatch: Box<super::parallel_jit::ParallelDispatchState>,
 }
 
 impl NativeBackend {
@@ -940,13 +1066,40 @@ impl NativeBackend {
         laid_out: &Arc<LaidOutProgram>,
         options: &SimulatorOptions,
     ) -> Result<Self, SimulatorError> {
+        let lazy_tier3 = options.compile_lane_kernels
+            && options.optimize_options.parallel_lanes() > 1
+            && options.optimize_options.parallel_partition() != crate::ParallelPartition::Always
+            && !tracing::enabled!(target: "celox::parallel", tracing::Level::TRACE);
+        let mut compile_options = options.clone();
+        if lazy_tier3 {
+            // Compile sequential native code quickly without paying upfront
+            // parallel compilation across cold/unvisited phases; Tier 3
+            // compiles only hot heavy kernels asynchronously via Online PGO.
+            compile_options.compile_lane_kernels = false;
+        }
+        let make_tier3 = || {
+            Arc::new(super::parallel_jit::Tier3ParallelSource {
+                program: Arc::clone(laid_out),
+                options: options.clone(),
+                max_lanes: options.optimize_options.parallel_lanes(),
+                trigger_min_ns: None,
+            })
+        };
         #[cfg(lazy_native_functions)]
         if !laid_out.sir.functions.is_empty() {
-            return Ok(Self::from_shared(Arc::new(
-                SharedNativeCode::with_lazy_functions(laid_out, options)?,
-            )));
+            let mut shared = SharedNativeCode::with_lazy_functions(laid_out, &compile_options)?;
+            if lazy_tier3 {
+                shared = shared.with_tier3_parallel(make_tier3());
+            }
+            return Ok(Self::from_shared(Arc::new(shared)));
         }
-        Self::new(laid_out, options)
+        let image = Self::compile_image(laid_out, &compile_options)?;
+        // Safety: `image` was produced in-process by the Celox compiler above.
+        let mut shared = unsafe { SharedNativeCode::from_image_with_dpi(image, &options.dpi)? };
+        if lazy_tier3 {
+            shared = shared.with_tier3_parallel(make_tier3());
+        }
+        Ok(Self::from_shared(Arc::new(shared)))
     }
 
     #[cfg(any(
@@ -967,8 +1120,26 @@ impl NativeBackend {
     /// Create a new backend instance from shared compiled code.
     /// Each instance gets its own simulation state memory.
     pub fn from_shared(shared: Arc<SharedNativeCode>) -> Self {
-        let mem_size_words = shared.native_memory_size.div_ceil(8);
-        let mut memory = MemoryImage::zeroed(mem_size_words + 1); // +1 for safety
+        let mut mem_size_words = shared.native_memory_size.div_ceil(8) + 1;
+        // When Tier 3 lazy parallel JIT may compile per-lane spill arenas later,
+        // pre-size the state image so dynamic lane kernels activate immediately
+        // without reallocating or moving the live memory image.
+        let reserve_words = if let Some(tier3) = &shared.tier3_parallel {
+            let lanes = tier3.max_lanes as usize;
+            let extra = (mem_size_words.max(1024) / 4)
+                .saturating_mul(lanes)
+                .max(lanes.saturating_mul(4096));
+            if shared.layout.embedded_scratch().is_none() {
+                mem_size_words = mem_size_words.saturating_add(extra);
+            }
+            mem_size_words.saturating_add(extra)
+        } else {
+            mem_size_words
+        };
+        let mut memory = MemoryImage::zeroed(mem_size_words);
+        if reserve_words > mem_size_words {
+            memory.reserve_total(reserve_words);
+        }
         let runtime_event_buffer = Arc::new(RuntimeEventBuffer::new(
             shared.layout.runtime_event_buffer_size,
         ));
@@ -994,6 +1165,13 @@ impl NativeBackend {
         }
 
         let slow_calls = shared.layout.settle_check();
+        let avail_bytes = memory.len_words() * 8;
+        let cap_bytes = memory.capacity_words() * 8;
+        let parallel_dispatch = Box::new(super::parallel_jit::ParallelDispatchState::new(
+            Arc::clone(&shared),
+            avail_bytes,
+            cap_bytes,
+        ));
         let mut backend = Self {
             compiled: shared,
             memory,
@@ -1002,8 +1180,7 @@ impl NativeBackend {
             heap: Default::default(),
             execution_timing: None,
             slow_calls,
-            lane_pool: None,
-            lane_selectors: Default::default(),
+            parallel_dispatch,
         };
         backend.install_event_buffers();
         let compiled = Arc::clone(&backend.compiled);
@@ -1019,7 +1196,7 @@ impl NativeBackend {
     /// is the one referenced by the state header so its pointer stays valid.
     pub(crate) fn adopt_shared_with_state(
         shared: Arc<SharedNativeCode>,
-        memory: MemoryImage,
+        mut memory: MemoryImage,
         runtime_event_buffer: Arc<RuntimeEventBuffer>,
         mut comb_capture_enabled: Vec<u8>,
         heap: Box<celox_heap::Heap>,
@@ -1033,7 +1210,21 @@ impl NativeBackend {
                 .next_multiple_of(8),
             0,
         );
+        // When Tier 3 lazy parallel JIT is enabled, expand within the existing
+        // reserved capacity so trampolines can activate compiled lane kernels
+        // without needing a host resize.
+        if shared.tier3_parallel.is_some() && memory.capacity_words() > memory.len_words() {
+            let cap = memory.capacity_words();
+            memory.resize_zeroed_within_capacity(cap);
+        }
         let slow_calls = shared.layout.settle_check();
+        let avail_bytes = memory.len_words() * 8;
+        let cap_bytes = memory.capacity_words() * 8;
+        let parallel_dispatch = Box::new(super::parallel_jit::ParallelDispatchState::new(
+            Arc::clone(&shared),
+            avail_bytes,
+            cap_bytes,
+        ));
         let mut backend = Self {
             compiled: shared,
             memory,
@@ -1042,8 +1233,7 @@ impl NativeBackend {
             heap,
             execution_timing: None,
             slow_calls,
-            lane_pool: None,
-            lane_selectors: Default::default(),
+            parallel_dispatch,
         };
         // The state names the previous tier's extern function table; point it
         // at the one this code owns.
@@ -1233,12 +1423,52 @@ impl NativeBackend {
         if self.memory.len_words() < mem_size_words {
             self.memory.resize_zeroed_within_capacity(mem_size_words);
         }
-        self.compiled = shared;
+        if shared.tier3_parallel.is_some() && self.memory.capacity_words() > self.memory.len_words()
+        {
+            let cap = self.memory.capacity_words();
+            self.memory.resize_zeroed_within_capacity(cap);
+        }
+        self.compiled = Arc::clone(&shared);
+        self.parallel_dispatch.update_code(
+            shared,
+            self.memory.len_words() * 8,
+            self.memory.capacity_words() * 8,
+        );
         // The helper and image-local kernel table belongs to this code image.
         // Replacement may release the previous table, so rebind before any
         // generated function can execute against the transferred live state.
         self.install_extern_functions();
         self.slow_calls = self.execution_timing.is_some() || self.compiled.layout.settle_check();
+    }
+
+    /// Diagnostics for Tier 3 lazy parallel JIT and compiled-scheduler
+    /// parallel dispatches on this backend instance.
+    pub fn tier3_parallel_stats(&self) -> super::parallel_jit::Tier3ParallelStats {
+        self.parallel_dispatch.stats
+    }
+
+    /// Wait for any in-flight Tier 3 parallel compilation and install it (test helper).
+    #[cfg(test)]
+    pub(crate) fn wait_for_tier3_parallel_for_test(&mut self) {
+        self.parallel_dispatch.wait_for_tier3_for_test();
+        self.sync_tier3_memory();
+    }
+
+    /// Poll completed Tier 3 kernels and expand `memory` within reserved
+    /// capacity if any finished kernel needs additional per-lane arena space.
+    fn sync_tier3_memory(&mut self) {
+        if let Some(required) = self.parallel_dispatch.pending_required_state_bytes() {
+            let words = required.div_ceil(8) + 1;
+            if words <= self.memory.capacity_words() {
+                if self.memory.len_words() < words {
+                    self.memory.resize_zeroed_within_capacity(words);
+                }
+                self.parallel_dispatch.note_memory_grown(
+                    self.memory.len_words() * 8,
+                    self.memory.capacity_words() * 8,
+                );
+            }
+        }
     }
 
     /// Stop timing and return the accumulated generated-code interval.
@@ -1272,9 +1502,13 @@ impl NativeBackend {
     }
 
     fn install_extern_functions(&mut self) {
+        let ptr = self
+            .parallel_dispatch
+            .install_private_table()
+            .unwrap_or_else(|| self.compiled.extern_functions.as_ptr());
         self.memory.write_header_word(
             celox_state_layout::STATE_HEADER_EXTERN_FUNCTIONS_ADDR_OFFSET,
-            self.compiled.extern_functions.as_ptr() as u64,
+            ptr as u64,
         );
     }
 
@@ -1350,60 +1584,129 @@ impl NativeBackend {
         &mut self,
         lanes: u32,
         kernel: &super::lanes::NativeLaneKernel,
+        mark_scheduler_dirty: bool,
     ) -> Result<(), SimulatorErrorCode> {
-        if self.lane_pool.is_none() {
+        let start = self.execution_timing.is_some().then(Instant::now);
+        let state = self.memory.as_mut_slice().as_mut_ptr() as *mut u8;
+        let code = self
+            .parallel_dispatch
+            .run_lane_kernel_raw(state, lanes, kernel);
+        self.compiled
+            .mark_parallel_state_dirty(state, mark_scheduler_dirty);
+        if let (Some(start), Some(timing)) = (start, self.execution_timing.as_mut()) {
+            timing.elapsed = timing.elapsed.saturating_add(start.elapsed());
+            timing.calls = timing.calls.saturating_add(1);
+        }
+        native_status(code).map_err(|error| self.compiled.lazy_error(error))
+    }
+
+    /// Execute up to `count` consecutive cycles of a lane-partitioned kernel
+    /// inside a single persistent worker batch, stopping early on any runtime
+    /// event or task failure.
+    fn run_lane_kernel_many(
+        &mut self,
+        lanes: u32,
+        kernel: &super::lanes::NativeLaneKernel,
+        count: u64,
+    ) -> (u64, Result<(), SimulatorErrorCode>) {
+        if count == 0 {
+            return (0, Ok(()));
+        }
+        if self
+            .parallel_dispatch
+            .lane_pool
+            .as_ref()
+            .is_none_or(|pool| pool.lanes() < lanes)
+        {
             match celox_runtime::parallel::LanePool::new(lanes) {
-                Ok(pool) => self.lane_pool = Some(pool),
+                Ok(pool) => self.parallel_dispatch.lane_pool = Some(pool),
                 Err(error) => {
                     tracing::warn!("lane workers unavailable, running sequentially: {error}");
                 }
             }
         }
         let start = self.execution_timing.is_some().then(Instant::now);
+        let start_seq = self
+            .runtime_event_buffer
+            .load_atomic_u64(0, Ordering::Acquire);
+        let event_buf = &*self.runtime_event_buffer;
+        let state = self.memory.as_mut_slice().as_mut_ptr() as *mut u8;
         let runner = super::lanes::NativeTaskRunner {
-            memory: self.memory.as_mut_slice().as_mut_ptr() as *mut u8,
+            memory: state,
             functions: &kernel.functions,
         };
-        let result = match &mut self.lane_pool {
-            Some(pool) => pool.run(&kernel.schedule, &runner),
-            None => kernel.schedule.run_sequential(&runner),
+        let (completed, result) = match &mut self.parallel_dispatch.lane_pool {
+            Some(pool) => pool.run_many(&kernel.schedule, &runner, count, |_| {
+                event_buf.load_atomic_u64(0, Ordering::Acquire) == start_seq
+            }),
+            None => {
+                let mut completed = 0;
+                let mut err = None;
+                while completed < count {
+                    if let Err(failure) = kernel.schedule.run_sequential(&runner) {
+                        err = Some(failure);
+                        break;
+                    }
+                    completed += 1;
+                    if event_buf.load_atomic_u64(0, Ordering::Acquire) != start_seq {
+                        break;
+                    }
+                }
+                (completed, err.map_or(Ok(()), Err))
+            }
         };
+        if completed > 0 || result.is_err() {
+            self.compiled.mark_parallel_state_dirty(state, true);
+        }
         if let (Some(start), Some(timing)) = (start, self.execution_timing.as_mut()) {
             timing.elapsed = timing.elapsed.saturating_add(start.elapsed());
             timing.calls = timing.calls.saturating_add(1);
         }
-        result.map_err(|failure| {
-            self.compiled.lazy_error(
-                native_status(failure.code)
-                    .err()
-                    .unwrap_or(SimulatorErrorCode::InternalError),
-            )
-        })
+        (
+            completed,
+            result.map_err(|failure| {
+                self.compiled.lazy_error(
+                    native_status(failure.code)
+                        .err()
+                        .unwrap_or(SimulatorErrorCode::InternalError),
+                )
+            }),
+        )
     }
 
     fn lane_comb_kernel(&self) -> bool {
-        self.compiled
-            .lane_kernels
-            .as_ref()
-            .is_some_and(|kernels| kernels.comb.is_some())
+        self.parallel_dispatch.dynamic_comb.is_some()
+            || self
+                .compiled
+                .lane_kernels
+                .as_ref()
+                .is_some_and(|kernels| kernels.comb.is_some())
     }
 
     fn lane_fused_kernel(&self, event: NativeEventRef) -> bool {
-        self.compiled.lane_kernels.as_ref().is_some_and(|kernels| {
-            kernels
-                .fused
-                .get(event.id)
-                .is_some_and(|kernel| kernel.is_some())
-        })
+        self.parallel_dispatch
+            .dynamic_fused
+            .get(event.id)
+            .is_some_and(Option::is_some)
+            || self.compiled.lane_kernels.as_ref().is_some_and(|kernels| {
+                kernels
+                    .fused
+                    .get(event.id)
+                    .is_some_and(|kernel| kernel.is_some())
+            })
     }
 
     fn lane_event_kernel(&self, event: NativeEventRef) -> bool {
-        self.compiled.lane_kernels.as_ref().is_some_and(|kernels| {
-            kernels
-                .events
-                .get(event.id)
-                .is_some_and(|kernel| kernel.is_some())
-        })
+        self.parallel_dispatch
+            .dynamic_events
+            .get(event.id)
+            .is_some_and(Option::is_some)
+            || self.compiled.lane_kernels.as_ref().is_some_and(|kernels| {
+                kernels
+                    .events
+                    .get(event.id)
+                    .is_some_and(|kernel| kernel.is_some())
+            })
     }
 
     fn call_func(memory: &mut [u64], func: NativeSimFunc) -> Result<(), SimulatorErrorCode> {

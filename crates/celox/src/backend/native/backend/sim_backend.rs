@@ -6,6 +6,7 @@ impl super::super::super::SimBackend for NativeBackend {
     type Event = NativeEventRef;
 
     fn finish_background_work(&mut self) {
+        self.parallel_dispatch.stop_tier3_worker();
         #[cfg(lazy_native_functions)]
         if let Some(functions) = self.compiled.lazy_functions() {
             functions.finish();
@@ -13,24 +14,45 @@ impl super::super::super::SimBackend for NativeBackend {
     }
 
     fn eval_comb(&mut self) -> Result<(), SimulatorErrorCode> {
-        if self.lane_comb_kernel() {
+        self.sync_tier3_memory();
+        if self.lane_comb_kernel() && !self.compiled.layout.settle_check() {
             let compiled = Arc::clone(&self.compiled);
+            let selection = compiled.options.kernel_selection;
+            if let Some(dynamic) = self.parallel_dispatch.dynamic_comb.clone() {
+                return super::super::super::lanes::run_selected(
+                    self,
+                    |backend| &mut backend.parallel_dispatch.lane_selectors,
+                    super::super::super::lanes::LaneKernelSlot::Comb,
+                    selection,
+                    |backend| backend.run_lane_kernel(dynamic.lanes, &dynamic.kernel, false),
+                    |backend| backend.call_func_timed(compiled.comb_func),
+                );
+            }
             let kernels = compiled
                 .lane_kernels
                 .as_ref()
                 .expect("checked lane kernels");
             let kernel = kernels.comb.as_ref().expect("checked comb lane kernel");
-            let selection = compiled.options.kernel_selection;
             return super::super::super::lanes::run_selected(
                 self,
-                |backend| &mut *backend.lane_selectors,
+                |backend| &mut backend.parallel_dispatch.lane_selectors,
                 super::super::super::lanes::LaneKernelSlot::Comb,
                 selection,
-                |backend| backend.run_lane_kernel(kernels.lanes, kernel),
+                |backend| backend.run_lane_kernel(kernels.lanes, kernel, false),
                 |backend| backend.call_func_timed(compiled.comb_func),
             );
         }
         let func = self.compiled.comb_func;
+        if self.parallel_dispatch.has_tier3_source() && !self.compiled.layout.settle_check() {
+            let state_ptr = self.memory.as_mut_slice().as_mut_ptr() as *mut u8;
+            let code = self.parallel_dispatch.observe_sequential(
+                super::super::super::lanes::LaneKernelSlot::Comb,
+                super::super::super::lanes::LaneKernelKind::Comb,
+                state_ptr,
+                || unsafe { func(state_ptr) },
+            );
+            return native_status(code).map_err(|error| self.compiled.lazy_error(error));
+        }
         self.call_func_timed(func)
     }
 
@@ -43,8 +65,26 @@ impl super::super::super::SimBackend for NativeBackend {
     }
 
     fn eval_apply_ff_at(&mut self, event: NativeEventRef) -> Result<(), SimulatorErrorCode> {
+        self.sync_tier3_memory();
         if self.lane_event_kernel(event) {
             let compiled = Arc::clone(&self.compiled);
+            let selection = compiled.options.kernel_selection;
+            if let Some(dynamic) = self
+                .parallel_dispatch
+                .dynamic_events
+                .get(event.id)
+                .and_then(Option::as_ref)
+                .cloned()
+            {
+                return super::super::super::lanes::run_selected(
+                    self,
+                    |backend| &mut backend.parallel_dispatch.lane_selectors,
+                    super::super::super::lanes::LaneKernelSlot::Event(event.id),
+                    selection,
+                    |backend| backend.run_lane_kernel(dynamic.lanes, &dynamic.kernel, true),
+                    |backend| backend.call_func_timed(event.func),
+                );
+            }
             let kernels = compiled
                 .lane_kernels
                 .as_ref()
@@ -52,28 +92,57 @@ impl super::super::super::SimBackend for NativeBackend {
             let kernel = kernels.events[event.id]
                 .as_ref()
                 .expect("checked event lane kernel");
-            let selection = compiled.options.kernel_selection;
             return super::super::super::lanes::run_selected(
                 self,
-                |backend| &mut *backend.lane_selectors,
+                |backend| &mut backend.parallel_dispatch.lane_selectors,
                 super::super::super::lanes::LaneKernelSlot::Event(event.id),
                 selection,
-                |backend| backend.run_lane_kernel(kernels.lanes, kernel),
+                |backend| backend.run_lane_kernel(kernels.lanes, kernel, true),
                 |backend| backend.call_func_timed(event.func),
             );
+        }
+        if self.parallel_dispatch.has_tier3_source() {
+            let state_ptr = self.memory.as_mut_slice().as_mut_ptr() as *mut u8;
+            let code = self.parallel_dispatch.observe_sequential(
+                super::super::super::lanes::LaneKernelSlot::Event(event.id),
+                super::super::super::lanes::LaneKernelKind::Event(event.addr),
+                state_ptr,
+                || unsafe { (event.func)(state_ptr) },
+            );
+            return native_status(code).map_err(|error| self.compiled.lazy_error(error));
         }
         self.call_func_timed(event.func)
     }
 
     fn eval_comb_apply_ff_at(&mut self, event: NativeEventRef) -> Result<(), SimulatorErrorCode> {
-        let Some(comb_apply_func) = event.comb_apply_func else {
-            self.eval_comb()?;
-            return self.eval_apply_ff_at(event);
-        };
-        // Partitioned phases compete with the fused sequential function,
-        // which shares state between its combinational and FF parts.
-        if self.lane_fused_kernel(event) {
+        self.sync_tier3_memory();
+        // Partitioned fused comb+FF runs as a single cross-phase kernel,
+        // competing with the sequential fused (or sequential comb+FF) path.
+        if self.lane_fused_kernel(event) && !self.compiled.layout.settle_check() {
             let compiled = Arc::clone(&self.compiled);
+            let selection = compiled.options.kernel_selection;
+            if let Some(dynamic) = self
+                .parallel_dispatch
+                .dynamic_fused
+                .get(event.id)
+                .and_then(Option::as_ref)
+                .cloned()
+            {
+                return super::super::super::lanes::run_selected(
+                    self,
+                    |backend| &mut backend.parallel_dispatch.lane_selectors,
+                    super::super::super::lanes::LaneKernelSlot::Fused(event.id),
+                    selection,
+                    |backend| backend.run_lane_kernel(dynamic.lanes, &dynamic.kernel, true),
+                    |backend| match event.comb_apply_func {
+                        Some(comb_apply_func) => backend.call_func_timed(comb_apply_func),
+                        None => {
+                            backend.call_func_timed(compiled.comb_func)?;
+                            backend.call_func_timed(event.func)
+                        }
+                    },
+                );
+            }
             let kernels = compiled
                 .lane_kernels
                 .as_ref()
@@ -81,21 +150,51 @@ impl super::super::super::SimBackend for NativeBackend {
             let kernel = kernels.fused[event.id]
                 .as_ref()
                 .expect("checked fused lane kernel");
-            let selection = compiled.options.kernel_selection;
             return super::super::super::lanes::run_selected(
                 self,
-                |backend| &mut *backend.lane_selectors,
+                |backend| &mut backend.parallel_dispatch.lane_selectors,
                 super::super::super::lanes::LaneKernelSlot::Fused(event.id),
                 selection,
-                |backend| backend.run_lane_kernel(kernels.lanes, kernel),
-                |backend| backend.call_func_timed(comb_apply_func),
+                |backend| backend.run_lane_kernel(kernels.lanes, kernel, true),
+                |backend| match event.comb_apply_func {
+                    Some(comb_apply_func) => backend.call_func_timed(comb_apply_func),
+                    None => {
+                        backend.call_func_timed(compiled.comb_func)?;
+                        backend.call_func_timed(event.func)
+                    }
+                },
             );
         }
+        if self.parallel_dispatch.has_tier3_source() && !self.compiled.layout.settle_check() {
+            let compiled = Arc::clone(&self.compiled);
+            let state_ptr = self.memory.as_mut_slice().as_mut_ptr() as *mut u8;
+            let code = self.parallel_dispatch.observe_sequential(
+                super::super::super::lanes::LaneKernelSlot::Fused(event.id),
+                super::super::super::lanes::LaneKernelKind::Fused(event.addr),
+                state_ptr,
+                || match event.comb_apply_func {
+                    Some(comb_apply_func) => unsafe { comb_apply_func(state_ptr) },
+                    None => {
+                        let c = unsafe { (compiled.comb_func)(state_ptr) };
+                        if c != 0 {
+                            c
+                        } else {
+                            unsafe { (event.func)(state_ptr) }
+                        }
+                    }
+                },
+            );
+            return native_status(code).map_err(|error| self.compiled.lazy_error(error));
+        }
+        let Some(comb_apply_func) = event.comb_apply_func else {
+            self.eval_comb()?;
+            return self.eval_apply_ff_at(event);
+        };
         if self.lane_comb_kernel() || self.lane_event_kernel(event) {
             let selection = self.compiled.options.kernel_selection;
             return super::super::super::lanes::run_selected(
                 self,
-                |backend| &mut *backend.lane_selectors,
+                |backend| &mut backend.parallel_dispatch.lane_selectors,
                 super::super::super::lanes::LaneKernelSlot::Fused(event.id),
                 selection,
                 |backend| {
@@ -113,42 +212,95 @@ impl super::super::super::SimBackend for NativeBackend {
         event: NativeEventRef,
         count: u64,
     ) -> (u64, Result<(), SimulatorErrorCode>) {
-        let fused_sequential = self
-            .lane_selectors
-            .decided(super::super::super::lanes::LaneKernelSlot::Fused(event.id))
-            == Some(celox_runtime::parallel::KernelChoice::Sequential);
-        let comb_apply_func = match event.comb_apply_func {
-            Some(func)
-                if !(self.lane_comb_kernel() || self.lane_event_kernel(event))
-                    || fused_sequential =>
+        if count == 0 {
+            return (0, Ok(()));
+        }
+        self.sync_tier3_memory();
+        let has_parallel = self.lane_fused_kernel(event)
+            || self.lane_comb_kernel()
+            || self.lane_event_kernel(event);
+        if has_parallel && !self.compiled.layout.settle_check() {
+            let slot = super::super::super::lanes::LaneKernelSlot::Fused(event.id);
+            let selection = self.compiled.options.kernel_selection;
+            match self
+                .parallel_dispatch
+                .lane_selectors
+                .batch_choice(slot, selection)
             {
-                func
-            }
-            _ => {
-                if count == 0 {
-                    return (0, Ok(()));
+                Some((celox_runtime::parallel::KernelChoice::Parallel, budget))
+                    if self.lane_fused_kernel(event) =>
+                {
+                    let batch = count.min(budget);
+                    let (executed, result) = if let Some(dynamic) = self
+                        .parallel_dispatch
+                        .dynamic_fused
+                        .get(event.id)
+                        .and_then(Option::as_ref)
+                        .cloned()
+                    {
+                        self.run_lane_kernel_many(dynamic.lanes, &dynamic.kernel, batch)
+                    } else {
+                        let compiled = Arc::clone(&self.compiled);
+                        let kernels = compiled
+                            .lane_kernels
+                            .as_ref()
+                            .expect("checked lane kernels");
+                        let kernel = kernels.fused[event.id]
+                            .as_ref()
+                            .expect("checked fused lane kernel");
+                        self.run_lane_kernel_many(kernels.lanes, kernel, batch)
+                    };
+                    self.parallel_dispatch
+                        .lane_selectors
+                        .advance(slot, executed);
+                    return (executed, result);
                 }
-                return (1, self.eval_comb_apply_ff_at(event));
+                Some((celox_runtime::parallel::KernelChoice::Sequential, budget)) => {
+                    if let Some(comb_apply_func) = event.comb_apply_func {
+                        let batch = count.min(budget);
+                        let (executed, result) = if self.compiled.options.native_tick_loop {
+                            self.call_func_many_timed(comb_apply_func, batch)
+                        } else {
+                            (1, self.call_func_timed(comb_apply_func))
+                        };
+                        self.parallel_dispatch
+                            .lane_selectors
+                            .advance(slot, executed);
+                        return (executed, result);
+                    }
+                    return (1, self.eval_comb_apply_ff_at(event));
+                }
+                _ => return (1, self.eval_comb_apply_ff_at(event)),
             }
+        }
+        // While Tier 3 lazy parallel JIT is warming up or sampling this fused
+        // event, run one tick so Online PGO observes per-cycle duration. Once
+        // classified Cold/Compiling/Declined, run full native tick-loop batches.
+        if self.parallel_dispatch.has_tier3_source() && !self.compiled.layout.settle_check() {
+            let slot = super::super::super::lanes::LaneKernelSlot::Fused(event.id);
+            match self.parallel_dispatch.tier3_sequential_batch_budget(slot) {
+                None => return (1, self.eval_comb_apply_ff_at(event)),
+                Some(budget) => {
+                    if let Some(comb_apply_func) = event.comb_apply_func {
+                        let batch = count.min(budget);
+                        let (executed, result) = if self.compiled.options.native_tick_loop {
+                            self.call_func_many_timed(comb_apply_func, batch)
+                        } else {
+                            (1, self.call_func_timed(comb_apply_func))
+                        };
+                        self.parallel_dispatch.advance_tier3_cold(slot, executed);
+                        return (executed, result);
+                    }
+                    return (1, self.eval_comb_apply_ff_at(event));
+                }
+            }
+        }
+        let Some(comb_apply_func) = event.comb_apply_func else {
+            return (1, self.eval_comb_apply_ff_at(event));
         };
         if self.compiled.options.native_tick_loop {
-            let (executed, result) = self.call_func_many_timed(comb_apply_func, count);
-            if fused_sequential {
-                self.lane_selectors.advance(
-                    super::super::super::lanes::LaneKernelSlot::Fused(event.id),
-                    executed,
-                );
-            }
-            (executed, result)
-        } else if count == 0 {
-            (0, Ok(()))
+            self.call_func_many_timed(comb_apply_func, count)
         } else {
-            if fused_sequential {
-                self.lane_selectors.advance(
-                    super::super::super::lanes::LaneKernelSlot::Fused(event.id),
-                    1,
-                );
-            }
             (1, self.call_func_timed(comb_apply_func))
         }
     }
@@ -166,6 +318,7 @@ impl super::super::super::SimBackend for NativeBackend {
     }
 
     fn run_process(&mut self, index: usize) -> Result<(), SimulatorErrorCode> {
+        self.sync_tier3_memory();
         let func = *self
             .compiled
             .process_funcs
@@ -175,6 +328,7 @@ impl super::super::super::SimBackend for NativeBackend {
     }
 
     fn prepare_process(&mut self, index: usize) -> Option<celox_runtime::backend::PreparedProcess> {
+        self.sync_tier3_memory();
         self.compiled.process_funcs.get(index)?;
         Some(celox_runtime::backend::PreparedProcess::new(
             self.compiled.clone(),
