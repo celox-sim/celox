@@ -47,4 +47,4 @@ Ryzen 7 9800X3D 上で、二値モードの各 4 試行の中央値を示しま�
 最初のグラフは起動から、次のグラフは最初のクロックをそろえた比較です。
 完走時間は進捗を記録しない別の試行で測りました。
 
-[後半の速度、メモリ使用量、四値での xezim との比較を見る](./benchmarks/clock-progress.md)
+[後半の速度、メモリ使用量、四値での xezim との比較を見る](./benchmarks/clock-progress.md) · [並列実行ベンチマークを見る](./benchmarks/parallel.md)

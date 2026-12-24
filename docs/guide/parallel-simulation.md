@@ -19,8 +19,37 @@ let mut sim = Simulator::builder(code, "Top")
 const sim = await Simulator.create(module, { threads: 4 });
 ```
 
+On the command line:
+
+```sh
+celox run --threads 4 ...
+```
+
 `threads` counts the calling thread: `threads(4)` starts three worker threads.
 The default, `1`, compiles only the sequential kernels.
+
+## Integration with Tiered JIT and Compiled Scheduler
+
+Parallel execution works seamlessly with Celox's default Tiered JIT (`--jit auto`)
+as well as full AOT compilation (`--jit off`):
+
+- **Fast Direct JIT startup**: With `--jit auto --threads N`, Celox starts
+  immediately using fast sequential Direct JIT kernels rather than blocking on
+  upfront parallel partitioning and code generation.
+- **Online-PGO lazy parallel compilation (Tier 3)**: While the simulation runs,
+  Celox profiles per-event call counts and execution times. Cold events and
+  short phases that would not benefit from multi-threading skip parallel
+  compilation completely; hot, heavy phases are partitioned at the SIR level
+  with an effective lane count scaled to their measured cycle duration and
+  hot-swapped into the running simulation.
+- **Multi-cycle batching and Compiled Scheduler**: Repeated clock loops such as
+  `clk.next(N)` and compiled testbench schedulers dispatch parallel kernels
+  directly through native trampolines and `LanePool::run_many`, amortizing
+  worker wake-up and barrier overhead across batches of cycles.
+
+See [Parallel Execution Benchmarks](../benchmarks/parallel.md) for measured
+speedups and startup/wall-time comparisons against Verilator across synthetic
+workloads and RISC-V SoCs.
 
 ## When it helps
 
@@ -57,8 +86,14 @@ result. Each measurement costs a few dozen calls of the slower version.
 |---|---|
 | Combinational settle (`eval_comb`) | Yes |
 | Sequential update of one clock or reset event | Yes |
+| Multi-cycle clock batches (`clk.next(N)` / Compiled Scheduler) | Yes (batched via `LanePool::run_many`) |
 | Simultaneous or cascaded clock domains | Sequential |
-| Native fused comb + FF tick loop | Replaced by the partitioned phases when they are faster |
+| Native fused comb + FF tick loop | Replaced by partitioned phases when faster |
+
+Activity-aware settle (`dirty_groups`), net inlining, and FF graph lowering
+remain active in parallel mode. When no phase benefits from partitioning (for
+example, tightly coupled single-core SoCs), Celox drops the empty parallel
+layout and keeps the unmodified single-threaded state layout and fast paths.
 
 Runtime events such as `$display` and assertions, and stores that can
 trigger clock events, stay ordered exactly as in sequential simulation.
