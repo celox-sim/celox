@@ -110,6 +110,7 @@ export function workspacePackages(metadata, root) {
     tests: pkg.targets
       .filter((target) => target.kind.includes("test"))
       .map((target) => target.name),
+    hasDoctest: pkg.targets.some((target) => target.doctest),
   }));
 }
 
@@ -350,6 +351,9 @@ export function rustTestScope(files, packages) {
       features: features([name], selected.has("celox-test-suite")),
     });
   }
+  const doctestLibraries = [...libraries]
+    .filter((name) => byName.get(name)?.hasDoctest !== false)
+    .sort();
   return {
     full: false,
     packages: [...selected].sort(),
@@ -365,8 +369,8 @@ export function rustTestScope(files, packages) {
     // with specific test binaries from whole-package consumers; otherwise one
     // additional package silently makes Cargo compile all integration tests.
     builds,
-    libraries: [...libraries].sort(),
-    libraryFeatures: features(libraries),
+    libraries: doctestLibraries,
+    libraryFeatures: features(doctestLibraries),
   };
 }
 

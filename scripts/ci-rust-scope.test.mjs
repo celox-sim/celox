@@ -374,3 +374,16 @@ test("local-only reference tests do not request a disabled Cargo target in CI", 
     assert.ok(!mixed.features.includes("celox/veryl-reference"));
   }
 });
+
+test("packages without doctest targets are omitted from documentation test libraries", () => {
+  const packages = readWorkspace(root);
+  for (const path of [
+    "crates/celox-bench/src/bin/celox-rica.rs",
+    "crates/celox-bench-sv/src/main.rs",
+    "crates/celox-wasm/src/lib.rs",
+  ]) {
+    const scope = rustTestScope([path], packages);
+    assert.deepEqual(scope.libraries, [], path);
+    assert.deepEqual(scope.libraryFeatures, [], path);
+  }
+});
