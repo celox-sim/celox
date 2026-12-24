@@ -94,9 +94,24 @@ fn settle_callee_slots(
     observe: &[ExecutionUnit<RegionedAbsoluteAddr>],
     callees: &[ExecutionUnit<RegionedAbsoluteAddr>],
     split: bool,
+    allow_merged: bool,
 ) -> Vec<Option<usize>> {
     let mut slots = vec![None; callees.len()];
-    if callees.is_empty() || observe.is_empty() || (!split && observe.len() != 1) {
+    if callees.is_empty() || observe.is_empty() {
+        return slots;
+    }
+    if !split && observe.len() != 1 {
+        if !allow_merged {
+            return slots;
+        }
+        let refs: Vec<_> = observe.iter().collect();
+        let (merged, _) = celox_sir::merge_sir_eu_refs(&refs);
+        let stripped = crate::settle::without_shadow_commits(&merged);
+        for (i, callee) in callees.iter().enumerate() {
+            if *callee == merged || *callee == *stripped {
+                slots[i] = Some(0);
+            }
+        }
         return slots;
     }
     let shape = |unit: &ExecutionUnit<RegionedAbsoluteAddr>| {
@@ -134,6 +149,85 @@ fn settle_callee_slots(
         });
     }
     slots
+}
+
+/// Match scheduler callees that represent a parallel-capable event's
+/// `Transition` (`eval_apply_ff`) directly to that event's compiled FF task,
+/// so the compiled scheduler calls it via `NATIVE_KERNEL_CALL_TAG` and the
+/// native backend can dispatch it through its parallel lane pool.
+fn event_callee_slots(
+    sir: &LaidOutProgram,
+    task_bindings: &NativeTaskBindings,
+    settle_callees: &[Option<usize>],
+) -> (Vec<Option<usize>>, Vec<usize>) {
+    let callees = &sir.scheduler_callees;
+    let mut slots = vec![None; callees.len()];
+    let mut task_ids: Vec<usize> = Vec::new();
+    let Some(parallel) = &sir.sir.parallel else {
+        return (slots, task_ids);
+    };
+    if callees.is_empty() || parallel.events.is_empty() {
+        return (slots, task_ids);
+    }
+    let mut called_by_callee = vec![false; callees.len()];
+    for (i, unit) in callees.iter().enumerate() {
+        if settle_callees[i].is_some() {
+            continue;
+        }
+        for target in scheduler_callees_called(unit, crate::scheduler::CALLEE_PLACEHOLDER) {
+            if let Some(flag) = called_by_callee.get_mut(target) {
+                *flag = true;
+            }
+        }
+    }
+    let mut events: Vec<_> = parallel.events.keys().copied().collect();
+    events.sort_unstable();
+    for event in events {
+        let Some(&task_id) = task_bindings.get(&("eval_apply_ff", event)) else {
+            continue;
+        };
+        let Some(units) = sir
+            .sir
+            .updates
+            .at(&event, celox_sir::UpdateEntry::Transition)
+        else {
+            continue;
+        };
+        if units.is_empty() {
+            continue;
+        }
+        let merged_holder;
+        let expected: &ExecutionUnit<RegionedAbsoluteAddr> = if units.len() == 1 {
+            &units[0]
+        } else {
+            let refs: Vec<_> = units.iter().collect();
+            merged_holder = celox_sir::merge_sir_eu_refs(&refs).0;
+            &merged_holder
+        };
+        let mut stripped = None;
+        for (i, callee) in callees.iter().enumerate() {
+            if settle_callees[i].is_some() || slots[i].is_some() || called_by_callee[i] {
+                continue;
+            }
+            if callee == expected
+                || callee
+                    == stripped
+                        .get_or_insert_with(|| crate::settle::without_shadow_commits(expected))
+                        .as_ref()
+            {
+                let slot_index = match task_ids.iter().position(|&id| id == task_id) {
+                    Some(index) => index,
+                    None => {
+                        let index = task_ids.len();
+                        task_ids.push(task_id);
+                        index
+                    }
+                };
+                slots[i] = Some(slot_index);
+            }
+        }
+    }
+    (slots, task_ids)
 }
 
 pub(super) fn compile_program_with_outlining_threshold(
@@ -195,68 +289,22 @@ pub(super) fn compile_program_with_outlining_threshold(
     // settle calls the settle's own code instead: the whole settle, or its
     // chunk when the settle compiles in chunks.
     let callee_base = extern_count + sir.sir.functions.len();
-    let settle_callees =
-        settle_callee_slots(&sir.sir.updates.observe, &sir.scheduler_callees, split_comb);
+    let settle_callees = settle_callee_slots(
+        &sir.sir.updates.observe,
+        &sir.scheduler_callees,
+        split_comb,
+        sir.sir.parallel.is_some(),
+    );
     let settle_called = settle_callees.iter().any(Option::is_some);
-    let kernel_slots = callee_base
-        + settle_callees
-            .iter()
-            .filter(|settle| settle.is_none())
-            .count();
-    let mut next_compiled = callee_base;
-    let callee_calls: Vec<u32> = settle_callees
+    let (event_callees, event_callee_tasks) =
+        event_callee_slots(sir, &task_bindings, &settle_callees);
+    let event_called = !event_callee_tasks.is_empty();
+    let shared_callees: Vec<bool> = settle_callees
         .iter()
-        .map(|settle| match settle {
-            Some(offset) => kernel_call(kernel_slots + offset, *offset != 0),
-            None => {
-                next_compiled += 1;
-                kernel_call(next_compiled - 1, true)
-            }
-        })
-        .collect::<Result<_, _>>()?;
-    let callee_jits = compile_scheduler_callees(
-        sir,
-        &settle_callees,
-        &callee_calls,
-        layout,
-        options,
-        capture_trace,
-        cancel,
-    )?;
-    let callee_names = scheduler_callee_names(sir, &settle_callees);
-    // The compiled scheduler calls them, and so does a testbench unit that
-    // inlines it. Their calls are bound in the copy that compiling a unit
-    // makes (see `prepare_merged_sir`).
-    let bound_callers: HashSet<usize> = if callee_calls.is_empty() {
-        HashSet::default()
-    } else {
-        sir.sir
-            .processes
-            .iter()
-            .enumerate()
-            .filter(|(_, unit)| calls_scheduler_callees(unit))
-            .map(|(index, _)| index)
-            .collect()
-    };
-    let callee_sizes: Vec<usize> = callee_jits.iter().map(|code| code.arena_end).collect();
-    let task_sizes = compile_tasks
-        .iter()
-        .map(|task| size(&task.units))
-        .collect::<Vec<_>>();
-    let max_task_blocks = task_sizes.iter().map(|size| size.0).max().unwrap_or(0);
-    let max_task_instructions = task_sizes.iter().map(|size| size.1).max().unwrap_or(0);
-    let max_instructions = comb_size.1.max(max_task_instructions);
-    let large = |size: (usize, usize)| size.0 >= 65_536 || size.1 >= 131_072;
-    let release_pages = || {
-        // Measure usable capacity after returning unused large-compiler pages.
-        // Small single-worker builds must not trim unrelated process heaps.
-        #[cfg(all(target_os = "linux", target_env = "gnu"))]
-        if large(comb_size) || large((max_task_blocks, max_task_instructions)) {
-            unsafe {
-                libc::malloc_trim(0);
-            }
-        }
-    };
+        .zip(&event_callees)
+        .map(|(settle, event)| settle.is_some() || event.is_some())
+        .collect();
+    let kernel_slots = callee_base + shared_callees.iter().filter(|&&shared| !shared).count();
     // Outlining amortizes the dominant circuit across all derived edges.
     // Keep small circuits inline, where cross-boundary optimization is cheap.
     let comb_instructions = sir
@@ -311,6 +359,63 @@ pub(super) fn compile_program_with_outlining_threshold(
             })
         })
         .collect::<Vec<_>>();
+    let event_callee_slot_base = next_split_slot;
+    let mut next_compiled = callee_base;
+    let callee_calls: Vec<u32> = settle_callees
+        .iter()
+        .zip(&event_callees)
+        .map(|(settle, event)| match (settle, event) {
+            (Some(offset), _) => kernel_call(kernel_slots + offset, *offset != 0),
+            (None, Some(index)) => kernel_call(event_callee_slot_base + index, false),
+            (None, None) => {
+                next_compiled += 1;
+                kernel_call(next_compiled - 1, true)
+            }
+        })
+        .collect::<Result<_, _>>()?;
+    let callee_jits = compile_scheduler_callees(
+        sir,
+        &shared_callees,
+        &callee_calls,
+        layout,
+        options,
+        capture_trace,
+        cancel,
+    )?;
+    let callee_names = scheduler_callee_names(sir, &shared_callees);
+    // The compiled scheduler calls them, and so does a testbench unit that
+    // inlines it. Their calls are bound in the copy that compiling a unit
+    // makes (see `prepare_merged_sir`).
+    let bound_callers: HashSet<usize> = if callee_calls.is_empty() {
+        HashSet::default()
+    } else {
+        sir.sir
+            .processes
+            .iter()
+            .enumerate()
+            .filter(|(_, unit)| calls_scheduler_callees(unit))
+            .map(|(index, _)| index)
+            .collect()
+    };
+    let callee_sizes: Vec<usize> = callee_jits.iter().map(|code| code.arena_end).collect();
+    let task_sizes = compile_tasks
+        .iter()
+        .map(|task| size(&task.units))
+        .collect::<Vec<_>>();
+    let max_task_blocks = task_sizes.iter().map(|size| size.0).max().unwrap_or(0);
+    let max_task_instructions = task_sizes.iter().map(|size| size.1).max().unwrap_or(0);
+    let max_instructions = comb_size.1.max(max_task_instructions);
+    let large = |size: (usize, usize)| size.0 >= 65_536 || size.1 >= 131_072;
+    let release_pages = || {
+        // Measure usable capacity after returning unused large-compiler pages.
+        // Small single-worker builds must not trim unrelated process heaps.
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        if large(comb_size) || large((max_task_blocks, max_task_instructions)) {
+            unsafe {
+                libc::malloc_trim(0);
+            }
+        }
+    };
     let split_chunks = SplitChunks::default();
     let derived_model = (!sir.deferred_derived_edges.is_empty()).then(|| {
         celox_design::schedule::ScheduleModel::derive(&sir.design, &sir.runtime().runtime_schema)
@@ -324,7 +429,7 @@ pub(super) fn compile_program_with_outlining_threshold(
     process_order.sort_by_key(|&index| std::cmp::Reverse(process_sizes[index]));
     // Without an outlined comb the process units depend on no other compiled
     // code: they join the first parallel phase instead of waiting for it.
-    let pool_processes = !outline_comb && !settle_called;
+    let pool_processes = !outline_comb && !settle_called && !event_called;
     let compile_process = |index: usize, process_options: &crate::backend::X86BackendOptions| {
         let unit = &sir.sir.processes[index];
         if cancelled(cancel) {
@@ -507,6 +612,10 @@ pub(super) fn compile_program_with_outlining_threshold(
     // Return completed codegen's allocator pages before budgeting the process
     // workers. Small designs leave unrelated process heaps alone.
     release_pages();
+    let event_callee_arenas: Vec<usize> = event_callee_tasks
+        .iter()
+        .filter_map(|task_id| compiled_ff_codes.get(task_id).map(|code| code.arena_end))
+        .collect();
     let process_jits = match pooled_process_jits {
         Some(jits) => jits,
         None => compile_remaining_processes(
@@ -514,6 +623,7 @@ pub(super) fn compile_program_with_outlining_threshold(
             outline_comb || settle_called,
             &comb_jit,
             &comb_chunk_jits,
+            &event_callee_arenas,
             max_process_blocks,
             max_process_instructions,
             &process_sizes,
@@ -527,7 +637,20 @@ pub(super) fn compile_program_with_outlining_threshold(
         .into_values()
         .flatten()
         .collect::<Vec<_>>();
-    let lane_kernels = super::super::lanes::compile_lane_kernels(sir, options, cancel)?;
+    // When a compiled scheduler calls kernel slots directly, lane 0 can execute
+    // while the scheduler's own spills are live on the stack; keep every lane's
+    // spill arena strictly above all compiled process arenas.
+    let scheduler_arena_floor = (!bound_callers.is_empty())
+        .then(|| {
+            process_jits
+                .iter()
+                .map(|code| code.arena_end)
+                .max()
+                .unwrap_or(0)
+        })
+        .filter(|&end| end > 0);
+    let lane_kernels =
+        super::super::lanes::compile_lane_kernels(sir, options, cancel, scheduler_arena_floor)?;
     let clock_alias_jits = compile_clock_aliases(sir, layout, options, cancel, &force_bindings)?;
     assemble_program_image(
         sir,
@@ -545,6 +668,7 @@ pub(super) fn compile_program_with_outlining_threshold(
         callee_names,
         comb_chunk_jits,
         split_chunk_jits,
+        event_callee_tasks,
         comb_unit_jits,
         process_jits,
         clock_alias_jits,
@@ -581,11 +705,11 @@ fn name_scheduler_blocks(symbols: &mut [NativeCodeSymbol], roles: &[(usize, usiz
 /// The names of the native functions of the scheduler's callees that are
 /// not the settle, in their order: their index and what the scheduler runs
 /// in them ([`LaidOutProgram::scheduler_callee_roles`]).
-fn scheduler_callee_names(sir: &LaidOutProgram, settle_callees: &[Option<usize>]) -> Vec<String> {
-    settle_callees
+fn scheduler_callee_names(sir: &LaidOutProgram, shared_callees: &[bool]) -> Vec<String> {
+    shared_callees
         .iter()
         .enumerate()
-        .filter(|(_, settle)| settle.is_none())
+        .filter(|(_, shared)| !**shared)
         .enumerate()
         .map(
             |(index, (callee, _))| match sir.scheduler_callee_roles.get(callee) {
@@ -604,7 +728,7 @@ fn scheduler_callee_names(sir: &LaidOutProgram, settle_callees: &[Option<usize>]
 /// compiles after the callees.
 fn compile_scheduler_callees(
     sir: &LaidOutProgram,
-    settle_callees: &[Option<usize>],
+    shared_callees: &[bool],
     calls: &[u32],
     layout: &MemoryLayout,
     options: &SimulatorOptions,
@@ -612,7 +736,7 @@ fn compile_scheduler_callees(
     cancel: Option<&CompileCancel>,
 ) -> Result<Vec<CompiledNativeFunction>, SimulatorError> {
     let compiled: Vec<usize> = (0..sir.scheduler_callees.len())
-        .filter(|&callee| settle_callees[callee].is_none())
+        .filter(|&callee| !shared_callees[callee])
         .collect();
     if compiled.is_empty() {
         return Ok(Vec::new());
@@ -1378,11 +1502,13 @@ fn compile_force_comb_units(
 
 /// Compile the process units the first pool did not: with an outlined
 /// `eval_comb` they call it, so they wait for `comb_jit`.
+#[allow(clippy::too_many_arguments)]
 fn compile_remaining_processes(
     options: &SimulatorOptions,
     outline_comb: bool,
     comb_jit: &CompiledNativeFunction,
     comb_chunk_jits: &[CompiledNativeFunction],
+    event_callee_arenas: &[usize],
     max_process_blocks: usize,
     max_process_instructions: usize,
     process_sizes: &[(usize, usize)],
@@ -1403,6 +1529,9 @@ fn compile_remaining_processes(
             std::iter::once(comb_jit.arena_end)
                 .chain(comb_chunk_jits.iter().map(|code| code.arena_end)),
         );
+    }
+    if !event_callee_arenas.is_empty() {
+        process_options = process_options.with_native_callees(event_callee_arenas.iter().copied());
     }
     let process_workers = super::super::compile_resources::workers(
         options.optimize_options.compile_threads(),
@@ -1470,6 +1599,7 @@ fn assemble_program_image(
     callee_names: Vec<String>,
     comb_chunk_jits: Vec<CompiledNativeFunction>,
     split_chunk_jits: Vec<CompiledNativeFunction>,
+    event_callee_tasks: Vec<usize>,
     comb_unit_jits: Vec<CompiledNativeFunction>,
     process_jits: Vec<CompiledNativeFunction>,
     clock_alias_jits: Vec<(String, CompiledNativeFunction)>,
@@ -1661,6 +1791,9 @@ fn assemble_program_image(
             &compiled_ff_codes[&task_id],
         )?;
         task_offsets.insert(task_id, offset);
+    }
+    for task_id in event_callee_tasks {
+        native_kernel_offsets.push(task_offsets[&task_id]);
     }
     for (name, compiled) in &clock_alias_jits {
         append_native_code(
@@ -1986,16 +2119,19 @@ mod settle_callee_tests {
             unit(1, 2, true),
         ];
         assert_eq!(
-            settle_callee_slots(&observe, &callees, true),
+            settle_callee_slots(&observe, &callees, true, false),
             [Some(2), Some(1), Some(1), None, None]
         );
         assert_eq!(
-            settle_callee_slots(&observe[..1], &callees, false),
+            settle_callee_slots(&observe[..1], &callees, false, false),
             [None, Some(0), Some(0), None, None]
         );
-        assert_eq!(settle_callee_slots(&observe, &callees, false), [None; 5]);
-        assert_eq!(settle_callee_slots(&[], &callees, true), [None; 5]);
-        assert!(settle_callee_slots(&observe, &[], true).is_empty());
+        assert_eq!(
+            settle_callee_slots(&observe, &callees, false, false),
+            [None; 5]
+        );
+        assert_eq!(settle_callee_slots(&[], &callees, true, false), [None; 5]);
+        assert!(settle_callee_slots(&observe, &[], true, false).is_empty());
     }
 }
 

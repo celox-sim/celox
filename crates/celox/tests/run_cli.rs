@@ -1430,7 +1430,7 @@ fn jit_strategy_defaults_and_overrides_reach_both_frontends() {
             (vec!["--jit", "auto"], "direct"),
             (vec!["--jit", "direct"], "direct"),
             (vec!["--jit", "whole-image"], "whole-image"),
-            (vec!["--threads", "2"], "whole-image"),
+            (vec!["--threads", "2"], "direct"),
             (vec!["--backend", "native"], "none"),
             (vec!["--backend", "interpreter"], "none"),
         ] {

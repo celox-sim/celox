@@ -576,9 +576,10 @@ impl JitBackend {
         let id_to_event: Vec<EventRef> = id_to_addr.iter().map(|addr| event_map[addr]).collect();
 
         let lane_kernels = {
-            let (lanes, planned) = super::lanes::plan_lane_kernels(
+            let (lanes, planned) = super::lanes::plan_lane_kernels_with_policy(
                 laid_out,
                 celox_sir_opt::parallel::CodegenFootprint::Cranelift,
+                options.optimize_options.parallel_partition(),
             )?;
             if planned.is_empty() {
                 None
@@ -854,14 +855,19 @@ impl JitBackend {
                 }
             }
         }
+        let state = self.memory.as_mut_ptr() as *mut u8;
         let runner = JitTaskRunner {
-            memory: self.memory.as_mut_ptr() as *mut u8,
+            memory: state,
             functions: &kernel.functions,
         };
         let result = match &mut self.lane_pool {
             Some(pool) => pool.run(&kernel.schedule, &runner),
             None => kernel.schedule.run_sequential(&runner),
         };
+        if let Some(settle) = self.shared.layout.settle.as_ref() {
+            // SAFETY: `state` points to the live state image described by `self.shared.layout`.
+            unsafe { settle.mark_all_partitions_and_waits(state) };
+        }
         result.map_err(|failure| match failure.code {
             code if code > 0 || celox_runtime::comb_fatal_site(code).is_some() => {
                 SimulatorErrorCode::DetectedTrueLoopCode(code)
@@ -888,7 +894,7 @@ impl JitBackend {
 
     /// Execute combinational logic
     pub fn eval_comb(&mut self) -> Result<(), SimulatorErrorCode> {
-        if self.has_lane_comb_kernel() {
+        if self.has_lane_comb_kernel() && !self.shared.layout.settle_check() {
             let shared = Arc::clone(&self.shared);
             let kernels = shared.lane_kernels.as_ref().expect("checked lane kernels");
             let kernel = kernels.comb.as_ref().expect("checked comb lane kernel");
@@ -1256,17 +1262,13 @@ impl JitBackend {
     /// Settle combinational logic and evaluate one event, letting partitioned
     /// phases compete with the fused sequential function.
     pub fn eval_comb_apply_ff_at(&mut self, event: EventRef) -> Result<(), SimulatorErrorCode> {
-        let Some(comb_apply_func) = event.comb_apply_func else {
-            self.eval_comb()?;
-            return self.eval_apply_ff_at(event);
-        };
         let fused = self.shared.lane_kernels.as_ref().is_some_and(|kernels| {
             kernels
                 .fused
                 .get(event.id)
                 .is_some_and(|kernel| kernel.is_some())
         });
-        if fused {
+        if fused && !self.shared.layout.settle_check() {
             let shared = Arc::clone(&self.shared);
             let kernels = shared.lane_kernels.as_ref().expect("checked lane kernels");
             let kernel = kernels.fused[event.id]
@@ -1278,9 +1280,19 @@ impl JitBackend {
                 super::lanes::LaneKernelSlot::Fused(event.id),
                 super::lanes::kernel_selection(&shared.options),
                 |backend| backend.run_lane_kernel(kernels.lanes, kernel),
-                |backend| backend.run_sim_func(comb_apply_func),
+                |backend| match event.comb_apply_func {
+                    Some(comb_apply_func) => backend.run_sim_func(comb_apply_func),
+                    None => {
+                        backend.run_sim_func(shared.comb_func)?;
+                        backend.run_sim_func(event.func)
+                    }
+                },
             );
         }
+        let Some(comb_apply_func) = event.comb_apply_func else {
+            self.eval_comb()?;
+            return self.eval_apply_ff_at(event);
+        };
         if self.has_lane_comb_kernel() || self.has_lane_event_kernel(&event) {
             let selection = super::lanes::kernel_selection(&self.shared.options);
             return super::lanes::run_selected(
