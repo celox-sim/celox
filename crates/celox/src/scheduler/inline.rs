@@ -75,6 +75,52 @@ impl Generator<'_> {
                     .map(|&index| (index, schedule.publication_offset))
             })
         else {
+            // When parallel lane kernels exist for this event and callees are
+            // outlined, emit a single outlined callee matching the event's
+            // Transition units so the native backend can dispatch it through
+            // its parallel lane table without recompiling the scheduler.
+            if std::ptr::eq(units, event.eval_apply.as_ref())
+                && self.outlined.is_some()
+                && self.incremental.is_none()
+                && self.partitioned_glue.is_none()
+                && self
+                    .program
+                    .sir
+                    .parallel
+                    .as_ref()
+                    .is_some_and(|p| p.events.contains_key(&event.signal))
+                && !units.iter().any(|u| self.unit_finishes(u))
+                && (self.event_batch.is_none()
+                    || !units.iter().any(|u| {
+                        instructions(u).any(|i| {
+                            matches!(
+                                i,
+                                SIRInstruction::RuntimeEvent { .. }
+                                    | SIRInstruction::CombCaptureEvent { .. }
+                            )
+                        })
+                    }))
+            {
+                if units.len() == 1 {
+                    self.inline_writer_with_exit(&units[0], None);
+                } else if !units.is_empty() {
+                    let refs: Vec<_> = units.iter().collect();
+                    let (merged, _) = celox_sir::merge_sir_eu_refs(&refs);
+                    let merged = crate::settle::without_shadow_commits(&merged);
+                    self.call_outlined(&merged);
+                    let functions = &self.program.runtime.runtime_schema.extern_functions;
+                    if units.iter().any(|u| {
+                        instructions(u).any(|inst| {
+                            makes_opaque_calls(inst, functions)
+                                || written_storage(inst)
+                                    .any(|target| self.settle_reads(target.absolute_addr()))
+                        })
+                    }) {
+                        self.mark_dirty();
+                    }
+                }
+                return;
+            }
             self.inline_writers(units, finish_exit);
             return;
         };
@@ -351,6 +397,28 @@ impl Generator<'_> {
         }
         let size = instructions(unit).take(OUTLINE_INSTRUCTIONS + 1).count();
         let inlined = self.inlined_instructions;
+        let force_parallel_outline = self.outlined.is_some()
+            && self.program.sir.parallel.as_ref().is_some_and(|parallel| {
+                (!parallel.observe.is_empty()
+                    && self.program.sir.updates.observe.len() == 1
+                    && (*unit == self.program.sir.updates.observe[0]
+                        || *unit
+                            == *crate::settle::without_shadow_commits(
+                                &self.program.sir.updates.observe[0],
+                            )))
+                    || parallel.events.keys().any(|event| {
+                        self.program
+                            .sir
+                            .updates
+                            .at(event, celox_sir::UpdateEntry::Transition)
+                            .is_some_and(|units| {
+                                units.len() == 1
+                                    && (*unit == units[0]
+                                        || *unit
+                                            == *crate::settle::without_shadow_commits(&units[0]))
+                            })
+                    })
+            });
         let outline = match self.outlined.as_deref_mut() {
             Some(outlines) => {
                 // Native allocation grows faster than the function: past a
@@ -360,7 +428,8 @@ impl Generator<'_> {
                         .inline_budget
                         .is_some_and(|budget| inlined + size > budget);
                 outlines.budgeted |= budgeted && size <= OUTLINE_INSTRUCTIONS;
-                (size > OUTLINE_INSTRUCTIONS || budgeted).then_some(outlines)
+                (force_parallel_outline || size > OUTLINE_INSTRUCTIONS || budgeted)
+                    .then_some(outlines)
             }
             None => None,
         };

@@ -272,6 +272,32 @@ impl Generator<'_> {
                 }
                 self.b.seal_block(SIRTerminator::Jump(done, Vec::new()));
                 self.b.switch_to_block(done);
+            } else if units.len() > 1
+                && self.outlined.is_some()
+                && !self.settle_can_finish
+                && self.observers.is_none()
+                && std::ptr::eq(units, self.program.sir.updates.observe.as_slice())
+                && self
+                    .program
+                    .sir
+                    .parallel
+                    .as_ref()
+                    .is_some_and(|p| !p.observe.is_empty())
+                && (self.event_batch.is_none()
+                    || !units.iter().any(|u| {
+                        instructions(u).any(|i| {
+                            matches!(
+                                i,
+                                SIRInstruction::RuntimeEvent { .. }
+                                    | SIRInstruction::CombCaptureEvent { .. }
+                            )
+                        })
+                    }))
+            {
+                let refs: Vec<_> = units.iter().collect();
+                let (merged, _) = celox_sir::merge_sir_eu_refs(&refs);
+                let merged = crate::settle::without_shadow_commits(&merged);
+                self.call_outlined(&merged);
             } else {
                 for unit in units {
                     self.inline_with_exit(unit, None);
@@ -281,6 +307,32 @@ impl Generator<'_> {
             self.store(self.slots.dirty, SCHEDULER_FLAG_WIDTH, clean);
             self.b.seal_block(SIRTerminator::Jump(settled, Vec::new()));
             self.b.switch_to_block(settled);
+        } else if units.len() > 1
+            && self.outlined.is_some()
+            && !self.settle_can_finish
+            && self.observers.is_none()
+            && std::ptr::eq(units, self.program.sir.updates.observe.as_slice())
+            && self
+                .program
+                .sir
+                .parallel
+                .as_ref()
+                .is_some_and(|p| !p.observe.is_empty())
+            && (self.event_batch.is_none()
+                || !units.iter().any(|u| {
+                    instructions(u).any(|i| {
+                        matches!(
+                            i,
+                            SIRInstruction::RuntimeEvent { .. }
+                                | SIRInstruction::CombCaptureEvent { .. }
+                        )
+                    })
+                }))
+        {
+            let refs: Vec<_> = units.iter().collect();
+            let (merged, _) = celox_sir::merge_sir_eu_refs(&refs);
+            let merged = crate::settle::without_shadow_commits(&merged);
+            self.call_outlined(&merged);
         } else {
             for unit in units {
                 self.inline_with_exit(unit, None);

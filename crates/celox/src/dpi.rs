@@ -402,9 +402,85 @@ impl ExternFunctionTable {
         .addresses;
     }
 
+    /// Clone into an independent atomic table so one simulator instance can
+    /// bind a private parallel dispatch context and patch its own kernel slots
+    /// without affecting other instances sharing the same compiled code.
+    #[cfg(any(
+        target_arch = "x86_64",
+        feature = "arm64-codegen",
+        target_arch = "aarch64"
+    ))]
+    #[expect(
+        clippy::disallowed_types,
+        reason = "cross-thread: extern function table slots are updated atomically while JIT code or lazy compilation threads read them"
+    )]
+    pub(crate) fn clone_private(&self) -> Self {
+        Self {
+            addresses: self
+                .addresses
+                .iter()
+                .map(|address| AtomicUsize::new(address.load(Ordering::Acquire)))
+                .collect(),
+            #[cfg(feature = "host-runtime")]
+            _adapters: self._adapters.clone(),
+            #[cfg(feature = "host-runtime")]
+            _instance: self._instance.clone(),
+        }
+    }
+
+    /// Store a per-instance parallel dispatch context pointer in internal slot
+    /// `-3` (immediately before `heap_helper`), read by parallel trampolines.
+    #[cfg(any(
+        target_arch = "x86_64",
+        feature = "arm64-codegen",
+        target_arch = "aarch64"
+    ))]
+    pub(crate) fn set_parallel_context(&self, ptr: usize) {
+        self.addresses[0].store(ptr, Ordering::Release);
+    }
+
+    /// Update a user/kernel table slot atomically.
+    #[cfg(any(
+        target_arch = "x86_64",
+        feature = "arm64-codegen",
+        target_arch = "aarch64"
+    ))]
+    pub(crate) fn set_slot(&self, slot: usize, address: usize) {
+        if let Some(entry) = self.addresses.get(slot + INTERNAL_HELPERS) {
+            entry.store(address, Ordering::Release);
+        }
+    }
+
+    /// Read the per-instance parallel dispatch context pointer installed in
+    /// the state header's extern function table (`table[-3]`).
+    ///
+    /// # Safety
+    ///
+    /// `state` must point to a live simulation state image whose header holds
+    /// an [`ExternFunctionTable::as_ptr`].
+    #[cfg(any(
+        target_arch = "x86_64",
+        feature = "arm64-codegen",
+        target_arch = "aarch64"
+    ))]
+    #[expect(
+        clippy::disallowed_types,
+        reason = "cross-thread: reads atomic extern function table slot -3 shared with generated code"
+    )]
+    pub(crate) unsafe fn parallel_context_from_state(state: *mut u8) -> usize {
+        // SAFETY: forwarded from caller; table[-3] is `addresses[0]`.
+        unsafe {
+            let table = state
+                .add(celox_state_layout::STATE_HEADER_EXTERN_FUNCTIONS_ADDR_OFFSET)
+                .cast::<*const AtomicUsize>()
+                .read_unaligned();
+            (*table.sub(INTERNAL_HELPERS)).load(Ordering::Acquire)
+        }
+    }
+
     /// The user table's address, which the state header holds. The internal
-    /// floating-point helper occupies the immediately preceding slot, and the
-    /// heap helper the one before it.
+    /// floating-point helper occupies slot `-1`, the heap helper slot `-2`,
+    /// and the per-instance parallel dispatch context slot `-3`.
     pub(crate) fn as_ptr(&self) -> *const usize {
         self.addresses
             .as_ptr()
@@ -427,12 +503,14 @@ impl ExternFunctionTable {
 }
 
 /// The number of internal helpers in front of the user extern function table.
-const INTERNAL_HELPERS: usize = 2;
+const INTERNAL_HELPERS: usize = 3;
 
-/// The internal helpers, in table order: the heap helper, then the
-/// floating-point helper.
+/// The internal helpers, in table order: the per-instance parallel dispatch
+/// context slot (`-3`), the heap helper (`-2`), and the floating-point helper
+/// (`-1`).
 fn internal_helpers() -> Vec<usize> {
     vec![
+        0,
         heap_helper as *const () as usize,
         celox_sir::float::evaluate as *const () as usize,
     ]
