@@ -142,6 +142,31 @@ impl SettleLayout {
                 1
         };
     }
+
+    /// Mark every partition flag and every edge-wait flag dirty without
+    /// setting the permanent `untracked` byte.
+    ///
+    /// Called after an uninstrumented parallel kernel modifies state so a
+    /// subsequent activity-aware sequential settle recomputes safely and then
+    /// resumes skipping idle partitions.
+    ///
+    /// # Safety
+    /// `memory` must point to the writable state image this layout describes.
+    pub unsafe fn mark_all_partitions_and_waits(&self, memory: *mut u8) {
+        // SAFETY: partition flags and wait flags lie inside the state image
+        // (caller contract). The untracked byte sits at `flags_offset + partitions`
+        // and is deliberately preserved.
+        unsafe {
+            if self.partitions > 0 {
+                std::ptr::write_bytes(memory.add(self.flags_offset), 1, self.partitions);
+            }
+            if self.wait_flags > 0 {
+                let wait_start =
+                    self.flags_offset + celox_design::settle_wait_flag(self.partitions, 0);
+                std::ptr::write_bytes(memory.add(wait_start), 1, self.wait_flags);
+            }
+        }
+    }
 }
 
 /// What a partitioned settle did, counted since the simulation started
@@ -192,5 +217,30 @@ mod tests {
         assert_eq!(object.readers_of(4, 7), [3, 7]);
         assert_eq!(object.readers_of(15, 20), [1, 3, 4, 7]);
         assert_eq!(object.readers_of(24, 31), [3, 7]);
+    }
+
+    #[test]
+    fn mark_all_partitions_and_waits_preserves_untracked_and_profile() {
+        let mut layout = SettleLayout::new(16, 4, Vec::new());
+        layout.wait_flags = 3;
+        layout.profile = true;
+        let total = layout.flags().end + 16;
+        let mut mem = vec![0u8; total];
+        // Write a sentinel into the profile region.
+        let profile_off = layout.flags_offset
+            + celox_design::settle_profile_offset(layout.partitions, layout.wait_flags);
+        mem[profile_off..profile_off + 8].copy_from_slice(&42u64.to_le_bytes());
+
+        // SAFETY: `mem` covers the entire flags + profile layout.
+        unsafe { layout.mark_all_partitions_and_waits(mem.as_mut_ptr()) };
+
+        assert_eq!(&mem[16..20], &[1, 1, 1, 1], "all partition flags marked");
+        assert_eq!(mem[20], 0, "untracked byte must remain untouched");
+        assert_eq!(&mem[21..24], &[1, 1, 1], "all wait flags marked");
+        assert_eq!(
+            layout.profile(&mem).unwrap().runs[0],
+            42,
+            "profile counters must remain untouched"
+        );
     }
 }
