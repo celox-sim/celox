@@ -271,6 +271,16 @@ impl SimulatorError {
         self
     }
 
+    /// Prepend earlier-stage warnings before any warnings already attached.
+    #[cfg(feature = "host-runtime")]
+    pub(crate) fn prepend_warnings(mut self, mut warnings: Vec<CompilationWarning>) -> Self {
+        if !warnings.is_empty() {
+            warnings.extend(std::mem::take(&mut self.warnings));
+            self.warnings = warnings;
+        }
+        self
+    }
+
     /// Suppress configured warnings accompanying an existing failure.
     /// The original fatal diagnostic remains authoritative.
     pub fn apply_diagnostic_policy(mut self, policy: &crate::DiagnosticPolicy) -> Self {

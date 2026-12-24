@@ -761,6 +761,17 @@ impl Simulation {
             .into_sv_sources(sources)
     }
 
+    /// Build a timed simulation from already-preprocessed SystemVerilog
+    /// compilation units ([`crate::preprocess_sv_sources`]) without
+    /// re-preprocessing.
+    pub fn from_preprocessed_sv<'a>(
+        preprocessed: crate::PreprocessedSv,
+        top: &'a str,
+    ) -> crate::SimulatorBuilder<'a, Simulation> {
+        crate::SimulatorBuilder::<Simulation>::from_sources(Vec::new(), top)
+            .into_preprocessed_sv(preprocessed)
+    }
+
     /// Build a timed simulation from a mixed Veryl/SystemVerilog hierarchy
     /// with a top in either language.
     pub fn from_mixed_sources<'a>(
@@ -770,6 +781,18 @@ impl Simulation {
     ) -> crate::SimulatorBuilder<'a, Simulation> {
         crate::SimulatorBuilder::<Simulation>::from_sources(sources, top)
             .with_sv_sources(sv_sources)
+    }
+
+    /// Build a timed mixed Veryl/SystemVerilog simulation using
+    /// already-preprocessed SystemVerilog compilation units without
+    /// re-preprocessing.
+    pub fn from_mixed_preprocessed<'a>(
+        sources: Vec<(&'a str, &'a std::path::Path)>,
+        sv_sources: crate::PreprocessedSv,
+        top: &'a str,
+    ) -> crate::SimulatorBuilder<'a, Simulation> {
+        crate::SimulatorBuilder::<Simulation>::from_sources(sources, top)
+            .with_preprocessed_sv(sv_sources)
     }
 
     /// Low-level adapter hook for a timed simulation from an external artifact.

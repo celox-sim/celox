@@ -8,6 +8,7 @@
 //! SystemVerilog frontend adapter for Celox.
 
 mod lowering;
+mod preprocess;
 mod warning;
 
 pub use celox_sv_analyzer::AnalyzerError;
@@ -16,6 +17,10 @@ pub use celox_sv_analyzer::ir as analyzer_ir;
 pub use celox_sv_analyzer::typecheck as analyzer_typecheck;
 pub use lowering::{ForeignModuleResolver, prepare_external_hierarchy_with_foreign_resolver};
 pub use lowering::{SvModuleRequest, SvParameterValue};
+pub use preprocess::{
+    PreprocessedSv, PreprocessedSvFile, SvPreprocessOptions, SvSourceEncoding,
+    preprocess_sv_sources, sv_has_directives,
+};
 pub use warning::{FrontendWarning, FrontendWarningKind, WarningLocation};
 
 /// `sources` parsed, with only the first declaration of each module name
@@ -142,6 +147,114 @@ fn generated_root_tops(sources: &[(&str, &std::path::Path)], root: &str) -> Vec<
         .unwrap_or_default()
 }
 
+/// Resolve the configuration requested as the root of a pure SystemVerilog
+/// design from preprocessed units without re-preprocessing.
+pub fn configuration_plan_preprocessed(
+    preprocessed: &PreprocessedSv,
+    name: &str,
+    first_modules: bool,
+) -> Result<celox_sv_analyzer::ConfigurationPlan, AnalyzerError> {
+    let parsed = preprocessed.parse(first_modules)?;
+    celox_sv_analyzer::ConfigurationPlan::resolve(&parsed, name)
+}
+
+/// Top-level modules of preprocessed SystemVerilog units (IEEE 1800-2023 23.3.1).
+pub fn top_level_modules_preprocessed(
+    preprocessed: &PreprocessedSv,
+    first_modules: bool,
+) -> Result<Vec<String>, AnalyzerError> {
+    let parsed = preprocessed.parse(first_modules)?;
+    let referenced: fxhash::FxHashSet<_> = parsed
+        .iter()
+        .flat_map(|source| source.component_references())
+        .collect();
+    let mut tops: Vec<_> = parsed
+        .iter()
+        .flat_map(|source| source.module_names())
+        .map(|name| celox_sv_analyzer::normalize_identifier(name))
+        .filter(|name| !referenced.contains(name))
+        .collect();
+    tops.sort();
+    tops.dedup();
+    Ok(tops)
+}
+
+pub fn module_interfaces_preprocessed(
+    preprocessed: &PreprocessedSv,
+    extra_sources: &[(&str, &std::path::Path)],
+    first_modules: bool,
+) -> Result<ModuleInterfaces, AnalyzerError> {
+    let mut interfaces = ModuleInterfaces::default();
+    for parsed in preprocessed.parse(first_modules)? {
+        interfaces.extend(parsed.module_interfaces().clone());
+    }
+    if !extra_sources.is_empty() {
+        for parsed in parse_sources(extra_sources, first_modules)? {
+            interfaces.extend(parsed.module_interfaces().clone());
+        }
+    }
+    Ok(interfaces)
+}
+
+pub fn component_references_preprocessed(
+    preprocessed: &PreprocessedSv,
+    extra_sources: &[(&str, &std::path::Path)],
+    first_modules: bool,
+) -> Result<fxhash::FxHashSet<String>, AnalyzerError> {
+    let mut references = fxhash::FxHashSet::default();
+    for parsed in preprocessed.parse(first_modules)? {
+        references.extend(parsed.component_references());
+    }
+    if !extra_sources.is_empty() {
+        for parsed in parse_sources(extra_sources, first_modules)? {
+            references.extend(parsed.component_references());
+        }
+    }
+    Ok(references)
+}
+
+pub fn component_names_preprocessed(
+    preprocessed: &PreprocessedSv,
+    first_modules: bool,
+) -> Result<fxhash::FxHashSet<String>, AnalyzerError> {
+    let mut names = fxhash::FxHashSet::default();
+    for parsed in preprocessed.parse(first_modules)? {
+        names.extend(parsed.component_names());
+    }
+    Ok(names)
+}
+
+pub fn top_level_root_source_preprocessed(
+    preprocessed: &PreprocessedSv,
+    tops: &[&str],
+    options: AnalysisOptions,
+) -> Result<(String, String), AnalyzerError> {
+    const BASE: &str = "\\$root";
+    let parsed = preprocessed.parse(options.first_duplicate_module)?;
+    let declared: fxhash::FxHashSet<String> = parsed
+        .iter()
+        .flat_map(|source| source.component_names())
+        .collect();
+    let name = std::iter::once(BASE.to_string())
+        .chain((1..).map(|index| format!("{BASE}_{index}")))
+        .find(|name| !declared.contains(name))
+        .expect("an unbounded sequence of names");
+    let refs: Vec<&_> = parsed.iter().collect();
+    let time =
+        celox_sv_analyzer::generated_time_declarations_from_parsed(&refs, Some(tops), options)?;
+    let mut source = format!("{time}module {name} ;\n");
+    for top in tops {
+        let spelling = if top.starts_with('\\') {
+            top.to_string()
+        } else {
+            format!("\\{top}")
+        };
+        source.push_str(&format!("  {spelling} {spelling} ();\n"));
+    }
+    source.push_str("endmodule\n");
+    Ok((name, source))
+}
+
 pub fn component_names(
     sources: &[(&str, &std::path::Path)],
     first_modules: bool,
@@ -169,8 +282,10 @@ pub use lowering::{
 pub use lowering::{
     CallFrame, CallSlot, CallTarget, Continuation, DirectExternalHierarchy, DirectExternalState,
     DirectSvChild, ForeignDirectLowerer, ProcedureId, Resume, StreamKind, TierBindings,
-    TieredCompilation, elaborate_sources, elaborate_sources_with_tiering, lower_sources,
-    prepare_direct_external_hierarchy,
+    TieredCompilation, elaborate_preprocessed_with_tiering, elaborate_sources,
+    elaborate_sources_with_tiering, interface_signatures_preprocessed, lower_sources,
+    prepare_direct_external_hierarchy, prepare_direct_external_hierarchy_preprocessed,
+    prepare_external_hierarchy_preprocessed,
     prepare_external_hierarchy_with_foreign_resolver_with_options_and_latch_policy,
     schedule_sources_with_force_signals, schedule_sources_with_force_signals_and_latch_policy,
     schedule_sources_with_parameter_expressions,

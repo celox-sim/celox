@@ -839,6 +839,62 @@ impl Design {
         super::report_warnings(&warnings)
     }
 
+    /// Load SystemVerilog sources, preprocessing once into token-bearing units
+    /// whenever macros, includes, or multiple files are involved.
+    pub fn sv_design_sources(&self) -> Result<SvDesignSources, String> {
+        let encoding = if self.strict_source_encoding.unwrap_or(false) {
+            celox::SvSourceEncoding::Utf8
+        } else {
+            celox::SvSourceEncoding::default()
+        };
+        let single_unit = self.single_unit.unwrap_or(true);
+        let sources = if single_unit {
+            sv_files::read_unit(&self.sources, encoding)?
+                .into_iter()
+                .map(|(text, path)| (text, path.clone()))
+                .collect()
+        } else {
+            self.sources
+                .iter()
+                .map(|path| {
+                    let text = encoding
+                        .read(path)
+                        .map_err(|error| format!("failed to read {}: {error}", path.display()))?;
+                    Ok((text, path.clone()))
+                })
+                .collect::<Result<Vec<_>, String>>()?
+        };
+        // With a single file and no substitutions, keep the raw source path so
+        // execution-only parsing can use its compact indexed representation.
+        if single_unit
+            && self.defines.is_empty()
+            && let [(text, _)] = sources.as_slice()
+            && text.split('`').skip(1).all(|s| s.starts_with("timescale "))
+        {
+            return Ok(SvDesignSources::Raw(sources));
+        }
+        let mut options = celox::SvPreprocessOptions::new()
+            .include_dirs(self.include_dirs.iter().cloned())
+            .source_encoding(encoding)
+            .single_unit(single_unit);
+        for (name, value) in &self.defines {
+            options = options.define(name, Some(value));
+        }
+        let borrowed: Vec<_> = sources
+            .iter()
+            .map(|(text, path)| (text.as_str(), path.as_path()))
+            .collect();
+        let preprocessed =
+            celox_frontend_sv::preprocess_sv_sources(&borrowed, &options).map_err(|error| {
+                if single_unit {
+                    format!("preprocessing compilation unit failed: {error}")
+                } else {
+                    format!("preprocessing failed: {error}")
+                }
+            })?;
+        Ok(SvDesignSources::Preprocessed(preprocessed))
+    }
+
     pub fn sv_sources(&self) -> Result<Vec<(String, PathBuf)>, String> {
         let encoding = if self.strict_source_encoding.unwrap_or(false) {
             celox_sv_analyzer::syntax::SourceEncoding::Utf8
@@ -898,6 +954,11 @@ impl Design {
             })
             .collect()
     }
+}
+
+pub enum SvDesignSources {
+    Raw(Vec<(String, PathBuf)>),
+    Preprocessed(celox::PreprocessedSv),
 }
 
 /// Whitespace-separated paths/options, quoted paths, backslash escapes and

@@ -22,8 +22,24 @@ impl DirectExternalState {
         sources: &[(&str, &Path)],
         warnings: &mut Vec<crate::FrontendWarning>,
     ) {
+        self.drain_warnings_with_preprocessed(sources, None, warnings);
+    }
+
+    /// Drain collected SystemVerilog warnings into `warnings`, resolving spans
+    /// against `sources` and any observed files in `preprocessed`.
+    pub fn drain_warnings_with_preprocessed(
+        &mut self,
+        sources: &[(&str, &Path)],
+        preprocessed: Option<&crate::PreprocessedSv>,
+        warnings: &mut Vec<crate::FrontendWarning>,
+    ) {
         let pending = std::mem::take(&mut self.warnings);
-        crate::warning::append_unique_warnings(sources, warnings, pending);
+        crate::warning::append_unique_warnings_with_preprocessed(
+            sources,
+            preprocessed,
+            warnings,
+            pending,
+        );
     }
 }
 
@@ -59,6 +75,57 @@ pub struct DirectExternalHierarchy {
 }
 
 /// Prepare SystemVerilog specializations for direct mixed-language lowering
+/// from already-preprocessed compilation units without re-preprocessing them.
+/// Any generated `extra_sources` (such as interface behavior wrappers) are
+/// parsed alongside them.
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_direct_external_hierarchy_preprocessed(
+    preprocessed: &crate::PreprocessedSv,
+    extra_sources: &[(&str, &Path)],
+    root_names: &HashSet<String>,
+    foreign: &ExternalHierarchy,
+    declarations: &[(&str, &Path)],
+    four_state: bool,
+    resolver: Option<&mut ForeignModuleResolver<'_>>,
+    top_parameters: Option<(&str, &[(String, u64)])>,
+    requests: &[SvModuleRequest],
+    allow_inferred_latches: bool,
+    warnings: &mut Vec<crate::FrontendWarning>,
+    analysis_options: sv::AnalysisOptions,
+) -> Result<(DirectExternalHierarchy, DirectExternalState), FrontendError> {
+    let mut parsed = preprocessed.parse(analysis_options.first_duplicate_module)?;
+    if !extra_sources.is_empty() {
+        parsed.extend(sv::ParsedSource::parse_units(
+            extra_sources,
+            analysis_options.first_duplicate_module,
+        )?);
+    }
+    let mut found = Vec::new();
+    let result = prepare_direct_collecting(
+        extra_sources,
+        Some(parsed),
+        root_names,
+        foreign,
+        declarations,
+        four_state,
+        resolver,
+        top_parameters,
+        requests,
+        allow_inferred_latches,
+        &mut found,
+        analysis_options,
+    );
+    append_error_warnings(&result, &mut found);
+    crate::warning::append_unique_warnings_with_preprocessed(
+        extra_sources,
+        Some(preprocessed),
+        warnings,
+        found,
+    );
+    result
+}
+
+/// Prepare SystemVerilog specializations for direct mixed-language lowering
 /// without constructing symbolic `SimModule`s.
 #[allow(clippy::too_many_arguments)]
 pub fn prepare_direct_external_hierarchy(
@@ -77,6 +144,7 @@ pub fn prepare_direct_external_hierarchy(
     let mut found = Vec::new();
     let result = prepare_direct_collecting(
         sources,
+        None,
         root_names,
         foreign,
         declarations,
@@ -96,6 +164,7 @@ pub fn prepare_direct_external_hierarchy(
 #[allow(clippy::too_many_arguments)]
 fn prepare_direct_collecting(
     sources: &[(&str, &Path)],
+    parsed: Option<Vec<sv::ParsedSource>>,
     root_names: &HashSet<String>,
     foreign: &ExternalHierarchy,
     declarations: &[(&str, &Path)],
@@ -114,7 +183,7 @@ fn prepare_direct_collecting(
         declarations,
         requests,
         Some(&root_names.iter().map(String::as_str).collect::<Vec<_>>()),
-        None,
+        parsed,
         analysis_options,
     )?;
     package_warnings(&analyzed, warnings);
