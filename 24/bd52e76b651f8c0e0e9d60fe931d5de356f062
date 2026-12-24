@@ -1,0 +1,1 @@
+Fix build_force_bindings structured port alias check to compare target.state_address instead of aliased layout offset
