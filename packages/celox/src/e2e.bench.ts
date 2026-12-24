@@ -384,41 +384,45 @@ describe("testbench-helpers", () => {
 });
 
 /**
- * Phase 3c: Optimize flag benchmarks.
+ * Phase 3c: Optimization level benchmarks.
  *
- * Compares build time and tick performance with and without optimization.
+ * Compares build time and tick performance at O0 vs O1.
  */
-describe("optimize-flag", () => {
+describe("opt-level", () => {
 	benchmark(
-		"build_without_optimize",
-		() => {
-			clearJitCache(addon);
-			const sim = Simulator.fromSource<TopPorts>(CODE, "Top");
-			sim.dispose();
-		},
-		{ iterations: 3, time: 0 },
-	);
-
-	benchmark(
-		"build_with_optimize",
+		"build_O0",
 		() => {
 			clearJitCache(addon);
 			const sim = Simulator.fromSource<TopPorts>(CODE, "Top", {
-				optimize: true,
+				optLevel: "O0",
 			});
 			sim.dispose();
 		},
 		{ iterations: 3, time: 0 },
 	);
 
-	const simNoOpt = Simulator.fromSource<TopPorts>(CODE, "Top");
+	benchmark(
+		"build_O1",
+		() => {
+			clearJitCache(addon);
+			const sim = Simulator.fromSource<TopPorts>(CODE, "Top", {
+				optLevel: "O1",
+			});
+			sim.dispose();
+		},
+		{ iterations: 3, time: 0 },
+	);
+
+	const simNoOpt = Simulator.fromSource<TopPorts>(CODE, "Top", {
+		optLevel: "O0",
+	});
 	simNoOpt.dut.rst = 0n;
 	simNoOpt.tick();
 	simNoOpt.dut.rst = 1n;
 	simNoOpt.tick();
 
 	const simOpt = Simulator.fromSource<TopPorts>(CODE, "Top", {
-		optimize: true,
+		optLevel: "O1",
 	});
 	simOpt.dut.rst = 0n;
 	simOpt.tick();

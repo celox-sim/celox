@@ -244,12 +244,6 @@ const sim = Simulator.fromSource(source, "Top", {
   parameters: [         // トップレベルパラメータのオーバーライド
     { name: "WIDTH", value: 16 },
   ],
-
-  // 旧 API も互換目的で利用可能
-  optimize: true,
-  optimizeOptions: {
-    reschedule: true,
-  },
   craneliftOptLevel: "speed", // "none" | "speed" | "speedAndSize"
   regallocAlgorithm: "backtracking", // "backtracking" | "singlePass"
   enableAliasAnalysis: true, // egraph パスでのエイリアス解析
@@ -257,13 +251,11 @@ const sim = Simulator.fromSource(source, "Top", {
 });
 ```
 
-現在の推奨は `optLevel` と `passOverrides` の組み合わせです。
+SIR 最適化の設定には `optLevel` と `passOverrides` を組み合わせて使います：
 
 - `optLevel: "O0"` -- SIR 最適化をほぼ無効化し、コンパイル時間を優先します。
 - `optLevel: "O1"` -- 標準設定です。
 - `optLevel: "O2"` -- `O1` に加えてデッドストア除去を有効にします。
-
-`optimize` と `optimizeOptions` も後方互換のため残っていますが、新しいコードでは `optLevel` / `passOverrides` を使う方が意図を共有しやすくなります。
 
 ### コンパイル速度の調整
 

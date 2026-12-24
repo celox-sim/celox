@@ -1849,11 +1849,11 @@ describe("E2E: fourState() method", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Phase 3b: optimize flag
+// Phase 3b: optLevel option
 // ---------------------------------------------------------------------------
 
-describe("E2E: optimize flag", () => {
-	test("Simulator.fromSource with optimize: true", () => {
+describe("E2E: optLevel option", () => {
+	test("Simulator.fromSource with optLevel: O1", () => {
 		interface AdderPorts {
 			rst: bigint;
 			a: bigint;
@@ -1862,7 +1862,7 @@ describe("E2E: optimize flag", () => {
 		}
 
 		const sim = Simulator.fromSource<AdderPorts>(ADDER_SOURCE, "Adder", {
-			optimize: true,
+			optLevel: "O1",
 		});
 
 		sim.dut.a = 100n;
@@ -1873,7 +1873,7 @@ describe("E2E: optimize flag", () => {
 		sim.dispose();
 	});
 
-	test("Simulation.fromSource with optimize: true", () => {
+	test("Simulation.fromSource with optLevel: O1", () => {
 		interface CounterPorts {
 			rst: bigint;
 			en: bigint;
@@ -1881,7 +1881,7 @@ describe("E2E: optimize flag", () => {
 		}
 
 		const sim = Simulation.fromSource<CounterPorts>(COUNTER_SOURCE, "Counter", {
-			optimize: true,
+			optLevel: "O1",
 		});
 
 		sim.addClock("clk", { period: 10 });

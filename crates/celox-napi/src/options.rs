@@ -45,21 +45,6 @@ pub struct NapiParamOverride {
     pub value: i64,
 }
 
-/// Per-pass optimizer control. All fields default to true when omitted.
-#[napi(object)]
-pub struct NapiOptimizeOptions {
-    pub store_load_forwarding: Option<bool>,
-    pub hoist_common_branch_loads: Option<bool>,
-    pub bit_extract_peephole: Option<bool>,
-    pub optimize_blocks: Option<bool>,
-    pub split_wide_commits: Option<bool>,
-    pub commit_sinking: Option<bool>,
-    pub inline_commit_forwarding: Option<bool>,
-    pub eliminate_dead_working_stores: Option<bool>,
-    pub reschedule: Option<bool>,
-    pub coalesce_stores: Option<bool>,
-}
-
 /// Options for creating a simulator/simulation handle.
 #[napi(object)]
 pub struct NapiOptions {
@@ -77,16 +62,10 @@ pub struct NapiOptions {
     /// Path of the FST waveform file to record; mutually exclusive with `vcd`.
     pub fst: Option<String>,
     /// Optimization level preset: "O0", "O1", or "O2".
-    /// Takes precedence over `optimize` and `optimize_options`.
     pub opt_level: Option<String>,
     /// Per-pass overrides applied on top of opt_level.
     /// Each entry: "+sir:<pass_name>" to enable, "-sir:<pass_name>" to disable.
     pub pass_overrides: Option<Vec<String>>,
-    /// Shorthand to enable/disable all SIRT optimization passes.
-    /// `true` = all on, `false` = all off. Overridden by `opt_level` or `optimize_options`.
-    pub optimize: Option<bool>,
-    /// Per-pass optimizer flags (legacy). Overridden by `opt_level`/`pass_overrides`.
-    pub optimize_options: Option<NapiOptimizeOptions>,
     /// Cranelift backend optimization level: "none", "speed", or "speed_and_size".
     pub cranelift_opt_level: Option<String>,
     /// Register allocator algorithm: "backtracking" or "single_pass".
@@ -194,45 +173,6 @@ pub(super) fn parse_reset_type(s: &str) -> Result<celox::ResetType> {
             s
         ))),
     }
-}
-
-/// Convert legacy NapiOptimizeOptions to celox::OptimizeOptions.
-/// Starts from O1 (all on) and disables any explicitly false fields.
-pub(super) fn convert_optimize_options(napi: &NapiOptimizeOptions) -> celox::OptimizeOptions {
-    let mut opts = celox::OptimizeOptions::all();
-    let fields: &[(Option<bool>, celox::SirPass)] = &[
-        (
-            napi.store_load_forwarding,
-            celox::SirPass::StoreLoadForwarding,
-        ),
-        (
-            napi.hoist_common_branch_loads,
-            celox::SirPass::HoistCommonBranchLoads,
-        ),
-        (
-            napi.bit_extract_peephole,
-            celox::SirPass::BitExtractPeephole,
-        ),
-        (napi.optimize_blocks, celox::SirPass::OptimizeBlocks),
-        (napi.split_wide_commits, celox::SirPass::SplitWideCommits),
-        (napi.commit_sinking, celox::SirPass::CommitSinking),
-        (
-            napi.inline_commit_forwarding,
-            celox::SirPass::InlineCommitForwarding,
-        ),
-        (
-            napi.eliminate_dead_working_stores,
-            celox::SirPass::EliminateDeadWorkingStores,
-        ),
-        (napi.reschedule, celox::SirPass::Reschedule),
-        (napi.coalesce_stores, celox::SirPass::CoalesceStores),
-    ];
-    for &(val, pass) in fields {
-        if let Some(false) = val {
-            opts = opts.disable(pass);
-        }
-    }
-    opts
 }
 
 /// Parse pass override strings like "+sir:reschedule" or "-sir:coalesce_stores".
@@ -380,35 +320,21 @@ pub(super) fn parse_options_common(options: &Option<NapiOptions>) -> Result<Pars
                         .collect()
                 })
                 .unwrap_or_default();
-            // Resolve optimize_options with priority:
-            // 1. opt_level + pass_overrides (new API)
-            // 2. optimize_options (legacy per-pass bools)
-            // 3. optimize shorthand (legacy bool)
-            // 4. default (O1 = all on)
-            let optimize_options = if let Some(ref level_str) = o.opt_level {
+            let base = if let Some(ref level_str) = o.opt_level {
                 let level = celox::OptLevel::parse(level_str).ok_or_else(|| {
                     Error::from_reason(format!(
                         "Invalid opt_level '{}'. Expected 'O0', 'O1', or 'O2'.",
                         level_str
                     ))
                 })?;
-                let opts = celox::OptimizeOptions::new(level);
-                if let Some(ref overrides) = o.pass_overrides {
-                    apply_pass_overrides(opts, overrides)?
-                } else {
-                    opts
-                }
-            } else if let Some(ref oo) = o.optimize_options {
-                let opts = convert_optimize_options(oo);
-                if let Some(ref overrides) = o.pass_overrides {
-                    apply_pass_overrides(opts, overrides)?
-                } else {
-                    opts
-                }
-            } else if let Some(false) = o.optimize {
-                celox::OptimizeOptions::none()
+                celox::OptimizeOptions::new(level)
             } else {
                 celox::OptimizeOptions::all()
+            };
+            let optimize_options = if let Some(ref overrides) = o.pass_overrides {
+                apply_pass_overrides(base, overrides)?
+            } else {
+                base
             };
             Ok(ParsedOptionsCommon {
                 diagnostic_policy: celox::DiagnosticPolicy::default()
