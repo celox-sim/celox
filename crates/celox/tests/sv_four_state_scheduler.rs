@@ -584,6 +584,107 @@ macro_rules! four_state_scheduler {
                 assert_eq!(value(&mut sim, "y_def"), (0x0c, 0x00));
                 assert_eq!(value(&mut sim, "y_init"), (0x0c, 0x00));
             }
+
+            #[test]
+            fn four_state_dense_case_dispatches_unknown_selectors_to_default() {
+                let mut sim = simulation(
+                    r#";
+  logic [1:0] sel2;
+  logic [2:0] sel3;
+  logic [7:0] out_full, out_partial, out_ladder, out_neq;
+
+  always_comb begin
+    case (sel2)
+      2'd0: out_full = 8'h10;
+      2'd1: out_full = 8'h11;
+      2'd2: out_full = 8'h12;
+      2'd3: out_full = 8'h13;
+      default: out_full = 8'hee;
+    endcase
+
+    case (sel3)
+      3'd0: out_partial = 8'h20;
+      3'd1: out_partial = 8'h21;
+      3'd2: out_partial = 8'h22;
+      3'd3: out_partial = 8'h23;
+      default: out_partial = 8'hdd;
+    endcase
+
+    if (sel2 == 2'd0) begin
+      out_ladder = (sel2 == 2'd0) ? 8'h40 : 8'hff;
+    end else if (sel2 == 2'd1) begin
+      out_ladder = 8'h41;
+    end else if (sel2 == 2'd2) begin
+      out_ladder = 8'h42;
+    end else if (sel2 == 2'd3) begin
+      out_ladder = 8'h43;
+    end else begin
+      out_ladder = 8'hcc;
+    end
+
+    // False branch of `sel2 != 2'd0` includes X/Z: must NOT assume sel2 == 0!
+    if (sel2 != 2'd0) begin
+      out_neq = 8'h91;
+    end else if (sel2 == 2'd0) begin
+      out_neq = 8'h90;
+    end else begin
+      out_neq = 8'h9x;
+    end
+  end
+
+  initial begin
+    #5  sel2 = 2'd0;   sel3 = 3'd0;
+    #5  sel2 = 2'd2;   sel3 = 3'd3;
+    #5  sel2 = 2'b0x;  sel3 = 3'd5;
+    #5  sel2 = 2'b1z;  sel3 = 3'b00x;
+    #5  sel2 = 2'bzz;  sel3 = 3'b0z0;
+    #5  sel2 = 2'd3;   sel3 = 3'd1;
+  end"#,
+                );
+                // At t=1 sel2/sel3 are all-X -> all dense cases hit default, neq hits else.
+                sim.run_until(1).unwrap();
+                assert_eq!(value(&mut sim, "out_full"), (0xee, 0x00));
+                assert_eq!(value(&mut sim, "out_partial"), (0xdd, 0x00));
+                assert_eq!(value(&mut sim, "out_ladder"), (0xcc, 0x00));
+                assert_eq!(value(&mut sim, "out_neq"), (0x9f, 0x0f));
+
+                run(&mut sim, 6);
+                assert_eq!(value(&mut sim, "out_full"), (0x10, 0x00));
+                assert_eq!(value(&mut sim, "out_partial"), (0x20, 0x00));
+                assert_eq!(value(&mut sim, "out_ladder"), (0x40, 0x00));
+                assert_eq!(value(&mut sim, "out_neq"), (0x90, 0x00));
+
+                run(&mut sim, 11);
+                assert_eq!(value(&mut sim, "out_full"), (0x12, 0x00));
+                assert_eq!(value(&mut sim, "out_partial"), (0x23, 0x00));
+                assert_eq!(value(&mut sim, "out_ladder"), (0x42, 0x00));
+                assert_eq!(value(&mut sim, "out_neq"), (0x91, 0x00));
+
+                run(&mut sim, 16);
+                assert_eq!(value(&mut sim, "out_full"), (0xee, 0x00));
+                assert_eq!(value(&mut sim, "out_partial"), (0xdd, 0x00));
+                assert_eq!(value(&mut sim, "out_ladder"), (0xcc, 0x00));
+                assert_eq!(value(&mut sim, "out_neq"), (0x9f, 0x0f));
+
+                run(&mut sim, 21);
+                assert_eq!(value(&mut sim, "out_full"), (0xee, 0x00));
+                assert_eq!(value(&mut sim, "out_partial"), (0xdd, 0x00));
+                assert_eq!(value(&mut sim, "out_ladder"), (0xcc, 0x00));
+                // Bit 1 of 2'b1z is known 1 != 0, so `2'b1z != 2'd0` is known true.
+                assert_eq!(value(&mut sim, "out_neq"), (0x91, 0x00));
+
+                run(&mut sim, 26);
+                assert_eq!(value(&mut sim, "out_full"), (0xee, 0x00));
+                assert_eq!(value(&mut sim, "out_partial"), (0xdd, 0x00));
+                assert_eq!(value(&mut sim, "out_ladder"), (0xcc, 0x00));
+                assert_eq!(value(&mut sim, "out_neq"), (0x9f, 0x0f));
+
+                run(&mut sim, 31);
+                assert_eq!(value(&mut sim, "out_full"), (0x13, 0x00));
+                assert_eq!(value(&mut sim, "out_partial"), (0x21, 0x00));
+                assert_eq!(value(&mut sim, "out_ladder"), (0x43, 0x00));
+                assert_eq!(value(&mut sim, "out_neq"), (0x91, 0x00));
+            }
         }
     };
 }

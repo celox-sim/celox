@@ -1,7 +1,7 @@
 //! Binary operation lowering: dispatch to the wide and float paths, and
 //! the scalar (at most 64-bit) operator families.
 
-use super::four_state::lower_bitwise_planes;
+use super::four_state::{lower_bitwise_planes, mask_to_width_if_needed};
 use super::*;
 
 /// Lower `Binary(dst, lhs, op, rhs)`; `inst` is that instruction.
@@ -129,7 +129,7 @@ pub(super) fn lower_binary(
     let rhs_vreg = ctx.reg_map.get(*rhs);
 
     lower_scalar_binary_value(
-        ctx, block, dst, lhs, op, rhs, dst_vreg, lhs_vreg, rhs_vreg, d_width,
+        ctx, block, dst, lhs, op, rhs, dst_vreg, lhs_vreg, rhs_vreg, d_width, sir_block, sir_defs,
     );
 
     if matches!(
@@ -162,18 +162,23 @@ pub(super) fn lower_binary(
         )
     {
         let l_m = ctx.get_mask(*lhs, block);
-        // Even known operands produce X for division or remainder by zero.
+        // Even known operands produce X for division or remainder by zero,
+        // unless the divisor is a known nonzero constant.
         // Other scalar operations can reuse the known zero mask unchanged.
+        let non_zero_div = matches!(
+            op,
+            BinaryOp::DivU | BinaryOp::DivS | BinaryOp::RemU | BinaryOp::RemS
+        ) && rhs_const.is_some_and(|rc| rc != 0);
         if masks_are_known_zero
-            && !matches!(
+            && (!matches!(
                 op,
                 BinaryOp::DivU | BinaryOp::DivS | BinaryOp::RemU | BinaryOp::RemS
-            )
+            ) || non_zero_div)
         {
             ctx.set_mask(*dst, l_m);
             return;
         }
-        let l_m = if matches!(op, BinaryOp::Sar) {
+        let l_m = if matches!(op, BinaryOp::Sar) && ctx.vreg_const_value(l_m) != Some(0) {
             sign_extend_scalar(ctx, block, l_m, ctx.sir_width(lhs))
         } else {
             l_m
@@ -199,7 +204,7 @@ pub(super) fn lower_binary(
 
         if matches!(op, BinaryOp::Shl | BinaryOp::Shr | BinaryOp::Sar) {
             finish_shift_value(ctx, block, *dst, *rhs);
-        } else {
+        } else if ctx.vreg_const_value(res_m) != Some(0) {
             // Normalize: X positions must have v=1 (X encoding = v:1, m:1)
             let old_v = ctx.reg_map.get(*dst);
             let normalized = ctx.alloc_vreg(SpillDesc::transient());
@@ -225,6 +230,8 @@ fn lower_scalar_binary_value(
     lhs_vreg: VReg,
     rhs_vreg: VReg,
     d_width: usize,
+    sir_block: &crate::BasicBlock<RegionedAbsoluteAddr>,
+    sir_defs: &HashMap<RegisterId, usize>,
 ) {
     match op {
         BinaryOp::Float { .. } => {
@@ -263,7 +270,9 @@ fn lower_scalar_binary_value(
         // produces exactly 0 or 1 when both GPRs contain canonical bits.
         // Keep single-use comparisons available for branch/select fusion.
         BinaryOp::Ne | BinaryOp::NeCase
-            if !ctx.four_state
+            if (!ctx.four_state
+                || (ctx.const_mask_value(*lhs) == Some(0)
+                    && ctx.const_mask_value(*rhs) == Some(0)))
                 && !ctx.single_use_registers.contains(dst)
                 && ctx.known_bits.get(&lhs_vreg) == Some(&1)
                 && ctx.known_bits.get(&rhs_vreg) == Some(&1) =>
@@ -273,11 +282,17 @@ fn lower_scalar_binary_value(
                 lhs: lhs_vreg,
                 rhs: rhs_vreg,
             });
+            if ctx.four_state && matches!(op, BinaryOp::NeCase) {
+                let zero = ctx.alloc_zero_vreg(block);
+                ctx.set_mask(*dst, zero);
+            }
         }
         BinaryOp::Ne => {
             // A two-state one-bit value is its own non-zero test.
             let one_bit_against_zero = |value: &RegisterId, zero: &RegisterId| {
-                !ctx.four_state
+                (!ctx.four_state
+                    || (ctx.const_mask_value(*value) == Some(0)
+                        && ctx.const_mask_value(*zero) == Some(0)))
                     && ctx.consts.get(zero) == Some(&0)
                     && ctx.known_bits.get(&ctx.reg_map.get(*value)) == Some(&1)
             };
@@ -295,7 +310,9 @@ fn lower_scalar_binary_value(
             }
         }
         BinaryOp::EqCase | BinaryOp::NeCase => {
-            lower_scalar_case_equality(ctx, block, dst, lhs, op, rhs, dst_vreg, lhs_vreg, rhs_vreg);
+            lower_scalar_case_equality(
+                ctx, block, dst, lhs, op, rhs, dst_vreg, lhs_vreg, rhs_vreg, sir_block, sir_defs,
+            );
         }
         BinaryOp::LtU => block.push(MInst::Cmp {
             dst: dst_vreg,
@@ -715,49 +732,111 @@ fn lower_scalar_case_equality(
     dst_vreg: VReg,
     lhs_vreg: VReg,
     rhs_vreg: VReg,
+    sir_block: &crate::BasicBlock<RegionedAbsoluteAddr>,
+    sir_defs: &HashMap<RegisterId, usize>,
 ) {
     if packed_state::compare(ctx, block, dst_vreg, *lhs, *rhs, *op) {
-        let zero = ctx.alloc_vreg(SpillDesc::remat(0));
-        block.push(MInst::LoadImm {
-            dst: zero,
-            value: 0,
-        });
+        let zero = ctx.alloc_zero_vreg(block);
         ctx.set_mask(*dst, zero);
     } else if ctx.four_state {
+        let kind = if matches!(op, BinaryOp::EqCase) {
+            CmpKind::Eq
+        } else {
+            CmpKind::Ne
+        };
+        // `x === ToTwoState(x)` holds iff `x` has no unknown bits (`x_mask == 0`),
+        // and `x !== ToTwoState(x)` holds iff `x_mask != 0`.
+        let is_to_two_state_of = |cand: RegisterId, source: RegisterId| {
+            sir_defs.get(&cand).is_some_and(|&idx| {
+                matches!(
+                    sir_block.instructions[idx],
+                    SIRInstruction::Unary(_, UnaryOp::ToTwoState, inner) if inner == source
+                )
+            }) && ctx.sir_width(&cand) == ctx.sir_width(&source)
+        };
+        if let Some(known_src) = if is_to_two_state_of(*rhs, *lhs) {
+            Some(*lhs)
+        } else if is_to_two_state_of(*lhs, *rhs) {
+            Some(*rhs)
+        } else {
+            None
+        } {
+            if ctx.const_mask_value(known_src) == Some(0) {
+                let val = u64::from(matches!(op, BinaryOp::EqCase));
+                ctx.spill_descs[dst_vreg.0 as usize] = SpillDesc::remat(val);
+                block.push(MInst::LoadImm {
+                    dst: dst_vreg,
+                    value: val,
+                });
+                ctx.consts.insert(*dst, val);
+            } else {
+                let raw_m = ctx.get_mask(known_src, block);
+                let src_w = ctx.sir_width(&known_src);
+                let m = mask_to_width_if_needed(ctx, block, raw_m, src_w);
+                block.push(MInst::CmpImm {
+                    dst: dst_vreg,
+                    lhs: m,
+                    imm: 0,
+                    kind,
+                });
+            }
+            let zero = ctx.alloc_zero_vreg(block);
+            ctx.set_mask(*dst, zero);
+            return;
+        }
+        let lm_zero = ctx.const_mask_value(*lhs) == Some(0);
+        let rm_zero = ctx.const_mask_value(*rhs) == Some(0);
+        if lm_zero && rm_zero {
+            block.push(MInst::Cmp {
+                dst: dst_vreg,
+                lhs: lhs_vreg,
+                rhs: rhs_vreg,
+                kind,
+            });
+            let zero = ctx.get_mask(*lhs, block);
+            ctx.set_mask(*dst, zero);
+            return;
+        }
         let l_m = ctx.get_mask(*lhs, block);
         let r_m = ctx.get_mask(*rhs, block);
-        let value_diff = ctx.alloc_vreg(SpillDesc::transient());
-        block.push(MInst::Xor {
-            dst: value_diff,
-            lhs: lhs_vreg,
-            rhs: rhs_vreg,
-        });
-        let mask_diff = ctx.alloc_vreg(SpillDesc::transient());
-        block.push(MInst::Xor {
-            dst: mask_diff,
-            lhs: l_m,
-            rhs: r_m,
-        });
+        let value_diff = if ctx.consts.get(rhs) == Some(&0) {
+            lhs_vreg
+        } else if ctx.consts.get(lhs) == Some(&0) {
+            rhs_vreg
+        } else {
+            let value_diff = ctx.alloc_vreg(SpillDesc::transient());
+            block.push(MInst::Xor {
+                dst: value_diff,
+                lhs: lhs_vreg,
+                rhs: rhs_vreg,
+            });
+            value_diff
+        };
+        let mask_diff = if rm_zero {
+            l_m
+        } else if lm_zero {
+            r_m
+        } else {
+            let mask_diff = ctx.alloc_vreg(SpillDesc::transient());
+            block.push(MInst::Xor {
+                dst: mask_diff,
+                lhs: l_m,
+                rhs: r_m,
+            });
+            mask_diff
+        };
         let diff = ctx.alloc_vreg(SpillDesc::transient());
         block.push(MInst::Or {
             dst: diff,
             lhs: value_diff,
             rhs: mask_diff,
         });
-        let zero = ctx.alloc_vreg(SpillDesc::remat(0));
-        block.push(MInst::LoadImm {
-            dst: zero,
-            value: 0,
-        });
+        let zero = ctx.alloc_zero_vreg(block);
         block.push(MInst::Cmp {
             dst: dst_vreg,
             lhs: diff,
             rhs: zero,
-            kind: if matches!(op, BinaryOp::EqCase) {
-                CmpKind::Eq
-            } else {
-                CmpKind::Ne
-            },
+            kind,
         });
         ctx.set_mask(*dst, zero);
     } else {
@@ -915,7 +994,115 @@ fn lower_scalar_wildcard_equality(
 ) {
     if ctx.four_state {
         // IEEE 1800 ==?/!=?: RHS X/Z bits are wildcards (don't care)
+        let kind = if matches!(op, BinaryOp::EqWildcard) {
+            CmpKind::Eq
+        } else {
+            CmpKind::Ne
+        };
         let l_m = ctx.get_mask(*lhs, block);
+        let lhs_known = ctx.const_mask_value(*lhs) == Some(0);
+        let eff_width = ctx.sir_width(lhs).max(ctx.sir_width(rhs));
+        let full_mask = mask_for_width(eff_width);
+        let r_m_const = ctx.const_mask_value(*rhs);
+
+        if let Some(rm_val) = r_m_const {
+            let cmp_mask = (!rm_val) & full_mask;
+            if cmp_mask == 0 {
+                // Every bit is a wildcard: ==? is always 1, !=? is always 0.
+                let val = u64::from(matches!(op, BinaryOp::EqWildcard));
+                ctx.spill_descs[dst_vreg.0 as usize] = SpillDesc::remat(val);
+                block.push(MInst::LoadImm {
+                    dst: dst_vreg,
+                    value: val,
+                });
+                ctx.consts.insert(*dst, val);
+                let zero = ctx.alloc_zero_vreg(block);
+                ctx.set_mask(*dst, zero);
+                return;
+            }
+            let l_eff = if cmp_mask == full_mask {
+                lhs_vreg
+            } else {
+                let masked = ctx.alloc_vreg(SpillDesc::transient());
+                ctx.emit_and_imm(block, masked, lhs_vreg, cmp_mask);
+                masked
+            };
+            let r_eff = if let Some(&rv) = ctx.consts.get(rhs) {
+                let rv_masked = rv & cmp_mask;
+                let v = ctx.alloc_vreg(SpillDesc::remat(rv_masked));
+                block.push(MInst::LoadImm {
+                    dst: v,
+                    value: rv_masked,
+                });
+                v
+            } else if cmp_mask == full_mask {
+                rhs_vreg
+            } else {
+                let masked = ctx.alloc_vreg(SpillDesc::transient());
+                ctx.emit_and_imm(block, masked, rhs_vreg, cmp_mask);
+                masked
+            };
+            block.push(MInst::Cmp {
+                dst: dst_vreg,
+                lhs: l_eff,
+                rhs: r_eff,
+                kind,
+            });
+            if lhs_known {
+                ctx.set_mask(*dst, l_m);
+                return;
+            }
+            let zero = ctx.alloc_zero_vreg(block);
+            let x_at_compared = if cmp_mask == full_mask {
+                l_m
+            } else {
+                let masked = ctx.alloc_vreg(SpillDesc::transient());
+                ctx.emit_and_imm(block, masked, l_m, cmp_mask);
+                masked
+            };
+            let has_x = ctx.alloc_vreg(SpillDesc::transient());
+            block.push(MInst::Cmp {
+                dst: has_x,
+                lhs: x_at_compared,
+                rhs: zero,
+                kind: CmpKind::Ne,
+            });
+            let l_xor_r = ctx.alloc_vreg(SpillDesc::transient());
+            block.push(MInst::Xor {
+                dst: l_xor_r,
+                lhs: l_eff,
+                rhs: r_eff,
+            });
+            let l_definite = ctx.alloc_vreg(SpillDesc::transient());
+            block.push(MInst::BitNot {
+                dst: l_definite,
+                src: l_m,
+            });
+            let mismatch = ctx.alloc_vreg(SpillDesc::transient());
+            block.push(MInst::And {
+                dst: mismatch,
+                lhs: l_xor_r,
+                rhs: l_definite,
+            });
+            let res_m = ctx.alloc_vreg(SpillDesc::transient());
+            block.push(MInst::Select {
+                dst: res_m,
+                cond: mismatch,
+                true_val: zero,
+                false_val: has_x,
+            });
+            ctx.set_mask(*dst, res_m);
+            let old_v = ctx.reg_map.get(*dst);
+            let normalized = ctx.alloc_vreg(SpillDesc::transient());
+            block.push(MInst::Or {
+                dst: normalized,
+                lhs: old_v,
+                rhs: res_m,
+            });
+            ctx.reg_map.set(*dst, normalized);
+            return;
+        }
+
         let r_m = ctx.get_mask(*rhs, block);
 
         // compare_mask = ~r_m (non-wildcard positions)
@@ -939,11 +1126,6 @@ fn lower_scalar_wildcard_equality(
             rhs: compare_mask,
         });
 
-        let kind = if matches!(op, BinaryOp::EqWildcard) {
-            CmpKind::Eq
-        } else {
-            CmpKind::Ne
-        };
         block.push(MInst::Cmp {
             dst: dst_vreg,
             lhs: l_eff,
@@ -951,12 +1133,13 @@ fn lower_scalar_wildcard_equality(
             kind,
         });
 
+        if lhs_known {
+            ctx.set_mask(*dst, l_m);
+            return;
+        }
+
         // Mask: check for LHS X at non-wildcard positions
-        let zero = ctx.alloc_vreg(SpillDesc::remat(0));
-        block.push(MInst::LoadImm {
-            dst: zero,
-            value: 0,
-        });
+        let zero = ctx.alloc_zero_vreg(block);
         let x_at_compared = ctx.alloc_vreg(SpillDesc::transient());
         block.push(MInst::And {
             dst: x_at_compared,
