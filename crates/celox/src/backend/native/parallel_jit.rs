@@ -33,7 +33,7 @@ const TIER3_SAMPLE_COUNT: usize = 16;
 /// sequential execution.
 pub(crate) const DEFAULT_TIER3_TRIGGER_MIN_NS: u64 = 1_500;
 /// Target work per lane (nanoseconds) used to auto-select `2..=max_lanes`.
-const TARGET_PER_LANE_NS: u64 = 1_000;
+const TARGET_PER_LANE_NS: u64 = 500;
 /// Calls before a cold sequential slot is re-sampled in case workload phase shifts.
 const COLD_RECHECK_CALLS: u64 = 1 << 18;
 
@@ -912,9 +912,9 @@ mod tests {
     #[test]
     fn select_effective_lanes_scales_with_workload_cost() {
         assert_eq!(select_effective_lanes(500, 8), 2);
-        assert_eq!(select_effective_lanes(2_000, 8), 2);
-        assert_eq!(select_effective_lanes(3_500, 8), 4);
-        assert_eq!(select_effective_lanes(6_000, 8), 8);
+        assert_eq!(select_effective_lanes(1_000, 8), 2);
+        assert_eq!(select_effective_lanes(1_600, 8), 4);
+        assert_eq!(select_effective_lanes(2_500, 8), 8);
         assert_eq!(select_effective_lanes(100_000, 8), 8);
         assert_eq!(select_effective_lanes(100_000, 1), 1);
     }

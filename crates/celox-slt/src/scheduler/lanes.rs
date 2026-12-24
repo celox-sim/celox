@@ -1007,7 +1007,7 @@ pub fn sort_lanes<Addr: Clone + Eq + Ord + Hash + Debug + Copy + Display>(
     // optimizing their duplicate SIR units.
     let wait_heavy = options.minimum_speedup_percent > 100
         && total_waits > (options.lanes as usize).saturating_mul(8)
-        && sequential_cost < (total_waits as u64).saturating_mul(512);
+        && sequential_cost < (total_waits as u64).saturating_mul(2048);
     let accepted = estimated_makespan != 0
         && !wait_heavy
         && sequential_cost.saturating_mul(100)
