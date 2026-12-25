@@ -515,11 +515,11 @@ impl Plan {
             .retain(|name, _| !blast.aliases.definitions.contains_key(name));
         debug_assert_eq!(inputs.len(), blast.inputs.len());
         let circuit = diagram::Circuit::new(formula, blast, root, budget)?;
-        let groups = circuit.groups(blast, root, budget)?;
+        let keys = circuit.groups(formula, blast, root, &inputs, budget)?;
         // Interleave equal-significance bits even across the projection
         // boundary. Grouping hidden bits last can make x == hidden_y
         // exponential. Only the output slots put projected bits first.
-        order.sort_unstable_by_key(|w| (groups[w.input], w.bit, w.input));
+        order.sort_unstable_by_key(|w| (keys[w.input].group, w.bit, keys[w.input].within));
         let diagram = Diagram::new(circuit, root, &mut order, &mut inputs, budget)?;
         Ok(Self::Bits { diagram, inputs })
     }
