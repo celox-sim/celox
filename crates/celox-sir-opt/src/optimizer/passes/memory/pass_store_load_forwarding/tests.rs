@@ -819,3 +819,100 @@ fn overlapping_store_invalidates_a_containing_definition() {
 
     assert!(matches!(instructions[2], SIRInstruction::Load(..)));
 }
+
+#[test]
+fn recovers_boolean_selection_only_for_known_two_state_in_four_state_mode() {
+    let k_s = address();
+    let k_a = RegionedAbsoluteAddr {
+        var_id: VarId(1),
+        ..k_s
+    };
+    let k_b = RegionedAbsoluteAddr {
+        var_id: VarId(2),
+        ..k_s
+    };
+    let x_s = RegionedAbsoluteAddr {
+        var_id: VarId(3),
+        ..k_s
+    };
+    let x_a = RegionedAbsoluteAddr {
+        var_id: VarId(4),
+        ..k_s
+    };
+    let x_b = RegionedAbsoluteAddr {
+        var_id: VarId(5),
+        ..k_s
+    };
+
+    let mut builder = celox_sir::SIRBuilder::new();
+    // Known 2-state: (k_s & k_a) | (!k_s & k_b) -> Mux(k_s, k_a, k_b)
+    let rs = builder.alloc_bit(1, false);
+    let ra = builder.alloc_bit(1, false);
+    let rb = builder.alloc_bit(1, false);
+    let rns = builder.alloc_bit(1, false);
+    let r1 = builder.alloc_bit(1, false);
+    let r2 = builder.alloc_bit(1, false);
+    let r_out_k = builder.alloc_bit(1, false);
+    builder.emit(SIRInstruction::Load(rs, k_s, SIROffset::Static(0), 1));
+    builder.emit(SIRInstruction::Load(ra, k_a, SIROffset::Static(0), 1));
+    builder.emit(SIRInstruction::Load(rb, k_b, SIROffset::Static(0), 1));
+    builder.emit(SIRInstruction::Unary(rns, UnaryOp::LogicNot, rs));
+    builder.emit(SIRInstruction::Binary(r1, rs, BinaryOp::And, ra));
+    builder.emit(SIRInstruction::Binary(r2, rns, BinaryOp::And, rb));
+    builder.emit(SIRInstruction::Binary(r_out_k, r1, BinaryOp::Or, r2));
+
+    // Non-K 4-state: (x_s & x_a) | (!x_s & x_b) must NOT turn into Mux
+    let xs = builder.alloc_logic(1);
+    let xa = builder.alloc_logic(1);
+    let xb = builder.alloc_logic(1);
+    let xns = builder.alloc_logic(1);
+    let x1 = builder.alloc_logic(1);
+    let x2 = builder.alloc_logic(1);
+    let r_out_x = builder.alloc_logic(1);
+    builder.emit(SIRInstruction::Load(xs, x_s, SIROffset::Static(0), 1));
+    builder.emit(SIRInstruction::Load(xa, x_a, SIROffset::Static(0), 1));
+    builder.emit(SIRInstruction::Load(xb, x_b, SIROffset::Static(0), 1));
+    builder.emit(SIRInstruction::Unary(xns, UnaryOp::LogicNot, xs));
+    builder.emit(SIRInstruction::Binary(x1, xs, BinaryOp::And, xa));
+    builder.emit(SIRInstruction::Binary(x2, xns, BinaryOp::And, xb));
+    builder.emit(SIRInstruction::Binary(r_out_x, x1, BinaryOp::Or, x2));
+
+    builder.emit(SIRInstruction::RuntimeEvent {
+        site_id: 0,
+        args: vec![r_out_k, r_out_x],
+    });
+    builder.seal_block(SIRTerminator::Return);
+    let (blocks, register_map, _) = builder.drain();
+    let mut unit = ExecutionUnit {
+        entry_block_id: BlockId(0),
+        blocks,
+        register_map,
+    };
+
+    let mut known = crate::HashSet::default();
+    known.insert(k_s.absolute_addr());
+    known.insert(k_a.absolute_addr());
+    known.insert(k_b.absolute_addr());
+    let opts = PassOptions {
+        four_state: true,
+        known_two_state_objects: Some(std::sync::Arc::new(known)),
+        ..PassOptions::default()
+    };
+    StoreLoadForwardingPass.run(&mut unit, &opts);
+    unit.verify_result().unwrap();
+
+    let insts = &unit.blocks[&BlockId(0)].instructions;
+    assert!(
+        insts.iter().any(|i| matches!(
+            i,
+            SIRInstruction::Mux(r, s, a, b) if *r == r_out_k && *s == rs && *a == ra && *b == rb
+        )),
+        "K boolean selection should recover to Mux in mixed 4-state mode: {insts:?}"
+    );
+    assert!(
+        !insts
+            .iter()
+            .any(|i| matches!(i, SIRInstruction::Mux(r, ..) if *r == r_out_x)),
+        "non-K 4-state boolean selection must not become Mux: {insts:?}"
+    );
+}

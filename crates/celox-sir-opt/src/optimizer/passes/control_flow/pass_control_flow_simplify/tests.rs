@@ -129,7 +129,9 @@ fn sccp_tracks_backedge_parameters_without_retaining_local_use_sets() {
     assert_eq!(users[&RegisterId(1)], [BlockId(1)].into_iter().collect());
     assert_eq!(users[&RegisterId(700)], [BlockId(2)].into_iter().collect());
     for four_state in [false, true] {
-        let analysis = analyze(&eu, four_state);
+        let known_two_state =
+            four_state.then(|| super::super::sir_analysis::known_two_state_registers(&eu));
+        let analysis = analyze(&eu, known_two_state.as_ref());
         assert_eq!(analysis.executable.len(), 3);
         for register in [RegisterId(1), previous, RegisterId(700)] {
             assert_eq!(
@@ -1093,10 +1095,18 @@ fn a_join_forms_its_correlated_facts_once_per_change() {
     ladder.eu.verify_result().unwrap();
     let cfg = SirCfg::analyze_forward_structure(&ladder.eu).unwrap();
     let definitions = instruction_definition_locations(&ladder.eu);
-    let repeated = repeated_branch_predicates(&ladder.eu, &definitions, false);
+    let repeated = repeated_branch_predicates(&ladder.eu, &definitions, None);
     let edges = correlated_edges(&ladder.eu, &cfg);
     INTERSECTIONS.with(|count| count.set(0));
-    let facts = analyze_correlated_facts(&ladder.eu, &cfg, &definitions, &repeated, &edges, false);
+    let facts = analyze_correlated_facts(
+        &ladder.eu,
+        &cfg,
+        &definitions,
+        &repeated,
+        &edges,
+        false,
+        None,
+    );
     let intersections = INTERSECTIONS.with(|count| count.get());
     assert!(intersections <= 2 * arms, "{intersections} intersections");
     // The arms' facts know the selector; the final block's do not.

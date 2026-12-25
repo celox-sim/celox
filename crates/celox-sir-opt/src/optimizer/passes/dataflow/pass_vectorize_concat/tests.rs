@@ -151,7 +151,11 @@ fn collapses_serial_conditional_zero_stores_to_one_packed_rmw() {
     assert_eq!(eu.verify_result(), Ok(()));
 
     assert_eq!(
-        collapse_packed_conditional_store_chains_with(&mut eu, |_, _, _| true),
+        collapse_packed_conditional_store_chains_with(
+            &mut eu,
+            |_, _, _| true,
+            &PassOptions::default()
+        ),
         1
     );
     assert_eq!(eu.verify_result(), Ok(()));
@@ -212,7 +216,11 @@ fn collapses_serial_conditional_zero_stores_to_one_packed_rmw() {
 fn collapses_serial_conditional_one_stores_to_packed_or() {
     let mut eu = packed_conditional_store_chain_fixture(true);
     assert_eq!(
-        collapse_packed_conditional_store_chains_with(&mut eu, |_, _, _| true),
+        collapse_packed_conditional_store_chains_with(
+            &mut eu,
+            |_, _, _| true,
+            &PassOptions::default()
+        ),
         1
     );
     assert_eq!(eu.verify_result(), Ok(()));
@@ -229,7 +237,11 @@ fn collapses_serial_conditional_one_stores_to_packed_or() {
 fn keeps_conditional_zero_store_chain_when_layout_is_not_packed() {
     let mut eu = packed_conditional_store_chain_fixture(false);
     assert_eq!(
-        collapse_packed_conditional_store_chains_with(&mut eu, |_, _, _| false),
+        collapse_packed_conditional_store_chains_with(
+            &mut eu,
+            |_, _, _| false,
+            &PassOptions::default()
+        ),
         0
     );
     assert_eq!(eu.blocks.len(), 25);
