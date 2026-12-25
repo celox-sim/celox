@@ -227,14 +227,22 @@ impl<'a> PlanBuilder<'a, '_> {
         // A pending settle cannot pass a reader whose loads are unknown, nor
         // move the records of the captures it makes.
         let effects = self.found.effects;
+        let mut lazy_disabled_reason = if settle_reads.is_none() {
+            Some("comb_effects_unskippable")
+        } else if update_points {
+            Some("update_points")
+        } else if opaque_dependencies {
+            Some("opaque_dependencies")
+        } else if effects {
+            Some("comb_effects")
+        } else if sir.updates.observe.iter().any(fails) {
+            Some("comb_fallible")
+        } else {
+            None
+        };
         let eager = settle_reads
             .as_ref()
-            .filter(|_| {
-                !update_points
-                    && !opaque_dependencies
-                    && !effects
-                    && !sir.updates.observe.iter().any(fails)
-            })
+            .filter(|_| lazy_disabled_reason.is_none())
             .and_then(|_| {
                 let stateful = sir.updates.retained.as_ref();
                 let eager = stateful.and_then(|stateful| {
@@ -265,6 +273,15 @@ impl<'a> PlanBuilder<'a, '_> {
                     .then(Vec::new)
                 })
             });
+        if eager.is_none() && lazy_disabled_reason.is_none() {
+            lazy_disabled_reason = if eager_candidate_instructions.is_some() {
+                Some("eager_slice_too_large")
+            } else if !watched_comb.is_empty() {
+                Some("watched_comb_without_retained_metadata")
+            } else {
+                Some("retains_state")
+            };
+        }
         let lazy = eager.map(|eager| {
             // Pending settles may leave unrelated outputs unpublished. Every
             // combinational signal a waiter reads belongs to the eager cone.
@@ -356,6 +373,7 @@ impl<'a> PlanBuilder<'a, '_> {
         self.found.retained = retained;
         self.found.eager_candidate_instructions = eager_candidate_instructions;
         self.found.lazy = lazy;
+        self.found.lazy_disabled_reason = lazy_disabled_reason;
     }
 
     /// The cone of the settle a single clock write invalidates, when it is
@@ -375,20 +393,32 @@ impl<'a> PlanBuilder<'a, '_> {
         let lazy = &plan.lazy;
         let storage = home(shared);
         // A cone leaves out the captures of the processes outside it.
-        let incremental = if lazy.is_none()
-            && settle_reads.is_some()
-            && !self.found.effects
-            && !sir.updates.observe.iter().any(fails)
-            && sir
+        let mut incremental_disabled_reason =
+            if lazy.is_some() {
+                None
+            } else if settle_reads.is_none() {
+                Some("comb_effects_unskippable")
+            } else if self.found.effects {
+                Some("comb_effects")
+            } else if sir.updates.observe.iter().any(fails) {
+                Some("comb_fallible")
+            } else if !sir
                 .updates
                 .observe
                 .iter()
                 .flat_map(instructions)
                 .flat_map(read_storage)
                 .all(|read| read.region == STABLE_REGION)
-            && sir.updates.observe.iter().all(|unit| {
+            {
+                Some("non_stable_region_reads")
+            } else if !sir.updates.observe.iter().all(|unit| {
                 celox_sir::cfg::SirCfg::analyze(unit).is_ok_and(|cfg| cfg.loops.is_empty())
             }) {
+                Some("comb_cfg_loops")
+            } else {
+                None
+            };
+        let incremental = if lazy.is_none() && incremental_disabled_reason.is_none() {
             // A partitioned settle has a cone of its own: the partitions the
             // kernels' event writes dirty and those they publish to.
             let partition_cone = || -> Option<Incremental> {
@@ -452,7 +482,15 @@ impl<'a> PlanBuilder<'a, '_> {
         } else {
             None
         };
+        if lazy.is_none() && incremental.is_none() && incremental_disabled_reason.is_none() {
+            incremental_disabled_reason = if schema.settle_partitions.is_some() {
+                Some("partition_cone_unavailable_or_too_large")
+            } else {
+                Some("event_schedule_unavailable")
+            };
+        }
         plan.incremental = incremental;
+        plan.incremental_disabled_reason = incremental_disabled_reason;
     }
 
     /// Assign each unit the union of its driving register events after SIR

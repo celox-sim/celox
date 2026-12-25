@@ -135,6 +135,8 @@ struct Found<'units> {
     eager_candidate_instructions: Option<usize>,
     /// See [`Plan::lazy`].
     lazy: Option<Lazy>,
+    /// Why deferred settles (`lazy`) were not enabled, if inactive.
+    lazy_disabled_reason: Option<&'static str>,
     /// See [`Plan::edged`].
     edged: Vec<usize>,
     /// The event of each event signal.
@@ -143,6 +145,8 @@ struct Found<'units> {
     derived: BTreeSet<usize>,
     /// Whether the slots need ordered waves (see [`Plan::ordered`]).
     needs_ordered: bool,
+    /// Structured reasons why ordered waves were selected, if any.
+    ordered_reasons: Vec<String>,
     /// The storage the domains, the kernels and nonblocking sites write.
     scheduled_stores: HashSet<AbsoluteAddr>,
     /// The events RTL logic drives that cannot change in a compiled run.

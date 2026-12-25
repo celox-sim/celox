@@ -3,7 +3,9 @@
 //! leave the results alone.
 #![cfg(all(target_arch = "x86_64", not(feature = "arm64-codegen")))]
 
-use celox::{ActivationKind, ActivationProfile, Simulation};
+use celox::{
+    ActivationKind, ActivationProfile, DomainSchedulePath, SettleScheduleMode, Simulation,
+};
 use std::path::Path;
 
 const DESIGN: &str = "`timescale 1ns/1ns
@@ -56,6 +58,16 @@ fn counts_slots_domains_and_quiet_judgments() {
     let profile = sim
         .activation_profile()
         .expect("built with activation_profile");
+    let plan = profile
+        .plan
+        .as_ref()
+        .expect("profile should report scheduler plan");
+    assert_eq!(plan.domain_path, DomainSchedulePath::Simple);
+    assert_eq!(plan.settle_mode, SettleScheduleMode::Lazy);
+    assert!(plan.derived_events.is_empty());
+    assert!(plan.ordered_reasons.is_empty());
+    assert!(plan.clock_settle_reads.is_empty());
+    assert_eq!(plan.lazy_disabled_reason, None);
     let text = format!("{profile:#?}");
     let stats = sim.scheduler_stats();
     assert!(stats.compiled_slots > 0, "{stats:?}");
@@ -134,5 +146,8 @@ fn a_profiled_native_image_counts_after_it_is_reloaded() {
         .unwrap();
     loaded.run_until(100).unwrap();
     assert_eq!(outputs(&mut loaded), outputs(&mut built));
-    assert_eq!(loaded.activation_profile(), built.activation_profile());
+    let built_profile = built.activation_profile().unwrap();
+    let loaded_profile = loaded.activation_profile().unwrap();
+    assert!(built_profile.plan.is_some());
+    assert_eq!(loaded_profile, built_profile);
 }

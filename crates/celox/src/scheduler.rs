@@ -637,6 +637,7 @@ pub(crate) fn attach(
     let mut callees = Vec::new();
     let mut roles = Vec::new();
     let mut sites = Vec::new();
+    let mut plan_report = None;
     let mut block_roles = Vec::new();
     let (fallback, unit, events, clocks, kernel_events) =
         match Plan::new(program, &schema.slots, wiring_clocks) {
@@ -683,6 +684,9 @@ pub(crate) fn attach(
                     );
                     sites = generated.sites;
                     block_roles = generated.block_roles;
+                    if activation_profile {
+                        plan_report = Some(plan.report(program));
+                    }
                     generated.unit
                 });
                 let (events, clocks, kernel_events) = plan.event_bindings();
@@ -713,6 +717,7 @@ pub(crate) fn attach(
     program.scheduler_callee_roles = roles;
     program.scheduler_block_roles = block_roles;
     program.runtime.activation_sites = sites;
+    program.runtime.scheduler_plan = plan_report;
     testbench::attach(program, lazy);
 }
 
@@ -1070,6 +1075,12 @@ struct Plan<'units> {
     event_bits: usize,
     /// The generated unit counts its activations ([`profile`]).
     activation_profile: bool,
+    /// Structured reasons why ordered waves were selected, if any.
+    ordered_reasons: Vec<String>,
+    /// Why deferred settles (`lazy`) were not enabled, if inactive.
+    lazy_disabled_reason: Option<&'static str>,
+    /// Why incremental settles were not enabled, if inactive.
+    incremental_disabled_reason: Option<&'static str>,
 }
 
 /// Deferred settles. The reference loop settles after every pass of the
