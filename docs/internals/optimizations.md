@@ -146,7 +146,19 @@ Runtime optimizations avoid invoking compiled work when event semantics prove it
 unnecessary:
 
 - an event that does not match the required edge does not evaluate its domain;
-- a non-cascaded single domain may use a combined evaluate-and-commit kernel;
+- a single domain may use a combined evaluate-and-commit kernel unless its
+  evaluation may halt (`RuntimeSchema::halt_domains`: `$finish`, `$stop`,
+  `$fatal`, or a runtime error), in which case reference, host-edge, and
+  compiled schedulers all split `eval_only` + `apply` so nonblocking
+  assignments remain unpublished when evaluation halts (IEEE 1800-2023);
+- multi-edge domains on the same signal (`posedge` and `negedge`) use virtual
+  event handles in `EventTopology::sensed_signals` that share their physical
+  signal's layout storage with no combinational copy assignments, avoiding
+  spurious derived-clock waves or settle dependencies;
+- `CombGrouping::EventDomains` separates direct clock/time inputs
+  (`clock_inputs`) from FF write domains when cutting combinational execution
+  units, so a same-domain gated clock (`gclk = clk & en`) does not merge into
+  datapath `observe` units;
 - cascaded evaluation continues only while newly triggered domains exist.
 - an edge of an event with derived clock domains (gated clocks, dividers) runs
   as generated units, which judge the gated clocks, run the domains and the
@@ -180,7 +192,10 @@ unnecessary:
   edge, domain units, kernel runs and edges, settle requests by cause, settle
   runs and skips, event-driven settle groups and observers
   (`activation_profile()` on the simulation; see `docs/benchmarks/rtlmeter.md`
-  for the per-clock reports).
+  for the per-clock reports). The returned `ActivationProfile` also carries a
+  static `plan: Option<SchedulerPlanReport>` (persisted in `NativeProgramImage`
+  and written as `"plan"` in `--activation-profile` JSON) showing the selected
+  domain and settle paths and any downgrade causes without runtime overhead.
 - partition sizing in estimated mode is a heuristic, not a derived optimum
   (`SETTLE_PARTITION_COST`, `TARGET_ESTIMATED_SETTLE_PARTITIONS` in the
   frontend's assembly). It pays off only for large designs whose per-cycle

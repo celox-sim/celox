@@ -24,9 +24,12 @@ always_ff (gclk) {
 When `clk` and `gclk` trigger together, `cnt2` reads the pre-update value of
 `cnt1`. Evaluation order therefore does not change the result.
 
-Only a copy of a whole variable joins its source's domain. A clock taken from
-part of a wider signal, such as `let divided: '_ clock = counter[0];`, is a
-derived clock of its own and is edge-sensed on the selected bit.
+Only a copy of a whole variable joins its source's domain. When both edges of
+the same signal are sensed (`posedge clk` and `negedge clk`), the secondary
+edge uses a virtual event handle recorded in `EventTopology::sensed_signals`
+that shares the signal's physical storage with no combinational copy. A clock
+taken from part of a wider signal, such as `let divided: '_ clock = counter[0];`,
+is a derived clock of its own and is edge-sensed on the selected bit.
 
 ## Gated clocks
 
@@ -93,9 +96,14 @@ Conceptually, each round is:
 3. commit their Working values together;
 4. settle combinational logic and discover further triggers.
 
-The runtime may use a combined evaluate-and-commit kernel when exactly one domain
-can run without affecting cascade consistency. This is an implementation
-optimization and does not change the ordering model above.
+The runtime may use a combined evaluate-and-commit kernel when exactly one
+domain can run without affecting cascade consistency and its evaluation cannot
+halt. Domains whose evaluation may halt (`RuntimeSchema::halt_domains`:
+`$finish`, `$stop`, `$fatal`, or a runtime error) always split evaluate and
+commit across the reference loop, host-edge/tick paths, and compiled scheduler
+so nonblocking assignments remain unpublished when evaluation halts (IEEE
+1800-2023). This is an implementation optimization and does not change the
+ordering model above.
 
 ## Event-based ticks
 

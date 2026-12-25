@@ -355,18 +355,6 @@ These accepted IEEE 1800-2023 constructs deliberately behave differently from th
     step it is constructed in only if its sampler runs after the
     construction: one that an `always @(posedge clk)` constructs is first
     sampled at the next edge.
-  - A process sampler at an edge of a variable that the NBA region updates
-    (a divided clock, a clock toggled with `<=`) runs after the
-    nonblocking assignments of that edge and sees their values, as a
-    process the design writes with `initial forever @(...)` does
-    ([#4771](https://github.com/celox-sim/celox/issues/4771)). So does the
-    process that samples an instance of an embedded covergroup or of a
-    covergroup of a package or the compilation unit.
-  - An edge sampler beside an edge-sensitive procedure that calls
-    `sample()` of the same covergroup type runs as a process, and so sees
-    the nonblocking assignments of an edge the NBA region updates, as two
-    such procedures the design writes do
-    ([#4771](https://github.com/celox-sim/celox/issues/4771)).
   - When a virtual interface property that the event of an embedded
     covergroup reads (`@(posedge vif.clk)`) is assigned another interface
     instance, the wait that is armed already fires once more at the next
@@ -382,8 +370,10 @@ These accepted IEEE 1800-2023 constructs deliberately behave differently from th
     new object's event are no samples.
 
   Occurrences separated by `#0` or in different delta cycles are each a
-  sample, and a value that a nonblocking assignment of a blocking clock's
-  edge updates is sampled before the update, as 19.3 has it.
+  sample, and a value that a nonblocking assignment of an edge updates is
+  sampled before the update, as 19.3 has it, for both blocking and
+  NBA-updated clocks (including both `posedge` and `negedge` of divided
+  clocks).
 - **`$exit` outside a program warns.** A `$exit` call from anywhere other
   than a program thread is ignored, as 24.7 specifies, and Celox also
   reports a compilation warning (`exit_outside_program` in

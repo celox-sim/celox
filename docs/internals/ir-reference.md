@@ -83,8 +83,19 @@ pub struct StateUpdates<E, A> {
 -   **`RuntimeProgram`**: Normalized runtime design, runtime schema, and compiled testbench retained after code generation. `RuntimeDesign` is the sole owner of semantic state metadata, hierarchy, and path/source lookup indices; frontend module tables have already been discarded. It cannot contain SIR or layout requirements.
 -   `updates.observe` refreshes observable outputs. `retained` identifies storage whose value can carry over to the next observation.
 -   Each event selects its own transition. `Transition` runs with observations current. An optional `FromInputs` entry computes the inputs the transition needs directly. When it is absent, the executor can refresh observations and enter `Transition`.
--   When several edges must see the same old state, the scheduler can enter `Sample` for the active events before entering `Publish`. Scalar updates can use staged slots, and indexed memory writes can use sparse staging.
--   **`layout_requirements`**: Semantic physical-layout constraints, including validated candidates mapping non-canonical → canonical state homes. `IdentityStoreBypass` populates these aliases; layout verifies representation compatibility before sharing memory and consumes the requirements when producing `LaidOutProgram`.
+-   When several edges must see the same old state, or when a domain's
+    evaluation may halt (`RuntimeSchema::halt_domains`: `$finish`, `$stop`,
+    `$fatal`, or a runtime error), the scheduler keeps and enters `Sample`
+    before `Publish` so NBAs remain unpublished on halt. Scalar updates can use
+    staged slots, and indexed memory writes can use sparse staging.
+-   **`EventTopology::sensed_signals`**: Maps virtual multi-edge event handles
+    (for example `clk@negedge -> clk`) directly to the physical signal whose
+    storage they sense. Layout aliases these handles onto their physical signal
+    with zero extra bytes and no combinational copy assignments, while keeping
+    them hidden from user state reflection/VCD/`StateFile` state snapshots and
+    preserving their canonical `<signal>@<suffix>` names for portable schedule
+    serialization across native and direct backends.
+-   **`layout_requirements`**: Semantic physical-layout constraints, including validated candidates mapping non-canonical → canonical state homes and `sensed_signals` event aliases. `IdentityStoreBypass` populates canonical state aliases; layout verifies representation compatibility before sharing memory and consumes the requirements when producing `LaidOutProgram`.
 
 Cranelift oversized-function plans and x86 MIR/register allocation are backend-private results;
 they are not fields of SIR artifacts.
