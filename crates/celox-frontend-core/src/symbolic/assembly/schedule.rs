@@ -428,7 +428,16 @@ pub fn schedule_with_hierarchy(
     let grouping = if let Some(request) = settle_flags.clone() {
         scheduler::CombGrouping::Partitioned(request)
     } else if !parallel.enabled() && !units.updates.events.is_empty() {
-        scheduler::CombGrouping::EventDomains(write_domains)
+        let clock_inputs = clock_nets
+            .iter()
+            .copied()
+            .filter(|addr| !write_domains.contains_key(addr))
+            .chain(units.timing.time_slots.iter().copied())
+            .collect();
+        scheduler::CombGrouping::EventDomains {
+            write_domains,
+            clock_inputs,
+        }
     } else {
         scheduler::CombGrouping::Whole
     };

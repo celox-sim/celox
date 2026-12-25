@@ -91,6 +91,99 @@ fn rejected_loop_members_include_disjoint_components_and_preserve_the_first_erro
 }
 
 #[test]
+fn event_domains_grouping_splits_clock_input_cones_from_same_domain_datapaths() {
+    use super::{CombGrouping, sort_with_unpacked_element_widths};
+
+    // Variables:
+    //   0 = clk (direct clock input)
+    //   1 = en  (written by domain 0)
+    //   2 = x   (written by domain 0)
+    //   3 = gclk = clk & en (depends on domain 0 AND direct clock input 0)
+    //   4 = y    = x        (depends only on domain 0)
+    let mut arena = SLTNodeArena::<u32>::new();
+    let clk = arena
+        .alloc(SLTNode::Input {
+            variable: 0,
+            index: Vec::new(),
+            access: BitAccess::new(0, 0),
+            signed: false,
+        })
+        .unwrap();
+    let en = arena
+        .alloc(SLTNode::Input {
+            variable: 1,
+            index: Vec::new(),
+            access: BitAccess::new(0, 0),
+            signed: false,
+        })
+        .unwrap();
+    let gclk_expr = arena
+        .alloc(SLTNode::Binary(clk, BinaryOp::And, en))
+        .unwrap();
+    let x = arena
+        .alloc(SLTNode::Input {
+            variable: 2,
+            index: Vec::new(),
+            access: BitAccess::new(0, 7),
+            signed: false,
+        })
+        .unwrap();
+    let gclk_path = LogicPath {
+        target: LogicPathTarget::Var(VarAtomBase::new(3, 0, 0)),
+        sources: [VarAtomBase::new(0, 0, 0), VarAtomBase::new(1, 0, 0)]
+            .into_iter()
+            .collect(),
+        previous_sources: HashSet::default(),
+        address_sources: HashSet::default(),
+        local_inputs: Vec::new(),
+        order_before: HashSet::default(),
+        transparent_copy: false,
+        comb_capture_enable_sites: Vec::new(),
+        comb_capture_enable_always: false,
+        pre_lower_nodes: Vec::new(),
+        expr: gclk_expr,
+    };
+    let y_path = LogicPath {
+        target: LogicPathTarget::Var(VarAtomBase::new(4, 0, 7)),
+        sources: [VarAtomBase::new(2, 0, 7)].into_iter().collect(),
+        previous_sources: HashSet::default(),
+        address_sources: HashSet::default(),
+        local_inputs: Vec::new(),
+        order_before: HashSet::default(),
+        transparent_copy: false,
+        comb_capture_enable_sites: Vec::new(),
+        comb_capture_enable_always: false,
+        pre_lower_nodes: Vec::new(),
+        expr: x,
+    };
+    let widths = [(0, 1), (1, 1), (2, 8), (3, 1), (4, 8)]
+        .into_iter()
+        .collect();
+    let write_domains = [(1, vec![0]), (2, vec![0])].into_iter().collect();
+    let clock_inputs = [0].into_iter().collect();
+    let result = sort_with_unpacked_element_widths(
+        vec![gclk_path, y_path],
+        &arena,
+        &HashSet::default(),
+        &HashMap::default(),
+        false,
+        &widths,
+        &HashMap::default(),
+        0,
+        CombGrouping::EventDomains {
+            write_domains,
+            clock_inputs,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        result.execution_units.len(),
+        2,
+        "clock-gated cone (`gclk`) and pure FF datapath (`y`) must land in separate EUs"
+    );
+}
+
+#[test]
 fn deep_input_dependencies_use_heap_and_preserve_inverse_index() {
     std::thread::Builder::new()
         .stack_size(128 * 1024)
