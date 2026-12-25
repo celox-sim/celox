@@ -3727,7 +3727,7 @@ impl InterfaceDecl {
     }
 }
 
-fn interface_port_type(
+pub(crate) fn interface_port_type(
     port: &native::Port,
     native: &native::Declarations,
     is_interface: &dyn Fn(&str) -> bool,
@@ -4341,14 +4341,12 @@ pub(crate) fn plan_interfaces_from_trees(
         for reference in
             file.handle_references(module.span, |name| handles.by_name.contains_key(name))
         {
-            let handle = handles
-                .at(&reference.handle, reference.span)
-                .ok_or_else(|| {
-                    unsupported(format!(
-                        "reference to interface `{}` outside the generate block that declares it",
-                        reference.handle
-                    ))
-                })?;
+            // This token scan also finds ordinary ports and variables with
+            // the same spelling as a handle in a different generate scope.
+            // Leave those names to normal name resolution (27.3).
+            let Some(handle) = handles.at(&reference.handle, reference.span) else {
+                continue;
+            };
             if let Some((member, _)) = reference.item
                 && design.interfaces[&handle.interface]
                     .function(&member)
