@@ -480,6 +480,7 @@ impl Ff<'_, '_> {
                     .into_iter()
                     .zip(snapshots.into_iter().map(|(saved, _, _)| saved))
                     .collect(),
+                fired: None,
             });
         }
         Ok(paths)

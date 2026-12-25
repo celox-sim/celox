@@ -414,7 +414,7 @@ pub(crate) fn elaborate_instances(
             }
         }
     }
-    if !module.next_state.forms.is_empty() && !four_state {
+    if !module.next_state.forms.is_empty() {
         let pm = procedural::ProcModule::new(
             &lowered.source,
             &tables,
@@ -446,7 +446,7 @@ pub(crate) fn elaborate_instances(
             .collect();
         lowered
             .edge_schedule
-            .finish(module, &wires)
+            .finish(module, &wires, four_state)
             .map_err(|detail| ParserError::illegal_context("edge schedule", detail, None))?;
     }
     // Signals a kernel or an imperative combinational unit may store twice

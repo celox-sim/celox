@@ -726,16 +726,57 @@ fn four_state_metadata_mismatch_rejects_identity_commit() {
 }
 
 #[test]
-fn four_state_storage_rejects_identity_commit_even_when_both_sides_match() {
+fn four_state_storage_allows_raw_identity_alias_and_commit_and_rejects_z_normalizing_chunks() {
     let source = address(0);
     let destination = address(1);
-    let writer = single_block_unit(
+
+    // 1. Unread matching-width 4-state raw Load -> Store selects an alias.
+    let mut alias_units = vec![single_block_unit(
         vec![load(0, source, 8), store(destination, 0, 8)],
         &[(0, 8)],
+    )];
+    let aliases = optimize_identity_stores(
+        &mut alias_units,
+        &metadata_with_states(&[(source, 8, true), (destination, 8, true)]),
+        &HashMap::default(),
+        true,
     );
-    let reader = single_block_unit(vec![load(0, destination, 8)], &[(0, 8)]);
-    let mut units = vec![writer, reader];
+    assert_eq!(
+        aliases.get(&destination.absolute_addr()),
+        Some(&source.absolute_addr())
+    );
 
+    // 2. Mismatched widths in 4-state must not alias (mask planes would misalign).
+    let mut mismatch_units = vec![single_block_unit(
+        vec![load(0, source, 8), store(destination, 0, 8)],
+        &[(0, 8)],
+    )];
+    assert!(
+        optimize_identity_stores(
+            &mut mismatch_units,
+            &metadata_with_states(&[(source, 16, true), (destination, 8, true)]),
+            &HashMap::default(),
+            true,
+        )
+        .is_empty()
+    );
+
+    // 3. Read 8-bit 4-state raw 1-bit Load -> Concat -> Store rewrites to Commit.
+    let mut raw_insts = Vec::new();
+    let mut raw_regs = Vec::new();
+    for bit in 0..8 {
+        raw_insts.push(load_at(bit, source, 7 - bit, 1));
+        raw_regs.push((bit, 1));
+    }
+    raw_insts.push(SIRInstruction::Concat(
+        RegisterId(8),
+        (0..8).map(RegisterId).collect(),
+    ));
+    raw_regs.push((8, 8));
+    raw_insts.push(store(destination, 8, 8));
+    let raw_writer = single_block_unit(raw_insts, &raw_regs);
+    let reader = single_block_unit(vec![load(0, destination, 8)], &[(0, 8)]);
+    let mut units = vec![raw_writer, reader];
     assert!(
         optimize_identity_stores(
             &mut units,
@@ -746,7 +787,55 @@ fn four_state_storage_rejects_identity_commit_even_when_both_sides_match() {
         .is_empty()
     );
     assert!(matches!(
-        units[0].blocks[&BlockId(0)].instructions[1],
+        units[0].blocks[&BlockId(0)].instructions.last().unwrap(),
+        SIRInstruction::Commit(src, dst, SIROffset::Static(0), 8, _)
+            if *src == source && *dst == destination
+    ));
+
+    // 4. Shr/And chunk assembly normalizes Z to X and must still be rejected in 4-state.
+    let z_norm_writer = single_block_unit(
+        vec![
+            load(0, source, 96),
+            SIRInstruction::Imm(RegisterId(1), SIRValue::new(64u8)),
+            SIRInstruction::Binary(RegisterId(2), RegisterId(0), BinaryOp::Shr, RegisterId(1)),
+            SIRInstruction::Imm(RegisterId(3), SIRValue::new(0xffff_ffffu32)),
+            SIRInstruction::Binary(RegisterId(4), RegisterId(2), BinaryOp::And, RegisterId(3)),
+            SIRInstruction::Imm(RegisterId(5), SIRValue::new(32u8)),
+            SIRInstruction::Binary(RegisterId(6), RegisterId(0), BinaryOp::Shr, RegisterId(5)),
+            SIRInstruction::Binary(RegisterId(7), RegisterId(6), BinaryOp::And, RegisterId(3)),
+            SIRInstruction::Binary(RegisterId(8), RegisterId(0), BinaryOp::And, RegisterId(3)),
+            SIRInstruction::Concat(
+                RegisterId(9),
+                vec![RegisterId(4), RegisterId(7), RegisterId(8)],
+            ),
+            store(destination, 9, 96),
+        ],
+        &[
+            (0, 96),
+            (1, 7),
+            (2, 96),
+            (3, 32),
+            (4, 32),
+            (5, 6),
+            (6, 96),
+            (7, 32),
+            (8, 32),
+            (9, 96),
+        ],
+    );
+    let reader2 = single_block_unit(vec![load(0, destination, 96)], &[(0, 96)]);
+    let mut z_units = vec![z_norm_writer, reader2];
+    assert!(
+        optimize_identity_stores(
+            &mut z_units,
+            &metadata_with_states(&[(source, 96, true), (destination, 96, true)]),
+            &HashMap::default(),
+            true,
+        )
+        .is_empty()
+    );
+    assert!(matches!(
+        z_units[0].blocks[&BlockId(0)].instructions[10],
         SIRInstruction::Store(..)
     ));
 }
@@ -1311,7 +1400,14 @@ fn final_alias_revalidation_preserves_a_copy_before_ff_publication() {
     let metadata = metadata(&[(source, 6), (destination, 6)]);
     let facts = collect_global_facts(&units, &metadata, false, None);
     assert!(
-        proven_alias_store(&facts, destination.absolute_addr(), source.absolute_addr()).is_none()
+        proven_alias_store(
+            &facts,
+            destination.absolute_addr(),
+            source.absolute_addr(),
+            &metadata,
+            false
+        )
+        .is_none()
     );
 }
 
@@ -1333,7 +1429,14 @@ fn final_duplicate_alias_revalidation_rejects_a_later_canonical_overwrite() {
     let metadata = metadata(&[(source, 6), (destination, 6)]);
     let facts = collect_global_facts(&units, &metadata, false, None);
     assert!(
-        proven_alias_store(&facts, destination.absolute_addr(), source.absolute_addr()).is_none()
+        proven_alias_store(
+            &facts,
+            destination.absolute_addr(),
+            source.absolute_addr(),
+            &metadata,
+            false
+        )
+        .is_none()
     );
 }
 
@@ -1357,7 +1460,14 @@ fn final_alias_revalidation_rejects_an_additional_state_write() {
     let facts = collect_global_facts(&units, &metadata, false, None);
 
     assert!(
-        proven_alias_store(&facts, destination.absolute_addr(), source.absolute_addr()).is_none()
+        proven_alias_store(
+            &facts,
+            destination.absolute_addr(),
+            source.absolute_addr(),
+            &metadata,
+            false
+        )
+        .is_none()
     );
 }
 

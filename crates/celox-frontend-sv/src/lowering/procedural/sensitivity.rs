@@ -101,7 +101,7 @@ impl ProcModule<'_> {
         }
         let inputs = self.implicit_reads(body, true);
         if stores_twice(body, &mut HashSet::default()) {
-            return !self.four_state && bits(&inputs) == bits(&listed);
+            return bits(&inputs) == bits(&listed);
         }
         // Longest static prefixes: constant selects keep their bits.
         inputs.iter().all(|read| {
