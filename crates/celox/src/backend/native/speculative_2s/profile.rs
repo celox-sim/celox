@@ -96,22 +96,25 @@ pub(crate) fn build_fast_mask_ranges(layout: &MemoryLayout) -> Vec<(usize, usize
     ranges
 }
 
-/// Scan `ranges` in `memory` and record any `mask_start` byte offset currently
-/// holding `X`/`Z` bits so transiently-X signals are excluded before Tier 2
-/// compilation starts.
+/// Scan clean `ranges` in `memory` and record any `mask_start` byte offset
+/// currently holding `X`/`Z` bits, removing it from `ranges` so subsequent
+/// samples neither re-scan dirty masks nor perform `HashSet` probes.
 pub(crate) fn accumulate_dirty_masks_from_ranges(
     memory: &[u8],
-    ranges: &[(usize, usize)],
+    ranges: &mut Vec<(usize, usize)>,
     dirty: &mut HashSet<usize>,
 ) {
-    for &(mask_start, plane) in ranges {
-        if dirty.contains(&mask_start) {
-            continue;
-        }
-        if let Some(slice) = memory.get(mask_start..mask_start + plane)
-            && slice.iter().any(|&b| b != 0)
-        {
+    let mut i = 0;
+    while i < ranges.len() {
+        let (mask_start, plane) = ranges[i];
+        let is_dirty = memory
+            .get(mask_start..mask_start + plane)
+            .is_some_and(|slice| slice.iter().any(|&b| b != 0));
+        if is_dirty {
             dirty.insert(mask_start);
+            ranges.swap_remove(i);
+        } else {
+            i += 1;
         }
     }
 }

@@ -845,3 +845,104 @@ endmodule
     let bytes_interp = std::fs::read(&vcd_interp).unwrap();
     assert_eq!(bytes_native, bytes_interp, "VCD waveforms diverged");
 }
+
+/// 9. A mid-slot deoptimization inside a long-running `CompiledScheduler` batch
+///    with NO `$display` or host interruption must exit the compiled scheduler
+///    at the end of the deopt slot (via zeroed scheduler budget), quarantine
+///    the offending object, and re-promote within the same `run_until` call.
+#[test]
+fn compiled_scheduler_deopt_exits_and_repromotes_without_display() {
+    let sv = r#"
+`timescale 1ns/1ns
+module Top;
+    logic clk = 0;
+    always #5 clk = ~clk;
+
+    logic [31:0] sram [0:63];
+    logic [5:0]  raddr = 0;
+    logic [31:0] acc = 0;
+    logic [31:0] sum = 0;
+    logic [31:0] cycle = 0;
+
+    initial begin
+        sram[0] = 32'h11;
+        sram[1] = 32'h22;
+        sram[2] = 32'h33;
+        sram[3] = 32'h44;
+    end
+
+    always_ff @(posedge clk) begin
+        acc <= sram[raddr];
+        sum <= sum + 32'd1;
+    end
+
+    always @(posedge clk) begin
+        cycle <= cycle + 32'd1;
+        if (cycle == 32'd1500) begin
+            raddr <= 6'd15; // uninitialized SRAM word -> mid-slot Deopt
+        end else if (cycle == 32'd1501) begin
+            raddr <= 6'd2;
+        end
+    end
+endmodule
+"#;
+    let mut native =
+        Simulation::from_sv_sources(vec![(sv, Path::new("sched_repromote.sv"))], "Top")
+            .four_state(true)
+            .build_native()
+            .unwrap();
+    let mut interp =
+        Simulation::from_sv_sources(vec![(sv, Path::new("sched_repromote.sv"))], "Top")
+            .four_state(true)
+            .build_interpreter()
+            .unwrap();
+
+    // Advance until Tier 2 promotes before cycle 1500 (t = 15000ns).
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut t = 0u64;
+    while t < 14_000 && Instant::now() < deadline {
+        t += 500;
+        native.run_until(t).unwrap();
+        let stats = native.backend_ref().speculative_2s_stats();
+        if stats.tier2_active {
+            break;
+        }
+        if stats.compiles_started > 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    assert!(
+        native.backend_ref().speculative_2s_stats().tier2_active,
+        "expected initial promotion before cycle 1500"
+    );
+
+    // Single uninterrupted run through deopt at cycle 1500 AND cooldown +
+    // re-promotion afterwards (no `$display` or host exit in SV!).
+    let mut end_t = 30_000u64;
+    native.run_until(end_t).unwrap();
+    // If the background recompile was still in flight at t=30_000, give it a
+    // short time to adopt in subsequent compiled-scheduler chunks.
+    let deadline2 = Instant::now() + Duration::from_secs(15);
+    while !native.backend_ref().speculative_2s_stats().tier2_active && Instant::now() < deadline2 {
+        std::thread::sleep(Duration::from_millis(5));
+        end_t += 10_000;
+        native.run_until(end_t).unwrap();
+    }
+    interp.run_until(end_t).unwrap();
+
+    let stats = native.backend_ref().speculative_2s_stats();
+    assert!(stats.deopts >= 1, "expected deopt at cycle 1500: {stats:?}");
+    assert!(
+        stats.promotions >= 2 && stats.tier2_active,
+        "expected prompt deopt exit from CompiledScheduler and re-promotion: {stats:?}"
+    );
+    for name in ["acc", "sum", "cycle", "raddr"] {
+        let sn = native.signal(name);
+        let si = interp.signal(name);
+        assert_eq!(
+            read_sim_4s(&mut native, sn),
+            read_sim_4s(&mut interp, si),
+            "mismatch on {name}"
+        );
+    }
+}

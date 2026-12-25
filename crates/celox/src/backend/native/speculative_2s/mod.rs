@@ -54,6 +54,7 @@ pub(crate) struct SpeculativeConfig {
     pub max_recompiles: u32,
     pub cooldown_slots: u64,
     pub explicit_cooldown: bool,
+    pub compile_threads: Option<usize>,
     pub report: bool,
 }
 
@@ -67,6 +68,7 @@ impl Default for SpeculativeConfig {
             max_recompiles: DEFAULT_MAX_RECOMPILES,
             cooldown_slots: DEFAULT_COOLDOWN_SLOTS,
             explicit_cooldown: false,
+            compile_threads: None,
             report: false,
         }
     }
@@ -109,6 +111,11 @@ impl SpeculativeConfig {
             // warmup window explicitly.
             cfg.cooldown_slots = cfg.warmup_slots.clamp(4, DEFAULT_COOLDOWN_SLOTS);
             cfg.explicit_cooldown = true;
+        }
+        if let Ok(val) = std::env::var("CELOX_SPECULATIVE_2S_THREADS")
+            && let Ok(parsed) = val.trim().parse::<usize>()
+        {
+            cfg.compile_threads = Some(parsed.max(1));
         }
         if let Ok(val) = std::env::var("CELOX_SPECULATIVE_2S_REPORT") {
             let trimmed = val.trim().to_ascii_lowercase();
