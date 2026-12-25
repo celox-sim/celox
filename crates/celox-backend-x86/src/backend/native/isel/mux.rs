@@ -117,10 +117,7 @@ pub(super) fn lower_mux(
                 });
             }
             ctx.known_bits.insert(dst_vreg, shift as usize + 1);
-            if ctx.four_state {
-                let zero = ctx.get_mask(*cond, block);
-                ctx.set_mask(*dst, zero);
-            }
+            ctx.set_zero_mask(*dst);
             return;
         }
 
@@ -164,10 +161,7 @@ pub(super) fn lower_mux(
             });
             ctx.known_bits
                 .insert(dst_vreg, ctx.known_bits.get(&kept).copied().unwrap_or(64));
-            if ctx.four_state {
-                let zero = ctx.get_mask(*cond, block);
-                ctx.set_mask(*dst, zero);
-            }
+            ctx.set_zero_mask(*dst);
             return;
         }
 
@@ -182,10 +176,7 @@ pub(super) fn lower_mux(
                 false_val: ev,
             });
             ctx.known_bits.insert(dst_vreg, 1);
-            if ctx.four_state {
-                let zero = ctx.get_mask(*cond, block);
-                ctx.set_mask(*dst, zero);
-            }
+            ctx.set_zero_mask(*dst);
             return;
         }
 
@@ -205,10 +196,7 @@ pub(super) fn lower_mux(
                 false_val: ev,
             });
             ctx.known_bits.insert(dst_vreg, d_width);
-            if ctx.four_state {
-                let zero = ctx.get_mask(*cond, block);
-                ctx.set_mask(*dst, zero);
-            }
+            ctx.set_zero_mask(*dst);
             return;
         }
 
@@ -223,10 +211,7 @@ pub(super) fn lower_mux(
                 false_val: ev,
             });
             ctx.known_bits.insert(dst_vreg, d_width);
-            if ctx.four_state {
-                let zero = ctx.get_mask(*cond, block);
-                ctx.set_mask(*dst, zero);
-            }
+            ctx.set_zero_mask(*dst);
             return;
         }
 
@@ -247,10 +232,7 @@ pub(super) fn lower_mux(
             ctx.emit_mov(block, dst_vreg, value);
             ctx.set_mask(*dst, mask);
         } else {
-            if ctx.four_state {
-                let zero = ctx.get_mask(*cond, block);
-                ctx.set_mask(*dst, zero);
-            }
+            ctx.set_zero_mask(*dst);
             let selected = ctx.alloc_vreg(SpillDesc::transient());
             block.push(MInst::Select {
                 dst: selected,

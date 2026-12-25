@@ -29,7 +29,7 @@ pub(super) fn preseed_wide_block_params(
                 }
                 ctx.set_wide_chunks(param_reg, chunks);
             }
-            if four_state {
+            if four_state && !ctx.zero_masks[param_reg.0] {
                 if !ctx.wide_masks.contains_key(&param_reg) {
                     let mut chunks = Vec::with_capacity(num_chunks);
                     let mask0 = ctx.mask_map.get(param_reg);
@@ -50,6 +50,7 @@ pub(super) fn preseed_wide_block_params(
 /// arguments its terminator passes to block parameters.
 pub(super) fn collect_mask_phi_sources(
     ctx: &mut ISelContext,
+    eu: &ExecutionUnit<RegionedAbsoluteAddr>,
     block: &mut MBlock,
     sir_block: &BasicBlock<RegionedAbsoluteAddr>,
     mask_phi_sources: &mut HashMap<BlockId, Vec<(BlockId, usize, usize, VReg)>>,
@@ -71,9 +72,16 @@ pub(super) fn collect_mask_phi_sources(
         if args.is_empty() {
             continue;
         }
+        let target_params = &eu.blocks[&target_sir_id].params;
         let target_mir_id = BlockId(target_sir_id.0 as u32);
         let sources = mask_phi_sources.entry(target_mir_id).or_default();
         for (i, arg_reg) in args.iter().enumerate() {
+            if target_params
+                .get(i)
+                .is_some_and(|param| ctx.zero_masks[param.0])
+            {
+                continue;
+            }
             let supplied = if let Some(chunks) = ctx.wide_masks.get(arg_reg) {
                 sources.extend(
                     chunks

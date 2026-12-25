@@ -49,7 +49,7 @@ pub(super) fn lower_binary(
     // it before the generic wide dispatcher; otherwise that path
     // constructs every shifted source chunk and only afterwards drops
     // all but the low destination bits.
-    if !ctx.four_state
+    if (!ctx.four_state || (ctx.is_mask_known_zero(*lhs) && ctx.is_mask_known_zero(*rhs)))
         && d_width <= 64
         && lhs_width > 64
         && rhs_width <= 64
@@ -57,6 +57,7 @@ pub(super) fn lower_binary(
         && ctx.consts.contains_key(rhs)
     {
         lower_wide_extract(ctx, block, *dst, *lhs, *rhs);
+        ctx.set_zero_mask(*dst);
         return;
     }
 
@@ -116,9 +117,7 @@ pub(super) fn lower_binary(
             ctx.consts.insert(*dst, val);
             set_low_zero_bits(ctx, *dst, low_zero_bits_const(val));
             if ctx.four_state {
-                let z = ctx.alloc_vreg(SpillDesc::remat(0));
-                block.push(MInst::LoadImm { dst: z, value: 0 });
-                ctx.set_mask(*dst, z);
+                ctx.set_zero_mask(*dst);
             }
             return;
         }
@@ -161,10 +160,9 @@ pub(super) fn lower_binary(
             BinaryOp::EqWildcard | BinaryOp::NeWildcard | BinaryOp::EqCase | BinaryOp::NeCase
         )
     {
-        let l_m = ctx.get_mask(*lhs, block);
         // Even known operands produce X for division or remainder by zero,
         // unless the divisor is a known nonzero constant.
-        // Other scalar operations can reuse the known zero mask unchanged.
+        // Other scalar operations keep a known zero mask lazily.
         let non_zero_div = matches!(
             op,
             BinaryOp::DivU | BinaryOp::DivS | BinaryOp::RemU | BinaryOp::RemS
@@ -175,9 +173,10 @@ pub(super) fn lower_binary(
                 BinaryOp::DivU | BinaryOp::DivS | BinaryOp::RemU | BinaryOp::RemS
             ) || non_zero_div)
         {
-            ctx.set_mask(*dst, l_m);
+            ctx.set_zero_mask(*dst);
             return;
         }
+        let l_m = ctx.get_mask(*lhs, block);
         let l_m = if matches!(op, BinaryOp::Sar) && ctx.vreg_const_value(l_m) != Some(0) {
             sign_extend_scalar(ctx, block, l_m, ctx.sir_width(lhs))
         } else {
@@ -283,8 +282,7 @@ fn lower_scalar_binary_value(
                 rhs: rhs_vreg,
             });
             if ctx.four_state && matches!(op, BinaryOp::NeCase) {
-                let zero = ctx.alloc_zero_vreg(block);
-                ctx.set_mask(*dst, zero);
+                ctx.set_zero_mask(*dst);
             }
         }
         BinaryOp::Ne => {
@@ -736,8 +734,7 @@ fn lower_scalar_case_equality(
     sir_defs: &HashMap<RegisterId, usize>,
 ) {
     if packed_state::compare(ctx, block, dst_vreg, *lhs, *rhs, *op) {
-        let zero = ctx.alloc_zero_vreg(block);
-        ctx.set_mask(*dst, zero);
+        ctx.set_zero_mask(*dst);
     } else if ctx.four_state {
         let kind = if matches!(op, BinaryOp::EqCase) {
             CmpKind::Eq
@@ -780,8 +777,7 @@ fn lower_scalar_case_equality(
                     kind,
                 });
             }
-            let zero = ctx.alloc_zero_vreg(block);
-            ctx.set_mask(*dst, zero);
+            ctx.set_zero_mask(*dst);
             return;
         }
         let lm_zero = ctx.const_mask_value(*lhs) == Some(0);
@@ -793,8 +789,7 @@ fn lower_scalar_case_equality(
                 rhs: rhs_vreg,
                 kind,
             });
-            let zero = ctx.get_mask(*lhs, block);
-            ctx.set_mask(*dst, zero);
+            ctx.set_zero_mask(*dst);
             return;
         }
         let l_m = ctx.get_mask(*lhs, block);
@@ -831,14 +826,13 @@ fn lower_scalar_case_equality(
             lhs: value_diff,
             rhs: mask_diff,
         });
-        let zero = ctx.alloc_zero_vreg(block);
-        block.push(MInst::Cmp {
+        block.push(MInst::CmpImm {
             dst: dst_vreg,
             lhs: diff,
-            rhs: zero,
+            imm: 0,
             kind,
         });
-        ctx.set_mask(*dst, zero);
+        ctx.set_zero_mask(*dst);
     } else {
         block.push(MInst::Cmp {
             dst: dst_vreg,
@@ -999,7 +993,6 @@ fn lower_scalar_wildcard_equality(
         } else {
             CmpKind::Ne
         };
-        let l_m = ctx.get_mask(*lhs, block);
         let lhs_known = ctx.const_mask_value(*lhs) == Some(0);
         let eff_width = ctx.sir_width(lhs).max(ctx.sir_width(rhs));
         let full_mask = mask_for_width(eff_width);
@@ -1016,8 +1009,7 @@ fn lower_scalar_wildcard_equality(
                     value: val,
                 });
                 ctx.consts.insert(*dst, val);
-                let zero = ctx.alloc_zero_vreg(block);
-                ctx.set_mask(*dst, zero);
+                ctx.set_zero_mask(*dst);
                 return;
             }
             let l_eff = if cmp_mask == full_mask {
@@ -1049,9 +1041,10 @@ fn lower_scalar_wildcard_equality(
                 kind,
             });
             if lhs_known {
-                ctx.set_mask(*dst, l_m);
+                ctx.set_zero_mask(*dst);
                 return;
             }
+            let l_m = ctx.get_mask(*lhs, block);
             let zero = ctx.alloc_zero_vreg(block);
             let x_at_compared = if cmp_mask == full_mask {
                 l_m
@@ -1134,9 +1127,10 @@ fn lower_scalar_wildcard_equality(
         });
 
         if lhs_known {
-            ctx.set_mask(*dst, l_m);
+            ctx.set_zero_mask(*dst);
             return;
         }
+        let l_m = ctx.get_mask(*lhs, block);
 
         // Mask: check for LHS X at non-wildcard positions
         let zero = ctx.alloc_zero_vreg(block);

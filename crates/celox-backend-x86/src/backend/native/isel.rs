@@ -468,6 +468,171 @@ fn byte_affine_lane(
     Some((base, definition))
 }
 
+#[inline]
+fn is_known_zero_mask(known_zero_masks: Option<&[bool]>, reg: RegisterId) -> bool {
+    known_zero_masks.is_none_or(|kz| kz.get(reg.0).copied().unwrap_or(false))
+}
+
+#[inline]
+fn is_4state_addr(four_state: bool, layout: &MemoryLayout, addr: &RegionedAbsoluteAddr) -> bool {
+    four_state
+        && layout.four_state
+        && layout
+            .is_4states
+            .get(&addr.absolute_addr())
+            .copied()
+            .unwrap_or(false)
+}
+
+fn inst_has_known_zero_mask(
+    inst: &SIRInstruction<RegionedAbsoluteAddr>,
+    known_zero: &[bool],
+    exact_constants: &HashMap<RegisterId, ExactSirConstant>,
+    layout: &MemoryLayout,
+) -> bool {
+    match inst {
+        SIRInstruction::Imm(_, val) => val.mask == num_bigint::BigUint::ZERO,
+        SIRInstruction::Load(_, addr, _, _) => !is_4state_addr(true, layout, addr),
+        SIRInstruction::Unary(_, op, src) => match op {
+            UnaryOp::ToTwoState => true,
+            UnaryOp::ToPlanes | UnaryOp::FromPlanes | UnaryOp::Float { .. } => false,
+            UnaryOp::Ident
+            | UnaryOp::Minus
+            | UnaryOp::BitNot
+            | UnaryOp::LogicNot
+            | UnaryOp::And
+            | UnaryOp::Or
+            | UnaryOp::Xor
+            | UnaryOp::PopCount
+            | UnaryOp::CountLeadingZeros
+            | UnaryOp::CountTrailingZeros => known_zero[src.0],
+        },
+        SIRInstruction::Binary(_, lhs, op, rhs) => match op {
+            BinaryOp::EqCase | BinaryOp::NeCase => true,
+            BinaryOp::EqWildcard | BinaryOp::NeWildcard => known_zero[lhs.0],
+            BinaryOp::DivU | BinaryOp::DivS | BinaryOp::RemU | BinaryOp::RemS => {
+                known_zero[lhs.0]
+                    && known_zero[rhs.0]
+                    && exact_constants.get(rhs).is_some_and(|c| c.value != 0)
+            }
+            BinaryOp::Float { .. } => false,
+            BinaryOp::Add
+            | BinaryOp::Sub
+            | BinaryOp::Mul
+            | BinaryOp::And
+            | BinaryOp::Or
+            | BinaryOp::Xor
+            | BinaryOp::Shl
+            | BinaryOp::Shr
+            | BinaryOp::Sar
+            | BinaryOp::Eq
+            | BinaryOp::Ne
+            | BinaryOp::LtU
+            | BinaryOp::LtS
+            | BinaryOp::LeU
+            | BinaryOp::LeS
+            | BinaryOp::GtU
+            | BinaryOp::GtS
+            | BinaryOp::GeU
+            | BinaryOp::GeS
+            | BinaryOp::LogicAnd
+            | BinaryOp::LogicOr => known_zero[lhs.0] && known_zero[rhs.0],
+        },
+        SIRInstruction::Slice(_, src, _, _) => known_zero[src.0],
+        SIRInstruction::Concat(_, args) => args.iter().all(|a| known_zero[a.0]),
+        SIRInstruction::Mux(_, cond, then_val, else_val) => {
+            known_zero[cond.0] && known_zero[then_val.0] && known_zero[else_val.0]
+        }
+        SIRInstruction::Call { .. }
+        | SIRInstruction::ExternCall { .. }
+        | SIRInstruction::Store(..)
+        | SIRInstruction::Commit(..)
+        | SIRInstruction::RuntimeEvent { .. }
+        | SIRInstruction::CombCaptureEvent { .. }
+        | SIRInstruction::CombCaptureEnableIfChanged { .. } => false,
+    }
+}
+
+/// Compute the greatest fixpoint of SIR registers guaranteed to have an
+/// all-zero 4-state mask at every dynamic execution of `eu`.
+fn collect_known_zero_masks(
+    eu: &ExecutionUnit<RegionedAbsoluteAddr>,
+    block_ids: &[crate::BlockId],
+    exact_constants: &HashMap<RegisterId, ExactSirConstant>,
+    layout: &MemoryLayout,
+    max_sir_regs: usize,
+) -> Vec<bool> {
+    let mut incoming: HashMap<RegisterId, Vec<RegisterId>> = HashMap::default();
+    let mut known_zero = vec![false; max_sir_regs];
+
+    for &bid in block_ids {
+        let block = &eu.blocks[&bid];
+        for inst in &block.instructions {
+            if let Some(dst) = sir_def_reg(inst) {
+                known_zero[dst.0] = true;
+            }
+        }
+        let edges: [Option<(crate::BlockId, &[RegisterId])>; 2] = match &block.terminator {
+            SIRTerminator::Jump(target, args) => [Some((*target, args.as_slice())), None],
+            SIRTerminator::Branch {
+                true_block,
+                false_block,
+                ..
+            } => [
+                Some((true_block.0, true_block.1.as_slice())),
+                Some((false_block.0, false_block.1.as_slice())),
+            ],
+            SIRTerminator::Switch { .. } | SIRTerminator::Return | SIRTerminator::Error(_) => {
+                [None, None]
+            }
+        };
+        for edge in edges.into_iter().flatten() {
+            let (target, args) = edge;
+            if let Some(target_block) = eu.blocks.get(&target) {
+                for (&param, &arg) in target_block.params.iter().zip(args.iter()) {
+                    incoming.entry(param).or_default().push(arg);
+                }
+            }
+        }
+    }
+    for &bid in block_ids {
+        for &param in &eu.blocks[&bid].params {
+            if incoming.get(&param).is_some_and(|args| !args.is_empty()) {
+                known_zero[param.0] = true;
+            }
+        }
+    }
+
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &bid in block_ids {
+            let block = &eu.blocks[&bid];
+            for &param in &block.params {
+                if known_zero[param.0]
+                    && !incoming.get(&param).is_some_and(|args| {
+                        !args.is_empty() && args.iter().all(|a| known_zero[a.0])
+                    })
+                {
+                    known_zero[param.0] = false;
+                    changed = true;
+                }
+            }
+            for inst in &block.instructions {
+                if let Some(dst) = sir_def_reg(inst)
+                    && known_zero[dst.0]
+                    && !inst_has_known_zero_mask(inst, &known_zero, exact_constants, layout)
+                {
+                    known_zero[dst.0] = false;
+                    changed = true;
+                }
+            }
+        }
+    }
+
+    known_zero
+}
+
 /// Recognize a complete 16-bit predicate pack whose lanes compare
 /// `(base + lane) mod 256` with one scalar byte. This common HDL array-bound
 /// shape is one byte-vector operation; scalarizing every lane creates a long
@@ -477,6 +642,7 @@ fn find_packed_byte_affine_compare_plans(
     register_types: &HashMap<RegisterId, RegisterType>,
     constants: &HashMap<RegisterId, ExactSirConstant>,
     uses: &HashMap<RegisterId, Vec<SirUseSite>>,
+    known_zero_masks: Option<&[bool]>,
 ) -> PackedByteAffineComparePlans {
     let mut result = PackedByteAffineComparePlans::default();
     let defs = collect_sir_defs(block);
@@ -540,12 +706,19 @@ fn find_packed_byte_affine_compare_plans(
             covered.extend([add_idx, compare_idx]);
         }
         if valid {
+            let base = base.expect("nonempty affine compare pack has a base");
+            let rhs = rhs_scalar.expect("nonempty affine compare pack has a scalar RHS");
+            if !is_known_zero_mask(known_zero_masks, base)
+                || !is_known_zero_mask(known_zero_masks, rhs)
+            {
+                continue;
+            }
             result.roots.insert(
                 root_idx,
                 PackedByteAffineComparePlan {
                     dst: *dst,
-                    base: base.expect("nonempty affine compare pack has a base"),
-                    rhs: rhs_scalar.expect("nonempty affine compare pack has a scalar RHS"),
+                    base,
+                    rhs,
                     kind: kind.expect("nonempty affine compare pack has a comparison kind"),
                     covered_indices: covered,
                 },
@@ -586,6 +759,7 @@ fn find_packed_lane_compare_plans(
     constants: &HashMap<RegisterId, ExactSirConstant>,
     layout: &MemoryLayout,
     uses: &HashMap<RegisterId, Vec<SirUseSite>>,
+    known_zero_masks: Option<&[bool]>,
 ) -> PackedLaneComparePlans {
     let mut result = PackedLaneComparePlans::default();
     let defs = collect_sir_defs(block);
@@ -715,6 +889,21 @@ fn find_packed_lane_compare_plans(
             continue;
         }
         let address = address.expect("nonempty compare pack has an address");
+        let rhs_plan_val = rhs_plan.unwrap();
+        if let Some(kz) = known_zero_masks {
+            if is_4state_addr(true, layout, &address) {
+                continue;
+            }
+            let rhs_ok = match rhs_plan_val {
+                PackedLaneComparePlanRhs::Scalar(reg) => kz.get(reg.0).copied().unwrap_or(false),
+                PackedLaneComparePlanRhs::Memory(rhs_addr) => {
+                    !is_4state_addr(true, layout, &rhs_addr)
+                }
+            };
+            if !rhs_ok {
+                continue;
+            }
+        }
         let element_stride = layout
             .unpacked_arrays
             .get(&address.absolute_addr())
@@ -866,7 +1055,9 @@ fn find_packed_field_compare_plans(
     block: &crate::BasicBlock<RegionedAbsoluteAddr>,
     register_types: &HashMap<RegisterId, RegisterType>,
     constants: &HashMap<RegisterId, ExactSirConstant>,
+    layout: &MemoryLayout,
     uses: &HashMap<RegisterId, Vec<SirUseSite>>,
+    known_zero_masks: Option<&[bool]>,
 ) -> PackedFieldComparePlans {
     let mut result = PackedFieldComparePlans::default();
     let defs = collect_sir_defs(block);
@@ -952,6 +1143,9 @@ fn find_packed_field_compare_plans(
         }
 
         let address = address.expect("nonempty packed field compare has an address");
+        if known_zero_masks.is_some() && is_4state_addr(true, layout, &address) {
+            continue;
+        }
         let field_width = field_width.expect("nonempty packed field compare has a field width");
         let value = value.expect("nonempty packed field compare has a constant");
         let first_bit = sources
@@ -1148,15 +1342,20 @@ fn lower_execution_unit_for_target(
     let sparse_descriptor_table = sparse_worklist_run
         .is_some()
         .then(|| func.intern_constant_table(sparse_descriptor_table(layout)));
-    let native_priority_encode = !four_state;
     let sir_use_sites = collect_sir_use_sites(eu);
     let exact_constants = collect_exact_sir_constants(eu);
     let selector_branch_table_plans =
         find_selector_branch_table_plans(eu, &exact_constants, &sir_use_sites, four_state);
     block_ids.retain(|block| !selector_branch_table_plans.removed_blocks.contains(block));
+    let known_zero = if four_state {
+        collect_known_zero_masks(eu, &block_ids, &exact_constants, layout, max_sir_regs)
+    } else {
+        Vec::new()
+    };
+    let known_zero_masks = four_state.then_some(known_zero.as_slice());
     let mut dense_lookup_plans_by_block: HashMap<crate::BlockId, DenseLookupPlans> =
         HashMap::default();
-    if !four_state {
+    {
         let byte_lookups = celox_sir::byte_lookup::collect(eu);
         for &block_id in &block_ids {
             let block = &eu.blocks[&block_id];
@@ -1166,6 +1365,7 @@ fn lower_execution_unit_for_target(
                 &exact_constants,
                 &sir_use_sites,
                 &byte_lookups,
+                known_zero_masks,
             );
             let mut root_indices: Vec<_> = plans.roots.keys().copied().collect();
             root_indices.sort_unstable();
@@ -1187,15 +1387,18 @@ fn lower_execution_unit_for_target(
     let mut sir_exit_mir_blocks: HashMap<crate::BlockId, BlockId> = HashMap::default();
 
     let mut mask_map = RegMap::new(max_sir_regs);
-    // Phi destinations need a mask before we visit their incoming edges.
-    // Ordinary instructions install their own masks when lowered. Reserving
-    // placeholders for them would leave unused VRegs and spill descriptors
-    // through every pass up to compaction.
+    let mut zero_masks = vec![false; max_sir_regs];
+    // Phi destinations need a mask before we visit their incoming edges, unless
+    // dataflow already proved every incoming value has a zero mask.
     if four_state {
         for sir_reg_id in block_ids.iter().flat_map(|id| &eu.blocks[id].params) {
-            let mvreg = func.vregs.alloc();
-            mask_map.set(*sir_reg_id, mvreg);
-            func.spill_descs.push(SpillDesc::transient());
+            if known_zero[sir_reg_id.0] {
+                zero_masks[sir_reg_id.0] = true;
+            } else {
+                let mvreg = func.vregs.alloc();
+                mask_map.set(*sir_reg_id, mvreg);
+                func.spill_descs.push(SpillDesc::transient());
+            }
         }
     }
 
@@ -1223,6 +1426,7 @@ fn lower_execution_unit_for_target(
         use_popcnt: func.target_features.popcnt(),
         use_bmi2: func.target_features.bmi2(),
         mask_map,
+        zero_masks,
         known_bits: crate::HashMap::default(),
         wide_masks: WideMaskMap::default(),
         trigger_only_seen: HashSet::default(),
@@ -1257,13 +1461,10 @@ fn lower_execution_unit_for_target(
             }
         }
 
-        let priority_plans = if native_priority_encode {
-            find_priority_encode_plans(sir_block, &sir_use_sites)
-        } else {
-            PriorityEncodePlans::default()
-        };
+        let priority_plans =
+            find_priority_encode_plans(sir_block, &sir_use_sites, known_zero_masks);
         let packed_bit_store_plans = if target_policy.select_packed_bit_stores {
-            find_packed_bit_store_plans(sir_block, &eu.register_map, layout)
+            find_packed_bit_store_plans(sir_block, &eu.register_map, layout, known_zero_masks)
         } else {
             PackedBitStorePlans::default()
         };
@@ -1271,37 +1472,33 @@ fn lower_execution_unit_for_target(
             .remove(&sir_block_id)
             .unwrap_or_default();
         let branch_table_plan = selector_branch_table_plans.roots.get(&sir_block_id);
-        let packed_lane_compare_plans = if !four_state {
-            find_packed_lane_compare_plans(
-                sir_block,
-                &eu.register_map,
-                &exact_constants,
-                layout,
-                &sir_use_sites,
-            )
-        } else {
-            PackedLaneComparePlans::default()
-        };
+        let packed_lane_compare_plans = find_packed_lane_compare_plans(
+            sir_block,
+            &eu.register_map,
+            &exact_constants,
+            layout,
+            &sir_use_sites,
+            known_zero_masks,
+        );
         let packed_field_compare_plans = if target_policy.select_packed_field_compares {
             find_packed_field_compare_plans(
                 sir_block,
                 &eu.register_map,
                 &exact_constants,
+                layout,
                 &sir_use_sites,
+                known_zero_masks,
             )
         } else {
             PackedFieldComparePlans::default()
         };
-        let packed_byte_affine_compare_plans = if !four_state {
-            find_packed_byte_affine_compare_plans(
-                sir_block,
-                &eu.register_map,
-                &exact_constants,
-                &sir_use_sites,
-            )
-        } else {
-            PackedByteAffineComparePlans::default()
-        };
+        let packed_byte_affine_compare_plans = find_packed_byte_affine_compare_plans(
+            sir_block,
+            &eu.register_map,
+            &exact_constants,
+            &sir_use_sites,
+            known_zero_masks,
+        );
         let dynamic_load_cache_plans = block_dynamic_load_cache_plans(sir_block, layout);
         let mut dynamic_load_cache = HashMap::default();
         let mut lookup_emit_cache = DenseLookupEmitCache::default();
@@ -1427,6 +1624,7 @@ fn lower_execution_unit_for_target(
                         kind: plan.kind,
                     });
                     ctx.known_bits.insert(ctx.reg_map.get(plan.dst), 16);
+                    ctx.set_zero_mask(plan.dst);
                 }
                 continue;
             }
@@ -1536,7 +1734,7 @@ fn lower_execution_unit_for_target(
         }
 
         if four_state {
-            collect_mask_phi_sources(&mut ctx, &mut mblock, sir_block, &mut mask_phi_sources);
+            collect_mask_phi_sources(&mut ctx, eu, &mut mblock, sir_block, &mut mask_phi_sources);
         }
         // Lower terminator
         if let Some(plan) = branch_table_plan {
@@ -1703,6 +1901,10 @@ struct ISelContext<'a> {
     use_bmi2: bool,
     /// Maps SIR RegisterId → mask VReg (parallel to reg_map).
     mask_map: RegMap,
+    /// SIR registers known to have an all-zero mask without allocating a VReg or
+    /// emitting a `LoadImm 0`. Consumers that need a materialized mask VReg
+    /// obtain one lazily via `get_mask` / `get_wide_mask_chunks`.
+    zero_masks: Vec<bool>,
     /// Known effective bit width per VReg. If a VReg is known to have at most
     /// `w` significant bits (upper bits guaranteed zero), AND masking to `w`
     /// bits can be elided. Populated by Load (movzx), Cmp (0/1), AndImm, etc.
@@ -1756,6 +1958,7 @@ impl<'a> ISelContext<'a> {
     /// Set the mask VReg for a SIR register.
     fn set_mask(&mut self, reg: RegisterId, vreg: VReg) {
         if self.four_state {
+            self.zero_masks[reg.0] = false;
             self.mask_map.set(reg, vreg);
         }
     }
@@ -1768,7 +1971,7 @@ impl<'a> ISelContext<'a> {
     }
 
     fn const_mask_value(&self, reg: RegisterId) -> Option<u64> {
-        if !self.four_state {
+        if !self.four_state || self.zero_masks[reg.0] {
             return Some(0);
         }
 
@@ -1777,7 +1980,7 @@ impl<'a> ISelContext<'a> {
     }
 
     fn is_mask_known_zero(&self, reg: RegisterId) -> bool {
-        if !self.four_state {
+        if !self.four_state || self.zero_masks[reg.0] {
             return true;
         }
         if let Some(chunks) = self.wide_masks.get(&reg) {
@@ -1797,26 +2000,13 @@ impl<'a> ISelContext<'a> {
         zero
     }
 
-    fn set_zero_mask(&mut self, block: &mut MBlock, dst: RegisterId, width: usize) {
+    fn set_zero_mask(&mut self, dst: RegisterId) {
         if !self.four_state {
             return;
         }
-        let zero = self.alloc_zero_vreg(block);
-        self.set_mask(dst, zero);
-        if width > 64 {
-            let n_chunks = Self::num_chunks(width);
-            let mut chunks = Vec::with_capacity(n_chunks);
-            for index in 0..n_chunks {
-                let chunk_width = (width - index * 64).min(64);
-                let z = if index == 0 {
-                    zero
-                } else {
-                    self.alloc_zero_vreg(block)
-                };
-                chunks.push((z, chunk_width));
-            }
-            self.wide_masks.insert(dst, chunks);
-        }
+        self.zero_masks[dst.0] = true;
+        self.mask_map.map[dst.0] = None;
+        self.wide_masks.remove(&dst);
     }
 
     /// Resolve the mask byte offset for a variable.
@@ -2701,6 +2891,7 @@ fn find_dense_lookup_plans(
     constants: &HashMap<RegisterId, ExactSirConstant>,
     uses: &HashMap<RegisterId, Vec<SirUseSite>>,
     byte_lookups: &HashMap<RegisterId, celox_sir::byte_lookup::ByteLookup<'_>>,
+    known_zero_masks: Option<&[bool]>,
 ) -> DenseLookupPlans {
     let defs = collect_sir_defs(block);
     let mut candidates = Vec::new();
@@ -2708,6 +2899,11 @@ fn find_dense_lookup_plans(
         if let SIRInstruction::Slice(dst, ..) = inst
             && let Some(lookup) = byte_lookups.get(dst)
         {
+            if !is_known_zero_mask(known_zero_masks, lookup.offset)
+                || !is_known_zero_mask(known_zero_masks, lookup.table)
+            {
+                continue;
+            }
             let mut covered_indices = HashSet::from_iter([root_idx]);
             covered_indices.extend(
                 [lookup.shifted, lookup.table]
@@ -2761,6 +2957,7 @@ fn find_dense_lookup_plans(
             &defs,
             root_idx,
             *root_dst,
+            known_zero_masks,
         ) {
             candidates.push(candidate);
         }
@@ -2837,6 +3034,7 @@ fn collect_dense_lookup_candidate(
     defs: &HashMap<RegisterId, usize>,
     root_idx: usize,
     root_dst: RegisterId,
+    known_zero_masks: Option<&[bool]>,
 ) -> Option<DenseLookupCandidate> {
     let result_width = register_types.get(&root_dst)?.width();
     if result_width == 0 || result_width > 64 {
@@ -2901,6 +3099,9 @@ fn collect_dense_lookup_candidate(
     };
 
     let selector = selector?;
+    if !is_known_zero_mask(known_zero_masks, selector) {
+        return None;
+    }
     let selector_width = selector_width?;
     if selector_width == 0 || selector_width >= usize::BITS as usize {
         return None;
@@ -3035,6 +3236,7 @@ fn match_dense_lookup_condition(
 fn find_priority_encode_plans(
     block: &crate::BasicBlock<RegionedAbsoluteAddr>,
     uses: &HashMap<RegisterId, Vec<SirUseSite>>,
+    known_zero_masks: Option<&[bool]>,
 ) -> PriorityEncodePlans {
     const MIN_PRIORITY_ENCODE_WIDTH: usize = 32;
 
@@ -3069,6 +3271,7 @@ fn find_priority_encode_plans(
             continue;
         };
         if plan.width < MIN_PRIORITY_ENCODE_WIDTH
+            || !is_known_zero_mask(known_zero_masks, plan.src)
             || required_indices
                 .iter()
                 .any(|idx| plans.skip_indices.contains(idx))
@@ -3419,6 +3622,7 @@ fn emit_dense_lookup(
         size,
     });
     ctx.known_bits.insert(dst, ctx.sir_width(&plan.dst));
+    ctx.set_zero_mask(plan.dst);
 }
 
 fn emit_priority_encode(ctx: &mut ISelContext<'_>, block: &mut MBlock, plan: &PriorityEncodePlan) {
@@ -3502,6 +3706,7 @@ fn emit_priority_encode(ctx: &mut ISelContext<'_>, block: &mut MBlock, plan: &Pr
         (usize::BITS as usize - plan.width.leading_zeros() as usize).min(ctx.sir_width(&plan.dst))
     };
     ctx.known_bits.insert(dst, known_bits);
+    ctx.set_zero_mask(plan.dst);
 }
 
 fn emit_packed_bit_stores(
@@ -3945,6 +4150,7 @@ fn emit_packed_field_compare(
         ctx.emit_mov(block, dst, result);
         ctx.known_bits.insert(dst, plan.lane_count);
     }
+    ctx.set_zero_mask(plan.dst);
 }
 
 #[cfg(test)]
@@ -3983,4 +4189,5 @@ fn emit_packed_lane_compare(
     });
     ctx.known_bits
         .insert(ctx.reg_map.get(plan.dst), plan.lane_count);
+    ctx.set_zero_mask(plan.dst);
 }

@@ -887,6 +887,7 @@ fn lookup_plans(fixture: &LookupFixture) -> DenseLookupPlans {
         &constants,
         &uses,
         &HashMap::default(),
+        None,
     )
 }
 

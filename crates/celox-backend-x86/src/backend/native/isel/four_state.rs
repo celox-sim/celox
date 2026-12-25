@@ -1378,6 +1378,8 @@ pub(super) fn normalize_wide_value(ctx: &mut ISelContext, block: &mut MBlock, ds
     if ctx.sir_width(&dst) <= 64 {
         // A comparison of wide operands can have just a scalar mask.
         let Some(mask) = ctx.mask_map.map[dst.0] else {
+            ctx.wide_regs.remove(&dst);
+            ctx.wide_masks.remove(&dst);
             return;
         };
         if ctx.vreg_const_value(mask) == Some(0) {
@@ -1524,7 +1526,7 @@ pub(super) fn lower_slice_mask(
     width: usize,
 ) {
     if ctx.is_mask_known_zero(src) {
-        ctx.set_zero_mask(block, dst, width);
+        ctx.set_zero_mask(dst);
         return;
     }
     let src_width = ctx.sir_width(&src);
