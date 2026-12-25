@@ -404,19 +404,16 @@ fn reduces_a_private_pair_of_bits_without_packing() {
                 ],
                 regs,
             );
-            assert_eq!(
-                fold_private_concat_consumers(&mut eu, four_state),
-                !shared && !four_state
-            );
+            assert_eq!(fold_private_concat_consumers(&mut eu, four_state), !shared);
             crate::optimizer::remove_dead_sir_definitions(&mut eu);
             let inst = &eu.blocks[&BlockId(0)].instructions;
             assert_eq!(
                 inst.contains(&SIRInstruction::Binary(result, a, op, b)),
-                !shared && !four_state
+                !shared
             );
             assert_eq!(
                 inst.iter().any(|i| matches!(i, SIRInstruction::Concat(..))),
-                shared || four_state
+                shared
             );
         }
     }

@@ -6,6 +6,7 @@ pub(super) fn resolve_boolean_alias(
     eu: &ExecutionUnit<RegionedAbsoluteAddr>,
     locations: &HashMap<RegisterId, (BlockId, usize)>,
     mut register: RegisterId,
+    allowed_conditions: Option<&HashSet<RegisterId>>,
 ) -> (RegisterId, bool) {
     let mut inverted = false;
     let mut seen = HashSet::default();
@@ -14,14 +15,17 @@ pub(super) fn resolve_boolean_alias(
             break;
         };
         match &eu.blocks[&block_id].instructions[idx] {
-            SIRInstruction::Unary(
-                _,
-                crate::ir::UnaryOp::Ident | crate::ir::UnaryOp::ToTwoState,
-                source,
-            ) => {
+            SIRInstruction::Unary(_, crate::ir::UnaryOp::Ident, source) => {
                 register = *source;
             }
-            SIRInstruction::Unary(_, crate::ir::UnaryOp::LogicNot, source) => {
+            SIRInstruction::Unary(_, crate::ir::UnaryOp::ToTwoState, source)
+                if allowed_conditions.is_none_or(|allowed| allowed.contains(source)) =>
+            {
+                register = *source;
+            }
+            SIRInstruction::Unary(_, crate::ir::UnaryOp::LogicNot, source)
+                if allowed_conditions.is_none_or(|allowed| allowed.contains(source)) =>
+            {
                 register = *source;
                 inverted = !inverted;
             }
@@ -70,6 +74,7 @@ pub(super) fn facts_on_edge(
     target: BlockId,
     edge_truth: Option<bool>,
     facts: &HashMap<PathFactKey, bool>,
+    allowed_conditions: Option<&HashSet<RegisterId>>,
 ) -> Option<HashMap<PathFactKey, bool>> {
     let mut result = facts.clone();
     let block = eu.blocks.get(&predecessor)?;
@@ -83,7 +88,8 @@ pub(super) fn facts_on_edge(
             },
             Some(truth),
         ) if (truth && true_block.0 == target) || (!truth && false_block.0 == target) => {
-            let (root, inverted) = resolve_boolean_alias(eu, def_locations, *cond);
+            let (root, inverted) =
+                resolve_boolean_alias(eu, def_locations, *cond, allowed_conditions);
             let root_truth = truth ^ inverted;
             let register_key = PathFactKey::Register(root);
             if result
@@ -93,7 +99,10 @@ pub(super) fn facts_on_edge(
                 return None;
             }
             result.insert(register_key, root_truth);
-            if let Some((predicate, predicate_inverted)) = predicate_key(eu, def_locations, *cond) {
+            if allowed_conditions.is_none()
+                && let Some((predicate, predicate_inverted)) =
+                    predicate_key(eu, def_locations, *cond)
+            {
                 let predicate_truth = truth ^ predicate_inverted;
                 let key = PathFactKey::Predicate(predicate);
                 if result
@@ -115,10 +124,14 @@ pub(super) fn known_condition_truth(
     def_locations: &HashMap<RegisterId, (BlockId, usize)>,
     facts: &HashMap<PathFactKey, bool>,
     condition: RegisterId,
+    allowed_conditions: Option<&HashSet<RegisterId>>,
 ) -> Option<bool> {
-    let (root, inverted) = resolve_boolean_alias(eu, def_locations, condition);
+    let (root, inverted) = resolve_boolean_alias(eu, def_locations, condition, allowed_conditions);
     if let Some(value) = facts.get(&PathFactKey::Register(root)) {
         return Some(*value ^ inverted);
+    }
+    if allowed_conditions.is_some() {
+        return None;
     }
     let (predicate, predicate_inverted) = predicate_key(eu, def_locations, condition)?;
     let value = known_predicate_truth(facts, &predicate)?;

@@ -2,13 +2,21 @@
 
 use super::*;
 
+#[cfg(test)]
 pub(super) fn form_same_predicate_regions(eu: &mut ExecutionUnit<RegionedAbsoluteAddr>) {
+    form_same_predicate_regions_with_filter(eu, None);
+}
+
+pub(super) fn form_same_predicate_regions_with_filter(
+    eu: &mut ExecutionUnit<RegionedAbsoluteAddr>,
+    allowed_conditions: Option<&HashSet<RegisterId>>,
+) {
     let uses = collect_uses(eu);
     let mut input_blocks = eu.blocks.keys().copied().collect::<Vec<_>>();
     input_blocks.sort_unstable_by_key(|id| id.0);
     let plans = input_blocks
         .into_iter()
-        .filter_map(|block| best_same_predicate_plan(eu, block, &uses))
+        .filter_map(|block| best_same_predicate_plan(eu, block, &uses, allowed_conditions))
         .collect::<Vec<_>>();
     if plans.is_empty() {
         return;
@@ -98,6 +106,7 @@ pub(super) fn best_same_predicate_plan(
     eu: &ExecutionUnit<RegionedAbsoluteAddr>,
     block_id: BlockId,
     uses: &HashMap<RegisterId, Vec<UseSite>>,
+    allowed_conditions: Option<&HashSet<RegisterId>>,
 ) -> Option<SamePredicatePlan> {
     let block = eu.blocks.get(&block_id)?;
     let mut best: Option<SamePredicatePlan> = None;
@@ -129,7 +138,7 @@ pub(super) fn best_same_predicate_plan(
             .take(segment_end)
             .skip(segment_start)
         {
-            for condition in conditional_source_conditions(eu, inst) {
+            for condition in conditional_source_conditions(eu, inst, allowed_conditions) {
                 groups.entry(condition).or_default().push(index);
             }
         }
@@ -156,6 +165,7 @@ pub(super) fn best_same_predicate_plan(
                 &muxes,
                 uses,
                 local_defs,
+                allowed_conditions.is_none(),
             ) else {
                 continue;
             };
@@ -184,6 +194,7 @@ pub(super) fn plan_same_predicate_region(
     mux_indices: &[usize],
     uses: &HashMap<RegisterId, Vec<UseSite>>,
     local_defs: &HashMap<RegisterId, usize>,
+    allow_gated_and: bool,
 ) -> Option<SamePredicatePlan> {
     let block = eu.blocks.get(&block_id)?;
     if eu.register_map.get(&condition).map(RegisterType::width) != Some(1) {
@@ -256,7 +267,8 @@ pub(super) fn plan_same_predicate_region(
     let mut true_roots = Vec::with_capacity(true_muxes.len());
     let mut false_roots = Vec::with_capacity(false_muxes.len());
     for &index in &muxes {
-        let source = conditional_source(eu, &block.instructions[index], condition)?;
+        let source =
+            conditional_source(eu, &block.instructions[index], condition, allow_gated_and)?;
         if source.condition != condition {
             return None;
         }
@@ -409,7 +421,8 @@ pub(super) fn specialize_region_needed(
         };
         if source_muxes.contains(&index) {
             needed_muxes.insert(index);
-            let Some(source) = conditional_source(eu, &block.instructions[index], condition) else {
+            let Some(source) = conditional_source(eu, &block.instructions[index], condition, true)
+            else {
                 continue;
             };
             if let ConditionalArm::Value(value) = source.selected(true_arm) {
@@ -458,6 +471,7 @@ pub(super) fn close_region_arm(
                                 eu,
                                 &block.instructions[use_index],
                                 condition,
+                                true,
                             ) else {
                                 return true;
                             };
@@ -525,7 +539,7 @@ pub(super) fn same_predicate_arm_is_closed(
                 mapped.insert(dst);
             }
         } else if arm_muxes.contains(&index) {
-            let Some(source) = conditional_source(eu, inst, plan.condition) else {
+            let Some(source) = conditional_source(eu, inst, plan.condition, true) else {
                 return false;
             };
             if let ConditionalArm::Value(selected) = source.selected(true_arm) {
@@ -775,7 +789,7 @@ pub(super) fn build_same_predicate_arm(
             );
             replacements.insert(old_dst, new_dst);
         } else if arm_muxes.contains(&index) {
-            let source = conditional_source(eu, inst, plan.condition)
+            let source = conditional_source(eu, inst, plan.condition, true)
                 .expect("same-predicate source must remain conditional");
             let selected = match source.selected(true_arm) {
                 ConditionalArm::Value(value) => replacements.get(&value).copied().unwrap_or(value),

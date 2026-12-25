@@ -429,8 +429,10 @@ fn ram_write_validity_keeps_knownness_and_checks_partial_depths() {
     for (stride, depth, four_state, proven) in [
         (4, 64, false, true),
         (4, 63, false, false),
-        (4, 64, true, false),
+        (4, 64, true, true),
+        (4, 63, true, false),
         (0, 64, false, false),
+        (0, 64, true, false),
     ] {
         let divisor = constant(&mut arena, stride, 64);
         let index = arena
@@ -462,6 +464,28 @@ fn ram_write_validity_keeps_knownness_and_checks_partial_depths() {
             finish_lowering(builder);
         }
     }
+
+    // In four-state mode, a knownness predicate on an unrelated signal cannot
+    // elide the bounds check on a possibly-unknown index.
+    let unrelated = input(&mut arena, 1, 64);
+    let unrelated_2s = arena
+        .alloc(SLTNode::Unary(UnaryOp::ToTwoState, unrelated))
+        .unwrap();
+    let unrelated_known = arena
+        .alloc(SLTNode::Binary(unrelated, BinaryOp::EqCase, unrelated_2s))
+        .unwrap();
+    let limit = constant(&mut arena, 256, 64);
+    let inside = arena
+        .alloc(SLTNode::Binary(offset, BinaryOp::LtU, limit))
+        .unwrap();
+    let valid = arena
+        .alloc(SLTNode::Binary(unrelated_known, BinaryOp::LogicAnd, inside))
+        .unwrap();
+    let mut builder = SIRBuilder::new();
+    let mut cache = crate::HashMap::default();
+    let result = SLTToSIRLowerer::new(true).lower(&mut builder, valid, &arena, &mut cache);
+    assert_ne!(result, cache[&unrelated_known]);
+    finish_lowering(builder);
 }
 
 #[test]

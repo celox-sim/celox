@@ -17,13 +17,16 @@ pub(crate) struct Write {
 fn arms<A: Clone + Eq + Hash>(
     arena: &SLTNodeArena<A>,
     node: NodeId,
+    four_state: bool,
 ) -> Option<(NodeId, NodeId, NodeId)> {
     match *arena.get(node) {
         SLTNode::Mux {
             cond,
             then_expr,
             else_expr,
-        } => Some((cond, then_expr, else_expr)),
+        } if !four_state || crate::is_known_two_state_node(cond, arena) => {
+            Some((cond, then_expr, else_expr))
+        }
         _ => None,
     }
 }
@@ -33,12 +36,13 @@ fn arms<A: Clone + Eq + Hash>(
 fn shared_muxes<A: Clone + Eq + Hash>(
     arena: &SLTNodeArena<A>,
     writes: &[Write],
+    four_state: bool,
 ) -> HashSet<NodeId> {
     let mut pending: Vec<_> = writes.iter().map(|w| w.value).collect();
     let mut seen = HashSet::default();
     let mut shared = HashSet::default();
     while let Some(node) = pending.pop() {
-        if let Some((_, yes, no)) = arms(arena, node) {
+        if let Some((_, yes, no)) = arms(arena, node, four_state) {
             if seen.insert(node) {
                 pending.extend([yes, no]);
             } else {
@@ -137,7 +141,7 @@ pub(crate) fn profitable<A: Clone + Eq + Hash>(
     let mut false_nodes = HashSet::default();
     let count = values.len();
     for value in values {
-        let Some((_, yes, no)) = arms(arena, value) else {
+        let Some((_, yes, no)) = arms(arena, value, false) else {
             return false;
         };
         if !collect_arm(yes, arena, &mut true_nodes) || !collect_arm(no, arena, &mut false_nodes) {
@@ -209,6 +213,7 @@ pub(crate) fn emit<A: Copy + Eq + Hash + Debug + Display, E>(
     writes: Vec<Write>,
     condition: NodeId,
     arena: &SLTNodeArena<A>,
+    four_state: bool,
     lowerer: &mut SLTToSIRLowerer,
     b: &mut SIRBuilder<A>,
     cache: &mut HashMap<NodeId, RegisterId>,
@@ -223,9 +228,9 @@ pub(crate) fn emit<A: Copy + Eq + Hash + Debug + Display, E>(
         &mut Vec<NodeId>,
     ) -> Result<(), E>,
 ) -> Result<(), E> {
-    let shared = shared_muxes(arena, &writes);
+    let shared = shared_muxes(arena, &writes, four_state);
     let selector = |w: &Write| {
-        arms(arena, w.value)
+        arms(arena, w.value, four_state)
             .map(|(c, ..)| c)
             .filter(|_| !shared.contains(&w.value))
     };
@@ -259,7 +264,7 @@ pub(crate) fn emit<A: Copy + Eq + Hash + Debug + Display, E>(
                     Vec::new()
                 };
                 for w in &mut writes {
-                    while let Some((cond, yes, no)) = arms(arena, w.value)
+                    while let Some((cond, yes, no)) = arms(arena, w.value, four_state)
                         && let Some(&active) = decisions.get(&cond)
                     {
                         w.value = if active { yes } else { no };
@@ -292,6 +297,7 @@ pub(crate) fn emit<A: Copy + Eq + Hash + Debug + Display, E>(
             } => {
                 let cond = lowerer.lower(b, condition, arena, cache);
                 insertions.extend(lowerer.take_scheduled_region_insertions());
+                let cond = b.normalize_branch_condition(cond);
                 let yes = b.new_block();
                 let no = b.new_block();
                 // Every edge produces the same destinations. When later values
@@ -432,6 +438,7 @@ mod tests {
             writes,
             *inputs.last().unwrap(),
             &arena,
+            false,
             &mut SLTToSIRLowerer::new(false),
             &mut SIRBuilder::new(),
             &mut HashMap::default(),

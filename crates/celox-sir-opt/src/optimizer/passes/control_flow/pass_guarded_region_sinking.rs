@@ -9,7 +9,9 @@
 
 use super::pass_manager::ExecutionUnitPass;
 use super::shared::{def_reg, normalize_branch_condition};
-use super::sir_analysis::{UseSite, collect_uses, instruction_uses, predicate_facts};
+use super::sir_analysis::{
+    UseSite, collect_uses, instruction_uses, known_two_state_registers, predicate_facts,
+};
 use crate::PassOptions;
 use crate::ir::cfg::SirCfg;
 use crate::ir::*;
@@ -41,13 +43,17 @@ pub(in crate::optimizer) fn recover_merged_effect_regions(
     eu: &mut ExecutionUnit<RegionedAbsoluteAddr>,
     four_state: bool,
 ) {
-    if four_state || (cfg!(debug_assertions) && eu.verify_result().is_err()) {
+    if cfg!(debug_assertions) && eu.verify_result().is_err() {
         return;
     }
-    form_coupled_store_regions(eu);
-    form_same_predicate_regions(eu);
-    super::loop_reduction_guard::run(eu);
-    super::packed_index_update::run(eu);
+    let allowed = four_state.then(|| known_two_state_registers(eu));
+    form_coupled_store_regions_with_filter(eu, allowed.as_ref());
+    let allowed = four_state.then(|| known_two_state_registers(eu));
+    form_same_predicate_regions_with_filter(eu, allowed.as_ref());
+    if !four_state {
+        super::loop_reduction_guard::run(eu);
+        super::packed_index_update::run(eu);
+    }
 }
 
 #[derive(Clone)]
@@ -171,11 +177,17 @@ impl ConditionalSource {
 fn conditional_source_conditions(
     eu: &ExecutionUnit<RegionedAbsoluteAddr>,
     inst: &SIRInstruction<RegionedAbsoluteAddr>,
+    allowed_conditions: Option<&HashSet<RegisterId>>,
 ) -> Vec<RegisterId> {
     match *inst {
-        SIRInstruction::Mux(_, condition, _, _) => vec![condition],
+        SIRInstruction::Mux(_, condition, _, _)
+            if allowed_conditions.is_none_or(|allowed| allowed.contains(&condition)) =>
+        {
+            vec![condition]
+        }
         SIRInstruction::Binary(dst, lhs, BinaryOp::And | BinaryOp::LogicAnd, rhs)
-            if eu.register_map.get(&dst).map(RegisterType::width) == Some(1)
+            if allowed_conditions.is_none()
+                && eu.register_map.get(&dst).map(RegisterType::width) == Some(1)
                 && eu.register_map.get(&lhs).map(RegisterType::width) == Some(1)
                 && eu.register_map.get(&rhs).map(RegisterType::width) == Some(1) =>
         {
@@ -193,6 +205,7 @@ fn conditional_source(
     eu: &ExecutionUnit<RegionedAbsoluteAddr>,
     inst: &SIRInstruction<RegionedAbsoluteAddr>,
     condition: RegisterId,
+    allow_gated_and: bool,
 ) -> Option<ConditionalSource> {
     match *inst {
         SIRInstruction::Mux(dst, actual, true_value, false_value) if actual == condition => {
@@ -204,7 +217,8 @@ fn conditional_source(
             })
         }
         SIRInstruction::Binary(dst, lhs, BinaryOp::And | BinaryOp::LogicAnd, rhs)
-            if eu.register_map.get(&dst).map(RegisterType::width) == Some(1)
+            if allow_gated_and
+                && eu.register_map.get(&dst).map(RegisterType::width) == Some(1)
                 && eu.register_map.get(&lhs).map(RegisterType::width) == Some(1)
                 && eu.register_map.get(&rhs).map(RegisterType::width) == Some(1) =>
         {
@@ -236,13 +250,17 @@ impl ExecutionUnitPass for GuardedRegionSinkingPass {
     }
 
     fn run(&self, eu: &mut ExecutionUnit<RegionedAbsoluteAddr>, options: &PassOptions) {
-        // A four-state Mux bitwise-merges its arms for an X/Z condition, while
-        // control flow selects one edge. No structural proof below authorizes
-        // that conversion in four-state mode.
-        if options.four_state || (cfg!(debug_assertions) && eu.verify_result().is_err()) {
+        if cfg!(debug_assertions) && eu.verify_result().is_err() {
             return;
         }
-        super::loop_reduction_guard::run(eu);
+        // In four-state mode, a Mux with an X/Z condition bitwise-merges its
+        // arms while control flow selects one edge. Restrict Mux-to-Branch
+        // conversions to conditions statically proven to have an all-zero mask
+        // (e.g. `ToTwoState` from procedural `if`, `EqCase`/`NeCase` from `case`).
+        let four_state = options.four_state;
+        if !four_state {
+            super::loop_reduction_guard::run(eu);
+        }
         let verify_stage = |eu: &ExecutionUnit<RegionedAbsoluteAddr>, stage: &'static str| {
             if options.optimize_options.diagnostics.verify_passes
                 && let Err(error) = eu.verify_result()
@@ -255,7 +273,8 @@ impl ExecutionUnitPass for GuardedRegionSinkingPass {
         // lowering fragments the producer DAG with internal value diamonds.
         // This is especially important for RTL blocks which assign `result`
         // and `flags` under the same priority if/else chain.
-        form_coupled_store_regions(eu);
+        let allowed = four_state.then(|| known_two_state_registers(eu));
+        form_coupled_store_regions_with_filter(eu, allowed.as_ref());
         verify_stage(eu, "coupled stores");
 
         // First recover a branch shared by all Muxes with the same predicate
@@ -263,7 +282,8 @@ impl ExecutionUnitPass for GuardedRegionSinkingPass {
         // CFG and applies at most one best region per input block. Generated
         // blocks are not candidates in this run, so termination needs neither
         // an iteration limit nor a function-size budget.
-        form_same_predicate_regions(eu);
+        let allowed = four_state.then(|| known_two_state_registers(eu));
+        form_same_predicate_regions_with_filter(eu, allowed.as_ref());
         verify_stage(eu, "same-predicate regions");
 
         // A case rewrite can leave a guarded value diamond on the common path
@@ -282,6 +302,7 @@ impl ExecutionUnitPass for GuardedRegionSinkingPass {
             return;
         };
         let uses = collect_uses(eu);
+        let allowed = four_state.then(|| known_two_state_registers(eu));
         let mut block_ids = eu.blocks.keys().copied().collect::<Vec<_>>();
         block_ids.sort_unstable_by_key(|id| id.0);
 
@@ -290,7 +311,7 @@ impl ExecutionUnitPass for GuardedRegionSinkingPass {
         // independent of function size or any iteration budget.
         let plans = block_ids
             .into_iter()
-            .filter_map(|block_id| plan_block(eu, block_id, &cfg, &uses))
+            .filter_map(|block_id| plan_block(eu, block_id, &cfg, &uses, allowed.as_ref()))
             .collect::<Vec<_>>();
         if !plans.is_empty() {
             // Reserve the complete block-id range before mutating the EU.  An ID
@@ -337,7 +358,8 @@ impl ExecutionUnitPass for GuardedRegionSinkingPass {
                 verify_stage(eu, "prefix phi stores");
                 merge_single_predecessor_jump_blocks(eu);
                 verify_stage(eu, "single-predecessor merge");
-                form_coupled_store_regions(eu);
+                let allowed = four_state.then(|| known_two_state_registers(eu));
+                form_coupled_store_regions_with_filter(eu, allowed.as_ref());
                 verify_stage(eu, "post-merge coupled stores");
                 sink_deferred_value_regions(eu);
                 verify_stage(eu, "deferred value regions");

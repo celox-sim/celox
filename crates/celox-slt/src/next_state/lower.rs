@@ -148,27 +148,30 @@ fn lower_edge<A: Copy + Eq + Hash + Debug + Display, B: Copy + Eq + Hash + Debug
     // the old values in its working slots for the later commit.
     let deferred_bank =
         |root: &ValueRoot<A>| publication == Publication::Deferred && root.enable.is_some();
-    let enabled = (!four_state
-        && form.ports.is_empty()
-        && captured.is_empty()
-        && !form.roots.iter().any(deferred_bank))
-    .then(|| {
-        let mut enable = None;
-        let mut active = Vec::with_capacity(mapped_nodes.len());
-        for (root, node) in form.roots.iter().zip(&mapped_nodes) {
-            let (cond, polarity, data) =
-                feedback_arm(&mapped, *node, stable(&root.target), root.access)?;
-            if enable
-                .replace((cond, polarity))
-                .is_some_and(|old| old != (cond, polarity))
-            {
-                return None;
-            }
-            active.push(data);
-        }
-        Some((enable?, active))
-    })
-    .flatten();
+    let enabled =
+        (form.ports.is_empty() && captured.is_empty() && !form.roots.iter().any(deferred_bank))
+            .then(|| {
+                let mut enable = None;
+                let mut active = Vec::with_capacity(mapped_nodes.len());
+                for (root, node) in form.roots.iter().zip(&mapped_nodes) {
+                    let (cond, polarity, data) = feedback_arm(
+                        &mapped,
+                        *node,
+                        stable(&root.target),
+                        root.access,
+                        four_state,
+                    )?;
+                    if enable
+                        .replace((cond, polarity))
+                        .is_some_and(|old| old != (cond, polarity))
+                    {
+                        return None;
+                    }
+                    active.push(data);
+                }
+                Some((enable?, active))
+            })
+            .flatten();
     let mut join = None;
     if let Some(((condition, polarity), active)) = enabled {
         let cond = lowerer.lower(&mut b, condition, &mapped, &mut lowered);
@@ -206,10 +209,14 @@ fn lower_edge<A: Copy + Eq + Hash + Debug + Display, B: Copy + Eq + Hash + Debug
     // registers or RAM ports. Captured SSA values must dominate publication.
     let target = |i: usize| form.roots[i].target;
     let selector = |w: &Write| match *mapped.get(w.value) {
-        SLTNode::Mux { cond, .. } => Some(cond),
+        SLTNode::Mux { cond, .. }
+            if !four_state || crate::is_known_two_state_node(cond, &mapped) =>
+        {
+            Some(cond)
+        }
         _ => None,
     };
-    let group = stream && !four_state;
+    let group = stream;
     let (port_nodes, guard_nodes) = port_nodes.split_at(form.ports.len() * 3);
     let mut order: Vec<_> = root_nodes
         .iter()
@@ -217,7 +224,7 @@ fn lower_edge<A: Copy + Eq + Hash + Debug + Display, B: Copy + Eq + Hash + Debug
         .filter(|(index, _)| !deferred_bank(&form.roots[*index]))
         .map(|(index, &value)| Write { index, value })
         .collect();
-    let readbacks = if group && !form.ports.is_empty() {
+    let readbacks = if group && !four_state && !form.ports.is_empty() {
         readback::schedule(
             form,
             &mut order,
@@ -249,7 +256,15 @@ fn lower_edge<A: Copy + Eq + Hash + Debug + Display, B: Copy + Eq + Hash + Debug
             let root = &form.roots[i];
             let capture = captured.contains(&root.target);
             let feedback = (capture && group && unchanged.contains(&root.target))
-                .then(|| feedback_arm(&mapped, root_nodes[i], stable(&root.target), root.access))
+                .then(|| {
+                    feedback_arm(
+                        &mapped,
+                        root_nodes[i],
+                        stable(&root.target),
+                        root.access,
+                        four_state,
+                    )
+                })
                 .flatten();
             let mut guard = None;
             let node = if let Some((cond, polarity, data)) = feedback {
@@ -295,6 +310,7 @@ fn lower_edge<A: Copy + Eq + Hash + Debug + Display, B: Copy + Eq + Hash + Debug
             bank.to_vec(),
             condition,
             &mapped,
+            four_state,
             &mut lowerer,
             &mut b,
             &mut lowered,
@@ -309,7 +325,14 @@ fn lower_edge<A: Copy + Eq + Hash + Debug + Display, B: Copy + Eq + Hash + Debug
             |cond, group| {
                 let feedback = |w: &Write| {
                     let root = &form.roots[w.index];
-                    feedback_arm(&mapped, w.value, stable(&root.target), root.access).is_some()
+                    feedback_arm(
+                        &mapped,
+                        w.value,
+                        stable(&root.target),
+                        root.access,
+                        four_state,
+                    )
+                    .is_some()
                 };
                 if group.iter().all(feedback) {
                     Merge::Branch
@@ -495,6 +518,7 @@ fn open_enabled_bank<'a, A: Copy + 'a, B>(
     address: &impl Fn(A, u32) -> B,
     publication: Publication,
 ) -> BlockId {
+    let cond = b.normalize_branch_condition(cond);
     let active = b.new_block();
     let done = b.new_block();
     let hold = if publication == Publication::Deferred {
@@ -535,6 +559,7 @@ fn feedback_arm<A: Clone + Eq + Hash>(
     node: NodeId,
     target: A,
     range: celox_design::BitAccess,
+    four_state: bool,
 ) -> Option<(NodeId, bool, NodeId)> {
     let SLTNode::Mux {
         cond,
@@ -544,6 +569,9 @@ fn feedback_arm<A: Clone + Eq + Hash>(
     else {
         return None;
     };
+    if four_state && !crate::is_known_two_state_node(cond, arena) {
+        return None;
+    }
     let holds = |node| {
         matches!(arena.get(node), SLTNode::Input {variable, access, index, ..}
         if *variable == target && *access == range && index.is_empty())

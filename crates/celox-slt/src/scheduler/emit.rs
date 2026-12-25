@@ -285,10 +285,12 @@ pub(super) fn emit_scheduled_guard_region<
         .filter_map(|&i| input[i].target.var().map(|t| t.id))
         .collect();
     let mut stable = HashMap::default();
+    let four_state = lowerer.is_four_state();
     let result = condition_groups::emit(
         writes,
         condition,
         arena,
+        four_state,
         lowerer,
         builder,
         lower_cache,
