@@ -347,16 +347,14 @@ impl Plan<'_> {
                     false_block: (next, Vec::new()),
                 });
                 g.b.switch_to_block(unit);
-                if (event.active_commit || event.cascaded)
-                    && event
-                        .eval_apply
-                        .iter()
-                        .any(|unit| fails(unit) || emits_finish(unit, &self.finish_sites))
+                if event
+                    .eval_apply
+                    .iter()
+                    .any(|unit| fails(unit) || emits_finish(unit, &self.finish_sites))
                     && let (Some(eval), Some(apply)) = (&event.eval_only, &event.apply)
                 {
-                    // The reference runs split `eval_only` + `apply` for
-                    // active-commit and cascaded domains, stopping before NBA
-                    // publication on `$finish` or failure.
+                    // Stop before NBA publication when evaluation ends the run,
+                    // matching the reference loop and domain-wave path.
                     if self.lazy.is_some() {
                         let evaluate = g.b.new_block();
                         g.settle_then("domains: before a settled domain", evaluate);

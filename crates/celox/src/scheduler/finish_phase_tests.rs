@@ -3,6 +3,12 @@ fn check<B: crate::SimBackend>(backend: &str, mut sim: crate::Simulation<B>) {
         .unwrap_or_else(|error| panic!("{backend}: {error}"));
     assert!(sim.is_finished(), "{backend}");
     assert_eq!(sim.time(), 14, "{backend}");
+    let count = sim.signal("count");
+    assert_eq!(
+        sim.get(count),
+        3u32.into(),
+        "{backend}: NBA must remain unpublished when $finish runs in Active region"
+    );
     let stats = sim.scheduler_stats();
     assert!(stats.compiled_slots > 0, "{backend}: {stats:?}");
     assert!(stats.checked_steps > 0, "{backend}: {stats:?}");
@@ -37,6 +43,19 @@ module Top;
    $finish;
  end
  final $display("FINAL count=%0d cycles=%0d",count,cycles);
+endmodule
+"#,
+            r#"`timescale 1ns/1ns
+module Top;
+ bit clk=0;
+ bit en=0;
+ wire gclk=clk & en;
+ int count=0; int gated=0;
+ always #2 clk=~clk;
+ always @(posedge clk) count <= count + 1;
+ always @(posedge clk) if (count==3) $finish;
+ always @(posedge gclk) gated <= gated + 1;
+ final $display("FINAL count=%0d",count);
 endmodule
 "#,
             r#"`timescale 1ns/1ns

@@ -912,6 +912,13 @@ impl InterpBackend {
             {
                 schema.active_commits.push(addr(i));
             }
+            if body
+                .iter()
+                .any(|stmt| stmt.may_halt(&schema.runtime_event_sites))
+                && !schema.halt_domains.contains(&addr(i))
+            {
+                schema.halt_domains.push(addr(i));
+            }
             Arc::get_mut(&mut domains[id].body).unwrap().extend(body);
         }
         // Do not resize two large state maps partway through adding
