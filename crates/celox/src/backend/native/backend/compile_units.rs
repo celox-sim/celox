@@ -61,10 +61,9 @@ impl SirSources<'_> {
     }
 }
 
-pub(super) fn prepare_merged_sir(
+#[allow(clippy::too_many_arguments)]
+pub(super) fn prepare_merged_sir_pre_chain(
     sources: SirSources<'_>,
-    layout: &MemoryLayout,
-    four_state: bool,
     label: &str,
     merge_kind: NativeMergeKind,
     diagnostics: &crate::optimizer::SirDiagnostics,
@@ -72,7 +71,13 @@ pub(super) fn prepare_merged_sir(
     baseline: bool,
     calls_functions: bool,
     scheduler_calls: Option<&[u32]>,
-) -> Result<crate::ir::ExecutionUnit<crate::ir::RegionedAbsoluteAddr>, SimulatorError> {
+) -> Result<
+    (
+        crate::ir::ExecutionUnit<crate::ir::RegionedAbsoluteAddr>,
+        bool,
+    ),
+    SimulatorError,
+> {
     let verify_enabled = cfg!(debug_assertions) || diagnostics.verify_boundaries;
     let mut phase_start = diagnostics.pass_timing.then(crate::timing::now);
     let mut report_phase = |phase: &str| {
@@ -139,12 +144,12 @@ pub(super) fn prepare_merged_sir(
     // state store; the optional cross-unit transforms belong to the
     // optimizing tier. ISel/legalize/regalloc/emit still run below.
     if baseline {
-        return Ok(sir_eu);
+        return Ok((sir_eu, false));
     }
     // These rewrites read the unit's own loads and stores, not the effects
     // of the functions it calls, nor frame slots, which no other unit sees.
     if calls_functions {
-        return Ok(sir_eu);
+        return Ok((sir_eu, false));
     }
     if merge_kind == NativeMergeKind::FromInputs
         && crate::optimizer::sir::promote_fused_comb_static_slots(&mut sir_eu).map_err(
@@ -186,8 +191,23 @@ pub(super) fn prepare_merged_sir(
     if cancelled(cancel) {
         return Err(cancelled_error());
     }
+    Ok((sir_eu, true))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn finalize_merged_sir_chain(
+    sir_eu: &mut crate::ir::ExecutionUnit<crate::ir::RegionedAbsoluteAddr>,
+    layout: &MemoryLayout,
+    four_state: bool,
+    label: &str,
+    merge_kind: NativeMergeKind,
+    diagnostics: &crate::optimizer::SirDiagnostics,
+    cancel: Option<&CompileCancel>,
+) -> Result<(), SimulatorError> {
+    let verify_enabled = cfg!(debug_assertions) || diagnostics.verify_boundaries;
+    let phase_start = diagnostics.pass_timing.then(crate::timing::now);
     crate::optimizer::sir::optimize_native_merged_chain(
-        &mut sir_eu,
+        sir_eu,
         layout,
         four_state,
         merge_kind == NativeMergeKind::FromInputs,
@@ -204,8 +224,57 @@ pub(super) fn prepare_merged_sir(
             })
         }
     })?;
-    verify(&sir_eu, "after x86 merged-chain cleanup")?;
-    report_phase("merged_chain");
+    if verify_enabled {
+        sir_eu.verify_result().map_err(|source| {
+            codegen_err(CodegenError::SirVerification {
+                phase: "after x86 merged-chain cleanup".to_string(),
+                source,
+            })
+        })?;
+    }
+    if let Some(start) = phase_start {
+        tracing::debug!(
+            "[native-sir-timing] label={label} phase=merged_chain elapsed={:?}",
+            start.elapsed()
+        );
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn prepare_merged_sir(
+    sources: SirSources<'_>,
+    layout: &MemoryLayout,
+    four_state: bool,
+    label: &str,
+    merge_kind: NativeMergeKind,
+    diagnostics: &crate::optimizer::SirDiagnostics,
+    cancel: Option<&CompileCancel>,
+    baseline: bool,
+    calls_functions: bool,
+    scheduler_calls: Option<&[u32]>,
+) -> Result<crate::ir::ExecutionUnit<crate::ir::RegionedAbsoluteAddr>, SimulatorError> {
+    let (mut sir_eu, run_chain) = prepare_merged_sir_pre_chain(
+        sources,
+        label,
+        merge_kind,
+        diagnostics,
+        cancel,
+        baseline,
+        calls_functions,
+        scheduler_calls,
+    )?;
+    if run_chain {
+        finalize_merged_sir_chain(
+            &mut sir_eu,
+            layout,
+            four_state,
+            label,
+            merge_kind,
+            diagnostics,
+            cancel,
+        )?;
+    }
     Ok(sir_eu)
 }
 
@@ -365,27 +434,50 @@ pub(in crate::backend::native) fn compile_unit_refs_inspected(
         diagnostics.pass_timing = true;
         diagnostics
     });
-    let sir_eu = prepare_merged_sir(
+    let active_diagnostics = timed_diagnostics.as_ref().unwrap_or(diagnostics);
+    // A function unit, or a unit that calls one.
+    let calls_functions = x86_options.function.is_some()
+        || units.iter().any(|unit| {
+            unit.blocks.values().any(|block| {
+                block
+                    .instructions
+                    .iter()
+                    .any(|instruction| matches!(instruction, SIRInstruction::Call { .. }))
+            })
+        });
+    let (mut sir_eu, run_chain) = prepare_merged_sir_pre_chain(
         SirSources::Group(units),
-        layout,
-        four_state,
         label,
         merge_kind,
-        timed_diagnostics.as_ref().unwrap_or(diagnostics),
+        active_diagnostics,
         cancel,
         x86_options.baseline,
-        // A function unit, or a unit that calls one.
-        x86_options.function.is_some()
-            || units.iter().any(|unit| {
-                unit.blocks.values().any(|block| {
-                    block
-                        .instructions
-                        .iter()
-                        .any(|instruction| matches!(instruction, SIRInstruction::Call { .. }))
-                })
-            }),
+        calls_functions,
         scheduler_calls,
     )?;
+
+    #[cfg(any(
+        feature = "x86_64-codegen",
+        all(target_arch = "x86_64", not(feature = "arm64-codegen"))
+    ))]
+    let dual_path_plan = if four_state && run_chain && scheduler_calls.is_none() {
+        crate::optimizer::sir::remove_dead_sir_definitions(&mut sir_eu);
+        super::four_state_fast_path::analyze_dual_path(&sir_eu, layout, label)
+    } else {
+        None
+    };
+
+    if run_chain {
+        finalize_merged_sir_chain(
+            &mut sir_eu,
+            layout,
+            four_state,
+            label,
+            merge_kind,
+            active_diagnostics,
+            cancel,
+        )?;
+    }
     inspect_prepared(&sir_eu);
     if cancelled(cancel) {
         return Err(cancelled_error());
@@ -398,30 +490,93 @@ pub(in crate::backend::native) fn compile_unit_refs_inspected(
     let emit::ImageEmission {
         native: emit_result,
         required_state_size,
-    } = emit::allocate_owned_prepared_eu(
-        sir_eu,
-        layout,
-        four_state,
-        label,
-        x86_options,
-        trace.as_mut(),
-        || cancelled(cancel),
-    )
-    .and_then(|allocated| {
-        let allocated = if region_entry {
-            allocated.into_region()
-        } else {
-            allocated
-        };
-        allocated.emit_for_image(x86_options.arena_base, trace.as_mut(), || cancelled(cancel))
-    })
-    .map_err(|source| {
-        if matches!(source, emit::ChainedEmitError::Cancelled) {
-            codegen_err(CodegenError::Cancelled)
-        } else {
-            codegen_err(CodegenError::NativePipeline { source })
+    } = if let Some(mut plan) = dual_path_plan {
+        finalize_merged_sir_chain(
+            &mut plan.fast_sir,
+            layout,
+            false,
+            label,
+            merge_kind,
+            active_diagnostics,
+            cancel,
+        )?;
+        let mut fast_alloc = emit::allocate_owned_prepared_eu(
+            plan.fast_sir,
+            layout,
+            false,
+            label,
+            x86_options,
+            None,
+            || cancelled(cancel),
+        )
+        .map_err(|source| {
+            if matches!(source, emit::ChainedEmitError::Cancelled) {
+                codegen_err(CodegenError::Cancelled)
+            } else {
+                codegen_err(CodegenError::NativePipeline { source })
+            }
+        })?;
+        let mut slow_alloc = emit::allocate_owned_prepared_eu(
+            sir_eu,
+            layout,
+            true,
+            label,
+            x86_options,
+            trace.as_mut(),
+            || cancelled(cancel),
+        )
+        .map_err(|source| {
+            if matches!(source, emit::ChainedEmitError::Cancelled) {
+                codegen_err(CodegenError::Cancelled)
+            } else {
+                codegen_err(CodegenError::NativePipeline { source })
+            }
+        })?;
+        if region_entry {
+            fast_alloc = fast_alloc.into_region();
+            slow_alloc = slow_alloc.into_region();
         }
-    })?;
+        emit::emit_dual_path_image(
+            fast_alloc,
+            slow_alloc,
+            &plan.guard,
+            x86_options.arena_base,
+            trace.as_mut(),
+            || cancelled(cancel),
+        )
+        .map_err(|source| {
+            if matches!(source, emit::ChainedEmitError::Cancelled) {
+                codegen_err(CodegenError::Cancelled)
+            } else {
+                codegen_err(CodegenError::NativePipeline { source })
+            }
+        })?
+    } else {
+        emit::allocate_owned_prepared_eu(
+            sir_eu,
+            layout,
+            four_state,
+            label,
+            x86_options,
+            trace.as_mut(),
+            || cancelled(cancel),
+        )
+        .and_then(|allocated| {
+            let allocated = if region_entry {
+                allocated.into_region()
+            } else {
+                allocated
+            };
+            allocated.emit_for_image(x86_options.arena_base, trace.as_mut(), || cancelled(cancel))
+        })
+        .map_err(|source| {
+            if matches!(source, emit::ChainedEmitError::Cancelled) {
+                codegen_err(CodegenError::Cancelled)
+            } else {
+                codegen_err(CodegenError::NativePipeline { source })
+            }
+        })?
+    };
     #[cfg(any(
         feature = "arm64-codegen",
         all(target_arch = "aarch64", not(feature = "x86_64-codegen"))
@@ -512,10 +667,15 @@ pub(super) fn perf_symbols_for_emit_result(
             .map(|(_, next)| *next as usize)
             .unwrap_or(code_len);
         if end > start {
+            let name = if block_id.0 == u32::MAX {
+                format!("{label}.slow")
+            } else {
+                format!("{label}.bb{}", block_id.0)
+            };
             symbols.push(jit_mem::JitSymbol {
                 offset: start,
                 size: end - start,
-                name: format!("{label}.bb{}", block_id.0),
+                name,
             });
         }
     }

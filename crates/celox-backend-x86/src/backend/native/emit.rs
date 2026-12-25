@@ -14,6 +14,7 @@
 mod arithmetic;
 mod control_flow;
 mod diagnostics;
+mod dual_path;
 mod extern_call;
 mod floating;
 mod folded_operands;
@@ -39,6 +40,9 @@ use control_flow::{
 use diagnostics::{
     dump_native_block_context, log_mir_block_stats, log_mir_stats, log_sir_width_stats,
     mir_inst_count,
+};
+pub use dual_path::{
+    BoolCheck, DualPathGuard, FlagGateRange, MaskCheckRange, emit_dual_path_image,
 };
 use folded_operands::{count_vreg_uses, try_emit_load_fold, try_emit_not_and_fold};
 use frame::{emit_epilogue, emit_prologue};
