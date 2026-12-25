@@ -772,6 +772,17 @@
     },
     {
       "category": "Functions",
+      "detail": "system_functions::scope_randomize_enum_unsatisfiable at 4215:3: assert_eq success: expected 0x0, got 0x1",
+      "expectation": "Simulation",
+      "name": "system_functions::scope_randomize_enum_unsatisfiable",
+      "phase": "execute",
+      "status": "mismatch",
+      "stronger_than_sv": false,
+      "tag_reasons": {},
+      "tags": []
+    },
+    {
+      "category": "Functions",
       "detail": "system_functions::scope_randomize_enum_values at 3062:46: assert_eq errors: expected 0x0, got 0x100",
       "expectation": "Simulation",
       "name": "system_functions::scope_randomize_enum_values",

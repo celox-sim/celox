@@ -1,8 +1,11 @@
 //! Scalar constraint binding. Unsupported forms fail before any RNG draws.
 use super::*;
 use crate::system_functions::SystemFunction;
-use celox_heap::randomization::{Array, Expr as ConstraintExpr, Field, Program};
+use celox_heap::randomization::{
+    Array, Expr as ConstraintExpr, Field, Program, ReduceOp, UniqueItem,
+};
 use celox_sv_syntax::{ExprId, ExprKind};
+use num_bigint::BigUint;
 
 #[derive(Clone)]
 struct Typed {
@@ -15,17 +18,27 @@ enum Kind {
     Leaf(ConstraintExpr),
     /// Replicate a one-bit predicate across the final arithmetic width.
     SelectionMask(ConstraintExpr),
+    /// Unbased unsized fill literal (`'0` or `'1`, IEEE 1800-2023 5.7.1),
+    /// expanded to the final context width in [`emit`].
+    UnsizedFill(bool),
     Context(Box<Typed>),
     Unary(String, Box<Typed>),
     Binary(String, Box<Typed>, Box<Typed>),
+    Ite(Box<Typed>, Box<Typed>, Box<Typed>),
+    Concat(Vec<Typed>),
 }
 /// Whether `value` reads a variable that `variable` tells: a field of the
 /// class or a member of an object a handle property refers to.
 fn typed_reads(value: &Typed, variable: &mut impl FnMut(&ConstraintExpr) -> bool) -> bool {
     match &value.kind {
         Kind::Leaf(expr) | Kind::SelectionMask(expr) => reads(expr, variable),
+        Kind::UnsizedFill(_) => false,
         Kind::Context(child) | Kind::Unary(_, child) => typed_reads(child, variable),
         Kind::Binary(_, left, right) => typed_reads(left, variable) || typed_reads(right, variable),
+        Kind::Ite(cond, yes, no) => {
+            typed_reads(cond, variable) || typed_reads(yes, variable) || typed_reads(no, variable)
+        }
+        Kind::Concat(parts) => parts.iter().any(|part| typed_reads(part, variable)),
     }
 }
 
@@ -132,8 +145,11 @@ fn bounded_clone(value: &Typed, budget: &mut usize) -> Result<Typed, String> {
                     return Err("constraint expression expansion limit".into());
                 }
             }
+            Kind::UnsizedFill(_) => {}
             Kind::Context(child) | Kind::Unary(_, child) => pending.push(child),
             Kind::Binary(_, a, b) => pending.extend([a.as_ref(), b.as_ref()]),
+            Kind::Ite(c, y, n) => pending.extend([c.as_ref(), y.as_ref(), n.as_ref()]),
+            Kind::Concat(parts) => pending.extend(parts.iter()),
         }
     }
     Ok(value.clone())
@@ -210,16 +226,16 @@ fn constant_or_missed(
     Ok(constant(id, tree, session, env))
 }
 
-/// The value of integral constant expression `id` read as unsigned at the
-/// width of its type, a constant function's result at that of the type
-/// the function declares (13.4.3): its bits, of any width, as a weight
-/// takes them (18.5.3).
-fn constant_unsigned(
+/// A distribution weight takes all bits of its own type. A range bound
+/// takes the common comparison type, including for the operands of an
+/// arithmetic expression (IEEE 1800-2023 11.8.2, 18.5.3).
+fn distribution_bits(
     id: ExprId,
     tree: &AnalysisContext<'_>,
     session: &Session,
     env: &ConstEnv,
-) -> Option<num_bigint::BigUint> {
+    context: Option<(u32, bool)>,
+) -> Option<BigUint> {
     let mut constants = expression_types::constant_session(session);
     let dimensions = PackedDimensions::new(HashMap::default(), env, &TypeAliases::default());
     let bound =
@@ -232,42 +248,110 @@ fn constant_unsigned(
         ..
     } = bound
     {
-        const_functions::eval_call_literal(&tree.functions, &name, &args, env)?
+        // A function result first takes its declared type (13.4.3).
+        let literal = const_functions::eval_call_literal(&tree.functions, &name, &args, env)?;
+        match context {
+            Some((width, signed)) => comparison_literal(literal, width, signed),
+            None => literal,
+        }
     } else {
         let bound =
             parameters::substitute_typed_parameter_literals_with_lookup(bound, env, &|name| {
                 dimensions::parameter_type_from_const_env(env, name)
             });
-        typecheck::eval_const_integral_literal_in_env(
-            &bound,
-            &const_functions::Environment {
-                constants: env,
-                functions: &tree.functions,
-            },
-            &|_| None,
-        )?
+        let environment = const_functions::Environment {
+            constants: env,
+            functions: &tree.functions,
+        };
+        match context {
+            Some((width, signed)) => typecheck::eval_case_operand_in_env(
+                &bound,
+                &environment,
+                &|_| None,
+                width as usize,
+                signed,
+            )?,
+            None => typecheck::eval_const_integral_literal_in_env(&bound, &environment, &|_| None)?,
+        }
     };
-    Some(literal.value)
+    (literal.mask == BigUint::ZERO).then_some(literal.value)
 }
 
-/// A bound of a range of a distribution: an expression, or the value `$`
-/// stands for.
-#[derive(Clone, Copy)]
+/// An unsigned comparison zero-extends even a signed operand.
+fn comparison_literal(
+    mut literal: typecheck::IntegralLiteral,
+    width: u32,
+    signed: bool,
+) -> typecheck::IntegralLiteral {
+    literal.signed &= signed;
+    typecheck::resize_const_integral_literal(literal, width as usize, signed)
+}
+
+/// A bound of a distribution range: an expression or the type limit `$`.
 enum Bound {
     Expr(ExprId),
-    Value(i128),
+    Limit(typecheck::IntegralLiteral),
 }
 
-/// `value` as a value of a `width`-bit integral type of signedness `signed`.
-fn in_type(value: i128, width: u32, signed: bool) -> i128 {
-    if width == 0 || width >= 128 {
-        return value;
+/// An open endpoint of an `inside` or `dist` range takes the type limit
+/// of the left operand before conversion to the common comparison type
+/// (IEEE 1800-2023 11.4.13, 18.5.3).
+fn range_limit(value: &Typed, high: bool) -> Result<(Typed, Bound), String> {
+    let width = value.width;
+    if !(1..=65_536).contains(&width) {
+        return Err("invalid constraint range width".into());
     }
-    let value = value & ((1i128 << width) - 1);
-    if signed && value >> (width - 1) & 1 == 1 {
-        value - (1i128 << width)
+    let limit = BigUint::from(1u8) << (width - u32::from(value.signed));
+    let bits = if high {
+        limit - 1u8
+    } else if value.signed {
+        limit
     } else {
-        value
+        BigUint::ZERO
+    };
+    Ok((
+        Typed {
+            kind: Kind::Leaf(literal_term(width, &bits)),
+            width,
+            signed: value.signed,
+        },
+        Bound::Limit(typecheck::IntegralLiteral {
+            value: bits,
+            mask: BigUint::ZERO,
+            width: width as usize,
+            signed: value.signed,
+        }),
+    ))
+}
+
+/// The rank of a bound in the comparison type, from zero for the least
+/// value. Flip the sign bit to put signed values in ascending order without
+/// narrowing either endpoint or overflowing the inclusive range size.
+fn distribution_rank(
+    bound: Bound,
+    tree: &AnalysisContext<'_>,
+    session: &Session,
+    env: &ConstEnv,
+    width: u32,
+    signed: bool,
+) -> Option<BigUint> {
+    let mut bits = match bound {
+        Bound::Limit(literal) => comparison_literal(literal, width, signed).value,
+        Bound::Expr(id) => distribution_bits(id, tree, session, env, Some((width, signed)))?,
+    };
+    if signed {
+        bits ^= BigUint::from(1u8) << (width - 1);
+    }
+    Some(bits)
+}
+
+fn literal_term(width: u32, value: &BigUint) -> ConstraintExpr {
+    if width > 64 {
+        let mut words = value.to_u64_digits();
+        words.resize(width.div_ceil(64) as usize, 0);
+        ConstraintExpr::WideLiteral(width, words)
+    } else {
+        ConstraintExpr::Literal(width, value.iter_u64_digits().next().unwrap_or(0))
     }
 }
 
@@ -276,7 +360,10 @@ fn shift(op: &str) -> bool {
 }
 
 fn comparison(op: &str) -> bool {
-    matches!(op, "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||")
+    matches!(
+        op,
+        "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||" | "<->"
+    )
 }
 
 // An integral cast acts as an assignment (IEEE 1800-2023 6.24.1).
@@ -344,15 +431,47 @@ fn emit(value: Typed, context: Option<(u32, bool)>) -> ConstraintExpr {
             },
             width,
         ),
+        Kind::UnsizedFill(one) => {
+            let expr = if width <= 64 {
+                ConstraintExpr::Literal(width, if one { u64::MAX >> (64 - width) } else { 0 })
+            } else {
+                let count = width.div_ceil(64) as usize;
+                let mut words = vec![if one { u64::MAX } else { 0 }; count];
+                if one {
+                    let top_w = (width - (count as u32 - 1) * 64).min(64);
+                    words[count - 1] = u64::MAX >> (64 - top_w);
+                }
+                ConstraintExpr::WideLiteral(width, words)
+            };
+            (expr, width)
+        }
+        Kind::Ite(cond, yes, no) => (
+            ConstraintExpr::Ite {
+                condition: Box::new(emit(*cond, None)),
+                yes: Box::new(emit(*yes, Some((width, signed)))),
+                no: Box::new(emit(*no, Some((width, signed)))),
+            },
+            width,
+        ),
+        Kind::Concat(parts) => (
+            ConstraintExpr::Concat {
+                parts: parts.into_iter().map(|part| emit(part, None)).collect(),
+                width: value.width,
+            },
+            value.width,
+        ),
         Kind::Context(child) => (emit(*child, Some((value.width, value.signed))), value.width),
         Kind::Unary(op, child) => {
-            let logical = op == "!";
+            let self_determined = matches!(
+                op.as_str(),
+                "!" | "&" | "~&" | "|" | "~|" | "^" | "~^" | "^~"
+            );
             (
                 ConstraintExpr::Unary {
                     op,
-                    value: Box::new(emit(*child, (!logical).then_some((width, signed)))),
+                    value: Box::new(emit(*child, (!self_determined).then_some((width, signed)))),
                 },
-                if logical { 1 } else { width },
+                if self_determined { 1 } else { width },
             )
         }
         // A power has the type of its base; the exponent is self-determined
@@ -387,7 +506,7 @@ fn emit(value: Typed, context: Option<(u32, bool)>) -> ConstraintExpr {
         }
         Kind::Binary(op, a, b) => {
             let is_comparison = comparison(&op);
-            let logical = matches!(op.as_str(), "&&" | "||");
+            let logical = matches!(op.as_str(), "&&" | "||" | "<->");
             let operands = if is_comparison {
                 (a.width.max(b.width), a.signed && b.signed)
             } else {
@@ -437,17 +556,22 @@ pub(in crate::ast) fn independent_wide(
         && !property.r#type.enumeration_in(table).enumeration
 }
 
-/// A constraint loop over the elements of a state array.
+/// A constraint loop over the elements of an unpacked array, a packed
+/// dimension coordinate range, or an array reduction `with` iterator.
 #[derive(Clone)]
 struct Loop {
     variable: String,
-    /// The array property, by its index.
-    array: usize,
-    element: std::sync::Arc<ContainerType>,
+    /// The unpacked array property, by its index (`None` for packed-dimension loops).
+    array: Option<usize>,
+    element: Option<std::sync::Arc<ContainerType>>,
+    /// True for an array reduction iterator (`item` in `arr.sum() with (...)`).
+    is_iterator: bool,
+    /// Optional index method name (`index` by default) for reduction iterators.
+    index_method: Option<String>,
 }
 
 // The heap walks storage positions in declaration order. A foreach variable
-// denotes the corresponding declared index (IEEE 1800-2023 12.7.3, 18.5.8.1).
+// denotes the corresponding declared index (IEEE 1800-2023 12.7.3, 18.5.7.1).
 // Element reads via the loop itself already use its storage position.
 fn loop_index(level: usize, array: &ContainerType) -> ConstraintExpr {
     let position = ConstraintExpr::Index {
@@ -464,36 +588,52 @@ fn loop_index(level: usize, array: &ContainerType) -> ConstraintExpr {
     }
 }
 
-// A subscript has its own width (11.5.1). Convert the evaluated index to
-// a storage position relative to the left bound, also for a member reached
-// through a handle. A position outside the array reads the default (7.4.6).
+// Evaluate the subscript at its own width, then convert to a position
+// relative to the left bound, also for members reached through a handle.
+// An invalid position reads the element type's default (7.4.5, 11.5.2).
 fn array_position(index: Typed, array: &ContainerType) -> ConstraintExpr {
-    let (width, signed) = (index.width, index.signed);
-    let mut index = emit(index, None);
-    if width != 64 {
-        index = ConstraintExpr::Resize {
-            value: Box::new(index),
-            width: 64,
+    let (left, right) = array.fixed.unwrap_or((0, 0));
+    let (index_width, signed) = (index.width, index.signed);
+    // Keep unsigned values distinct from negative declared indices.
+    let extra = u32::from(!signed && left.min(right) < 0);
+    let bound_width = if i64::try_from(left).is_ok() { 64 } else { 129 };
+    let width = (index_width + extra).max(bound_width);
+    let mut position = emit(index, None);
+    if index_width != width {
+        position = ConstraintExpr::Resize {
+            value: Box::new(position),
+            width,
             signed,
         };
     }
-    match array.fixed {
-        Some((left, right)) if left != 0 || left > right => {
-            let start = ConstraintExpr::Literal(64, left as u64);
-            let (left, right) = if left <= right {
-                (index, start)
-            } else {
-                (start, index)
-            };
-            ConstraintExpr::Binary {
-                op: "-".into(),
-                left: Box::new(left),
-                right: Box::new(right),
-                signed: false,
-            }
-        }
-        _ => index,
+    if left != 0 || left > right {
+        let start = if width == 64 {
+            ConstraintExpr::Literal(64, left as u64)
+        } else {
+            let mut words = vec![(left >> 127) as u64; width.div_ceil(64) as usize];
+            words[0] = left as u64;
+            words[1] = (left >> 64) as u64;
+            ConstraintExpr::WideLiteral(width, words)
+        };
+        let (left, right) = if left <= right {
+            (position, start)
+        } else {
+            (start, position)
+        };
+        position = ConstraintExpr::Binary {
+            op: "-".into(),
+            left: Box::new(left),
+            right: Box::new(right),
+            signed: false,
+        };
     }
+    if width > 64 {
+        position = ConstraintExpr::Unary {
+            op: "array_position".into(),
+            value: Box::new(position),
+        };
+    }
+    position
 }
 
 /// Property `member` of an object of class `class`, which a constraint
@@ -782,7 +922,10 @@ fn loop_element(
     else {
         return Ok(None);
     };
-    if !loops.iter().any(|candidate| candidate.array == array) {
+    if !loops
+        .iter()
+        .any(|candidate| !candidate.is_iterator && candidate.array == Some(array))
+    {
         return Ok(None);
     }
     // The loop whose variable the subscript is, which loops over the array;
@@ -796,10 +939,25 @@ fn loop_element(
             loops
                 .iter()
                 .rposition(|candidate| candidate.variable == variable)
-                .filter(|&level| loops[level].array == array)
+                .filter(|&level| !loops[level].is_iterator && loops[level].array == Some(array))
         }
         _ => None,
     })
+}
+
+fn iterator_loop(
+    id: ExprId,
+    native: &celox_sv_syntax::Declarations,
+    loops: &[Loop],
+) -> Option<usize> {
+    let ExprKind::Name(name) = &native.expression(id).kind else {
+        return None;
+    };
+    let variable = instances::normalize_identifier(&name.spelling);
+    loops
+        .iter()
+        .rposition(|candidate| candidate.variable == variable)
+        .filter(|&level| loops[level].is_iterator)
 }
 
 /// The member `m` of the object loop element `a[i]` refers to that `id`,
@@ -828,12 +986,23 @@ fn element_member(
         return Ok(None);
     }
     let receiver = expression_binding::ungroup(*expression, native);
-    let Some(level) = loop_element(receiver, native, properties, names, inputs, loops)? else {
-        return Ok(None);
-    };
+    let level =
+        if let Some(level) = loop_element(receiver, native, properties, names, inputs, loops)? {
+            level
+        } else if let Some(level) = iterator_loop(receiver, native, loops) {
+            // `item.index` is the reduction iterator's index method, not an object member.
+            let member = instances::normalize_identifier(&name.spelling);
+            if loops[level].index_method.as_deref() == Some(member.as_str()) {
+                return Ok(None);
+            }
+            level
+        } else {
+            return Ok(None);
+        };
     let class = loops[level]
         .element
-        .element_class(&session.types)
+        .as_ref()
+        .and_then(|element| element.element_class(&session.types))
         .ok_or("a member of a constraint array element other than an object")?
         .to_owned();
     let member = instances::normalize_identifier(&name.spelling);
@@ -877,7 +1046,7 @@ fn element(
                 else {
                     return Ok(None);
                 };
-                let element = &loops[level].element;
+                let element = loops[level].element.as_ref().expect("unpacked array loop");
                 let wide = random_record_width(element);
                 if wide != 0 {
                     (
@@ -951,7 +1120,8 @@ fn element_at(
     }
     visible(property, tree, session, env)?;
     let element = property.array_storage().expect("an array property").clone();
-    if !solver_element(&element, tree, session, env) {
+    let wide = random_record_width(&element);
+    if wide == 0 && !solver_element(&element, tree, session, env) {
         return Err(
             "a constraint array element other than integral ones of at most 64 bits".into(),
         );
@@ -960,7 +1130,14 @@ fn element_at(
         .iter()
         .filter(|property| property.constraint_array())
         .count();
-    let (width, signed) = (element.layout.width, element.layout.signed);
+    let (width, signed) = if wide != 0 {
+        (
+            wide,
+            element.record.as_ref().expect("wide element").fields[0].signed,
+        )
+    } else {
+        (element.layout.width, element.layout.signed)
+    };
     let position = match element.fixed {
         Some((left, right)) if left <= right => index.checked_sub(left),
         Some((left, _)) => left.checked_sub(index),
@@ -982,7 +1159,7 @@ fn element_at(
 /// The element `a[e]` that `id` names, of an array property `a` of the
 /// class, at a position `e` that is no constant and not the variable of a
 /// loop over `a`, such as the variable of a loop over another array or
-/// `i + 1` (IEEE 1800-2023 18.5.8.1): a state expression, which `bind`
+/// `i + 1` (IEEE 1800-2023 18.5.7.1): a state expression, which `bind`
 /// binds, known before solving as a guard is (18.5.13), and read as
 /// [`element_at`] reads a constant one.
 #[allow(clippy::too_many_arguments)]
@@ -1021,44 +1198,25 @@ fn element_by(
     }
     visible(property, tree, session, env)?;
     let element = property.array_storage().expect("an array property").clone();
-    if !solver_element(&element, tree, session, env) {
+    let wide = random_record_width(&element);
+    if wide == 0 && !solver_element(&element, tree, session, env) {
         return Err(
             "a constraint array element other than integral ones of at most 64 bits".into(),
         );
     }
     let index = array_position(bind(session, index)?, &element);
-    let random = |array: usize| {
-        properties
-            .iter()
-            .filter(|property| property.constraint_array())
-            .nth(array)
-            .is_some_and(|property| property.rand || property.randc)
-    };
-    if index.any(&mut |expr| match expr {
-        ConstraintExpr::Field(_)
-        | ConstraintExpr::Static(_)
-        | ConstraintExpr::Size(_)
-        | ConstraintExpr::Input { .. } => random_variable(expr, properties, false),
-        ConstraintExpr::ElementAt { array, .. }
-        | ConstraintExpr::ElementOf { array, .. }
-        | ConstraintExpr::Sum(array) => random(*array),
-        ConstraintExpr::Element {
-            level,
-            member: None,
-            ..
-        } => {
-            properties[loops[*level as usize].array].rand
-                || properties[loops[*level as usize].array].randc
-        }
-        _ => false,
-    }) {
-        return Err("an array position that a random variable decides in a constraint".into());
-    }
     let array = properties[..position]
         .iter()
         .filter(|property| property.constraint_array())
         .count();
-    let (width, signed) = (element.layout.width, element.layout.signed);
+    let (width, signed) = if wide != 0 {
+        (
+            wide,
+            element.record.as_ref().expect("wide element").fields[0].signed,
+        )
+    } else {
+        (element.layout.width, element.layout.signed)
+    };
     Ok(Some(Typed {
         kind: Kind::Leaf(ConstraintExpr::ElementOf {
             array,
@@ -1070,12 +1228,6 @@ fn element_by(
     }))
 }
 
-/// The semantic type of constraint operand `id` whose bits a select reads,
-/// as the shared type computation gives it: of the instance or static
-/// property of the class it names (see [`member_name`]), or of an element
-/// of an unpacked array it selects, as `a[0]` (see
-/// [`expression_types::select`]).
-#[allow(clippy::too_many_arguments)]
 /// Whether `id` is a part-select, which no select follows (IEEE 1800-2023
 /// A.8.4: bit-selects come first, and one part-select may close them).
 fn part_selected(id: ExprId, native: &celox_sv_syntax::Declarations) -> bool {
@@ -1086,6 +1238,12 @@ fn part_selected(id: ExprId, native: &celox_sv_syntax::Declarations) -> bool {
     )
 }
 
+/// The semantic type of constraint operand `id` whose bits a select reads,
+/// as the shared type computation gives it: of the instance or static
+/// property of the class it names (see [`member_name`]), or of an element
+/// of an unpacked array it selects, as `a[0]` (see
+/// [`expression_types::select`]).
+#[allow(clippy::too_many_arguments)]
 fn select_operand_type(
     id: ExprId,
     tree: &AnalysisContext<'_>,
@@ -1143,6 +1301,20 @@ fn select_operand_type(
     if let Some(member) = member {
         return semantic_types::of_type(&mut session.types, &tree.functions, &member.r#type, env);
     }
+    if let Some(level) = iterator_loop(id, native, loops)
+        && let Some(element) = loops[level].element.as_ref()
+    {
+        return semantic_types::of_type(&mut session.types, &tree.functions, &element.element, env);
+    }
+    if let Some(key) = caller_key(id, native, true)
+        && let Some(input) = inputs.get(&key)
+        && member_name(id, native, names, inputs, loops)
+            .ok()
+            .flatten()
+            .is_none()
+    {
+        return input.ty;
+    }
     let (name, lineage) = member_name(id, native, names, inputs, loops).ok()??;
     let ty = match super::member(&name, lineage, properties, names.aggregates, names.statics)? {
         super::Member::Instance(index) => properties[index].r#type.clone(),
@@ -1153,102 +1325,313 @@ fn select_operand_type(
     semantic_types::of_type(&mut session.types, &tree.functions, &ty, env)
 }
 
-/// The lowest bit and the width of the bits that select `dimension` takes
-/// of a `width`-bit value of type `ty`, at constant positions of its
-/// outermost packed dimension (IEEE 1800-2023 7.4.6, 11.5.1), and whether
-/// they are signed, by the type of the select: an element of a signed
-/// packed element type is (7.4.1), a bit-select or part-select is not
-/// (11.8.1).
-fn selected_bits(
+/// Select a packed element or range in a constraint. Constant and solved
+/// positions use the same bounds and invalid-index rules (IEEE 1800-2023
+/// 7.4.1, 11.5.1, 11.8.1). Only an element can keep a signed type.
+fn packed_select(
     dimension: &celox_sv_syntax::Dimension,
-    base: semantic_types::TyId,
-    width: u32,
+    ty: semantic_types::TyId,
+    value: Typed,
+    bind: &mut dyn FnMut(&mut Session, ExprId) -> Result<Typed, String>,
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     env: &ConstEnv,
-) -> Result<(u32, u32, bool), String> {
+) -> Result<Typed, String> {
     use celox_sv_syntax::DimensionKind;
-    let bounds = semantic_types::packed_bounds_of(&session.types, base)
+    let bounds = semantic_types::packed_bounds_of(&session.types, ty)
         .ok_or("a select of a constraint variable of no packed type")?;
-    // An integral type without packed dimensions, such as `int` or a packed
-    // structure, selects as if declared `[width-1:0]` (6.11.1, 7.2.1).
+    let total_w = value.width;
     let (left, right) = bounds
         .first()
         .copied()
-        .unwrap_or((i128::from(width) - 1, 0));
-    let size = left.abs_diff(right) + 1;
-    if size == 0 || u128::from(width) % size != 0 {
+        .unwrap_or((i128::from(total_w) - 1, 0));
+    let size = left
+        .abs_diff(right)
+        .checked_add(1)
+        .ok_or("constraint dimension overflow")?;
+    if u128::from(total_w) % size != 0 {
         return Err("a select of a constraint variable of unknown layout".into());
     }
-    let element = u128::from(width) / size;
+    let elem_w = (u128::from(total_w) / size) as u32;
     let descending = left >= right;
-    // The offset of position `index` from the lowest one.
-    let offset = |index: i128| -> Result<u128, String> {
-        if index < left.min(right) || index > left.max(right) {
-            return Err("a constraint select outside the range of its variable".into());
-        }
-        Ok(if descending {
-            index.abs_diff(right)
-        } else {
-            right.abs_diff(index)
-        })
-    };
-    let value = |id: ExprId| {
-        constant(id, tree, session, env).ok_or("a constraint select at a non-constant position")
-    };
-    let (low, high) = match dimension.kind {
-        DimensionKind::Index(index) => {
-            let index = value(index)?;
-            (index, index)
-        }
+    let (idx_id, count, is_minus) = match &dimension.kind {
+        DimensionKind::Index(index) => (*index, 1i128, false),
         DimensionKind::Range {
             left: msb,
             right: lsb,
         } => {
-            let (msb, lsb) = (value(msb)?, value(lsb)?);
-            // A part-select runs in the direction of the range (11.5.1).
-            if (msb >= lsb) != descending && msb != lsb {
+            let endpoint = |id| {
+                constant(id, tree, session, env)
+                    .ok_or("a constraint part-select at a non-constant position")
+            };
+            let (first, last) = (endpoint(*msb)?, endpoint(*lsb)?);
+            if first != last && (first > last) != descending {
                 return Err("a constraint part-select against the direction of its range".into());
             }
-            (msb, lsb)
+            let count = first
+                .abs_diff(last)
+                .checked_add(1)
+                .and_then(|n| i128::try_from(n).ok())
+                .ok_or("constraint select width overflow")?;
+            // The right endpoint is the low bit in either direction.
+            (*lsb, count, !descending)
         }
         DimensionKind::Indexed {
             base,
-            ref operator,
-            width: count,
+            operator,
+            width,
         } => {
-            let (base, count) = (value(base)?, value(count)?);
+            let count = constant(*width, tree, session, env)
+                .ok_or("a constraint indexed part-select of non-constant width")?;
             if count <= 0 {
                 return Err("a constraint indexed part-select of no bits".into());
             }
-            // An endpoint past the integers is outside the range too.
-            let outside = || "a constraint select outside the range of its variable".to_owned();
-            if operator == "+:" {
-                (base, base.checked_add(count - 1).ok_or_else(outside)?)
-            } else {
-                (base.checked_sub(count - 1).ok_or_else(outside)?, base)
-            }
+            (*base, count, operator == "-:")
         }
         _ => return Err("unsupported constraint select".into()),
     };
-    let (a, b) = (offset(low)?, offset(high)?);
-    let lowest = a.min(b) * element;
-    let bits = (a.abs_diff(b) + 1) * element;
+    let bits = u32::try_from(count)
+        .ok()
+        .and_then(|n| n.checked_mul(elem_w))
+        .filter(|&width| width != 0 && width <= total_w)
+        .ok_or("a constraint select outside the range of its variable")?;
     let dimensions = PackedDimensions::new(HashMap::default(), env, &TypeAliases::default());
     let selected = expression_types::select(
         tree,
         session,
-        base,
+        ty,
         &dimension.kind,
         tree.declarations(),
         &dimensions,
     )
     .ok_or("a select of a constraint variable of no type")?;
-    let signed = matches!(
-        session.types.data(selected),
-        semantic_types::TyData::Packed(packed) if packed.signed
-    );
-    Ok((lowest as u32, bits as u32, signed))
+    let semantic_types::TyData::Packed(packed) = session.types.data(selected) else {
+        return Err("a constraint select of non-packed type".into());
+    };
+    let signed = packed.signed;
+    let zero_fill = matches!(dimension.kind, DimensionKind::Index(_)) && !packed.four_state;
+
+    // Test the original position before arithmetic on it can wrap.
+    let extra = count - 1;
+    let lo = left
+        .min(right)
+        .saturating_sub(if is_minus { 0 } else { extra });
+    let hi = left
+        .max(right)
+        .saturating_add(if is_minus { extra } else { 0 });
+    let adjustment = if descending == is_minus { extra } else { 0 };
+    let (off, overlaps) = if let Some(index) = constant_or_missed(idx_id, tree, session, env)? {
+        let overlaps = (lo..=hi).contains(&index);
+        let offset = if overlaps {
+            let position = if descending {
+                index - right
+            } else {
+                right - index
+            };
+            (position - adjustment) * i128::from(elem_w)
+        } else {
+            0
+        };
+        if overlaps && (0..=i128::from(total_w - bits)).contains(&offset) {
+            let lowest = offset as u32;
+            let width = bits;
+            let value = emit(value, None);
+            let shifted = if lowest == 0 {
+                value
+            } else {
+                ConstraintExpr::Binary {
+                    op: ">>".into(),
+                    left: Box::new(value),
+                    right: Box::new(ConstraintExpr::Literal(32, u64::from(lowest))),
+                    signed: false,
+                }
+            };
+            return Ok(Typed {
+                kind: Kind::Leaf(ConstraintExpr::Resize {
+                    value: Box::new(shifted),
+                    width,
+                    signed: false,
+                }),
+                width,
+                signed,
+            });
+        }
+        (
+            ConstraintExpr::Literal(64, offset as u64),
+            ConstraintExpr::Literal(1, u64::from(overlaps)),
+        )
+    } else {
+        let idx = bind(session, idx_id)?;
+        let signed = idx.signed;
+        if idx.width > 64 {
+            return Err("a constraint select index wider than 64 bits".into());
+        }
+        let (min, max) = if signed {
+            (i128::from(i64::MIN), i128::from(i64::MAX))
+        } else {
+            (0, i128::from(u64::MAX))
+        };
+        let idx_expr = if idx.width == 64 {
+            emit(idx, None)
+        } else {
+            ConstraintExpr::Resize {
+                value: Box::new(emit(idx, None)),
+                width: 64,
+                signed,
+            }
+        };
+        let lit = |v: i128| ConstraintExpr::Literal(64, v as u64);
+        let bin = |op: &str, l: ConstraintExpr, r: ConstraintExpr| ConstraintExpr::Binary {
+            op: op.into(),
+            left: Box::new(l),
+            right: Box::new(r),
+            signed,
+        };
+        let overlaps = if hi < min || lo > max {
+            ConstraintExpr::Literal(1, 0)
+        } else {
+            bin(
+                "&&",
+                bin(">=", idx_expr.clone(), lit(lo.max(min))),
+                bin("<=", idx_expr.clone(), lit(hi.min(max))),
+            )
+        };
+        let mut off = if descending {
+            bin("-", idx_expr, lit(right))
+        } else {
+            bin("-", lit(right), idx_expr)
+        };
+        if adjustment != 0 {
+            off = bin("-", off, lit(adjustment));
+        }
+        if elem_w != 1 {
+            off = bin("*", off, lit(i128::from(elem_w)));
+        }
+
+        (off, overlaps)
+    };
+    Ok(Typed {
+        kind: Kind::Leaf(ConstraintExpr::DynamicSelect {
+            value: Box::new(emit(value, None)),
+            source_width: total_w,
+            offset: Box::new(off),
+            width: bits,
+            overlaps: Box::new(overlaps),
+            zero_fill,
+        }),
+        width: bits,
+        signed,
+    })
+}
+
+/// The inclusive storage-index range `(low, high)` of an unpacked array slice
+/// in a constraint (IEEE 1800-2023 7.4.6, 7.10.2.2, 18.5.4). Returns `(1, 0)`
+/// for an empty dynamic-array/queue slice.
+fn array_slice_bounds(
+    kind: &celox_sv_syntax::DimensionKind,
+    element: &ContainerType,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    env: &ConstEnv,
+) -> Result<(u64, u64), String> {
+    use celox_sv_syntax::DimensionKind;
+    let native = tree.declarations();
+    let unbounded = |id: ExprId| {
+        matches!(
+            &native
+                .expression(expression_binding::ungroup(id, native))
+                .kind,
+            ExprKind::Name(name) if name.spelling == "$"
+        )
+    };
+    let val = |id: ExprId| {
+        constant(id, tree, session, env)
+            .ok_or_else(|| "a constraint array slice at a non-constant position".to_owned())
+    };
+    let (low, high) = match kind {
+        DimensionKind::Range { left, right } => match element.fixed {
+            Some((decl_l, decl_r)) => {
+                let l = if unbounded(*left) {
+                    decl_l
+                } else {
+                    val(*left)?
+                };
+                let r = if unbounded(*right) {
+                    decl_r
+                } else {
+                    val(*right)?
+                };
+                let asc = decl_l <= decl_r;
+                if l != r && (l < r) != asc {
+                    return Err(
+                        "a constraint array slice against the direction of its range".into(),
+                    );
+                }
+                let lo = decl_l.min(decl_r);
+                let hi = decl_l.max(decl_r);
+                if l < lo || l > hi || r < lo || r > hi {
+                    return Err("a constraint array slice outside the range of its variable".into());
+                }
+                let pos = |v: i128| if asc { v - decl_l } else { decl_l - v };
+                let (a, b) = (pos(l), pos(r));
+                (a.min(b), a.max(b))
+            }
+            None => {
+                let l = if unbounded(*left) { 0 } else { val(*left)? };
+                let r = if unbounded(*right) {
+                    i128::from(u64::MAX)
+                } else {
+                    val(*right)?
+                };
+                if l < 0 || r < l {
+                    return Ok((1, 0));
+                }
+                (l, r)
+            }
+        },
+        DimensionKind::Indexed {
+            base,
+            operator,
+            width,
+        } => {
+            let base = val(*base)?;
+            let count = val(*width)?;
+            if count <= 0 {
+                return Err("a constraint indexed slice of no elements".into());
+            }
+            let outside =
+                || "a constraint array slice outside the range of its variable".to_owned();
+            let (l, r) = if operator == "+:" {
+                (base, base.checked_add(count - 1).ok_or_else(outside)?)
+            } else {
+                (base.checked_sub(count - 1).ok_or_else(outside)?, base)
+            };
+            match element.fixed {
+                Some((decl_l, decl_r)) => {
+                    let lo = decl_l.min(decl_r);
+                    let hi = decl_l.max(decl_r);
+                    if l < lo || l > hi || r < lo || r > hi {
+                        return Err(outside());
+                    }
+                    let asc = decl_l <= decl_r;
+                    let pos = |v: i128| if asc { v - decl_l } else { decl_l - v };
+                    let (a, b) = (pos(l), pos(r));
+                    (a.min(b), a.max(b))
+                }
+                None => {
+                    if l < 0 || r < l {
+                        return Ok((1, 0));
+                    }
+                    (l, r)
+                }
+            }
+        }
+        _ => return Err("unsupported constraint array slice".into()),
+    };
+    Ok((
+        u64::try_from(low).unwrap_or(u64::MAX),
+        u64::try_from(high).unwrap_or(u64::MAX),
+    ))
 }
 
 /// Whether the constraint being bound may access property `property`: a
@@ -2035,7 +2418,7 @@ fn array_property<'p>(
 
 /// The array of the program that array property `index` of the class,
 /// `property`, is, and its element type, for a loop over its elements:
-/// constraint `foreach` (IEEE 1800-2023 18.5.8.1), or a member of an
+/// constraint `foreach` (IEEE 1800-2023 18.5.7.1), or a member of an
 /// `inside` set (11.4.13), as `what` names it.
 #[allow(clippy::too_many_arguments)]
 fn looped_array(
@@ -2047,7 +2430,7 @@ fn looped_array(
     session: &mut Session,
     env: &ConstEnv,
 ) -> Result<(usize, std::sync::Arc<ContainerType>), String> {
-    // The elements of a rand array are solver variables (18.5.8.1), which
+    // The elements of a rand array are solver variables (18.5.7.1), which
     // the solver holds as its scalars.
     if (property.rand || property.randc) && !random_array(property, tree, session, env) {
         return Err(format!("{what} a rand array of unsupported element type"));
@@ -2092,6 +2475,20 @@ fn sum(
     })
 }
 
+fn reduce_op(method: &str, tree: &AnalysisContext<'_>) -> Option<ReduceOp> {
+    let legacy = timescales::analysis_options(tree).legacy_empty_reductions;
+    Some(match method {
+        "sum" => ReduceOp::Sum,
+        "product" if legacy => ReduceOp::LegacyProduct,
+        "and" if legacy => ReduceOp::LegacyAnd,
+        "product" => ReduceOp::Product,
+        "and" => ReduceOp::And,
+        "or" => ReduceOp::Or,
+        "xor" => ReduceOp::Xor,
+        _ => return None,
+    })
+}
+
 /// Method `method` of array property `array` of the class (see
 /// [`array_method`]).
 fn array_value(
@@ -2101,15 +2498,106 @@ fn array_value(
     tree: &AnalysisContext<'_>,
     session: &mut Session,
     env: &ConstEnv,
+    loop_level: usize,
 ) -> Result<Typed, String> {
     match method {
         "size" => size(array, properties),
         "sum" => sum(array, properties, tree, session, env),
-        _ => Err(format!(
-            "constraint array method `{}.{method}`",
-            properties[array].name
-        )),
+        _ => {
+            let property = &properties[array];
+            let op = reduce_op(method, tree)
+                .ok_or_else(|| format!("constraint array method `{}.{method}`", property.name))?;
+            let element = property.array_storage().expect("an array property");
+            if !solver_element(element, tree, session, env) {
+                return Err(
+                    "reduction of an array of elements other than integral ones of at most 64 bits"
+                        .into(),
+                );
+            }
+            visible(property, tree, session, env)?;
+            let arr_id = properties[..array]
+                .iter()
+                .filter(|property| property.constraint_array())
+                .count();
+            let width = element.layout.width;
+            let signed = element.layout.signed;
+            Ok(Typed {
+                kind: Kind::Leaf(ConstraintExpr::Reduce {
+                    array: arr_id,
+                    op,
+                    body: Box::new(ConstraintExpr::Element {
+                        level: loop_level as u32,
+                        member: None,
+                        width,
+                    }),
+                    width,
+                    signed,
+                }),
+                width,
+                signed,
+            })
+        }
     }
+}
+
+/// Iterator index query (`item.index`, `item.index()`, `item.index(1)`) inside
+/// an array reduction `with` clause (IEEE 1800-2023 7.12.4).
+fn iterator_index_query(
+    id: ExprId,
+    tree: &AnalysisContext<'_>,
+    session: &Session,
+    env: &ConstEnv,
+    loops: &[Loop],
+) -> Option<Typed> {
+    let native = tree.declarations();
+    let (member_id, args) = match &native.expression(id).kind {
+        ExprKind::Call {
+            expression,
+            arguments,
+        } => (*expression, Some(arguments.as_slice())),
+        ExprKind::Member { .. } => (id, None),
+        _ => return None,
+    };
+    let ExprKind::Member {
+        expression,
+        separator,
+        name,
+    } = &native
+        .expression(expression_binding::ungroup(member_id, native))
+        .kind
+    else {
+        return None;
+    };
+    if separator != "." {
+        return None;
+    }
+    let level = iterator_loop(
+        expression_binding::ungroup(*expression, native),
+        native,
+        loops,
+    )?;
+    let method = instances::normalize_identifier(&name.spelling);
+    if loops[level].index_method.as_deref() != Some(method.as_str()) {
+        return None;
+    }
+    if let Some(args) = args {
+        match args {
+            [] => {}
+            [arg] if arg.name.is_none() => {
+                let dim = arg.value.and_then(|v| constant(v, tree, session, env))?;
+                if dim != 1 {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    let elem = loops[level].element.as_ref()?;
+    Some(Typed {
+        kind: Kind::Leaf(loop_index(level, elem)),
+        width: 32,
+        signed: true,
+    })
 }
 
 /// The size of array property `index` of the class among the arrays of the
@@ -2279,6 +2767,25 @@ fn class_member(
         Some(super::Member::Instance(index)) => {
             let property = &properties[index];
             visible(property, tree, session, env)?;
+            if !property.rand_object(&session.types)
+                && !property.constraint_array()
+                && independent_wide(property, &session.types)
+                && property.field.width <= 65_536
+            {
+                let wide = properties[..index]
+                    .iter()
+                    .filter(|property| {
+                        !property.rand_object(&session.types)
+                            && !property.constraint_array()
+                            && independent_wide(property, &session.types)
+                    })
+                    .count();
+                return Ok(Some(Typed {
+                    kind: Kind::Leaf(ConstraintExpr::WideField(wide)),
+                    width: property.field.width,
+                    signed: property.field.signed,
+                }));
+            }
             solver_field(property, tree, session, env)?;
             // The field of the property among those of the program.
             let field = properties[..index]
@@ -2358,31 +2865,6 @@ fn distribution(
     let mut members = Vec::new();
     let mut width = value.width;
     let mut signed = value.signed;
-    // `$` as a bound of a range is the lowest or highest value
-    // of the type of the expression (11.4.13).
-    let extreme = |high: bool| -> Result<(Typed, Bound), String> {
-        let width = value.width;
-        if !(1..=64).contains(&width) {
-            return Err("`$` bound of a distribution over more than 64 bits".into());
-        }
-        let bound = match (value.signed, high) {
-            (true, false) => -(1i128 << (width - 1)),
-            (true, true) => (1i128 << (width - 1)) - 1,
-            (false, false) => 0,
-            (false, true) => (1i128 << width) - 1,
-        };
-        Ok((
-            Typed {
-                kind: Kind::Leaf(ConstraintExpr::Literal(
-                    width,
-                    bound as u64 & (u64::MAX >> (64 - width)),
-                )),
-                width,
-                signed: value.signed,
-            },
-            Bound::Value(bound),
-        ))
-    };
     let unbounded = |id: ExprId| matches!(&native.expression(id).kind, ExprKind::Name(name) if name.spelling == "$");
     for item in items {
         use celox_sv_syntax::DimensionKind;
@@ -2391,13 +2873,19 @@ fn distribution(
                 ((Bound::Expr(id), None), recurse(session, budget, id)?, None)
             }
             DimensionKind::Range { left, right } => {
+                if unbounded(left) && unbounded(right) {
+                    return Err(
+                        "a distribution range requires at least one explicit bound (11.4.13)"
+                            .into(),
+                    );
+                }
                 let (low, low_bound) = if unbounded(left) {
-                    extreme(false)?
+                    range_limit(&value, false)?
                 } else {
                     (recurse(session, budget, left)?, Bound::Expr(left))
                 };
                 let (high, high_bound) = if unbounded(right) {
-                    extreme(true)?
+                    range_limit(&value, true)?
                 } else {
                     (recurse(session, budget, right)?, Bound::Expr(right))
                 };
@@ -2411,27 +2899,30 @@ fn distribution(
         }
         members.push((low, high, bounds, item.weight));
     }
+    if !(1..=65_536).contains(&width) {
+        return Err("invalid distribution width".into());
+    }
     let value = sized(value, width, signed);
     let mut alternatives = Vec::new();
     let mut choices = Vec::new();
     for (low, high, (low_id, high_id), specification) in members {
         // Keep the bits of a constant weight at their declared
         // width. A state expression is read afresh at each call.
-        let mut weight = num_bigint::BigUint::from(1u8);
+        let mut weight = BigUint::from(1u8);
         let mut factor = None;
         if let Some(specification) = specification {
             let id = specification.value;
-            if let Some(bits) = constant_unsigned(id, tree, session, env).or_else(|| {
+            if let Some(bits) = distribution_bits(id, tree, session, env, None).or_else(|| {
                 constant(id, tree, session, env)
                     .and_then(|value| u128::try_from(value).ok())
-                    .map(num_bigint::BigUint::from)
+                    .map(BigUint::from)
             }) {
                 weight = bits;
             } else {
                 factor = Some(emit(recurse(session, budget, id)?, None));
             }
         }
-        if weight == num_bigint::BigUint::ZERO {
+        if weight == BigUint::ZERO {
             continue;
         }
         charge(budget)?;
@@ -2443,18 +2934,12 @@ fn distribution(
             // A := range counts all its values in the common
             // comparison type, even those other constraints exclude.
             if !specification.is_some_and(|spec| spec.per_range) {
-                let bound = |id| {
-                    match id {
-                        Bound::Value(value) => Some(value),
-                        Bound::Expr(id) => constant(id, tree, session, env),
-                    }
-                    .map(|value| in_type(value, width, signed))
-                };
+                let bound = |id| distribution_rank(id, tree, session, env, width, signed);
                 if let (Some(lo), Some(hi)) = (bound(low_id), bound(high_id.expect("a range"))) {
                     if hi < lo {
                         continue;
                     }
-                    weight *= num_bigint::BigUint::from(hi.abs_diff(lo)) + 1u8;
+                    weight *= hi - lo + 1u8;
                 } else {
                     bounds = Some([
                         emit(bounded_clone(&low, budget)?, None),
@@ -2685,37 +3170,100 @@ pub(in crate::ast) fn bind_inputs(
                 .map_err(|error| error.to_string())?;
                 cast(recurse(session, budget, *expression)?, target)?
             }
-            // A loop over the elements of a state array (IEEE 1800-2023
-            // 18.5.8.1), solved with the elements it has.
+            // A loop over the elements of an unpacked array property and/or
+            // packed dimensions (IEEE 1800-2023 12.7.3, 18.5.7.1).
             ExprKind::ConstraintForeach {
                 array,
                 variables,
                 body,
             } => {
-                let Some((name, _)) = member_name(*array, native, names, inputs, loops)? else {
-                    return Err("constraint foreach over an array other than a property".into());
-                };
-                let [Some(variable)] = variables.as_slice() else {
-                    return Err("constraint foreach over more than one dimension".into());
-                };
-                let (index, property) =
-                    array_property(*array, native, properties, names, inputs, loops)?
-                        .ok_or_else(|| format!("constraint foreach over `{name}`"))?;
-                let (array, element) = looped_array(
-                    index,
-                    property,
-                    "constraint foreach over",
-                    properties,
-                    tree,
-                    session,
-                    env,
-                )?;
+                enum ForeachDim {
+                    Unpacked(usize),
+                    Range(i64, i64),
+                }
                 let mut inner = loops.to_vec();
-                inner.push(Loop {
-                    variable: instances::normalize_identifier(&variable.spelling),
-                    array: index,
-                    element,
-                });
+                let mut dims = Vec::new();
+                if let Some((index, property)) =
+                    array_property(*array, native, properties, names, inputs, loops)?
+                {
+                    let (arr_id, element) = looped_array(
+                        index,
+                        property,
+                        "constraint foreach over",
+                        properties,
+                        tree,
+                        session,
+                        env,
+                    )?;
+                    let elem_ty = semantic_types::of_type(
+                        &mut session.types,
+                        &tree.functions,
+                        &element.element,
+                        env,
+                    );
+                    let packed_bounds = elem_ty
+                        .and_then(|ty| semantic_types::packed_bounds_of(&session.types, ty))
+                        .unwrap_or_default();
+                    if variables.len() > 1 + packed_bounds.len() {
+                        return Err("constraint foreach over more than one dimension".into());
+                    }
+                    if let Some(var) = &variables[0] {
+                        inner.push(Loop {
+                            variable: instances::normalize_identifier(&var.spelling),
+                            array: Some(index),
+                            element: Some(element),
+                            is_iterator: false,
+                            index_method: None,
+                        });
+                        dims.push(ForeachDim::Unpacked(arr_id));
+                    }
+                    for (var_opt, &(left, right)) in variables.iter().skip(1).zip(&packed_bounds) {
+                        if let Some(var) = var_opt {
+                            let start = i64::try_from(left)
+                                .map_err(|_| "constraint foreach bound overflow")?;
+                            let end = i64::try_from(right)
+                                .map_err(|_| "constraint foreach bound overflow")?;
+                            inner.push(Loop {
+                                variable: instances::normalize_identifier(&var.spelling),
+                                array: None,
+                                element: None,
+                                is_iterator: false,
+                                index_method: None,
+                            });
+                            dims.push(ForeachDim::Range(start, end));
+                        }
+                    }
+                } else if let Some(ty) = select_operand_type(
+                    *array, tree, session, properties, names, env, inputs, loops,
+                ) && let Some(packed_bounds) =
+                    semantic_types::packed_bounds_of(&session.types, ty)
+                    && !packed_bounds.is_empty()
+                {
+                    if variables.len() > packed_bounds.len() {
+                        return Err("constraint foreach over more than one dimension".into());
+                    }
+                    for (var_opt, &(left, right)) in variables.iter().zip(&packed_bounds) {
+                        if let Some(var) = var_opt {
+                            let start = i64::try_from(left)
+                                .map_err(|_| "constraint foreach bound overflow")?;
+                            let end = i64::try_from(right)
+                                .map_err(|_| "constraint foreach bound overflow")?;
+                            inner.push(Loop {
+                                variable: instances::normalize_identifier(&var.spelling),
+                                array: None,
+                                element: None,
+                                is_iterator: false,
+                                index_method: None,
+                            });
+                            dims.push(ForeachDim::Range(start, end));
+                        }
+                    }
+                } else {
+                    return Err(match member_name(*array, native, names, inputs, loops)? {
+                        Some((name, _)) => format!("constraint foreach over `{name}`"),
+                        None => "constraint foreach over an array other than a property".into(),
+                    });
+                }
                 let body = expression(
                     *body,
                     tree,
@@ -2729,11 +3277,22 @@ pub(in crate::ast) fn bind_inputs(
                     depth + 1,
                     budget,
                 )?;
+                let mut wrapped = emit(body, None);
+                for dim in dims.into_iter().rev() {
+                    wrapped = match dim {
+                        ForeachDim::Unpacked(array) => ConstraintExpr::Foreach {
+                            array,
+                            body: Box::new(wrapped),
+                        },
+                        ForeachDim::Range(start, end) => ConstraintExpr::RangeForeach {
+                            start,
+                            end,
+                            body: Box::new(wrapped),
+                        },
+                    };
+                }
                 Typed {
-                    kind: Kind::Leaf(ConstraintExpr::Foreach {
-                        array,
-                        body: Box::new(emit(body, None)),
-                    }),
+                    kind: Kind::Leaf(wrapped),
                     width: 1,
                     signed: false,
                 }
@@ -2748,10 +3307,46 @@ pub(in crate::ast) fn bind_inputs(
                     .iter()
                     .rposition(|candidate| candidate.variable == name)
                     .expect("a loop variable");
-                Typed {
-                    kind: Kind::Leaf(loop_index(level, &loops[level].element)),
-                    width: 32,
-                    signed: true,
+                if loops[level].is_iterator {
+                    let elem = loops[level].element.as_ref().expect("iterator element");
+                    let wide = random_record_width(elem);
+                    let (width, signed) = if wide != 0 {
+                        (
+                            wide,
+                            elem.record.as_ref().expect("wide element").fields[0].signed,
+                        )
+                    } else {
+                        if !solver_element(elem, tree, session, env) {
+                            return Err(
+                                "a constraint array element other than integral ones of at most 64 bits"
+                                    .into(),
+                            );
+                        }
+                        (elem.layout.width, elem.layout.signed)
+                    };
+                    Typed {
+                        kind: Kind::Leaf(ConstraintExpr::Element {
+                            level: level as u32,
+                            member: None,
+                            width,
+                        }),
+                        width,
+                        signed,
+                    }
+                } else if let Some(elem) = loops[level].element.as_ref() {
+                    Typed {
+                        kind: Kind::Leaf(loop_index(level, elem)),
+                        width: 32,
+                        signed: true,
+                    }
+                } else {
+                    Typed {
+                        kind: Kind::Leaf(ConstraintExpr::Index {
+                            level: level as u32,
+                        }),
+                        width: 32,
+                        signed: true,
+                    }
                 }
             }
             // A name of the caller of inline constraints, also one of a
@@ -2813,7 +3408,12 @@ pub(in crate::ast) fn bind_inputs(
             }
             // A method of an array property, with or without the
             // parentheses: its size (IEEE 1800-2023 7.5.2, 7.10.2.1, 18.4) or
-            // the sum of its elements, of their type (7.12.3, 18.5.8.2).
+            // the sum of its elements, of their type (7.12.3, 18.5.7.2).
+            ExprKind::Call { .. } | ExprKind::Member { .. }
+                if iterator_index_query(id, tree, session, env, loops).is_some() =>
+            {
+                return Ok(iterator_index_query(id, tree, session, env, loops).unwrap());
+            }
             ExprKind::Call {
                 expression,
                 arguments,
@@ -2823,14 +3423,107 @@ pub(in crate::ast) fn bind_inputs(
             {
                 let (array, method) =
                     array_method(*expression, native, properties, names, inputs, loops).unwrap();
-                return array_value(array, &method, properties, tree, session, env);
+                return array_value(array, &method, properties, tree, session, env, loops.len());
             }
             ExprKind::Member { .. }
                 if array_method(id, native, properties, names, inputs, loops).is_some() =>
             {
                 let (array, method) =
                     array_method(id, native, properties, names, inputs, loops).unwrap();
-                return array_value(array, &method, properties, tree, session, env);
+                return array_value(array, &method, properties, tree, session, env, loops.len());
+            }
+            // Array reduction with a `with (expr)` projection (IEEE 1800-2023
+            // 7.12.3, 18.5.7.2): result type is the self-determined type of
+            // `predicate`, evaluated with `item` (or custom iterator) bound to
+            // each element and `item.index` to its declared index.
+            ExprKind::ArrayMethodWith {
+                expression: call,
+                predicate,
+            } => {
+                let (callee, args) = match &native.expression(*call).kind {
+                    ExprKind::Call {
+                        expression,
+                        arguments,
+                    } => (*expression, arguments.as_slice()),
+                    _ => (*call, &[][..]),
+                };
+                let (prop_index, method) =
+                    array_method(callee, native, properties, names, inputs, loops)
+                        .ok_or("constraint array method `with` on other than an array property")?;
+                let op = reduce_op(&method, tree).ok_or_else(|| {
+                    format!(
+                        "constraint array method `{}.{method} with`",
+                        properties[prop_index].name
+                    )
+                })?;
+                let arg_name = |arg: &celox_sv_syntax::Argument| -> Result<Option<String>, String> {
+                    match arg.value {
+                        None if arg.name.is_none() => Ok(None),
+                        Some(v) if arg.name.is_none() => match &native.expression(v).kind {
+                            ExprKind::Name(n) => {
+                                Ok(Some(instances::normalize_identifier(&n.spelling)))
+                            }
+                            _ => Err("constraint array reduction iterator argument".into()),
+                        },
+                        _ => Err("named constraint array reduction argument".into()),
+                    }
+                };
+                let (item_name, index_name) = match args {
+                    [] => ("item".to_owned(), "index".to_owned()),
+                    [a] => (
+                        arg_name(a)?.unwrap_or_else(|| "item".to_owned()),
+                        "index".to_owned(),
+                    ),
+                    [a, b] => (
+                        arg_name(a)?.unwrap_or_else(|| "item".to_owned()),
+                        arg_name(b)?.unwrap_or_else(|| "index".to_owned()),
+                    ),
+                    _ => return Err("too many constraint array reduction arguments".into()),
+                };
+                let property = &properties[prop_index];
+                let (arr_id, element) = looped_array(
+                    prop_index,
+                    property,
+                    "constraint array reduction over",
+                    properties,
+                    tree,
+                    session,
+                    env,
+                )?;
+                let mut inner = loops.to_vec();
+                inner.push(Loop {
+                    variable: item_name,
+                    array: Some(prop_index),
+                    element: Some(element),
+                    is_iterator: true,
+                    index_method: Some(index_name),
+                });
+                let body = expression(
+                    *predicate,
+                    tree,
+                    session,
+                    properties,
+                    names,
+                    env,
+                    inputs,
+                    &inner,
+                    frame,
+                    depth + 1,
+                    budget,
+                )?;
+                let width = body.width;
+                let signed = body.signed;
+                Typed {
+                    kind: Kind::Leaf(ConstraintExpr::Reduce {
+                        array: arr_id,
+                        op,
+                        body: Box::new(emit(body, None)),
+                        width,
+                        signed,
+                    }),
+                    width,
+                    signed,
+                }
             }
             // A value of the caller the call supplies by a path: `local::`
             // (18.7), or a member of the caller's object in a scope
@@ -2915,17 +3608,27 @@ pub(in crate::ast) fn bind_inputs(
                 }
             }
             ExprKind::Literal(text) => {
-                if text.starts_with("'0") || text.starts_with("'1") {
-                    return Err("unbased unsized constraint literal".into());
+                if text == "'0" || text == "'1" {
+                    return Ok(Typed {
+                        kind: Kind::UnsizedFill(text == "'1"),
+                        width: 1,
+                        signed: false,
+                    });
+                }
+                if text.starts_with("'x")
+                    || text.starts_with("'X")
+                    || text.starts_with("'z")
+                    || text.starts_with("'Z")
+                {
+                    return Err("unbased unsized X/Z constraint literal".into());
                 }
                 let literal =
                     typecheck::parse_integral_literal(text).ok_or("integral constraint literal")?;
-                if literal.width > 64 || literal.mask != num_bigint::BigUint::default() {
-                    return Err("constraint literal wider than 64 bits or containing X/Z".into());
+                if literal.width > 65_536 || literal.mask != BigUint::default() {
+                    return Err("constraint literal wider than 65536 bits or containing X/Z".into());
                 }
-                let value = literal.value.to_u64_digits().first().copied().unwrap_or(0);
                 Typed {
-                    kind: Kind::Leaf(ConstraintExpr::Literal(literal.width as u32, value)),
+                    kind: Kind::Leaf(literal_term(literal.width as u32, &literal.value)),
                     width: literal.width as u32,
                     signed: literal.signed,
                 }
@@ -2934,14 +3637,22 @@ pub(in crate::ast) fn bind_inputs(
                 operator,
                 expression,
                 postfix: false,
-            } if matches!(operator.as_str(), "+" | "-" | "~" | "!") => {
+            } if matches!(
+                operator.as_str(),
+                "+" | "-" | "~" | "!" | "&" | "~&" | "|" | "~|" | "^" | "~^" | "^~"
+            ) =>
+            {
                 let value = recurse(session, budget, *expression)?;
                 if operator == "+" {
                     return Ok(value);
                 }
+                let one_bit = matches!(
+                    operator.as_str(),
+                    "!" | "&" | "~&" | "|" | "~|" | "^" | "~^" | "^~"
+                );
                 Typed {
-                    width: if operator == "!" { 1 } else { value.width },
-                    signed: operator != "!" && value.signed,
+                    width: if one_bit { 1 } else { value.width },
+                    signed: !one_bit && value.signed,
                     kind: Kind::Unary(operator.clone(), Box::new(value)),
                 }
             }
@@ -2963,6 +3674,12 @@ pub(in crate::ast) fn bind_inputs(
                 let mut members = Vec::new();
                 let mut width = value.width;
                 let mut signed = value.signed;
+                let unbounded = |id: ExprId| {
+                    matches!(
+                        &native.expression(expression_binding::ungroup(id, native)).kind,
+                        ExprKind::Name(name) if name.spelling == "$"
+                    )
+                };
                 for item in items {
                     use celox_sv_syntax::DimensionKind;
                     if let DimensionKind::Index(id) = item.kind
@@ -2993,9 +3710,25 @@ pub(in crate::ast) fn bind_inputs(
                     }
                     let (low, high) = match item.kind {
                         DimensionKind::Index(id) => (recurse(session, budget, id)?, None),
+                        DimensionKind::Range { left, right }
+                            if unbounded(left) && unbounded(right) =>
+                        {
+                            return Err(
+                                "an inside range requires at least one explicit bound (11.4.13)"
+                                    .into(),
+                            );
+                        }
                         DimensionKind::Range { left, right } => (
-                            recurse(session, budget, left)?,
-                            Some(recurse(session, budget, right)?),
+                            if unbounded(left) {
+                                range_limit(&value, false)?.0
+                            } else {
+                                recurse(session, budget, left)?
+                            },
+                            Some(if unbounded(right) {
+                                range_limit(&value, true)?.0
+                            } else {
+                                recurse(session, budget, right)?
+                            }),
                         ),
                         _ => return Err("constraint inside range".into()),
                     };
@@ -3060,35 +3793,22 @@ pub(in crate::ast) fn bind_inputs(
                 balanced("||", alternatives).ok_or("empty constraint inside set")?
             }
             // A uniqueness constraint (IEEE 1800-2023 18.5.4): its members,
-            // singular variables of equivalent types, take pairwise
-            // different values; fewer than two have no effect.
+            // singular variables, arrays, or slices of equivalent types, take
+            // pairwise different values; fewer than two have no effect.
             ExprKind::Unique(items) => {
-                let mut members = Vec::new();
+                use celox_sv_syntax::DimensionKind;
+                let mut unique_items = Vec::new();
                 let mut types = Vec::new();
                 for item in items {
-                    let celox_sv_syntax::DimensionKind::Index(id) = item.kind else {
+                    let DimensionKind::Index(id) = item.kind else {
                         return Err(
                             "a value range in a uniqueness constraint, whose members are variables (IEEE 1800-2023 18.5.4)"
                                 .into(),
                         );
                     };
-                    let ExprKind::Name(name) = &native
-                        .expression(expression_binding::ungroup(id, native))
-                        .kind
-                    else {
-                        return Err(
-                            "a uniqueness constraint member that is not a variable (IEEE 1800-2023 18.5.4)"
-                                .into(),
-                        );
-                    };
-                    let name = instances::normalize_identifier(&name.spelling);
-                    // A property of the class, or a variable the call
-                    // supplies, such as one a scope randomize call solves
-                    // (18.12): the name binds as anywhere else.
-                    if let Some(property) = properties
-                        .iter()
-                        .rev()
-                        .find(|property| property.name == name)
+                    let inner = expression_binding::ungroup(id, native);
+                    if let Some((index, property)) =
+                        array_property(inner, native, properties, names, inputs, loops)?
                     {
                         if property.randc {
                             return Err(
@@ -3096,10 +3816,161 @@ pub(in crate::ast) fn bind_inputs(
                                     .into(),
                             );
                         }
-                        if property.r#type.container().is_some()
-                            || !property.r#type.unpacked_ranges.is_empty()
+                        let (array, element) = looped_array(
+                            index,
+                            property,
+                            "a uniqueness constraint over",
+                            properties,
+                            tree,
+                            session,
+                            env,
+                        )?;
+                        if !solver_element(&element, tree, session, env) {
+                            return Err(
+                                "an array of unsupported element type in a uniqueness constraint"
+                                    .into(),
+                            );
+                        }
+                        types.push(semantic_types::of_type(
+                            &mut session.types,
+                            &tree.functions,
+                            &element.element,
+                            env,
+                        ));
+                        unique_items.push(UniqueItem::Array {
+                            array,
+                            width: element.layout.width,
+                            range: None,
+                        });
+                    } else if let ExprKind::Select {
+                        expression: base,
+                        dimension,
+                    } = &native.expression(inner).kind
+                        && matches!(
+                            dimension.kind,
+                            DimensionKind::Range { .. } | DimensionKind::Indexed { .. }
+                        )
+                        && let Some((index, property)) =
+                            array_property(*base, native, properties, names, inputs, loops)?
+                    {
+                        if property.randc {
+                            return Err(
+                                "a randc variable in a uniqueness constraint (IEEE 1800-2023 18.5.4)"
+                                    .into(),
+                            );
+                        }
+                        let (array, element) = looped_array(
+                            index,
+                            property,
+                            "a uniqueness constraint over",
+                            properties,
+                            tree,
+                            session,
+                            env,
+                        )?;
+                        if !solver_element(&element, tree, session, env) {
+                            return Err(
+                                "an array of unsupported element type in a uniqueness constraint"
+                                    .into(),
+                            );
+                        }
+                        let range =
+                            array_slice_bounds(&dimension.kind, &element, tree, session, env)?;
+                        types.push(semantic_types::of_type(
+                            &mut session.types,
+                            &tree.functions,
+                            &element.element,
+                            env,
+                        ));
+                        unique_items.push(UniqueItem::Array {
+                            array,
+                            width: element.layout.width,
+                            range: Some(range),
+                        });
+                    } else if let ExprKind::Select {
+                        expression: base,
+                        dimension,
+                    } = &native.expression(inner).kind
+                        && matches!(dimension.kind, DimensionKind::Index(_))
+                        && let Some((_, property)) =
+                            array_property(*base, native, properties, names, inputs, loops)?
+                    {
+                        if property.randc {
+                            return Err(
+                                "a randc variable in a uniqueness constraint (IEEE 1800-2023 18.5.4)"
+                                    .into(),
+                            );
+                        }
+                        let element = property.array_storage().expect("an array property").clone();
+                        types.push(semantic_types::of_type(
+                            &mut session.types,
+                            &tree.functions,
+                            &element.element,
+                            env,
+                        ));
+                        unique_items.push(UniqueItem::Scalar(emit(
+                            recurse(session, budget, id)?,
+                            None,
+                        )));
+                    } else if let Some(key) = caller_key(inner, native, true)
+                        && let Some(input) = inputs.get(&key)
+                        && !matches!(
+                            &native.expression(inner).kind,
+                            ExprKind::Name(n)
+                                if loops.iter().any(|looped| {
+                                    looped.variable == instances::normalize_identifier(&n.spelling)
+                                })
+                        )
+                        && !matches!(
+                            &native.expression(inner).kind,
+                            ExprKind::Select { .. }
+                                if element_names(inner, native).is_some_and(|(_, index)| {
+                                    index.is_some_and(|index| {
+                                        loops.iter().any(|looped| looped.variable == index)
+                                    })
+                                })
+                        )
+                    {
+                        types.push(input.ty);
+                        unique_items.push(UniqueItem::Scalar(emit(
+                            recurse(session, budget, id)?,
+                            None,
+                        )));
+                    } else if let Some(member) =
+                        handle_member(inner, tree, session, properties, names, env, inputs, loops)?
+                    {
+                        if member.property.randc {
+                            return Err(
+                                "a randc variable in a uniqueness constraint (IEEE 1800-2023 18.5.4)"
+                                    .into(),
+                            );
+                        }
+                        if member.property.r#type.container().is_some()
+                            || !member.property.r#type.unpacked_ranges.is_empty()
                         {
-                            return Err("an array in a uniqueness constraint".into());
+                            return Err(
+                                "an array member of another object in a uniqueness constraint"
+                                    .into(),
+                            );
+                        }
+                        types.push(semantic_types::of_type(
+                            &mut session.types,
+                            &tree.functions,
+                            &member.property.r#type,
+                            env,
+                        ));
+                        unique_items.push(UniqueItem::Scalar(emit(
+                            recurse(session, budget, id)?,
+                            None,
+                        )));
+                    } else if let Some((_, property)) =
+                        element_member(inner, tree, session, properties, names, env, inputs, loops)?
+                    {
+                        if property.randc {
+                            return Err(
+                                "a randc variable in a uniqueness constraint (IEEE 1800-2023 18.5.4)"
+                                    .into(),
+                            );
                         }
                         types.push(semantic_types::of_type(
                             &mut session.types,
@@ -3107,15 +3978,71 @@ pub(in crate::ast) fn bind_inputs(
                             &property.r#type,
                             env,
                         ));
-                    } else if let Some(input) = inputs.get(&name) {
-                        types.push(input.ty);
+                        unique_items.push(UniqueItem::Scalar(emit(
+                            recurse(session, budget, id)?,
+                            None,
+                        )));
+                    } else if let Some((name, lineage)) =
+                        member_name(inner, native, names, inputs, loops)?
+                    {
+                        match super::member(
+                            &name,
+                            lineage,
+                            properties,
+                            names.aggregates,
+                            names.statics,
+                        ) {
+                            Some(super::Member::Instance(idx)) => {
+                                let property = &properties[idx];
+                                if property.randc {
+                                    return Err(
+                                        "a randc variable in a uniqueness constraint (IEEE 1800-2023 18.5.4)"
+                                            .into(),
+                                    );
+                                }
+                                if property.r#type.container().is_some()
+                                    || !property.r#type.unpacked_ranges.is_empty()
+                                {
+                                    return Err("an array in a uniqueness constraint".into());
+                                }
+                                types.push(semantic_types::of_type(
+                                    &mut session.types,
+                                    &tree.functions,
+                                    &property.r#type,
+                                    env,
+                                ));
+                            }
+                            Some(super::Member::Static(idx)) => {
+                                let property = &names.statics[idx];
+                                if property.r#type.container().is_some()
+                                    || !property.r#type.unpacked_ranges.is_empty()
+                                {
+                                    return Err("an array in a uniqueness constraint".into());
+                                }
+                                types.push(semantic_types::of_type(
+                                    &mut session.types,
+                                    &tree.functions,
+                                    &property.r#type,
+                                    env,
+                                ));
+                            }
+                            _ => {
+                                return Err(
+                                    "a uniqueness constraint member other than a variable of the class or the call"
+                                        .into(),
+                                );
+                            }
+                        }
+                        unique_items.push(UniqueItem::Scalar(emit(
+                            recurse(session, budget, id)?,
+                            None,
+                        )));
                     } else {
                         return Err(
-                            "a uniqueness constraint member other than a variable of the class or the call"
+                            "a uniqueness constraint member that is not a variable (IEEE 1800-2023 18.5.4)"
                                 .into(),
                         );
                     }
-                    members.push(recurse(session, budget, id)?);
                 }
                 // Members of equivalent types (6.22.2), as the type table
                 // tells them: two enumerations only if they are one.
@@ -3128,22 +4055,22 @@ pub(in crate::ast) fn bind_inputs(
                             .into(),
                     );
                 }
-                let mut different = Vec::new();
-                for (index, left) in members.iter().enumerate() {
-                    for right in &members[index + 1..] {
-                        charge(budget)?;
-                        different.push(relation(
-                            "!=",
-                            bounded_clone(left, budget)?,
-                            bounded_clone(right, budget)?,
-                        ));
+                let has_array = unique_items
+                    .iter()
+                    .any(|item| matches!(item, UniqueItem::Array { .. }));
+                if !has_array && unique_items.len() < 2 {
+                    Typed {
+                        kind: Kind::Leaf(ConstraintExpr::Literal(1, 1)),
+                        width: 1,
+                        signed: false,
+                    }
+                } else {
+                    Typed {
+                        kind: Kind::Leaf(ConstraintExpr::Unique(unique_items)),
+                        width: 1,
+                        signed: false,
                     }
                 }
-                balanced("&&", different).unwrap_or(Typed {
-                    kind: Kind::Leaf(ConstraintExpr::Literal(1, 1)),
-                    width: 1,
-                    signed: false,
-                })
             }
             ExprKind::Dist { expression, items } => distribution(
                 recurse(session, budget, *expression)?,
@@ -3177,14 +4104,34 @@ pub(in crate::ast) fn bind_inputs(
                 left,
                 operator,
                 right,
+            } if operator == "->" => {
+                let a = recurse(session, budget, *left)?;
+                let negated = Typed {
+                    kind: Kind::Unary("!".into(), Box::new(a.clone())),
+                    width: 1,
+                    signed: false,
+                };
+                session.constraint_guards.push(emit(a, None));
+                let b = recurse(session, budget, *right);
+                session.constraint_guards.pop();
+                let b = b?;
+                relation("||", negated, b)
+            }
+            ExprKind::Binary {
+                left,
+                operator,
+                right,
             } if matches!(
                 operator.as_str(),
                 "+" | "-"
                     | "*"
                     | "/"
+                    | "%"
                     | "&"
                     | "|"
                     | "^"
+                    | "~^"
+                    | "^~"
                     | "=="
                     | "!="
                     | "<"
@@ -3193,6 +4140,7 @@ pub(in crate::ast) fn bind_inputs(
                     | ">="
                     | "&&"
                     | "||"
+                    | "<->"
             ) =>
             {
                 let a = recurse(session, budget, *left)?;
@@ -3217,15 +4165,11 @@ pub(in crate::ast) fn bind_inputs(
                 let b = b?;
                 let width = a.width.max(b.width);
                 let signed = a.signed && b.signed;
-                if operator == "/"
-                    && !matches!(&b.kind,
-                    Kind::Leaf(ConstraintExpr::Literal(bits, n)) if n.is_power_of_two()
-                        && (!signed || n.trailing_zeros() + 1 < *bits))
-                {
-                    return Err("constraint division by other than a positive power of two".into());
-                }
-                let comparison =
-                    logical || matches!(operator.as_str(), "==" | "!=" | "<" | "<=" | ">" | ">=");
+                let comparison = logical
+                    || matches!(
+                        operator.as_str(),
+                        "==" | "!=" | "<" | "<=" | ">" | ">=" | "<->"
+                    );
                 Typed {
                     width: if comparison { 1 } else { width },
                     signed: !comparison && signed,
@@ -3361,8 +4305,8 @@ pub(in crate::ast) fn bind_inputs(
                     signed: input.signed,
                 }
             }
-            // A select of a property at constant positions: its bits, an
-            // unsigned value unless they are an element of a signed type
+            // A select of a property at constant or dynamic positions: its bits,
+            // an unsigned value unless they are an element of a signed type
             // (IEEE 1800-2023 7.4.1, 11.5.1, 11.8.1).
             ExprKind::Select {
                 expression: operand,
@@ -3378,27 +4322,135 @@ pub(in crate::ast) fn bind_inputs(
                 )
                 .expect("a select operand type");
                 let value = recurse(session, budget, *operand)?;
-                let (lowest, width, signed) =
-                    selected_bits(dimension, ty, value.width, tree, session, env)?;
-                let value = emit(value, None);
-                let shifted = if lowest == 0 {
-                    value
-                } else {
-                    ConstraintExpr::Binary {
-                        op: ">>".into(),
-                        left: Box::new(value),
-                        right: Box::new(ConstraintExpr::Literal(32, u64::from(lowest))),
-                        signed: false,
-                    }
-                };
+                packed_select(
+                    dimension,
+                    ty,
+                    value,
+                    &mut |session, idx| recurse(session, budget, idx),
+                    tree,
+                    session,
+                    env,
+                )?
+            }
+            ExprKind::Conditional {
+                condition,
+                then_expression,
+                else_expression,
+            } => {
+                let cond = recurse(session, budget, *condition)?;
+                let guard = emit(cond.clone(), None);
+                session.constraint_guards.push(guard.clone());
+                let yes = recurse(session, budget, *then_expression);
+                session.constraint_guards.pop();
+                let yes = yes?;
+                session.constraint_guards.push(ConstraintExpr::Unary {
+                    op: "!".into(),
+                    value: Box::new(guard),
+                });
+                let no = recurse(session, budget, *else_expression);
+                session.constraint_guards.pop();
+                let no = no?;
                 Typed {
-                    kind: Kind::Leaf(ConstraintExpr::Resize {
-                        value: Box::new(shifted),
-                        width,
-                        signed: false,
-                    }),
-                    width,
-                    signed,
+                    width: yes.width.max(no.width),
+                    signed: yes.signed && no.signed,
+                    kind: Kind::Ite(Box::new(cond), Box::new(yes), Box::new(no)),
+                }
+            }
+            ExprKind::Concatenation(items) => {
+                let mut parts = Vec::new();
+                let mut total = 0u32;
+                for &item in items {
+                    // Allow zero-count replication inside a concatenation (11.4.12.1).
+                    if let ExprKind::Replication { count, expressions } = &native
+                        .expression(expression_binding::ungroup(item, native))
+                        .kind
+                    {
+                        let rep = constant(*count, tree, session, env)
+                            .ok_or("non-constant replication count in a constraint")?;
+                        if rep < 0 {
+                            return Err("negative replication count in a constraint".into());
+                        }
+                        if rep == 0 {
+                            continue;
+                        }
+                        let rep = usize::try_from(rep)
+                            .map_err(|_| "replication count overflow in a constraint")?;
+                        let mut unit = Vec::with_capacity(expressions.len());
+                        let mut unit_w = 0u32;
+                        for &e in expressions {
+                            let bound = recurse(session, budget, e)?;
+                            unit_w = unit_w
+                                .checked_add(bound.width)
+                                .ok_or("constraint concatenation width overflow")?;
+                            unit.push(bound);
+                        }
+                        let added = unit_w
+                            .checked_mul(rep as u32)
+                            .ok_or("constraint concatenation width overflow")?;
+                        total = total
+                            .checked_add(added)
+                            .filter(|&w| w <= 65_536)
+                            .ok_or("constraint concatenation wider than 65536 bits")?;
+                        if parts.len().saturating_add(unit.len().saturating_mul(rep)) > 2048 {
+                            return Err("constraint concatenation expansion limit".into());
+                        }
+                        for _ in 0..rep {
+                            for p in &unit {
+                                parts.push(bounded_clone(p, budget)?);
+                            }
+                        }
+                        continue;
+                    }
+                    let bound = recurse(session, budget, item)?;
+                    total = total
+                        .checked_add(bound.width)
+                        .filter(|&w| w <= 65_536)
+                        .ok_or("constraint concatenation wider than 65536 bits")?;
+                    parts.push(bound);
+                }
+                if parts.is_empty() || total == 0 {
+                    return Err("empty concatenation in a constraint".into());
+                }
+                Typed {
+                    kind: Kind::Concat(parts),
+                    width: total,
+                    signed: false,
+                }
+            }
+            ExprKind::Replication { count, expressions } => {
+                let rep = constant(*count, tree, session, env)
+                    .ok_or("non-constant replication count in a constraint")?;
+                if rep <= 0 {
+                    return Err("non-positive standalone replication count in a constraint".into());
+                }
+                let rep = usize::try_from(rep)
+                    .map_err(|_| "replication count overflow in a constraint")?;
+                let mut unit = Vec::with_capacity(expressions.len());
+                let mut unit_w = 0u32;
+                for &e in expressions {
+                    let bound = recurse(session, budget, e)?;
+                    unit_w = unit_w
+                        .checked_add(bound.width)
+                        .ok_or("constraint replication width overflow")?;
+                    unit.push(bound);
+                }
+                let total = unit_w
+                    .checked_mul(rep as u32)
+                    .filter(|&w| w > 0 && w <= 65_536)
+                    .ok_or("constraint replication wider than 65536 bits")?;
+                if unit.len().saturating_mul(rep) > 2048 {
+                    return Err("constraint replication expansion limit".into());
+                }
+                let mut parts = Vec::with_capacity(unit.len() * rep);
+                for _ in 0..rep {
+                    for p in &unit {
+                        parts.push(bounded_clone(p, budget)?);
+                    }
+                }
+                Typed {
+                    kind: Kind::Concat(parts),
+                    width: total,
+                    signed: false,
                 }
             }
             // Every node kind is listed, so that a new one has to say how a
@@ -3408,16 +4460,12 @@ pub(in crate::ast) fn bind_inputs(
             | ExprKind::Binary { .. }
             | ExprKind::MinTypMax { .. }
             | ExprKind::Type(_)
-            | ExprKind::Conditional { .. }
             | ExprKind::Assignment { .. }
             | ExprKind::Tagged { .. }
             | ExprKind::Copy(_)
-            | ExprKind::ArrayMethodWith { .. }
             | ExprKind::RandomizeWith { .. }
             | ExprKind::Parameterized { .. }
             | ExprKind::Select { .. }
-            | ExprKind::Concatenation(_)
-            | ExprKind::Replication { .. }
             | ExprKind::Pattern { .. }
             | ExprKind::PatternMatch { .. }
             | ExprKind::Set(_)
@@ -3914,6 +4962,7 @@ impl Class {
                 .collect(),
             // A call with 4-state values names them (see `Program::unknown_inputs`).
             unknown_inputs: Vec::new(),
+            two_state: false,
         })
     }
 }

@@ -188,7 +188,6 @@ impl Parser<'_> {
         // Track preferences through guards and nested loops until their
         // enclosing foreach collects them in statement order.
         let mut preferences = fxhash::FxHashSet::default();
-        let mut supported = true;
         self.expect("{")?;
         let mut jobs = vec![Job::Block(true)];
         while let Some(job) = jobs.pop() {
@@ -384,57 +383,10 @@ impl Parser<'_> {
                         self.expect(";")?;
                     } else {
                         let soft = self.eat("soft");
-                        if soft {
-                            // `soft` takes an expression or a
-                            // distribution, not a constraint set (Syntax
-                            // 18-2).
-                            // `soft a -> b` is the soft expression
-                            // `!a || b`, as a guard is (18.5.6).
-                            let (first, simple) = self.constraint_condition()?;
-                            supported &= simple;
-                            let mut chain = vec![first];
-                            while self.eat("->") {
-                                let (next, simple) = self.constraint_condition()?;
-                                supported &= simple;
-                                chain.push(next);
-                            }
-                            let mut expression = chain.pop().expect("a soft expression");
-                            // `soft expression_or_dist` (Syntax 18-2).
-                            if self.eat("dist") {
-                                let items = self.dist_items()?;
-                                expression =
-                                    self.node(start, ExprKind::Dist { expression, items })?;
-                            }
-                            while let Some(condition) = chain.pop() {
-                                let negated = self.node(
-                                    start,
-                                    ExprKind::Unary {
-                                        operator: "!".into(),
-                                        expression: condition,
-                                        postfix: false,
-                                    },
-                                )?;
-                                expression = self.node(
-                                    start,
-                                    ExprKind::Binary {
-                                        left: negated,
-                                        operator: "||".into(),
-                                        right: expression,
-                                    },
-                                )?;
-                            }
-                            let item = self.node(start, ExprKind::SoftConstraint { expression })?;
-                            preferences.insert(item);
-                            expressions.push(item);
-                        } else {
-                            let (expression, simple) = self.constraint_condition()?;
-                            expressions.push(expression);
-                            supported &= simple;
-                        }
+                        let mut expression = self.constraint_condition(soft)?;
                         if !soft && self.eat("->") {
-                            let condition = expressions.pop().expect("condition retained");
                             jobs.push(Job::Guard {
-                                condition,
+                                condition: expression,
                                 first: expressions.len(),
                                 start,
                                 negate: true,
@@ -442,19 +394,24 @@ impl Parser<'_> {
                             });
                             jobs.push(Job::Set);
                         } else {
-                            if !soft && self.eat("dist") {
+                            if self.eat("dist") {
                                 let items = self.dist_items()?;
-                                let expression = expressions.pop().expect("condition retained");
-                                expressions
-                                    .push(self.node(start, ExprKind::Dist { expression, items })?);
+                                expression =
+                                    self.node(start, ExprKind::Dist { expression, items })?;
                             }
+                            if soft {
+                                expression =
+                                    self.node(start, ExprKind::SoftConstraint { expression })?;
+                                preferences.insert(expression);
+                            }
+                            expressions.push(expression);
                             self.expect(";")?;
                         }
                     }
                 }
             }
         }
-        Ok(supported.then_some(expressions))
+        Ok(Some(expressions))
     }
 
     /// Join the wrappers, keeping each soft expression indivisible. A
@@ -476,16 +433,42 @@ impl Parser<'_> {
         )
     }
 
-    fn constraint_condition(&mut self) -> Result<(ExprId, bool)> {
-        // Keep the constraint-set arrow for the outer continuation. Equivalence
-        // shares its expression precedence, so consume it explicitly here.
-        let expression = self.expression(2)?;
-        let mut simple = true;
-        while self.eat("<->") {
-            simple = false;
-            self.expression(2)?;
+    fn constraint_condition(&mut self, soft: bool) -> Result<ExprId> {
+        // Arrows have equal, right-associative precedence (11.4.7). Only a
+        // soft expression consumes -> here. Otherwise it introduces a
+        // constraint set handled by Job::Guard (18.5.5).
+        let start = self.at;
+        let mut pending = Vec::new();
+        let mut expression = self.expression(2)?;
+        while self.peek() == "<->" || (soft && self.peek() == "->") {
+            let implies = self.peek() == "->";
+            self.at += 1;
+            pending.push((expression, implies));
+            expression = self.expression(2)?;
         }
-        Ok((expression, simple))
+        while let Some((mut left, implies)) = pending.pop() {
+            // Keep the same !guard || expression representation that
+            // constraint guards use, including for soft implications.
+            if implies {
+                left = self.node(
+                    start,
+                    ExprKind::Unary {
+                        operator: "!".into(),
+                        expression: left,
+                        postfix: false,
+                    },
+                )?;
+            }
+            expression = self.node(
+                start,
+                ExprKind::Binary {
+                    left,
+                    operator: if implies { "||" } else { "<->" }.into(),
+                    right: expression,
+                },
+            )?;
+        }
+        Ok(expression)
     }
 
     /// The members of a uniqueness constraint `{ item {, item} }`, each a

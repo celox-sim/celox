@@ -4114,6 +4114,29 @@ fn malformed_array_method_with_is_rejected() {
 }
 
 #[test]
+fn soft_constraint_arrows_associate_right_to_left() {
+    let tree = parse(
+        "class C; rand bit a, b, c; constraint k { soft a <-> b -> c; soft a -> b <-> c; } endclass",
+    );
+    let items = tree.classes[0].constraints[0].expressions.as_ref().unwrap();
+    assert_eq!(items.len(), 2);
+    for (&id, (outer, inner)) in items.iter().zip([("<->", "||"), ("||", "<->")]) {
+        let ExprKind::SoftConstraint { expression } = tree.expression(id).kind else {
+            panic!("a soft constraint");
+        };
+        let ExprKind::Binary {
+            operator, right, ..
+        } = &tree.expression(expression).kind
+        else {
+            panic!("a binary expression");
+        };
+        assert_eq!(operator, outer);
+        assert!(matches!(&tree.expression(*right).kind,
+                ExprKind::Binary { operator, .. } if operator == inner));
+    }
+}
+
+#[test]
 fn constraints_retain_simple_expressions_and_mark_other_forms() {
     let tree = parse(
         "class C; rand int x; constraint a { x > 0; x < 3; } constraint b { if (x) x == 1; } constraint c { soft x == 1; } constraint d { if (1) {} } endclass",
