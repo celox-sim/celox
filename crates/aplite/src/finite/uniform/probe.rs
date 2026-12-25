@@ -83,22 +83,530 @@ fn representatives(sat: &mut Sat, last: usize, b: &mut Budget) -> Res<Option<Vec
     Ok(Some(rep))
 }
 
+fn expr_bounds(
+    t: &Term,
+    intervals: &HashMap<&str, (u32, u64, u64)>,
+    memo: &mut HashMap<*const crate::Node, (u128, u128)>,
+    b: &mut Budget,
+    depth: usize,
+) -> Res<(u128, u128)> {
+    b.tick(1)?;
+    if depth > b.limits.max_depth {
+        return Err("finite solver term depth budget exhausted".into());
+    }
+    let ptr = std::rc::Rc::as_ptr(&t.0);
+    if let Some(&bounds) = memo.get(&ptr) {
+        return Ok(bounds);
+    }
+    let Sort::Bv(w) = t.0.sort else {
+        return Ok((0, 0));
+    };
+    let full = u128::from(mask(w));
+    let modulus = 1u128 << w;
+    let res = match operation(t)? {
+        Op::Word(k) => (u128::from(k), u128::from(k)),
+        Op::Variable(name) => match intervals.get(name.as_str()) {
+            Some(&(_, lo, hi)) => (u128::from(lo), u128::from(hi)),
+            None => (0, full),
+        },
+        Op::Zext => expr_bounds(&t.0.args[0], intervals, memo, b, depth + 1)?,
+        Op::Extract(_, 0) => {
+            let (lo, hi) = expr_bounds(&t.0.args[0], intervals, memo, b, depth + 1)?;
+            if hi <= full { (lo, hi) } else { (0, full) }
+        }
+        Op::Add => {
+            let (la, ha) = expr_bounds(&t.0.args[0], intervals, memo, b, depth + 1)?;
+            let (lb, hb) = expr_bounds(&t.0.args[1], intervals, memo, b, depth + 1)?;
+            if ha + hb < modulus {
+                (la + lb, ha + hb)
+            } else {
+                (0, full)
+            }
+        }
+        Op::Mul => {
+            let (la, ha) = expr_bounds(&t.0.args[0], intervals, memo, b, depth + 1)?;
+            let (lb, hb) = expr_bounds(&t.0.args[1], intervals, memo, b, depth + 1)?;
+            if let Some(prod_hi) = ha.checked_mul(hb)
+                && prod_hi < modulus
+            {
+                (la * lb, prod_hi)
+            } else {
+                (0, full)
+            }
+        }
+        Op::Shl => {
+            if let Op::Word(s) = operation(&t.0.args[1])? {
+                if s >= u64::from(w) {
+                    (0, 0)
+                } else {
+                    let (la, ha) = expr_bounds(&t.0.args[0], intervals, memo, b, depth + 1)?;
+                    if let Some(shi) = ha.checked_shl(s as u32)
+                        && shi < modulus
+                    {
+                        (la << s, shi)
+                    } else {
+                        (0, full)
+                    }
+                }
+            } else {
+                (0, full)
+            }
+        }
+        Op::LShr => {
+            if let Op::Word(s) = operation(&t.0.args[1])? {
+                if s >= 64 {
+                    (0, 0)
+                } else {
+                    let (la, ha) = expr_bounds(&t.0.args[0], intervals, memo, b, depth + 1)?;
+                    (la >> s, ha >> s)
+                }
+            } else {
+                (0, full)
+            }
+        }
+        Op::BAnd => {
+            let (_, ha) = expr_bounds(&t.0.args[0], intervals, memo, b, depth + 1)?;
+            let (_, hb) = expr_bounds(&t.0.args[1], intervals, memo, b, depth + 1)?;
+            (0, ha.min(hb))
+        }
+        _ => (0, full),
+    };
+    memo.insert(ptr, res);
+    Ok(res)
+}
+
+fn tighten_upper<'a>(
+    t: &'a Term,
+    limit: u128,
+    intervals: &mut HashMap<&'a str, (u32, u64, u64)>,
+    changed: &mut bool,
+    unsat: &mut bool,
+    b: &mut Budget,
+    depth: usize,
+) -> Res<()> {
+    b.tick(1)?;
+    if *unsat || depth > b.limits.max_depth {
+        return Ok(());
+    }
+    let Sort::Bv(w) = t.0.sort else {
+        return Ok(());
+    };
+    let full = mask(w);
+    let modulus = 1u128 << w;
+    match operation(t)? {
+        Op::Variable(_) => {
+            if let Some(name) = t.0.op.strip_prefix('@') {
+                let entry = intervals.entry(name).or_insert((w, 0, full));
+                let new_hi = entry.2.min(limit.min(u128::from(full)) as u64);
+                if new_hi < entry.1 {
+                    *unsat = true;
+                } else if new_hi < entry.2 {
+                    entry.2 = new_hi;
+                    *changed = true;
+                }
+            }
+        }
+        Op::Zext => {
+            tighten_upper(&t.0.args[0], limit, intervals, changed, unsat, b, depth + 1)?;
+        }
+        Op::Add => {
+            let mut memo = HashMap::new();
+            let (la, ha) = expr_bounds(&t.0.args[0], intervals, &mut memo, b, 0)?;
+            let (lb, hb) = expr_bounds(&t.0.args[1], intervals, &mut memo, b, 0)?;
+            if ha + hb < modulus {
+                if limit < la + lb {
+                    *unsat = true;
+                } else {
+                    tighten_upper(
+                        &t.0.args[0],
+                        limit - lb,
+                        intervals,
+                        changed,
+                        unsat,
+                        b,
+                        depth + 1,
+                    )?;
+                    tighten_upper(
+                        &t.0.args[1],
+                        limit - la,
+                        intervals,
+                        changed,
+                        unsat,
+                        b,
+                        depth + 1,
+                    )?;
+                }
+            }
+        }
+        Op::Mul => {
+            let mut memo = HashMap::new();
+            let (la, ha) = expr_bounds(&t.0.args[0], intervals, &mut memo, b, 0)?;
+            let (lb, hb) = expr_bounds(&t.0.args[1], intervals, &mut memo, b, 0)?;
+            if let Some(prod_hi) = ha.checked_mul(hb)
+                && prod_hi < modulus
+            {
+                if limit < la * lb {
+                    *unsat = true;
+                } else {
+                    if lb >= 1 {
+                        tighten_upper(
+                            &t.0.args[0],
+                            limit / lb,
+                            intervals,
+                            changed,
+                            unsat,
+                            b,
+                            depth + 1,
+                        )?;
+                    }
+                    if la >= 1 {
+                        tighten_upper(
+                            &t.0.args[1],
+                            limit / la,
+                            intervals,
+                            changed,
+                            unsat,
+                            b,
+                            depth + 1,
+                        )?;
+                    }
+                }
+            }
+        }
+        Op::Shl => {
+            if let Op::Word(s) = operation(&t.0.args[1])?
+                && s < u64::from(w)
+            {
+                let mut memo = HashMap::new();
+                let (_, ha) = expr_bounds(&t.0.args[0], intervals, &mut memo, b, 0)?;
+                if let Some(shi) = ha.checked_shl(s as u32)
+                    && shi < modulus
+                {
+                    tighten_upper(
+                        &t.0.args[0],
+                        limit >> s,
+                        intervals,
+                        changed,
+                        unsat,
+                        b,
+                        depth + 1,
+                    )?;
+                }
+            }
+        }
+        Op::LShr => {
+            if let Op::Word(s) = operation(&t.0.args[1])?
+                && s < u64::from(w)
+                && let Some(shifted) = limit.saturating_add(1).checked_shl(s as u32)
+            {
+                tighten_upper(
+                    &t.0.args[0],
+                    shifted - 1,
+                    intervals,
+                    changed,
+                    unsat,
+                    b,
+                    depth + 1,
+                )?;
+            }
+        }
+        Op::Extract(hi_bit, lo_bit) => {
+            if let Sort::Bv(src_w) = t.0.args[0].0.sort
+                && hi_bit + 1 == src_w
+                && limit == 0
+                && lo_bit < src_w
+            {
+                let low_mask = if lo_bit == 0 {
+                    0
+                } else {
+                    u128::from(mask(lo_bit))
+                };
+                tighten_upper(
+                    &t.0.args[0],
+                    low_mask,
+                    intervals,
+                    changed,
+                    unsat,
+                    b,
+                    depth + 1,
+                )?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn tighten_lower<'a>(
+    t: &'a Term,
+    limit: u128,
+    intervals: &mut HashMap<&'a str, (u32, u64, u64)>,
+    changed: &mut bool,
+    unsat: &mut bool,
+    b: &mut Budget,
+    depth: usize,
+) -> Res<()> {
+    b.tick(1)?;
+    if *unsat || depth > b.limits.max_depth {
+        return Ok(());
+    }
+    let Sort::Bv(w) = t.0.sort else {
+        return Ok(());
+    };
+    let full = mask(w);
+    let modulus = 1u128 << w;
+    match operation(t)? {
+        Op::Variable(_) => {
+            if let Some(name) = t.0.op.strip_prefix('@') {
+                if limit > u128::from(full) {
+                    *unsat = true;
+                    return Ok(());
+                }
+                let entry = intervals.entry(name).or_insert((w, 0, full));
+                let new_lo = entry.1.max(limit as u64);
+                if new_lo > entry.2 {
+                    *unsat = true;
+                } else if new_lo > entry.1 {
+                    entry.1 = new_lo;
+                    *changed = true;
+                }
+            }
+        }
+        Op::Zext => {
+            tighten_lower(&t.0.args[0], limit, intervals, changed, unsat, b, depth + 1)?;
+        }
+        Op::Add => {
+            let mut memo = HashMap::new();
+            let (_, ha) = expr_bounds(&t.0.args[0], intervals, &mut memo, b, 0)?;
+            let (_, hb) = expr_bounds(&t.0.args[1], intervals, &mut memo, b, 0)?;
+            if ha + hb < modulus {
+                if limit > hb {
+                    tighten_lower(
+                        &t.0.args[0],
+                        limit - hb,
+                        intervals,
+                        changed,
+                        unsat,
+                        b,
+                        depth + 1,
+                    )?;
+                }
+                if limit > ha {
+                    tighten_lower(
+                        &t.0.args[1],
+                        limit - ha,
+                        intervals,
+                        changed,
+                        unsat,
+                        b,
+                        depth + 1,
+                    )?;
+                }
+            }
+        }
+        Op::Mul => {
+            let mut memo = HashMap::new();
+            let (_, ha) = expr_bounds(&t.0.args[0], intervals, &mut memo, b, 0)?;
+            let (_, hb) = expr_bounds(&t.0.args[1], intervals, &mut memo, b, 0)?;
+            if let Some(prod_hi) = ha.checked_mul(hb)
+                && prod_hi < modulus
+                && limit > 0
+            {
+                if hb == 0 || ha == 0 {
+                    *unsat = true;
+                } else {
+                    tighten_lower(
+                        &t.0.args[0],
+                        limit.div_ceil(hb),
+                        intervals,
+                        changed,
+                        unsat,
+                        b,
+                        depth + 1,
+                    )?;
+                    tighten_lower(
+                        &t.0.args[1],
+                        limit.div_ceil(ha),
+                        intervals,
+                        changed,
+                        unsat,
+                        b,
+                        depth + 1,
+                    )?;
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Propagate exact unsigned bit-vector intervals through mandatory top-level
+/// conjuncts (comparisons, non-wrapping sums/products, shifts) and return
+/// guaranteed-constant input bits (`1` / `-1`).
+fn interval_fixed_inputs(
+    formula: &Term,
+    blast: &Blast,
+    last: usize,
+    b: &mut Budget,
+) -> Res<Vec<i8>> {
+    let mut intervals = HashMap::<&str, (u32, u64, u64)>::new();
+    for (name, bits) in &blast.inputs {
+        if let Sort::Bv(w) = bits.sort {
+            intervals.insert(name.as_str(), (w, 0, mask(w)));
+        }
+    }
+    if intervals.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut conjuncts = Vec::new();
+    let mut pending = vec![formula];
+    let mut seen = HashSet::new();
+    while let Some(raw) = pending.pop() {
+        b.tick(1)?;
+        let t = functional::predicate(raw, b)?;
+        if !seen.insert(std::rc::Rc::as_ptr(&t.0)) {
+            continue;
+        }
+        if t.0.op == "and" {
+            pending.extend(t.0.args.iter().rev());
+        } else if matches!(t.0.op.as_str(), "=" | "bvule" | "bvult" | "bvsle" | "bvslt")
+            && t.0.args.len() == 2
+            && matches!(t.0.args[0].0.sort, Sort::Bv(_))
+        {
+            conjuncts.push(t);
+        }
+    }
+    if conjuncts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut unsat = false;
+    for _ in 0..16 {
+        let mut changed = false;
+        for &c in &conjuncts {
+            let [lhs, rhs] = c.0.args.as_slice() else {
+                continue;
+            };
+            let Sort::Bv(w) = lhs.0.sort else {
+                continue;
+            };
+            let mut memo = HashMap::new();
+            let (la, ha) = expr_bounds(lhs, &intervals, &mut memo, b, 0)?;
+            let (lb, hb) = expr_bounds(rhs, &intervals, &mut memo, b, 0)?;
+            match c.0.op.as_str() {
+                "=" => {
+                    tighten_upper(lhs, hb, &mut intervals, &mut changed, &mut unsat, b, 0)?;
+                    tighten_lower(lhs, lb, &mut intervals, &mut changed, &mut unsat, b, 0)?;
+                    tighten_upper(rhs, ha, &mut intervals, &mut changed, &mut unsat, b, 0)?;
+                    tighten_lower(rhs, la, &mut intervals, &mut changed, &mut unsat, b, 0)?;
+                }
+                "bvule" => {
+                    tighten_upper(lhs, hb, &mut intervals, &mut changed, &mut unsat, b, 0)?;
+                    tighten_lower(rhs, la, &mut intervals, &mut changed, &mut unsat, b, 0)?;
+                }
+                "bvult" => {
+                    if hb == 0 {
+                        unsat = true;
+                    } else {
+                        tighten_upper(lhs, hb - 1, &mut intervals, &mut changed, &mut unsat, b, 0)?;
+                    }
+                    tighten_lower(rhs, la + 1, &mut intervals, &mut changed, &mut unsat, b, 0)?;
+                }
+                "bvsle" | "bvslt" => {
+                    let sign_bit = 1u128 << (w - 1);
+                    if ha < sign_bit && hb < sign_bit {
+                        let strict = c.0.op == "bvslt";
+                        if strict {
+                            if hb == 0 {
+                                unsat = true;
+                            } else {
+                                tighten_upper(
+                                    lhs,
+                                    hb - 1,
+                                    &mut intervals,
+                                    &mut changed,
+                                    &mut unsat,
+                                    b,
+                                    0,
+                                )?;
+                            }
+                            tighten_lower(
+                                rhs,
+                                la + 1,
+                                &mut intervals,
+                                &mut changed,
+                                &mut unsat,
+                                b,
+                                0,
+                            )?;
+                        } else {
+                            tighten_upper(lhs, hb, &mut intervals, &mut changed, &mut unsat, b, 0)?;
+                            tighten_lower(rhs, la, &mut intervals, &mut changed, &mut unsat, b, 0)?;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            if unsat {
+                // Leave UNSAT proof to the circuit itself without partial clamping.
+                return Ok(Vec::new());
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    let mut fixed = vec![0i8; last + 1];
+    let mut any = false;
+    for (name, bits) in &blast.inputs {
+        let Some(&(w, lo, hi)) = intervals.get(name.as_str()) else {
+            continue;
+        };
+        if lo == 0 && hi == mask(w) {
+            continue;
+        }
+        let diff = lo ^ hi;
+        let free_bits = (64 - diff.leading_zeros()).min(w);
+        for bit in free_bits..w {
+            let lit = bits.bits[bit as usize] as usize;
+            if lit <= last {
+                fixed[lit] = if (lo >> bit) & 1 != 0 { 1 } else { -1 };
+                any = true;
+            }
+        }
+    }
+    Ok(if any { fixed } else { Vec::new() })
+}
+
 // A multiplier can have exponentially large intermediate diagrams even
 // when the input bounds force most of its bits. Probe only the original
 // inputs, allocated before the gates. The unit facts at decision level
 // zero hold in every model of the asserted circuit.
-pub(super) fn fixed_inputs(blast: &mut Blast, root: Lit, b: &mut Budget) -> Res<Vec<i8>> {
+pub(super) fn fixed_inputs(
+    formula: &Term,
+    blast: &mut Blast,
+    root: Lit,
+    b: &mut Budget,
+) -> Res<Vec<i8>> {
     b.tick(blast.memo.len() as u64)?;
-    if !blast.memo.keys().any(|term| {
+    let has_arith = blast.memo.keys().any(|term| {
+        matches!(
+            term.0.op.as_str(),
+            "bvmul" | "bvadd" | "bvsub" | "bvshl" | "bvlshr"
+        )
+    });
+    if !has_arith {
+        return Ok(Vec::new());
+    }
+    let has_var_mul = blast.memo.keys().any(|term| {
         term.0.op == "bvmul"
             && term
                 .0
                 .args
                 .iter()
                 .all(|arg| !arg.0.args.is_empty() || arg.0.op.starts_with('@'))
-    }) {
-        return Ok(Vec::new());
-    }
+    });
     b.tick(blast.vars as u64)?;
     let last = blast
         .inputs
@@ -107,15 +615,34 @@ pub(super) fn fixed_inputs(blast: &mut Blast, root: Lit, b: &mut Budget) -> Res<
         .max()
         .copied()
         .unwrap_or(TRUE) as usize;
+    let mut fixed = interval_fixed_inputs(formula, blast, last, b)?;
+    if !has_var_mul {
+        return Ok(fixed);
+    }
     let mut sat = Sat::new(blast.vars, std::mem::take(&mut blast.clauses));
     sat.enqueue(root, None);
+    for (lit, &val) in fixed.iter().enumerate().skip(2) {
+        if val != 0 && !sat.enqueue(if val > 0 { lit as Lit } else { -(lit as Lit) }, None) {
+            blast.clauses = sat.clauses;
+            return Ok(Vec::new());
+        }
+    }
     let result = representatives(&mut sat, last, b);
     blast.clauses = sat.clauses;
     if result?.is_none() {
         return Ok(Vec::new());
     }
     sat.values.truncate(last + 1);
-    Ok(sat.values)
+    if fixed.is_empty() {
+        fixed = sat.values;
+    } else {
+        for (dst, &src) in fixed.iter_mut().zip(&sat.values) {
+            if *dst == 0 {
+                *dst = src;
+            }
+        }
+    }
+    Ok(fixed)
 }
 
 fn join(terms: &[Term], op: &str) -> Term {
@@ -244,7 +771,77 @@ pub(super) fn reduce(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{not, var};
+    use crate::{and, bv, eq, node, not, var};
+
+    #[test]
+    fn unsigned_interval_propagation_clamps_implicit_quotient_and_remainder() {
+        let [x, y, q, r] = ["x", "y", "q", "r"].map(|n| var(n.into(), Sort::Bv(32)));
+        let zext = |t: &Term| node(Sort::Bv(64), "(_ zero_extend 32)", vec![t.clone()]);
+        let cmp = |op: &str, a: Term, b: Term| node(Sort::Bool, op, vec![a, b]);
+        let mul = node(Sort::Bv(64), "bvmul", vec![zext(&q), zext(&y)]);
+        let rhs = node(Sort::Bv(64), "bvadd", vec![mul, zext(&r)]);
+        // Hide `y` as well as `r` so cofactor splitting cannot split on `y`,
+        // exercising word-level interval propagation on the full 32-bit divider directly.
+        let formula = [
+            cmp("bvult", x.clone(), bv(32, 4096)),
+            cmp("bvule", bv(32, 1), y.clone()),
+            cmp("bvule", y.clone(), bv(32, 16)),
+            cmp("bvult", r, y),
+            eq(zext(&x), rhs),
+        ]
+        .into_iter()
+        .reduce(and)
+        .unwrap();
+        let env = Env::from([("x".into(), x), ("q".into(), q)]);
+        // Count distinct (x, q) pairs where q = floor(x / y) for some 1 <= y <= 16.
+        let mut expected = HashSet::new();
+        for vx in 0..4096u64 {
+            for vy in 1..=16u64 {
+                expected.insert((vx, vx / vy));
+            }
+        }
+        let sampler = UniformSampler::new(&formula, &env, Limits::default()).unwrap();
+        assert_eq!(sampler.count(), &BigUint::from(expected.len()));
+        for rank in [BigUint::ZERO, BigUint::from(1000u64), sampler.count() - 1u8] {
+            let m = sampler.model_at(&rank).unwrap();
+            assert!(m.original_formula_validated);
+            let pair = (m.context_values["x"].word(), m.context_values["q"].word());
+            assert!(expected.contains(&pair));
+        }
+    }
+
+    #[test]
+    fn wrapping_product_does_not_drop_modular_solutions() {
+        // 4-bit wrapping: x < 4, 1 <= y <= 3, q * y == x (mod 16).
+        // Wrapping solution e.g. q=8, y=2 => 16 == 0 (mod 16) MUST be preserved!
+        let [x, y, q] = ["x", "y", "q"].map(|n| var(n.into(), Sort::Bv(4)));
+        let cmp = |op: &str, a: Term, b: Term| node(Sort::Bool, op, vec![a, b]);
+        let formula = [
+            cmp("bvult", x.clone(), bv(4, 4)),
+            cmp("bvule", bv(4, 1), y.clone()),
+            cmp("bvule", y.clone(), bv(4, 3)),
+            eq(
+                x.clone(),
+                node(Sort::Bv(4), "bvmul", vec![q.clone(), y.clone()]),
+            ),
+        ]
+        .into_iter()
+        .reduce(and)
+        .unwrap();
+        let env = Env::from([("x".into(), x), ("y".into(), y), ("q".into(), q)]);
+        let mut expected = 0u64;
+        for vx in 0..4u64 {
+            for vy in 1..=3u64 {
+                for vq in 0..16u64 {
+                    if (vq * vy) & 15 == vx {
+                        expected += 1;
+                    }
+                }
+            }
+        }
+        let sampler = UniformSampler::new(&formula, &env, Limits::default()).unwrap();
+        assert_eq!(sampler.count(), &BigUint::from(expected));
+    }
 
     #[test]
     fn recover_signed_aliases_constants_and_free_projected_bits() {
