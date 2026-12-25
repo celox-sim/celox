@@ -731,6 +731,7 @@ impl JitBackend {
                 std::ptr::write_bytes(mask_ptr, 0xFF, allocated_size);
             }
         }
+        crate::backend::canonicalize_four_state_padding(memory.as_mut_bytes(), &shared.layout);
 
         let comb_func = shared.comb_func;
         let mut backend = Self {

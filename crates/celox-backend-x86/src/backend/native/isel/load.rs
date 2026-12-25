@@ -215,11 +215,13 @@ pub(super) fn lower_load(
                     ctx.emit_mov(block, vreg, shifted);
                 }
             }
+            lower_narrow_load_mask(ctx, block, dst, addr, offset, width_bits, direct_byte_off);
+            return;
         }
     }
 
-    // 4-state: load mask from memory (narrow path; wide handled above in early-return)
-    lower_narrow_load_mask(ctx, block, dst, addr, offset, width_bits);
+    // 4-state: load mask from memory (narrow static path; wide and dynamic handled above)
+    lower_narrow_load_mask(ctx, block, dst, addr, offset, width_bits, None);
 }
 
 /// A static-offset load wider than 64 bits: value chunks, then mask chunks.
@@ -322,11 +324,10 @@ fn lower_static_narrow_load(
     // Update spill desc
     ctx.spill_descs[vreg.0 as usize] = SpillDesc::sim_state(*addr, *bit_off, *width_bits, false);
 
-    if !ctx.four_state
-        && let Some(load_size) = ctx.full_static_load_size(addr, *bit_off, *width_bits)
-    {
-        // A padded slot is wider than its logical element.
-        // Mask the raw load before claiming a known bit width.
+    if let Some(load_size) = ctx.full_static_load_size(addr, *bit_off, *width_bits) {
+        // A padded array element slot may carry unrelated padding bits.
+        // Mask the raw load before claiming a known bit width. Whole scalar
+        // objects keep zero padding in both value and mask planes.
         let padded_element = ctx
             .layout
             .unpacked_arrays
@@ -358,8 +359,7 @@ fn lower_static_narrow_load(
             .copied()
             .unwrap_or(*width_bits);
         if var_width < *width_bits && var_width < 64 {
-            if !ctx.four_state
-                && OpSize::from_bits(var_width).is_some()
+            if OpSize::from_bits(var_width).is_some()
                 && let Some(load_size) = ctx.full_static_load_size(addr, *bit_off, var_width)
             {
                 // SIR may widen a whole-variable load even
@@ -435,6 +435,7 @@ fn lower_narrow_load_mask(
     addr: &RegionedAbsoluteAddr,
     offset: &SIROffset,
     width_bits: &usize,
+    direct_byte_off: Option<VReg>,
 ) {
     if ctx.is_4state_var(addr) {
         match offset {
@@ -455,17 +456,52 @@ fn lower_narrow_load_mask(
                         .copied()
                         .unwrap_or(*width_bits);
 
-                    if intra_byte == 0 && OpSize::from_bits(*width_bits).is_some() {
+                    if let Some(load_size) = ctx.full_static_load_size(addr, *bit_off, *width_bits)
+                    {
+                        let padded_element = ctx
+                            .layout
+                            .unpacked_arrays
+                            .contains_key(&addr.absolute_addr())
+                            && ISelContext::access_size_has_padding(load_size, *width_bits);
+                        let raw = if padded_element {
+                            ctx.alloc_vreg(SpillDesc::transient())
+                        } else {
+                            mvreg
+                        };
+                        block.push(MInst::Load {
+                            dst: raw,
+                            base: BaseReg::SimState,
+                            offset: mask_off,
+                            size: load_size,
+                        });
+                        if padded_element {
+                            ctx.emit_and_imm(block, mvreg, raw, mask_for_width(*width_bits));
+                        }
+                        ctx.known_bits.insert(mvreg, *width_bits);
+                    } else if intra_byte == 0 && OpSize::from_bits(*width_bits).is_some() {
                         // Mask to actual variable width if SIR optimizer widened the load
                         if var_width < *width_bits && var_width < 64 {
-                            let raw = ctx.alloc_vreg(SpillDesc::transient());
-                            block.push(MInst::Load {
-                                dst: raw,
-                                base: BaseReg::SimState,
-                                offset: mask_off,
-                                size: op_size,
-                            });
-                            ctx.emit_and_imm(block, mvreg, raw, mask_for_width(var_width));
+                            if OpSize::from_bits(var_width).is_some()
+                                && let Some(load_size) =
+                                    ctx.full_static_load_size(addr, *bit_off, var_width)
+                            {
+                                block.push(MInst::Load {
+                                    dst: mvreg,
+                                    base: BaseReg::SimState,
+                                    offset: mask_off,
+                                    size: load_size,
+                                });
+                                ctx.known_bits.insert(mvreg, var_width);
+                            } else {
+                                let raw = ctx.alloc_vreg(SpillDesc::transient());
+                                block.push(MInst::Load {
+                                    dst: raw,
+                                    base: BaseReg::SimState,
+                                    offset: mask_off,
+                                    size: op_size,
+                                });
+                                ctx.emit_and_imm(block, mvreg, raw, mask_for_width(var_width));
+                            }
                         } else {
                             block.push(MInst::Load {
                                 dst: mvreg,
@@ -502,19 +538,31 @@ fn lower_narrow_load_mask(
             SIROffset::Dynamic(_) | SIROffset::Element { .. } | SIROffset::ElementRun { .. } => {
                 // Dynamic: load mask similarly with indexed addressing
                 let full_element_size = ctx.full_element_access_size(addr, offset, *width_bits);
-                let offset_vreg = memory_offset_vreg(ctx, block, addr, offset);
                 let mask_base_off = ctx.mask_byte_offset(addr, 0);
                 let mask_alias_range = MemoryAliasRange::new(
                     mask_base_off,
                     ctx.layout.plane_size(&addr.absolute_addr()),
                 );
-                let byte_off = ctx.alloc_vreg(SpillDesc::transient());
-                block.push(MInst::ShrImm {
-                    dst: byte_off,
-                    src: offset_vreg,
-                    imm: 3,
-                });
-                if memory_offset_low_zero_bits(ctx, addr, offset) >= 3 {
+                let offset_vreg = direct_byte_off
+                    .is_none()
+                    .then(|| memory_offset_vreg(ctx, block, addr, offset));
+                let offset_low_zero_bits = if direct_byte_off.is_some() {
+                    3
+                } else {
+                    memory_offset_low_zero_bits(ctx, addr, offset)
+                };
+                let byte_off = if let Some(byte_off) = direct_byte_off {
+                    byte_off
+                } else {
+                    let byte_off = ctx.alloc_vreg(SpillDesc::transient());
+                    block.push(MInst::ShrImm {
+                        dst: byte_off,
+                        src: offset_vreg.expect("non-direct mask load has bit offset"),
+                        imm: 3,
+                    });
+                    byte_off
+                };
+                if offset_low_zero_bits >= 3 {
                     let load_size = full_element_size
                         .unwrap_or_else(|| ISelContext::op_size_for_width(*width_bits));
                     let mvreg = ctx.alloc_vreg(SpillDesc::transient());
@@ -548,7 +596,12 @@ fn lower_narrow_load_mask(
                     return;
                 }
                 let bit_shift = ctx.alloc_vreg(SpillDesc::transient());
-                ctx.emit_and_imm(block, bit_shift, offset_vreg, 7);
+                ctx.emit_and_imm(
+                    block,
+                    bit_shift,
+                    offset_vreg.expect("unaligned mask load requires bit offset"),
+                    7,
+                );
                 let load_size = ISelContext::op_size_for_width(*width_bits + 7);
                 let raw = ctx.alloc_vreg(SpillDesc::transient());
                 block.push(MInst::LoadIndexed {

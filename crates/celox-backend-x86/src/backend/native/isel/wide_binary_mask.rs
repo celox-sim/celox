@@ -20,6 +20,17 @@ pub(super) fn lower_wide_binary_mask(
         return;
     }
 
+    if ctx.is_mask_known_zero(lhs)
+        && ctx.is_mask_known_zero(rhs)
+        && !matches!(
+            op,
+            BinaryOp::DivU | BinaryOp::DivS | BinaryOp::RemU | BinaryOp::RemS
+        )
+    {
+        ctx.set_zero_mask(block, dst, d_width);
+        return;
+    }
+
     let n_chunks =
         ISelContext::num_chunks(d_width.max(ctx.sir_width(&lhs)).max(ctx.sir_width(&rhs)));
     let lm_chunks = get_wide_mask_chunks(ctx, block, &lhs, n_chunks);
@@ -86,20 +97,32 @@ fn lower_wide_equality_mask(
         let rv = ctx.wide_chunk_or_zero(&rv_chunks, i, block);
         let (chunk_unknown, chunk_mismatch) =
             equality_chunk_state(ctx, block, lv, rv, lm_chunks[i], rm_chunks[i]);
-        let next_unknown = ctx.alloc_vreg(SpillDesc::transient());
-        block.push(MInst::Or {
-            dst: next_unknown,
-            lhs: unknown,
-            rhs: chunk_unknown,
-        });
-        let next_mismatch = ctx.alloc_vreg(SpillDesc::transient());
-        block.push(MInst::Or {
-            dst: next_mismatch,
-            lhs: mismatch,
-            rhs: chunk_mismatch,
-        });
-        unknown = next_unknown;
-        mismatch = next_mismatch;
+        unknown = if ctx.vreg_const_value(unknown) == Some(0) {
+            chunk_unknown
+        } else if ctx.vreg_const_value(chunk_unknown) == Some(0) {
+            unknown
+        } else {
+            let next_unknown = ctx.alloc_vreg(SpillDesc::transient());
+            block.push(MInst::Or {
+                dst: next_unknown,
+                lhs: unknown,
+                rhs: chunk_unknown,
+            });
+            next_unknown
+        };
+        mismatch = if ctx.vreg_const_value(mismatch) == Some(0) {
+            chunk_mismatch
+        } else if ctx.vreg_const_value(chunk_mismatch) == Some(0) {
+            mismatch
+        } else {
+            let next_mismatch = ctx.alloc_vreg(SpillDesc::transient());
+            block.push(MInst::Or {
+                dst: next_mismatch,
+                lhs: mismatch,
+                rhs: chunk_mismatch,
+            });
+            next_mismatch
+        };
     }
     let mask = equality_result_mask(ctx, block, unknown, mismatch, d_width);
     ctx.set_mask(dst, mask);
@@ -285,7 +308,29 @@ fn lower_wide_shift_mask(
             _ => unreachable!(),
         }
 
-        // Apply X-in-shift-amount override
+        // Apply X-in-shift-amount override (skip when shift amount is known 2-state)
+        if ctx.vreg_const_value(shift_has_x) == Some(0) {
+            let mut final_chunks = Vec::with_capacity(n_dst);
+            for (i, (m, w)) in dst_m_chunks.into_iter().enumerate() {
+                let chunk_w = if i == n_dst - 1 {
+                    let r = d_width % 64;
+                    if r == 0 { 64 } else { r }
+                } else {
+                    64
+                };
+                let res = if chunk_w < 64 && ctx.vreg_const_value(m) != Some(0) {
+                    let masked = ctx.alloc_vreg(SpillDesc::transient());
+                    ctx.emit_and_imm(block, masked, m, mask_for_width(chunk_w));
+                    masked
+                } else {
+                    m
+                };
+                final_chunks.push((res, w));
+            }
+            ctx.set_mask(dst, final_chunks[0].0);
+            ctx.wide_masks.insert(dst, final_chunks);
+            return;
+        }
         let all_x = ctx.alloc_vreg(SpillDesc::remat(u64::MAX));
         block.push(MInst::LoadImm {
             dst: all_x,
@@ -332,7 +377,33 @@ fn lower_wide_shift_mask(
         let shifted_mask_chunks =
             lower_wide_runtime_shift_chunks(ctx, block, &mask_chunks_wide, &rhs, n_chunks, dir);
 
-        // Apply shift-has-X override
+        // Apply shift-has-X override (skip when shift amount is known 2-state)
+        if ctx.vreg_const_value(shift_has_x) == Some(0) {
+            let mut final_m_chunks = Vec::with_capacity(n_dst);
+            for i in 0..n_dst {
+                let chunk_w = if i == n_dst - 1 {
+                    let r = d_width % 64;
+                    if r == 0 { 64 } else { r }
+                } else {
+                    64
+                };
+                let shifted_m = shifted_mask_chunks
+                    .get(i)
+                    .map(|c| c.0)
+                    .unwrap_or_else(|| ctx.alloc_zero_vreg(block));
+                let res = if chunk_w < 64 && ctx.vreg_const_value(shifted_m) != Some(0) {
+                    let masked = ctx.alloc_vreg(SpillDesc::transient());
+                    ctx.emit_and_imm(block, masked, shifted_m, mask_for_width(chunk_w));
+                    masked
+                } else {
+                    shifted_m
+                };
+                final_m_chunks.push((res, 64));
+            }
+            ctx.set_mask(dst, final_m_chunks[0].0);
+            ctx.wide_masks.insert(dst, final_m_chunks);
+            return;
+        }
         let all_x_v = ctx.alloc_vreg(SpillDesc::remat(u64::MAX));
         block.push(MInst::LoadImm {
             dst: all_x_v,
@@ -498,6 +569,10 @@ fn lower_wide_conservative_mask(
         all_masks.push(zero_divisor);
     }
     let has_x = any_chunk_has_x(ctx, block, &all_masks);
+    if ctx.vreg_const_value(has_x) == Some(0) {
+        ctx.set_zero_mask(block, dst, d_width);
+        return;
+    }
 
     let n_dst = ISelContext::num_chunks(d_width);
     if d_width <= 1 {
