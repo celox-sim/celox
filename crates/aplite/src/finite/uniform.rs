@@ -120,6 +120,10 @@ impl UniformSampler {
                 &mut derived,
                 &mut budget,
             )?
+        } else if let Some(tree) =
+            dpll::Dpll::try_total_circuit(formula, &variables, projection, &mut budget)?
+        {
+            Plan::Dpll(tree)
         } else if let Some(reduced) = probe::reduce(formula, &variables, projection, &mut budget)? {
             let mut plan = Plan::compile(
                 &mut blast,
@@ -362,7 +366,8 @@ impl Plan {
         let fits = blast.vars + variables.len() <= budget.limits.max_variables;
         let search_first = fits
             && dpll::prefer_search(formula, variables.len(), projection.len(), selected, budget)?;
-        if search_first && let Some(tree) = dpll::Dpll::new(formula, &variables, selected, budget)?
+        if search_first
+            && let Some(tree) = dpll::Dpll::try_enumerate(formula, &variables, selected, budget)?
         {
             blast.vars += variables.len();
             return Ok(Self::Dpll(tree));
@@ -382,9 +387,7 @@ impl Plan {
                 blast.vars += variables.len();
                 return Ok(Self::Buckets(Box::new(tree)));
             }
-            if !search_first
-                && let Some(tree) = dpll::Dpll::new(formula, &variables, selected, budget)?
-            {
+            if let Some(tree) = dpll::Dpll::new(formula, &variables, selected, budget)? {
                 blast.vars += variables.len();
                 return Ok(Self::Dpll(tree));
             }
