@@ -4,16 +4,21 @@ use super::*;
 
 mod blocked;
 mod cdcl;
+mod clause_cut;
 mod complement;
 mod enumerate;
 pub(super) use enumerate::prefer_search;
 mod indep;
 mod local;
+mod monotone;
 mod parity;
 mod preprocess;
 mod reduce;
+mod sat2;
 mod separate;
+mod small_cnf;
 mod td;
+mod twin_cut;
 mod words;
 
 // Specialize small components to one pair of 128-bit masks. Larger
