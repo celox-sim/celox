@@ -279,6 +279,17 @@ pub struct SharedNativeCode {
     /// Lazy Tier 3 parallel compilation inputs attached by tiered/promoted
     /// builds so hot kernels parallelize asynchronously from Online PGO.
     tier3_parallel: Option<Arc<super::parallel_jit::Tier3ParallelSource>>,
+    /// Extern slots calling pure RTL kernels (`NATIVE_KERNEL_CALL_TAG`), with
+    /// their semantic target and Tier 1 fallback entry point.
+    rtl_dispatch_slots: Vec<(usize, RtlDispatchTarget, NativeSimFunc)>,
+    /// Extern slots of `eval_comb_chunk[0..N]` when `split_comb` is active.
+    comb_chunk_slots: Vec<usize>,
+    /// Maximum spill-arena end allowed for Tier 2 callees before overlapping
+    /// `CompiledScheduler`'s spill arena (`usize::MAX` without a scheduler).
+    scheduler_callee_arena_ceiling: usize,
+    /// Lazy speculative per-object two-state compilation inputs attached by
+    /// in-process four-state native/tiered builds.
+    speculative_source: Option<Arc<super::speculative_2s::Speculative2sSource>>,
     /// The function units that compile at their first call, and the stubs
     /// their table slots reach until then.
     #[cfg(lazy_native_functions)]
@@ -354,12 +365,20 @@ impl SharedNativeCode {
             compile_options.compile_lane_kernels = false;
         }
         let tier3_program = lazy_tier3.then(|| Arc::new(program.clone()));
+        let wants_speculative = super::speculative_2s::supports_speculative_2s(&program, options);
+        let speculative_program = wants_speculative.then(|| Arc::new(program.clone()));
         let make_tier3 = |prog: Arc<LaidOutProgram>| {
             Arc::new(super::parallel_jit::Tier3ParallelSource {
                 program: prog,
                 options: options.clone(),
                 max_lanes: options.optimize_options.parallel_lanes(),
                 trigger_min_ns: None,
+            })
+        };
+        let make_speculative = |prog: Arc<LaidOutProgram>| {
+            Arc::new(super::speculative_2s::Speculative2sSource {
+                program: prog,
+                options: options.clone(),
             })
         };
         #[cfg(lazy_native_functions)]
@@ -374,6 +393,9 @@ impl SharedNativeCode {
             if let Some(prog) = tier3_program {
                 code.tier3_parallel = Some(make_tier3(prog));
             }
+            if let Some(prog) = speculative_program {
+                code.speculative_source = Some(make_speculative(prog));
+            }
             return Ok((code, runtime));
         }
         let image = NativeBackend::compile_image_with_cancel(&program, &compile_options, cancel)?;
@@ -381,6 +403,9 @@ impl SharedNativeCode {
         let mut code = unsafe { Self::from_image_with_dpi(image, &options.dpi)? };
         if let Some(prog) = tier3_program {
             code.tier3_parallel = Some(make_tier3(prog));
+        }
+        if let Some(prog) = speculative_program {
+            code.speculative_source = Some(make_speculative(prog));
         }
         Ok((code, program.into_runtime()))
     }
@@ -687,6 +712,28 @@ impl SharedNativeCode {
             .as_ref()
             .and_then(|scheduler| program_image.layout.offsets.get(&scheduler.slots.dirty))
             .copied();
+        let mut rtl_dispatch_slots = Vec::with_capacity(program_image.rtl_dispatch_slots.len());
+        for &(kernel_index, target) in &program_image.rtl_dispatch_slots {
+            if let Some(&offset) = program_image
+                .runtime_schema
+                .native_kernel_offsets
+                .get(kernel_index)
+                && offset != LAZY_FUNCTION_OFFSET
+                && let Ok(func) = native_function_at(&jit_image, offset)
+            {
+                rtl_dispatch_slots.push((extern_base + kernel_index, target, func));
+            }
+        }
+        let comb_chunk_slots: Vec<usize> = program_image
+            .comb_chunk_slots
+            .iter()
+            .map(|&kernel_index| extern_base + kernel_index)
+            .collect();
+        let scheduler_callee_arena_ceiling = if program_image.scheduler_callee_arena_ceiling == 0 {
+            usize::MAX
+        } else {
+            program_image.scheduler_callee_arena_ceiling
+        };
         Ok(Self {
             comb_func,
             clock_alias_funcs,
@@ -709,6 +756,10 @@ impl SharedNativeCode {
             event_dispatch_slots,
             scheduler_dirty_offset,
             tier3_parallel: None,
+            rtl_dispatch_slots,
+            comb_chunk_slots,
+            scheduler_callee_arena_ceiling,
+            speculative_source: None,
             #[cfg(lazy_native_functions)]
             lazy_functions,
         })
@@ -737,16 +788,53 @@ impl SharedNativeCode {
         self
     }
 
+    /// Attach a speculative per-object two-state compilation source to this
+    /// compiled Tier 1 image.
+    pub(crate) fn with_speculative_source(
+        mut self,
+        source: Arc<super::speculative_2s::Speculative2sSource>,
+    ) -> Self {
+        self.speculative_source = Some(source);
+        self
+    }
+
     pub(super) fn comb_func(&self) -> NativeSimFunc {
         self.comb_func
     }
 
-    pub(super) fn event_by_id(&self, id: usize) -> Option<NativeEventRef> {
+    pub(in crate::backend::native) fn event_by_id(&self, id: usize) -> Option<NativeEventRef> {
         self.id_to_event.get(id).copied()
     }
 
-    pub(super) fn event_count(&self) -> usize {
+    pub(in crate::backend::native) fn event_by_addr(
+        &self,
+        addr: &AbsoluteAddr,
+    ) -> Option<NativeEventRef> {
+        self.event_map.get(addr).copied()
+    }
+
+    pub(in crate::backend::native) fn event_count(&self) -> usize {
         self.id_to_event.len()
+    }
+
+    pub(in crate::backend::native) fn rtl_dispatch_slots(
+        &self,
+    ) -> &[(usize, RtlDispatchTarget, NativeSimFunc)] {
+        &self.rtl_dispatch_slots
+    }
+
+    pub(in crate::backend::native) fn comb_chunk_slots(&self) -> &[usize] {
+        &self.comb_chunk_slots
+    }
+
+    pub(in crate::backend::native) fn scheduler_callee_arena_ceiling(&self) -> usize {
+        self.scheduler_callee_arena_ceiling
+    }
+
+    pub(in crate::backend::native) fn speculative_source(
+        &self,
+    ) -> Option<&Arc<super::speculative_2s::Speculative2sSource>> {
+        self.speculative_source.as_ref()
     }
 
     pub(super) fn lane_kernels(&self) -> Option<&super::lanes::NativeLaneKernels> {
@@ -852,6 +940,14 @@ pub struct NativeBackend {
     /// Per-instance parallel worker pool, selectors, Tier 3 lazy parallel JIT,
     /// and compiled-scheduler dispatch trampolines. Boxed for address stability.
     parallel_dispatch: Box<super::parallel_jit::ParallelDispatchState>,
+    /// Per-instance speculative per-object two-state JIT controller and deopt
+    /// trampoline table. Boxed so its address in `ExternFunctionTable` slot -4
+    /// survives moves.
+    speculative: Box<super::speculative_2s::Speculative2sState>,
+    /// Open split `eval_only_ff` / `apply_ff` pairs. Speculative Tier 2
+    /// promotion is deferred while non-zero so `WORKING` mask zeroing never
+    /// interferes with an already-evaluated split domain.
+    pending_split_applies: usize,
 }
 
 impl NativeBackend {
@@ -1057,7 +1153,16 @@ impl NativeBackend {
     ) -> Result<Self, SimulatorError> {
         let image = Self::compile_image(laid_out, options)?;
         // Safety: `image` was produced in-process by the Celox compiler above.
-        unsafe { Self::from_image_with_dpi(image, &options.dpi) }
+        let mut shared = unsafe { SharedNativeCode::from_image_with_dpi(image, &options.dpi)? };
+        if super::speculative_2s::supports_speculative_2s(laid_out, options) {
+            shared = shared.with_speculative_source(Arc::new(
+                super::speculative_2s::Speculative2sSource {
+                    program: Arc::new(laid_out.clone()),
+                    options: options.clone(),
+                },
+            ));
+        }
+        Ok(Self::from_shared(Arc::new(shared)))
     }
 
     /// [`Self::new`] for a program the backend may keep: its function units
@@ -1092,11 +1197,21 @@ impl NativeBackend {
                 trigger_min_ns: None,
             })
         };
+        let wants_speculative = super::speculative_2s::supports_speculative_2s(laid_out, options);
+        let make_speculative = || {
+            Arc::new(super::speculative_2s::Speculative2sSource {
+                program: Arc::clone(laid_out),
+                options: options.clone(),
+            })
+        };
         #[cfg(lazy_native_functions)]
         if !laid_out.sir.functions.is_empty() {
             let mut shared = SharedNativeCode::with_lazy_functions(laid_out, &compile_options)?;
             if lazy_tier3 {
                 shared = shared.with_tier3_parallel(make_tier3());
+            }
+            if wants_speculative {
+                shared = shared.with_speculative_source(make_speculative());
             }
             return Ok(Self::from_shared(Arc::new(shared)));
         }
@@ -1105,6 +1220,9 @@ impl NativeBackend {
         let mut shared = unsafe { SharedNativeCode::from_image_with_dpi(image, &options.dpi)? };
         if lazy_tier3 {
             shared = shared.with_tier3_parallel(make_tier3());
+        }
+        if wants_speculative {
+            shared = shared.with_speculative_source(make_speculative());
         }
         Ok(Self::from_shared(Arc::new(shared)))
     }
@@ -1140,6 +1258,11 @@ impl NativeBackend {
                 mem_size_words = mem_size_words.saturating_add(extra);
             }
             mem_size_words.saturating_add(extra)
+        } else if shared.speculative_source.is_some() {
+            // Reserve spill-arena slack for Tier 2 callees that must re-emit
+            // strictly above `tier1.native_memory_size` to avoid overlapping
+            // `CompiledScheduler`'s spill arena.
+            mem_size_words.saturating_add((mem_size_words / 4).max(4096))
         } else {
             mem_size_words
         };
@@ -1180,6 +1303,9 @@ impl NativeBackend {
             avail_bytes,
             cap_bytes,
         ));
+        let speculative = Box::new(super::speculative_2s::Speculative2sState::new(Arc::clone(
+            &shared,
+        )));
         let mut backend = Self {
             compiled: shared,
             memory,
@@ -1189,6 +1315,8 @@ impl NativeBackend {
             execution_timing: None,
             slow_calls,
             parallel_dispatch,
+            speculative,
+            pending_split_applies: 0,
         };
         backend.install_event_buffers();
         let compiled = Arc::clone(&backend.compiled);
@@ -1234,6 +1362,9 @@ impl NativeBackend {
             avail_bytes,
             cap_bytes,
         ));
+        let speculative = Box::new(super::speculative_2s::Speculative2sState::new(Arc::clone(
+            &shared,
+        )));
         let mut backend = Self {
             compiled: shared,
             memory,
@@ -1243,6 +1374,8 @@ impl NativeBackend {
             execution_timing: None,
             slow_calls,
             parallel_dispatch,
+            speculative,
+            pending_split_applies: 0,
         };
         // The state names the previous tier's extern function table; point it
         // at the one this code owns.
@@ -1439,10 +1572,11 @@ impl NativeBackend {
         }
         self.compiled = Arc::clone(&shared);
         self.parallel_dispatch.update_code(
-            shared,
+            Arc::clone(&shared),
             self.memory.len_words() * 8,
             self.memory.capacity_words() * 8,
         );
+        self.speculative.update_tier1(shared);
         // The helper and image-local kernel table belongs to this code image.
         // Replacement may release the previous table, so rebind before any
         // generated function can execute against the transferred live state.
@@ -1454,6 +1588,112 @@ impl NativeBackend {
     /// parallel dispatches on this backend instance.
     pub fn tier3_parallel_stats(&self) -> super::parallel_jit::Tier3ParallelStats {
         self.parallel_dispatch.stats
+    }
+
+    /// Diagnostics for speculative per-object two-state JIT on this backend
+    /// instance.
+    pub fn speculative_2s_stats(&self) -> super::speculative_2s::Speculative2sStats {
+        self.speculative.stats()
+    }
+
+    /// Advance speculative two-state warmup/cooldown and adopt any finished
+    /// Tier 2 bundle when no split `eval_only`/`apply` pair is open.
+    pub(super) fn speculative_poll_and_adopt(&mut self, slots: u64) {
+        if self.pending_split_applies != 0 {
+            return;
+        }
+        if self.speculative.poll_and_advance(slots, &mut self.memory) {
+            self.install_extern_functions();
+        }
+    }
+
+    /// Finalize a deoptimization triggered inside generated code and restore
+    /// Tier 1's extern function table.
+    pub(super) fn finalize_speculative_deopt(&mut self) {
+        if self.speculative.finalize_deopt() {
+            self.install_extern_functions();
+        }
+    }
+
+    /// Execute a direct Tier 2 entry point, catching any deoptimization status
+    /// and immediately re-executing `tier1_func` in place on the shared state
+    /// image.
+    pub(super) fn call_speculative_or_tier1(
+        &mut self,
+        entry: super::speculative_2s::specialize::Tier2Entry,
+        tier1_func: NativeSimFunc,
+        is_comb: bool,
+    ) -> Result<(), SimulatorErrorCode> {
+        if is_comb && self.compiled.layout.settle_check() {
+            return self.call_speculative_comb_checked(entry, tier1_func);
+        }
+        let start = self.execution_timing.is_some().then(Instant::now);
+        let ptr = self.memory.as_mut_slice().as_mut_ptr() as *mut u8;
+        let code = unsafe { (entry.func)(ptr) };
+        if let Some(site_id) = celox_runtime::decode_deopt_site(code) {
+            let resume_partition = self.speculative.record_deopt_site(site_id);
+            self.finalize_speculative_deopt();
+            if is_comb && let Some(settle) = self.compiled.layout.settle.as_ref() {
+                unsafe {
+                    settle.mark_partitions_from_and_waits(ptr, resume_partition.unwrap_or(0))
+                };
+            }
+            return self.call_func_timed(tier1_func);
+        }
+        if self.speculative.take_deopt_pending() {
+            self.finalize_speculative_deopt();
+        }
+        if let (Some(start), Some(timing)) = (start, self.execution_timing.as_mut()) {
+            timing.elapsed = timing.elapsed.saturating_add(start.elapsed());
+            timing.calls = timing.calls.saturating_add(1);
+        }
+        native_status(code).map_err(|error| self.compiled.lazy_error(error))
+    }
+
+    #[cold]
+    fn call_speculative_comb_checked(
+        &mut self,
+        entry: super::speculative_2s::specialize::Tier2Entry,
+        tier1_func: NativeSimFunc,
+    ) -> Result<(), SimulatorErrorCode> {
+        enum Outcome {
+            Deopt(u32),
+            Err(SimulatorErrorCode),
+        }
+        let compiled = Arc::clone(&self.compiled);
+        let checked = crate::settle::run_checked(
+            self,
+            &compiled.layout,
+            |backend| backend.memory.as_mut_bytes(),
+            |backend| {
+                let ptr = backend.memory.as_mut_slice().as_mut_ptr() as *mut u8;
+                let code = unsafe { (entry.func)(ptr) };
+                if let Some(site_id) = celox_runtime::decode_deopt_site(code) {
+                    return Err(Outcome::Deopt(site_id));
+                }
+                native_status(code).map_err(|e| Outcome::Err(compiled.lazy_error(e)))
+            },
+        );
+        match checked {
+            Ok(()) => {
+                if self.speculative.take_deopt_pending() {
+                    self.finalize_speculative_deopt();
+                }
+                Ok(())
+            }
+            Err(Outcome::Deopt(site_id)) => {
+                let resume_partition = self.speculative.record_deopt_site(site_id);
+                self.finalize_speculative_deopt();
+                if let Some(settle) = self.compiled.layout.settle.as_ref() {
+                    let ptr = self.memory.as_mut_slice().as_mut_ptr() as *mut u8;
+                    unsafe {
+                        settle.mark_partitions_from_and_waits(ptr, resume_partition.unwrap_or(0))
+                    };
+                }
+                self.call_func_timed(tier1_func)
+            }
+            Err(Outcome::Err(err)) => Err(err),
+        }
     }
 
     /// Wait for any in-flight Tier 3 parallel compilation and install it (test helper).
@@ -1512,8 +1752,9 @@ impl NativeBackend {
 
     fn install_extern_functions(&mut self) {
         let ptr = self
-            .parallel_dispatch
-            .install_private_table()
+            .speculative
+            .active_extern_table_ptr()
+            .or_else(|| self.parallel_dispatch.install_private_table())
             .unwrap_or_else(|| self.compiled.extern_functions.as_ptr());
         self.memory.write_header_word(
             celox_state_layout::STATE_HEADER_EXTERN_FUNCTIONS_ADDR_OFFSET,

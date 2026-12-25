@@ -34,21 +34,73 @@ impl SimBackend for TieredBackend {
 
     fn compiled_scheduler_budget(&self) -> u64 {
         // A native loop or hotspot scheduler must return periodically so
-        // a pending whole-image promotion or an optimizing upgrade can be
-        // adopted while a long simulation is still running.
+        // a pending whole-image promotion, optimizing upgrade, or speculative
+        // two-state tier adoption can occur while a long simulation runs.
         if self.upgrade_receiver.is_some() || matches!(self.promotion, Promotion::Pending(_)) {
             1024
         } else if let Phase::Interpreting(Some(interp)) = &self.phase {
             interp.compiled_scheduler_budget()
         } else {
+            #[cfg(any(
+                target_arch = "x86_64",
+                feature = "arm64-codegen",
+                target_arch = "aarch64"
+            ))]
+            if let Phase::Compiled(CompiledTier::Native(native)) = &self.phase {
+                return native.compiled_scheduler_budget();
+            }
             u64::MAX
         }
     }
 
-    #[cfg(hotspot_jit)]
     fn account_compiled_slots(&mut self, count: u64) {
-        if let Phase::Interpreting(Some(interp)) = &mut self.phase {
-            interp.account_compiled_slots(count);
+        match &mut self.phase {
+            #[cfg(hotspot_jit)]
+            Phase::Interpreting(Some(interp)) => interp.account_compiled_slots(count),
+            #[cfg(any(
+                target_arch = "x86_64",
+                feature = "arm64-codegen",
+                target_arch = "aarch64"
+            ))]
+            Phase::Compiled(CompiledTier::Native(native)) => {
+                native.account_compiled_slots(count);
+            }
+            _ => {}
+        }
+    }
+
+    fn layout_epoch(&self) -> u64 {
+        match &self.phase {
+            #[cfg(any(
+                target_arch = "x86_64",
+                feature = "arm64-codegen",
+                target_arch = "aarch64"
+            ))]
+            Phase::Compiled(CompiledTier::Native(native)) => native.layout_epoch(),
+            _ => 0,
+        }
+    }
+
+    fn is_speculative_two_state(&self, addr: &AbsoluteAddr) -> bool {
+        match &self.phase {
+            #[cfg(any(
+                target_arch = "x86_64",
+                feature = "arm64-codegen",
+                target_arch = "aarch64"
+            ))]
+            Phase::Compiled(CompiledTier::Native(native)) => native.is_speculative_two_state(addr),
+            _ => false,
+        }
+    }
+
+    fn deopt_on_external_x(&mut self, addr: &AbsoluteAddr) {
+        #[cfg(any(
+            target_arch = "x86_64",
+            feature = "arm64-codegen",
+            target_arch = "aarch64"
+        ))]
+        if let Phase::Compiled(CompiledTier::Native(native)) = &mut self.phase {
+            native.deopt_on_external_x(addr);
         }
     }
 
