@@ -43,6 +43,13 @@ pub(super) struct Words {
 }
 
 impl Words {
+    pub(super) fn unit() -> Self {
+        Self {
+            entries: Vec::new(),
+            total: BigUint::from(1u8),
+        }
+    }
+
     pub(super) fn unrank(&self, rank: &BigUint) -> BTreeMap<String, Scalar> {
         let mut bits = (0..rank.bits()).map(|i| rank.bit(i));
         self.entries
@@ -213,6 +220,7 @@ pub(super) fn compile(
     formula: &Term,
     variables: &HashMap<String, Sort>,
     selected: &HashSet<&str>,
+    max_cases: usize,
     derived: &mut Vec<(String, Term)>,
     b: &mut Budget,
 ) -> Res<Option<Plan>> {
@@ -277,12 +285,13 @@ pub(super) fn compile(
         let mut local = Blast::new();
         local.lookup.source_nodes = blast.lookup.source_nodes;
         b.limits.max_clauses = clauses.min(count_words);
-        let plan = Plan::compile(
+        let plan = Plan::compile_with(
             &mut local,
             &conjunction(&part.terms),
             &part.projection,
             part.variables,
             false,
+            max_cases,
             derived,
             b,
         )?;
@@ -290,18 +299,7 @@ pub(super) fn compile(
         // literal 1 and its unit clause, already paid for by the query.
         b.limits.max_variables -= local.vars - 1;
         clauses -= local.clauses.len() - 1;
-        let (nodes, words) = match &plan {
-            Plan::Bits { diagram, .. } => diagram.storage(),
-            Plan::Affine(a) => a.storage(),
-            Plan::Pairs(p) => p.storage(),
-            Plan::Sum(sum) => sum.storage(),
-            Plan::Quotas(table) => table.storage(),
-            Plan::Matching(m) => m.storage(),
-            Plan::Dpll(tree) => tree.storage(),
-            Plan::Buckets(tree) => tree.storage(),
-            Plan::Distinct(_) | Plan::Modular(_) => (0, plan.count().bits().div_ceil(64) as usize),
-            Plan::Words(_) | Plan::Product { .. } => unreachable!("flat partition"),
-        };
+        let (nodes, words) = plan.storage();
         b.limits.max_terms = b
             .limits
             .max_terms
