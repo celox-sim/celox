@@ -276,3 +276,94 @@ fn retention_joins_changed_ranges_across_units_and_branches() {
     let retained = retained_storage(&[prefix, join], &|addr| addr, &stores);
     assert_eq!(retained, HashSet::from_iter((257..=260).map(home)));
 }
+
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[test]
+fn four_state_batched_gated_clocks_match_reference_table_9_2() {
+    // Exercises 4+ consecutive 4-state derived clocks (`sample_clock_bytes` +
+    // `judge_gates_batched`) across posedge, negedge, and any-edge transitions
+    // including 0->1, 0->X, X->1, 1->0, 1->X, X->0, X->Z, Z->X.
+    let sv = r#"
+`timescale 1ns/1ns
+module Top;
+    logic root_clk = 0;
+    always #5 root_clk = ~root_clk;
+
+    logic [3:0] step = 4'd0;
+    logic en0 = 1'b0;
+    logic en1 = 1'b0;
+    logic en2 = 1'b0;
+    logic en3 = 1'b0;
+    bit   en4 = 1'b0;
+    bit   en5 = 1'b0;
+
+    wire logic g0 = root_clk & en0;
+    wire logic g1 = root_clk & en1;
+    wire logic g2 = root_clk | en2;
+    wire logic g3 = (step == 4'd3) ? 1'bz : (root_clk & en3);
+    wire bit   g4 = bit'(root_clk) & en4;
+    wire bit   g5 = bit'(root_clk) & en5;
+
+    logic [15:0] cnt_pos0 = 0;
+    logic [15:0] cnt_neg1 = 0;
+    logic [15:0] cnt_pos2 = 0;
+    logic [15:0] cnt_any3 = 0;
+    logic [15:0] cnt_pos4 = 0;
+    logic [15:0] cnt_neg5 = 0;
+
+    always_ff @(posedge g0) cnt_pos0 <= cnt_pos0 + 16'd1;
+    always_ff @(negedge g1) cnt_neg1 <= cnt_neg1 + 16'd1;
+    always_ff @(posedge g2) cnt_pos2 <= cnt_pos2 + 16'd1;
+    always @(g3)            cnt_any3 <= cnt_any3 + 16'd1;
+    always_ff @(posedge g4) cnt_pos4 <= cnt_pos4 + 16'd1;
+    always_ff @(negedge g5) cnt_neg5 <= cnt_neg5 + 16'd1;
+
+    always @(posedge root_clk) begin
+        step <= step + 4'd1;
+        case (step)
+            4'd0: begin en0 <= 1'b1; en1 <= 1'b1; en2 <= 1'b0; en3 <= 1'b1; en4 <= 1'b1; en5 <= 1'b1; end
+            4'd1: begin en0 <= 1'bx; en1 <= 1'bx; en2 <= 1'bx; en3 <= 1'bx; en4 <= 1'b0; en5 <= 1'b1; end
+            4'd2: begin en0 <= 1'b1; en1 <= 1'b0; en2 <= 1'bz; en3 <= 1'bx; en4 <= 1'b1; en5 <= 1'b0; end
+            4'd3: begin en0 <= 1'bz; en1 <= 1'bz; en2 <= 1'bx; en3 <= 1'bx; en4 <= 1'b1; en5 <= 1'b1; end
+            4'd4: begin en0 <= 1'b0; en1 <= 1'b1; en2 <= 1'b1; en3 <= 1'b0; en4 <= 1'b0; en5 <= 1'b0; end
+            4'd5: begin en0 <= 1'b1; en1 <= 1'b0; en2 <= 1'b0; en3 <= 1'b1; en4 <= 1'b1; en5 <= 1'b1; end
+            default: begin en0 <= ~en0; en1 <= ~en1; en2 <= ~en2; en3 <= ~en3; en4 <= ~en4; en5 <= ~en5; end
+        endcase
+    end
+endmodule
+"#;
+    let mut native = crate::Simulation::from_sv_sources(
+        vec![(sv, std::path::Path::new("batched_4s_gates.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .scheduler_mode(crate::SchedulerMode::Differential)
+    .build_native()
+    .unwrap();
+    let mut interp = crate::Simulation::from_sv_sources(
+        vec![(sv, std::path::Path::new("batched_4s_gates.sv"))],
+        "Top",
+    )
+    .four_state(true)
+    .build_interpreter()
+    .unwrap();
+
+    native.run_until(400).unwrap();
+    interp.run_until(400).unwrap();
+
+    let stats = native.scheduler_stats();
+    assert_eq!(stats.unchecked, None);
+    assert!(stats.compiled_slots > 0, "{stats:?}");
+
+    for name in [
+        "cnt_pos0", "cnt_neg1", "cnt_pos2", "cnt_any3", "cnt_pos4", "cnt_neg5",
+    ] {
+        let sn = native.signal(name);
+        let si = interp.signal(name);
+        assert_eq!(
+            native.get_four_state(sn),
+            interp.get_four_state(si),
+            "mismatch on {name}"
+        );
+    }
+}
