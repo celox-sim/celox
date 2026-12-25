@@ -548,7 +548,13 @@ pub(crate) const CALLEE_PLACEHOLDER: u32 = 0x2000_0000;
 /// of into one function with the whole schedule, whose compilation grows
 /// faster than its size.
 pub(crate) fn outlines_callees(native_image: bool) -> bool {
-    native_image && cfg!(all(target_arch = "x86_64", not(feature = "arm64-codegen")))
+    native_image
+        && cfg!(any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            feature = "x86_64-codegen",
+            feature = "arm64-codegen",
+        ))
 }
 
 impl Plan<'_> {
