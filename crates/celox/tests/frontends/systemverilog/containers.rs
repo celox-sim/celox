@@ -368,13 +368,15 @@ fn fixed_record_array_copy_checks_source_element_type_and_kind() {
               initial begin box=new; {dest}=rhs; end
             endmodule"
         );
-        let error = celox::Simulation::from_sv_sources(
-            vec![(source.as_str(), Path::new("record_copy_types.sv"))],
-            "Top",
-        )
-        .build()
-        .expect_err(decl)
-        .to_string();
+        let error = crate::unwrap_diagnostic_lines(
+            &celox::Simulation::from_sv_sources(
+                vec![(source.as_str(), Path::new("record_copy_types.sv"))],
+                "Top",
+            )
+            .build()
+            .expect_err(decl)
+            .to_string(),
+        );
         assert!(
             error.contains("not assignment compatible"),
             "{decl}: {error}"

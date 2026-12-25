@@ -1,0 +1,5 @@
+---
+source: crates/celox/tests/error_readability.rs
+expression: err.to_string()
+---
+Runtime error: Signal 'a' is not an event (only clock and async reset signals can be scheduled). Use `modify()` for synchronous signals.

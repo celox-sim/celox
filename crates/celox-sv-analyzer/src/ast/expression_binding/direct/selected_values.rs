@@ -198,7 +198,14 @@ pub(in crate::ast::expression_binding) fn path(
                                 interface: None,
                             }
                         }
-                        Err(error @ AnalyzerError::HierarchicalReference { .. }) => error,
+                        Err(error)
+                            if matches!(
+                                error.source_error(),
+                                AnalyzerError::HierarchicalReference { .. }
+                            ) =>
+                        {
+                            error
+                        }
                         _ => unsupported("hierarchical index"),
                     });
                 };

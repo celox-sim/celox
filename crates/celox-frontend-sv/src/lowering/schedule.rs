@@ -2138,6 +2138,7 @@ fn schedule_sources_collecting(
         } else {
             HashMap::default()
         };
+        attach_variable_sources(sources, &lowered_modules, &mut modules);
         let symbolic = SymbolicRtl {
             modules,
             module_names,
@@ -2449,4 +2450,70 @@ pub(super) fn exported_overrides<'a>(
         modules.flat_map(|module| module.exported_overrides().iter().cloned()),
         &taken,
     )
+}
+
+/// Populate `SymbolicVariable::source` from the SV IR's port and signal sites
+/// so scheduler diagnostics (combinational loops, multiple drivers) point at
+/// the offending declarations in the original SystemVerilog sources.
+fn attach_variable_sources(
+    sources: &[(&str, &Path)],
+    lowered_modules: &HashMap<ModuleId, LoweredSvModule>,
+    modules: &mut HashMap<ModuleId, SimModule>,
+) {
+    let mut texts: HashMap<std::path::PathBuf, Option<std::sync::Arc<str>>> = HashMap::default();
+    let mut resolve = |span: &sv::ir::SourceSpan| -> Option<SourceLocation> {
+        let text = texts
+            .entry(span.path.clone())
+            .or_insert_with(|| {
+                sources
+                    .iter()
+                    .find(|(_, path)| *path == span.path)
+                    .map(|(code, _)| std::sync::Arc::from(*code))
+                    .or_else(|| {
+                        std::fs::read_to_string(&span.path)
+                            .ok()
+                            .map(std::sync::Arc::from)
+                    })
+            })
+            .clone()?;
+        let start = span.start.min(text.len());
+        let end = span.end.clamp(start, text.len());
+        let len = if end > start {
+            end - start
+        } else {
+            usize::from(start < text.len())
+        };
+        Some(SourceLocation {
+            path: span.path.display().to_string(),
+            text,
+            span: miette::SourceSpan::new(start.into(), len),
+        })
+    };
+
+    for (module_id, sim_module) in modules.iter_mut() {
+        let Some(lowered) = lowered_modules.get(module_id) else {
+            continue;
+        };
+        let mut sites: HashMap<&str, &sv::ir::SourceSpan> = HashMap::default();
+        for port in lowered.source.ports() {
+            if let Some(site) = port.site() {
+                sites.insert(port.name(), site);
+            }
+        }
+        for signal in lowered.source.signals() {
+            if let Some(site) = signal.site() {
+                sites.insert(signal.name(), site);
+            }
+        }
+        for var in sim_module.variables.values_mut() {
+            if var.source.is_some() {
+                continue;
+            }
+            if let Some(name) = var.path.first().map(String::as_str)
+                && let Some(site) = sites.get(name)
+            {
+                var.source = resolve(site);
+            }
+        }
+    }
 }

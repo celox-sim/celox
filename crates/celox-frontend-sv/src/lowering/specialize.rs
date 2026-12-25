@@ -546,7 +546,8 @@ pub(super) fn unresolved_name(
             interface,
             ..
         } => Some((components, interface.as_deref())),
-        sv::AnalyzerError::WithWarnings { error, .. } => unresolved_name(error),
+        sv::AnalyzerError::WithWarnings { error, .. }
+        | sv::AnalyzerError::WithLocation { error, .. } => unresolved_name(error),
         _ => None,
     }
 }
@@ -558,7 +559,8 @@ pub(super) fn unresolved_name(
 pub(super) fn waits_for_hierarchy(error: &sv::AnalyzerError) -> bool {
     match error {
         sv::AnalyzerError::VirtualInterfaceOutward { .. } => true,
-        sv::AnalyzerError::WithWarnings { error, .. } => waits_for_hierarchy(error),
+        sv::AnalyzerError::WithWarnings { error, .. }
+        | sv::AnalyzerError::WithLocation { error, .. } => waits_for_hierarchy(error),
         error => unresolved_name(error).is_some(),
     }
 }

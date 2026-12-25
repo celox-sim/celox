@@ -1,0 +1,14 @@
+---
+source: crates/celox/tests/error_readability.rs
+expression: err
+---
+sv_analysis_error
+
+  × `missing_sig` is not declared: combinational expression assigned to `y`
+   ╭─[design.sv:6:5]
+ 5 │ );
+ 6 │     assign y = missing_sig;
+   ·     ───────────┬───────────
+   ·                ╰── invalid here
+ 7 │ endmodule
+   ╰────

@@ -166,7 +166,7 @@ fn calculate_required_iterations(adj: &[Vec<usize>], order: &[usize]) -> usize {
 pub enum SchedulerError<A: Display + Debug + Eq + Hash + Clone> {
     #[error("Combinational loop detected: {}", .blocks.iter().map(|v| format!("{}", v)).collect::<Vec<_>>().join(" -> "))]
     CombinationalLoop { blocks: Vec<LogicPath<A>> },
-    #[error("Multiple driver detected: {}", .blocks.iter().map(|v| format!("{}", v)).collect::<Vec<_>>().join(","))]
+    #[error("Multiple drivers detected: {}", .blocks.iter().map(|v| format!("{}", v)).collect::<Vec<_>>().join(", "))]
     MultipleDriver { blocks: Vec<LogicPath<A>> },
     #[error("internal logic-path SCC condensation graph is invalid")]
     InvalidDependencyGraph,

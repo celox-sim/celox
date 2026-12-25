@@ -4,4 +4,5 @@ expression: err
 ---
 top_not_found
 
-  × Top module `NonExistentTop` not found in IR
+  × Top module `NonExistentTop` not found
+  help: check that the top module name matches a module declared in the provided sources

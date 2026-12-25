@@ -227,25 +227,26 @@ pub(super) fn validate_specialized_instance_net_drivers(
             procedural::written_names_with_calls(&module.source, body, &mut procedural_writes);
         }
         // Hierarchical aliases keep the specific driver diagnostics below.
-        for name in module
+        for (name, site) in module
             .source
             .signals()
             .iter()
             .filter(|signal| signal.is_net() && signal.hierarchical().is_none())
-            .map(|signal| signal.name())
+            .map(|signal| (signal.name(), signal.site()))
             .chain(
                 module
                     .source
                     .ports()
                     .iter()
                     .filter(|port| port.is_net())
-                    .map(|port| port.name()),
+                    .map(|port| (port.name(), port.site())),
             )
         {
             if procedural_writes.contains(name) {
                 return Err(sv::AnalyzerError::ProceduralNetAssignment {
                     name: name.to_string(),
-                });
+                }
+                .with_location(site.cloned()));
             }
         }
         for port in module
@@ -965,9 +966,28 @@ pub(super) fn validate_variable_driver_ranges(
             } else {
                 format!(", written at {}", sites.join(", "))
             };
-            return Err(sv::AnalyzerError::Unsupported(format!(
-                "multiple variable drivers for `{signal_name}`{at}"
-            )));
+            let span = local
+                .iter()
+                .find_map(|(driver, _)| driver_span(module, *driver))
+                .or_else(|| {
+                    module
+                        .signals()
+                        .iter()
+                        .find(|s| s.name() == signal_name)
+                        .and_then(|s| s.site().cloned())
+                })
+                .or_else(|| {
+                    module
+                        .ports()
+                        .iter()
+                        .find(|p| p.name() == signal_name)
+                        .and_then(|p| p.site().cloned())
+                });
+            return Err(sv::AnalyzerError::MultipleVariableDrivers {
+                signal: signal_name.to_string(),
+                detail: at,
+            }
+            .with_location(span));
         }
     }
     Ok(())

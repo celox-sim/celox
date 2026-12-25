@@ -273,7 +273,7 @@ pub(super) fn declare_variables(
                         module: module.name().to_string(),
                         port: port.name().to_string(),
                     },
-                    None,
+                    port.site().cloned(),
                 ));
             }
             let literal = sv::typecheck::context_size_const_integral_literal(

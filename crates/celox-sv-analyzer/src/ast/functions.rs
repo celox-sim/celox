@@ -128,7 +128,9 @@ pub(super) fn native_functions(
                 }
                 function.name = subroutine.name;
             }
-            Err(error @ AnalyzerError::Parse(_)) => return Err(error),
+            Err(error) if matches!(error.source_error(), AnalyzerError::Parse(_)) => {
+                return Err(error);
+            }
             // Signature-only functions are the existing representation for
             // bodies that cannot be inlined; execution still validates/lowers
             // their native subroutine body through the ordinary path.

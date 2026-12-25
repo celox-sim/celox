@@ -132,7 +132,11 @@ pub(super) fn always_falls_back_to_process(
         return Err(AnalyzerError::TimingControlOutsideProcess {
             construct: "timing control",
             context: "an always_comb or always_ff body",
-        });
+        }
+        .with_location(procedural::source_span_in(
+            procedure.tokens,
+            tree.declarations(),
+        )));
     }
     Ok(true)
 }

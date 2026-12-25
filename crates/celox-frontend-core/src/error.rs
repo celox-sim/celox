@@ -27,6 +27,26 @@ impl std::fmt::Display for LoweringPhase {
     }
 }
 
+fn format_unsupported(feature: &str, detail: &str, issue: u32) -> String {
+    if detail.starts_with("Unsupported ") {
+        format!("{detail} [tracking issue #{issue}]")
+    } else if detail.is_empty() {
+        format!("Unsupported {feature} [tracking issue #{issue}]")
+    } else {
+        format!("Unsupported {feature}: {detail} [tracking issue #{issue}]")
+    }
+}
+
+fn format_illegal_context(feature: &str, detail: &str) -> String {
+    if feature == "SystemVerilog analysis" || detail.contains(feature) {
+        detail.to_string()
+    } else if detail.is_empty() {
+        feature.to_string()
+    } else {
+        format!("{feature}: {detail}")
+    }
+}
+
 #[derive(Error, Debug)]
 pub enum ParserError {
     #[error("process requires timed simulation")]
@@ -38,7 +58,7 @@ pub enum ParserError {
         error: SchedulerError<String>,
         source_locations: Vec<SourceLocation>,
     },
-    #[error("Unsupported in {phase}: {feature} [tracking issue #{issue}] ({detail})")]
+    #[error("{}", format_unsupported(.feature, .detail, *.issue))]
     Unsupported {
         issue: u32,
         phase: LoweringPhase,
@@ -46,7 +66,7 @@ pub enum ParserError {
         detail: String,
         source_location: Option<SourceLocation>,
     },
-    #[error("Illegal in current context: {feature} ({detail})")]
+    #[error("{}", format_illegal_context(.feature, .detail))]
     IllegalContext {
         feature: &'static str,
         detail: String,
@@ -66,7 +86,7 @@ pub enum ParserError {
         first: String,
         second: String,
     },
-    #[error("Top module `{name}` not found in IR")]
+    #[error("Top module `{name}` not found")]
     TopNotFound { name: String },
     #[error("Top module `{name}` is generic and cannot be used as a top-level module")]
     GenericTop { name: String },

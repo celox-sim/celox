@@ -3518,7 +3518,10 @@ mod method_call_tests {
             );
             let result = crate::analyze_source(&source, Path::new("ordering-rejection.sv"));
             assert!(
-                matches!(result, Err(AnalyzerError::Unsupported(_))),
+                matches!(
+                    result.as_ref().map_err(AnalyzerError::source_error),
+                    Err(AnalyzerError::Unsupported(_))
+                ),
                 "{statement}: {result:?}"
             );
         }
@@ -3575,7 +3578,10 @@ mod method_call_tests {
             );
             let result = crate::analyze_source(&source, Path::new("bare-container-method.sv"));
             assert!(
-                matches!(result, Err(AnalyzerError::Unsupported(_))),
+                matches!(
+                    result.as_ref().map_err(AnalyzerError::source_error),
+                    Err(AnalyzerError::Unsupported(_))
+                ),
                 "{statement}: {result:?}"
             );
         }

@@ -1111,7 +1111,7 @@ fn multiclocked_sequences_name_what_they_do_not_support() {
         )
         .build()
         .err()
-        .map(|error| error.to_string())
+        .map(|error| unwrap_diagnostic_lines(&error.to_string()))
         .unwrap_or_default();
         assert!(error.contains(message), "{property}: {error}");
     }
@@ -1327,7 +1327,7 @@ fn assertion_functions_that_are_not_pure_are_rejected() {
         .build()
         {
             Ok(_) => panic!("{operand} must be rejected"),
-            Err(error) => error.to_string(),
+            Err(error) => unwrap_diagnostic_lines(&error.to_string()),
         };
         assert!(error.contains(expected), "{operand}: {error}");
     }
@@ -1350,7 +1350,7 @@ endmodule";
     .build()
     {
         Ok(_) => panic!("the package function must be rejected"),
-        Err(error) => error.to_string(),
+        Err(error) => unwrap_diagnostic_lines(&error.to_string()),
     };
     assert!(
         error.contains("in a concurrent assertion operand has a side effect (writes `"),
@@ -2157,4 +2157,26 @@ endmodule"#;
             assert_eq!(sim.get(sim.signal(name)), 0u32.into(), "{name}");
         }
     }
+}
+
+/// Unwrap `miette` graphical continuation lines (`  │ ...`) so substring
+/// assertions on diagnostic messages stay insensitive to the 120-column wrap
+/// boundary, including hyphenated words broken after `-`.
+fn unwrap_diagnostic_lines(rendered: &str) -> String {
+    let mut out = String::with_capacity(rendered.len());
+    for line in rendered.lines() {
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("│ ") {
+            if !(out.ends_with('-') && !out.ends_with(" -")) {
+                out.push(' ');
+            }
+            out.push_str(rest);
+        } else {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(line);
+        }
+    }
+    out
 }

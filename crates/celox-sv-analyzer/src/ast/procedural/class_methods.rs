@@ -486,7 +486,7 @@ pub(super) fn lower_class(
         Ok(class) => class,
         // An interface class that cannot be laid out has no subroutines; a
         // use of its handles reports why (IEEE 1800-2023 8.26).
-        Err(AnalyzerError::Unsupported(_)) if classes::is_interface(tree, session, name) => {
+        Err(error) if error.is_unsupported() && classes::is_interface(tree, session, name) => {
             return Ok(Vec::new());
         }
         Err(error) => return Err(error),

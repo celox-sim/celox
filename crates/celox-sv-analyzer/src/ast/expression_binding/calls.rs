@@ -100,7 +100,7 @@ mod tests {
             Path::new("array-method-with.sv"),
         );
         assert!(
-            matches!(result, Err(AnalyzerError::Unsupported(ref construct)) if construct.contains("array method with expression")),
+            matches!(result.as_ref().map_err(AnalyzerError::source_error), Err(AnalyzerError::Unsupported(construct)) if construct.contains("array method with expression")),
             "{result:?}"
         );
     }

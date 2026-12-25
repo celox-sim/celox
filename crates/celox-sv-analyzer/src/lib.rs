@@ -140,6 +140,13 @@ pub enum AnalyzerError {
         error: Box<AnalyzerError>,
         warnings: Vec<ir::AnalyzerWarning>,
     },
+    /// Source span where the error occurred.
+    #[error("{error}")]
+    WithLocation {
+        #[source]
+        error: Box<AnalyzerError>,
+        location: ir::SourceSpan,
+    },
     #[error("SystemVerilog parse error: {0}")]
     Parse(String),
     #[error("Unsupported SystemVerilog construct: {0}")]
@@ -152,6 +159,10 @@ pub enum AnalyzerError {
     /// IEEE 1800-2023 Table 10-1: a procedural assignment needs a variable.
     #[error("procedural assignment to net `{name}`")]
     ProceduralNetAssignment { name: String },
+    /// Multiple procedural or continuous drivers write the same variable
+    /// (IEEE 1800-2023 6.5, 9.2.2.2).
+    #[error("multiple variable drivers for `{signal}`{detail}")]
+    MultipleVariableDrivers { signal: String, detail: String },
     /// A constant class property is written only by the initializer of its
     /// declaration or, without one, in the constructor of its class
     /// (IEEE 1800-2023 8.19).
@@ -539,10 +550,64 @@ impl AnalyzerError {
         }
     }
 
+    /// Attach a source location if one is not already present.
+    pub fn with_location(self, location: Option<ir::SourceSpan>) -> Self {
+        let Some(location) = location else {
+            return self;
+        };
+        if self.location().is_some() {
+            return self;
+        }
+        match self {
+            Self::WithWarnings { error, warnings } => Self::WithWarnings {
+                error: Box::new(error.with_location(Some(location))),
+                warnings,
+            },
+            error => Self::WithLocation {
+                error: Box::new(error),
+                location,
+            },
+        }
+    }
+
+    /// Source location attached to this error, if any.
+    pub fn location(&self) -> Option<&ir::SourceSpan> {
+        match self {
+            Self::WithLocation { location, .. } => Some(location),
+            Self::WithWarnings { error, .. } => error.location(),
+            _ => None,
+        }
+    }
+
+    /// Unpack the underlying error together with its optional source location
+    /// and retained warnings.
+    pub fn into_parts(self) -> (Self, Option<ir::SourceSpan>, Vec<ir::AnalyzerWarning>) {
+        match self {
+            Self::WithWarnings { error, warnings } => {
+                let (inner, location, mut inner_warnings) = error.into_parts();
+                ast::warnings::append(&mut inner_warnings, warnings);
+                (inner, location, inner_warnings)
+            }
+            Self::WithLocation { error, location } => {
+                let (inner, inner_location, warnings) = error.into_parts();
+                (inner, inner_location.or(Some(location)), warnings)
+            }
+            error => (error, None, Vec::new()),
+        }
+    }
+
+    /// Transform the underlying source error while preserving any attached
+    /// source location and retained warnings.
+    pub(crate) fn map_source(self, f: impl FnOnce(Self) -> Self) -> Self {
+        let (inner, location, warnings) = self.into_parts();
+        f(inner).with_location(location).with_warnings(warnings)
+    }
+
     /// Diagnostics retained when semantic analysis failed.
     pub fn warnings(&self) -> &[ir::AnalyzerWarning] {
         match self {
             Self::WithWarnings { warnings, .. } => warnings,
+            Self::WithLocation { error, .. } => error.warnings(),
             _ => &[],
         }
     }
@@ -550,7 +615,9 @@ impl AnalyzerError {
     /// The underlying source error, as [`Self::into_error`] gives it.
     pub fn source_error(&self) -> &Self {
         match self {
-            Self::WithWarnings { error, .. } => error.source_error(),
+            Self::WithWarnings { error, .. } | Self::WithLocation { error, .. } => {
+                error.source_error()
+            }
             error => error,
         }
     }
@@ -564,15 +631,20 @@ impl AnalyzerError {
     /// The underlying source error, without its separately reported diagnostics.
     pub fn into_error(self) -> Self {
         match self {
-            Self::WithWarnings { error, .. } => error.into_error(),
+            Self::WithWarnings { error, .. } | Self::WithLocation { error, .. } => {
+                error.into_error()
+            }
             error => error,
         }
     }
 
     /// GitHub issue that tracks support for the construct this error rejects.
     pub fn tracking_issue(&self) -> u32 {
-        if let Self::WithWarnings { error, .. } = self {
-            return error.tracking_issue();
+        match self {
+            Self::WithWarnings { error, .. } | Self::WithLocation { error, .. } => {
+                return error.tracking_issue();
+            }
+            _ => {}
         }
         let Self::Unsupported(construct) = self else {
             return SV_FRONTEND_TRACKING_ISSUE;

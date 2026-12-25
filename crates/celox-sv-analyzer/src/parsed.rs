@@ -214,6 +214,16 @@ impl ParsedSource {
         self.index.names()
     }
 
+    /// Source span of the last header declaring module `name` in this source.
+    pub fn module_header_span(&self, name: &str) -> Option<ir::SourceSpan> {
+        let native = self.tree.declarations();
+        native
+            .all_units()
+            .filter(|unit| ast::normalize_identifier(&unit.name.spelling) == name)
+            .last()
+            .and_then(|unit| ast::source_span_in(unit.header, native))
+    }
+
     /// Estimate independent analysis work from generate loops and body
     /// size. Only inspect direct items, including explicit generate
     /// regions. Even a short loop body can elaborate into many items.
@@ -480,7 +490,9 @@ impl ParsedSource {
                     if let Some(previous) = design_units.insert(name.clone(), unit.kind)
                         && previous != unit.kind
                     {
-                        return Err(AnalyzerError::DuplicateModule { name });
+                        return Err(AnalyzerError::DuplicateModule { name }.with_location(
+                            ast::source_span_in(unit.tokens, source.tree.declarations()),
+                        ));
                     }
                 }
             }
@@ -508,7 +520,9 @@ impl ParsedSource {
                         .insert(name.clone(), (source.tree.clone(), source.path.clone()))
                         .is_some()
                     {
-                        return Err(AnalyzerError::DuplicateModule { name });
+                        return Err(AnalyzerError::DuplicateModule { name }.with_location(
+                            ast::source_span_in(unit.tokens, source.tree.declarations()),
+                        ));
                     }
                 }
             }
@@ -930,10 +944,25 @@ impl ParsedSource {
                             .any(|(key, _)| key.as_str() == *name)
                 })
             {
+                let native = self.tree.declarations();
+                let span = native
+                    .all_units()
+                    .find(|unit| ast::normalize_identifier(&unit.name.spelling) == original)
+                    .and_then(|unit| {
+                        unit.parameters
+                            .iter()
+                            .flatten()
+                            .chain(&unit.body_parameters)
+                            .find(|param| ast::normalize_identifier(&param.name.spelling) == *name)
+                            .map(|param| param.tokens)
+                            .or(Some(unit.header))
+                    })
+                    .and_then(|tokens| ast::source_span_in(tokens, native));
                 return Err(AnalyzerError::MissingModuleParameter {
                     module: original.to_owned(),
                     name: name.to_owned(),
-                });
+                }
+                .with_location(span));
             }
             let source = ast::Source::from_indexed_syntax_module(
                 &self.tree,
@@ -1333,7 +1362,10 @@ module Z; endmodule
             )
             .unwrap_err();
         assert!(
-            matches!(error, AnalyzerError::IllegalChandleUse { .. }),
+            matches!(
+                error.source_error(),
+                AnalyzerError::IllegalChandleUse { .. }
+            ),
             "{error:?}"
         );
     }
@@ -1369,7 +1401,10 @@ module Z; endmodule
             )
             .unwrap_err();
         assert!(
-            matches!(error, AnalyzerError::IllegalChandleUse { .. }),
+            matches!(
+                error.source_error(),
+                AnalyzerError::IllegalChandleUse { .. }
+            ),
             "{error:?}"
         );
     }
@@ -2075,7 +2110,9 @@ mod declaration_tests {
         let code = "module M #(parameter int N=1)(input logic a); and g(a,,a); endmodule";
         assert!(celox_sv_syntax::Declarations::parse(code, Path::new("invalid_body.sv")).is_err());
         assert!(matches!(
-            ParsedSource::parse(code, Path::new("invalid_body.sv")),
+            ParsedSource::parse(code, Path::new("invalid_body.sv"))
+                .as_ref()
+                .map_err(AnalyzerError::source_error),
             Err(AnalyzerError::Parse(_))
         ));
         assert!(source_tree::parse_source(code, Path::new("invalid_body.sv")).is_err());
@@ -2214,7 +2251,9 @@ mod shared_namespace_tests {
                 let b = ParsedSource::parse(second, Path::new("namespace-b.sv")).unwrap();
                 let sources = if split { vec![&a, &b] } else { vec![&a] };
                 assert!(
-                    matches!(ParsedSource::analyze_packages(&sources),
+                    matches!(ParsedSource::analyze_packages(&sources)
+                        .as_ref()
+                        .map_err(AnalyzerError::source_error),
                     Err(AnalyzerError::DuplicateModule { name }) if name == "I"),
                     "accepted conflicting design-unit names: {first}; {second}; split={split}"
                 );

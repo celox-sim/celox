@@ -534,9 +534,13 @@ pub(super) fn lower(
                     || port.is_some_and(|p| p.direction() != PortDirection::Output)
                     || net_drives::connected(instances, name)
                 {
+                    let span = signal
+                        .and_then(|s| s.site().cloned())
+                        .or_else(|| port.and_then(|p| p.site().cloned()));
                     return Err(unsupported(format!(
                         "gate primitive instantiation: bidirectional switch terminal `{name}` requires a locally driven wire or tri net"
-                    )));
+                    ))
+                    .with_location(span));
                 }
             }
             pair[pos] = *ids.entry(terminal.clone()).or_insert_with(|| {

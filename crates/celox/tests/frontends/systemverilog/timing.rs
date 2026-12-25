@@ -2392,11 +2392,10 @@ fn continuous_delay_net_boundaries_are_explicit() {
         .build_cranelift() else {
             panic!("unsupported net delay accepted: {source}");
         };
+        let error = crate::unwrap_diagnostic_lines(&error.to_string());
         assert!(
-            error
-                .to_string()
-                .contains("independent net delay in an instance connection")
-                || error.to_string().contains("non-ANSI port"),
+            error.contains("independent net delay in an instance connection")
+                || error.contains("non-ANSI port"),
             "{source}: {error}"
         );
     }

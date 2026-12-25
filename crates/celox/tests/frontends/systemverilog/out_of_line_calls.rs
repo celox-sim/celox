@@ -5806,8 +5806,10 @@ endmodule
     for forced in [false, true] {
         let run = simulate(&shared, false, forced, "interpreter", 10, &["yes"]);
         assert!(
-            run.as_ref()
-                .is_err_and(|error| error.contains("an event control on a class property")),
+            run.as_ref().is_err_and(|error| {
+                crate::unwrap_diagnostic_lines(error)
+                    .contains("an event control on a class property")
+            }),
             "forced {forced}: {run:?}"
         );
     }

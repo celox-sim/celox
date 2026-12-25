@@ -2223,7 +2223,7 @@ mod tests {
         let tree = crate::source_tree::parse_source(source, path).unwrap();
         let error = Packages::analyze(&[(&tree, path)]).unwrap_err();
         assert!(
-            matches!(&error, AnalyzerError::UnknownClassMember { class, name }
+            matches!(error.source_error(), AnalyzerError::UnknownClassMember { class, name }
                 if class == "client::Item" && name == "missing"),
             "{error}"
         );

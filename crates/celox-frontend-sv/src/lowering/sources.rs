@@ -236,7 +236,8 @@ pub(super) fn analyze_sources_with_requests(
             }
             let name = module_name.clone();
             if modules.contains_key(&name) {
-                return Err(sv::AnalyzerError::DuplicateModule { name: module_name });
+                return Err(sv::AnalyzerError::DuplicateModule { name: module_name }
+                    .with_location(source.module_header_span(&name)));
             }
             modules.insert(
                 name,

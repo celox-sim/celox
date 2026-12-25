@@ -1,0 +1,14 @@
+---
+source: crates/celox/tests/error_readability.rs
+expression: err
+---
+sv_analysis_error
+
+  × Duplicate module declaration: Top
+   ╭─[design.sv:5:1]
+ 4 │ 
+ 5 │ module Top (input logic a, output logic y);
+   · ─────────────────────┬─────────────────────
+   ·                      ╰── invalid here
+ 6 │     assign y = ~a;
+   ╰────

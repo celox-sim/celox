@@ -1537,11 +1537,7 @@ fn rejected_forces_name_their_reason() {
             Err(error) => error.to_string(),
         };
         // The report wraps long lines behind a `│` gutter.
-        let error = error
-            .split(|c: char| c.is_whitespace() || c == '│')
-            .filter(|word| !word.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ");
+        let error = crate::unwrap_diagnostic_lines(&error);
         assert!(error.contains(expected), "{body}: {error}");
     }
 }

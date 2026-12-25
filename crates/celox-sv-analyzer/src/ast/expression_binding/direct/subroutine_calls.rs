@@ -402,7 +402,7 @@ fn enter_system_call(
                 id, native, tree, session, dimensions,
             ) {
                 Ok(value) => value,
-                Err(AnalyzerError::Unsupported(_)) => None,
+                Err(error) if error.is_unsupported() => None,
                 Err(error) => return Err(error),
             };
             *selector = value.and_then(|value| {

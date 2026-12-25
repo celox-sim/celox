@@ -15,10 +15,15 @@ pub(super) fn reject_selected_destinations_in_expression_statements(
                             || destination.select.1.is_some()
                     })
                 {
+                    let token = statement
+                        .dst
+                        .first()
+                        .map(|dst| &dst.token)
+                        .or_else(|| statement.hier_dst.as_ref().map(|dst| &dst.comptime.token));
                     return Err(ParserError::illegal_context(
                         "selected destination in expression testbench function",
                         "read-modify-write selected destinations are only supported for statement-level function calls",
-                        None,
+                        token,
                     ));
                 }
             }
@@ -48,7 +53,7 @@ pub(super) fn reject_selected_destinations_in_expression_statements(
                     return Err(ParserError::illegal_context(
                         "selected destination in expression testbench function",
                         "read-modify-write selected destinations are only supported for statement-level function calls",
-                        None,
+                        call.ret.as_deref().map(|dst| &dst.token),
                     ));
                 }
             }

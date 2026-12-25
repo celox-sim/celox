@@ -319,7 +319,10 @@ mod tests {
                 );
             } else {
                 assert!(
-                    matches!(error, AnalyzerError::TimingControlOutsideProcess { .. }),
+                    matches!(
+                        error.source_error(),
+                        AnalyzerError::TimingControlOutsideProcess { .. }
+                    ),
                     "{body}: {error}"
                 );
             }
