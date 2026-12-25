@@ -135,6 +135,8 @@ struct Found<'units> {
     scheduled_stores: HashSet<AbsoluteAddr>,
     /// The events RTL logic drives that cannot change in a compiled run.
     stable_host_events: BTreeSet<usize>,
+    /// The events RTL logic drives from constants alone (zero external inputs).
+    constant_events: BTreeSet<usize>,
     /// The events RTL logic drives that no clock derivation covers.
     unhandled_rtl_events: Vec<usize>,
 }
@@ -381,7 +383,7 @@ impl<'units> Plan<'units> {
         builder.derived_clocks(&plan);
         builder.active_ordering(&plan)?;
         builder.stable_events(&plan, &mut comb_slicer);
-        builder.orphan_clocks(&plan, &mut comb_slicer);
+        builder.orphan_clocks(&mut plan, &mut comb_slicer);
         builder.ordered_waves(&mut plan);
         builder.finish(&mut plan, &mut comb_slicer)?;
         Ok(plan)

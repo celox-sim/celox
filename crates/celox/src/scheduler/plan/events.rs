@@ -186,11 +186,28 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
             .copied()
             .chain(events.iter().map(|event| storage(event.signal)))
             .collect();
-        let wait_slicer = if wait_reads.is_empty() {
+        let comb_events: Vec<AbsoluteAddr> = if sir
+            .updates
+            .retained
+            .as_ref()
+            .is_none_or(|targets| !targets.is_empty())
+        {
+            Vec::new()
+        } else {
+            let comb_written: HashSet<AbsoluteAddr> =
+                sir.updates.observe.iter().flat_map(stores).collect();
+            rtl_written
+                .iter()
+                .map(|&index| events[index].signal)
+                .filter(|signal| comb_written.contains(&storage(*signal)))
+                .collect()
+        };
+        let slicer = if wait_reads.is_empty() && comb_events.is_empty() {
             None
         } else {
             Some(comb_slicer.get())
         };
+        let wait_slicer = if wait_reads.is_empty() { None } else { slicer };
         let observed_inputs = wait_slicer
             .as_ref()
             .map(|slicer| slicer.input_signals(wait_reads.iter().copied()))
@@ -206,16 +223,25 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
         // blocking result even when no waiter or clock reads it. Include all
         // combinational inputs so indirect cones are covered too. Missing
         // statefulness metadata is conservative for the same reason.
-        // Ordered waves can observe orphan clocks as well as clocks described
-        // by the gate topology. Include every settle input in that case.
-        if self.found.ordered_available
-            || sir
-                .updates
-                .retained
-                .as_ref()
-                .is_none_or(|targets| !targets.is_empty())
+        if sir
+            .updates
+            .retained
+            .as_ref()
+            .is_none_or(|targets| !targets.is_empty())
         {
             active_observers.extend(sir.updates.observe.iter().flat_map(loads).map(storage));
+        } else if !comb_events.is_empty() {
+            // Any event signal computed by combinational logic (including
+            // orphan clocks and FF-derived combinational clocks absent from
+            // `topology.combinational_derived`) can observe an Active-region
+            // blocking write through its combinational cone.
+            active_observers.extend(
+                slicer
+                    .expect("slicer built for comb_events")
+                    .input_signals(comb_events)
+                    .into_iter()
+                    .map(storage),
+            );
         }
         let mut unknown_gate = false;
         for clock in topology.combinational_derived.values().flatten() {
