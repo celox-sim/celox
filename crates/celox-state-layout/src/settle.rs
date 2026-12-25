@@ -153,12 +153,32 @@ impl SettleLayout {
     /// # Safety
     /// `memory` must point to the writable state image this layout describes.
     pub unsafe fn mark_all_partitions_and_waits(&self, memory: *mut u8) {
+        // SAFETY: caller upholds memory validity; starting from 0 marks every partition.
+        unsafe { self.mark_partitions_from_and_waits(memory, 0) };
+    }
+
+    /// Mark partition flags `[first_partition .. self.partitions)` and every
+    /// edge-wait flag dirty, preserving earlier partition flags, the permanent
+    /// `untracked` byte, and any settle profile counters.
+    ///
+    /// Used when a partitioned speculative combinational settle deoptimizes
+    /// inside partition `first_partition`: partitions `< first_partition`
+    /// already completed bit-exactly and cleared their flags, so Tier 1 skips
+    /// them and re-executes from `first_partition` onward.
+    ///
+    /// # Safety
+    /// `memory` must point to the writable state image this layout describes.
+    pub unsafe fn mark_partitions_from_and_waits(&self, memory: *mut u8, first_partition: usize) {
         // SAFETY: partition flags and wait flags lie inside the state image
         // (caller contract). The untracked byte sits at `flags_offset + partitions`
         // and is deliberately preserved.
         unsafe {
-            if self.partitions > 0 {
-                std::ptr::write_bytes(memory.add(self.flags_offset), 1, self.partitions);
+            if first_partition < self.partitions {
+                std::ptr::write_bytes(
+                    memory.add(self.flags_offset + first_partition),
+                    1,
+                    self.partitions - first_partition,
+                );
             }
             if self.wait_flags > 0 {
                 let wait_start =
@@ -242,5 +262,33 @@ mod tests {
             42,
             "profile counters must remain untouched"
         );
+    }
+
+    #[test]
+    fn mark_partitions_from_and_waits_preserves_completed_prefix() {
+        let mut layout = SettleLayout::new(16, 5, Vec::new());
+        layout.wait_flags = 2;
+        layout.profile = true;
+        let total = layout.flags().end + 16;
+        let mut mem = vec![0u8; total];
+        let profile_off = layout.flags_offset
+            + celox_design::settle_profile_offset(layout.partitions, layout.wait_flags);
+        mem[profile_off..profile_off + 8].copy_from_slice(&99u64.to_le_bytes());
+
+        // Resume from partition 2: partitions 0..2 stay cleared, 2..5 and waits marked.
+        // SAFETY: `mem` covers the entire flags + profile layout.
+        unsafe { layout.mark_partitions_from_and_waits(mem.as_mut_ptr(), 2) };
+
+        assert_eq!(&mem[16..21], &[0, 0, 1, 1, 1]);
+        assert_eq!(mem[21], 0, "untracked byte must remain untouched");
+        assert_eq!(&mem[22..24], &[1, 1], "all wait flags marked");
+        assert_eq!(layout.profile(&mem).unwrap().runs[0], 99);
+
+        // Out-of-range first_partition marks only wait flags without panicking.
+        mem[16..24].fill(0);
+        // SAFETY: `mem` covers the entire flags + profile layout.
+        unsafe { layout.mark_partitions_from_and_waits(mem.as_mut_ptr(), 5) };
+        assert_eq!(&mem[16..21], &[0, 0, 0, 0, 0]);
+        assert_eq!(&mem[22..24], &[1, 1]);
     }
 }
