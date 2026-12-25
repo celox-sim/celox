@@ -212,7 +212,7 @@ pub(super) fn event_nets(
         .collect()
 }
 
-fn startup_source(
+pub(super) fn startup_source(
     mut source: VarAtomBase<AbsoluteAddr>,
     copies: &TransparentCopies<'_>,
     global_arena: &SLTNodeArena<AbsoluteAddr>,

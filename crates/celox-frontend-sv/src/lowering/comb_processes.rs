@@ -1045,6 +1045,9 @@ fn gate_four_state_symbolic_star(
             access: BitAccess::new(0, 0),
         })
         .map_err(procedural::slt_error)?;
+    let fired_cond = arena
+        .alloc(SLTNode::Unary(UnaryOp::ToTwoState, fired_input))
+        .map_err(procedural::slt_error)?;
 
     let mut fired_targets = Vec::with_capacity(targets.len());
     for target in targets {
@@ -1070,7 +1073,7 @@ fn gate_four_state_symbolic_star(
             .map_err(procedural::slt_error)?;
         path.expr = arena
             .alloc(SLTNode::Mux {
-                cond: fired_input,
+                cond: fired_cond,
                 then_expr: path.expr,
                 else_expr: default_node,
             })
