@@ -80,6 +80,15 @@ impl CallbackScopes {
         let mut selected = Vec::new();
         for (file, tree) in trees.iter().enumerate() {
             let syntax = tree.declarations();
+            let compilation = tree.compilation_scope();
+            if compilation
+                .body_membership()?
+                .iter()
+                .any(|&id| matches!(syntax.body_item(id).kind, BodyItemKind::Dpi(_)))
+            {
+                units.insert(tree.compilation_path().to_owned());
+                needed.extend(imports::ScopeImports::from_scope(&compilation)?.packages);
+            }
             for handle in tree.root_scopes()? {
                 let Some(unit) = handle.unit(syntax) else {
                     continue;
@@ -143,6 +152,13 @@ impl CallbackScopes {
 
     pub fn declarations(&self, file: usize) -> &Declarations {
         self.trees[file].declarations()
+    }
+
+    /// Bind declarations outside design units in the file's own `$unit`.
+    pub fn compilation_scope(&self, file: usize) -> Converted<CallbackScope> {
+        Ok(CallbackScope {
+            instances: vec![self.bind_tree(self.trees[file].compilation_scope(), Vec::new())?],
+        })
     }
 
     /// Collect each specialization and each generate iteration in which
@@ -278,11 +294,19 @@ impl CallbackScopes {
                     .is_some_and(|u| u.tokens == unit.tokens)
             })
             .ok_or_else(|| unsupported("nested DPI-C callback scope"))?;
-        let tree = tree.scoped(handle)?;
+        self.bind_tree(tree.scoped(handle)?, bindings)
+    }
+
+    fn bind_tree(
+        &self,
+        tree: SyntaxTree,
+        bindings: Vec<ParameterOverride>,
+    ) -> Converted<InstanceScope> {
+        let unit = tree.scope_handle().unit(tree.declarations());
         let mut imported = imports::imported_symbols(
             &tree,
             &self.packages,
-            self.packages.unit(tree.compilation_path()),
+            unit.and_then(|_| self.packages.unit(tree.compilation_path())),
         )?;
         let mut overrides = HashMap::default();
         let mut types = Vec::new();
@@ -305,9 +329,7 @@ impl CallbackScopes {
         let imported = Arc::new(imported);
         let mut session = Session::with_packages(&self.packages, &mut self.packages.design());
         let mut context = AnalysisContext::unspecialized(&tree).importing(imported.clone());
-        if unit.kind == UnitKind::Package {
-            context.package = Some(unit.name.spelling.as_str().into());
-        }
+        context.package = callback_package(unit);
         let (functions, dimensions) =
             module_elaboration::callback_declarations(&context, &mut session, &overrides)?;
         Ok(InstanceScope {
@@ -318,6 +340,14 @@ impl CallbackScopes {
             dimensions,
             generated: Vec::new(),
         })
+    }
+}
+
+fn callback_package(unit: Option<&Unit>) -> Option<Arc<str>> {
+    match unit {
+        None => Some(packages::UNIT.into()),
+        Some(unit) if unit.kind == UnitKind::Package => Some(unit.name.spelling.as_str().into()),
+        _ => None,
     }
 }
 
@@ -382,10 +412,7 @@ impl InstanceScope {
         let mut tree = AnalysisContext::unspecialized(&self.tree)
             .importing(self.imported.clone())
             .with_functions(self.functions.clone());
-        let unit = self.tree.root_unit()?;
-        if unit.kind == UnitKind::Package {
-            tree.package = Some(unit.name.spelling.as_str().into());
-        }
+        tree.package = callback_package(self.tree.scope_handle().unit(self.tree.declarations()));
         let mut resolve = |tree: &AnalysisContext<'_>, dims: &PackedDimensions| {
             let native = native_dpi_type(
                 id,

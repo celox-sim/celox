@@ -1240,8 +1240,12 @@ let builder = celox::Simulation::from_sv_sources(files, "Top");
 let mut sim = unsafe { builder.dpi_sources(&model)? }.build()?;
 ```
 
-Each builder gets its own callback scopes. Use `svGetScopeFromName` to
-look up a registered package, module, program, interface or generate block.
+Each builder gets its own callback scopes. Tasks, context imports and
+exports declared at file scope use the compilation unit's types and
+constants. Use `svGetScopeFromName` to look up a registered `$unit`,
+package, module, program, interface or generate block.
+If several files register compilation-unit scopes, look them up by
+`$unit[i]`, where `i` is the zero-based source file index.
 Use `svGetTime` to read simulation time and `svPutUserData` and
 `svGetUserData` to store data per scope. When `disable fork` kills the
 caller, the suspended C task receives a disable notification.

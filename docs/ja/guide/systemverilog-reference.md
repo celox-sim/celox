@@ -1085,8 +1085,12 @@ let builder = celox::Simulation::from_sv_sources(files, "Top");
 let mut sim = unsafe { builder.dpi_sources(&model)? }.build()?;
 ```
 
-ビルダーごとにコールバック用のスコープを作成します。`svGetScopeFromName` で、
-登録済みのパッケージ、モジュール、program、interface、generate ブロックを検索できます。
+ビルダーごとにコールバック用のスコープを作成します。ファイル直下で宣言したタスク、
+context import、export では、そのコンパイル単位の型と定数を使えます。
+`svGetScopeFromName` で、登録済みの `$unit`、パッケージ、モジュール、
+program、interface、generate ブロックを検索できます。
+複数のファイルでコンパイル単位のスコープを登録した場合、入力ファイルの
+0 始まりの番号 `i` を使って `$unit[i]` で検索します。
 `svGetTime` で時刻を取得し、`svPutUserData` と `svGetUserData` で
 スコープごとにデータを保存できます。`disable fork` で呼び出し元プロセスが
 終了した場合、待機中の C タスクには無効化が通知されます。
