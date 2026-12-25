@@ -1,0 +1,158 @@
+//! Performance and scheduling-path invariants for the compiled native scheduler.
+//!
+//! These tests guard against silent regressions where benign testbench or RTL
+//! patterns accidentally pull clocks into `settle_reads`, downgrade from the
+//! simple path to domain waves / ordered waves, or disable incremental settles
+//! on wave paths while still passing functional differential checks.
+
+use crate::{ActivationKind, KernelSchedule, SchedulerMode, Simulation};
+
+fn plan_for_sv(source: &str, four_state: bool) -> crate::scheduler::PlanSummary {
+    let builder = Simulation::from_sv_sources(
+        vec![(source, std::path::Path::new("perf-invariants.sv"))],
+        "top",
+    )
+    .four_state(four_state)
+    .emit_triggers();
+    let (mut program, _, _, _, _) = builder
+        .into_laid_out_program(crate::MemoryLayoutMode::Packed, false, false)
+        .unwrap();
+    crate::scheduler::require_native_services(&mut program);
+    crate::scheduler::plan_for_test(&program).unwrap()
+}
+
+fn run_profiled_with_max_services(
+    source: &str,
+    four_state: bool,
+    until: u64,
+    max_service_calls: u64,
+) -> (crate::ActivationProfile, u64) {
+    let mut sim = Simulation::from_sv_sources(
+        vec![(source, std::path::Path::new("perf-invariants.sv"))],
+        "top",
+    )
+    .four_state(four_state)
+    .activation_profile(true)
+    .scheduler_mode(SchedulerMode::Compiled)
+    .build_native()
+    .unwrap();
+    sim.run_until(until).unwrap();
+    let stats = sim.scheduler_stats();
+    assert!(stats.compiled_slots > 0, "{stats:?}");
+    assert!(
+        stats.native_service_calls <= max_service_calls,
+        "expected <= {max_service_calls} service calls, got {stats:?}"
+    );
+    assert!(
+        stats.kernels.iter().all(|k| *k == KernelSchedule::Compiled),
+        "{stats:?}"
+    );
+    let profile = sim
+        .activation_profile()
+        .expect("native build with activation_profile");
+    (profile, stats.compiled_slots)
+}
+
+fn run_profiled(source: &str, four_state: bool, until: u64) -> (crate::ActivationProfile, u64) {
+    run_profiled_with_max_services(source, four_state, until, 0)
+}
+
+fn verify_differential(source: &str, four_state: bool, stops: &[u64]) {
+    let mut sim = Simulation::from_sv_sources(
+        vec![(source, std::path::Path::new("perf-invariants.sv"))],
+        "top",
+    )
+    .four_state(four_state)
+    .scheduler_mode(SchedulerMode::DifferentialRuns)
+    .build_native()
+    .unwrap();
+    for &stop in stops {
+        sim.run_until(stop).unwrap();
+    }
+    let stats = sim.scheduler_stats();
+    assert!(stats.compiled_slots > 0, "{stats:?}");
+    assert!(stats.checked_steps > 0, "{stats:?}");
+    assert!(stats.unchecked.is_none(), "{stats:?}");
+    assert!(
+        stats.kernels.iter().all(|k| *k == KernelSchedule::Compiled),
+        "{stats:?}"
+    );
+}
+
+/// A stateless design with a real gated clock takes the wave path; `lazy`
+/// cannot defer settles across slots there and must not suppress
+/// `incremental_settle` (`EventSchedule`), so unrelated datapath groups only
+/// run when their driving registers change rather than on every clock toggle.
+#[test]
+fn stateless_gated_clock_keeps_incremental_settle_on_wave_path() {
+    // Classic ICG pattern: `en` latches on `negedge clk` while the datapath
+    // registers update on `posedge clk`, placing `gclk` and `y` in separate
+    // event-domain observe units.
+    let source = r#"`timescale 1ns/1ns
+module top(output logic [31:0] y_out, output logic gclk_out);
+  bit clk = 0, en = 0;
+  int unsigned n = 0, x = 0, g = 0;
+  always #5 clk = ~clk;
+  wire gclk = clk & en;
+  assign gclk_out = gclk;
+  wire [31:0] y = {x[24:0], x[31:25]} + (n ^ x);
+  assign y_out = y;
+  always_ff @(posedge clk) begin
+    n <= n + 1;
+    x <= y;
+  end
+  always_ff @(negedge clk) en <= n[2];
+  always_ff @(posedge gclk) g <= g + 1;
+  initial begin
+    #2000;
+    $finish;
+  end
+endmodule"#;
+    for four_state in [false, true] {
+        let plan = plan_for_sv(source, four_state);
+        assert!(
+            !plan.derived.is_empty(),
+            "four_state={four_state}: gclk should be derived"
+        );
+        assert!(
+            plan.lazy.is_none(),
+            "four_state={four_state}: wave path should not keep inert lazy plan"
+        );
+        assert!(
+            plan.incremental,
+            "four_state={four_state}: wave path should enable incremental settle"
+        );
+
+        let (profile, _) = run_profiled(source, four_state, 2500);
+        // The `EventSchedule` must separate the clock-input group (`gclk`) from
+        // the register-driven datapath group (`y`), so `y` only runs when
+        // `n`/`x` change (~200 rising edges) instead of on every `clk` toggle.
+        let group_counters: Vec<_> = profile
+            .counters
+            .iter()
+            .filter(|c| c.site.kind == ActivationKind::SettleGroup && c.site.measure == "runs")
+            .collect();
+        assert!(
+            !group_counters.is_empty(),
+            "four_state={four_state}: expected EventSchedule settle_group counters ({profile:?})"
+        );
+        let y_only = group_counters
+            .iter()
+            .find(|c| {
+                (c.site.subject.contains("writes y") || c.site.subject.contains("y_out"))
+                    && !c.site.subject.contains("gclk")
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "four_state={four_state}: expected separate datapath group for `y`, got {group_counters:?}"
+                )
+            });
+        assert!(
+            (195..=210).contains(&y_only.count),
+            "four_state={four_state}: expected ~200 runs of datapath group `y`, got {} ({profile:?})",
+            y_only.count
+        );
+
+        verify_differential(source, four_state, &[17, 83, 500, 2500]);
+    }
+}

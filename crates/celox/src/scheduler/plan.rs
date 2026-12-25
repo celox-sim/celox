@@ -123,8 +123,6 @@ struct Found<'units> {
     eager_candidate_instructions: Option<usize>,
     /// See [`Plan::lazy`].
     lazy: Option<Lazy>,
-    /// See [`Plan::incremental`].
-    incremental: Option<Incremental>,
     /// See [`Plan::edged`].
     edged: Vec<usize>,
     /// The event of each event signal.
@@ -379,15 +377,24 @@ impl<'units> Plan<'units> {
         builder.wait_feedback(wait_slicer)?;
         builder.settle_inputs();
         builder.deferred_settles(&mut comb_slicer);
-        builder.incremental_settle(&mut comb_slicer);
         let mut plan = builder.plan()?;
         builder.derived_clocks(&plan);
         builder.active_ordering(&plan)?;
         builder.stable_events(&plan, &mut comb_slicer);
         builder.orphan_clocks(&plan, &mut comb_slicer);
         builder.ordered_waves(&mut plan);
-        builder.finish(&mut plan)?;
+        builder.finish(&mut plan, &mut comb_slicer)?;
         Ok(plan)
+    }
+
+    /// Whether the slot loop uses domain waves (`batch`, `batch_active`, or
+    /// `batch_ordered`) instead of `simple_domains`.
+    pub(super) fn uses_waves(&self) -> bool {
+        !self.active.is_empty()
+            || self.ordered.is_some()
+            || !self.derived.is_empty()
+            || !self.counted.is_empty()
+            || self.events.iter().any(|event| event.any_settled)
     }
 
     /// The events whose levels the slots record and compare: those that

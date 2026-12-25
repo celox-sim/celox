@@ -319,17 +319,18 @@ impl<'a> PlanBuilder<'a, '_> {
     /// The cone of the settle a single clock write invalidates, when it is
     /// small enough to run alone (see [`Incremental`]).
     pub(super) fn incremental_settle<F: FnOnce() -> CombSlicer<'a>>(
-        &mut self,
+        &self,
+        plan: &mut Plan<'_>,
         comb_slicer: &mut Slicer<'a, F>,
     ) {
         let program = self.program;
         let schema = self.schema;
         let sir = self.sir;
         let shared = self.shared;
-        let events = &self.found.events;
-        let kernels = &self.found.kernels;
-        let settle_reads = &self.found.settle_reads;
-        let lazy = &self.found.lazy;
+        let events = &plan.events;
+        let kernels = &plan.kernels;
+        let settle_reads = &plan.settle_reads;
+        let lazy = &plan.lazy;
         let storage = home(shared);
         // A cone leaves out the captures of the processes outside it.
         let incremental = if lazy.is_none()
@@ -404,28 +405,27 @@ impl<'a> PlanBuilder<'a, '_> {
                 if schema.settle_partitions.is_some() {
                     return None;
                 }
-                self.event_schedule(comb_slicer.get())
+                self.event_schedule(plan, comb_slicer.get())
             })
         } else {
             None
         };
-        self.found.incremental = incremental;
+        plan.incremental = incremental;
     }
 
     /// Assign each unit the union of its driving register events after SIR
     /// optimization and storage aliasing. Clock inputs and retained state
     /// have their own activation conditions.
-    fn event_schedule(&self, slicer: &CombSlicer<'_>) -> Option<Incremental> {
+    fn event_schedule(&self, plan: &Plan<'_>, slicer: &CombSlicer<'_>) -> Option<Incremental> {
         let program = self.program;
         let sir = self.sir;
         let schema = self.schema;
-        let kernels = &self.found.kernels;
-        let events = &self.found.events;
+        let kernels = &plan.kernels;
+        let events = &plan.events;
         let storage = home(self.shared);
         let retained = &self.found.retained;
-        let reads = self.found.settle_reads.as_ref()?;
-        let mut sources: HashSet<_> = self
-            .found
+        let reads = plan.settle_reads.as_ref()?;
+        let mut sources: HashSet<_> = plan
             .clocks
             .iter()
             .map(|&event| storage(events[event].signal))
