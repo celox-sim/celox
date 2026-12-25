@@ -308,7 +308,7 @@ pub(super) fn lower_ff_processes(
         edge_only_memories(module, pm.constants, pm.parameter_types, foreign_writes);
     let window_writes = kernel_window_writes(module, foreign_writes);
     let random_seeds = process_random_seeds(module);
-    let graph_first = next_state_options.forms && !pm.four_state;
+    let graph_first = next_state_options.forms;
     let mut excluded_graph_targets = HashSet::default();
     if graph_first {
         excluded_graph_targets.extend(window_writes.union(shared_variables).cloned());

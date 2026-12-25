@@ -74,9 +74,23 @@ impl Variables {
     }
 }
 
+struct CombFiredTargetTransfer {
+    direct: SignalRef,
+    lsb: usize,
+    width: usize,
+    default_value: BigUint,
+    default_mask: BigUint,
+}
+
+struct CombFiredTransfer {
+    fired: SignalRef,
+    targets: Vec<CombFiredTargetTransfer>,
+}
+
 pub(crate) struct Transfer {
     comb_initialized: Vec<SignalRef>,
     comb_inputs: Vec<(SignalRef, usize, SignalRef)>,
+    comb_fired: Vec<CombFiredTransfer>,
     pub(super) variables: Variables,
     pub(super) histories: Vec<(SignalRef, SignalRef)>,
     pub(super) captures: Vec<(usize, SignalRef, SignalRef)>,
@@ -363,6 +377,7 @@ impl Transfer {
         }
         let mut comb_initialized = Vec::new();
         let mut comb_inputs = Vec::new();
+        let mut comb_fired = Vec::new();
         for init in bindings.comb_initialized {
             if target_layout.offsets.contains_key(&init) {
                 comb_initialized.push(signal(target_layout, &init)?);
@@ -377,9 +392,30 @@ impl Transfer {
                 ));
             }
         }
+        for entry in bindings.comb_fired {
+            if target_layout.offsets.contains_key(&entry.fired) {
+                let mut targets = Vec::with_capacity(entry.targets.len());
+                for target in entry.targets {
+                    let previous = direct.address(target.source)?;
+                    let direct_sig = signal(&direct.layout, &previous)?;
+                    targets.push(CombFiredTargetTransfer {
+                        direct: direct_sig,
+                        lsb: target.access.lsb,
+                        width: target.access.msb - target.access.lsb + 1,
+                        default_value: target.default_value,
+                        default_mask: target.default_mask,
+                    });
+                }
+                comb_fired.push(CombFiredTransfer {
+                    fired: signal(target_layout, &entry.fired)?,
+                    targets,
+                });
+            }
+        }
         Ok(Self {
             comb_initialized,
             comb_inputs,
+            comb_fired,
             captures,
             monitors,
             histories,
@@ -392,7 +428,7 @@ impl Transfer {
 
     /// The next activation starts from a settled slot. A new native
     /// scheduler would otherwise execute time-zero latch bodies again.
-    pub(super) fn arm_comb(&self, to: &mut TieredBackend) {
+    pub(super) fn arm_comb(&self, from: &TieredBackend, to: &mut TieredBackend) {
         for &init in &self.comb_initialized {
             to.set_four_state_word(init, 1, 0);
         }
@@ -400,6 +436,18 @@ impl Transfer {
             let (value, mask) = to.get_four_state(input);
             let keep = (BigUint::from(1u8) << saved.width) - 1u8;
             to.set_four_state(saved, (value >> lsb) & &keep, (mask >> lsb) & keep);
+        }
+        for entry in &self.comb_fired {
+            let already_fired = entry.targets.iter().any(|target| {
+                let (value, mask) = from.get_four_state(target.direct);
+                let keep = (BigUint::from(1u8) << target.width) - 1u8;
+                let actual_value = (value >> target.lsb) & &keep;
+                let actual_mask = (mask >> target.lsb) & keep;
+                actual_value != target.default_value || actual_mask != target.default_mask
+            });
+            if already_fired {
+                to.set_four_state_word(entry.fired, 1, 0);
+            }
         }
     }
 

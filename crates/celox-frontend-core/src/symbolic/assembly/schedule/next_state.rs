@@ -26,12 +26,13 @@ pub(super) fn lower_clock(
     arena: &SLTNodeArena<AbsoluteAddr>,
     form: &NextStateForm<AbsoluteAddr>,
     elements: &HashMap<AbsoluteAddr, usize>,
+    four_state: bool,
 ) -> Result<ExecutionUnit<RegionedAbsoluteAddr>, String> {
     lower_transition(
         arena,
         form,
         Publication::Direct,
-        false,
+        four_state,
         |addr, region| RegionedAbsoluteAddr::from_absolute_addr(region, addr),
         elements,
     )
@@ -74,22 +75,19 @@ impl StateGraph {
                 (event, writes)
             })
             .collect();
-        let graph_clocks = if !four_state {
-            self.evaluations
-                .iter()
-                .filter_map(|(&event, plan)| {
-                    (!source_actions.contains_key(&event)
-                        && !plan.is_empty()
-                        && active_writes.get(&event).is_none_or(HashSet::is_empty)
-                        && plan
-                            .iter()
-                            .all(|batch| matches!(batch, EdgeEvaluation::Graph(_))))
-                    .then_some(event)
-                })
-                .collect::<HashSet<_>>()
-        } else {
-            Default::default()
-        };
+        let graph_clocks: HashSet<_> = self
+            .evaluations
+            .iter()
+            .filter_map(|(&event, plan)| {
+                (!source_actions.contains_key(&event)
+                    && !plan.is_empty()
+                    && active_writes.get(&event).is_none_or(HashSet::is_empty)
+                    && plan
+                        .iter()
+                        .all(|batch| matches!(batch, EdgeEvaluation::Graph(_))))
+                .then_some(event)
+            })
+            .collect();
         let dependencies = StateDependencies::new(self, units);
         let placement = if !four_state
             && !parallel.enabled()
@@ -178,6 +176,7 @@ impl StateGraph {
         event_nets: &HashSet<AbsoluteAddr>,
         shared: &HashSet<AbsoluteAddr>,
         elements: &HashMap<AbsoluteAddr, usize>,
+        four_state: bool,
     ) -> EventUnits {
         if clocks.is_empty() {
             return Default::default();
@@ -244,7 +243,7 @@ impl StateGraph {
             ) {
                 continue;
             }
-            if let Ok(unit) = lower_clock(&dag.arena, &dag.form, elements) {
+            if let Ok(unit) = lower_clock(&dag.arena, &dag.form, elements, four_state) {
                 ticks.insert(*clock, vec![unit]);
             }
         }

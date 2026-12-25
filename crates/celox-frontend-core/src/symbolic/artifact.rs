@@ -120,6 +120,9 @@ pub struct SplitCommit<A> {
 pub struct CombAlternative {
     /// The `process` of the unit's paths.
     pub process: SourceVarId,
+    /// Optional symbolic startup-gate `process` paired with the symbolic paths
+    /// (for four-state `always @*`), dropped when the imperative alternative is kept.
+    pub symbolic_gate: Option<SourceVarId>,
     /// The ranges the symbolic definitions write; other drivers may write
     /// the other bits of the same variables.
     pub targets: Vec<VarAtomBase<SourceVarId>>,
