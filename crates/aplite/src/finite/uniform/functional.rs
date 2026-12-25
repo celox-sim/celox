@@ -32,6 +32,11 @@ pub(super) fn eliminate(
         if !seen.insert(t) {
             continue;
         }
+        let unwrapped = predicate(t, b)?;
+        if !std::rc::Rc::ptr_eq(&unwrapped.0, &t.0) && !seen.insert(unwrapped) {
+            continue;
+        }
+        let t = unwrapped;
         if t.0.op == "and" {
             pending.extend(t.0.args.iter().rev());
         } else if t.0.op == "or" {
@@ -307,6 +312,27 @@ mod tests {
             let model = sampler.model_at(&BigUint::ZERO).unwrap();
             let value = model.context_values["input"].word();
             assert_eq!(value.wrapping_mul(factor) & mask(width), mask(width));
+        }
+    }
+
+    #[test]
+    fn sv_wrapped_foreach_conjunction_eliminates_all_definitions() {
+        let word = |name: &str| var(name.into(), Sort::Bv(64));
+        let carry = |p: Term| not(eq(ite(p, bv(1, 1), bv(1, 0)), bv(1, 0)));
+        let [x, y, z] = ["x", "y", "z"].map(word);
+        let formula = carry(and(
+            carry(eq(y.clone(), x.clone())),
+            carry(eq(z.clone(), y.clone())),
+        ));
+        let projection = Env::from([("x".into(), x), ("y".into(), y), ("z".into(), z)]);
+        let sampler = UniformSampler::new(&formula, &projection, Limits::default()).unwrap();
+        assert_eq!(sampler.count(), &(BigUint::from(1u8) << 64usize));
+        for rank in [0u64, 0x0123_4567_89ab_cdef, u64::MAX] {
+            let model = sampler.model_at(&rank.into()).unwrap();
+            assert!(model.original_formula_validated);
+            let vx = model.assignments["x"].word();
+            assert_eq!(model.assignments["y"].word(), vx);
+            assert_eq!(model.assignments["z"].word(), vx);
         }
     }
 
