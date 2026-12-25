@@ -305,6 +305,26 @@ impl<B: SimBackend> Simulator<B> {
         }
     }
 
+    /// Whether the design wrote a `$finish` record after `from_seq`,
+    /// without advancing `finish_scan_seq`.
+    pub(crate) fn has_runtime_finish_since(&self, from_seq: u64) -> bool {
+        let write_seq = self.runtime_event_write_seq();
+        if write_seq == from_seq {
+            return false;
+        }
+        let events = self.peek_backend_runtime_events_from(from_seq);
+        let sites = &self.program.runtime_schema.runtime_event_sites;
+        events.iter().any(|event| {
+            matches!(
+                event,
+                RawRuntimeEvent::Event { site_id, .. }
+                    if sites.get(*site_id).is_some_and(|site| {
+                        matches!(site.kind, RuntimeEventKind::Finish)
+                    })
+            )
+        })
+    }
+
     /// Whether the design wrote a `$finish` record since the last call.
     pub(crate) fn take_runtime_finish(&mut self) -> bool {
         if !self.finish_sites {
@@ -335,7 +355,7 @@ impl<B: SimBackend> Simulator<B> {
         }
     }
 
-    pub(super) fn runtime_event_write_seq(&self) -> u64 {
+    pub(crate) fn runtime_event_write_seq(&self) -> u64 {
         if self.program.runtime_schema.runtime_event_sites.is_empty() {
             return 0;
         }

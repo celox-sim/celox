@@ -78,6 +78,8 @@ pub(crate) struct NativeRuntimeSchema {
     pub(crate) nba_sites: Vec<celox_design::NbaSite<AbsoluteAddr>>,
     pub(crate) host_request_sites: Vec<celox_design::HostRequestSite<AbsoluteAddr>>,
     pub(crate) active_commits: Vec<AbsoluteAddr>,
+    #[serde(default)]
+    pub(crate) halt_domains: Vec<AbsoluteAddr>,
     pub(crate) time_slots: Vec<AbsoluteAddr>,
     #[serde(default)]
     pub(crate) sample_shadows: Vec<(AbsoluteAddr, AbsoluteAddr)>,
@@ -393,6 +395,7 @@ impl NativeProgramImage {
                 nba_sites: self.runtime_schema.nba_sites.clone(),
                 host_request_sites: self.runtime_schema.host_request_sites.clone(),
                 active_commits: self.runtime_schema.active_commits.clone(),
+                halt_domains: self.runtime_schema.halt_domains.clone(),
                 time_slots: self.runtime_schema.time_slots.clone(),
                 sample_shadows: self.runtime_schema.sample_shadows.clone(),
                 initial_copies: self.runtime_schema.initial_copies.clone(),
