@@ -106,6 +106,7 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
                 aliases: None,
                 eval_only,
                 apply,
+                termination_guard: None,
             };
             let same_signal = event_storage.entry(storage(sensed)).or_default();
             if !native_observers

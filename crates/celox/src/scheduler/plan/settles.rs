@@ -123,7 +123,6 @@ impl<'a> PlanBuilder<'a, '_> {
         let topology = self.topology;
         let sir = self.sir;
         let shared = self.shared;
-        let events = &self.found.events;
         let kernels = &self.found.kernels;
         let finish_sites = &self.found.finish_sites;
         let settle_reads = &self.found.settle_reads;
@@ -240,11 +239,40 @@ impl<'a> PlanBuilder<'a, '_> {
                 Some("retains_state")
             };
         }
+        let ends = |unit: &Unit| fails(unit) || emits_finish(unit, finish_sites);
+        let eager_stores: HashSet<AbsoluteAddr> = eager
+            .as_ref()
+            .map(|units| units.iter().flat_map(stores).map(storage).collect())
+            .unwrap_or_default();
+        let deferred_comb_stores: HashSet<AbsoluteAddr> = if eager.is_some() {
+            comb_stores
+                .iter()
+                .copied()
+                .filter(|target| !eager_stores.contains(target))
+                .collect()
+        } else {
+            HashSet::default()
+        };
+        for event in &mut self.found.events {
+            if event.eval_apply.iter().any(ends)
+                && let (Some(eval), Some(apply)) =
+                    (event.eval_only.as_deref(), event.apply.as_deref())
+            {
+                event.termination_guard = termination_guard::TerminationGuard::extract(
+                    eval,
+                    apply,
+                    finish_sites,
+                    shared,
+                    &schema.extern_functions,
+                    &deferred_comb_stores,
+                );
+            }
+        }
+        let events = &self.found.events;
         let lazy = eager.map(|eager| {
             // Pending settles may leave unrelated outputs unpublished. Every
             // combinational signal a waiter reads belongs to the eager cone.
             // Kernels that read other pending outputs request a full settle.
-            let eager_stores: HashSet<_> = eager.iter().flat_map(stores).map(storage).collect();
             debug_assert!(
                 watched_comb
                     .iter()
@@ -256,7 +284,6 @@ impl<'a> PlanBuilder<'a, '_> {
                     comb_stores.contains(&source) && !eager_stores.contains(&source)
                 })
             };
-            let ends = |unit: &Unit| fails(unit) || emits_finish(unit, finish_sites);
             let observes = |unit: &Unit| reads(unit) || ends(unit);
             let mut longest = 0;
             for (index, kernel) in kernels.iter().enumerate() {
@@ -268,7 +295,14 @@ impl<'a> PlanBuilder<'a, '_> {
             let domains = events
                 .iter()
                 .map(|event| {
-                    if event.eval_apply.iter().any(ends) {
+                    if event.eval_apply.iter().any(ends)
+                        && (event.eval_only.is_none()
+                            || event.apply.is_none()
+                            || event
+                                .termination_guard
+                                .as_ref()
+                                .is_none_or(|guard| guard.reads_deferred_comb))
+                    {
                         return DomainSettle::Settled;
                     }
                     if !event.eval_apply.iter().any(reads) {
