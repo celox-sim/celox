@@ -1,0 +1,7 @@
+third_party/
+.build/
+dependencies/
+Veryl.lock
+tr_db.log
+*.vcd
+*.fst

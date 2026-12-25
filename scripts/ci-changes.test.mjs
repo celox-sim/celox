@@ -540,6 +540,7 @@ test("test and consumer PRs skip sv-tests; implementation and full runs retain i
     ["crates/celox-runtime/src/lib.rs"],
     ["crates/celox-backend-x86/src/lib.rs"],
     ["crates/celox/tests/flip_flop.rs", "crates/celox/src/lib.rs"],
+    ["examples/mixed-template/tb/tb_top.sv"],
   ]) {
     assert.equal(rustScopeOutputs(files).rust_sv_tests, true, JSON.stringify(files));
   }

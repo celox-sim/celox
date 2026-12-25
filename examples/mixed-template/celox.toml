@@ -1,0 +1,16 @@
+top = "tb_top"
+four_state = true
+single_unit = true
+
+sources = [
+  "third_party/uvm/src/uvm_pkg.sv",
+  "src/Alu.veryl",
+  "tb/alu_if.sv",
+  "tb/alu_uvm_pkg.sv",
+  "tb/tb_top.sv",
+]
+include_dirs = ["third_party/uvm/src", "tb"]
+
+[defines]
+UVM_NO_DEPRECATED = "1"
+UVM_USE_RESOURCE_CONVERTER = "1"
