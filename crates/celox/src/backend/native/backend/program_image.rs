@@ -90,6 +90,8 @@ pub(crate) struct NativeRuntimeSchema {
     /// allocate them, or that code writes through a null pointer.
     #[serde(default)]
     pub(crate) activation_sites: Vec<crate::ActivationSite>,
+    #[serde(default)]
+    pub(crate) scheduler_plan: Option<crate::SchedulerPlanReport>,
 }
 
 /// Pointer-free native compiler artifact which can be attached to the
@@ -361,6 +363,7 @@ impl NativeProgramImage {
             design: self.design.clone(),
             rtl_accesses: self.runtime_schema.rtl_accesses.iter().copied().collect(),
             activation_sites: self.runtime_schema.activation_sites.clone(),
+            scheduler_plan: self.runtime_schema.scheduler_plan.clone(),
             direct_comb_deferrals: false,
             runtime_schema: RuntimeSchema {
                 runtime_errors: self.runtime_schema.runtime_errors.clone(),

@@ -59,16 +59,66 @@ pub struct ActivationCount {
     pub count: u64,
 }
 
+/// Scheduling path selected for domain evaluation in the compiled scheduler.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DomainSchedulePath {
+    Simple,
+    Waves,
+    ActiveWaves,
+    OrderedWaves,
+}
+
+/// Combinational settle strategy selected for the compiled scheduler.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettleScheduleMode {
+    Lazy,
+    EventSchedule,
+    PartitionCone,
+    ClockCone,
+    SkipUnchanged,
+    AlwaysFull,
+}
+
+/// Static scheduling choices and downgrade causes recorded when the compiled
+/// scheduler was planned (zero runtime overhead).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SchedulerPlanReport {
+    pub domain_path: DomainSchedulePath,
+    pub settle_mode: SettleScheduleMode,
+    /// Events classified as derived (requiring domain waves).
+    pub derived_events: Vec<String>,
+    /// Domains classified as active commits.
+    pub active_commits: Vec<String>,
+    /// Reasons ordered waves were selected, if any.
+    pub ordered_reasons: Vec<String>,
+    /// Event signals read by combinational settles (`settle_reads`).
+    pub clock_settle_reads: Vec<String>,
+    /// Virtual event handles that sense another signal's storage directly.
+    pub sensed_signal_events: Vec<String>,
+    /// Why deferred settles (`lazy`) were not enabled, when inactive.
+    pub lazy_disabled_reason: Option<String>,
+    /// Why incremental settles (`EventSchedule` / cone) were not enabled, when inactive.
+    pub incremental_disabled_reason: Option<String>,
+}
+
 /// The activations a compiled scheduler counted since the simulation
 /// started (`SimulatorBuilder::activation_profile`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct ActivationProfile {
     pub counters: Vec<ActivationCount>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<SchedulerPlanReport>,
 }
 
 impl ActivationProfile {
     #[cfg(feature = "host-runtime")]
-    pub(crate) fn new(sites: &[ActivationSite], counts: &[u64]) -> Self {
+    pub(crate) fn new(
+        sites: &[ActivationSite],
+        counts: &[u64],
+        plan: Option<SchedulerPlanReport>,
+    ) -> Self {
         Self {
             counters: sites
                 .iter()
@@ -78,6 +128,7 @@ impl ActivationProfile {
                     count,
                 })
                 .collect(),
+            plan,
         }
     }
 

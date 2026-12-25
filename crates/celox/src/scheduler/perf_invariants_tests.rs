@@ -5,7 +5,10 @@
 //! simple path to domain waves / ordered waves, or disable incremental settles
 //! on wave paths while still passing functional differential checks.
 
-use crate::{ActivationKind, KernelSchedule, SchedulerMode, Simulation};
+use crate::{
+    ActivationKind, DomainSchedulePath, KernelSchedule, SchedulerMode, SettleScheduleMode,
+    Simulation,
+};
 
 fn plan_for_sv(source: &str, four_state: bool) -> crate::scheduler::PlanSummary {
     let builder = Simulation::from_sv_sources(
@@ -127,6 +130,20 @@ endmodule"#
             );
 
             let (profile, _) = run_profiled(&persistent, four_state, 3000);
+            let report = profile
+                .plan
+                .as_ref()
+                .expect("profiled build should include plan report");
+            assert_eq!(report.domain_path, DomainSchedulePath::Simple);
+            assert_eq!(report.settle_mode, SettleScheduleMode::Lazy);
+            assert!(
+                report.clock_settle_reads.is_empty(),
+                "{label}, four_state={four_state}: unexpected clock_settle_reads: {report:?}"
+            );
+            assert!(
+                !report.sensed_signal_events.is_empty(),
+                "{label}, four_state={four_state}: expected clk@negedge sensed_signal_events: {report:?}"
+            );
             let dirty = profile
                 .count(ActivationKind::Settle, "dirty", "")
                 .unwrap_or(0);
@@ -282,6 +299,20 @@ endmodule"#;
         );
 
         let (profile, _) = run_profiled(source, four_state, 2500);
+        let report = profile
+            .plan
+            .as_ref()
+            .expect("profiled build should include plan report");
+        assert_eq!(report.domain_path, DomainSchedulePath::Waves);
+        assert_eq!(report.settle_mode, SettleScheduleMode::EventSchedule);
+        assert_eq!(report.lazy_disabled_reason.as_deref(), Some("waves"));
+        assert!(
+            report
+                .derived_events
+                .iter()
+                .any(|name| name.contains("gclk")),
+            "four_state={four_state}: expected gclk in derived_events: {report:?}"
+        );
         // The `EventSchedule` must separate the clock-input group (`gclk`) from
         // the register-driven datapath group (`y`), so `y` only runs when
         // `n`/`x` change (~200 rising edges) instead of on every `clk` toggle.
@@ -548,6 +579,19 @@ endmodule"#;
         for four_state in [false, true] {
             let (profile, _) =
                 run_profiled_with_max_services(source, four_state, 2500, max_services);
+            let report = profile
+                .plan
+                .as_ref()
+                .expect("profiled build should include plan report");
+            assert_eq!(
+                report.domain_path,
+                DomainSchedulePath::OrderedWaves,
+                "{label}, four_state={four_state}: {report:?}"
+            );
+            assert!(
+                !report.ordered_reasons.is_empty(),
+                "{label}, four_state={four_state}: expected ordered_reasons: {report:?}"
+            );
             let dirty = profile
                 .count(ActivationKind::Settle, "dirty", "")
                 .unwrap_or(0);

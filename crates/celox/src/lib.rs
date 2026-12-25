@@ -56,7 +56,10 @@ mod value_change;
 #[cfg(all(feature = "cli", any(target_arch = "x86_64", target_arch = "aarch64")))]
 #[doc(hidden)]
 pub mod vpi;
-pub use activation_profile::{ActivationCount, ActivationKind, ActivationProfile, ActivationSite};
+pub use activation_profile::{
+    ActivationCount, ActivationKind, ActivationProfile, ActivationSite, DomainSchedulePath,
+    SchedulerPlanReport, SettleScheduleMode,
+};
 pub use backend::SimulatorErrorCode as RuntimeErrorCode;
 pub use backend::{
     EventHandle, LayoutRequirements, MemoryLayout, MemoryLayoutMode, SimBackend, get_byte_size,

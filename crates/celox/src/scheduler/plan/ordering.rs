@@ -94,6 +94,9 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
             event_copy_level_syncs,
             event_bits,
             activation_profile: false,
+            ordered_reasons: Vec::new(),
+            lazy_disabled_reason: self.found.lazy_disabled_reason,
+            incremental_disabled_reason: None,
         };
         Ok(plan)
     }
@@ -172,7 +175,14 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
         // mixed Active/NBA gate inputs, unknown-to-known edge sequences,
         // direct procedural clock writes, and Active-clock feedback need an
         // ordered queue rather than a domain mask.
-        let mut needs_ordered = event_writing_waits || !plan.inactive.is_empty();
+        let mut ordered_reasons = Vec::new();
+        if event_writing_waits {
+            ordered_reasons.push("event_writing_waits".to_string());
+        }
+        if !plan.inactive.is_empty() {
+            ordered_reasons.push("inactive_delays".to_string());
+        }
+        let mut needs_ordered = !ordered_reasons.is_empty();
         if !plan.active.is_empty() {
             let mut active_stores: HashMap<AbsoluteAddr, Vec<usize>> = HashMap::default();
             for (index, event) in plan.events.iter().enumerate() {
@@ -198,6 +208,7 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
                     return Err("an Active-region update directly drives an event".into());
                 }
                 needs_ordered = true;
+                ordered_reasons.push("active_store_drives_event".to_string());
             }
             let nba_stores: HashSet<_> = sir
                 .updates
@@ -231,6 +242,10 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
                             );
                         }
                         needs_ordered = true;
+                        ordered_reasons.push(format!(
+                            "active_clock_unknown_cone: {}",
+                            program.get_path(&clock.clock)
+                        ));
                         continue;
                     };
                     let inputs: Vec<_> = gate
@@ -258,6 +273,10 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
                             return Err("an Active-region clock requires ordered updates".into());
                         }
                         needs_ordered = true;
+                        ordered_reasons.push(format!(
+                            "active_clock_ordered_gate: {}",
+                            program.get_path(&clock.clock)
+                        ));
                     }
                     if program.layout().four_state
                         && std::iter::once(&source).chain(&inputs).any(|input| {
@@ -275,6 +294,10 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
                             );
                         }
                         needs_ordered = true;
+                        ordered_reasons.push(format!(
+                            "active_clock_four_state: {}",
+                            program.get_path(&clock.clock)
+                        ));
                     }
                     if plan.kernels.iter().enumerate().any(|(index, kernel)| {
                         kernel.as_ref().is_some_and(|kernel| {
@@ -299,11 +322,16 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
                             );
                         }
                         needs_ordered = true;
+                        ordered_reasons.push(format!(
+                            "active_clock_multiple_writes: {}",
+                            program.get_path(&clock.clock)
+                        ));
                     }
                 }
             }
         }
         self.found.needs_ordered = needs_ordered;
+        self.found.ordered_reasons = ordered_reasons;
         Ok(())
     }
 
@@ -551,6 +579,10 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
                     }
                     if active {
                         needs_ordered = true;
+                        self.found.ordered_reasons.push(format!(
+                            "active_orphan_clock: {}",
+                            self.program.get_path(&plan.events[index].canonical)
+                        ));
                         extra_active.extend(writers);
                     }
                     pending.push(index);
@@ -595,8 +627,15 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
             .flatten()
             .copied()
             .collect();
+        let mut ordered_reasons = std::mem::take(&mut self.found.ordered_reasons);
         if !nba_written.is_empty() {
             derived.extend(nba_written.iter().filter(|event| !edged.contains(event)));
+            for &event in &nba_written {
+                ordered_reasons.push(format!(
+                    "nba_drives_event: {}",
+                    program.get_path(&plan.events[event].canonical)
+                ));
+            }
             needs_ordered = true;
         }
         // Pure constant clocks/resets never change, even on host writes.
@@ -626,6 +665,12 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
                     .iter()
                     .filter(|event| !edged.contains(event)),
             );
+            for &event in &unhandled_rtl_events {
+                ordered_reasons.push(format!(
+                    "unhandled_rtl_event: {}",
+                    program.get_path(&plan.events[event].canonical)
+                ));
+            }
             needs_ordered = true;
         }
         if needs_ordered {
@@ -645,6 +690,9 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
             } else {
                 plan.observed_active = extra;
             }
+            ordered_reasons.sort();
+            ordered_reasons.dedup();
+            plan.ordered_reasons = ordered_reasons;
             plan.ordered = Some(ordered::Ordered::new(
                 program,
                 plan.events.len(),
@@ -711,8 +759,8 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
         // Domain-wave and ordered paths settle eagerly before judging edges
         // and after every wave, so `lazy` cannot defer settles across slots
         // there; keeping it enabled would only suppress `incremental_settle`.
-        if plan.uses_waves() {
-            plan.lazy = None;
+        if plan.uses_waves() && plan.lazy.take().is_some() {
+            plan.lazy_disabled_reason = Some("waves");
         }
         self.incremental_settle(plan, comb_slicer);
         tracing::debug!(target: "celox::scheduler",
