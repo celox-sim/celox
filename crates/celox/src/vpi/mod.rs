@@ -148,7 +148,7 @@ impl SignalSelection {
     }
 
     /// Resolve storage without cloning hierarchy names or dimension metadata.
-    fn signal(self, runtime: &dyn VpiState) -> Option<crate::SignalRef> {
+    fn signal(self, runtime: &dyn VpiState) -> Option<crate::SignalSlot> {
         let root = runtime.reflection().signal(self.root)?;
         let mut signal = root.signal;
         if self.depth == 0 {
@@ -367,10 +367,14 @@ impl SignalSelection {
 
 /// Small byte-aligned window around a logical bit slice. Preserve the boundary
 /// bits on writes; even a huge bit-packed RAM needs only the selected bytes.
-fn bit_window(signal: crate::SignalRef, offset: usize, width: usize) -> (crate::SignalRef, usize) {
+fn bit_window(
+    signal: crate::SignalSlot,
+    offset: usize,
+    width: usize,
+) -> (crate::SignalSlot, usize) {
     let shift = offset % 8;
     (
-        crate::SignalRef {
+        crate::SignalSlot {
             offset: signal.offset + offset / 8,
             width: (shift + width).div_ceil(8) * 8,
             is_4state: false,

@@ -9,24 +9,24 @@ use num_bigint::BigUint;
 
 use crate::backend::{SimBackend, get_byte_size};
 use celox_design::RuntimeCombObserver;
-use celox_runtime::{AbsoluteAddr, SignalRef};
+use celox_runtime::{AbsoluteAddr, SignalSlot};
 
 #[derive(Clone, Debug)]
 enum Read {
     /// Bits `lsb..lsb + width` of a signal of at most 64 bits, with its
     /// mask plane when the signal is held in four-state form.
     Word {
-        value: SignalRef,
-        mask: Option<SignalRef>,
+        value: SignalSlot,
+        mask: Option<SignalSlot>,
         lsb: usize,
         bits: u64,
     },
     Wide {
-        signal: SignalRef,
+        signal: SignalSlot,
         lsb: usize,
         msb: usize,
     },
-    Counter(SignalRef),
+    Counter(SignalSlot),
 }
 
 /// The resolved reads of every observer, in schema order.
@@ -134,7 +134,7 @@ impl ObserverReads {
                         if signal.width > 64 || signal.array_layout.is_some() || msb < lsb {
                             return Read::Wide { signal, lsb, msb };
                         }
-                        let mask = (four_state && signal.is_4state).then(|| SignalRef {
+                        let mask = (four_state && signal.is_4state).then(|| SignalSlot {
                             offset: signal.offset + get_byte_size(signal.width),
                             width: signal.width,
                             is_4state: false,

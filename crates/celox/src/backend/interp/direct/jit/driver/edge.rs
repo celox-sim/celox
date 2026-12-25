@@ -7,7 +7,7 @@ mod lane;
 mod memory;
 
 pub(in crate::backend::interp::direct::jit) fn compile(
-    signals: &[SignalRef],
+    signals: &[SignalSlot],
     observer: &Observer,
     body: &[Stmt],
     masks: &[usize],
@@ -77,7 +77,7 @@ pub(in crate::backend::interp::direct::jit) fn compile(
 }
 
 struct Pair<'a> {
-    signals: &'a [SignalRef],
+    signals: &'a [SignalSlot],
     observer: &'a Observer,
     slots: std::slice::Iter<'a, AbsoluteAddr>,
     layout: &'a MemoryLayout,

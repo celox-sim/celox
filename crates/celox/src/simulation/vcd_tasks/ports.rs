@@ -29,7 +29,7 @@ struct PortFile {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Port {
-    signal: SignalRef,
+    signal: SignalSlot,
     output: bool,
     strengths: (u8, u8),
     last: Option<(BigUint, BigUint)>,
@@ -131,7 +131,7 @@ impl PortStreams {
     #[cfg(hotspot_jit)]
     pub(crate) fn relocate(
         &mut self,
-        resolve: impl Fn(SignalRef) -> Option<SignalRef>,
+        resolve: impl Fn(SignalSlot) -> Option<SignalSlot>,
     ) -> Option<()> {
         for file in self.files.values_mut() {
             for port in &mut file.ports {
@@ -193,7 +193,7 @@ impl<B: SimBackend> Simulator<B> {
 
     pub(super) fn port_request(
         &mut self,
-        site: &HostRequestSite<SignalRef>,
+        site: &HostRequestSite<SignalSlot>,
         time: u64,
         args: &[BigUint],
     ) -> Result<(), String> {

@@ -7,7 +7,7 @@ impl<B: SimBackend> Simulator<B> {
     /// prints for the same format and arguments.
     pub(crate) fn run_format_request(
         &mut self,
-        site: &HostRequestSite<SignalRef>,
+        site: &HostRequestSite<SignalSlot>,
         timestamp: u64,
     ) -> Result<(), Halt> {
         let values: Vec<_> = site
@@ -63,7 +63,7 @@ pub(super) fn hierarchical_scope(
 /// `process_scope`, at `timestamp`: what `$write` prints for the same format
 /// and arguments (IEEE 1800-2023 21.3.3).
 pub(crate) fn format_message(
-    site: &HostRequestSite<SignalRef>,
+    site: &HostRequestSite<SignalSlot>,
     values: &[(BigUint, BigUint)],
     process_scope: Option<String>,
     timestamp: u64,

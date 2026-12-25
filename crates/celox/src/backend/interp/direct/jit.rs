@@ -89,7 +89,7 @@ pub(super) struct Edge {
 }
 
 // Only a second sample before publication needs a private copy.
-pub(super) type Saved = Vec<(SignalRef, BigUint, BigUint)>;
+pub(super) type Saved = Vec<(SignalSlot, BigUint, BigUint)>;
 
 impl Edge {
     pub(super) fn save(&self, backend: &InterpBackend) -> Saved {
@@ -108,7 +108,7 @@ impl Edge {
         backend: &mut InterpBackend,
         cache: &mut comb_cache::Cache,
         id: usize,
-        saved: &mut [(SignalRef, BigUint, BigUint)],
+        saved: &mut [(SignalSlot, BigUint, BigUint)],
     ) -> Exec {
         #[cfg(target_arch = "x86_64")]
         if self.masked {
@@ -177,7 +177,7 @@ struct ProcessEntry {
 // A staged entry borrows it for the site mask. Restore it before any
 // scheduler observation, just as for a single process.
 #[cfg(target_arch = "x86_64")]
-fn take_staged_sites(memory: &mut MemoryImage, delay: SignalRef) -> u64 {
+fn take_staged_sites(memory: &mut MemoryImage, delay: SignalSlot) -> u64 {
     let bits = read_lane_plane(
         memory.as_slice(),
         delay.offset,
@@ -2715,7 +2715,7 @@ struct Job {
     domains: Vec<Arc<Vec<Stmt>>>,
     kernels: Arc<Vec<Kernel>>,
     functions: Arc<HashMap<usize, Function>>,
-    expressions: Arc<Vec<(SignalRef, Expr)>>,
+    expressions: Arc<Vec<(SignalSlot, Expr)>>,
 }
 
 impl Job {

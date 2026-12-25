@@ -4,14 +4,14 @@ use celox_design::{HostRequestKind, ProcessStatus};
 use celox_testbench::{KernelRequest, TestbenchKernel};
 
 pub(super) struct Process<'a, B: SimBackend> {
-    kernel: &'a TestbenchKernel<SignalRef>,
+    kernel: &'a TestbenchKernel<SignalSlot>,
     sites: Vec<&'a TestbenchStatement<B>>,
     started: bool,
 }
 impl<'a, B: SimBackend> Process<'a, B> {
     pub(super) fn compile(
         statements: &'a [TestbenchStatement<B>],
-        kernel: &'a TestbenchKernel<SignalRef>,
+        kernel: &'a TestbenchKernel<SignalSlot>,
     ) -> Result<Self, String> {
         fn collect<'a, B: SimBackend>(
             statements: &'a [TestbenchStatement<B>],

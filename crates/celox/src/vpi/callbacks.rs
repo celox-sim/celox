@@ -561,7 +561,7 @@ fn run_with_host(host: &super::VpiHost) -> bool {
 
 /// The signals of the value-change callbacks: those whose edges a timed
 /// simulation shows before its domains commit.
-fn watched_signals() -> Vec<crate::SignalRef> {
+fn watched_signals() -> Vec<crate::SignalSlot> {
     let selections = with_host(|host| {
         borrow_cell(&host.callbacks, |state| {
             state
@@ -773,7 +773,7 @@ fn timed_step(
     else {
         return;
     };
-    simulation.set_observed_signals(&watched);
+    simulation.set_observed_slots(&watched);
     let result = step(&mut simulation);
     let ended = simulation.is_finished() || simulation.is_stopped();
     super::with_timed_mut(|timed| timed.simulation = Some(simulation));

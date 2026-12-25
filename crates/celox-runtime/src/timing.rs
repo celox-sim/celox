@@ -13,7 +13,7 @@ use celox_design::{CounterKind, NbaPosition};
 use num_bigint::BigUint;
 
 pub use crate::simulation::{Baseline, HostWatch, NbaUpdate, Waiter, Waiters};
-use crate::{SignalRef, SimulatorErrorCode, backend::SimBackend};
+use crate::{SignalSlot, SimulatorErrorCode, backend::SimBackend};
 
 /// Why a simulation stopped executing before completing the work it was
 /// given: the design finished the simulation, or an error occurred.
@@ -36,7 +36,7 @@ impl From<SimulatorErrorCode> for Halt {
 /// A four-state value: payload and unknown-bit mask.
 pub type Value = (BigUint, BigUint);
 
-pub(crate) fn read<B: SimBackend>(backend: &B, signal: SignalRef) -> Value {
+pub(crate) fn read<B: SimBackend>(backend: &B, signal: SignalSlot) -> Value {
     if signal.is_4state {
         backend.get_four_state(signal)
     } else {
@@ -88,14 +88,14 @@ fn edge(
 /// Occurrence counters of a counted signal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CountedRefs {
-    pub signal: SignalRef,
-    pub changes: Option<SignalRef>,
-    pub rises: Option<SignalRef>,
-    pub falls: Option<SignalRef>,
+    pub signal: SignalSlot,
+    pub changes: Option<SignalSlot>,
+    pub rises: Option<SignalSlot>,
+    pub falls: Option<SignalSlot>,
 }
 
 impl CountedRefs {
-    pub fn counter(&self, kind: CounterKind) -> Option<SignalRef> {
+    pub fn counter(&self, kind: CounterKind) -> Option<SignalSlot> {
         match kind {
             CounterKind::Changes => self.changes,
             CounterKind::Rises => self.rises,
@@ -153,7 +153,7 @@ impl CountedRefs {
 /// The `iff` gate of a wait term ([`celox_design::WaitGate`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GateRefs {
-    pub signal: SignalRef,
+    pub signal: SignalSlot,
     pub at_write: bool,
     /// The counters of a gate judged at each write
     /// ([`celox_design::GateCounters`]).
@@ -162,12 +162,12 @@ pub struct GateRefs {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GateCounterRefs {
-    pub gated: SignalRef,
-    pub all: SignalRef,
+    pub gated: SignalSlot,
+    pub all: SignalSlot,
 }
 
 /// Whether the least significant bit of `gate` is a known 1.
-pub fn gate_holds<B: SimBackend>(backend: &B, gate: SignalRef) -> bool {
+pub fn gate_holds<B: SimBackend>(backend: &B, gate: SignalSlot) -> bool {
     StateView::new(backend).gate_holds(gate).unwrap_or_else(|| {
         let (value, unknown) = read(backend, gate);
         value.bit(0) && !unknown.bit(0)
@@ -178,9 +178,9 @@ pub fn gate_holds<B: SimBackend>(backend: &B, gate: SignalRef) -> bool {
 /// host bumps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GatedWriteRefs {
-    pub signal: SignalRef,
+    pub signal: SignalSlot,
     pub kind: CounterKind,
-    pub gate: SignalRef,
+    pub gate: SignalSlot,
     pub counters: GateCounterRefs,
 }
 
@@ -215,7 +215,7 @@ impl GatedWriteRefs {
 /// gated `terms` on the signal, comparing the signal's planes in place.
 pub fn write_gated<B: SimBackend>(
     backend: &mut B,
-    signal: SignalRef,
+    signal: SignalSlot,
     terms: &[GatedWriteRefs],
     write: impl FnOnce(&mut B),
 ) {
@@ -248,7 +248,7 @@ pub fn write_gated<B: SimBackend>(
 pub struct ProbeRefs {
     pub lsb: usize,
     pub msb: usize,
-    pub counter: SignalRef,
+    pub counter: SignalSlot,
 }
 
 impl ProbeRefs {
@@ -272,10 +272,10 @@ pub struct TermRefs {
     pub sampled: bool,
     pub combinational: bool,
     pub named: bool,
-    pub signal: SignalRef,
+    pub signal: SignalSlot,
     pub kind: CounterKind,
     /// The counter of `kind`, if the signal is counted.
-    pub counter: Option<SignalRef>,
+    pub counter: Option<SignalSlot>,
     /// Design code may write the signal. Otherwise only the host and the
     /// scheduler do, and the runtime checks the term only where they write.
     pub driven: bool,
@@ -295,14 +295,14 @@ pub struct NbaBatch<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NbaSiteRefs {
     pub delay: u64,
-    pub delay_slot: Option<SignalRef>,
-    pub string_index: Option<SignalRef>,
-    pub target: SignalRef,
+    pub delay_slot: Option<SignalSlot>,
+    pub string_index: Option<SignalSlot>,
+    pub target: SignalSlot,
     pub lsb: usize,
     pub width: usize,
-    pub value: SignalRef,
-    pub position: Option<NbaPosition<SignalRef>>,
-    pub pending: Option<SignalRef>,
+    pub value: SignalSlot,
+    pub position: Option<NbaPosition<SignalSlot>>,
+    pub pending: Option<SignalSlot>,
     /// The site belongs to a fused flip-flop domain: its commit unit, not
     /// a process kernel, stages the update and sets the pending flag.
     pub unit: bool,
@@ -313,29 +313,29 @@ pub struct NbaSiteRefs {
 /// Control slots and sites of one process kernel.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProcessRefs {
-    pub frame: Option<celox_design::ProcessFrame<SignalRef>>,
+    pub frame: Option<celox_design::ProcessFrame<SignalSlot>>,
     pub kind: celox_design::ProcessKind,
     /// The status slot naming the program instance of a program kernel
     /// ([`celox_design::ProcessSlots::program`]), which runs in the reactive
     /// region set.
-    pub program: Option<SignalRef>,
+    pub program: Option<SignalSlot>,
     /// See [`celox_design::ProcessSlots::assertion`].
     pub assertion: bool,
-    pub resume: SignalRef,
+    pub resume: SignalSlot,
     /// A converted edge procedure starts by registering its event control
     /// before scheduled time-zero inputs are applied.
     pub starts_with_event_wait: bool,
-    pub status: SignalRef,
-    pub delay: SignalRef,
+    pub status: SignalSlot,
+    pub delay: SignalSlot,
     /// See [`celox_design::ProcessSlots::call_top`].
-    pub call_top: Option<SignalRef>,
+    pub call_top: Option<SignalSlot>,
     /// See [`celox_design::ProcessSlots::deadline`].
-    pub deadline: Option<SignalRef>,
+    pub deadline: Option<SignalSlot>,
     /// Wait sites by local index: their terms.
     pub wait_sites: Vec<Vec<TermRefs>>,
     /// Nonblocking sites by local index.
     pub nba_sites: Vec<NbaSiteRefs>,
-    pub host_requests: Vec<celox_design::HostRequestSite<SignalRef>>,
+    pub host_requests: Vec<celox_design::HostRequestSite<SignalSlot>>,
 }
 
 impl ProcessRefs {
@@ -350,34 +350,34 @@ impl ProcessRefs {
                 .map(|site| site.capacity() * size_of::<TermRefs>())
                 .sum::<usize>()
             + self.nba_sites.capacity() * size_of::<NbaSiteRefs>()
-            + self.host_requests.capacity() * size_of::<celox_design::HostRequestSite<SignalRef>>()
+            + self.host_requests.capacity() * size_of::<celox_design::HostRequestSite<SignalSlot>>()
             + self
                 .host_requests
                 .iter()
                 .map(|site| {
                     (site.args.capacity() + site.results.capacity())
-                        * size_of::<celox_design::HostRequestValue<SignalRef>>()
+                        * size_of::<celox_design::HostRequestValue<SignalSlot>>()
                         + site.strings.capacity() * size_of::<String>()
                         + site.strings.iter().map(String::capacity).sum::<usize>()
                 })
                 .sum::<usize>()
             + self.frame.as_ref().map_or(0, |frame| {
-                (frame.private.capacity() + frame.locals.capacity()) * size_of::<SignalRef>()
+                (frame.private.capacity() + frame.locals.capacity()) * size_of::<SignalSlot>()
                     + frame.event_probes.capacity()
-                        * size_of::<celox_design::ProcessEventProbe<SignalRef>>()
+                        * size_of::<celox_design::ProcessEventProbe<SignalSlot>>()
                     + frame
                         .event_probes
                         .iter()
                         .map(|probe| {
                             (probe.inputs.capacity() + probe.scratch.capacity())
-                                * size_of::<SignalRef>()
+                                * size_of::<SignalSlot>()
                         })
                         .sum::<usize>()
             })
     }
 
     /// A process without wait or nonblocking sites.
-    pub fn new(status: SignalRef, delay: SignalRef) -> Self {
+    pub fn new(status: SignalSlot, delay: SignalSlot) -> Self {
         Self {
             frame: None,
             kind: celox_design::ProcessKind::Regular,
@@ -407,7 +407,7 @@ pub struct CountedDomainRefs {
 /// The state of a contiguous signal: the bytes of its
 /// value plane followed, for a four-state signal in a four-state layout, by
 /// those of its mask plane. `None` for noncontiguous array storage.
-pub fn planes<B: SimBackend>(backend: &B, signal: SignalRef) -> Option<&[u8]> {
+pub fn planes<B: SimBackend>(backend: &B, signal: SignalSlot) -> Option<&[u8]> {
     StateView::new(backend).planes(signal)
 }
 
@@ -430,7 +430,7 @@ impl<'a> StateView<'a> {
     }
 
     /// Whether the least significant bit of a plain `gate` is a known 1.
-    pub fn gate_holds(&self, gate: SignalRef) -> Option<bool> {
+    pub fn gate_holds(&self, gate: SignalSlot) -> Option<bool> {
         let image = self.planes(gate)?;
         let bytes = gate.width.div_ceil(8).max(1);
         Some(image[0] & 1 == 1 && image.get(bytes).is_none_or(|unknown| unknown & 1 == 0))
@@ -439,7 +439,7 @@ impl<'a> StateView<'a> {
     /// The extent of each plane and the offset of the optional mask.
     /// A view of part of an array has the original plane stride, even if
     /// the view itself contains only a few elements.
-    pub(crate) fn storage_planes(&self, signal: SignalRef) -> (usize, Option<usize>) {
+    pub(crate) fn storage_planes(&self, signal: SignalSlot) -> (usize, Option<usize>) {
         let (extent, stride) = match signal.array_layout {
             Some(array) => (array.element_extent(), array.plane_size),
             None => {
@@ -497,7 +497,7 @@ impl<'a> StateView<'a> {
     }
 
     /// The value of a 32-bit two-state counter.
-    pub fn counter(&self, counter: SignalRef) -> u32 {
+    pub fn counter(&self, counter: SignalSlot) -> u32 {
         self.counter_at(counter.offset)
     }
 
@@ -510,7 +510,7 @@ impl<'a> StateView<'a> {
     /// Read the low bits of both planes from a contiguous narrow object.
     /// A two-state source contributes a zero mask.
     #[inline]
-    pub(crate) fn plane_words(&self, signal: SignalRef) -> Option<(u64, u64)> {
+    pub(crate) fn plane_words(&self, signal: SignalSlot) -> Option<(u64, u64)> {
         if !(1..=64).contains(&signal.width) {
             return None;
         }
@@ -529,12 +529,12 @@ impl<'a> StateView<'a> {
     /// can share a representation. Padded elements require matching slots.
     /// A partial array can retain its parent's mask stride, in which case
     /// the gap between planes belongs to other elements and cannot move.
-    pub fn transfer_image(&self, src: SignalRef, dst: SignalRef) -> Option<&'a [u8]> {
+    pub fn transfer_image(&self, src: SignalSlot, dst: SignalSlot) -> Option<&'a [u8]> {
         if src.width != dst.width || (self.four_state && src.is_4state != dst.is_4state) {
             return None;
         }
         let mask = self.four_state && src.is_4state;
-        let storage = |signal: SignalRef| {
+        let storage = |signal: SignalSlot| {
             let Some(array) = signal.array_layout else {
                 return Some((signal.width.div_ceil(8), None));
             };
@@ -559,7 +559,7 @@ impl<'a> StateView<'a> {
     }
 
     /// See [`planes`].
-    pub fn planes(&self, signal: SignalRef) -> Option<&'a [u8]> {
+    pub fn planes(&self, signal: SignalSlot) -> Option<&'a [u8]> {
         let bytes = signal.width.div_ceil(8);
         let has_mask = self.four_state && signal.is_4state;
         if let Some(array) = signal.array_layout
@@ -916,7 +916,7 @@ mod tests {
             let bytes = width.div_ceil(8);
             let mut memory = vec![0x55; 1 + bytes * 2];
             memory[1 + bytes..].fill(0xaa);
-            let signal = SignalRef {
+            let signal = SignalSlot {
                 offset: 1,
                 width,
                 is_4state: true,
@@ -931,7 +931,7 @@ mod tests {
             let mask = 0xaaaa_aaaa_aaaa_aaaa & bits;
             assert_eq!(state.plane_words(signal), Some((data, mask)));
             assert_eq!(
-                state.plane_words(SignalRef {
+                state.plane_words(SignalSlot {
                     is_4state: false,
                     ..signal
                 }),
@@ -949,7 +949,7 @@ mod tests {
             memory: &memory,
             four_state: true,
         };
-        let packed = SignalRef {
+        let packed = SignalSlot {
             offset: 1,
             width: 24,
             is_4state: true,
@@ -961,14 +961,14 @@ mod tests {
             element_stride: 1,
             plane_size: 3,
         };
-        let bytes = SignalRef {
+        let bytes = SignalSlot {
             offset: 8,
             array_layout: Some(array),
             ..packed
         };
         assert_eq!(source.transfer_image(packed, bytes), Some(&memory[1..7]));
         assert_eq!(source.transfer_image(bytes, packed), Some(&memory[8..14]));
-        let padded = SignalRef {
+        let padded = SignalSlot {
             array_layout: Some(crate::SignalArrayLayout {
                 element_width: 3,
                 element_count: 8,
@@ -980,7 +980,7 @@ mod tests {
         assert_eq!(
             source.transfer_image(
                 padded,
-                SignalRef {
+                SignalSlot {
                     offset: 0,
                     ..padded
                 }
@@ -989,7 +989,7 @@ mod tests {
         );
         assert!(source.transfer_image(padded, bytes).is_none());
         assert!(source.transfer_image(bytes, padded).is_none());
-        let partial = SignalRef {
+        let partial = SignalSlot {
             array_layout: Some(crate::SignalArrayLayout {
                 plane_size: 12,
                 ..array
@@ -1001,7 +1001,7 @@ mod tests {
             source
                 .transfer_image(
                     bytes,
-                    SignalRef {
+                    SignalSlot {
                         is_4state: false,
                         ..bytes
                     }
@@ -1012,7 +1012,7 @@ mod tests {
 
     #[test]
     fn strided_subarray_scan_uses_the_original_mask_stride() {
-        let signal = SignalRef {
+        let signal = SignalSlot {
             offset: 16,
             width: 15,
             is_4state: true,
@@ -1101,7 +1101,7 @@ mod tests {
 
     #[test]
     fn nba_updates_merge_their_range() {
-        let target = SignalRef {
+        let target = SignalSlot {
             offset: 0,
             width: 8,
             is_4state: true,

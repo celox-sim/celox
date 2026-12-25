@@ -7,7 +7,7 @@ pub(super) struct ProcessWait<Event> {
     pub(super) remaining: u64,
     pub(super) period: u64,
     pub(super) resume_at: Option<u64>,
-    pub(super) reset: Option<(SignalRef, Option<Event>, u8)>,
+    pub(super) reset: Option<(SignalSlot, Option<Event>, u8)>,
 }
 
 pub(super) struct ProcessClock<Event> {
@@ -275,7 +275,7 @@ fn exec_processes<B: SimBackend>(
             let Some(executable) = process else { continue };
             for (&signal, (value, mask)) in testbench.private_signals().iter().zip(locals.iter()) {
                 write_testbench_signal(sim, signal, |sim| {
-                    sim.set_four_state(signal, value.clone(), mask.clone());
+                    sim.set_four_state_slot(signal, value.clone(), mask.clone());
                 });
             }
             let result =
@@ -948,7 +948,7 @@ pub(super) fn exec_one_detailed<B: SimBackend>(
                     if window.width == 0 {
                         (invalid.clone(), invalid)
                     } else {
-                        let (bits, mask) = sim.get_four_state(target.signal);
+                        let (bits, mask) = sim.get_four_state_slot(target.signal);
                         (
                             ((((bits >> window.offset) & &in_bounds) << window.skip) | &invalid),
                             ((((mask >> window.offset) & in_bounds) << window.skip) | invalid),

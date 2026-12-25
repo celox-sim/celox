@@ -52,8 +52,16 @@ assign out = bus[0].data + bus[1].data;
     );
 
     // For a [2] array of logic<8>, total signal width = 16
-    assert_eq!(bus_data.signal.width, 16, "bus.data total signal width");
-    assert_eq!(bus_valid.signal.width, 2, "bus.valid total signal width");
+    assert_eq!(
+        sim.signal_layout(bus_data.signal).width,
+        16,
+        "bus.data total signal width"
+    );
+    assert_eq!(
+        sim.signal_layout(bus_valid.signal).width,
+        2,
+        "bus.valid total signal width"
+    );
 
     }
 

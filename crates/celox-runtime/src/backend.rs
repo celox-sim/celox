@@ -3,7 +3,7 @@ use std::{any::Any, sync::Arc};
 use num_bigint::BigUint;
 
 pub use crate::SimulatorErrorCode;
-use crate::{AbsoluteAddr, MemoryLayout, RuntimeEventBuffer, SignalRef};
+use crate::{AbsoluteAddr, MemoryLayout, RuntimeEventBuffer, SignalSlot};
 
 /// Executable storage retained by a detached native process invocation.
 pub trait NativeProcessCode: Send + Sync {
@@ -248,7 +248,7 @@ pub trait SimBackend {
     /// Return None for unknown effects, including calls and host requests.
     /// The runtime asks once when indexing a static set of waits.
     #[doc(hidden)]
-    fn process_active_writes(&self, _index: usize) -> Option<Vec<SignalRef>> {
+    fn process_active_writes(&self, _index: usize) -> Option<Vec<SignalSlot>> {
         None
     }
 
@@ -281,7 +281,7 @@ pub trait SimBackend {
     fn complete_process(&mut self, _elapsed: Option<std::time::Duration>) {}
 
     // ── signal access ───────────────────────────────────────────
-    fn resolve_signal(&self, addr: &AbsoluteAddr) -> SignalRef;
+    fn resolve_signal(&self, addr: &AbsoluteAddr) -> SignalSlot;
     fn resolve_event(&self, addr: &AbsoluteAddr) -> Self::Event;
     fn resolve_event_opt(&self, addr: &AbsoluteAddr) -> Option<Self::Event>;
     fn resolve_eval_only_event(&self, addr: &AbsoluteAddr) -> Option<Self::Event>;
@@ -290,33 +290,49 @@ pub trait SimBackend {
     // ── get / set ───────────────────────────────────────────────
     /// Live enable mask and value of an object whose queued writes are
     /// subject to procedural force at publication (IEEE 1800-2023 10.6.2).
-    fn nba_force(&self, _target: SignalRef) -> Option<(SignalRef, SignalRef)> {
+    fn nba_force(&self, _target: SignalSlot) -> Option<(SignalSlot, SignalSlot)> {
         None
     }
-    fn set<T: Copy>(&mut self, signal: SignalRef, val: T);
+    fn set<T: Copy>(&mut self, signal: SignalSlot, val: T);
     /// Write a slot of the compiled scheduler, which no waveform traces and
     /// no settle partition reads, so the write marks neither.
-    fn set_scheduler_slot<T: Copy>(&mut self, signal: SignalRef, val: T) {
+    fn set_scheduler_slot<T: Copy>(&mut self, signal: SignalSlot, val: T) {
         self.set(signal, val);
     }
-    fn set_wide(&mut self, signal: SignalRef, val: BigUint);
-    fn set_four_state(&mut self, signal: SignalRef, val: BigUint, mask: BigUint);
+    fn set_wide(&mut self, signal: SignalSlot, val: BigUint);
+    fn set_four_state(&mut self, signal: SignalSlot, val: BigUint, mask: BigUint);
 
     /// Store the two planes of a value already sized to a scalar of at most 64 bits.
     #[doc(hidden)]
-    fn set_four_state_word(&mut self, signal: SignalRef, value: u64, mask: u64) {
+    fn set_four_state_word(&mut self, signal: SignalSlot, value: u64, mask: u64) {
         self.set_four_state(signal, value.into(), mask.into());
     }
 
-    fn get(&self, signal: SignalRef) -> BigUint;
-    fn get_as<T: Default + Copy>(&self, signal: SignalRef) -> T;
+    fn get(&self, signal: SignalSlot) -> BigUint;
+    fn get_as<T: Default + Copy>(&self, signal: SignalSlot) -> T;
     /// Read a slot of the compiled scheduler ([`Self::set_scheduler_slot`]).
-    fn get_scheduler_slot<T: Default + Copy>(&self, signal: SignalRef) -> T {
+    fn get_scheduler_slot<T: Default + Copy>(&self, signal: SignalSlot) -> T {
         self.get_as(signal)
     }
-    fn get_four_state(&self, signal: SignalRef) -> (BigUint, BigUint);
+    fn get_four_state(&self, signal: SignalSlot) -> (BigUint, BigUint);
 
     // ── memory / layout ─────────────────────────────────────────
+    /// Monotonically incremented whenever this backend switches its active
+    /// [`MemoryLayout`] (for example on tiered promotion or deoptimization).
+    fn layout_epoch(&self) -> u64 {
+        0
+    }
+
+    /// Whether `addr` is currently stored as a speculative single-plane
+    /// two-state object inside a four-state simulation.
+    fn is_speculative_two_state(&self, _addr: &AbsoluteAddr) -> bool {
+        false
+    }
+
+    /// Deoptimize out of speculative two-state mode before an external write
+    /// installs non-zero unknown (X/Z) bits into `addr`.
+    fn deopt_on_external_x(&mut self, _addr: &AbsoluteAddr) {}
+
     fn memory_as_ptr(&self) -> (*const u8, usize);
     /// Exposing a retained writable view must permanently disable sparse VCD
     /// tracking in backend-owned state outside the returned memory range.
@@ -494,7 +510,7 @@ pub trait SimBackend {
     }
 
     /// Called by host setters, which share the generated-store notification ABI.
-    fn mark_vcd_signal(&mut self, signal: SignalRef) {
+    fn mark_vcd_signal(&mut self, signal: SignalSlot) {
         let len = signal.array_layout.map_or_else(
             || celox_state_layout::get_byte_size(signal.width),
             |array| array.element_count * array.element_stride,

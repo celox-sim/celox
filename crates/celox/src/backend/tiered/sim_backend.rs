@@ -324,7 +324,7 @@ impl SimBackend for TieredBackend {
             if interp.event_probe_has_explicit_access(kernel, resume))
     }
 
-    fn process_active_writes(&self, index: usize) -> Option<Vec<SignalRef>> {
+    fn process_active_writes(&self, index: usize) -> Option<Vec<SignalSlot>> {
         match &self.phase {
             Phase::Interpreting(Some(interp)) => interp.process_active_writes(index),
             _ => None,
@@ -357,7 +357,7 @@ impl SimBackend for TieredBackend {
         }
     }
 
-    fn resolve_signal(&self, addr: &AbsoluteAddr) -> SignalRef {
+    fn resolve_signal(&self, addr: &AbsoluteAddr) -> SignalSlot {
         match &self.phase {
             Phase::Interpreting(Some(interp)) => interp.resolve_signal(addr),
             #[cfg(feature = "cranelift")]
@@ -497,7 +497,7 @@ impl SimBackend for TieredBackend {
         }
     }
 
-    fn nba_force(&self, target: SignalRef) -> Option<(SignalRef, SignalRef)> {
+    fn nba_force(&self, target: SignalSlot) -> Option<(SignalSlot, SignalSlot)> {
         if let Phase::Interpreting(Some(interp)) = &self.phase {
             interp.nba_force(target)
         } else {
@@ -505,7 +505,7 @@ impl SimBackend for TieredBackend {
         }
     }
 
-    fn set<T: Copy>(&mut self, signal: SignalRef, value: T) {
+    fn set<T: Copy>(&mut self, signal: SignalSlot, value: T) {
         match &mut self.phase {
             Phase::Interpreting(Some(interp)) => interp.set(signal, value),
             #[cfg(feature = "cranelift")]
@@ -520,7 +520,7 @@ impl SimBackend for TieredBackend {
         }
     }
 
-    fn set_scheduler_slot<T: Copy>(&mut self, signal: SignalRef, value: T) {
+    fn set_scheduler_slot<T: Copy>(&mut self, signal: SignalSlot, value: T) {
         match &mut self.phase {
             Phase::Interpreting(Some(interp)) => interp.set_scheduler_slot(signal, value),
             #[cfg(feature = "cranelift")]
@@ -537,7 +537,7 @@ impl SimBackend for TieredBackend {
         }
     }
 
-    fn set_wide(&mut self, signal: SignalRef, value: BigUint) {
+    fn set_wide(&mut self, signal: SignalSlot, value: BigUint) {
         match &mut self.phase {
             Phase::Interpreting(Some(interp)) => interp.set_wide(signal, value),
             #[cfg(feature = "cranelift")]
@@ -552,7 +552,7 @@ impl SimBackend for TieredBackend {
         }
     }
 
-    fn set_four_state_word(&mut self, signal: SignalRef, value: u64, mask: u64) {
+    fn set_four_state_word(&mut self, signal: SignalSlot, value: u64, mask: u64) {
         if let Phase::Interpreting(Some(interp)) = &mut self.phase {
             interp.set_four_state_word(signal, value, mask);
         } else {
@@ -560,7 +560,7 @@ impl SimBackend for TieredBackend {
         }
     }
 
-    fn set_four_state(&mut self, signal: SignalRef, value: BigUint, mask: BigUint) {
+    fn set_four_state(&mut self, signal: SignalSlot, value: BigUint, mask: BigUint) {
         match &mut self.phase {
             Phase::Interpreting(Some(interp)) => interp.set_four_state(signal, value, mask),
             #[cfg(feature = "cranelift")]
@@ -577,7 +577,7 @@ impl SimBackend for TieredBackend {
         }
     }
 
-    fn get(&self, signal: SignalRef) -> BigUint {
+    fn get(&self, signal: SignalSlot) -> BigUint {
         match &self.phase {
             Phase::Interpreting(Some(interp)) => interp.get(signal),
             #[cfg(feature = "cranelift")]
@@ -592,7 +592,7 @@ impl SimBackend for TieredBackend {
         }
     }
 
-    fn get_as<T: Default + Copy>(&self, signal: SignalRef) -> T {
+    fn get_as<T: Default + Copy>(&self, signal: SignalSlot) -> T {
         match &self.phase {
             Phase::Interpreting(Some(interp)) => interp.get_as(signal),
             #[cfg(feature = "cranelift")]
@@ -607,7 +607,7 @@ impl SimBackend for TieredBackend {
         }
     }
 
-    fn get_scheduler_slot<T: Default + Copy>(&self, signal: SignalRef) -> T {
+    fn get_scheduler_slot<T: Default + Copy>(&self, signal: SignalSlot) -> T {
         match &self.phase {
             Phase::Interpreting(Some(interp)) => interp.get_scheduler_slot(signal),
             #[cfg(feature = "cranelift")]
@@ -622,7 +622,7 @@ impl SimBackend for TieredBackend {
         }
     }
 
-    fn get_four_state(&self, signal: SignalRef) -> (BigUint, BigUint) {
+    fn get_four_state(&self, signal: SignalSlot) -> (BigUint, BigUint) {
         match &self.phase {
             Phase::Interpreting(Some(interp)) => interp.get_four_state(signal),
             #[cfg(feature = "cranelift")]

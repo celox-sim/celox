@@ -41,7 +41,7 @@ fn differential_ignores_storage_padding_but_checks_each_value_and_mask_plane() {
         let mut primary = make();
         let reference = make();
         for name in ["scalar", "words"] {
-            let signal = primary.signal(name);
+            let signal = primary.signal_layout(primary.signal(name));
             let (elements, stride, plane_size) = signal.array_layout.map_or((1, 2, 2), |array| {
                 (array.element_count, array.element_stride, array.plane_size)
             });

@@ -35,7 +35,7 @@ use celox_design::{
 };
 
 use crate::{
-    AbsoluteAddr, SignalRef, SimulatorErrorCode,
+    AbsoluteAddr, SignalSlot, SimulatorErrorCode,
     backend::{EventHandle, SimBackend},
     simulation::{HostBoundary, UnitExecutor, edge_level},
     timing::Halt,
@@ -80,7 +80,7 @@ impl<E: Copy> EventDomain<E> {
 #[derive(Clone, Copy, Debug)]
 pub struct DerivedDomain<E> {
     /// The derived clock or reset whose level is sensed.
-    pub signal: SignalRef,
+    pub signal: SignalSlot,
     pub kind: Option<DomainKind>,
     pub domain: EventDomain<E>,
 }
@@ -90,7 +90,7 @@ pub struct DerivedDomain<E> {
 enum GateInstr {
     Source,
     Load {
-        signal: SignalRef,
+        signal: SignalSlot,
         lsb: u32,
         mask: u64,
     },
@@ -283,7 +283,7 @@ pub struct DerivedTickPlan<E> {
     /// Domains clocked from state the ticked domains write.
     domains: Box<[DerivedDomain<E>]>,
     /// Ticked signals that gate [`Self::gated`], with their active level.
-    levers: Box<[(SignalRef, u8)]>,
+    levers: Box<[(SignalSlot, u8)]>,
     /// Every gate has a program over two-state values, so gates are judged
     /// without settling the design.
     fast: bool,
@@ -455,7 +455,7 @@ impl<E: EventHandle> DerivedTickPlan<E> {
         };
         let mut gated: Vec<GatedDomain<E>> = Vec::new();
         let mut domains: Vec<DerivedDomain<E>> = Vec::new();
-        let mut levers: Vec<(SignalRef, u8)> = Vec::new();
+        let mut levers: Vec<(SignalSlot, u8)> = Vec::new();
         let mut fast = true;
         let mut four_state = false;
         for plan in plans {
@@ -520,7 +520,7 @@ impl<E: EventHandle> DerivedTickPlan<E> {
         X: TickExecutor,
         X::Backend: SimBackend<Event = E>,
     {
-        let pulse = |&(_, active): &(SignalRef, u8)| (active ^ 1, active);
+        let pulse = |&(_, active): &(SignalSlot, u8)| (active ^ 1, active);
         fn run(transitions: &[(u8, u8)]) -> EdgeRun<'_> {
             EdgeRun {
                 transitions,
@@ -546,7 +546,7 @@ impl<E: EventHandle> DerivedTickPlan<E> {
 
     /// Ticked signals that gate derived clocks, in the order
     /// [`EdgeRun::transitions`] lists their levels.
-    pub fn lever_signals(&self) -> impl Iterator<Item = SignalRef> + '_ {
+    pub fn lever_signals(&self) -> impl Iterator<Item = SignalSlot> + '_ {
         self.levers.iter().map(|&(signal, _)| signal)
     }
 

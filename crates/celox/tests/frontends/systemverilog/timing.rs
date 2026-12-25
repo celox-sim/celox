@@ -1585,12 +1585,14 @@ fn raw_edges_after_rejected_host_pulses_wake_iff_waits() {
         io.set(clk, 0u8);
     })
     .unwrap();
+    let clk_offset = sim.signal_layout(clk).offset;
+    let en_offset = sim.signal_layout(en).offset;
     let (memory, size) = sim.memory_as_mut_ptr();
-    assert!(clk.offset < size && en.offset < size);
+    assert!(clk_offset < size && en_offset < size);
     // Safety: clk and en are live one-bit inputs within the allocation.
     unsafe {
-        memory.add(en.offset).write(1);
-        memory.add(clk.offset).write(1);
+        memory.add(en_offset).write(1);
+        memory.add(clk_offset).write(1);
     }
     sim.note_raw_writes();
     sim.run_until(2).unwrap();
@@ -1645,11 +1647,11 @@ fn apply_host_ops(sim: &mut celox::Simulation, ops: &[HostOp], counts: &mut Vec<
                 sim.modify(|io| io.set(signal, value)).unwrap();
             }
             HostOp::Raw(name, value) => {
-                let signal = sim.signal(name);
+                let offset = sim.signal_layout(sim.signal(name)).offset;
                 let (memory, size) = sim.memory_as_mut_ptr();
-                assert!(signal.offset < size);
+                assert!(offset < size);
                 // Safety: a live one-bit input within the allocation.
-                unsafe { memory.add(signal.offset).write(value) };
+                unsafe { memory.add(offset).write(value) };
             }
             HostOp::NoteRaw => sim.note_raw_writes(),
         }

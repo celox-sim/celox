@@ -5,7 +5,7 @@ use celox_runtime::{Halt, SimulatorErrorCode};
 impl<B: SimBackend> Simulator<B> {
     pub(crate) fn run_fread_request(
         &mut self,
-        site: &HostRequestSite<SignalRef>,
+        site: &HostRequestSite<SignalSlot>,
     ) -> Result<(), Halt> {
         let args: Vec<_> = site
             .args
@@ -39,7 +39,7 @@ impl<B: SimBackend> Simulator<B> {
 /// change, and they become known. Without unknowns (`four_state` false) the
 /// target's unknown bits read as zero.
 pub(crate) fn fread(
-    site: &HostRequestSite<SignalRef>,
+    site: &HostRequestSite<SignalSlot>,
     args: &[(BigUint, BigUint)],
     before: (BigUint, BigUint),
     files: &mut celox_runtime::file_io::FileIo,

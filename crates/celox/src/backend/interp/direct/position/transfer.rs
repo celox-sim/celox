@@ -25,7 +25,7 @@ struct Series {
 }
 
 impl Series {
-    fn stream(self, signal: SignalRef, pos: &Expr, memory: usize) -> Option<Stream> {
+    fn stream(self, signal: SignalSlot, pos: &Expr, memory: usize) -> Option<Stream> {
         if pos.width != 32 || signal.width > i32::MAX as usize || !signal.width.is_multiple_of(8) {
             return None;
         }
@@ -95,8 +95,8 @@ enum Transfer {
 }
 
 struct Lane {
-    target: SignalRef,
-    source: SignalRef,
+    target: SignalSlot,
+    source: SignalSlot,
     to: Stream,
     from: Stream,
     convert: Transfer,
@@ -115,8 +115,8 @@ fn byte(data: &Expr) -> Option<(usize, &Expr, usize)> {
     Some((index, pos, base.width))
 }
 
-fn overlaps(a: SignalRef, b: SignalRef) -> bool {
-    let end = |s: SignalRef| {
+fn overlaps(a: SignalSlot, b: SignalSlot) -> bool {
+    let end = |s: SignalSlot| {
         s.offset.saturating_add(
             s.array_layout
                 .map_or_else(|| get_byte_size(s.width), |l| l.plane_size)

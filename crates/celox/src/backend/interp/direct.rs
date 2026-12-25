@@ -331,11 +331,11 @@ enum Batch {
 
 struct Nba {
     site: usize,
-    value: SignalRef,
-    pending: Option<SignalRef>,
-    position: Option<celox_design::NbaPosition<SignalRef>>,
-    delay: Option<SignalRef>,
-    string_index: Option<SignalRef>,
+    value: SignalSlot,
+    pending: Option<SignalSlot>,
+    position: Option<celox_design::NbaPosition<SignalSlot>>,
+    delay: Option<SignalSlot>,
+    string_index: Option<SignalSlot>,
 }
 
 // Direct combinational procedures emit their own queue flush before
@@ -452,17 +452,17 @@ struct Kernel {
     // before the background compiler resolves the stream address.
     #[cfg(hotspot_jit)]
     random_slot: Option<AbsoluteAddr>,
-    signed_random: Option<SignalRef>,
-    random: Option<(SignalRef, u32)>,
-    resume: SignalRef,
-    delay: SignalRef,
-    status: SignalRef,
+    signed_random: Option<SignalSlot>,
+    random: Option<(SignalSlot, u32)>,
+    resume: SignalSlot,
+    delay: SignalSlot,
+    status: SignalSlot,
     nonblocking: HashMap<usize, Nba>,
     continuations: Vec<usize>,
     /// Callable resume labels 1..=waits are reserved for clock and reset waits.
     waits: usize,
     loop_entries: Vec<usize>,
-    loop_count: Option<SignalRef>,
+    loop_count: Option<SignalSlot>,
 }
 
 impl Kernel {
@@ -567,16 +567,16 @@ impl Kernel {
 }
 
 pub(super) struct Program {
-    pub(super) nba_forces: HashMap<SignalRef, (SignalRef, SignalRef)>,
+    pub(super) nba_forces: HashMap<SignalSlot, (SignalSlot, SignalSlot)>,
     functions: Arc<HashMap<usize, celox_frontend_core::direct::Function>>,
     #[cfg(hotspot_jit)]
     jit: Option<jit::Source>,
     #[cfg(all(hotspot_jit, target_arch = "x86_64"))]
     transitions: Option<Box<jit::Transitions>>,
-    signals: Arc<Vec<SignalRef>>,
+    signals: Arc<Vec<SignalSlot>>,
     observer: Arc<Observer>,
     startup: Vec<Vec<Action>>,
-    initial_waits: Option<Box<observer::InitialWaits<SignalRef>>>,
+    initial_waits: Option<Box<observer::InitialWaits<SignalSlot>>>,
     comb: Arc<Vec<Stmt>>,
     pub(super) cache: comb_cache::Cache,
     #[cfg(hotspot_jit)]
@@ -585,9 +585,9 @@ pub(super) struct Program {
     feedback: Vec<celox_frontend_core::direct::Feedback>,
     pub(super) domains: Vec<Domain>,
     kernels: Arc<Vec<Kernel>>,
-    expressions: Arc<Vec<(SignalRef, Expr)>>,
+    expressions: Arc<Vec<(SignalSlot, Expr)>>,
     sites: Vec<(RuntimeEventKind, bool, bool)>,
-    time: Option<SignalRef>,
+    time: Option<SignalSlot>,
 }
 
 /// Projection from physical process indices after direct optimization to
@@ -1809,20 +1809,20 @@ struct Eval<'a> {
     references: Vec<(usize, Reference)>,
     functions: &'a HashMap<usize, celox_frontend_core::direct::Function>,
     backend: &'a mut InterpBackend,
-    signals: &'a [SignalRef],
+    signals: &'a [SignalSlot],
     observer: &'a Observer,
-    time: Option<SignalRef>,
+    time: Option<SignalSlot>,
     // A clocked function observes its own stores, including while resolving
     // copy-out destinations. Other processes still sample the old image.
     working: Option<HashMap<usize, SIRValue>>,
-    random: Option<(SignalRef, u32)>,
-    signed_random: Option<SignalRef>,
+    random: Option<(SignalSlot, u32)>,
+    signed_random: Option<SignalSlot>,
 }
 
 // Locate one narrow field without gathering a whole bus or memory.
 // A strided element keeps the mask-plane distance of its parent array.
 #[inline(always)]
-fn locate_lane(signal: SignalRef, bit: usize, width: usize) -> Option<(SignalRef, usize, usize)> {
+fn locate_lane(signal: SignalSlot, bit: usize, width: usize) -> Option<(SignalSlot, usize, usize)> {
     if width > 64 {
         return None;
     }
@@ -1831,10 +1831,10 @@ fn locate_lane(signal: SignalRef, bit: usize, width: usize) -> Option<(SignalRef
 
 #[inline]
 fn locate_field(
-    mut signal: SignalRef,
+    mut signal: SignalSlot,
     bit: usize,
     width: usize,
-) -> Option<(SignalRef, usize, usize)> {
+) -> Option<(SignalSlot, usize, usize)> {
     if width == 0 {
         return None;
     }
@@ -1858,7 +1858,7 @@ fn locate_field(
 #[inline(always)]
 pub(super) fn read_lane(
     backend: &InterpBackend,
-    signal: SignalRef,
+    signal: SignalSlot,
     bit: usize,
     width: usize,
 ) -> Option<(u64, u64)> {
@@ -1992,7 +1992,7 @@ impl Eval<'_> {
             .after(self.backend, i, self.signals[i], before);
     }
 
-    fn store_signal(&mut self, signal: SignalRef, value: SIRValue) {
+    fn store_signal(&mut self, signal: SignalSlot, value: SIRValue) {
         #[cfg(target_endian = "little")]
         if signal.width <= 64
             && value.mask.is_zero()
@@ -2203,7 +2203,7 @@ impl Eval<'_> {
 
     // Restrict gathering and scattering to the elements touched by a select.
     // Keep the plane distance of the original RAM, even for a one-word view.
-    fn subword(&self, i: usize, bit: usize, width: usize) -> Option<(SignalRef, usize)> {
+    fn subword(&self, i: usize, bit: usize, width: usize) -> Option<(SignalSlot, usize)> {
         let signal = self.signals[i];
         let mut layout = signal.array_layout?;
         let end = bit.checked_add(width)?;
@@ -2224,7 +2224,7 @@ impl Eval<'_> {
             && last == first + 1
         {
             return Some((
-                SignalRef {
+                SignalSlot {
                     offset: offset + within / 8,
                     width,
                     is_4state: false,
@@ -2235,7 +2235,7 @@ impl Eval<'_> {
         }
         layout.element_count = last - first;
         Some((
-            SignalRef {
+            SignalSlot {
                 offset,
                 width: layout.element_count * layout.element_width,
                 array_layout: Some(layout),
@@ -2245,7 +2245,7 @@ impl Eval<'_> {
         ))
     }
 
-    fn field(&self, i: usize, bit: usize, width: usize) -> Option<(SignalRef, usize, usize)> {
+    fn field(&self, i: usize, bit: usize, width: usize) -> Option<(SignalSlot, usize, usize)> {
         if !self.references.is_empty() || self.working.is_some() {
             return None;
         }
@@ -3305,7 +3305,7 @@ impl Eval<'_> {
     // A wire or constant part-select can copy X/Z bits without building
     // big integer planes. Read both planes before writing either of them.
     #[cfg(target_endian = "little")]
-    fn copy_lane(&mut self, target: SignalRef, e: &Expr) -> Option<()> {
+    fn copy_lane(&mut self, target: SignalSlot, e: &Expr) -> Option<()> {
         if e.width != target.width || target.array_layout.is_some() {
             return None;
         }
@@ -3324,7 +3324,7 @@ impl Eval<'_> {
     }
 
     #[cfg(target_endian = "little")]
-    fn put_lane(&mut self, target: SignalRef, value: u64, mask: u64) {
+    fn put_lane(&mut self, target: SignalSlot, value: u64, mask: u64) {
         self.put_lane_bytes(
             target.offset,
             get_byte_size(target.width),
@@ -3833,13 +3833,13 @@ const FEEDBACK_LIMIT: u16 = 10_000;
 #[test]
 fn feedback_words_ignore_padding_but_keep_the_top_mask_bit() {
     // Deliberately unaligned start and a 17-byte distance to the mask.
-    let signal = SignalRef {
+    let signal = SignalSlot {
         offset: 3,
         width: 129,
         is_4state: true,
         array_layout: None,
     };
-    let tail = SignalRef {
+    let tail = SignalSlot {
         offset: 37,
         width: 3,
         is_4state: false,
@@ -3872,7 +3872,7 @@ fn feedback_words_ignore_padding_but_keep_the_top_mask_bit() {
 fn feedback_words<'a>(
     image: &'a [u64],
     four: bool,
-    signals: &'a [SignalRef],
+    signals: &'a [SignalSlot],
     indices: &'a [usize],
 ) -> impl Iterator<Item = (u64, u64)> + 'a {
     indices.iter().flat_map(move |&i| {
@@ -4187,7 +4187,7 @@ impl Program {
         matches!(action, Some(Action::Probe(_, expr)) if comb_cache::explicit_probe(expr))
     }
 
-    pub(super) fn active_writes(&self, index: usize) -> Option<Vec<SignalRef>> {
+    pub(super) fn active_writes(&self, index: usize) -> Option<Vec<SignalSlot>> {
         // The scheduler also needs to cover the effects of host requests
         // and local allocation before the process resumes.
         if self
@@ -4206,7 +4206,7 @@ impl Program {
     // The direct cache tracks writes of the kernel itself. A host request
     // returns control to the scheduler with the program reinstalled in
     // the backend. Its subsequent writes go through the host barriers.
-    fn kernel_writes(&self, index: usize) -> Option<Vec<SignalRef>> {
+    fn kernel_writes(&self, index: usize) -> Option<Vec<SignalSlot>> {
         let process = &self.kernels.get(index)?.process;
         if process.program.is_some() {
             return None;
@@ -4508,7 +4508,7 @@ impl Program {
 
 #[test]
 fn wide_fields_replace_both_planes_without_touching_neighboring_bits() {
-    let array = SignalRef {
+    let array = SignalSlot {
         offset: 3,
         width: 3 * 284,
         is_4state: true,

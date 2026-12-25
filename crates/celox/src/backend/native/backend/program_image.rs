@@ -42,8 +42,8 @@ pub(super) struct NativeRuntimeOptions {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(in crate::backend::native) struct NativeForceBinding {
     pub signal: celox_runtime::ReflectionSignalId,
-    pub enabled: SignalRef,
-    pub value: SignalRef,
+    pub enabled: SignalSlot,
+    pub value: SignalSlot,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -330,7 +330,7 @@ impl NativeProgramImage {
     pub fn force_slots(
         &self,
         id: celox_runtime::ReflectionSignalId,
-    ) -> Vec<(SignalRef, SignalRef)> {
+    ) -> Vec<(SignalSlot, SignalSlot)> {
         self.runtime_schema
             .force_bindings
             .iter()
@@ -340,7 +340,7 @@ impl NativeProgramImage {
     }
 
     /// Every reflected signal stored at `identity`, in storage order.
-    pub fn signal_aliases(&self, identity: super::super::NativeSignalIdentity) -> Vec<SignalRef> {
+    pub fn signal_aliases(&self, identity: super::super::NativeSignalIdentity) -> Vec<SignalSlot> {
         let mut signals = self
             .reflection
             .signals()
@@ -731,7 +731,7 @@ pub(super) fn build_force_bindings(
         return Ok(Vec::new());
     }
     let reflection = program.build_design_reflection(layout);
-    let signal_ref = |addr: &AbsoluteAddr| SignalRef {
+    let signal_ref = |addr: &AbsoluteAddr| SignalSlot {
         offset: layout.offsets[addr],
         width: layout.widths[addr],
         is_4state: layout.is_4states[addr],

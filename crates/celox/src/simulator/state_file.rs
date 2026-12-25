@@ -25,7 +25,7 @@ use super::checkpoint::CheckpointError;
 use super::host::Simulator;
 use crate::RuntimeErrorCode;
 use crate::backend::{EventHandle, SimBackend};
-use crate::ir::SignalRef;
+use crate::ir::SignalSlot;
 
 /// Why a state file could not be saved or loaded.
 #[derive(Debug, thiserror::Error)]
@@ -118,7 +118,7 @@ impl std::fmt::Display for StateMismatch {
 #[derive(Debug, Clone)]
 struct NamedObject {
     path: String,
-    signal: SignalRef,
+    signal: SignalSlot,
     role: StateRole,
     /// Whether the elements are string handles, which a file records as
     /// references to its strings section.
@@ -473,7 +473,7 @@ impl<B: SimBackend> Simulator<B> {
         self.replace_deferred_execution();
         for address in &self.program.runtime_schema.time_slots {
             self.backend.set(
-                SignalRef {
+                SignalSlot {
                     offset: self.backend.layout().offsets[address],
                     width: celox_design::TIME_SLOT_WIDTH,
                     is_4state: false,
@@ -571,7 +571,7 @@ impl<B: SimBackend> Simulator<B> {
     }
 
     /// The status slot of each process, by which a state file names it.
-    fn process_statuses(&self) -> Vec<SignalRef> {
+    fn process_statuses(&self) -> Vec<SignalSlot> {
         self.program
             .runtime_schema
             .processes
@@ -581,7 +581,7 @@ impl<B: SimBackend> Simulator<B> {
     }
 
     /// The signal of each counted signal, in counter order.
-    fn counted_signals(&self) -> Vec<SignalRef> {
+    fn counted_signals(&self) -> Vec<SignalSlot> {
         self.program
             .runtime_schema
             .watches
@@ -596,7 +596,7 @@ impl<B: SimBackend> Simulator<B> {
         objects: &HashMap<usize, &NamedObject>,
         strings: &mut Vec<Vec<u8>>,
     ) -> Result<ProcessRecord, StateError> {
-        let path = |signal: SignalRef| {
+        let path = |signal: SignalSlot| {
             objects
                 .get(&signal.offset)
                 .map(|o| o.path.clone())
@@ -819,7 +819,7 @@ impl<B: SimBackend> Simulator<B> {
     pub(crate) fn resolve_host_writes(
         &self,
         writes: &[(String, Vec<u8>, Vec<u8>)],
-    ) -> Result<Vec<(SignalRef, celox_runtime::timing::Value)>, StateError> {
+    ) -> Result<Vec<(SignalSlot, celox_runtime::timing::Value)>, StateError> {
         let schema = self.state_schema();
         let mut unknown = Vec::new();
         let resolved = writes
@@ -850,7 +850,7 @@ impl<B: SimBackend> Simulator<B> {
     fn resolve_processes(
         &self,
         record: &ProcessRecord,
-        signals: &HashMap<String, SignalRef>,
+        signals: &HashMap<String, SignalSlot>,
         file: &celox_runtime::StateFile,
     ) -> Result<(Vec<(usize, u64)>, ProcessState), Vec<String>> {
         let statuses = self.process_statuses();
@@ -1278,7 +1278,7 @@ impl<B: SimBackend> Simulator<B> {
             .iter()
             .map(|&event| (self.program.get_path(&event.addr()), event))
             .collect();
-        let signals: HashMap<String, SignalRef> = self
+        let signals: HashMap<String, SignalSlot> = self
             .state_schema()
             .objects
             .iter()

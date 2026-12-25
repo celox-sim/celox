@@ -461,7 +461,7 @@ fn build_with_scheduler(
                     slots: 0,
                     apply: |sim, slots| {
                         tracing::debug!(target: "celox::interpreter", slots, "native scheduler requested");
-                        sim.native_run_budget(slots, &mut [])
+                        sim.native_run_budget(slots)
                             .map_err(|error| error.to_string())?;
                         if let Some((at, _, _)) = sim.native_run_timing()
                             && at == slots

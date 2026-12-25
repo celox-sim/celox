@@ -230,8 +230,8 @@ fn benchmark_linear_sec_isolation(c: &mut Criterion) {
     });
 
     // -- 2. Raw pointer I/O + eval_comb (Verilator-equivalent) --
-    let i_offset = i_word.offset;
-    let o_offset = o_word.offset;
+    let i_offset = sim.signal_layout(i_word).offset;
+    let o_offset = sim.signal_layout(o_word).offset;
 
     c.bench_function("isolation_raw_io_eval_linear_sec_p6", |b| {
         let mut input: u64 = 0;
