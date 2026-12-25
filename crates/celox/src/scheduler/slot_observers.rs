@@ -32,6 +32,7 @@ impl Plan<'_> {
         });
         g.settle_then("slot observer: before notifying", notify);
         g.b.switch_to_block(notify);
+        g.sync_event_copies();
         let before: Vec<_> = if first {
             self.events.iter().map(|event| g.level(event)).collect()
         } else {

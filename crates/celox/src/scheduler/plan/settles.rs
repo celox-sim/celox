@@ -98,14 +98,56 @@ impl<'a> PlanBuilder<'a, '_> {
         // and a cone settle runs only after precise writes of its sources.
         // Opaque readers only keep settles from waiting for their readers
         // (`deferred_settles`).
+        let ignored_copy_stores = &self.found.ignored_copy_stores;
         let settle_reads: Option<HashSet<AbsoluteAddr>> = skippable.then(|| {
-            sir.updates
-                .observe
-                .iter()
-                .flat_map(instructions)
-                .flat_map(read_storage)
-                .map(|source| storage(source.absolute_addr()))
-                .collect()
+            if ignored_copy_stores.is_empty() {
+                return sir
+                    .updates
+                    .observe
+                    .iter()
+                    .flat_map(instructions)
+                    .flat_map(read_storage)
+                    .map(|source| storage(source.absolute_addr()))
+                    .collect();
+            }
+            let mut reads = HashSet::default();
+            for (u_idx, unit) in sir.updates.observe.iter().enumerate() {
+                let mut copy_used_regs: HashSet<RegisterId> = HashSet::default();
+                let mut other_used_regs: HashSet<RegisterId> = HashSet::default();
+                for block in unit.blocks.values() {
+                    for (inst_idx, inst) in block.instructions.iter().enumerate() {
+                        let target_set =
+                            if ignored_copy_stores.contains(&(u_idx, block.id, inst_idx)) {
+                                &mut copy_used_regs
+                            } else {
+                                &mut other_used_regs
+                            };
+                        inst.for_each_use(|reg| {
+                            target_set.insert(reg);
+                        });
+                    }
+                    block.terminator.for_each_use(|reg| {
+                        other_used_regs.insert(reg);
+                    });
+                }
+                for block in unit.blocks.values() {
+                    for (inst_idx, inst) in block.instructions.iter().enumerate() {
+                        if ignored_copy_stores.contains(&(u_idx, block.id, inst_idx)) {
+                            continue;
+                        }
+                        if let SIRInstruction::Load(dst, ..) = inst
+                            && copy_used_regs.contains(dst)
+                            && !other_used_regs.contains(dst)
+                        {
+                            continue;
+                        }
+                        reads.extend(
+                            read_storage(inst).map(|source| storage(source.absolute_addr())),
+                        );
+                    }
+                }
+            }
+            reads
         });
         self.found.finish_sites = finish_sites;
         self.found.effects = effects;
@@ -264,9 +306,9 @@ impl<'a> PlanBuilder<'a, '_> {
                     }
                     let entry = celox_sir::UpdateEntry::FromInputs;
                     let aliased = sir.updates.groups(entry).any(|(key, _)| {
-                        *key != event.signal && topology.canonical(*key) == event.signal
+                        *key != event.canonical && topology.canonical(*key) == event.canonical
                     });
-                    match sir.updates.at(&event.signal, entry) {
+                    match sir.updates.at(&event.canonical, entry) {
                         Some(units) if !aliased => DomainSettle::Fused(units.clone()),
                         _ => DomainSettle::Settled,
                     }
@@ -517,7 +559,7 @@ impl<'a> PlanBuilder<'a, '_> {
             if !precise || inputs.is_empty() {
                 continue;
             }
-            writers.insert(event.signal, index);
+            writers.insert(event.canonical, index);
             register_inputs.extend(inputs.iter().copied());
             let affected = forward.affected_storage(inputs);
             for (writes, activation) in outputs.iter().zip(&mut activations) {
@@ -672,8 +714,8 @@ impl<'a> PlanBuilder<'a, '_> {
             };
             tracing::debug!(target: "celox::scheduler", groups=groups.len(), units=sizes.len(),
                         full=sizes.iter().sum::<usize>(),
-                        events=?events.iter().enumerate().filter(|(_, event)| writers.contains_key(&event.signal))
-                            .map(|(i,event)| (program.get_path(&event.signal),active(i))).collect::<Vec<_>>(),
+                        events=?events.iter().enumerate().filter(|(_, event)| writers.contains_key(&event.canonical))
+                            .map(|(i,event)| (program.get_path(&event.canonical),active(i))).collect::<Vec<_>>(),
                         "static event schedule");
         }
         Some(Incremental {

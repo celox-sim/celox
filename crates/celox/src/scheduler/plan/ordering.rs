@@ -26,6 +26,8 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
         let finish_sites = std::mem::take(&mut self.found.finish_sites);
         let settle_reads = std::mem::take(&mut self.found.settle_reads);
         let lazy = std::mem::take(&mut self.found.lazy);
+        let event_copy_syncs = std::mem::take(&mut self.found.event_copy_syncs);
+        let event_copy_level_syncs = std::mem::take(&mut self.found.event_copy_level_syncs);
         let mut counted_events = Vec::new();
         let counter_base = program.layout().widths[&slots.unknown_levels];
         for (index, counted) in model.counted.iter().enumerate() {
@@ -35,7 +37,7 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
                     .iter()
                     .filter(|(_, candidate)| *candidate == kind)
                     .filter_map(|(signal, _)| {
-                        events.iter().position(|event| event.signal == *signal)
+                        events.iter().position(|event| event.canonical == *signal)
                     })
                     .collect();
                 if domains.is_empty() {
@@ -88,6 +90,8 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
             active: active_commits.iter().copied().collect(),
             observed_active: Vec::new(),
             gating: Vec::new(),
+            event_copy_syncs,
+            event_copy_level_syncs,
             event_bits,
             activation_profile: false,
         };
@@ -97,6 +101,7 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
     /// The clocks derived from the events the slots change, transitively.
     pub(super) fn derived_clocks(&mut self, plan: &Plan) {
         let topology = self.topology;
+        let storage = home(self.shared);
         let edged = plan.edged();
         // The clocks derived from the events the slots change, transitively:
         // their levels change only through those events' domains and
@@ -105,11 +110,11 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
             .events
             .iter()
             .enumerate()
-            .map(|(index, event)| (event.signal, index))
+            .map(|(index, event)| (event.canonical, index))
             .collect();
         self.found.index_of = index_of;
         let index_of = &self.found.index_of;
-        let derived_from = derived_events(plan, topology, index_of);
+        let derived_from = derived_events(plan, topology, index_of, &self.found.redirected_copies);
         let mut derived: BTreeSet<_> = plan
             .counted
             .iter()
@@ -125,6 +130,19 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
             for next in derived_from(event) {
                 if !edged.contains(&next) && derived.insert(next) {
                     pending.push(next);
+                }
+                // Any redirected identity copy sharing storage with a derived
+                // clock derives alongside it.
+                if let Some(siblings) = self
+                    .found
+                    .event_storage
+                    .get(&storage(plan.events[next].signal))
+                {
+                    for &sibling in siblings {
+                        if !edged.contains(&sibling) && derived.insert(sibling) {
+                            pending.push(sibling);
+                        }
+                    }
                 }
             }
         }
@@ -158,7 +176,7 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
         if !plan.active.is_empty() {
             let mut active_stores: HashMap<AbsoluteAddr, Vec<usize>> = HashMap::default();
             for (index, event) in plan.events.iter().enumerate() {
-                if !model.active_commits.contains(&event.signal) {
+                if !model.active_commits.contains(&event.canonical) {
                     continue;
                 }
                 for unit in event.eval_only.iter().flat_map(|units| units.iter()) {
@@ -188,8 +206,12 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
                 .flat_map(stores)
                 .collect();
             let primary = |index: &usize| edged.contains(index) && !rtl_written.contains(index);
+            let redirected_copies = &self.found.redirected_copies;
             for (source, clocks) in &topology.combinational_derived {
                 for clock in clocks {
+                    if redirected_copies.contains(&topology.canonical(clock.clock)) {
+                        continue;
+                    }
                     let Some(gate) = &clock.gate else {
                         if clock.inputs.as_ref().is_some_and(|inputs| {
                             inputs
@@ -456,7 +478,12 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
         let scheduled_stores = &self.found.scheduled_stores;
         let stable_host_events = &self.found.stable_host_events;
         let storage = home(shared);
-        let derived_from = derived_events(plan, topology, &self.found.index_of);
+        let derived_from = derived_events(
+            plan,
+            topology,
+            &self.found.index_of,
+            &self.found.redirected_copies,
+        );
         // A clock need not have an upstream event domain: `clk & enable`
         // still clocks RTL when nothing waits on `clk` itself. Such clocks
         // (including latch-based gates) are observed after the same settles
@@ -480,7 +507,7 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
                 let mut active_writers: HashMap<AbsoluteAddr, Vec<usize>> = HashMap::default();
                 let mut opaque_active: Vec<usize> = Vec::new();
                 for (ev_index, event) in plan.events.iter().enumerate() {
-                    if !model.active_commits.contains(&event.signal) {
+                    if !model.active_commits.contains(&event.canonical) {
                         continue;
                     }
                     let Some(units) = event.eval_only.as_deref() else {
@@ -656,21 +683,23 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
         let written = written_events(&self.found.event_storage, storage);
         if !ordered_available && !unhandled_rtl_events.is_empty() {
             tracing::debug!(target: "celox::scheduler",
-                signals = ?unhandled_rtl_events.iter().map(|&event| program.get_path(&plan.events[event].signal)).collect::<Vec<_>>(),
-                edged = ?edged.iter().map(|&event| program.get_path(&plan.events[event].signal)).collect::<Vec<_>>(),
+                signals = ?unhandled_rtl_events.iter().map(|&event| program.get_path(&plan.events[event].canonical)).collect::<Vec<_>>(),
+                edged = ?edged.iter().map(|&event| program.get_path(&plan.events[event].canonical)).collect::<Vec<_>>(),
                 "compiled scheduler rejected RTL-driven events");
 
             return Err("RTL logic drives an event signal".into());
         }
+        let redirected_copies = &self.found.redirected_copies;
         let gating: Vec<(usize, Vec<usize>)> = edged
             .iter()
             .filter_map(|&source| {
-                let signal = plan.events[source].signal;
+                let canonical = plan.events[source].canonical;
                 let gated: Vec<usize> = topology
                     .combinational_derived
-                    .get(&signal)
+                    .get(&canonical)
                     .into_iter()
                     .flatten()
+                    .filter(|clock| !redirected_copies.contains(&topology.canonical(clock.clock)))
                     .filter_map(|clock| index_of.get(&topology.canonical(clock.clock)).copied())
                     .filter(|gated| derived.contains(gated))
                     .collect();
@@ -699,8 +728,8 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
                 ?eager_candidate_instructions,
                 comb_instructions = sir.updates.observe.iter().flat_map(instructions).count(),
                 eager_instructions = plan.lazy.as_ref().map(|lazy| lazy.eager.iter().flat_map(instructions).count()),
-                active_commits = ?plan.active.iter().map(|&event| program.get_path(&plan.events[event].signal)).collect::<Vec<_>>(),
-                kernels = ?plan.fallback.iter().enumerate().map(|(index, reason)| (index, schema.process_origins.get(index).map(ToString::to_string), reason, written(&sir.processes[index]).iter().map(|&event| program.get_path(&plan.events[event].signal)).collect::<Vec<_>>())).collect::<Vec<_>>(),
+                active_commits = ?plan.active.iter().map(|&event| program.get_path(&plan.events[event].canonical)).collect::<Vec<_>>(),
+                kernels = ?plan.fallback.iter().enumerate().map(|(index, reason)| (index, schema.process_origins.get(index).map(ToString::to_string), reason, written(&sir.processes[index]).iter().map(|&event| program.get_path(&plan.events[event].canonical)).collect::<Vec<_>>())).collect::<Vec<_>>(),
                 "compiled scheduler process plans");
         let tracked = plan.tracked();
         if (!plan.active.is_empty() || plan.ordered.is_some())

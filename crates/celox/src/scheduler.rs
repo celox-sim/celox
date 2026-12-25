@@ -319,6 +319,8 @@ const MIN_EVENT_BITS: usize = 64;
 const SITE_BITS: usize = 8;
 // Bytes in the private scheduler control word, after the assertion phase.
 const GATES_JUDGED_BIT: usize = 24;
+/// Redirected identity event copies were synced after a settle in this slot.
+const EVENT_COPY_SYNCED_BIT: usize = 32;
 /// A kernel may need promotion into the next Active batch.
 const DEFERRED_ACTIVE_BIT: usize = 40;
 
@@ -569,12 +571,12 @@ impl Plan<'_> {
             .collect();
         let events = tracked
             .into_iter()
-            .map(|event| self.events[event].signal)
+            .map(|event| self.events[event].canonical)
             .collect();
         let clocks = self
             .clocks
             .iter()
-            .map(|&event| self.events[event].signal)
+            .map(|&event| self.events[event].canonical)
             .collect();
         (events, clocks, kernel_events)
     }
@@ -888,7 +890,11 @@ pub(crate) fn settled_plan(program: &LaidOutProgram, wiring_clocks: bool) -> Opt
 
 /// An event the scheduler records edges of.
 struct Event<'units> {
-    /// The canonical event address, which is also its signal.
+    /// The canonical event address in `design.events` and `sir.updates`.
+    canonical: AbsoluteAddr,
+    /// The signal storage the compiled scheduler senses for edges. Equal to
+    /// `canonical`, except when a pure identity copy event (such as an
+    /// opposite-edge copy `clk@negedge = clk`) senses its source directly.
     signal: AbsoluteAddr,
     width: usize,
     /// The level of the signal after an active edge.
@@ -900,6 +906,9 @@ struct Event<'units> {
     eval_apply: Cow<'units, [Unit]>,
     /// Blocking results make the reference evaluate before NBA publication.
     active_commit: bool,
+    /// In `EventTopology::cascaded_events`, so the reference evaluates via
+    /// split `eval_only` + `apply` instead of fused `eval_apply`.
+    cascaded: bool,
     /// Wiring-only clock changes do not invalidate the datapath.
     aliases: Option<Vec<Unit>>,
     /// The units of the path of several triggered domains, which a design
@@ -1047,6 +1056,15 @@ struct Plan<'units> {
     /// combinationally from them, with those clocks: their edges are judged
     /// when the source changes.
     gating: Vec<(usize, Vec<usize>)>,
+    /// `(event_index, copy, source)` triples for pure identity event copies
+    /// redirected to sense `source` directly; synced back on exit and before
+    /// host observers.
+    event_copy_syncs: Vec<(usize, AbsoluteAddr, AbsoluteAddr)>,
+    /// `(event_index, source)` pairs among redirected identity copies whose
+    /// level baseline in `slots.levels` must also be updated when exiting via
+    /// `$finish` after the process-phase settle (matching `judge_derived_edges`
+    /// in the reference loop).
+    event_copy_level_syncs: Vec<(usize, AbsoluteAddr)>,
     /// The width of an event mask: one bit per event, at least
     /// [`MIN_EVENT_BITS`] and a whole number of words.
     event_bits: usize,
@@ -1131,6 +1149,15 @@ struct Generator<'a> {
     finish_sites: &'a HashSet<u32>,
     /// Exit blocks not yet emitted.
     exits: Vec<(celox_sir::BlockId, SchedulerExit)>,
+    /// `(copy, source, tracked_bit)` triples for redirected identity copies
+    /// synced back on exit and before host observers.
+    event_copy_syncs: Vec<(AbsoluteAddr, AbsoluteAddr, Option<usize>)>,
+    /// `(tracked_bit, source)` pairs for redirected identity copies whose
+    /// level baseline is refreshed on post-settle `$finish` exits.
+    event_copy_level_syncs: Vec<(usize, AbsoluteAddr)>,
+    /// Whether the slot loop can re-enter the process phase after a settle
+    /// within the same timestamp, requiring [`EVENT_COPY_SYNCED_BIT`].
+    event_copy_multi_pass: bool,
     /// See [`Plan::settle_reads`].
     settle_reads: Option<&'a HashSet<AbsoluteAddr>>,
     incremental: Option<&'a Incremental>,

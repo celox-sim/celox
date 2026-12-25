@@ -184,7 +184,7 @@ impl Plan<'_> {
         let domains = g.b.new_block();
         let resume_domains = self.uses_waves().then(|| g.b.new_block());
         let route_domains = resume_domains.map(|_| g.b.new_block()).unwrap_or(domains);
-        let another = if wait_observers {
+        let another = if wait_observers || !self.event_copy_syncs.is_empty() {
             g.b.new_block()
         } else {
             pick
@@ -209,7 +209,19 @@ impl Plan<'_> {
         }
         if wait_observers {
             g.b.switch_to_block(another);
-            g.settle_then("process phase: before woken waits", pick);
+            if self.event_copy_syncs.is_empty() {
+                g.settle_then("process phase: before woken waits", pick);
+            } else {
+                let synced = g.b.new_block();
+                g.settle_then("process phase: before woken waits", synced);
+                g.b.switch_to_block(synced);
+                g.mark_event_copies_synced(true);
+                g.b.seal_block(SIRTerminator::Jump(pick, Vec::new()));
+            }
+        } else if !self.event_copy_syncs.is_empty() {
+            g.b.switch_to_block(another);
+            g.mark_event_copies_synced(true);
+            g.b.seal_block(SIRTerminator::Jump(pick, Vec::new()));
         }
         (slot_end, domains, resume_domains)
     }
@@ -335,18 +347,19 @@ impl Plan<'_> {
                     false_block: (next, Vec::new()),
                 });
                 g.b.switch_to_block(unit);
-                if event.active_commit
+                if (event.active_commit || event.cascaded)
                     && event
                         .eval_apply
                         .iter()
-                        .any(|unit| emits_finish(unit, &self.finish_sites))
+                        .any(|unit| fails(unit) || emits_finish(unit, &self.finish_sites))
                     && let (Some(eval), Some(apply)) = (&event.eval_only, &event.apply)
                 {
-                    // Unobserved blocking writes may let us skip Active
-                    // waves, but `$finish` must still precede NBA publication.
+                    // The reference runs split `eval_only` + `apply` for
+                    // active-commit and cascaded domains, stopping before NBA
+                    // publication on `$finish` or failure.
                     if self.lazy.is_some() {
                         let evaluate = g.b.new_block();
-                        g.settle_then("domains: before an active-commit domain", evaluate);
+                        g.settle_then("domains: before a settled domain", evaluate);
                         g.b.switch_to_block(evaluate);
                     }
                     g.inline_event_writers(event, eval, finish_exit);
@@ -463,6 +476,7 @@ impl Plan<'_> {
             // the slot, against the levels now.
             g.b.switch_to_block(rewave);
             self.save_clock_levels(g, tracked);
+            g.clear_event_copies_synced();
             g.b.seal_block(SIRTerminator::Jump(pick, Vec::new()));
         }
     }
@@ -632,6 +646,7 @@ impl Plan<'_> {
                 }
             }
             self.save_clock_levels(g, tracked);
+            g.clear_event_copies_synced();
             let zero = g.constant(0, self.event_bits);
             g.store(slots.exit_arg, self.event_bits, zero);
             g.b.seal_block(SIRTerminator::Jump(pick, Vec::new()));
@@ -699,8 +714,12 @@ impl Plan<'_> {
                     SCHEDULER_FLAG_WIDTH,
                     phase_value,
                 );
+                if phase == 1 {
+                    g.mark_event_copies_synced(true);
+                }
                 if phase == 2 {
                     self.save_clock_levels(g, tracked);
+                    g.clear_event_copies_synced();
                     let zero = g.constant(0, self.event_bits);
                     g.store(slots.exit_arg, self.event_bits, zero);
                 }
