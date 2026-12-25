@@ -350,7 +350,14 @@ enum ScheduledWork {
 /// Choose the boundaries at which combinational work can be invoked.
 pub enum CombGrouping<A> {
     Whole,
-    EventDomains(HashMap<A, Vec<A>>),
+    EventDomains {
+        write_domains: HashMap<A, Vec<A>>,
+        /// Direct clock/time inputs that can toggle independently of FF
+        /// domains (for example, `clk` feeding `gclk = clk & en`). Splitting
+        /// paths that depend on them from pure FF-driven datapaths lets
+        /// `EventSchedule` skip the datapath on inactive clock edges.
+        clock_inputs: HashSet<A>,
+    },
     Partitioned(SettlePartitioning<A>),
 }
 
@@ -392,9 +399,12 @@ fn sort_impl<Addr: Clone + Eq + Ord + Hash + Debug + Copy + Display, E>(
         ff.as_deref().map(|lowering| lowering.summaries()),
     )
     .map_err(ClockSortError::Scheduler)?;
-    let (partitioning, write_domains) = match grouping {
+    let (partitioning, event_domains) = match grouping {
         CombGrouping::Whole => (None, None),
-        CombGrouping::EventDomains(domains) => (None, Some(domains)),
+        CombGrouping::EventDomains {
+            write_domains,
+            clock_inputs,
+        } => (None, Some((write_domains, clock_inputs))),
         CombGrouping::Partitioned(request) => (Some(request), None),
     };
     let settle_profile_waits = partitioning
@@ -470,12 +480,13 @@ fn sort_impl<Addr: Clone + Eq + Ord + Hash + Debug + Copy + Display, E>(
     let mut runtime_errors: HashMap<i64, RuntimeErrorInfo<Addr>> = HashMap::default();
     let mut next_runtime_error_code = first_runtime_error_code;
     lowering.settle_profile_waits = settle_profile_waits;
-    // End a unit when its driving clock domains change. This is only a
-    // lowering boundary; the timed scheduler computes activation from the
-    // optimized units and canonical storage. No runtime flags are emitted.
-    let boundaries = write_domains.map(|mut domains| {
+    // End a unit when its driving clock domains or direct clock-input
+    // dependency changes. This is only a lowering boundary; the timed
+    // scheduler computes activation from the optimized units and canonical
+    // storage. No runtime flags are emitted.
+    let boundaries = event_domains.map(|(mut domains, mut clock_driven)| {
         let held = partitions::held_work(&prepared, arena);
-        let mut previous = Vec::new();
+        let mut previous: (Vec<Addr>, bool) = (Vec::new(), false);
         prepared
             .scheduled_work
             .iter()
@@ -483,6 +494,7 @@ fn sort_impl<Addr: Clone + Eq + Ord + Hash + Debug + Copy + Display, E>(
             .map(|(index, work)| {
                 let paths = work_paths(work);
                 let mut causes = Vec::new();
+                let mut uses_clock = false;
                 for &id in paths {
                     let path = &prepared.input[id];
                     for read in path
@@ -494,6 +506,9 @@ fn sort_impl<Addr: Clone + Eq + Ord + Hash + Debug + Copy + Display, E>(
                         if let Some(inputs) = domains.get(&read.id) {
                             causes.extend_from_slice(inputs);
                         }
+                        if clock_driven.contains(&read.id) {
+                            uses_clock = true;
+                        }
                     }
                 }
                 causes.sort_unstable();
@@ -504,10 +519,14 @@ fn sort_impl<Addr: Clone + Eq + Ord + Hash + Debug + Copy + Display, E>(
                         entry.extend_from_slice(&causes);
                         entry.sort_unstable();
                         entry.dedup();
+                        if uses_clock {
+                            clock_driven.insert(target.id);
+                        }
                     }
                 }
-                let boundary = index > 0 && !held[index] && previous != causes;
-                previous = causes;
+                let key = (causes, uses_clock);
+                let boundary = index > 0 && !held[index] && previous != key;
+                previous = key;
                 boundary
             })
             .collect::<Vec<_>>()
