@@ -547,6 +547,16 @@ impl Plan<'_> {
         let pre = g.equals(phase, 0);
         let pre = if self.inactive.is_empty() {
             g.binary(1, pre, BinaryOp::And, commits)
+        } else if g.has_inactive_mask() {
+            // An Inactive continuation may cause another evaluation before
+            // any pending nonblocking result may become visible (LRM 4.5).
+            // When no `#0` kernel is pending in this slot, proceed straight
+            // to publication unless an Active commit requires a settle first.
+            let pending = g.load_at(g.slots.timed, g.ready_bits, g.ready_bits);
+            let zero = g.constant(0, g.ready_bits);
+            let has_inactive = g.binary(1, pending, BinaryOp::Ne, zero);
+            let need_pre = g.binary(1, commits, BinaryOp::Or, has_inactive);
+            g.binary(1, pre, BinaryOp::And, need_pre)
         } else {
             // An Inactive continuation may cause another evaluation before
             // any pending nonblocking result may become visible (LRM 4.5).
@@ -564,7 +574,7 @@ impl Plan<'_> {
         // mask is exactly the queue that would be consumed by publication.
         let direct = if single_wave {
             g.constant(1, 1)
-        } else if self.inactive.is_empty() {
+        } else if self.inactive.is_empty() || g.has_inactive_mask() {
             let count = g.arena_header_load(std::mem::offset_of!(ArenaHeader, record_len));
             let empty = g.equals(count, 0);
             g.binary(1, post, BinaryOp::And, empty)

@@ -519,6 +519,23 @@ impl Sites {
         g.b.switch_to_block(done);
     }
 
+    /// Whether no native NBA update (neither queued nor staged at a flagged
+    /// site) is pending for the current timestamp.
+    pub(in crate::scheduler) fn is_empty(&self, g: &mut Generator<'_>) -> RegisterId {
+        let head = self.queue.header_load(g, offset_of!(NbaHeader, head));
+        let mut empty = g.equals(head, 0);
+        for site in &self.sites {
+            if !self.processes[site.process].is_empty()
+                && let Some(pending) = site.pending
+            {
+                let flag = g.load(pending, 1);
+                let clear = g.equals(flag, 0);
+                empty = g.binary(1, empty, BinaryOp::And, clear);
+            }
+        }
+        empty
+    }
+
     pub(in crate::scheduler) fn publish(&self, g: &mut Generator<'_>, checks: &[WaitCheck<'_>]) {
         // A settle returns through a shared block, so it cannot carry a
         // local register selecting the next flagged site. Append flagged
