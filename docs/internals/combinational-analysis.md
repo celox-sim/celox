@@ -425,6 +425,16 @@ and `Slice` nodes are inserted as needed.
    - **Strategy A (Static Unrolling)**: For small DAG parts or loops with predictable convergence bounds (total ops ≤ 32). The SCC is unrolled a fixed number of times based on structural dependency depth.
    - **Strategy B (Dynamic Convergence)**: For complex SCCs or user-annotated True Loops. Emits a runtime convergence loop with a dirty flag and safety limit. Each iteration checks whether values have changed; if all signals stabilize, the loop exits early. If the safety limit is exceeded, a `DetectedTrueLoop` runtime error is raised.
 
+### Event-Domain Grouping
+
+When `CombGrouping::EventDomains` partitions combinational execution units for
+event-driven settles, it cuts unit boundaries on `(write_domains, uses_clock)`
+rather than FF `write_domains` alone. Direct non-FF clock and time inputs
+(`clock_inputs`) propagate the `uses_clock` flag transitively through their
+combinational cone, keeping same-domain clock gates (such as `wire gclk = clk &
+en;` where `en` is updated on `posedge clk`) out of datapath `observe` units so
+inactive clock edges do not re-evaluate unrelated datapath logic.
+
 ### Store Coalescing in Scheduling
 
 When multiple DAG nodes at the same topological layer target consecutive bit ranges of the same variable, `flush_pending_coalesce` merges them into a single `Concat` + `Store`. Requirements: contiguous bit ranges, within the variable's declared width, and no self-references. This optimization is skipped in 4-state mode.
