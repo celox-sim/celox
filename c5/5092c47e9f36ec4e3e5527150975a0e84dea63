@@ -1,1 +1,6 @@
-Rebase onto master and update signal_to_ids in schedule.rs to use SignalSlot
+Revision history for #6949:
+
+rev 2 (content) 2026-12-25 14:25 UTC — Rebase onto master and update signal_to_ids in schedule.rs to use SignalSlot
+rev 1 (initial) 2026-12-25 14:25 UTC
+
+<!-- mergify-revision-data: {"schema_version":1,"pull_number":6949,"entries":[{"number":1,"change_type":"initial","old_sha":null,"new_sha":"9c1bf4602232d2454c7e478ced5dafbcadf81138","timestamp_iso":"2026-12-25T14:25:56Z","reason":"","replay_sha":null,"compare_url":null},{"number":2,"change_type":"content","old_sha":"9c1bf4602232d2454c7e478ced5dafbcadf81138","new_sha":"c55092c47e9f36ec4e3e5527150975a0e84dea63","timestamp_iso":"2026-12-25T14:25:56Z","reason":"Rebase onto master and update signal_to_ids in schedule.rs to use SignalSlot","replay_sha":null,"compare_url":"https://github.com/celox-sim/celox/compare/9c1bf4602232d2454c7e478ced5dafbcadf81138...c55092c47e9f36ec4e3e5527150975a0e84dea63"}]} -->
