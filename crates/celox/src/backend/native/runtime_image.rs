@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use celox_design::StateAddr;
 use celox_runtime::backend::EventHandle;
-use celox_runtime::{DesignReflection, ReflectionSignal, SignalRef};
+use celox_runtime::{DesignReflection, ReflectionSignal, SignalSlot};
 use num_bigint::BigUint;
 
 use crate::{
@@ -31,7 +31,7 @@ pub enum NativeProgramLoadError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NativeSignalIdentity {
     /// Ordinary state aliases share their final native-memory location.
-    State(SignalRef),
+    State(SignalSlot),
     /// Clock and reset aliases share their canonical event-domain address.
     Event(StateAddr),
 }
@@ -204,7 +204,7 @@ impl NativeProgramInstance {
     }
 
     /// Resolve only the compact state handle for a fully qualified signal.
-    pub fn signal_ref(&self, full_name: &str) -> Option<SignalRef> {
+    pub fn signal_ref(&self, full_name: &str) -> Option<SignalSlot> {
         self.signal(full_name).map(|signal| signal.signal)
     }
 

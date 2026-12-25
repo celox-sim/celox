@@ -57,7 +57,7 @@ use crate::interpreter::{
 use crate::ir::{FRAME_REGION, SPARSE_WORKING_REGION, STABLE_REGION, WORKING_REGION};
 use crate::{
     HashMap, SimulatorError, SimulatorOptions,
-    ir::{AbsoluteAddr, LaidOutProgram, RegionedAbsoluteAddr, SignalArrayLayout, SignalRef},
+    ir::{AbsoluteAddr, LaidOutProgram, RegionedAbsoluteAddr, SignalArrayLayout, SignalSlot},
 };
 
 /// Opaque handle to an interpreted event (clock / async-reset) group.
@@ -2799,7 +2799,7 @@ impl SimBackend for InterpBackend {
             .is_some_and(|p| p.explicit_probe(kernel, resume))
     }
 
-    fn process_active_writes(&self, index: usize) -> Option<Vec<SignalRef>> {
+    fn process_active_writes(&self, index: usize) -> Option<Vec<SignalSlot>> {
         self.direct.as_ref()?.active_writes(index)
     }
 
@@ -2812,7 +2812,7 @@ impl SimBackend for InterpBackend {
         self.run_uncached_process(index)
     }
 
-    fn resolve_signal(&self, addr: &AbsoluteAddr) -> SignalRef {
+    fn resolve_signal(&self, addr: &AbsoluteAddr) -> SignalSlot {
         let offset = self.layout.offsets[addr];
         let width = self.layout.widths[addr];
         let is_4state = self.layout.is_4states[addr];
@@ -2826,7 +2826,7 @@ impl SimBackend for InterpBackend {
                     element_stride: array.element_stride,
                     plane_size: array.plane_size,
                 });
-        SignalRef {
+        SignalSlot {
             offset,
             width,
             is_4state,
@@ -2854,11 +2854,11 @@ impl SimBackend for InterpBackend {
         self.handles.get(addr)?.entry(UpdateEntry::Publish).copied()
     }
 
-    fn nba_force(&self, target: SignalRef) -> Option<(SignalRef, SignalRef)> {
+    fn nba_force(&self, target: SignalSlot) -> Option<(SignalSlot, SignalSlot)> {
         self.direct.as_ref()?.nba_forces.get(&target).copied()
     }
 
-    fn set<T: Copy>(&mut self, signal: SignalRef, value: T) {
+    fn set<T: Copy>(&mut self, signal: SignalSlot, value: T) {
         if let Some(program) = &mut self.direct {
             program.cache.signal(signal);
         }
@@ -2917,7 +2917,7 @@ impl SimBackend for InterpBackend {
         }
     }
 
-    fn set_wide(&mut self, signal: SignalRef, value: BigUint) {
+    fn set_wide(&mut self, signal: SignalSlot, value: BigUint) {
         if let Some(program) = &mut self.direct {
             program.cache.signal(signal);
         }
@@ -2953,7 +2953,7 @@ impl SimBackend for InterpBackend {
         }
     }
 
-    fn set_four_state_word(&mut self, signal: SignalRef, value: u64, mask: u64) {
+    fn set_four_state_word(&mut self, signal: SignalSlot, value: u64, mask: u64) {
         if signal.width > 64 || signal.array_layout.is_some() {
             self.set_four_state(signal, value.into(), mask.into());
             return;
@@ -2979,7 +2979,7 @@ impl SimBackend for InterpBackend {
         }
     }
 
-    fn set_four_state(&mut self, signal: SignalRef, value: BigUint, mask: BigUint) {
+    fn set_four_state(&mut self, signal: SignalSlot, value: BigUint, mask: BigUint) {
         if signal.width <= 64 && signal.array_layout.is_none() {
             return self.set_four_state_word(
                 signal,
@@ -3038,7 +3038,7 @@ impl SimBackend for InterpBackend {
         }
     }
 
-    fn get(&self, signal: SignalRef) -> BigUint {
+    fn get(&self, signal: SignalSlot) -> BigUint {
         if let Some(ref arr) = signal.array_layout {
             let base = self.memory.as_ptr() as *const u8;
             return unsafe { gather_strided(base, signal.offset, arr) };
@@ -3046,7 +3046,7 @@ impl SimBackend for InterpBackend {
         self.packed_plane(signal.offset, signal.width)
     }
 
-    fn get_as<T: Default + Copy>(&self, signal: SignalRef) -> T {
+    fn get_as<T: Default + Copy>(&self, signal: SignalSlot) -> T {
         if signal.array_layout.is_some() {
             // Gather through the wide path, then truncate into the requested
             // type; `T::default()` supplies zero bytes beyond the value.
@@ -3103,7 +3103,7 @@ impl SimBackend for InterpBackend {
         val
     }
 
-    fn get_four_state(&self, signal: SignalRef) -> (BigUint, BigUint) {
+    fn get_four_state(&self, signal: SignalSlot) -> (BigUint, BigUint) {
         if let Some((value, mask)) = direct::read_lane(self, signal, 0, signal.width) {
             return (value.into(), mask.into());
         }

@@ -39,7 +39,7 @@ impl<B: SimBackend> crate::Simulator<B> {
     pub(crate) fn adopt_waveforms(
         &mut self,
         old: &mut Self,
-        variables: &[(crate::SignalRef, crate::SignalRef)],
+        variables: &[(crate::SignalSlot, crate::SignalSlot)],
     ) -> Option<()> {
         if old.vcd_writer.is_none()
             && old.sv_vcd.selections.is_empty()

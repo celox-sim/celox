@@ -405,10 +405,11 @@ fn host_writes_settle_combinationally_driven_events() {
         })
         .unwrap();
         sim.step().unwrap();
+        let en_offset = sim.signal_layout(en).offset;
         let (ptr, len) = sim.memory_as_mut_ptr();
-        assert!(en.offset < len);
+        assert!(en_offset < len);
         // SAFETY: `en` is a 1-bit scalar located within the simulation memory buffer.
-        unsafe { *ptr.add(en.offset) = 1 };
+        unsafe { *ptr.add(en_offset) = 1 };
         sim.note_raw_writes();
         assert_eq!(sim.step().unwrap(), Some(0));
         assert_eq!(sim.get(q), 0xa5u8.into());

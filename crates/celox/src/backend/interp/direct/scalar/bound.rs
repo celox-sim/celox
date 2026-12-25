@@ -82,7 +82,7 @@ pub(in super::super) struct Assignments {
 }
 
 struct Binder<'a> {
-    signals: &'a [SignalRef],
+    signals: &'a [SignalSlot],
     steps: &'a mut Vec<Step>,
 }
 impl Binder<'_> {
@@ -102,7 +102,7 @@ impl Binder<'_> {
 
     fn access(
         &mut self,
-        signal: SignalRef,
+        signal: SignalSlot,
         lsb: usize,
         width: usize,
         op: fn(u32, u32, u8, u8) -> Step,
@@ -278,7 +278,7 @@ impl Binder<'_> {
         Some(())
     }
 
-    fn independent(&self, target: SignalRef, e: &Expr) -> bool {
+    fn independent(&self, target: SignalSlot, e: &Expr) -> bool {
         let (base, size) = comb_cache::extent(target);
         let mut overlap = false;
         e.reads(&mut |source| {
@@ -371,7 +371,7 @@ impl Binder<'_> {
 
     // Store each member at its logical bit position. This also covers
     // concatenations whose members straddle word boundaries.
-    fn wide(&mut self, target: SignalRef, offset: usize, e: &Expr, depth: usize) -> Option<()> {
+    fn wide(&mut self, target: SignalSlot, offset: usize, e: &Expr, depth: usize) -> Option<()> {
         // Limit replication of large expression trees to sixteen lanes.
         if depth == Self::DEPTH || !(1..=16 * 64).contains(&e.width) {
             return None;
@@ -491,7 +491,7 @@ pub(in super::super) struct ValueRange {
 impl Assignments {
     pub(in super::super) fn bind(
         body: &[Stmt],
-        signals: &[SignalRef],
+        signals: &[SignalSlot],
         observer: &Observer,
         copied: impl Fn(usize) -> bool,
     ) -> Self {
@@ -825,7 +825,7 @@ mod tests {
 
     #[test]
     fn bound_logical_shifts_use_the_whole_self_determined_count() {
-        let signals = [SignalRef {
+        let signals = [SignalSlot {
             offset: 0,
             width: 64,
             is_4state: true,
@@ -865,7 +865,7 @@ mod tests {
 
     #[test]
     fn bound_bit_operations_preserve_all_four_states_and_operand_order() {
-        let signals = [SignalRef {
+        let signals = [SignalSlot {
             offset: 1,
             width: 16,
             is_4state: true,
@@ -926,7 +926,7 @@ mod tests {
 
     #[test]
     fn bound_assignment_keeps_both_planes_of_an_unaligned_selection() {
-        let signals = [SignalRef {
+        let signals = [SignalSlot {
             offset: 7,
             width: 128,
             is_4state: true,
@@ -991,7 +991,7 @@ mod tests {
 
     #[test]
     fn bound_slices_forward_sequential_values_and_exclude_parallel_aliases() {
-        let target = SignalRef {
+        let target = SignalSlot {
             offset: 1,
             width: 15,
             is_4state: true,
@@ -999,7 +999,7 @@ mod tests {
         };
         // The subview covers a byte of the target's mask, even though
         // the signal IDs and the start addresses differ.
-        let alias = SignalRef {
+        let alias = SignalSlot {
             offset: 3,
             width: 5,
             is_4state: false,
@@ -1033,7 +1033,7 @@ mod tests {
     #[test]
     fn bound_slices_address_strided_arrays_and_convert_each_plane() {
         for four in [false, true] {
-            let target = SignalRef {
+            let target = SignalSlot {
                 offset: 2,
                 width: 30,
                 is_4state: four,
@@ -1065,13 +1065,13 @@ mod tests {
 
     #[test]
     fn bound_wide_copies_unaligned_members_across_word_boundaries() {
-        let source = SignalRef {
+        let source = SignalSlot {
             offset: 1,
             width: 127,
             is_4state: true,
             array_layout: None,
         };
-        let target = SignalRef {
+        let target = SignalSlot {
             offset: 33,
             width: 81,
             ..source
@@ -1098,7 +1098,7 @@ mod tests {
         };
         assert!(bind.independent(target, &rhs));
         assert!(!bind.independent(
-            SignalRef {
+            SignalSlot {
                 offset: 32,
                 ..target
             },
@@ -1120,7 +1120,7 @@ mod tests {
 
     #[test]
     fn bound_wide_preserves_unknowns_in_broadcasts_and_muxes() {
-        let target = SignalRef {
+        let target = SignalSlot {
             offset: 0,
             width: 73,
             is_4state: true,
@@ -1164,7 +1164,7 @@ mod tests {
     #[test]
     fn bound_reduction_combines_known_and_unknown_lanes() {
         for width in [65usize, 127, 128, 129, 144, 1024] {
-            let signal = SignalRef {
+            let signal = SignalSlot {
                 offset: 1,
                 width,
                 is_4state: true,

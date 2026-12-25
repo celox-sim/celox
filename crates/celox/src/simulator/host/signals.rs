@@ -38,7 +38,7 @@ pub struct NamedEvent<B: SimBackend = crate::DefaultBackend> {
 /// simulation's waits and counters as [`IOContext`] writes are.
 pub(super) fn watched_write<B: SimBackend>(
     watch: &mut celox_runtime::HostWatch,
-) -> impl FnMut(&mut B, SignalRef, u8) + '_ {
+) -> impl FnMut(&mut B, SignalSlot, u8) + '_ {
     move |backend, signal, level| {
         if watch.is_empty() {
             celox_runtime::set_edge_level(backend, signal, level);
@@ -51,28 +51,87 @@ pub(super) fn watched_write<B: SimBackend>(
 }
 
 impl<B: SimBackend> Simulator<B> {
+    #[inline]
+    pub(crate) fn sync_signals(&mut self) {
+        if self.backend.layout_epoch() != self.signals.epoch() {
+            self.signals.rebind_same_program(&self.backend);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn resolve_handle(&self, addr: &crate::ir::AbsoluteAddr) -> SignalRef {
+        self.signals
+            .lookup(addr)
+            .expect("resolved signal address exists in SignalTable")
+    }
+
+    /// Return the current physical [`SignalSlot`] backing `signal` in the
+    /// active memory layout.
+    pub fn signal_layout(&self, signal: SignalRef) -> SignalSlot {
+        self.signals.slot(signal)
+    }
+
     /// Sets a signal value and marks combinational logic as dirty.
     /// Copies the value's little-endian bytes, zero-extending shorter
     /// values and truncating bits beyond the signal width. Integer type
     /// size does not need to match the signal storage size.
     pub fn set<T: Copy>(&mut self, signal: SignalRef, val: T) {
-        self.backend.set(signal, val);
+        self.sync_signals();
+        let slot = self.signals.slot(signal);
+        self.backend.set(slot, val);
         self.dirty = true;
         self.settle_dirty_for_runtime_event_drain();
     }
 
     /// Sets a wide signal value and marks combinational logic as dirty.
     pub fn set_wide(&mut self, signal: SignalRef, val: BigUint) {
-        self.backend.set_wide(signal, val);
+        self.sync_signals();
+        let slot = self.signals.slot(signal);
+        self.backend.set_wide(slot, val);
         self.dirty = true;
         self.settle_dirty_for_runtime_event_drain();
     }
 
     /// Sets a four-state signal value and marks combinational logic as dirty.
     pub fn set_four_state(&mut self, signal: SignalRef, val: BigUint, mask: BigUint) {
-        self.backend.set_four_state(signal, val, mask);
+        self.sync_signals();
+        let resolved = self.signals.resolve(signal);
+        if resolved.flags.is_speculative_2s() && mask.bits() != 0 {
+            if let Some(addr) = self.signals.addr(signal) {
+                self.backend.deopt_on_external_x(&addr);
+                self.sync_signals();
+            }
+        }
+        let slot = self.signals.slot(signal);
+        self.backend.set_four_state(slot, val, mask);
         self.dirty = true;
         self.settle_dirty_for_runtime_event_drain();
+    }
+
+    pub(crate) fn set_slot<T: Copy>(&mut self, slot: SignalSlot, val: T) {
+        self.backend.set(slot, val);
+        self.dirty = true;
+        self.settle_dirty_for_runtime_event_drain();
+    }
+
+    pub(crate) fn set_wide_slot(&mut self, slot: SignalSlot, val: BigUint) {
+        self.backend.set_wide(slot, val);
+        self.dirty = true;
+        self.settle_dirty_for_runtime_event_drain();
+    }
+
+    pub(crate) fn set_four_state_slot(&mut self, slot: SignalSlot, val: BigUint, mask: BigUint) {
+        self.backend.set_four_state(slot, val, mask);
+        self.dirty = true;
+        self.settle_dirty_for_runtime_event_drain();
+    }
+
+    pub(crate) fn get_four_state_slot(&mut self, slot: SignalSlot) -> (BigUint, BigUint) {
+        if self.dirty {
+            self.eval_comb_checked().unwrap();
+            self.dirty = false;
+        }
+        self.backend.get_four_state(slot)
     }
 
     /// Modifies internal state via a callback and marks combinational logic as dirty.
@@ -83,9 +142,11 @@ impl<B: SimBackend> Simulator<B> {
         if self.frozen {
             return Ok(());
         }
+        self.sync_signals();
         let mut ctx = IOContext {
             backend: &mut self.backend,
             watch: &mut self.host_watch,
+            signals: &mut self.signals,
         };
         f(&mut ctx);
         self.dirty = true;
@@ -158,7 +219,9 @@ impl<B: SimBackend> Simulator<B> {
             self.eval_comb_checked().unwrap();
             self.dirty = false;
         }
-        self.backend.get_as(signal)
+        self.sync_signals();
+        let slot = self.signals.slot(signal);
+        self.backend.get_as(slot)
     }
 
     /// Retrieves the current value of a variable using a pre-resolved [`SignalRef`] handle.
@@ -168,7 +231,9 @@ impl<B: SimBackend> Simulator<B> {
             self.eval_comb_checked().unwrap();
             self.dirty = false;
         }
-        self.backend.get(signal)
+        self.sync_signals();
+        let slot = self.signals.slot(signal);
+        self.backend.get(slot)
     }
 
     /// Retrieves the current 4-state value (value, mask) of a variable using a [`SignalRef`] handle.
@@ -178,7 +243,9 @@ impl<B: SimBackend> Simulator<B> {
             self.eval_comb_checked().unwrap();
             self.dirty = false;
         }
-        self.backend.get_four_state(signal)
+        self.sync_signals();
+        let slot = self.signals.slot(signal);
+        self.backend.get_four_state(slot)
     }
 
     /// Returns a raw pointer to the backend memory and its total size in bytes.
@@ -272,7 +339,7 @@ impl<B: SimBackend> Simulator<B> {
                 continue;
             }
             let name = variable.path.join(".");
-            let signal = self.backend.resolve_signal(address);
+            let signal = self.resolve_handle(address);
 
             // Resolve associated clock for reset signals
             let associated_clock = self
@@ -363,7 +430,7 @@ impl<B: SimBackend> Simulator<B> {
                 .collect::<String>();
             return Err(crate::ir::AddrLookupError::DeadStoreEliminated { path });
         }
-        Ok(self.backend.resolve_signal(&addr))
+        Ok(self.resolve_handle(&addr))
     }
 
     /// Whether the dead store elimination policy guarantees that `addr`

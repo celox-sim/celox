@@ -12,7 +12,7 @@ pub(crate) struct SlotEnd {
     pub(crate) deferred_assertions: bool,
     /// Sampled variables and their copies
     /// (`RuntimeSchema::sample_shadows`).
-    pub(super) sample_shadows: Vec<(SignalRef, SignalRef)>,
+    pub(super) sample_shadows: Vec<(SignalSlot, SignalSlot)>,
     pub(crate) postponed_output: bool,
 }
 
@@ -22,7 +22,7 @@ impl SlotEnd {
         schema: &celox_design::RuntimeSchema<crate::ir::AbsoluteAddr>,
         deferred_assertions: bool,
     ) -> Self {
-        let sample_shadows: Vec<(SignalRef, SignalRef)> = schema
+        let sample_shadows: Vec<(SignalSlot, SignalSlot)> = schema
             .sample_shadows
             .iter()
             .map(|(variable, copy)| {

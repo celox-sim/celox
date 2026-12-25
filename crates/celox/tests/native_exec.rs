@@ -161,7 +161,9 @@ fn native_image_restores_runtime_metadata_without_source_compilation() {
     let mut sim = Simulator::from_sources(Vec::new(), "Top")
         .build_native_from_image(image)
         .unwrap();
-    assert_eq!(sim.get(output), 0xa5u64.into());
+    let o = sim.signal("o");
+    assert_eq!(sim.signal_layout(o), output);
+    assert_eq!(sim.get(o), 0xa5u64.into());
     assert!(sim.named_signals().iter().any(|signal| signal.name == "o"));
     assert_eq!(sim.named_hierarchy().module_name, "Top");
     let child_output = sim.child_signal(&[], "o");

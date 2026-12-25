@@ -56,7 +56,7 @@ use crate::backend::native::SharedNativeCode;
 use crate::backend::{JitBackend, SharedJitCode};
 use crate::{
     SimulatorError, SimulatorOptions,
-    ir::{AbsoluteAddr, LaidOutProgram, SignalRef},
+    ir::{AbsoluteAddr, LaidOutProgram, SignalSlot},
 };
 
 mod compiled;
@@ -436,7 +436,7 @@ impl DesignProfile {
 }
 
 /// The tick counter of the program's compiled testbench, if it has one.
-fn testbench_ticks(laid_out: &LaidOutProgram, interp: &InterpBackend) -> Option<SignalRef> {
+fn testbench_ticks(laid_out: &LaidOutProgram, interp: &InterpBackend) -> Option<SignalSlot> {
     let scheduler = laid_out.runtime.testbench.as_ref()?.scheduler()?;
     Some(interp.resolve_signal(&scheduler.control[celox_testbench::TB_TICKS]))
 }
@@ -493,7 +493,7 @@ pub struct TieredBackend {
     execution_timing: Option<ActiveExecutionTiming>,
     compile_log: CompileLog,
     /// The compiled testbench's tick counter, when the program has one.
-    ticks: Option<SignalRef>,
+    ticks: Option<SignalSlot>,
     #[cfg(hotspot_jit)]
     promoted_hotspot_stats: Option<super::HotspotStats>,
     design_profile: DesignProfile,

@@ -33,7 +33,7 @@ pub(super) fn close_selected(
 /// string variable's value is a handle into `heap`, which prints as the
 /// string's text (IEEE 1800-2023 21.2.1.7).
 pub(super) fn formatted_file_write(
-    site: &HostRequestSite<SignalRef>,
+    site: &HostRequestSite<SignalSlot>,
     values: &[(BigUint, BigUint)],
     format: &RuntimeEventSite,
     timestamp: u64,
@@ -76,9 +76,9 @@ pub(super) fn formatted_file_write(
 // packed frame slot or a strided memory with a separately padded mask
 // plane. Keep the parent plane distance when narrowing the latter.
 fn memory_word<'a>(
-    value: &impl Fn(SignalRef) -> Result<(BigUint, BigUint), RuntimeErrorCode>,
-    packed: &impl Fn(SignalRef) -> Option<&'a [u8]>,
-    mut signal: SignalRef,
+    value: &impl Fn(SignalSlot) -> Result<(BigUint, BigUint), RuntimeErrorCode>,
+    packed: &impl Fn(SignalSlot) -> Option<&'a [u8]>,
+    mut signal: SignalSlot,
     bit: usize,
     width: usize,
     mask: &BigUint,
@@ -132,10 +132,10 @@ fn dump_error(message: String) -> RuntimeErrorCode {
 
 impl MemoryDump {
     pub(super) fn read<'a>(
-        site: &HostRequestSite<SignalRef>,
+        site: &HostRequestSite<SignalSlot>,
         heap: &celox_heap::Heap,
-        value: impl Fn(SignalRef) -> Result<(BigUint, BigUint), RuntimeErrorCode>,
-        packed: impl Fn(SignalRef) -> Option<&'a [u8]>,
+        value: impl Fn(SignalSlot) -> Result<(BigUint, BigUint), RuntimeErrorCode>,
+        packed: impl Fn(SignalSlot) -> Option<&'a [u8]>,
     ) -> Result<Self, RuntimeErrorCode> {
         let address = |index: usize| -> Result<i128, RuntimeErrorCode> {
             let arg = &site.args[index];
@@ -316,7 +316,7 @@ impl<B: SimBackend> Simulator<B> {
 
     /// Read bytes through the descriptor manager so EOF and pushback retain
     /// their usual meaning. A no-data/error return does not copy out a value.
-    fn run_fgets_request(&mut self, site: &HostRequestSite<SignalRef>) -> Result<(), Halt> {
+    fn run_fgets_request(&mut self, site: &HostRequestSite<SignalSlot>) -> Result<(), Halt> {
         let (descriptor, mask) = self.backend.get_four_state(site.args[0].id);
         if mask != BigUint::default() {
             return Err(Halt::Error(SimulatorErrorCode::Runtime {
@@ -363,7 +363,7 @@ impl<B: SimBackend> Simulator<B> {
 
     pub(crate) fn run_file_io_request(
         &mut self,
-        site: &HostRequestSite<SignalRef>,
+        site: &HostRequestSite<SignalSlot>,
         timestamp: u64,
     ) -> Result<(), Halt> {
         if (17..=20).contains(&site.operation) {

@@ -4,7 +4,7 @@ use num_bigint::BigUint;
 
 use crate::{
     HashMap, SimulatorError, SimulatorOptions,
-    ir::{AbsoluteAddr, SignalRef},
+    ir::{AbsoluteAddr, SignalSlot},
 };
 
 use super::{JitEngine, MemoryLayout, SimulatorErrorCode, get_byte_size};
@@ -922,13 +922,13 @@ impl JitBackend {
         self.run_sim_func(comb_func)
     }
 
-    /// Resolves an `AbsoluteAddr` into a performance-optimized [`SignalRef`].
+    /// Resolves an `AbsoluteAddr` into a performance-optimized [`SignalSlot`].
     /// This handle allows for direct memory access without `HashMap` lookups.
-    pub fn resolve_signal(&self, addr: &AbsoluteAddr) -> SignalRef {
+    pub fn resolve_signal(&self, addr: &AbsoluteAddr) -> SignalSlot {
         let offset = self.shared.layout.offsets[addr];
         let width = self.shared.layout.widths[addr];
         let is_4state = self.shared.layout.is_4states[addr];
-        SignalRef {
+        SignalSlot {
             offset,
             width,
             is_4state,
@@ -943,8 +943,8 @@ impl JitBackend {
         }
     }
 
-    /// Set value for a variable using a pre-resolved [`SignalRef`].
-    pub fn set<T: Copy>(&mut self, signal: SignalRef, value: T) {
+    /// Set value for a variable using a pre-resolved [`SignalSlot`].
+    pub fn set<T: Copy>(&mut self, signal: SignalSlot, value: T) {
         if signal.array_layout.is_some() {
             let bytes = unsafe {
                 std::slice::from_raw_parts(
@@ -993,8 +993,8 @@ impl JitBackend {
         }
     }
 
-    /// Set value for a variable using a pre-resolved [`SignalRef`] and `BigUint`.
-    pub fn set_wide(&mut self, signal: SignalRef, value: BigUint) {
+    /// Set value for a variable using a pre-resolved [`SignalSlot`] and `BigUint`.
+    pub fn set_wide(&mut self, signal: SignalSlot, value: BigUint) {
         if let Some(array) = signal.array_layout {
             celox_runtime::backend::SimBackend::mark_vcd_signal(self, signal);
             let mem = unsafe {
@@ -1035,8 +1035,8 @@ impl JitBackend {
         }
     }
 
-    /// Get value of a variable using a pre-resolved [`SignalRef`].
-    pub fn get(&self, signal: SignalRef) -> BigUint {
+    /// Get value of a variable using a pre-resolved [`SignalSlot`].
+    pub fn get(&self, signal: SignalSlot) -> BigUint {
         if let Some(array) = signal.array_layout {
             let mem = unsafe {
                 std::slice::from_raw_parts(
@@ -1062,7 +1062,7 @@ impl JitBackend {
 
     /// Get value of a variable as a specific integer type without creating a `BigUint`.
     /// The type `T` must be large enough to hold the signal width.
-    pub fn get_as<T: Default + Copy>(&self, signal: SignalRef) -> T {
+    pub fn get_as<T: Default + Copy>(&self, signal: SignalSlot) -> T {
         if signal.array_layout.is_some() {
             assert!(get_byte_size(signal.width) <= std::mem::size_of::<T>());
             let bytes = self.get(signal).to_bytes_le();
@@ -1111,14 +1111,14 @@ impl JitBackend {
         val
     }
 
-    /// Set 4-state value for a variable using a pre-resolved [`SignalRef`].
+    /// Set 4-state value for a variable using a pre-resolved [`SignalSlot`].
     ///
     /// Uses IEEE 1800 encoding:
     /// - `(v=0, m=0)` → 0
     /// - `(v=1, m=0)` → 1
     /// - `(v=1, m=1)` → X (unknown)
     /// - `(v=0, m=1)` → Z (high-impedance)
-    pub fn set_four_state(&mut self, signal: SignalRef, value: BigUint, mask: BigUint) {
+    pub fn set_four_state(&mut self, signal: SignalSlot, value: BigUint, mask: BigUint) {
         if let Some(array) = signal.array_layout {
             celox_runtime::backend::SimBackend::mark_vcd_signal(self, signal);
             let mem = unsafe {
@@ -1172,14 +1172,14 @@ impl JitBackend {
         }
     }
 
-    /// Get 4-state value for a variable using a pre-resolved [`SignalRef`].
+    /// Get 4-state value for a variable using a pre-resolved [`SignalSlot`].
     ///
     /// Returns `(value, mask)` using IEEE 1800 encoding:
     /// - `(v=0, m=0)` → 0
     /// - `(v=1, m=0)` → 1
     /// - `(v=1, m=1)` → X (unknown)
     /// - `(v=0, m=1)` → Z (high-impedance)
-    pub fn get_four_state(&self, signal: SignalRef) -> (BigUint, BigUint) {
+    pub fn get_four_state(&self, signal: SignalSlot) -> (BigUint, BigUint) {
         if let Some(array) = signal.array_layout {
             let mem = unsafe {
                 std::slice::from_raw_parts(
@@ -1466,7 +1466,7 @@ impl super::SimBackend for JitBackend {
         JitBackend::run_process(self, index)
     }
 
-    fn resolve_signal(&self, addr: &AbsoluteAddr) -> SignalRef {
+    fn resolve_signal(&self, addr: &AbsoluteAddr) -> SignalSlot {
         self.resolve_signal(addr)
     }
 
@@ -1486,27 +1486,27 @@ impl super::SimBackend for JitBackend {
         self.resolve_apply_event(addr)
     }
 
-    fn set<T: Copy>(&mut self, signal: SignalRef, val: T) {
+    fn set<T: Copy>(&mut self, signal: SignalSlot, val: T) {
         self.set(signal, val)
     }
 
-    fn set_wide(&mut self, signal: SignalRef, val: BigUint) {
+    fn set_wide(&mut self, signal: SignalSlot, val: BigUint) {
         self.set_wide(signal, val)
     }
 
-    fn set_four_state(&mut self, signal: SignalRef, val: BigUint, mask: BigUint) {
+    fn set_four_state(&mut self, signal: SignalSlot, val: BigUint, mask: BigUint) {
         self.set_four_state(signal, val, mask)
     }
 
-    fn get(&self, signal: SignalRef) -> BigUint {
+    fn get(&self, signal: SignalSlot) -> BigUint {
         self.get(signal)
     }
 
-    fn get_as<T: Default + Copy>(&self, signal: SignalRef) -> T {
+    fn get_as<T: Default + Copy>(&self, signal: SignalSlot) -> T {
         self.get_as(signal)
     }
 
-    fn get_four_state(&self, signal: SignalRef) -> (BigUint, BigUint) {
+    fn get_four_state(&self, signal: SignalSlot) -> (BigUint, BigUint) {
         self.get_four_state(signal)
     }
 

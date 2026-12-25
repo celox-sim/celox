@@ -1,5 +1,5 @@
 use crate::{
-    SignalRef,
+    SignalSlot,
     backend::{EventHandle, SimBackend},
 };
 use std::collections::BinaryHeap;
@@ -13,7 +13,7 @@ pub struct ClockDef {
 pub struct SimEvent<B: SimBackend> {
     pub time: u64,
     pub event_ref: B::Event,
-    pub signal: SignalRef,
+    pub signal: SignalSlot,
     pub next_val: u8,
     /// A periodic clock re-schedules the event when it fires. Not part of
     /// the event's identity: equality and order ignore it.

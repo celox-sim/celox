@@ -356,7 +356,7 @@ pub struct ScheduleKey {
     pub time: u64,
     pub clocks: Vec<Option<u64>>,
     /// Pending events as (time, event id, signal, value, periodic).
-    pub events: Vec<(u64, usize, crate::SignalRef, u8, bool)>,
+    pub events: Vec<(u64, usize, crate::SignalSlot, u8, bool)>,
     pub high_events: Vec<usize>,
     pub unknown_events: Vec<usize>,
     /// Processes waiting for a time, as (time, process).
@@ -395,7 +395,7 @@ pub struct ScheduleKey {
 pub struct PersistedSimulationSnapshot {
     time: u64,
     clocks: Vec<Option<ClockDef>>,
-    events: Vec<(u64, usize, crate::SignalRef, u8, bool)>,
+    events: Vec<(u64, usize, crate::SignalSlot, u8, bool)>,
     high: Vec<usize>,
     unknown: Vec<usize>,
     wakeups: Vec<ProcessWakeup>,

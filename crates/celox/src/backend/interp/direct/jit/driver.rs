@@ -7,10 +7,10 @@ use crate::backend::native::{
     scalar_driver::{Counter, Operation as Emit, Output},
 };
 struct Expression<'a> {
-    // SignalRef describes the declared type. A two-state image has
+    // SignalSlot describes the declared type. A two-state image has
     // no mask plane, even for logic and its observation counters.
     four_state: bool,
-    signals: &'a [SignalRef],
+    signals: &'a [SignalSlot],
     ops: Vec<Emit>,
 }
 impl Expression<'_> {
@@ -252,7 +252,7 @@ impl Expression<'_> {
 // Gated or slice-specific listeners require their full observation
 // context. Whole-signal counters can be maintained in the same entry.
 fn destination(
-    signals: &[SignalRef],
+    signals: &[SignalSlot],
     index: usize,
     observer: &Observer,
     four_state: bool,
@@ -285,7 +285,7 @@ fn destination(
 }
 
 pub(super) fn compile(
-    signals: &[SignalRef],
+    signals: &[SignalSlot],
     observer: &Observer,
     index: usize,
     stmt: &Stmt,
@@ -297,7 +297,7 @@ pub(super) fn compile(
 }
 
 pub(in crate::backend::interp::direct) fn bind(
-    signals: &[SignalRef],
+    signals: &[SignalSlot],
     observer: &Observer,
     index: usize,
     stmt: &Stmt,
@@ -331,7 +331,7 @@ pub(in crate::backend::interp::direct) fn bind(
     Some((program.ops, out))
 }
 
-fn plain(signal: SignalRef) -> Option<Output> {
+fn plain(signal: SignalSlot) -> Option<Output> {
     if signal.array_layout.is_some() || !(1..=64).contains(&signal.width) {
         return None;
     }
@@ -348,7 +348,7 @@ fn plain(signal: SignalRef) -> Option<Output> {
 // Form {old_high, rhs, old_low} before the single observed write. This
 // preserves both planes of untouched bits even when rhs aliases the slice.
 fn slice(
-    signals: &[SignalRef],
+    signals: &[SignalSlot],
     observer: &Observer,
     i: usize,
     pos: &Expr,
@@ -399,7 +399,7 @@ pub(super) use process::{Assertion, AssertionStep, assertion, compile as process
 // its private value, in exactly the same order as individual returns.
 pub(super) fn staged(
     k: &Kernel,
-    signals: &[SignalRef],
+    signals: &[SignalSlot],
     observer: &Observer,
     size: usize,
 ) -> Option<HotspotCode> {
@@ -512,7 +512,7 @@ pub(super) fn staged(
 #[cfg(test)]
 #[test]
 fn nested_indices_keep_unknowns_only_for_masked_operands() {
-    let signal = SignalRef {
+    let signal = SignalSlot {
         offset: celox_state_layout::STATE_HEADER_SIZE,
         width: 8,
         is_4state: true,

@@ -33,7 +33,11 @@ impl Access {
 
 // A write must not affect what repeating the same group would read.
 // Check aliases by address, including a read in an address or guard.
-fn access(stmts: &[Stmt], signals: &[SignalRef], range: &std::ops::Range<usize>) -> Option<Access> {
+fn access(
+    stmts: &[Stmt],
+    signals: &[SignalSlot],
+    range: &std::ops::Range<usize>,
+) -> Option<Access> {
     let reads = |src| matches!(src,Input::Signal(i) if overlap(&span(signals[i]),range));
     let mut result = Access::default();
     for stmt in stmts {
@@ -66,9 +70,9 @@ fn access(stmts: &[Stmt], signals: &[SignalRef], range: &std::ops::Range<usize>)
 
 impl Port {
     pub(super) fn bind(
-        signal: SignalRef,
+        signal: SignalSlot,
         chunk: &[Stmt],
-        signals: &[SignalRef],
+        signals: &[SignalSlot],
         domain: usize,
         bit: usize,
     ) -> Option<Self> {
@@ -114,7 +118,7 @@ impl Cache {
         // Known writes in the same domain from a second group, and
         // active writes, are already covered by bind_clock. Unbounded
         // writers reconcile the entire cache, including the port bits.
-        let mut exclude = |signal: SignalRef, domain: Option<usize>| {
+        let mut exclude = |signal: SignalSlot, domain: Option<usize>| {
             let other = span(signal);
             let start = ports.partition_point(|port| port.range.end <= other.start);
             for port in &mut ports[start..] {

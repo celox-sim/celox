@@ -128,8 +128,8 @@ fn agrees(source: &str) {
             && step % 7 < 2
         {
             let value = u8::from(step % 3 != 0);
-            walked.backend.set(en, value);
-            generated.backend.set(en, value);
+            walked.backend.set(walked.signal_layout(en), value);
+            generated.backend.set(generated.signal_layout(en), value);
             walked_dirty = true;
             generated_dirty = true;
         }
@@ -197,8 +197,9 @@ fn agrees(source: &str) {
                 .named_signals()
                 .into_iter()
                 .find(|named| {
-                    let start = named.signal.offset;
-                    (start..start + named.signal.width.div_ceil(8)).contains(&offset)
+                    let slot = walked.signal_layout(named.signal);
+                    let start = slot.offset;
+                    (start..start + slot.width.div_ceil(8)).contains(&offset)
                 })
                 .map_or_else(|| "no named signal".to_string(), |named| named.name);
             panic!(

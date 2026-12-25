@@ -13,7 +13,7 @@ use crate::backend::memory_layout::{
     RUNTIME_EVENT_SLOT_SITE_OFFSET, RUNTIME_EVENT_WRITING,
 };
 use crate::backend::traits::{EventHandle, SimBackend};
-use crate::ir::SignalRef;
+use crate::ir::SignalSlot;
 use crate::simulator::{RuntimeEvent, RuntimeFormatContext, Simulator, message_diagnostic};
 use celox_design::Severity;
 pub use celox_testbench::SourceLocation;
@@ -76,7 +76,7 @@ pub struct TestResultDetailed {
 }
 
 /// Opaque, precompiled native testbench program for a built simulator.
-pub type CompiledTestbench<B> = ExecutableTestbench<<B as SimBackend>::Event, SignalRef>;
+pub type CompiledTestbench<B> = ExecutableTestbench<<B as SimBackend>::Event, SignalSlot>;
 
 /// Result of executing a testbench with an optional tick limit.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,7 +102,7 @@ enum TestbenchEvaluationError {
     },
 }
 
-pub(crate) type TestbenchStatement<B> = ExecutableStatement<<B as SimBackend>::Event, SignalRef>;
+pub(crate) type TestbenchStatement<B> = ExecutableStatement<<B as SimBackend>::Event, SignalSlot>;
 
 pub(crate) type CompiledAssertArg = ExecutableArgument;
 
@@ -215,7 +215,7 @@ fn private_testbench_range<B: SimBackend>(sim: &Simulator<B>, offset: usize, len
 
 fn write_testbench_signal<B: SimBackend>(
     sim: &mut Simulator<B>,
-    signal: SignalRef,
+    signal: SignalSlot,
     write: impl FnOnce(&mut Simulator<B>),
 ) {
     let dirty = sim.dirty;
@@ -360,19 +360,19 @@ fn render_assert_message<B: SimBackend>(
     }
 }
 
-fn sim_set_u64<B: SimBackend>(sim: &mut crate::Simulator<B>, sig: SignalRef, value: u64) {
+fn sim_set_u64<B: SimBackend>(sim: &mut crate::Simulator<B>, sig: SignalSlot, value: u64) {
     write_testbench_signal(sim, sig, |sim| match sig.width {
-        0..=8 => sim.set(sig, value as u8),
-        9..=16 => sim.set(sig, value as u16),
-        17..=32 => sim.set(sig, value as u32),
-        33..=64 => sim.set(sig, value),
-        _ => sim.set_wide(sig, BigUint::from(value)),
+        0..=8 => sim.set_slot(sig, value as u8),
+        9..=16 => sim.set_slot(sig, value as u16),
+        17..=32 => sim.set_slot(sig, value as u32),
+        33..=64 => sim.set_slot(sig, value),
+        _ => sim.set_wide_slot(sig, BigUint::from(value)),
     });
 }
 
 fn sim_set_target<B: SimBackend>(
     sim: &mut crate::Simulator<B>,
-    target: &TestbenchTarget<SignalRef, celox_testbench::CompiledExpr>,
+    target: &TestbenchTarget<SignalSlot, celox_testbench::CompiledExpr>,
     value: TbValue,
 ) {
     if let TbValue::String(bytes) = value {
@@ -382,13 +382,13 @@ fn sim_set_target<B: SimBackend>(
         });
         if index < target.signal.width / celox_design::HANDLE_WIDTH {
             let handle = sim.backend.heap_mut().intern(&bytes);
-            let element = SignalRef {
+            let element = SignalSlot {
                 offset: target.signal.offset + index * celox_heap::HANDLE_BYTES,
                 width: celox_design::HANDLE_WIDTH,
                 is_4state: false,
                 array_layout: None,
             };
-            write_testbench_signal(sim, element, |sim| sim.set(element, handle));
+            write_testbench_signal(sim, element, |sim| sim.set_slot(element, handle));
         }
         return;
     }
@@ -396,9 +396,9 @@ fn sim_set_target<B: SimBackend>(
         match value {
             TbValue::String(_) => unreachable!(),
             TbValue::U64(value) => sim_set_u64(sim, target.signal, value),
-            TbValue::Wide(value) => {
-                write_testbench_signal(sim, target.signal, |sim| sim.set_wide(target.signal, value))
-            }
+            TbValue::Wide(value) => write_testbench_signal(sim, target.signal, |sim| {
+                sim.set_wide_slot(target.signal, value)
+            }),
         }
         return;
     };
@@ -412,10 +412,10 @@ fn sim_set_target<B: SimBackend>(
         if private_testbench_range(sim, target.signal.offset, target.signal.width.div_ceil(8)) {
             sim.backend.get_four_state(target.signal)
         } else {
-            sim.get_four_state(target.signal)
+            sim.get_four_state_slot(target.signal)
         };
     write_testbench_signal(sim, target.signal, |sim| {
-        sim.set_four_state(
+        sim.set_four_state_slot(
             target.signal,
             window.merge(root, value.to_biguint()),
             window.merge(root_mask, BigUint::default()),
@@ -427,7 +427,7 @@ fn sim_set_target<B: SimBackend>(
 /// suspended processes are outside state memory, so their handles are roots.
 fn collect_testbench_heap<B: SimBackend>(
     sim: &mut Simulator<B>,
-    private_signals: &[SignalRef],
+    private_signals: &[SignalSlot],
     locals: &[Vec<(BigUint, BigUint)>],
 ) {
     if !sim.backend.heap().should_collect() {
@@ -459,7 +459,7 @@ fn collect_testbench_heap<B: SimBackend>(
 
 fn sim_set_logic_target<B: SimBackend>(
     sim: &mut crate::Simulator<B>,
-    target: &TestbenchTarget<SignalRef, celox_testbench::CompiledExpr>,
+    target: &TestbenchTarget<SignalSlot, celox_testbench::CompiledExpr>,
     value: BigUint,
     mask: BigUint,
 ) {
@@ -473,16 +473,16 @@ fn sim_set_logic_target<B: SimBackend>(
         )
     };
     let Some(selection) = &target.selection else {
-        sim.set_four_state(target.signal, value, mask);
+        sim.set_four_state_slot(target.signal, value, mask);
         return;
     };
     let window = selection.window(&eval_expr(sim, &selection.offset), target.signal.width);
     if window.width == 0 {
         return;
     }
-    let (old_value, old_mask) = sim.get_four_state(target.signal);
+    let (old_value, old_mask) = sim.get_four_state_slot(target.signal);
     write_testbench_signal(sim, target.signal, |sim| {
-        sim.set_four_state(
+        sim.set_four_state_slot(
             target.signal,
             window.merge(old_value, value),
             window.merge(old_mask, mask),
@@ -645,7 +645,7 @@ fn random_value_for_destination(
 
 fn sim_set_random_target<B: SimBackend>(
     sim: &mut crate::Simulator<B>,
-    target: &TestbenchTarget<SignalRef, celox_testbench::CompiledExpr>,
+    target: &TestbenchTarget<SignalSlot, celox_testbench::CompiledExpr>,
     value: u64,
     source_width: u32,
     signed: bool,

@@ -15,7 +15,7 @@ use crate::{
             STATE_HEADER_COMB_CAPTURE_ENABLED_ADDR_OFFSET, STATE_HEADER_RUNTIME_EVENT_ADDR_OFFSET,
         },
     },
-    ir::{AbsoluteAddr, SignalRef},
+    ir::{AbsoluteAddr, SignalSlot},
 };
 
 use super::wasm_codegen;
@@ -70,7 +70,7 @@ impl super::traits::SimBackend for WasmBackend {
     fn run_process(&mut self, index: usize) -> Result<(), super::SimulatorErrorCode> {
         WasmBackend::run_process(self, index)
     }
-    fn resolve_signal(&self, addr: &AbsoluteAddr) -> SignalRef {
+    fn resolve_signal(&self, addr: &AbsoluteAddr) -> SignalSlot {
         WasmBackend::resolve_signal(self, addr)
     }
     fn resolve_event(&self, addr: &AbsoluteAddr) -> WasmEventRef {
@@ -85,22 +85,22 @@ impl super::traits::SimBackend for WasmBackend {
     fn resolve_apply_event(&self, addr: &AbsoluteAddr) -> Option<WasmEventRef> {
         WasmBackend::resolve_apply_event(self, addr)
     }
-    fn set<T: Copy>(&mut self, signal: SignalRef, value: T) {
+    fn set<T: Copy>(&mut self, signal: SignalSlot, value: T) {
         WasmBackend::set(self, signal, value)
     }
-    fn set_wide(&mut self, signal: SignalRef, value: BigUint) {
+    fn set_wide(&mut self, signal: SignalSlot, value: BigUint) {
         WasmBackend::set_wide(self, signal, value)
     }
-    fn set_four_state(&mut self, signal: SignalRef, value: BigUint, mask: BigUint) {
+    fn set_four_state(&mut self, signal: SignalSlot, value: BigUint, mask: BigUint) {
         WasmBackend::set_four_state(self, signal, value, mask)
     }
-    fn get(&self, signal: SignalRef) -> BigUint {
+    fn get(&self, signal: SignalSlot) -> BigUint {
         WasmBackend::get(self, signal)
     }
-    fn get_as<T: Default + Copy>(&self, signal: SignalRef) -> T {
+    fn get_as<T: Default + Copy>(&self, signal: SignalSlot) -> T {
         WasmBackend::get_as(self, signal)
     }
-    fn get_four_state(&self, signal: SignalRef) -> (BigUint, BigUint) {
+    fn get_four_state(&self, signal: SignalSlot) -> (BigUint, BigUint) {
         WasmBackend::get_four_state(self, signal)
     }
     fn memory_as_ptr(&self) -> (*const u8, usize) {
@@ -537,11 +537,11 @@ impl WasmBackend {
         self.run_func(&func)
     }
 
-    pub fn resolve_signal(&self, addr: &AbsoluteAddr) -> SignalRef {
+    pub fn resolve_signal(&self, addr: &AbsoluteAddr) -> SignalSlot {
         let offset = self.layout.offsets[addr];
         let width = self.layout.widths[addr];
         let is_4state = self.layout.is_4states[addr];
-        SignalRef {
+        SignalSlot {
             offset,
             width,
             is_4state,
@@ -572,7 +572,7 @@ impl WasmBackend {
         self.apply_event_map.get(addr).cloned()
     }
 
-    pub fn set<T: Copy>(&mut self, signal: SignalRef, value: T) {
+    pub fn set<T: Copy>(&mut self, signal: SignalSlot, value: T) {
         if signal.array_layout.is_some() {
             let bytes = unsafe {
                 std::slice::from_raw_parts(
@@ -610,7 +610,7 @@ impl WasmBackend {
         }
     }
 
-    pub fn set_wide(&mut self, signal: SignalRef, value: BigUint) {
+    pub fn set_wide(&mut self, signal: SignalSlot, value: BigUint) {
         if let Some(array) = signal.array_layout {
             celox_runtime::backend::SimBackend::mark_vcd_signal(self, signal);
             let mem = self.memory.data_mut(&mut self.store);
@@ -640,7 +640,7 @@ impl WasmBackend {
         }
     }
 
-    pub fn set_four_state(&mut self, signal: SignalRef, value: BigUint, mask: BigUint) {
+    pub fn set_four_state(&mut self, signal: SignalSlot, value: BigUint, mask: BigUint) {
         if let Some(array) = signal.array_layout {
             celox_runtime::backend::SimBackend::mark_vcd_signal(self, signal);
             let mem = self.memory.data_mut(&mut self.store);
@@ -671,7 +671,7 @@ impl WasmBackend {
         }
     }
 
-    pub fn get(&self, signal: SignalRef) -> BigUint {
+    pub fn get(&self, signal: SignalSlot) -> BigUint {
         if let Some(array) = signal.array_layout {
             let mem = self.memory.data(&self.store);
             let end = signal.offset + array.element_extent();
@@ -689,7 +689,7 @@ impl WasmBackend {
         val
     }
 
-    pub fn get_as<T: Default + Copy>(&self, signal: SignalRef) -> T {
+    pub fn get_as<T: Default + Copy>(&self, signal: SignalSlot) -> T {
         if signal.array_layout.is_some() {
             assert!(get_byte_size(signal.width) <= std::mem::size_of::<T>());
             let bytes = self.get(signal).to_bytes_le();
@@ -718,7 +718,7 @@ impl WasmBackend {
         val
     }
 
-    pub fn get_four_state(&self, signal: SignalRef) -> (BigUint, BigUint) {
+    pub fn get_four_state(&self, signal: SignalSlot) -> (BigUint, BigUint) {
         if let Some(array) = signal.array_layout {
             let mem = self.memory.data(&self.store);
             let end = signal.offset + array.element_extent();

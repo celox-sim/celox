@@ -23,7 +23,7 @@ pub(super) struct DerivedClocks<B: SimBackend> {
     pub(super) units: Arc<[Option<DerivedEdgeUnit>]>,
     /// The flag a derived-edge unit reads to settle combinational logic
     /// before the domains evaluate.
-    pub(super) settle: Option<SignalRef>,
+    pub(super) settle: Option<SignalSlot>,
 }
 
 impl<B: SimBackend> DerivedClocks<B> {
@@ -59,7 +59,7 @@ pub(super) fn derived_edge_units<B: SimBackend>(
     backend: &B,
     schema: &celox_design::RuntimeSchema<crate::ir::AbsoluteAddr>,
     plans: &celox_runtime::DerivedTickPlans<B::Event>,
-) -> (Arc<[Option<DerivedEdgeUnit>]>, Option<SignalRef>) {
+) -> (Arc<[Option<DerivedEdgeUnit>]>, Option<SignalSlot>) {
     if schema.derived_edges.is_empty() {
         return (Arc::from([]), None);
     }

@@ -7,8 +7,8 @@ use celox_design::{ProcessKind, SchedulerExit, SchedulerSlots};
 
 pub(super) struct ClockBatch {
     unit: usize,
-    slots: SchedulerSlots<SignalRef>,
-    clocks: Vec<SignalRef>,
+    slots: SchedulerSlots<SignalSlot>,
+    clocks: Vec<SignalSlot>,
 }
 
 // Keep the common single-word batch allocation-free. Wider scheduler schemas
@@ -16,7 +16,7 @@ pub(super) struct ClockBatch {
 trait ClockMask: Default {
     fn contains(&self, bit: usize) -> bool;
     fn insert(&mut self, bit: usize);
-    fn write<B: SimBackend>(self, backend: &mut B, signal: SignalRef);
+    fn write<B: SimBackend>(self, backend: &mut B, signal: SignalSlot);
 }
 
 impl ClockMask for u64 {
@@ -28,7 +28,7 @@ impl ClockMask for u64 {
         *self |= 1 << bit;
     }
 
-    fn write<B: SimBackend>(self, backend: &mut B, signal: SignalRef) {
+    fn write<B: SimBackend>(self, backend: &mut B, signal: SignalSlot) {
         backend.set(signal, self);
     }
 }
@@ -42,14 +42,14 @@ impl ClockMask for BigUint {
         self.set_bit(bit as u64, true);
     }
 
-    fn write<B: SimBackend>(self, backend: &mut B, signal: SignalRef) {
+    fn write<B: SimBackend>(self, backend: &mut B, signal: SignalSlot) {
         backend.set_wide(signal, self);
     }
 }
 
 impl ClockBatch {
     #[cfg(test)]
-    pub(super) fn count_slot(&self) -> SignalRef {
+    pub(super) fn count_slot(&self) -> SignalSlot {
         self.slots.count
     }
 
@@ -128,7 +128,7 @@ impl ClockBatch {
                 values.insert(bit);
             }
         }
-        let element = |mut signal: SignalRef, index: usize| {
+        let element = |mut signal: SignalSlot, index: usize| {
             signal.offset += index * 8;
             signal.width = 64;
             signal
@@ -233,7 +233,7 @@ mod tests {
         }
         // Map expected counters through each input's actual scheduler slot.
         for index in 0..count {
-            let clock = sim.signal(&format!("c{index}"));
+            let clock = sim.signal_layout(sim.signal(&format!("c{index}")));
             let bit = batch
                 .clocks
                 .iter()

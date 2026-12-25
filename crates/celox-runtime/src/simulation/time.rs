@@ -6,7 +6,7 @@ use std::cmp::Reverse;
 use super::SimulationState;
 use super::host::SimulationExecutor;
 use crate::{
-    SignalRef, SimulatorErrorCode,
+    SignalSlot, SimulatorErrorCode,
     backend::{EventHandle, SimBackend},
     scheduler::{ClockDef, SimEvent},
     timing::Halt,
@@ -16,7 +16,7 @@ impl<B: SimBackend> SimulationState<B> {
     pub fn add_clock(
         &mut self,
         event: B::Event,
-        signal: SignalRef,
+        signal: SignalSlot,
         period: u64,
         initial_delay: u64,
     ) {
@@ -36,7 +36,7 @@ impl<B: SimBackend> SimulationState<B> {
         });
     }
 
-    pub fn schedule(&mut self, event: B::Event, signal: SignalRef, time: u64, value: u8) {
+    pub fn schedule(&mut self, event: B::Event, signal: SignalSlot, time: u64, value: u8) {
         self.scheduler.push(SimEvent {
             time,
             event_ref: event,
