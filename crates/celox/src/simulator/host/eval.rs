@@ -497,8 +497,13 @@ impl<B: SimBackend> Simulator<B> {
     /// design has a compiled scheduler that can count them.
     pub fn activation_profile(&self) -> Option<crate::ActivationProfile> {
         let sites = &self.program.activation_sites;
-        (!sites.is_empty())
-            .then(|| crate::ActivationProfile::new(sites, &self.native.arena.profile))
+        (!sites.is_empty()).then(|| {
+            crate::ActivationProfile::new(
+                sites,
+                &self.native.arena.profile,
+                self.program.scheduler_plan.clone(),
+            )
+        })
     }
 
     /// The work a partitioned settle counted since the simulation
