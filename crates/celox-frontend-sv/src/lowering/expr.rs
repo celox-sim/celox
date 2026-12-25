@@ -30,19 +30,59 @@ fn lower_expr(
 /// with one operand that decides it has its value whatever the other is:
 /// `x || 1` is 1 and `x && 0` is 0 (IEEE 1800-2023 11.4.7).
 fn known_value(arena: &SLTNodeArena<SourceVarId>, node: celox_slt::NodeId) -> Option<BigUint> {
+    known_value_bounded(arena, node, 16)
+}
+
+fn known_value_bounded(
+    arena: &SLTNodeArena<SourceVarId>,
+    node: celox_slt::NodeId,
+    depth: usize,
+) -> Option<BigUint> {
+    if depth == 0 {
+        return None;
+    }
     let zero = BigUint::from(0u32);
     let truth = |value: bool| BigUint::from(u32::from(value));
+    let width = celox_slt::get_width(node, arena);
+    if width == 0 {
+        return None;
+    }
+    let mask = (BigUint::from(1u32) << width) - 1u32;
     match arena.get(node) {
-        SLTNode::Constant(value, unknown, width, _) if *unknown == zero => {
-            Some(value & ((BigUint::from(1u32) << *width) - 1u32))
+        SLTNode::Constant(value, unknown, _, _) if *unknown == zero => Some(value & mask),
+        SLTNode::Unary(UnaryOp::Ident | UnaryOp::ToTwoState, operand) => {
+            Some(known_value_bounded(arena, *operand, depth - 1)? & mask)
         }
-        SLTNode::Unary(UnaryOp::LogicNot, operand) => {
-            Some(truth(known_value(arena, *operand)? == zero))
+        SLTNode::Unary(UnaryOp::LogicNot, operand) => Some(truth(
+            known_value_bounded(arena, *operand, depth - 1)? == zero,
+        )),
+        SLTNode::Unary(UnaryOp::Minus, operand) => {
+            let v = known_value_bounded(arena, *operand, depth - 1)? & &mask;
+            Some(((BigUint::from(1u32) << width) - v) & mask)
+        }
+        SLTNode::Unary(UnaryOp::BitNot, operand) => {
+            let v = known_value_bounded(arena, *operand, depth - 1)? & &mask;
+            Some((&mask ^ v) & mask)
+        }
+        SLTNode::Slice { expr, access } => {
+            let v = known_value_bounded(arena, *expr, depth - 1)?;
+            Some((v >> access.lsb) & mask)
+        }
+        SLTNode::Concat(parts) => {
+            let mut acc = BigUint::from(0u32);
+            let mut shift = 0usize;
+            for &(part, part_width) in parts.iter().rev() {
+                let value = known_value_bounded(arena, part, depth - 1)?;
+                let pmask = (BigUint::from(1u32) << part_width) - 1u32;
+                acc |= (value & pmask) << shift;
+                shift += part_width;
+            }
+            Some(acc & mask)
         }
         SLTNode::Binary(left, op @ (BinaryOp::LogicAnd | BinaryOp::LogicOr), right) => {
             let deciding = *op == BinaryOp::LogicOr;
-            let left = known_value(arena, *left).map(|value| value != zero);
-            let right = known_value(arena, *right).map(|value| value != zero);
+            let left = known_value_bounded(arena, *left, depth - 1).map(|value| value != zero);
+            let right = known_value_bounded(arena, *right, depth - 1).map(|value| value != zero);
             match (left, right) {
                 (Some(value), _) | (_, Some(value)) if value == deciding => Some(truth(deciding)),
                 (Some(_), Some(_)) => Some(truth(!deciding)),
@@ -50,11 +90,43 @@ fn known_value(arena: &SLTNodeArena<SourceVarId>, node: celox_slt::NodeId) -> Op
             }
         }
         SLTNode::Binary(left, op, right) => {
-            let left = known_value(arena, *left)?;
-            let right = known_value(arena, *right)?;
+            let lw = celox_slt::get_width(*left, arena);
+            let rw = celox_slt::get_width(*right, arena);
+            let lv = known_value_bounded(arena, *left, depth - 1)?;
+            let rv = known_value_bounded(arena, *right, depth - 1)?;
+            let signed_cmp = || {
+                let w = lw.max(rw);
+                if w == 0 {
+                    return std::cmp::Ordering::Equal;
+                }
+                let sign_bit = BigUint::from(1u32) << (w - 1);
+                let l_neg = (&lv & &sign_bit) != zero;
+                let r_neg = (&rv & &sign_bit) != zero;
+                match (l_neg, r_neg) {
+                    (true, false) => std::cmp::Ordering::Less,
+                    (false, true) => std::cmp::Ordering::Greater,
+                    _ => lv.cmp(&rv),
+                }
+            };
             match op {
-                BinaryOp::Eq | BinaryOp::EqCase => Some(truth(left == right)),
-                BinaryOp::Ne | BinaryOp::NeCase => Some(truth(left != right)),
+                BinaryOp::Eq | BinaryOp::EqCase => Some(truth(lv == rv)),
+                BinaryOp::Ne | BinaryOp::NeCase => Some(truth(lv != rv)),
+                BinaryOp::LtU => Some(truth(lv < rv)),
+                BinaryOp::LeU => Some(truth(lv <= rv)),
+                BinaryOp::GtU => Some(truth(lv > rv)),
+                BinaryOp::GeU => Some(truth(lv >= rv)),
+                BinaryOp::LtS => Some(truth(signed_cmp().is_lt())),
+                BinaryOp::LeS => Some(truth(signed_cmp().is_le())),
+                BinaryOp::GtS => Some(truth(signed_cmp().is_gt())),
+                BinaryOp::GeS => Some(truth(signed_cmp().is_ge())),
+                BinaryOp::Add => Some((lv + rv) & mask),
+                BinaryOp::Sub => {
+                    Some(((BigUint::from(1u32) << width) + (lv & &mask) - (rv & &mask)) & mask)
+                }
+                BinaryOp::Mul => Some((lv * rv) & mask),
+                BinaryOp::And => Some((lv & rv) & mask),
+                BinaryOp::Or => Some((lv | rv) & mask),
+                BinaryOp::Xor => Some((lv ^ rv) & mask),
                 _ => None,
             }
         }

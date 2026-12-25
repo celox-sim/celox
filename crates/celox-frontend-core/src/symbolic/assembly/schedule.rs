@@ -18,6 +18,7 @@ macro_rules! timed_sub {
 }
 
 mod comb;
+mod comb_startup_elim;
 mod dependencies;
 mod design;
 mod flip_flops;
@@ -344,6 +345,9 @@ pub fn schedule_with_hierarchy(
     // Stores to event signals update shared trigger bytes; their writers stay
     // in one lane of a partitioned schedule.
     let lane0_objects = parallel.enabled().then(|| clock_nets.clone());
+    comb_startup_elim::eliminate_time_zero_wildcard_gates(
+        &design, &mut logic, &units, &variables, four_state,
+    );
     let (mut persistent_comb_state, comb_startups) =
         comb_process_state(&logic, &variables, four_state);
     let inlined_nets = inline_unobserved_nets(
