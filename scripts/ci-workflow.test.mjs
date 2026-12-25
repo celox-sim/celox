@@ -693,6 +693,7 @@ test("rtlmeter qualification runs all pinned cases and verifies completion and c
   assert.match(rtlmeter, /python scripts\/run-rtlmeter-bench\.py prepare/);
   assert.match(rtlmeter, /python scripts\/run-rtlmeter-bench\.py check\s+all/);
   assert.match(rtlmeter, /--states two-state,four-state/);
+  assert.match(rtlmeter, /node examples\/mixed-template\/scripts\/verify\.mjs target\/release\/celox/);
   assert.match(rtlmeter, /if: always\(\)/);
   assert.match(rtlmeter, /retention-days: 14/);
   assert.match(job("rust"), /rtlmeter,/);

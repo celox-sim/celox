@@ -1,0 +1,27 @@
+pub module Alu (
+    clk  : input  clock    ,
+    rst  : input  reset    ,
+    valid: input  logic    ,
+    op   : input  logic<2> ,
+    a    : input  logic<16>,
+    b    : input  logic<16>,
+    out_v: output logic    ,
+    y    : output logic<16>,
+) {
+    always_ff (clk, rst) {
+        if_reset {
+            out_v = 1'b0;
+            y     = 16'd0;
+        } else {
+            out_v = valid;
+            if valid {
+                case op {
+                    2'd0   : y = a + b;
+                    2'd1   : y = a - b;
+                    2'd2   : y = a ^ b;
+                    default: y = a & b;
+                }
+            }
+        }
+    }
+}

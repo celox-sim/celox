@@ -516,6 +516,10 @@ jobs:
         with:
           python-version: "3.13"
 
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+
       - name: Fetch pinned RTLMeter source
         run: |
           python -m pip install -r benchmarks/rtlmeter/requirements.txt
@@ -530,6 +534,9 @@ jobs:
           all "$RUNNER_TEMP/rtlmeter" target/release/celox
           --states two-state,four-state
           --output "$RUNNER_TEMP/rtlmeter-logs"
+
+      - name: Verify mixed Veryl+UVM template
+        run: node examples/mixed-template/scripts/verify.mjs target/release/celox
 
       - name: Retain qualification logs
         if: always()
