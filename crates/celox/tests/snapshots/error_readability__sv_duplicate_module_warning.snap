@@ -1,0 +1,9 @@
+---
+source: crates/celox/tests/error_readability.rs
+expression: render_diagnostic(warning)
+---
+duplicate_module
+
+  ⚠ module `Top` is declared more than once; the first declaration is used
+  help: a language deviation enabled by duplicate_module=warn or allow; remove the other declarations to keep IEEE
+        1800-2023 semantics

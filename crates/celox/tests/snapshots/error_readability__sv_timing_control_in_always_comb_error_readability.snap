@@ -1,0 +1,14 @@
+---
+source: crates/celox/tests/error_readability.rs
+expression: err
+---
+sv_analysis_error
+
+  × event control in an always_comb or always_ff body: only `initial` and `always` processes may suspend
+   ╭─[design.sv:7:9]
+ 6 │     always_comb begin
+ 7 │         @(posedge clk);
+   ·         ───────┬───────
+   ·                ╰── invalid here
+ 8 │         y = a;
+   ╰────

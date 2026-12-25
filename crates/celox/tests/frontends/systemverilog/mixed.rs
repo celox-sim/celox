@@ -1995,7 +1995,7 @@ fn mixed_hierarchies_reject_overrides_that_select_module_instances() {
     else {
         panic!("the override is rejected");
     };
-    let error = error.to_string();
+    let error = crate::unwrap_diagnostic_lines(&error.to_string());
     assert!(error.contains("in a mixed-language hierarchy"), "{error}");
 }
 

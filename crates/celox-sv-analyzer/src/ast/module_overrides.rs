@@ -163,5 +163,6 @@ pub(super) fn identity_signal() -> Signal {
         hierarchical: None,
         shared_process_control: false,
         force_control: None,
+        site: None,
     }
 }

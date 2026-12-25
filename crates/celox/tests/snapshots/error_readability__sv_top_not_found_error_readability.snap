@@ -1,0 +1,8 @@
+---
+source: crates/celox/tests/error_readability.rs
+expression: err
+---
+top_not_found
+
+  × Top module `MissingTop` not found
+  help: check that the top module name matches a module declared in the provided sources

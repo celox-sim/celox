@@ -1293,7 +1293,7 @@ fn outward_names_of_interfaces_through_ports_and_nested_instances_are_unsupporte
                 .build_interpreter()
             {
                 Ok(_) => panic!("{design}: an outward name of this body is unsupported"),
-                Err(error) => error.to_string(),
+                Err(error) => crate::unwrap_diagnostic_lines(&error.to_string()),
             };
         assert!(error.contains(expected), "{design}: {error}");
     }

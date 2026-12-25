@@ -1,0 +1,15 @@
+---
+source: crates/celox/tests/error_readability.rs
+expression: err
+---
+ParserError::SyntaxError
+
+  × Unexpected token: ':'
+   ╭─[:4:22]
+ 3 │             always_comb {
+ 4 │                 for i: u32 in 0..8 {
+   ·                      ┬
+   ·                      ╰── Error location
+ 5 │                     q[i] = a[i];
+   ╰────
+  help: for declaration doesn't need type specifier (e.g. 'for i in 0..10 {')

@@ -1763,7 +1763,7 @@ mod tests {
             let error =
                 crate::analyze_source(&source, Path::new("increment-context.sv")).expect_err(body);
             assert!(
-                matches!(&error, AnalyzerError::Unsupported(construct) if construct.contains(diagnostic)),
+                matches!(error.source_error(), AnalyzerError::Unsupported(construct) if construct.contains(diagnostic)),
                 "{body}: {error}"
             );
         }

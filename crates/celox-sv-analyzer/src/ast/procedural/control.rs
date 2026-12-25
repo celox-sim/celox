@@ -316,6 +316,22 @@ impl BodyBuilder<'_, '_, '_> {
         &mut self,
         ids: &[StatementId],
     ) -> Result<Vec<Stmt>, AnalyzerError> {
+        let mut last_statement = None;
+        self.native_body_machine_inner(ids, &mut last_statement)
+            .map_err(|error| {
+                let span = last_statement.and_then(|id| {
+                    let native = self.syntax().declarations();
+                    source_span_in(native.statement(id).tokens, native)
+                });
+                error.with_location(span)
+            })
+    }
+
+    fn native_body_machine_inner(
+        &mut self,
+        ids: &[StatementId],
+        last_statement: &mut Option<StatementId>,
+    ) -> Result<Vec<Stmt>, AnalyzerError> {
         let native = self.syntax().declarations();
         let mut jobs = Vec::new();
         jobs.extend(ids.iter().rev().map(|id| Job::Enter(*id)));
@@ -457,887 +473,916 @@ impl BodyBuilder<'_, '_, '_> {
                         handles,
                     });
                 }
-                Job::Enter(id) => match &native.statement(id).kind {
-                    StatementKind::Empty => {}
-                    StatementKind::Declaration(declaration) => {
-                        output.extend(self.block_item_declaration(declaration)?)
-                    }
-                    StatementKind::Parallel { items, join, .. } => {
-                        if join != "join_none"
-                            || matches!(self.body, system_functions::Body::Always)
-                        {
-                            self.allow_timing("fork-join block")?;
+                Job::Enter(id) => {
+                    *last_statement = Some(id);
+                    match &native.statement(id).kind {
+                        StatementKind::Empty => {}
+                        StatementKind::Declaration(declaration) => {
+                            output.extend(self.block_item_declaration(declaration)?)
                         }
-                        self.push_scope();
-                        if let Some(label) = native.statement(id).block_name() {
-                            jobs.push(self.enter_scope_name(label));
-                            jobs.push(self.named_block(
-                                label,
-                                native.statement(id).tokens.start,
-                                output.len(),
-                                true,
-                            ));
-                        }
-                        let join = match join.as_str() {
-                            "join" => celox_design::ForkJoin::All,
-                            "join_any" => celox_design::ForkJoin::Any,
-                            "join_none" => celox_design::ForkJoin::None,
-                            _ => return Err(disagreement()),
-                        };
-                        // A branch that is a named block can be disabled
-                        // by name from a sibling branch (9.6.2): register
-                        // a process handle for each such branch.
-                        let mut handles = Vec::new();
-                        for item in items.iter() {
-                            let stmt = native.statement(*item);
-                            let named = if matches!(stmt.kind, StatementKind::Block { .. }) {
-                                stmt.block_name()
-                                    .map(|label| instances::normalize_identifier(&label.spelling))
-                            } else {
-                                None
-                            };
-                            handles.push(named.map(|label| {
-                                let handle =
-                                    classes::handle(&mut self.session.types, processes::CLASS);
-                                let handle = self.hidden(handle).1;
-                                let armed = self.hidden(unsigned_type(1)).1;
-                                self.fork_blocks.push((
-                                    label,
-                                    handle.clone(),
-                                    armed.clone(),
-                                    false,
-                                ));
-                                (handle, armed)
-                            }));
-                        }
-                        jobs.push(Job::ForkNext {
-                            items: items.clone(),
-                            index: 0,
-                            join,
-                            branches: Vec::new(),
-                            handles,
-                        });
-                    }
-                    StatementKind::Block { items, .. } => {
-                        self.push_scope();
-                        if let Some(label) = native.statement(id).block_name() {
-                            jobs.push(self.enter_scope_name(label));
-                            jobs.push(self.named_block(
-                                label,
-                                native.statement(id).tokens.start,
-                                output.len(),
-                                contains_parallel(items, native),
-                            ));
-                        }
-                        jobs.push(Job::EndScope);
-                        jobs.extend(items.iter().rev().map(|id| Job::Enter(*id)));
-                    }
-                    StatementKind::Conditional { branches, .. } => {
-                        // A predicate with pattern clauses lowers as
-                        // pattern matching instead (IEEE 1800-2023 12.6.2).
-                        let patterned = branches.iter().any(|branch| {
-                            branch.predicate.items.iter().any(|item| {
-                                item.pattern.is_some()
-                                    || self.predicate_is_patterned(item.expression)
-                            })
-                        });
-                        if patterned {
-                            jobs.push(Job::PatternNext(Box::new(PatternState {
-                                id,
-                                index: 0,
-                                kind: CaseKind::Exact,
-                                arms: Vec::new(),
-                                default: None,
-                                default_done: false,
-                                scrutinee: None,
-                            })));
-                        } else {
-                            jobs.push(Job::IfNext(IfState {
-                                id,
-                                index: 0,
-                                branches: Vec::new(),
-                            }));
-                        }
-                    }
-                    StatementKind::Loop { kind, body } => {
-                        let mut prologue = Vec::new();
-                        let (kind, condition, scope) = match kind {
-                            LoopSyntax::While(value) => match self.loop_condition(*value)? {
-                                Some(stmts) => {
-                                    prologue = stmts;
-                                    (LoopKind::For, None, false)
-                                }
-                                None => {
-                                    (LoopKind::While, Some(self.native_condition(*value)?), false)
-                                }
-                            },
-                            LoopSyntax::Repeat(value) => {
-                                expression_binding::check_chandle_array_operand(
-                                    *value,
-                                    native,
-                                    &self.tree,
-                                    self.session,
-                                    &self.dims,
-                                )?;
-                                // The count is evaluated once (12.7.2).
-                                output.extend(self.effects(&[*value])?);
-                                let mut count = self.native_value(*value)?;
-                                // A pattern predicate in the count runs
-                                // now, before the loop reads it (12.6.3).
-                                output.append(&mut self.pattern_prelude);
-                                // The count is evaluated once (IEEE 1800-2023
-                                // 12.7.2): one that calls a subroutine or has
-                                // an effect is saved before the loop, which may
-                                // read it more than once.
-                                if inlining::effectful(&count) || inlining::calls_subroutine(&count)
-                                {
-                                    let saved = self.hidden_of(*value)?.1;
-                                    output.push(Stmt::Assign {
-                                        lhs: LValue::Ident(saved.clone()),
-                                        rhs: count,
-                                        nonblocking: false,
-                                    });
-                                    count = Expr::Ident(saved);
-                                }
-                                (LoopKind::Repeat(count), None, false)
-                            }
-                            LoopSyntax::Forever => (LoopKind::Forever, None, false),
-                            LoopSyntax::DoWhile(value) => {
-                                jobs.push(Job::DoWhile {
-                                    native: *value,
-                                    start: output.len(),
-                                });
-                                jobs.push(Job::Enter(*body));
-                                continue;
-                            }
-                            LoopSyntax::For(header) => {
-                                self.push_scope();
-                                let header = self.for_header(header)?;
-                                jobs.push(Job::Loop {
-                                    kind: LoopKind::For,
-                                    init: header.init,
-                                    condition: header.condition,
-                                    prologue: header.prologue,
-                                    step: header.steps,
-                                    scope: true,
-                                    start: output.len(),
-                                });
-                                jobs.push(Job::Enter(*body));
-                                continue;
-                            }
-                            LoopSyntax::Foreach(header) => {
-                                self.push_scope();
-                                let loops = self.native_foreach_indices(header)?;
-                                jobs.push(Job::Foreach {
-                                    loops,
-                                    start: output.len(),
-                                });
-                                jobs.push(Job::Enter(*body));
-                                continue;
-                            }
-                        };
-                        jobs.push(Job::Loop {
-                            kind,
-                            init: Vec::new(),
-                            condition,
-                            prologue,
-                            step: Vec::new(),
-                            scope,
-                            start: output.len(),
-                        });
-                        jobs.push(Job::Enter(*body));
-                    }
-                    // A randcase evaluates each weight once, as an
-                    // unsigned value at the widest weight's precision,
-                    // then picks a branch by a random number below their
-                    // sum (IEEE 1800-2023 18.16).
-                    StatementKind::Case {
-                        keyword,
-                        expression: None,
-                        arms,
-                        ..
-                    } if keyword == "randcase" => {
-                        let mut weight_ids = Vec::new();
-                        for arm in arms {
-                            match (arm.default, arm.matches.as_slice()) {
-                                (false, [celox_sv_syntax::CaseMatch::Expression(weight)]) => {
-                                    weight_ids.push(*weight);
-                                }
-                                _ => return Err(unsupported("randcase item")),
-                            }
-                        }
-                        if weight_ids.is_empty() {
-                            return Err(unsupported("randcase without items"));
-                        }
-                        let weight_ids = weight_ids.into_iter().map(Some).collect::<Vec<_>>();
-                        let (prelude, weights, width) =
-                            self.randcase_weights(&weight_ids, 1, 0, "randcase")?;
-                        output.extend(prelude);
-                        jobs.push(Job::RandcaseNext(RandcaseState {
-                            id,
-                            index: 0,
-                            weights,
-                            width,
-                            items: Vec::new(),
-                        }));
-                    }
-                    // A case statement on a type reference selects its arm
-                    // at elaboration: the first whose type matches, else the
-                    // default one (IEEE 1800-2023 6.23).
-                    StatementKind::Case {
-                        keyword,
-                        mode: None,
-                        expression: Some(value),
-                        arms,
-                        ..
-                    } if keyword == "case"
-                        && expression_binding::type_references::reference(*value, native)
-                            .is_some() =>
-                    {
-                        let selected = self.type_case_arm(*value, arms)?;
-                        if let Some(body) = selected {
-                            jobs.push(Job::Enter(body));
-                        }
-                    }
-                    // A pattern-matching case statement (12.6.1): the
-                    // selector is saved once, and each item is compiled
-                    // against it by the pattern jobs.
-                    StatementKind::Case {
-                        keyword,
-                        mode,
-                        expression: Some(value),
-                        ..
-                    } if keyword != "randcase" && mode.as_deref() == Some("matches") => {
-                        let (setup, saved, layout) = self.pattern_scrutinee(*value)?;
-                        output.extend(setup);
-                        let kind = match keyword.as_str() {
-                            "casez" => CaseKind::Z,
-                            "casex" => CaseKind::X,
-                            _ => CaseKind::Exact,
-                        };
-                        jobs.push(Job::PatternNext(Box::new(PatternState {
-                            id,
-                            index: 0,
-                            kind,
-                            arms: Vec::new(),
-                            default: None,
-                            default_done: false,
-                            scrutinee: Some((saved, layout)),
-                        })));
-                    }
-                    StatementKind::Case {
-                        keyword,
-                        mode,
-                        expression: Some(value),
-                        arms,
-                        ..
-                    } if keyword != "randcase" => {
-                        let labels = arms
-                            .iter()
-                            .flat_map(|arm| &arm.matches)
-                            .filter_map(|case_match| match case_match {
-                                celox_sv_syntax::CaseMatch::Expression(label) => Some(*label),
-                                _ => None,
-                            })
-                            .collect::<Vec<_>>();
-                        let bounds = arms
-                            .iter()
-                            .flat_map(|arm| &arm.matches)
-                            .filter_map(|case_match| match case_match {
-                                celox_sv_syntax::CaseMatch::Range { left, right } => {
-                                    Some([*left, *right])
-                                }
-                                _ => None,
-                            })
-                            .flatten()
-                            .collect::<Vec<_>>();
-                        let (effects, kind, mut selector, chandles, strings) =
-                            self.case_header(keyword, mode.as_deref(), *value, &labels, &bounds)?;
-                        // 12.5 sizes the selector and all labels together, across arms.
-                        let fill_width = if kind == CaseKind::Inside && !strings {
-                            let bounded = bounds.iter().filter(|id| {
-                                !expression_binding::unbounded_endpoint(**id, native, &self.dims)
-                            });
-                            std::iter::once(value)
-                                .chain(&labels)
-                                .chain(bounded)
-                                .try_fold(1usize, |width, &id| {
-                                    let ty = expression_binding::inside_element_type(
-                                        &self.tree,
-                                        self.session,
-                                        id,
-                                        native,
-                                        &self.dims,
-                                    )?;
-                                    Some(width.max(expression_binding::inside_packed_width(
-                                        self.session.types.data(ty),
-                                    )?))
-                                })
-                        } else {
-                            None
-                        };
-                        if let Some(width) = fill_width {
-                            expression_binding::size_inside_fill(&mut selector, width);
-                        }
-                        output.extend(effects);
-                        jobs.push(Job::CaseNext(CaseState {
-                            id,
-                            index: 0,
-                            kind,
-                            selector,
-                            chandles,
-                            strings,
-                            fill_width,
-                            items: Vec::new(),
-                            default: None,
-                        }));
-                    }
-                    StatementKind::WaitOrder {
-                        events: names,
-                        success,
-                        ..
-                    } => {
-                        self.allow_timing("wait order statement")?;
-                        let mut handles = Vec::with_capacity(names.len());
-                        for &name in names {
-                            let event = self.native_value(name)?;
-                            if !events::is_handle(
-                                &self.tree,
-                                self.session,
-                                name,
-                                native,
-                                &self.dims,
-                            ) {
-                                return Err(unsupported("wait_order operand must name an event"));
-                            }
-                            handles.push(event);
-                        }
-                        output.push(Stmt::Eval(events::call(
-                            celox_design::ProcessOp::WaitOrder,
-                            handles,
-                        )));
-                        jobs.push(Job::WaitOrderPass {
-                            id,
-                            start: output.len(),
-                        });
-                        if let Some(success) = success {
-                            jobs.push(Job::Enter(*success));
-                        }
-                    }
-                    StatementKind::Wait { condition, body } => {
-                        self.allow_timing("wait statement")?;
-                        // `wait(e.triggered)` (IEEE 1800-2023 15.5.3).
-                        if let Some(event) = events::triggered(
-                            &self.tree,
-                            self.session,
-                            *condition,
-                            self.syntax().declarations(),
-                            &self.dims,
-                        )? {
-                            let event = self.native_value(event)?;
-                            // A level wait also checks the condition again when
-                            // a variable of the design names another event.
-                            // Locals and class properties cannot wake a wait, so
-                            // a wait on them keeps the event it started with.
-                            if self.watched_handle(&event) {
-                                output.extend(self.wait_statements(events::call(
-                                    celox_design::ProcessOp::Triggered,
-                                    vec![event],
-                                ))?);
-                            } else {
-                                output.push(Stmt::Eval(events::call(
-                                    celox_design::ProcessOp::WaitTriggered,
-                                    vec![event],
-                                )));
-                            }
-                        } else if let Some(statements) = self.pattern_wait(*condition)? {
-                            output.extend(statements);
-                        } else {
-                            let (setup, condition) = if self.predicate_is_patterned(*condition) {
-                                if super::effects::has_updates(native, &[*condition]) {
-                                    return Err(unsupported(
-                                        "increment or decrement expression in this context",
-                                    ));
-                                }
-                                let mut clauses = Vec::new();
-                                self.predicate_clauses(*condition, &mut clauses);
-                                let (setup, verdict) = self.eval_predicate_clauses(&clauses)?;
-                                (
-                                    setup,
-                                    verdict.unwrap_or_else(|| Expr::Literal("1'b1".into())),
-                                )
-                            } else {
-                                let value = self.native_scalar_value(*condition)?;
-                                (std::mem::take(&mut self.pattern_prelude), value)
-                            };
-                            let mut reads_triggered = events::reads_triggered(&condition);
-                            for stmt in &setup {
-                                stmt.walk(&mut |stmt| match stmt {
-                                    Stmt::Assign { rhs, .. } => {
-                                        reads_triggered |= events::reads_triggered(rhs);
-                                    }
-                                    Stmt::If { condition, .. } => {
-                                        reads_triggered |= events::reads_triggered(condition);
-                                    }
-                                    _ => {}
-                                });
-                            }
-                            if reads_triggered {
-                                return Err(unsupported(
-                                    "`triggered` in a wait condition with other operands",
-                                ));
-                            }
-                            if setup.is_empty() {
-                                output.extend(self.wait_statements(condition)?);
-                            } else {
-                                // A pattern predicate in a wait
-                                // condition is recomputed whenever what
-                                // it reads changes, until it holds
-                                // (9.4.3, 12.6.3).
-                                let reads = pattern_match::pattern_read_names(&setup, &condition);
-                                output.extend(setup.clone());
-                                if reads.is_empty() {
-                                    // Nothing can change the result:
-                                    // the wait stands as it is.
-                                    output.extend(self.wait_statements(condition)?);
-                                } else {
-                                    let items = reads
-                                        .into_iter()
-                                        .map(|name| EventItemBase {
-                                            edge: EventEdge::Any,
-                                            expr: Expr::Ident(name),
-                                            iff: None,
-                                        })
-                                        .collect();
-                                    let mut body = vec![Stmt::WaitEvent(items)];
-                                    body.extend(setup);
-                                    output.push(Stmt::Loop {
-                                        kind: LoopKind::While,
-                                        init: Vec::new(),
-                                        condition: Some(Expr::Unary {
-                                            op: UnaryOp::LogicNot,
-                                            expr: Box::new(procedural_truth_condition(condition)),
-                                        }),
-                                        step: Vec::new(),
-                                        body,
-                                    });
-                                }
-                            }
-                        }
-                        jobs.push(Job::Enter(*body));
-                    }
-                    StatementKind::Timing { control, body } => {
-                        if self.implicit_event_control(*control)? {
-                            jobs.push(Job::ImplicitEvent {
-                                start: output.len(),
-                                sensitivity: self.sensitivity_body.len(),
-                            });
-                        } else {
-                            output.extend(self.timing_control_statements(*control)?);
-                        }
-                        jobs.push(Job::Enter(*body));
-                    }
-                    // Explicit typed assignments/calls/assertions/unsupported
-                    // forms retain their established binders and diagnostics.
-                    StatementKind::Assertion {
-                        keyword,
-                        header:
-                            header @ (celox_sv_syntax::AssertionHeader::Immediate { .. }
-                            | celox_sv_syntax::AssertionHeader::Concurrent { .. }),
-                        success,
-                        failure,
-                    } => {
-                        let mut stages = None;
-                        let mut expect = None;
-                        let mut prelude = Vec::new();
-                        let mut procedural = false;
-                        let (condition, deferred, concurrent) = match header {
-                            celox_sv_syntax::AssertionHeader::Immediate {
-                                deferred,
-                                condition,
-                                ..
-                            } => {
-                                // The expression is evaluated as the
-                                // condition of an `if` is, when the
-                                // statement runs, a deferred one's too
-                                // (IEEE 1800-2023 16.3, 16.4): its
-                                // assignments and `$cast`s run first, and
-                                // not at all while assertions are off,
-                                // which start no attempt (20.11).
-                                prelude = self.effects(&[*condition])?;
-                                (
-                                    self.native_assertion_condition(keyword, header)?,
-                                    deferred,
-                                    None,
-                                )
-                            }
-                            celox_sv_syntax::AssertionHeader::Concurrent { property, .. }
-                                if keyword == "expect" =>
+                        StatementKind::Parallel { items, join, .. } => {
+                            if join != "join_none"
+                                || matches!(self.body, system_functions::Body::Always)
                             {
-                                expect = Some(self.expect_attempt(property)?);
-                                (Expr::Literal("1'b1".into()), &None, None)
+                                self.allow_timing("fork-join block")?;
                             }
-                            celox_sv_syntax::AssertionHeader::Concurrent {
-                                property:
-                                    celox_sv_syntax::PropertySpec {
-                                        clock,
-                                        disable,
-                                        negations,
-                                        antecedent,
-                                        condition,
-                                        equivalent,
-                                        sequence,
-                                        until,
-                                    },
-                                module_item,
-                                ..
-                            } => {
-                                let clock = if *module_item {
-                                    self.concurrent_assertion = true;
-                                    // The module assertion has its resolved leading clock (16.16).
-                                    clock.ok_or_else(|| {
-                                        unsupported("concurrent assertion without a clocking event")
-                                    })?
-                                } else {
-                                    procedural = true;
-                                    self.embedded.as_ref().ok_or_else(|| unsupported(
-                                        "procedural concurrent assertion outside a single-tick, same-clock always procedure",
-                                    ))?.clock
-                                };
-                                self.dims.sampling_global_clock =
-                                    clocking::is_global_event(&self.tree, clock, &self.dims)?;
-                                if !matches!(keyword.as_str(), "assert" | "assume" | "cover") {
-                                    return Err(unsupported("concurrent assertion directive"));
-                                }
-                                let sequence =
-                                    sequence.map(|id| self.bind_sequence(id)).transpose()?;
-                                let sequence = sequence.as_ref();
-                                let negated = !negations.is_multiple_of(2);
-                                if negated
-                                    && (until.is_some()
-                                        || antecedent.is_some()
-                                        || sequence.is_some_and(|s| s.antecedent.is_some()))
-                                {
-                                    return Err(unsupported(
-                                        "negation of an implication or until property",
-                                    ));
-                                }
-                                // A bare sequence is weak under assert/assume, strong
-                                // under cover (16.12.2). Negation reverses the verdict
-                                // of incomplete attempts at the end of a finite trace.
-                                let pending = negated.then_some(if keyword == "cover" {
-                                    celox_design::AssertionOutcome::Pass
-                                } else {
-                                    celox_design::AssertionOutcome::Fail
-                                });
-                                let monitor = if let Some(until) = until {
-                                    Some(self.until_monitor(
-                                        *antecedent,
-                                        sequence.and_then(|seq| seq.antecedent.as_ref()),
-                                        *condition,
-                                        *until,
-                                        *disable,
-                                    )?)
-                                } else if let Some(sequence) = sequence {
-                                    self.bounded_monitor(sequence, *disable, pending)?
+                            self.push_scope();
+                            if let Some(label) = native.statement(id).block_name() {
+                                jobs.push(self.enter_scope_name(label));
+                                jobs.push(self.named_block(
+                                    label,
+                                    native.statement(id).tokens.start,
+                                    output.len(),
+                                    true,
+                                ));
+                            }
+                            let join = match join.as_str() {
+                                "join" => celox_design::ForkJoin::All,
+                                "join_any" => celox_design::ForkJoin::Any,
+                                "join_none" => celox_design::ForkJoin::None,
+                                _ => return Err(disagreement()),
+                            };
+                            // A branch that is a named block can be disabled
+                            // by name from a sibling branch (9.6.2): register
+                            // a process handle for each such branch.
+                            let mut handles = Vec::new();
+                            for item in items.iter() {
+                                let stmt = native.statement(*item);
+                                let named = if matches!(stmt.kind, StatementKind::Block { .. }) {
+                                    stmt.block_name().map(|label| {
+                                        instances::normalize_identifier(&label.spelling)
+                                    })
                                 } else {
                                     None
                                 };
-                                if let Some(monitor) = monitor {
-                                    stages = Some(assertions::SequenceMonitor {
-                                        stages: Vec::new(),
-                                        ticks: None,
-                                        updates: Vec::new(),
-                                        start: Vec::new(),
-                                        disabled: None,
-                                        multiclock: Some(monitor.decisions),
-                                        unresolved: monitor.unresolved,
-                                    });
-                                    (Expr::Literal("1'b1".into()), &None, Some(None))
-                                } else if negated && sequence.is_some() {
-                                    return Err(unsupported("negation of this sequence property"));
-                                } else if let Some(sequence) = sequence
-                                    && multiclock::clocked(&sequence.consequent)
-                                {
-                                    // A multiclocked sequence (16.13): its
-                                    // own decisions over each of its clocks.
-                                    if disable.is_some() {
-                                        return Err(unsupported(
-                                            "disable iff of a multiclocked sequence",
-                                        ));
-                                    }
-                                    let multiclock = self.multiclock_monitor(clock, sequence)?;
-                                    stages = Some(assertions::SequenceMonitor {
-                                        stages: Vec::new(),
-                                        ticks: None,
-                                        updates: Vec::new(),
-                                        start: Vec::new(),
-                                        disabled: None,
-                                        multiclock: Some(multiclock),
-                                        unresolved: None,
-                                    });
-                                    (Expr::Literal("1'b1".into()), &None, Some(None))
-                                } else if let Some(sequence) = sequence {
-                                    let mut monitor = self.sequence_stages(sequence)?;
-                                    let disable = disable
-                                        .map(|id| {
-                                            self.native_scalar_value(id)
-                                                .map(procedural_truth_condition)
-                                        })
-                                        .transpose()?;
-                                    if let Some(disable) = &disable {
-                                        self.concurrent_operand(disable)?;
-                                        assertions::concurrent_disable(disable)?;
-                                        // An attempt of one tick is disabled at that tick;
-                                        // a longer one whenever the condition is true
-                                        // until it ends.
-                                        if let Some((_, length)) = &monitor.ticks {
-                                            monitor.disabled =
-                                                Some(self.disable_history(disable, *length));
-                                        }
-                                    }
-                                    stages = Some(monitor);
-                                    (Expr::Literal("1'b1".into()), &None, Some(disable))
-                                } else {
-                                    let saved = self.dims.effect_values.clone();
-                                    let roots = [Some(*condition), *antecedent, *equivalent];
-                                    let future = self.prepare_future_operands(roots)?;
-                                    let mut operand = self.native_scalar_value(*condition)?;
-                                    self.concurrent_operand(&operand)?;
-                                    // `p iff q` holds when both are true or
-                                    // both false; X/Z is false (16.12.8).
-                                    if let Some(equivalent) = equivalent {
-                                        let equivalent = self.native_scalar_value(*equivalent)?;
-                                        self.concurrent_operand(&equivalent)?;
-                                        operand = Expr::Binary {
-                                            left: Box::new(procedural_truth_condition(operand)),
-                                            op: BinaryOp::Eq,
-                                            right: Box::new(procedural_truth_condition(equivalent)),
-                                        };
-                                    }
-                                    if negated {
-                                        // Negate the Boolean result, not the four-state
-                                        // expression: an X or Z did not match (16.6).
-                                        operand = Expr::Unary {
-                                            op: UnaryOp::LogicNot,
-                                            expr: Box::new(procedural_truth_condition(operand)),
-                                        };
-                                    }
-                                    if let Some(antecedent) = antecedent {
-                                        let antecedent = self.native_scalar_value(*antecedent)?;
-                                        self.concurrent_operand(&antecedent)?;
-                                        // A Boolean sequence matches only when true.
-                                        // X/Z antecedents have no match (16.12.7).
-                                        let matched = procedural_truth_condition(antecedent);
-                                        operand = Expr::Binary {
-                                            left: Box::new(Expr::Unary {
-                                                op: UnaryOp::LogicNot,
-                                                expr: Box::new(matched),
-                                            }),
-                                            op: BinaryOp::LogicOr,
-                                            right: Box::new(operand),
-                                        };
-                                    }
-                                    let condition = procedural_truth_condition(Expr::Call {
-                                        callee: Callee::System(SystemFunction::Sampled),
-                                        args: vec![Some(operand)],
-                                        arg_order: Vec::new(),
-                                    });
-                                    self.dims.effect_values = saved;
-                                    let disable = disable
-                                        .map(|id| {
-                                            self.native_scalar_value(id)
-                                                .map(procedural_truth_condition)
-                                        })
-                                        .transpose()?;
-                                    if let Some(disable) = &disable {
-                                        self.concurrent_operand(disable)?;
-                                        assertions::concurrent_disable(disable)?;
-                                    }
-                                    if let Some(captures) = future {
-                                        let mut monitor = self.future_decision(condition, disable);
-                                        monitor.start.extend(captures);
-                                        stages = Some(monitor);
-                                        (Expr::Literal("1'b1".into()), &None, Some(None))
-                                    } else {
-                                        (condition, &None, Some(disable))
-                                    }
-                                }
+                                handles.push(named.map(|label| {
+                                    let handle =
+                                        classes::handle(&mut self.session.types, processes::CLASS);
+                                    let handle = self.hidden(handle).1;
+                                    let armed = self.hidden(unsigned_type(1)).1;
+                                    self.fork_blocks.push((
+                                        label,
+                                        handle.clone(),
+                                        armed.clone(),
+                                        false,
+                                    ));
+                                    (handle, armed)
+                                }));
                             }
-                            _ => unreachable!(),
-                        };
-                        self.dims.sampling_global_clock = false;
-                        if procedural && stages.is_some() {
-                            return Err(unsupported(
-                                "procedural concurrent assertion over multiple ticks",
-                            ));
+                            jobs.push(Job::ForkNext {
+                                items: items.clone(),
+                                index: 0,
+                                join,
+                                branches: Vec::new(),
+                                handles,
+                            });
                         }
-                        let statement = native.statement(id);
-                        // The action of a deferred assertion is one
-                        // subroutine call (IEEE 1800-2023 16.4), not a block.
-                        if deferred.is_some()
-                            && success.iter().chain(failure).any(|&action| {
-                                !matches!(
-                                    native.statement(action).kind,
-                                    StatementKind::Empty | StatementKind::Expression(_)
-                                )
-                            })
-                        {
-                            return Err(unsupported(
-                                "deferred assertion action other than one display or severity task call",
-                            ));
+                        StatementKind::Block { items, .. } => {
+                            self.push_scope();
+                            if let Some(label) = native.statement(id).block_name() {
+                                jobs.push(self.enter_scope_name(label));
+                                jobs.push(self.named_block(
+                                    label,
+                                    native.statement(id).tokens.start,
+                                    output.len(),
+                                    contains_parallel(items, native),
+                                ));
+                            }
+                            jobs.push(Job::EndScope);
+                            jobs.extend(items.iter().rev().map(|id| Job::Enter(*id)));
                         }
-                        // A labeled assertion is a labeled statement, which
-                        // `%m` in its actions names (IEEE 1800-2023 21.2.1.5),
-                        // until the assertion ends.
-                        if let Some(label) = statement.label.clone() {
-                            jobs.push(self.enter_scope_name(&label));
+                        StatementKind::Conditional { branches, .. } => {
+                            // A predicate with pattern clauses lowers as
+                            // pattern matching instead (IEEE 1800-2023 12.6.2).
+                            let patterned = branches.iter().any(|branch| {
+                                branch.predicate.items.iter().any(|item| {
+                                    item.pattern.is_some()
+                                        || self.predicate_is_patterned(item.expression)
+                                })
+                            });
+                            if patterned {
+                                jobs.push(Job::PatternNext(Box::new(PatternState {
+                                    id,
+                                    index: 0,
+                                    kind: CaseKind::Exact,
+                                    arms: Vec::new(),
+                                    default: None,
+                                    default_done: false,
+                                    scrutinee: None,
+                                })));
+                            } else {
+                                jobs.push(Job::IfNext(IfState {
+                                    id,
+                                    index: 0,
+                                    branches: Vec::new(),
+                                }));
+                            }
                         }
-                        jobs.push(Job::AssertionThen {
-                            state: Box::new(AssertionState {
-                                procedural,
-                                concurrent,
-                                condition,
-                                stages,
-                                expect,
-                                assertion: celox_design::AssertionSite {
-                                    label: statement
-                                        .label
-                                        .as_ref()
-                                        .map(|label| label.value().to_owned()),
-                                    directive: match keyword.as_str() {
-                                        "assume" => celox_design::AssertionDirective::Assume,
-                                        "cover" => celox_design::AssertionDirective::Cover,
-                                        _ => celox_design::AssertionDirective::Assert,
-                                    },
-                                    deferral: match deferred {
-                                        None => celox_design::AssertionDeferral::None,
-                                        Some(celox_sv_syntax::AssertionDeferral::Zero) => {
-                                            celox_design::AssertionDeferral::Observed
-                                        }
-                                        Some(celox_sv_syntax::AssertionDeferral::Final) => {
-                                            celox_design::AssertionDeferral::Final
-                                        }
-                                    },
-                                    outcome: celox_design::AssertionOutcome::Fail,
+                        StatementKind::Loop { kind, body } => {
+                            let mut prologue = Vec::new();
+                            let (kind, condition, scope) = match kind {
+                                LoopSyntax::While(value) => match self.loop_condition(*value)? {
+                                    Some(stmts) => {
+                                        prologue = stmts;
+                                        (LoopKind::For, None, false)
+                                    }
+                                    None => (
+                                        LoopKind::While,
+                                        Some(self.native_condition(*value)?),
+                                        false,
+                                    ),
                                 },
-                                prelude,
-                            }),
-                            keyword: keyword.clone(),
-                            span: super::source_span(statement.tokens, &self.tree),
-                            failure: *failure,
-                            start: output.len(),
-                        });
-                        if let Some(success) = success {
-                            jobs.push(Job::Enter(*success));
-                        }
-                    }
-                    // In a randsequence code block, `break` outside a loop
-                    // and `return` leave the statement or a production
-                    // (IEEE 1800-2023 18.17.6).
-                    StatementKind::Break | StatementKind::Return(_)
-                        if let Some(exit) = self.randsequence_exits.get(&id).cloned() =>
-                    {
-                        let value = match &native.statement(id).kind {
-                            StatementKind::Return(value) => *value,
-                            _ => None,
-                        };
-                        output.extend(self.randsequence_exit(value, exit)?);
-                    }
-                    StatementKind::Break => output.push(Stmt::Break),
-                    StatementKind::Continue => output.push(Stmt::Continue),
-                    StatementKind::Return(value) => {
-                        if let Some(id) = value {
-                            output.extend(self.effects(&[*id])?);
-                            // A pattern predicate in the value runs
-                            // before the return reads it (12.6.3).
-                            self.prepare_pattern_values(*id)?;
-                            output.append(&mut self.pattern_prelude);
-                            // A result of an unpacked array type is assigned
-                            // like any array (IEEE 1800-2023 7.6, 13.4.1).
-                            if let Some(target) = self
-                                .return_shape
-                                .as_ref()
-                                .filter(|shape| !shape.unpacked.is_empty())
-                            {
-                                array_compatibility::check_native_unpacked_assignment(
-                                    &self.tree,
-                                    self.session,
-                                    *id,
-                                    target,
-                                    || "return value".into(),
-                                    &self.dims,
-                                )?;
-                            }
-                            // A class handle result takes a handle its class
-                            // takes (8.16, 13.4.1).
-                            if let Some(class) = self
-                                .return_shape
-                                .as_ref()
-                                .filter(|shape| shape.unpacked.is_empty())
-                                .and_then(|shape| {
-                                    expression_binding::objects::shape_class(
-                                        shape,
+                                LoopSyntax::Repeat(value) => {
+                                    expression_binding::check_chandle_array_operand(
+                                        *value,
+                                        native,
                                         &self.tree,
                                         self.session,
                                         &self.dims,
+                                    )?;
+                                    // The count is evaluated once (12.7.2).
+                                    output.extend(self.effects(&[*value])?);
+                                    let mut count = self.native_value(*value)?;
+                                    // A pattern predicate in the count runs
+                                    // now, before the loop reads it (12.6.3).
+                                    output.append(&mut self.pattern_prelude);
+                                    // The count is evaluated once (IEEE 1800-2023
+                                    // 12.7.2): one that calls a subroutine or has
+                                    // an effect is saved before the loop, which may
+                                    // read it more than once.
+                                    if inlining::effectful(&count)
+                                        || inlining::calls_subroutine(&count)
+                                    {
+                                        let saved = self.hidden_of(*value)?.1;
+                                        output.push(Stmt::Assign {
+                                            lhs: LValue::Ident(saved.clone()),
+                                            rhs: count,
+                                            nonblocking: false,
+                                        });
+                                        count = Expr::Ident(saved);
+                                    }
+                                    (LoopKind::Repeat(count), None, false)
+                                }
+                                LoopSyntax::Forever => (LoopKind::Forever, None, false),
+                                LoopSyntax::DoWhile(value) => {
+                                    jobs.push(Job::DoWhile {
+                                        native: *value,
+                                        start: output.len(),
+                                    });
+                                    jobs.push(Job::Enter(*body));
+                                    continue;
+                                }
+                                LoopSyntax::For(header) => {
+                                    self.push_scope();
+                                    let header = self.for_header(header)?;
+                                    jobs.push(Job::Loop {
+                                        kind: LoopKind::For,
+                                        init: header.init,
+                                        condition: header.condition,
+                                        prologue: header.prologue,
+                                        step: header.steps,
+                                        scope: true,
+                                        start: output.len(),
+                                    });
+                                    jobs.push(Job::Enter(*body));
+                                    continue;
+                                }
+                                LoopSyntax::Foreach(header) => {
+                                    self.push_scope();
+                                    let loops = self.native_foreach_indices(header)?;
+                                    jobs.push(Job::Foreach {
+                                        loops,
+                                        start: output.len(),
+                                    });
+                                    jobs.push(Job::Enter(*body));
+                                    continue;
+                                }
+                            };
+                            jobs.push(Job::Loop {
+                                kind,
+                                init: Vec::new(),
+                                condition,
+                                prologue,
+                                step: Vec::new(),
+                                scope,
+                                start: output.len(),
+                            });
+                            jobs.push(Job::Enter(*body));
+                        }
+                        // A randcase evaluates each weight once, as an
+                        // unsigned value at the widest weight's precision,
+                        // then picks a branch by a random number below their
+                        // sum (IEEE 1800-2023 18.16).
+                        StatementKind::Case {
+                            keyword,
+                            expression: None,
+                            arms,
+                            ..
+                        } if keyword == "randcase" => {
+                            let mut weight_ids = Vec::new();
+                            for arm in arms {
+                                match (arm.default, arm.matches.as_slice()) {
+                                    (false, [celox_sv_syntax::CaseMatch::Expression(weight)]) => {
+                                        weight_ids.push(*weight);
+                                    }
+                                    _ => return Err(unsupported("randcase item")),
+                                }
+                            }
+                            if weight_ids.is_empty() {
+                                return Err(unsupported("randcase without items"));
+                            }
+                            let weight_ids = weight_ids.into_iter().map(Some).collect::<Vec<_>>();
+                            let (prelude, weights, width) =
+                                self.randcase_weights(&weight_ids, 1, 0, "randcase")?;
+                            output.extend(prelude);
+                            jobs.push(Job::RandcaseNext(RandcaseState {
+                                id,
+                                index: 0,
+                                weights,
+                                width,
+                                items: Vec::new(),
+                            }));
+                        }
+                        // A case statement on a type reference selects its arm
+                        // at elaboration: the first whose type matches, else the
+                        // default one (IEEE 1800-2023 6.23).
+                        StatementKind::Case {
+                            keyword,
+                            mode: None,
+                            expression: Some(value),
+                            arms,
+                            ..
+                        } if keyword == "case"
+                            && expression_binding::type_references::reference(*value, native)
+                                .is_some() =>
+                        {
+                            let selected = self.type_case_arm(*value, arms)?;
+                            if let Some(body) = selected {
+                                jobs.push(Job::Enter(body));
+                            }
+                        }
+                        // A pattern-matching case statement (12.6.1): the
+                        // selector is saved once, and each item is compiled
+                        // against it by the pattern jobs.
+                        StatementKind::Case {
+                            keyword,
+                            mode,
+                            expression: Some(value),
+                            ..
+                        } if keyword != "randcase" && mode.as_deref() == Some("matches") => {
+                            let (setup, saved, layout) = self.pattern_scrutinee(*value)?;
+                            output.extend(setup);
+                            let kind = match keyword.as_str() {
+                                "casez" => CaseKind::Z,
+                                "casex" => CaseKind::X,
+                                _ => CaseKind::Exact,
+                            };
+                            jobs.push(Job::PatternNext(Box::new(PatternState {
+                                id,
+                                index: 0,
+                                kind,
+                                arms: Vec::new(),
+                                default: None,
+                                default_done: false,
+                                scrutinee: Some((saved, layout)),
+                            })));
+                        }
+                        StatementKind::Case {
+                            keyword,
+                            mode,
+                            expression: Some(value),
+                            arms,
+                            ..
+                        } if keyword != "randcase" => {
+                            let labels = arms
+                                .iter()
+                                .flat_map(|arm| &arm.matches)
+                                .filter_map(|case_match| match case_match {
+                                    celox_sv_syntax::CaseMatch::Expression(label) => Some(*label),
+                                    _ => None,
+                                })
+                                .collect::<Vec<_>>();
+                            let bounds = arms
+                                .iter()
+                                .flat_map(|arm| &arm.matches)
+                                .filter_map(|case_match| match case_match {
+                                    celox_sv_syntax::CaseMatch::Range { left, right } => {
+                                        Some([*left, *right])
+                                    }
+                                    _ => None,
+                                })
+                                .flatten()
+                                .collect::<Vec<_>>();
+                            let (effects, kind, mut selector, chandles, strings) = self
+                                .case_header(keyword, mode.as_deref(), *value, &labels, &bounds)?;
+                            // 12.5 sizes the selector and all labels together, across arms.
+                            let fill_width = if kind == CaseKind::Inside && !strings {
+                                let bounded = bounds.iter().filter(|id| {
+                                    !expression_binding::unbounded_endpoint(
+                                        **id, native, &self.dims,
+                                    )
+                                });
+                                std::iter::once(value)
+                                    .chain(&labels)
+                                    .chain(bounded)
+                                    .try_fold(1usize, |width, &id| {
+                                        let ty = expression_binding::inside_element_type(
+                                            &self.tree,
+                                            self.session,
+                                            id,
+                                            native,
+                                            &self.dims,
+                                        )?;
+                                        Some(width.max(expression_binding::inside_packed_width(
+                                            self.session.types.data(ty),
+                                        )?))
+                                    })
+                            } else {
+                                None
+                            };
+                            if let Some(width) = fill_width {
+                                expression_binding::size_inside_fill(&mut selector, width);
+                            }
+                            output.extend(effects);
+                            jobs.push(Job::CaseNext(CaseState {
+                                id,
+                                index: 0,
+                                kind,
+                                selector,
+                                chandles,
+                                strings,
+                                fill_width,
+                                items: Vec::new(),
+                                default: None,
+                            }));
+                        }
+                        StatementKind::WaitOrder {
+                            events: names,
+                            success,
+                            ..
+                        } => {
+                            self.allow_timing("wait order statement")?;
+                            let mut handles = Vec::with_capacity(names.len());
+                            for &name in names {
+                                let event = self.native_value(name)?;
+                                if !events::is_handle(
+                                    &self.tree,
+                                    self.session,
+                                    name,
+                                    native,
+                                    &self.dims,
+                                ) {
+                                    return Err(unsupported(
+                                        "wait_order operand must name an event",
+                                    ));
+                                }
+                                handles.push(event);
+                            }
+                            output.push(Stmt::Eval(events::call(
+                                celox_design::ProcessOp::WaitOrder,
+                                handles,
+                            )));
+                            jobs.push(Job::WaitOrderPass {
+                                id,
+                                start: output.len(),
+                            });
+                            if let Some(success) = success {
+                                jobs.push(Job::Enter(*success));
+                            }
+                        }
+                        StatementKind::Wait { condition, body } => {
+                            self.allow_timing("wait statement")?;
+                            // `wait(e.triggered)` (IEEE 1800-2023 15.5.3).
+                            if let Some(event) = events::triggered(
+                                &self.tree,
+                                self.session,
+                                *condition,
+                                self.syntax().declarations(),
+                                &self.dims,
+                            )? {
+                                let event = self.native_value(event)?;
+                                // A level wait also checks the condition again when
+                                // a variable of the design names another event.
+                                // Locals and class properties cannot wake a wait, so
+                                // a wait on them keeps the event it started with.
+                                if self.watched_handle(&event) {
+                                    output.extend(self.wait_statements(events::call(
+                                        celox_design::ProcessOp::Triggered,
+                                        vec![event],
+                                    ))?);
+                                } else {
+                                    output.push(Stmt::Eval(events::call(
+                                        celox_design::ProcessOp::WaitTriggered,
+                                        vec![event],
+                                    )));
+                                }
+                            } else if let Some(statements) = self.pattern_wait(*condition)? {
+                                output.extend(statements);
+                            } else {
+                                let (setup, condition) = if self.predicate_is_patterned(*condition)
+                                {
+                                    if super::effects::has_updates(native, &[*condition]) {
+                                        return Err(unsupported(
+                                            "increment or decrement expression in this context",
+                                        ));
+                                    }
+                                    let mut clauses = Vec::new();
+                                    self.predicate_clauses(*condition, &mut clauses);
+                                    let (setup, verdict) = self.eval_predicate_clauses(&clauses)?;
+                                    (
+                                        setup,
+                                        verdict.unwrap_or_else(|| Expr::Literal("1'b1".into())),
+                                    )
+                                } else {
+                                    let value = self.native_scalar_value(*condition)?;
+                                    (std::mem::take(&mut self.pattern_prelude), value)
+                                };
+                                let mut reads_triggered = events::reads_triggered(&condition);
+                                for stmt in &setup {
+                                    stmt.walk(&mut |stmt| match stmt {
+                                        Stmt::Assign { rhs, .. } => {
+                                            reads_triggered |= events::reads_triggered(rhs);
+                                        }
+                                        Stmt::If { condition, .. } => {
+                                            reads_triggered |= events::reads_triggered(condition);
+                                        }
+                                        _ => {}
+                                    });
+                                }
+                                if reads_triggered {
+                                    return Err(unsupported(
+                                        "`triggered` in a wait condition with other operands",
+                                    ));
+                                }
+                                if setup.is_empty() {
+                                    output.extend(self.wait_statements(condition)?);
+                                } else {
+                                    // A pattern predicate in a wait
+                                    // condition is recomputed whenever what
+                                    // it reads changes, until it holds
+                                    // (9.4.3, 12.6.3).
+                                    let reads =
+                                        pattern_match::pattern_read_names(&setup, &condition);
+                                    output.extend(setup.clone());
+                                    if reads.is_empty() {
+                                        // Nothing can change the result:
+                                        // the wait stands as it is.
+                                        output.extend(self.wait_statements(condition)?);
+                                    } else {
+                                        let items = reads
+                                            .into_iter()
+                                            .map(|name| EventItemBase {
+                                                edge: EventEdge::Any,
+                                                expr: Expr::Ident(name),
+                                                iff: None,
+                                            })
+                                            .collect();
+                                        let mut body = vec![Stmt::WaitEvent(items)];
+                                        body.extend(setup);
+                                        output.push(Stmt::Loop {
+                                            kind: LoopKind::While,
+                                            init: Vec::new(),
+                                            condition: Some(Expr::Unary {
+                                                op: UnaryOp::LogicNot,
+                                                expr: Box::new(procedural_truth_condition(
+                                                    condition,
+                                                )),
+                                            }),
+                                            step: Vec::new(),
+                                            body,
+                                        });
+                                    }
+                                }
+                            }
+                            jobs.push(Job::Enter(*body));
+                        }
+                        StatementKind::Timing { control, body } => {
+                            if self.implicit_event_control(*control)? {
+                                jobs.push(Job::ImplicitEvent {
+                                    start: output.len(),
+                                    sensitivity: self.sensitivity_body.len(),
+                                });
+                            } else {
+                                output.extend(self.timing_control_statements(*control)?);
+                            }
+                            jobs.push(Job::Enter(*body));
+                        }
+                        // Explicit typed assignments/calls/assertions/unsupported
+                        // forms retain their established binders and diagnostics.
+                        StatementKind::Assertion {
+                            keyword,
+                            header:
+                                header @ (celox_sv_syntax::AssertionHeader::Immediate { .. }
+                                | celox_sv_syntax::AssertionHeader::Concurrent { .. }),
+                            success,
+                            failure,
+                        } => {
+                            let mut stages = None;
+                            let mut expect = None;
+                            let mut prelude = Vec::new();
+                            let mut procedural = false;
+                            let (condition, deferred, concurrent) = match header {
+                                celox_sv_syntax::AssertionHeader::Immediate {
+                                    deferred,
+                                    condition,
+                                    ..
+                                } => {
+                                    // The expression is evaluated as the
+                                    // condition of an `if` is, when the
+                                    // statement runs, a deferred one's too
+                                    // (IEEE 1800-2023 16.3, 16.4): its
+                                    // assignments and `$cast`s run first, and
+                                    // not at all while assertions are off,
+                                    // which start no attempt (20.11).
+                                    prelude = self.effects(&[*condition])?;
+                                    (
+                                        self.native_assertion_condition(keyword, header)?,
+                                        deferred,
+                                        None,
+                                    )
+                                }
+                                celox_sv_syntax::AssertionHeader::Concurrent {
+                                    property, ..
+                                } if keyword == "expect" => {
+                                    expect = Some(self.expect_attempt(property)?);
+                                    (Expr::Literal("1'b1".into()), &None, None)
+                                }
+                                celox_sv_syntax::AssertionHeader::Concurrent {
+                                    property:
+                                        celox_sv_syntax::PropertySpec {
+                                            clock,
+                                            disable,
+                                            negations,
+                                            antecedent,
+                                            condition,
+                                            equivalent,
+                                            sequence,
+                                            until,
+                                        },
+                                    module_item,
+                                    ..
+                                } => {
+                                    let clock = if *module_item {
+                                        self.concurrent_assertion = true;
+                                        // The module assertion has its resolved leading clock (16.16).
+                                        clock.ok_or_else(|| {
+                                            unsupported(
+                                                "concurrent assertion without a clocking event",
+                                            )
+                                        })?
+                                    } else {
+                                        procedural = true;
+                                        self.embedded.as_ref().ok_or_else(|| unsupported(
+                                        "procedural concurrent assertion outside a single-tick, same-clock always procedure",
+                                    ))?.clock
+                                    };
+                                    self.dims.sampling_global_clock =
+                                        clocking::is_global_event(&self.tree, clock, &self.dims)?;
+                                    if !matches!(keyword.as_str(), "assert" | "assume" | "cover") {
+                                        return Err(unsupported("concurrent assertion directive"));
+                                    }
+                                    let sequence =
+                                        sequence.map(|id| self.bind_sequence(id)).transpose()?;
+                                    let sequence = sequence.as_ref();
+                                    let negated = !negations.is_multiple_of(2);
+                                    if negated
+                                        && (until.is_some()
+                                            || antecedent.is_some()
+                                            || sequence.is_some_and(|s| s.antecedent.is_some()))
+                                    {
+                                        return Err(unsupported(
+                                            "negation of an implication or until property",
+                                        ));
+                                    }
+                                    // A bare sequence is weak under assert/assume, strong
+                                    // under cover (16.12.2). Negation reverses the verdict
+                                    // of incomplete attempts at the end of a finite trace.
+                                    let pending = negated.then_some(if keyword == "cover" {
+                                        celox_design::AssertionOutcome::Pass
+                                    } else {
+                                        celox_design::AssertionOutcome::Fail
+                                    });
+                                    let monitor = if let Some(until) = until {
+                                        Some(self.until_monitor(
+                                            *antecedent,
+                                            sequence.and_then(|seq| seq.antecedent.as_ref()),
+                                            *condition,
+                                            *until,
+                                            *disable,
+                                        )?)
+                                    } else if let Some(sequence) = sequence {
+                                        self.bounded_monitor(sequence, *disable, pending)?
+                                    } else {
+                                        None
+                                    };
+                                    if let Some(monitor) = monitor {
+                                        stages = Some(assertions::SequenceMonitor {
+                                            stages: Vec::new(),
+                                            ticks: None,
+                                            updates: Vec::new(),
+                                            start: Vec::new(),
+                                            disabled: None,
+                                            multiclock: Some(monitor.decisions),
+                                            unresolved: monitor.unresolved,
+                                        });
+                                        (Expr::Literal("1'b1".into()), &None, Some(None))
+                                    } else if negated && sequence.is_some() {
+                                        return Err(unsupported(
+                                            "negation of this sequence property",
+                                        ));
+                                    } else if let Some(sequence) = sequence
+                                        && multiclock::clocked(&sequence.consequent)
+                                    {
+                                        // A multiclocked sequence (16.13): its
+                                        // own decisions over each of its clocks.
+                                        if disable.is_some() {
+                                            return Err(unsupported(
+                                                "disable iff of a multiclocked sequence",
+                                            ));
+                                        }
+                                        let multiclock =
+                                            self.multiclock_monitor(clock, sequence)?;
+                                        stages = Some(assertions::SequenceMonitor {
+                                            stages: Vec::new(),
+                                            ticks: None,
+                                            updates: Vec::new(),
+                                            start: Vec::new(),
+                                            disabled: None,
+                                            multiclock: Some(multiclock),
+                                            unresolved: None,
+                                        });
+                                        (Expr::Literal("1'b1".into()), &None, Some(None))
+                                    } else if let Some(sequence) = sequence {
+                                        let mut monitor = self.sequence_stages(sequence)?;
+                                        let disable = disable
+                                            .map(|id| {
+                                                self.native_scalar_value(id)
+                                                    .map(procedural_truth_condition)
+                                            })
+                                            .transpose()?;
+                                        if let Some(disable) = &disable {
+                                            self.concurrent_operand(disable)?;
+                                            assertions::concurrent_disable(disable)?;
+                                            // An attempt of one tick is disabled at that tick;
+                                            // a longer one whenever the condition is true
+                                            // until it ends.
+                                            if let Some((_, length)) = &monitor.ticks {
+                                                monitor.disabled =
+                                                    Some(self.disable_history(disable, *length));
+                                            }
+                                        }
+                                        stages = Some(monitor);
+                                        (Expr::Literal("1'b1".into()), &None, Some(disable))
+                                    } else {
+                                        let saved = self.dims.effect_values.clone();
+                                        let roots = [Some(*condition), *antecedent, *equivalent];
+                                        let future = self.prepare_future_operands(roots)?;
+                                        let mut operand = self.native_scalar_value(*condition)?;
+                                        self.concurrent_operand(&operand)?;
+                                        // `p iff q` holds when both are true or
+                                        // both false; X/Z is false (16.12.8).
+                                        if let Some(equivalent) = equivalent {
+                                            let equivalent =
+                                                self.native_scalar_value(*equivalent)?;
+                                            self.concurrent_operand(&equivalent)?;
+                                            operand = Expr::Binary {
+                                                left: Box::new(procedural_truth_condition(operand)),
+                                                op: BinaryOp::Eq,
+                                                right: Box::new(procedural_truth_condition(
+                                                    equivalent,
+                                                )),
+                                            };
+                                        }
+                                        if negated {
+                                            // Negate the Boolean result, not the four-state
+                                            // expression: an X or Z did not match (16.6).
+                                            operand = Expr::Unary {
+                                                op: UnaryOp::LogicNot,
+                                                expr: Box::new(procedural_truth_condition(operand)),
+                                            };
+                                        }
+                                        if let Some(antecedent) = antecedent {
+                                            let antecedent =
+                                                self.native_scalar_value(*antecedent)?;
+                                            self.concurrent_operand(&antecedent)?;
+                                            // A Boolean sequence matches only when true.
+                                            // X/Z antecedents have no match (16.12.7).
+                                            let matched = procedural_truth_condition(antecedent);
+                                            operand = Expr::Binary {
+                                                left: Box::new(Expr::Unary {
+                                                    op: UnaryOp::LogicNot,
+                                                    expr: Box::new(matched),
+                                                }),
+                                                op: BinaryOp::LogicOr,
+                                                right: Box::new(operand),
+                                            };
+                                        }
+                                        let condition = procedural_truth_condition(Expr::Call {
+                                            callee: Callee::System(SystemFunction::Sampled),
+                                            args: vec![Some(operand)],
+                                            arg_order: Vec::new(),
+                                        });
+                                        self.dims.effect_values = saved;
+                                        let disable = disable
+                                            .map(|id| {
+                                                self.native_scalar_value(id)
+                                                    .map(procedural_truth_condition)
+                                            })
+                                            .transpose()?;
+                                        if let Some(disable) = &disable {
+                                            self.concurrent_operand(disable)?;
+                                            assertions::concurrent_disable(disable)?;
+                                        }
+                                        if let Some(captures) = future {
+                                            let mut monitor =
+                                                self.future_decision(condition, disable);
+                                            monitor.start.extend(captures);
+                                            stages = Some(monitor);
+                                            (Expr::Literal("1'b1".into()), &None, Some(None))
+                                        } else {
+                                            (condition, &None, Some(disable))
+                                        }
+                                    }
+                                }
+                                _ => unreachable!(),
+                            };
+                            self.dims.sampling_global_clock = false;
+                            if procedural && stages.is_some() {
+                                return Err(unsupported(
+                                    "procedural concurrent assertion over multiple ticks",
+                                ));
+                            }
+                            let statement = native.statement(id);
+                            // The action of a deferred assertion is one
+                            // subroutine call (IEEE 1800-2023 16.4), not a block.
+                            if deferred.is_some()
+                                && success.iter().chain(failure).any(|&action| {
+                                    !matches!(
+                                        native.statement(action).kind,
+                                        StatementKind::Empty | StatementKind::Expression(_)
                                     )
                                 })
                             {
-                                expression_binding::check_handle_assignment(
-                                    &self.tree,
-                                    self.session,
-                                    *id,
-                                    native,
-                                    &self.dims,
-                                    &class,
-                                    || "return value".into(),
-                                )?;
+                                return Err(unsupported(
+                                    "deferred assertion action other than one display or severity task call",
+                                ));
+                            }
+                            // A labeled assertion is a labeled statement, which
+                            // `%m` in its actions names (IEEE 1800-2023 21.2.1.5),
+                            // until the assertion ends.
+                            if let Some(label) = statement.label.clone() {
+                                jobs.push(self.enter_scope_name(&label));
+                            }
+                            jobs.push(Job::AssertionThen {
+                                state: Box::new(AssertionState {
+                                    procedural,
+                                    concurrent,
+                                    condition,
+                                    stages,
+                                    expect,
+                                    assertion: celox_design::AssertionSite {
+                                        label: statement
+                                            .label
+                                            .as_ref()
+                                            .map(|label| label.value().to_owned()),
+                                        directive: match keyword.as_str() {
+                                            "assume" => celox_design::AssertionDirective::Assume,
+                                            "cover" => celox_design::AssertionDirective::Cover,
+                                            _ => celox_design::AssertionDirective::Assert,
+                                        },
+                                        deferral: match deferred {
+                                            None => celox_design::AssertionDeferral::None,
+                                            Some(celox_sv_syntax::AssertionDeferral::Zero) => {
+                                                celox_design::AssertionDeferral::Observed
+                                            }
+                                            Some(celox_sv_syntax::AssertionDeferral::Final) => {
+                                                celox_design::AssertionDeferral::Final
+                                            }
+                                        },
+                                        outcome: celox_design::AssertionOutcome::Fail,
+                                    },
+                                    prelude,
+                                }),
+                                keyword: keyword.clone(),
+                                span: super::source_span(statement.tokens, &self.tree),
+                                failure: *failure,
+                                start: output.len(),
+                            });
+                            if let Some(success) = success {
+                                jobs.push(Job::Enter(*success));
                             }
                         }
-                        let value = value
-                            .map(|id| {
-                                if let Some(chandle) = self.return_chandle {
-                                    expression_binding::check_chandle_assignment(
-                                        chandle,
-                                        id,
+                        // In a randsequence code block, `break` outside a loop
+                        // and `return` leave the statement or a production
+                        // (IEEE 1800-2023 18.17.6).
+                        StatementKind::Break | StatementKind::Return(_)
+                            if let Some(exit) = self.randsequence_exits.get(&id).cloned() =>
+                        {
+                            let value = match &native.statement(id).kind {
+                                StatementKind::Return(value) => *value,
+                                _ => None,
+                            };
+                            output.extend(self.randsequence_exit(value, exit)?);
+                        }
+                        StatementKind::Break => output.push(Stmt::Break),
+                        StatementKind::Continue => output.push(Stmt::Continue),
+                        StatementKind::Return(value) => {
+                            if let Some(id) = value {
+                                output.extend(self.effects(&[*id])?);
+                                // A pattern predicate in the value runs
+                                // before the return reads it (12.6.3).
+                                self.prepare_pattern_values(*id)?;
+                                output.append(&mut self.pattern_prelude);
+                                // A result of an unpacked array type is assigned
+                                // like any array (IEEE 1800-2023 7.6, 13.4.1).
+                                if let Some(target) = self
+                                    .return_shape
+                                    .as_ref()
+                                    .filter(|shape| !shape.unpacked.is_empty())
+                                {
+                                    array_compatibility::check_native_unpacked_assignment(
                                         &self.tree,
-                                        native,
-                                        &self.dims,
                                         self.session,
+                                        *id,
+                                        target,
+                                        || "return value".into(),
+                                        &self.dims,
                                     )?;
                                 }
-                                let bind = if self.return_chandle == Some(true) {
-                                    expression_binding::bind_chandle_value
-                                } else {
-                                    expression_binding::bind_value
-                                };
-                                let mut value = bind(
-                                    id,
-                                    native,
-                                    &self.tree,
-                                    self.session,
-                                    &self.dims,
-                                    self.return_shape.as_ref(),
-                                )?;
-                                self.rename_expr(&mut value);
-                                Ok(value)
-                            })
-                            .transpose()?;
-                        output.push(Stmt::Return(value));
+                                // A class handle result takes a handle its class
+                                // takes (8.16, 13.4.1).
+                                if let Some(class) = self
+                                    .return_shape
+                                    .as_ref()
+                                    .filter(|shape| shape.unpacked.is_empty())
+                                    .and_then(|shape| {
+                                        expression_binding::objects::shape_class(
+                                            shape,
+                                            &self.tree,
+                                            self.session,
+                                            &self.dims,
+                                        )
+                                    })
+                                {
+                                    expression_binding::check_handle_assignment(
+                                        &self.tree,
+                                        self.session,
+                                        *id,
+                                        native,
+                                        &self.dims,
+                                        &class,
+                                        || "return value".into(),
+                                    )?;
+                                }
+                            }
+                            let value = value
+                                .map(|id| {
+                                    if let Some(chandle) = self.return_chandle {
+                                        expression_binding::check_chandle_assignment(
+                                            chandle,
+                                            id,
+                                            &self.tree,
+                                            native,
+                                            &self.dims,
+                                            self.session,
+                                        )?;
+                                    }
+                                    let bind = if self.return_chandle == Some(true) {
+                                        expression_binding::bind_chandle_value
+                                    } else {
+                                        expression_binding::bind_value
+                                    };
+                                    let mut value = bind(
+                                        id,
+                                        native,
+                                        &self.tree,
+                                        self.session,
+                                        &self.dims,
+                                        self.return_shape.as_ref(),
+                                    )?;
+                                    self.rename_expr(&mut value);
+                                    Ok(value)
+                                })
+                                .transpose()?;
+                            output.push(Stmt::Return(value));
+                        }
+                        StatementKind::Unconverted { category, .. }
+                            if category == "randsequence" =>
+                        {
+                            output.extend(self.randsequence(id)?)
+                        }
+                        // `##N` before a statement (14.11) waits for clocking
+                        // block events of the default clocking (14.12).
+                        StatementKind::Unconverted { category, .. }
+                            if category == "clocking drive" =>
+                        {
+                            return Err(unsupported(
+                                "cycle delay `##` (IEEE 1800-2023 14.11) and default clocking (14.12)",
+                            ));
+                        }
+                        _ => output.extend(self.native_statement_leaf(&native.statement(id).kind)?),
                     }
-                    StatementKind::Unconverted { category, .. } if category == "randsequence" => {
-                        output.extend(self.randsequence(id)?)
-                    }
-                    // `##N` before a statement (14.11) waits for clocking
-                    // block events of the default clocking (14.12).
-                    StatementKind::Unconverted { category, .. } if category == "clocking drive" => {
-                        return Err(unsupported(
-                            "cycle delay `##` (IEEE 1800-2023 14.11) and default clocking (14.12)",
-                        ));
-                    }
-                    _ => output.extend(self.native_statement_leaf(&native.statement(id).kind)?),
-                },
+                }
                 Job::EndScope => self.pop_scope(),
                 Job::EndScopeName(previous) => self.dims.scope_name = previous,
                 Job::BlockEnd {

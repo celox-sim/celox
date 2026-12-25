@@ -1275,7 +1275,12 @@ fn finish_specialization(
                 let bound =
                     match type_binding::binding::bind_in(target, native, tree, session, &context) {
                         Ok(ty) => ty,
-                        Err(error @ AnalyzerError::UndeclaredIdentifier { .. }) => {
+                        Err(error)
+                            if matches!(
+                                error.source_error(),
+                                AnalyzerError::UndeclaredIdentifier { .. }
+                            ) =>
+                        {
                             return Err(error);
                         }
                         Err(_) => None,
@@ -2436,8 +2441,11 @@ pub(in crate::ast) fn collect(
                 None => Some(context),
             };
             if let Some(context) = context
-                && let Err(error @ AnalyzerError::UndeclaredIdentifier { .. }) =
-                    specialize(tree, session, name, arguments, &context)
+                && let Err(error) = specialize(tree, session, name, arguments, &context)
+                && matches!(
+                    error.source_error(),
+                    AnalyzerError::UndeclaredIdentifier { .. }
+                )
             {
                 undeclared.get_or_insert(error);
             }

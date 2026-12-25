@@ -1,0 +1,14 @@
+---
+source: crates/celox/tests/error_readability.rs
+expression: err
+---
+sv_analysis_error
+
+  × unknown system task or function `$not_a_real_task`
+   ╭─[tb.sv:3:9]
+ 2 │     initial begin
+ 3 │         $not_a_real_task();
+   ·         ─────────┬─────────
+   ·                  ╰── invalid here
+ 4 │         $finish;
+   ╰────

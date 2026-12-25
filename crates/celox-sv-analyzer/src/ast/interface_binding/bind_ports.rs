@@ -191,6 +191,7 @@ impl ModuleBinding<'_> {
                         hierarchical: None,
                         shared_process_control: false,
                         force_control: None,
+                        site: port.site.clone(),
                     });
                 }
                 let symbols = interface.symbols.as_ref().unwrap();
@@ -343,6 +344,10 @@ fn interface_port_reference(error: AnalyzerError, port: &str) -> AnalyzerError {
         AnalyzerError::WithWarnings { error, warnings } => AnalyzerError::WithWarnings {
             error: Box::new(interface_port_reference(*error, port)),
             warnings,
+        },
+        AnalyzerError::WithLocation { error, location } => AnalyzerError::WithLocation {
+            error: Box::new(interface_port_reference(*error, port)),
+            location,
         },
         error => error,
     }

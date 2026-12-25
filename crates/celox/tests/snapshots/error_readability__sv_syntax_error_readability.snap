@@ -1,0 +1,13 @@
+---
+source: crates/celox/tests/error_readability.rs
+expression: err
+---
+sv_syntax_error
+
+  × SystemVerilog syntax error: expected `,`, found `endmodule`
+   ╭─[design.sv:6:1]
+ 5 │     assign y = a
+ 6 │ endmodule
+   · ────┬────
+   ·     ╰── syntax error here
+   ╰────

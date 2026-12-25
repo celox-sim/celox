@@ -107,6 +107,7 @@ pub(crate) mod module_overrides;
 mod patterns;
 mod procedural;
 pub(crate) use constants::binary_op_from_text;
+pub(crate) use procedural::source_span_in;
 pub(crate) use procedural::{process_site as procedure_site, source_span as expression_span};
 mod scope;
 mod scoped_map;
@@ -437,6 +438,7 @@ pub struct Port {
     /// The expression of an explicitly named port (IEEE 1800-2023
     /// 23.2.2.2), which a continuous connection joins to the port.
     expression: Option<celox_sv_syntax::ExprId>,
+    site: Option<crate::procedural::SourceSpan>,
 }
 
 /// The implicit driver of a pull or supply net (IEEE 1800-2023 6.6.5-6):
@@ -499,6 +501,7 @@ pub struct Signal {
     pub(crate) shared_process_control: bool,
     /// The force control the signal is (see `procedural_forces`).
     force_control: Option<crate::ir::ForceControl>,
+    site: Option<crate::procedural::SourceSpan>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

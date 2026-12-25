@@ -1028,8 +1028,8 @@ pub(in crate::ast) fn scope_subroutines(
             // What the analysis does not support in a type that nothing of
             // the scope uses is rejected where another scope uses the type:
             // the type has no subroutines, and its model says why.
-            Err(error @ AnalyzerError::Unsupported(_))
-                if !session.covergroup_requests.contains(&name) =>
+            Err(error)
+                if error.is_unsupported() && !session.covergroup_requests.contains(&name) =>
             {
                 // The variables of the subroutines that are not made.
                 state.locals.truncate(locals);

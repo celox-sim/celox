@@ -187,7 +187,7 @@ fn readmem_destination(
             return Err(ParserError::illegal_context(
                 "$readmemh destination",
                 "concatenated destinations are not supported",
-                None,
+                output.first().map(|dst| &dst.token),
             ));
         }
     };

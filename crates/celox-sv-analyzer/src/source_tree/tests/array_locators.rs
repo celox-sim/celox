@@ -189,7 +189,9 @@ fn locator_methods_require_their_with_clause() {
     for body in ["r = q.find;", "r = q.find_index();", "r = q.min(x);"] {
         assert!(
             matches!(
-                source("int q[$], r[$];", body),
+                source("int q[$], r[$];", body)
+                    .as_ref()
+                    .map_err(AnalyzerError::source_error),
                 Err(AnalyzerError::Parse(_))
             ),
             "{body}"

@@ -63,7 +63,7 @@ pub(super) fn component_names(
 ) -> Result<fxhash::FxHashSet<String>, ParserError> {
     let mut used = sources
         .component_names(first_modules)
-        .map_err(crate::parser::sv_analysis_error)?;
+        .map_err(|error| crate::parser::sv_analysis_error(error, sources))?;
     for symbol in veryl_analyzer::symbol_table::get_all() {
         used.insert(symbol.token.text.to_string());
         used.insert(names.symbol(&symbol));
@@ -997,10 +997,10 @@ pub(super) fn sv_declaration_contracts(
     let mut source = String::new();
     let referenced = sources
         .component_references(first_modules)
-        .map_err(crate::parser::sv_analysis_error)?;
+        .map_err(|error| crate::parser::sv_analysis_error(error, sources))?;
     let authored = sources
         .module_interfaces(first_modules)
-        .map_err(crate::parser::sv_analysis_error)?;
+        .map_err(|error| crate::parser::sv_analysis_error(error, sources))?;
     let mut needed_interfaces = referenced.clone();
     needed_interfaces.extend(requests.iter().flat_map(|request| {
         request
@@ -1390,7 +1390,7 @@ pub(crate) fn specialize_sv_instances(
     use veryl_parser::resource_table;
     let interfaces = sources
         .module_interfaces(first_modules)
-        .map_err(crate::parser::sv_analysis_error)?;
+        .map_err(|error| crate::parser::sv_analysis_error(error, sources))?;
     used_names.extend(
         ir.components
             .iter()

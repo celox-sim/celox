@@ -133,7 +133,7 @@ fn actuals(
 /// of a covergroup construct.
 fn reference_actual(error: AnalyzerError, model: &Covergroup) -> AnalyzerError {
     let name = model.new_subroutine();
-    match error {
+    error.map_source(|error| match error {
         AnalyzerError::InvalidRefArgument {
             subroutine,
             argument,
@@ -157,7 +157,7 @@ fn reference_actual(error: AnalyzerError, model: &Covergroup) -> AnalyzerError {
             ))
         }
         error => error,
-    }
+    })
 }
 
 /// `new`, `new()` or `new(arguments)` of covergroup type `class_name`
@@ -513,7 +513,7 @@ fn owner_object(
 /// method `method` of a covergroup calls, as an error of the method: the
 /// subroutine is no name of the source.
 fn as_method(error: AnalyzerError, subroutine: &str, method: &str) -> AnalyzerError {
-    match error {
+    error.map_source(|error| match error {
         AnalyzerError::InvalidCallArguments {
             subroutine: called,
             detail,
@@ -531,7 +531,7 @@ fn as_method(error: AnalyzerError, subroutine: &str, method: &str) -> AnalyzerEr
             detail,
         },
         error => error,
-    }
+    })
 }
 
 /// What a use of a predefined member that is not supported, or that the

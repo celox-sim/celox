@@ -236,9 +236,10 @@ pub fn preprocess_source_with_encoding(
     source_encoding: SourceEncoding,
 ) -> Result<Expanded, AnalyzerError> {
     let mut preprocessor = preprocessor(macros, includes, source_encoding)?;
-    let (text, warnings) = preprocessor
-        .preprocess_text(code, path)
-        .map_err(|error| AnalyzerError::Parse(error.to_string()))?;
+    let (text, warnings) = preprocessor.preprocess_text(code, path).map_err(|error| {
+        let span = crate::source_tree::syntax_error_span(&error);
+        AnalyzerError::Parse(error.to_string()).with_location(Some(span))
+    })?;
     Ok(Expanded {
         text,
         warnings: source_warnings(&preprocessor, &warnings),
@@ -268,9 +269,10 @@ pub fn preprocess_sources_with_encoding(
     let mut expanded = String::new();
     let mut warnings = Vec::new();
     for (code, path) in sources {
-        let (text, diagnostics) = preprocessor
-            .preprocess_text(code, path)
-            .map_err(|error| AnalyzerError::Parse(error.to_string()))?;
+        let (text, diagnostics) = preprocessor.preprocess_text(code, path).map_err(|error| {
+            let span = crate::source_tree::syntax_error_span(&error);
+            AnalyzerError::Parse(error.to_string()).with_location(Some(span))
+        })?;
         // A newline also separates files ending in a line comment or token.
         expanded.push_str(&format!("\n`line 1 {:?} 0\n", path.to_string_lossy()));
         expanded.push_str(&text);
@@ -377,9 +379,10 @@ fn implicit_net_permissions(
         strip_comments: true,
         ..Default::default()
     });
-    let source = preprocessor
-        .parser_tokens(code, path)
-        .map_err(|error| AnalyzerError::Parse(error.to_string()))?;
+    let source = preprocessor.parser_tokens(code, path).map_err(|error| {
+        let span = crate::source_tree::syntax_error_span(&error);
+        AnalyzerError::Parse(error.to_string()).with_location(Some(span))
+    })?;
     net_permissions(celox_sv_syntax::TokenSlice::new(&source), declared)
 }
 
@@ -626,7 +629,7 @@ mod tests {
             let code = format!("module M; {statements} endmodule");
             let err = crate::analyze_source(&code, path).unwrap_err();
             assert!(
-                matches!(&err, AnalyzerError::InvalidSpecparamUse { name, reason: actual } if name == "D" && *actual == reason),
+                matches!(err.source_error(), AnalyzerError::InvalidSpecparamUse { name, reason: actual } if name == "D" && *actual == reason),
                 "{code}: {err}"
             );
         }

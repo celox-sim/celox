@@ -48,7 +48,7 @@ pub(crate) fn elaborate_instances(
     calls: Option<&mut recursion::CallGraph>,
     guards: Option<&mut Vec<staging::CombGuard>>,
     design: &mut sv::Design,
-) -> Result<hierarchical_net_drivers::DriverOrigins, ParserError> {
+) -> Result<hierarchical_net_drivers::DriverOrigins, FrontendError> {
     let mut signal_names = lowered.signal_names.clone();
     let mut parent_variables = lowered.variables.clone();
     let mut implicit_output_signals = HashSet::default();
@@ -56,7 +56,7 @@ pub(crate) fn elaborate_instances(
     for instance in &lowered.instances {
         let child_key = LoweredSvModuleKey::instance_key(instance);
         let Some(child_id) = module_ids.get(&child_key).copied() else {
-            return Err(unsupported_sv_instance(instance.module_name.clone()));
+            return Err(unsupported_sv_instance(instance.module_name.clone()).into());
         };
         if &child_key == current_key {
             return Err(ParserError::unsupported(
@@ -65,10 +65,11 @@ pub(crate) fn elaborate_instances(
                 "recursive systemverilog module instantiation",
                 instance.module_name.clone(),
                 None,
-            ));
+            )
+            .into());
         }
         let Some(child) = lowered_modules.get(&child_id) else {
-            return Err(unsupported_sv_instance(instance.module_name.clone()));
+            return Err(unsupported_sv_instance(instance.module_name.clone()).into());
         };
         let authored_connections = expand_structure_connections(
             &instance.port_connections,
@@ -297,19 +298,7 @@ pub(crate) fn elaborate_instances(
         calls,
         guards,
     )
-    .map_err(|error| match error {
-        sv::AnalyzerError::MemoryFile(detail) => ParserError::MemoryFile {
-            detail,
-            source_location: None,
-        },
-        error => ParserError::unsupported(
-            error.tracking_issue(),
-            LoweringPhase::SimulatorParser,
-            "systemverilog combinational process lowering",
-            error.to_string(),
-            None,
-        ),
-    })?;
+    .map_err(FrontendError::Analyzer)?;
     let (mut comb_blocks, mut arena) = (comb_blocks, arena);
     push_event_copies(&lowered.event_copies, &mut comb_blocks, &mut arena)?;
     module.comb_boundaries = comb_boundaries(&comb_blocks);
@@ -401,12 +390,15 @@ pub(crate) fn elaborate_instances(
             let mut driver = module.comb_blocks[paths[0]].clone();
             driver.target = LogicPathTarget::Var(atom);
             module.comb_blocks.push(driver);
-            let input = module.arena.alloc(SLTNode::Input {
-                variable: id,
-                signed: false,
-                index: Vec::new(),
-                access: atom.access,
-            })?;
+            let input = module
+                .arena
+                .alloc(SLTNode::Input {
+                    variable: id,
+                    signed: false,
+                    index: Vec::new(),
+                    access: atom.access,
+                })
+                .map_err(ParserError::from)?;
             for i in paths {
                 let port = &mut module.comb_blocks[i];
                 port.expr = input;

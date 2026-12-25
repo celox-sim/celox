@@ -1578,7 +1578,10 @@ fn bounds_constant_parameter_part_select_folding() {
         );
         let error = analyze_source(&source, Path::new("oversized_parameter_select.sv"))
             .expect_err("oversized selections must be rejected before allocating their bits");
-        assert!(matches!(error, AnalyzerError::Unsupported(_)), "{error}");
+        assert!(
+            matches!(error.source_error(), AnalyzerError::Unsupported(_)),
+            "{error}"
+        );
     }
     for selection in ["W[1048575:0]", "W[1'bx +: 1048576]"] {
         let source = format!(
@@ -1801,7 +1804,10 @@ fn rejects_unrepresentable_constant_parameter_selections() {
         );
         let error = analyze_source(&source, Path::new("unsupported_parameter_select.sv"))
             .expect_err("an unused unsupported selection must not become the base parameter");
-        assert!(matches!(error, AnalyzerError::Unsupported(_)), "{error}");
+        assert!(
+            matches!(error.source_error(), AnalyzerError::Unsupported(_)),
+            "{error}"
+        );
     }
 }
 
@@ -2959,7 +2965,7 @@ fn rejects_duplicate_port_names() {
     .expect_err("duplicate ports should be rejected");
 
     assert!(matches!(
-        err,
+        err.source_error(),
         AnalyzerError::DuplicatePort { module, name } if module == "Top" && name == "a"
     ));
 }
@@ -2977,7 +2983,7 @@ fn rejects_repeated_ansi_port_names() {
     .expect_err("repeated ANSI ports should be rejected");
 
     assert!(matches!(
-        err,
+        err.source_error(),
         AnalyzerError::DuplicatePort { module, name } if module == "Top" && name == "y"
     ));
 }
@@ -3127,7 +3133,7 @@ fn rejects_unpacked_arrays_of_nonequivalent_element_types() {
     let error = analyze_source(source, Path::new("nonequivalent_unpacked.sv"))
         .expect_err("a signed row is not equivalent to an unsigned one");
     assert_eq!(
-        error,
+        error.into_error(),
         AnalyzerError::IncompatibleUnpackedArray {
             context: "assignment pattern item".to_string(),
             actual: "logic signed [7:0] [2]".to_string(),
@@ -3179,8 +3185,11 @@ fn rejects_unpacked_arrays_of_nonequivalent_named_elements_in_every_assignment()
         let source = format!("module Top; {items} endmodule");
         let error = analyze_source(&source, Path::new("nonequivalent_named.sv")).expect_err(items);
         assert!(
-            matches!(&error, AnalyzerError::IncompatibleUnpackedArray { context: c, .. } if c == context)
-                || matches!(&error, AnalyzerError::IncompatibleClassHandle { .. }),
+            matches!(error.source_error(), AnalyzerError::IncompatibleUnpackedArray { context: c, .. } if c == context)
+                || matches!(
+                    error.source_error(),
+                    AnalyzerError::IncompatibleClassHandle { .. }
+                ),
             "{items}: {error:?}"
         );
     }
@@ -3949,7 +3958,10 @@ fn rejects_unlowered_constructs() {
     )
     .expect_err("unlowered constructs must not be silently ignored");
     assert!(
-        matches!(error, AnalyzerError::TimingControlOutsideProcess { .. }),
+        matches!(
+            error.source_error(),
+            AnalyzerError::TimingControlOutsideProcess { .. }
+        ),
         "{error:?}"
     );
 }
@@ -3971,7 +3983,7 @@ fn event_handles_cannot_be_passed_to_integral_formals() {
         );
         let error = analyze_source(&source, Path::new("event_argument.sv")).unwrap_err();
         assert!(
-            matches!(&error, AnalyzerError::IncompatibleAssignment { actual, context, .. }
+            matches!(error.source_error(), AnalyzerError::IncompatibleAssignment { actual, context, .. }
                 if actual == "event" && context.starts_with("argument 1 of ")),
             "{call}: {error}"
         );
@@ -4012,7 +4024,7 @@ fn rejects_unimplemented_timing_constructs() {
         let error = analyze_source(&code, Path::new("timing.sv"))
             .expect_err(&format!("`{body}` must be rejected"));
         assert!(
-            matches!(&error, AnalyzerError::Unsupported(text) if text.starts_with(construct)),
+            matches!(error.source_error(), AnalyzerError::Unsupported(text) if text.starts_with(construct)),
             "`{body}`: {error:?}"
         );
     }
@@ -4031,7 +4043,10 @@ fn rejects_timing_controls_in_always_comb_and_always_ff() {
         let error = analyze_source(&code, Path::new("timing.sv"))
             .expect_err(&format!("`{body}` must be rejected"));
         assert!(
-            matches!(error, AnalyzerError::TimingControlOutsideProcess { .. }),
+            matches!(
+                error.source_error(),
+                AnalyzerError::TimingControlOutsideProcess { .. }
+            ),
             "`{body}`: {error:?}"
         );
     }
@@ -5512,7 +5527,7 @@ fn rejects_unsupported_interface_uses() {
             elaborate(&source)
         };
         assert_eq!(
-            actual,
+            actual.map_err(AnalyzerError::into_error),
             Err(AnalyzerError::Unsupported(message.to_string())),
             "{body}"
         );
@@ -5534,7 +5549,9 @@ fn rejects_unsupported_interface_uses() {
         "{BUS}module Top(input int i, output logic [7:0] o); Bus b [2] (); assign o = b[i].get(1); endmodule"
     );
     assert_eq!(
-        native_interface_sources(&[(&source, Path::new("interfaces.sv"))]).map(|_| ()),
+        native_interface_sources(&[(&source, Path::new("interfaces.sv"))])
+            .map(|_| ())
+            .map_err(AnalyzerError::into_error),
         Err(AnalyzerError::InvalidInterfaceSelection {
             detail: "nonconstant interface index".to_string(),
         })
@@ -6417,7 +6434,7 @@ fn native_assign_grammar_retains_existing_unsupported_runtime_diagnostics() {
         let error =
             analyze_source(&source, Path::new("unsupported-runtime-expression.sv")).unwrap_err();
         assert!(
-            matches!(error, AnalyzerError::Unsupported(_)),
+            matches!(error.source_error(), AnalyzerError::Unsupported(_)),
             "{expression}: {error}"
         );
         assert!(
@@ -6897,7 +6914,7 @@ fn functions_still_reject_direct_timing_controls() {
         // IEEE 1800-2023 13.4 makes it illegal, not unimplemented.
         assert!(
             matches!(
-                error,
+                error.source_error(),
                 AnalyzerError::TimingControlOutsideProcess {
                     context: "a function",
                     ..
@@ -7906,7 +7923,7 @@ fn undeclared_class_members_are_errors() {
         );
         let error = analyze_source(&source, Path::new("members.sv")).unwrap_err();
         assert!(
-            matches!(&error, AnalyzerError::UnknownClassMember { class: c, name } if c == class && name == member),
+            matches!(error.source_error(), AnalyzerError::UnknownClassMember { class: c, name } if c == class && name == member),
             "{source}: {error}"
         );
         assert_eq!(
@@ -8247,7 +8264,7 @@ fn undeclared_members_of_classes_of_other_files_are_errors() {
     ] {
         let error = analyze(access).unwrap_err();
         assert!(
-            matches!(&error, AnalyzerError::UnknownClassMember { class: c, name } if c == class && name == member),
+            matches!(error.source_error(), AnalyzerError::UnknownClassMember { class: c, name } if c == class && name == member),
             "{access}: {error}"
         );
     }
@@ -8287,7 +8304,7 @@ fn class_visibility_rejects_inaccessible_members() {
                 );
                 let error = analyze_source(&source, Path::new("visibility.sv")).unwrap_err();
                 assert!(
-                    matches!(&error, AnalyzerError::InaccessibleClassMember { owner, .. } if owner == "C"),
+                    matches!(error.source_error(), AnalyzerError::InaccessibleClassMember { owner, .. } if owner == "C"),
                     "{source}: {error}"
                 );
             }
@@ -8310,7 +8327,7 @@ fn class_visibility_rejects_inaccessible_members() {
             );
             let error = analyze_source(&source, Path::new("visibility.sv")).unwrap_err();
             assert!(
-                matches!(&error, AnalyzerError::InaccessibleClassMember { owner, .. } if owner == "C"),
+                matches!(error.source_error(), AnalyzerError::InaccessibleClassMember { owner, .. } if owner == "C"),
                 "{source}: {error}"
             );
         }
@@ -8321,7 +8338,7 @@ fn class_visibility_rejects_inaccessible_members() {
         );
         let error = analyze_source(&source, Path::new("visibility.sv")).unwrap_err();
         assert!(
-            matches!(&error, AnalyzerError::InaccessibleClassMember { owner, .. } if owner == "C"),
+            matches!(error.source_error(), AnalyzerError::InaccessibleClassMember { owner, .. } if owner == "C"),
             "{source}: {error}"
         );
     }
@@ -8331,7 +8348,7 @@ fn class_visibility_rejects_inaccessible_members() {
         );
         let error = analyze_source(&source, Path::new("visibility.sv")).unwrap_err();
         assert!(
-            matches!(&error, AnalyzerError::InaccessibleClassMember { owner, .. } if owner == "C"),
+            matches!(error.source_error(), AnalyzerError::InaccessibleClassMember { owner, .. } if owner == "C"),
             "{source}: {error}"
         );
     }
@@ -8356,7 +8373,10 @@ fn modules_of_other_sources_than_their_packages_check_chandles() {
     )
     .unwrap_err();
     assert!(
-        matches!(error, AnalyzerError::IllegalChandleUse { .. }),
+        matches!(
+            error.source_error(),
+            AnalyzerError::IllegalChandleUse { .. }
+        ),
         "{error:?}"
     );
 }
@@ -8564,7 +8584,7 @@ fn class_visibility_checks_constructors() {
         );
         let error = analyze_source(&source, Path::new("visibility.sv")).unwrap_err();
         assert!(
-            matches!(&error, AnalyzerError::InaccessibleClassMember { owner, .. } if owner == "C"),
+            matches!(error.source_error(), AnalyzerError::InaccessibleClassMember { owner, .. } if owner == "C"),
             "{source}: {error}"
         );
         let source = format!(
@@ -9412,7 +9432,7 @@ fn container_formals_copy_only_what_container_assignment_represents() {
         // another container type is not assignment compatible (7.6).
         assert!(
             matches!(
-                error,
+                error.source_error(),
                 AnalyzerError::Unsupported(_) | AnalyzerError::IncompatibleUnpackedArray { .. }
             ) && error.to_string().contains(detail),
             "{formal} <- {actual}: {error}"
@@ -9428,7 +9448,10 @@ fn container_formals_copy_only_what_container_assignment_represents() {
         );
         let error = analyze_source(&source, Path::new("container_formal.sv"))
             .expect_err("`new[]` must not be an argument");
-        assert!(matches!(error, AnalyzerError::Parse(_)), "{call}: {error}");
+        assert!(
+            matches!(error.source_error(), AnalyzerError::Parse(_)),
+            "{call}: {error}"
+        );
     }
 }
 
@@ -9577,7 +9600,7 @@ fn property_select_reads_require_a_zero_based_range() {
             Ok(_) => assert!(accepted, "{declaration}: {statement} was accepted"),
             Err(error) => assert!(
                 !accepted
-                    && matches!(error, AnalyzerError::Unsupported(_))
+                    && matches!(error.source_error(), AnalyzerError::Unsupported(_))
                     && error.to_string().contains("not declared [N-1:0]"),
                 "{declaration}: {statement}: {error}"
             ),
@@ -9654,7 +9677,7 @@ fn gate_delays_and_local_switch_terminal_limits() {
     ] {
         let error = analyze_source(source, Path::new("primitive-ranges.sv")).unwrap_err();
         assert!(
-            matches!(&error, AnalyzerError::Parse(reason) if reason.contains("only one range")),
+            matches!(error.source_error(), AnalyzerError::Parse(reason) if reason.contains("only one range")),
             "{error}"
         );
     }
@@ -9670,7 +9693,7 @@ fn gate_delays_and_local_switch_terminal_limits() {
     ] {
         let error = analyze_source(source, Path::new("expanded-instances.sv")).unwrap_err();
         assert!(
-            matches!(&error, AnalyzerError::Unsupported(reason) if reason.contains("addressable storage")),
+            matches!(error.source_error(), AnalyzerError::Unsupported(reason) if reason.contains("addressable storage")),
             "{error}"
         );
     }
@@ -9681,7 +9704,7 @@ fn gate_delays_and_local_switch_terminal_limits() {
         format!("module Top(input a, output wire y); buf g[128'd{last}:0](y,a); endmodule");
     let error = analyze_source(&source, Path::new("scalar-drivers.sv")).unwrap_err();
     assert!(
-        matches!(&error, AnalyzerError::Unsupported(reason) if reason.contains("cannot allocate storage")),
+        matches!(error.source_error(), AnalyzerError::Unsupported(reason) if reason.contains("cannot allocate storage")),
         "{error}"
     );
     for source in [

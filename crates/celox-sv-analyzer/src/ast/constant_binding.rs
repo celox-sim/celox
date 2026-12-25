@@ -87,6 +87,12 @@ pub(super) fn bind_in(
         dimensions,
         dimensions,
     )
+    .map_err(|error| {
+        error.with_location(procedural::source_span_in(
+            native.expression(root).tokens,
+            native,
+        ))
+    })
 }
 /// `value` with each name of a constant that only its literal holds, one
 /// too wide for the numeric environment such as a wide enumeration member,
@@ -467,7 +473,7 @@ fn bind_in_context(
                         query_dimensions,
                     ) {
                         Ok(target) => target,
-                        Err(AnalyzerError::Unsupported(_)) => return Ok(None),
+                        Err(error) if error.is_unsupported() => return Ok(None),
                         Err(error) => return Err(error),
                     };
                     jobs.push(Job::Cast(target));
@@ -623,7 +629,7 @@ fn bind_in_context(
                             query_dimensions,
                         ) {
                             Ok(value) => value,
-                            Err(AnalyzerError::Unsupported(_)) => return Ok(None),
+                            Err(error) if error.is_unsupported() => return Ok(None),
                             Err(error) => return Err(error),
                         };
                         let Some(value) = selects::indexed_expression_value(
@@ -705,7 +711,7 @@ fn bind_in_context(
                     session.get().constant_query = outer_query;
                     let value = match bound {
                         Ok(value) => value,
-                        Err(AnalyzerError::Unsupported(_)) => return Ok(None),
+                        Err(error) if error.is_unsupported() => return Ok(None),
                         Err(error) => return Err(error),
                     };
                     let mut runtime_size = false;

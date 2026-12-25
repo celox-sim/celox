@@ -93,6 +93,7 @@ pub(super) fn comb_processes_from_scope(
                 "tran" | "rtran" | "tranif0" | "tranif1" | "rtranif0" | "rtranif1"
             )
         {
+            let item_tokens = syntax_tree.declarations().body_item(item.id).tokens;
             pass_switches::collect(
                 gate,
                 item,
@@ -101,7 +102,10 @@ pub(super) fn comb_processes_from_scope(
                 dimensions,
                 literals,
                 switches,
-            )?;
+            )
+            .map_err(|error| {
+                error.with_location(procedural::source_span(item_tokens, syntax_tree))
+            })?;
             continue;
         }
         if template.is_some()
@@ -111,6 +115,7 @@ pub(super) fn comb_processes_from_scope(
             fixed_copy::REUSED.set(fixed_copy::REUSED.get() + 1);
             processes.push(process);
         } else {
+            let item_tokens = syntax_tree.declarations().body_item(item.id).tokens;
             comb_processes_from_item(
                 item,
                 None,
@@ -121,7 +126,10 @@ pub(super) fn comb_processes_from_scope(
                 literals,
                 &mut processes,
                 state,
-            )?;
+            )
+            .map_err(|error| {
+                error.with_location(procedural::source_span(item_tokens, syntax_tree))
+            })?;
             if item.indices_only {
                 copies.entry(item.id).or_insert_with(|| {
                     let process = fixed_copy::assignment(item, syntax_tree, session, dimensions)?;

@@ -129,6 +129,7 @@ fn analyze_body(
             hierarchical: signal.paths.first().cloned(),
             shared_process_control: false,
             force_control: None,
+            site: None,
         });
     }
     let name = tree.root_name()?;
@@ -321,7 +322,9 @@ pub(super) fn signature(
 pub(super) fn hierarchical_reference(error: &AnalyzerError) -> bool {
     match error {
         AnalyzerError::HierarchicalReference { .. } => true,
-        AnalyzerError::WithWarnings { error, .. } => hierarchical_reference(error),
+        AnalyzerError::WithWarnings { error, .. } | AnalyzerError::WithLocation { error, .. } => {
+            hierarchical_reference(error)
+        }
         _ => false,
     }
 }

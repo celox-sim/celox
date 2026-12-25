@@ -352,6 +352,22 @@ pub(super) fn expression(
     session: &mut Session,
     dimensions: &PackedDimensions,
 ) -> Converted<Expr> {
+    expression_inner(root, native, lhs, tree, session, dimensions).map_err(|error| {
+        error.with_location(procedural::source_span_in(
+            native.expression(root).tokens,
+            native,
+        ))
+    })
+}
+
+fn expression_inner(
+    root: ExprId,
+    native: &Declarations,
+    lhs: &LValue,
+    tree: &AnalysisContext<'_>,
+    session: &mut Session,
+    dimensions: &PackedDimensions,
+) -> Converted<Expr> {
     // A place is assigned as a variable of its value's type.
     let (lhs, scope) = statements::variable_view(lhs, dimensions);
     let dimensions = &*scope;
