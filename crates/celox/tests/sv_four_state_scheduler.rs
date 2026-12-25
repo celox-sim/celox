@@ -330,6 +330,92 @@ macro_rules! four_state_scheduler {
                 }
                 run(&mut sim, 120);
             }
+
+            /// Four-state `always @*` lowered behind a sticky `comb_fired`
+            /// startup gate must obey IEEE 1800-2023 9.2.2.2:
+            /// - Wait for its first sensitivity event at time 0 (staying X).
+            /// - Wake at time 0 when a continuous assignment drives a wire Z->0.
+            /// - Not wake at time 0 through a transparent copy of an X reg.
+            /// - Stay fired even if an input later returns to its initial X.
+            ///
+            /// Also verifies Z preservation across four-state wire aliasing.
+            #[test]
+            fn symbolic_wildcard_preserves_ieee_time_zero_startup_and_sticky_latch() {
+                let mut sim = simulation(
+                    r#";
+  logic a;
+  logic [7:0] y;
+  always @* begin
+    y = 8'h00;
+    if (a) y = 8'h5a;
+  end
+
+  wire w_const;
+  assign w_const = 1'b0;
+  logic [7:0] y_const;
+  always @* begin
+    y_const = 8'h33;
+    if (w_const) y_const = 8'haa;
+  end
+
+  logic r_uninit;
+  wire w_copy;
+  assign w_copy = r_uninit;
+  logic [7:0] y_copy;
+  always @* begin
+    y_copy = 8'h77;
+    if (w_copy) y_copy = 8'h88;
+  end
+
+  wire [7:0] z_src;
+  wire [7:0] z_alias;
+  assign z_alias = z_src;
+
+  initial begin
+    #5 a = 1'b0;
+    #5 a = 1'bx;
+    #5 a = 1'b1;
+    #5 r_uninit = 1'b0;
+  end"#,
+                );
+                sim.run_until(1).unwrap();
+                assert_eq!(value(&mut sim, "y"), (0xff, 0xff), "t=1 y stays X");
+                assert_eq!(
+                    value(&mut sim, "y_const"),
+                    (0x33, 0x00),
+                    "t=1 w_const Z->0 wakes @*"
+                );
+                assert_eq!(
+                    value(&mut sim, "y_copy"),
+                    (0xff, 0xff),
+                    "t=1 transparent X copy stays unfired"
+                );
+                assert_eq!(
+                    value(&mut sim, "z_alias"),
+                    (0x00, 0xff),
+                    "t=1 Z preserved across wire copy"
+                );
+
+                run(&mut sim, 6);
+                assert_eq!(value(&mut sim, "y"), (0x00, 0x00), "t=6 a=0 fires @*");
+
+                run(&mut sim, 11);
+                assert_eq!(
+                    value(&mut sim, "y"),
+                    (0x00, 0x00),
+                    "t=11 a=X keeps @* fired"
+                );
+
+                run(&mut sim, 16);
+                assert_eq!(value(&mut sim, "y"), (0x5a, 0x00), "t=16 a=1 updates y");
+
+                run(&mut sim, 21);
+                assert_eq!(
+                    value(&mut sim, "y_copy"),
+                    (0x77, 0x00),
+                    "t=21 r_uninit=0 wakes y_copy"
+                );
+            }
         }
     };
 }

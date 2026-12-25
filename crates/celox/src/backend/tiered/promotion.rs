@@ -501,7 +501,7 @@ impl Image {
             to.set_four_state(dst, value, mask);
         }
         next.state.set_time(to, old.time());
-        transfer.arm_comb(to);
+        transfer.arm_comb(from, to);
         next.simulator.settle_imported_state()?;
         next.simulator.initialize_copies();
         // Event baselines start with the settled value. Restore the

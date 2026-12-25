@@ -738,7 +738,7 @@ pub(super) fn build_force_bindings(
                 if instance.resolves_path_to(&var.path, *address)
                     && var.path.len() > 1
                     && var.var_kind.is_port()
-                    && layout.offsets[address] == target.signal.offset
+                    && *address == target.state_address
                 {
                     return Err(codegen_message(format!(
                         "force signal `{path}` is a structured port alias; select the owning interface variable"

@@ -29,6 +29,14 @@ struct AddressFacts {
 }
 
 #[derive(Clone, Copy)]
+struct IdentitySource {
+    address: RegionedAbsoluteAddr,
+    /// True when the copy preserves raw four-state bits (including Z vs X)
+    /// without passing through ALU operations (`Shr`/`And`) that normalize Z to X.
+    z_preserving: bool,
+}
+
+#[derive(Clone, Copy)]
 struct StoreCandidate {
     eu_index: usize,
     block: BlockId,
@@ -36,7 +44,7 @@ struct StoreCandidate {
     address: RegionedAbsoluteAddr,
     width: usize,
     source: RegisterId,
-    identity_source: Option<RegionedAbsoluteAddr>,
+    identity_source: Option<IdentitySource>,
     commit_is_profitable: bool,
     shape_is_aliasable: bool,
     effects_are_removable: bool,
@@ -108,20 +116,48 @@ pub(in crate::optimizer) fn optimize_program_identity_stores(
             .flat_map(|observer| observer.written_inputs.iter().copied()),
     );
     // Two homes merge only when they start with the same value. Two-state
-    // memory starts at zero, unknown initial bits included, so an entry is
-    // compared by its effective two-state value; four-state entries and
-    // write runs keep their own home.
-    let mut initial: HashMap<AbsoluteAddr, Option<num_bigint::BigUint>> = HashMap::default();
+    // memory starts at zero; four-state storage starts at all-X (v=1, m=1)
+    // and applies `initial_state` entries in order. Non-packed entries
+    // (`Writes`, `MemoryFile`, `String`) keep their own home.
+    let mut initial: HashMap<AbsoluteAddr, Option<(num_bigint::BigUint, num_bigint::BigUint)>> =
+        HashMap::default();
     for init in &program.design.initial_state {
-        let effective = match &init.data {
-            InitialStateData::Packed {
-                value,
-                mask,
-                written_mask,
-            } if !four_state => Some(value & (written_mask ^ (written_mask & mask))),
-            _ => None,
+        let Some(info) = metadata.get(&init.address) else {
+            initial.insert(init.address, None);
+            continue;
         };
-        initial.insert(init.address, effective);
+        let all_ones = (num_bigint::BigUint::from(1u8) << info.width) - 1u8;
+        let default_pair = if four_state && info.is_4state {
+            (all_ones.clone(), all_ones.clone())
+        } else {
+            (
+                num_bigint::BigUint::default(),
+                num_bigint::BigUint::default(),
+            )
+        };
+        let entry = initial.entry(init.address).or_insert(Some(default_pair));
+        match (&mut *entry, &init.data) {
+            (
+                Some((cur_val, cur_mask)),
+                InitialStateData::Packed {
+                    value,
+                    mask,
+                    written_mask,
+                },
+            ) => {
+                let written = written_mask & &all_ones;
+                let keep = &all_ones ^ &written;
+                if four_state && info.is_4state {
+                    *cur_val = (&*cur_val & &keep) | (value & &written);
+                    *cur_mask = (&*cur_mask & &keep) | (mask & &written);
+                } else {
+                    let known_written = &written ^ (&written & mask);
+                    *cur_val = (&*cur_val & &keep) | (value & &known_written);
+                    *cur_mask = num_bigint::BigUint::default();
+                }
+            }
+            _ => *entry = None,
+        }
     }
 
     let settle = settle(program);
@@ -138,18 +174,35 @@ pub(in crate::optimizer) fn optimize_program_identity_stores(
 }
 
 /// Whether `alias` and `canonical` start with the same value, so that one
-/// home may hold both (`initial`: each object's effective initial value,
-/// `None` when it cannot be compared; absent objects start at zero).
+/// home may hold both (`initial`: each object's effective initial `(value, mask)`,
+/// `None` when it cannot be compared; absent objects start at all-X for
+/// four-state storage and zero otherwise).
 fn initial_values_agree(
-    initial: &HashMap<AbsoluteAddr, Option<num_bigint::BigUint>>,
+    initial: &HashMap<AbsoluteAddr, Option<(num_bigint::BigUint, num_bigint::BigUint)>>,
+    metadata: &HashMap<AbsoluteAddr, AddressMetadata>,
     alias: AbsoluteAddr,
     canonical: AbsoluteAddr,
+    four_state: bool,
 ) -> bool {
-    use num_traits::Zero;
-    match (initial.get(&alias), initial.get(&canonical)) {
-        (None, None) => true,
-        (Some(Some(value)), None) | (None, Some(Some(value))) => value.is_zero(),
-        (Some(Some(alias)), Some(Some(canonical))) => alias == canonical,
+    let default_pair = |addr: AbsoluteAddr| {
+        let info = metadata.get(&addr)?;
+        if four_state && info.is_4state {
+            let all = (num_bigint::BigUint::from(1u8) << info.width) - 1u8;
+            Some((all.clone(), all))
+        } else {
+            Some((
+                num_bigint::BigUint::default(),
+                num_bigint::BigUint::default(),
+            ))
+        }
+    };
+    let resolve = |addr: AbsoluteAddr| match initial.get(&addr) {
+        Some(Some(pair)) => Some(std::borrow::Cow::Borrowed(pair)),
+        Some(None) => None,
+        None => default_pair(addr).map(std::borrow::Cow::Owned),
+    };
+    match (resolve(alias), resolve(canonical)) {
+        (Some(a), Some(b)) => a == b,
         _ => false,
     }
 }
@@ -207,7 +260,7 @@ fn optimize_eval_comb_identity_stores(
     metadata: &HashMap<AbsoluteAddr, AddressMetadata>,
     blocked_aliases: &HashSet<AbsoluteAddr>,
     external: &ExternalAccesses,
-    initial: &HashMap<AbsoluteAddr, Option<num_bigint::BigUint>>,
+    initial: &HashMap<AbsoluteAddr, Option<(num_bigint::BigUint, num_bigint::BigUint)>>,
     existing_aliases: &HashMap<AbsoluteAddr, AbsoluteAddr>,
     four_state: bool,
     settle: Option<&Settle>,
@@ -437,9 +490,9 @@ fn retain_aliases_valid_for_units(
 ) {
     let facts = collect_global_facts(units, metadata, four_state, settle);
     valid.retain(|alias| {
-        aliases
-            .get(alias)
-            .is_some_and(|canonical| proven_alias_store(&facts, *alias, *canonical).is_some())
+        aliases.get(alias).is_some_and(|canonical| {
+            proven_alias_store(&facts, *alias, *canonical, metadata, four_state).is_some()
+        })
     });
 }
 
@@ -450,6 +503,8 @@ fn proven_alias_store(
     facts: &GlobalIdentityFacts,
     alias: AbsoluteAddr,
     canonical: AbsoluteAddr,
+    metadata: &HashMap<AbsoluteAddr, AddressMetadata>,
+    four_state: bool,
 ) -> Option<Option<StoreCandidate>> {
     if facts.unknown_accesses {
         return None;
@@ -475,7 +530,11 @@ fn proven_alias_store(
     let identity_copy = canonical_fixed_before(facts, &store, canonical)
         && plan_treats_as_copy(facts, alias, canonical)
         && store.identity_source.is_some_and(|source| {
-            source.region == STABLE_REGION && source.absolute_addr() == canonical
+            source.address.region == STABLE_REGION
+                && source.address.absolute_addr() == canonical
+                && (!four_state
+                    || source.z_preserving
+                    || metadata.get(&alias).is_some_and(|info| !info.is_4state))
         });
     let duplicate_store = canonical_writes == 1
         && facts.stores_of(canonical).any(|other| {
@@ -499,7 +558,9 @@ fn remove_proven_alias_stores(
     let facts = collect_global_facts(units, metadata, four_state, settle);
     let mut sites = aliases
         .iter()
-        .filter_map(|(&alias, &canonical)| proven_alias_store(&facts, alias, canonical).flatten())
+        .filter_map(|(&alias, &canonical)| {
+            proven_alias_store(&facts, alias, canonical, metadata, four_state).flatten()
+        })
         .collect::<Vec<_>>();
     sites.sort_unstable_by_key(|store| {
         (
@@ -676,7 +737,7 @@ fn collect_global_facts(
                             identity_commit_is_profitable(
                                 inst,
                                 *address,
-                                identity_source,
+                                identity_source.address,
                                 *source,
                                 *width,
                                 &defs,
@@ -1279,7 +1340,7 @@ fn select_aliases(
     metadata: &HashMap<AbsoluteAddr, AddressMetadata>,
     blocked_aliases: &HashSet<AbsoluteAddr>,
     external: &ExternalAccesses,
-    initial: &HashMap<AbsoluteAddr, Option<num_bigint::BigUint>>,
+    initial: &HashMap<AbsoluteAddr, Option<(num_bigint::BigUint, num_bigint::BigUint)>>,
     existing_aliases: &HashMap<AbsoluteAddr, AbsoluteAddr>,
     four_state: bool,
 ) -> HashMap<AbsoluteAddr, AbsoluteAddr> {
@@ -1295,9 +1356,10 @@ fn select_aliases(
     let mut rejected = HashMap::<&'static str, usize>::default();
     for store in &facts.stores {
         let alias = store.address.absolute_addr();
-        let Some(canonical_address) = store.identity_source else {
+        let Some(identity_source) = store.identity_source else {
             continue;
         };
+        let canonical_address = identity_source.address;
         let canonical = canonical_address.absolute_addr();
         let reason = if alias == canonical {
             "self"
@@ -1307,7 +1369,7 @@ fn select_aliases(
             "effects"
         } else if blocked_aliases.contains(&alias) {
             "blocked"
-        } else if !initial_values_agree(initial, alias, canonical) {
+        } else if !initial_values_agree(initial, metadata, alias, canonical, four_state) {
             "initial"
         } else if external.read.contains(&alias) && external.written.contains(&canonical) {
             // An FF or process unit reading the copy expects the value the
@@ -1338,7 +1400,13 @@ fn select_aliases(
             "not-plan-copy"
         } else if canonical_address.region != STABLE_REGION {
             "region"
-        } else if !storage_is_compatible(alias, canonical, metadata, four_state) {
+        } else if !storage_is_compatible(
+            alias,
+            canonical,
+            metadata,
+            four_state,
+            identity_source.z_preserving,
+        ) {
             "storage"
         } else {
             aliases.insert(alias, canonical);
@@ -1403,9 +1471,9 @@ fn select_aliases(
                 || aliases.contains_key(&alias)
                 || !store.effects_are_removable
                 || blocked_aliases.contains(&alias)
-                || !initial_values_agree(initial, alias, canonical)
+                || !initial_values_agree(initial, metadata, alias, canonical, four_state)
                 || !is_unique_unread_alias(alias, &facts.accesses)
-                || !storage_is_compatible(alias, canonical, metadata, four_state)
+                || !storage_is_compatible(alias, canonical, metadata, four_state, true)
             {
                 continue;
             }
@@ -1440,9 +1508,10 @@ fn select_identity_commits(
         .iter()
         .copied()
         .filter(|store| {
-            let Some(source) = store.identity_source else {
+            let Some(identity_source) = store.identity_source else {
                 return false;
             };
+            let source = identity_source.address;
             let source_absolute = source.absolute_addr();
             let destination_absolute = store.address.absolute_addr();
             store.shape_is_aliasable
@@ -1461,6 +1530,7 @@ fn select_identity_commits(
                     store.width,
                     metadata,
                     four_state,
+                    identity_source.z_preserving,
                 )
         })
         .collect()
@@ -1472,6 +1542,7 @@ fn commit_storage_is_compatible(
     width: usize,
     metadata: &HashMap<AbsoluteAddr, AddressMetadata>,
     four_state: bool,
+    z_preserving: bool,
 ) -> bool {
     metadata
         .get(&source)
@@ -1479,12 +1550,9 @@ fn commit_storage_is_compatible(
         .is_some_and(|(source_info, destination_info)| {
             source_info.width == width
                 && destination_info.width == width
-                // The identity tracer also recognizes Shr/And chunk assembly.
-                // Four-state ALU operations normalize Z to X, whereas Commit
-                // copies the raw value and mask planes.  Until the proof
-                // distinguishes raw Concat/Load copies from normalized chunks,
-                // only two-state storage is eligible in four-state execution.
-                && (!four_state || (!source_info.is_4state && !destination_info.is_4state))
+                && (!four_state
+                    || (source_info.is_4state == destination_info.is_4state
+                        && (!source_info.is_4state || z_preserving)))
         })
 }
 
@@ -1511,9 +1579,10 @@ fn rewrite_identity_stores_as_commits(
         else {
             continue;
         };
-        let Some(source) = candidate.identity_source else {
+        let Some(identity_source) = candidate.identity_source else {
             continue;
         };
+        let source = identity_source.address;
         if *destination != candidate.address
             || *width != candidate.width
             || *source_register != candidate.source
@@ -1546,13 +1615,20 @@ fn storage_is_compatible(
     canonical: AbsoluteAddr,
     metadata: &HashMap<AbsoluteAddr, AddressMetadata>,
     four_state: bool,
+    z_preserving: bool,
 ) -> bool {
     metadata
         .get(&alias)
         .zip(metadata.get(&canonical))
         .is_some_and(|(alias_info, canonical_info)| {
-            alias_info.width <= canonical_info.width
-                && (!four_state || (!alias_info.is_4state && !canonical_info.is_4state))
+            if !four_state || (!alias_info.is_4state && !canonical_info.is_4state) {
+                alias_info.width <= canonical_info.width
+            } else {
+                alias_info.is_4state
+                    && canonical_info.is_4state
+                    && alias_info.width == canonical_info.width
+                    && z_preserving
+            }
         })
 }
 
@@ -1810,13 +1886,14 @@ fn terminator_successors(terminator: &SIRTerminator) -> Vec<BlockId> {
 }
 
 /// Trace a register to determine if it's an identity copy of some address.
-/// Returns the source address if the value is a bit-for-bit copy.
+/// Returns the source address and whether the copy preserves raw four-state
+/// bits (including Z vs X) without Z-normalizing ALU operations (`Shr`/`And`).
 fn trace_identity_source(
     reg: RegisterId,
     expected_width: usize,
     defs: &HashMap<RegisterId, &SIRInstruction<RegionedAbsoluteAddr>>,
     register_map: &HashMap<RegisterId, RegisterType>,
-) -> Option<RegionedAbsoluteAddr> {
+) -> Option<IdentitySource> {
     if expected_width == 0 || register_map.get(&reg)?.width() != expected_width {
         return None;
     }
@@ -1825,7 +1902,10 @@ fn trace_identity_source(
     match def {
         // Direct Load: Store(B, Load(A)) where widths match
         SIRInstruction::Load(_, addr, SIROffset::Static(0), width) if *width == expected_width => {
-            Some(*addr)
+            Some(IdentitySource {
+                address: *addr,
+                z_preserving: true,
+            })
         }
 
         // Concat of sequential 1-bit Loads from same address (MSB first)
@@ -1861,46 +1941,69 @@ fn trace_concat_chunks_identity(
     expected_width: usize,
     defs: &HashMap<RegisterId, &SIRInstruction<RegionedAbsoluteAddr>>,
     register_map: &HashMap<RegisterId, RegisterType>,
-) -> Option<RegionedAbsoluteAddr> {
-    let mut chunks: Vec<(RegionedAbsoluteAddr, usize, usize)> = Vec::new();
+) -> Option<IdentitySource> {
+    let mut chunks: Vec<(RegionedAbsoluteAddr, usize, usize, bool)> = Vec::new();
     for &arg in args {
         chunks.push(trace_chunk_source(arg, defs, register_map)?);
     }
 
     let source_addr = chunks.first()?.0;
-    if !chunks.iter().all(|(address, _, _)| *address == source_addr) {
+    if !chunks
+        .iter()
+        .all(|(address, _, _, _)| *address == source_addr)
+    {
         return None;
     }
 
     // Concat is MSB-first; chunks in reverse should tile [0, expected_width).
     let mut total_width = 0;
-    for (_, offset, width) in chunks.iter().rev() {
+    let mut z_preserving = true;
+    for (_, offset, width, chunk_z) in chunks.iter().rev() {
         if *offset != total_width {
             return None;
         }
         total_width += width;
+        z_preserving &= *chunk_z;
     }
     if total_width != expected_width {
         return None;
     }
 
-    Some(source_addr)
+    Some(IdentitySource {
+        address: source_addr,
+        z_preserving,
+    })
 }
 
-/// Trace a single chunk: (value >> shift) & mask, where value = Load(A).
+/// Trace a single chunk: Load(A, off, w), Slice(Load(A), off, w), or (value >> shift) & mask.
 fn trace_chunk_source(
     reg: RegisterId,
     defs: &HashMap<RegisterId, &SIRInstruction<RegionedAbsoluteAddr>>,
     register_map: &HashMap<RegisterId, RegisterType>,
-) -> Option<(RegionedAbsoluteAddr, usize, usize)> {
+) -> Option<(RegionedAbsoluteAddr, usize, usize, bool)> {
     let def = defs.get(&reg).copied()?;
     match def {
         SIRInstruction::Load(_, addr, SIROffset::Static(offset), width)
             if register_map.get(&reg)?.width() == *width =>
         {
-            Some((*addr, *offset, *width))
+            Some((*addr, *offset, *width, true))
         }
-        // (src >> shift) & mask  or  src & mask  (shift=0)
+        SIRInstruction::Slice(_, src, slice_offset, width)
+            if register_map.get(&reg)?.width() == *width =>
+        {
+            match defs.get(src).copied()? {
+                SIRInstruction::Load(load, addr, SIROffset::Static(load_offset), load_width)
+                    if register_map.get(load)?.width() == *load_width
+                        && slice_offset
+                            .checked_add(*width)
+                            .is_some_and(|end| end <= *load_width) =>
+                {
+                    Some((*addr, load_offset.checked_add(*slice_offset)?, *width, true))
+                }
+                _ => None,
+            }
+        }
+        // (src >> shift) & mask  or  src & mask  (shift=0) — normalizes Z to X.
         SIRInstruction::Binary(_, lhs, BinaryOp::And, mask_reg) => {
             let chunk_width = match defs.get(mask_reg).copied()? {
                 SIRInstruction::Imm(_, v) => {
@@ -1929,7 +2032,7 @@ fn trace_chunk_source(
                     if register_map.get(load)?.width() == *load_width
                         && *load_width >= chunk_width =>
                 {
-                    Some((*addr, *load_offset, chunk_width))
+                    Some((*addr, *load_offset, chunk_width, false))
                 }
                 SIRInstruction::Binary(_, src, BinaryOp::Shr, shift_reg) => {
                     if register_map.get(lhs)?.width() < chunk_width {
@@ -1950,7 +2053,7 @@ fn trace_chunk_source(
                                 .checked_add(chunk_width)
                                 .is_some_and(|end| end <= *load_width) =>
                         {
-                            Some((*addr, load_offset.checked_add(shift)?, chunk_width))
+                            Some((*addr, load_offset.checked_add(shift)?, chunk_width, false))
                         }
                         _ => None,
                     }
@@ -1969,8 +2072,9 @@ fn trace_concat_identity(
     width: usize,
     defs: &HashMap<RegisterId, &SIRInstruction<RegionedAbsoluteAddr>>,
     register_map: &HashMap<RegisterId, RegisterType>,
-) -> Option<RegionedAbsoluteAddr> {
+) -> Option<IdentitySource> {
     let mut source_addr: Option<RegionedAbsoluteAddr> = None;
+    let mut z_preserving = true;
 
     for (i, &arg) in args.iter().enumerate() {
         if register_map.get(&arg)?.width() != 1 {
@@ -1979,11 +2083,24 @@ fn trace_concat_identity(
         let expected_bit = width - 1 - i; // MSB first in Concat
         let arg_def = defs.get(&arg).copied()?;
 
-        let (addr, bit) = match arg_def {
+        let (addr, bit, arg_z) = match arg_def {
             // Direct 1-bit Load
-            SIRInstruction::Load(_, addr, SIROffset::Static(offset), 1) => (*addr, *offset),
+            SIRInstruction::Load(_, addr, SIROffset::Static(offset), 1) => (*addr, *offset, true),
 
-            // Bit extract: (Load(A) >> K) & 1
+            // Direct 1-bit Slice of Load
+            SIRInstruction::Slice(_, src, slice_offset, 1) => {
+                let SIRInstruction::Load(load, addr, SIROffset::Static(load_offset), load_width) =
+                    defs.get(src).copied()?
+                else {
+                    return None;
+                };
+                if register_map.get(load)?.width() != *load_width || *slice_offset >= *load_width {
+                    return None;
+                }
+                (*addr, load_offset.checked_add(*slice_offset)?, true)
+            }
+
+            // Bit extract: (Load(A) >> K) & 1 — normalizes Z to X.
             SIRInstruction::Binary(_, shifted, BinaryOp::And, mask_reg) => {
                 let mask_def = defs.get(mask_reg).copied()?;
                 let SIRInstruction::Imm(_, mask_val) = mask_def else {
@@ -2011,13 +2128,13 @@ fn trace_concat_identity(
                         if register_map.get(load)?.width() != *load_width || shift >= *load_width {
                             return None;
                         }
-                        (*addr, shift)
+                        (*addr, shift, false)
                     }
                     // No shift: bit 0
                     SIRInstruction::Load(load, addr, SIROffset::Static(0), load_width)
                         if register_map.get(load)?.width() == *load_width && *load_width >= 1 =>
                     {
-                        (*addr, 0)
+                        (*addr, 0, false)
                     }
                     _ => return None,
                 }
@@ -2029,6 +2146,7 @@ fn trace_concat_identity(
         if bit != expected_bit {
             return None;
         }
+        z_preserving &= arg_z;
 
         match &source_addr {
             Some(a) if *a != addr => return None,
@@ -2037,7 +2155,10 @@ fn trace_concat_identity(
         }
     }
 
-    source_addr
+    source_addr.map(|address| IdentitySource {
+        address,
+        z_preserving,
+    })
 }
 
 #[cfg(test)]

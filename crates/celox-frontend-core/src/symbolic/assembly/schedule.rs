@@ -359,6 +359,7 @@ pub fn schedule_with_hierarchy(
         &counted,
         &occurrence_probes,
         &declaration_probes,
+        &comb_startups,
     )?;
     if !four_state {
         celox_slt::decode::reduce_two_state_decodes(
@@ -414,6 +415,7 @@ pub fn schedule_with_hierarchy(
             &clock_nets,
             &shared_calculations,
             &design.unpacked_element_widths,
+            four_state,
         )
     } else {
         EventUnits::default()
