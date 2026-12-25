@@ -563,6 +563,23 @@ quotas after each row. Every legal first row extends to a solution by
 alternating it with its complement. For an 8×8 matrix this gives 70
 first rows and 116,963,796,250 complete matrices.
 
+### Verald SV constraint patterns
+
+Use `--sv-verald` to measure 34 counted cases adapted from
+[Verald](https://github.com/taichi-ishitani/verald)'s constrained-random
+patterns, with companion [SystemVerilog classes](benches/survey/verald.sv)
+and [solver models](benches/survey/verald.rs). The suite spans scalar ranges,
+monotone chains (`array_8`, `array_16`), 3×3 strict grids (`grid_5b`,
+`grid_16b`), chunked 512-bit words (`wide_tied_512`, `wide_mask_4x512`),
+bus/AXI4 4 KiB boundary arithmetic (`axi4_4kb_mul` vs `axi4_4kb_casesplit`),
+relational division/remainder, nested `foreach` equalities, and projections
+used by `solve before` stages.
+
+```sh
+cargo bench --locked -p aplite --bench constrained_random -- --sv-verald --samples=4
+cargo bench --locked -p aplite --bench constrained_random -- --sv-verald --uniform --samples=8
+```
+
 ### Aggregate constraints
 
 The optional `--ranges` suite covers 24 synthetic SV-style workloads.
