@@ -79,6 +79,164 @@ fn verify_differential(source: &str, four_state: bool, stops: &[u64]) {
     );
 }
 
+/// Issue #6924: a guarded `always @(negedge clk)` reset process beside
+/// `always @(posedge clk)` core logic must redirect its hidden opposite-edge
+/// event copy (`clk@negedge = clk`) to sense `clk` directly, staying on the
+/// simple path with ~1 dirty settle per cycle (matching `initial @(negedge clk)`),
+/// including when combinational logic contains a multi-block `always_comb` loop.
+#[test]
+fn guarded_negedge_reset_stays_on_simple_path_with_one_settle_per_cycle() {
+    let simple_comb = "wire [31:0] y = {x[24:0], x[31:25]} + (n ^ x);";
+    let loop_comb = r#"
+      int unsigned y;
+      always_comb begin
+        y = x;
+        for (int i = 0; i < 16; ++i)
+          y = {y[24:0], y[31:25]} + (n ^ y);
+      end
+    "#;
+    for (label, comb) in [("wire", simple_comb), ("always_comb_loop", loop_comb)] {
+        let persistent = format!(
+            r#"`timescale 1ns/1ns
+module top #(parameter int N = 200);
+  bit clk, rst = 1;
+  int unsigned n, x;
+  always #5 clk = ~clk;
+  always @(negedge clk) if (rst) rst <= 0;
+  {comb}
+  always @(posedge clk) if (!rst) begin
+    n <= n + 1;
+    x <= y;
+    if (n == N-1) $finish;
+  end
+endmodule"#
+        );
+        for four_state in [false, true] {
+            let plan = plan_for_sv(&persistent, four_state);
+            assert!(
+                plan.derived.is_empty(),
+                "{label}, four_state={four_state}: clk@negedge should not be derived"
+            );
+            assert!(
+                plan.active.is_empty(),
+                "{label}, four_state={four_state}: should have no active commits"
+            );
+            assert!(
+                plan.lazy.is_some(),
+                "{label}, four_state={four_state}: stateless comb should keep deferred settles"
+            );
+
+            let (profile, _) = run_profiled(&persistent, four_state, 3000);
+            let dirty = profile
+                .count(ActivationKind::Settle, "dirty", "")
+                .unwrap_or(0);
+            let simple_judged = profile
+                .count(ActivationKind::DomainJudge, "judged", "simple")
+                .unwrap_or(0);
+            let wave_judged = profile
+                .count(ActivationKind::DomainJudge, "judged", "waves: first")
+                .unwrap_or(0)
+                + profile
+                    .count(
+                        ActivationKind::DomainJudge,
+                        "judged",
+                        "ordered waves: first",
+                    )
+                    .unwrap_or(0);
+            assert!(
+                simple_judged >= 400,
+                "{label}, four_state={four_state}: expected simple path, got {profile:?}"
+            );
+            assert_eq!(
+                wave_judged, 0,
+                "{label}, four_state={four_state}: unexpected wave path: {profile:?}"
+            );
+            assert!(
+                dirty <= 205,
+                "{label}, four_state={four_state}: expected ~1 dirty settle/cycle (<=205), got {dirty}"
+            );
+
+            verify_differential(&persistent, four_state, &[12, 55, 250, 3000]);
+        }
+    }
+}
+
+/// Guarded `negedge clk` reset that both releases and later reasserts an
+/// asynchronous reset stays functionally identical to the reference scheduler
+/// in two-state and four-state modes while keeping ~1 dirty settle per cycle.
+#[test]
+fn guarded_negedge_reset_reassertion_and_async_reset_match_reference() {
+    let source = r#"`timescale 1ns/1ns
+module top;
+  logic clk = 0, rst = 1;
+  int unsigned cyc = 0, q = 0, sync_q = 0;
+  always #5 clk = ~clk;
+  always @(posedge clk) cyc <= cyc + 1;
+  always @(negedge clk) begin
+    if (rst && cyc == 5) rst <= 0;
+    else if (!rst && cyc == 40) rst <= 1;
+    else if (rst && cyc == 43) rst <= 0;
+  end
+  wire [31:0] next_q = {q[24:0], q[31:25]} + (cyc ^ q);
+  always_ff @(posedge clk or posedge rst) begin
+    if (rst) q <= 0;
+    else q <= next_q;
+  end
+  always_ff @(posedge clk) begin
+    if (rst) sync_q <= 0;
+    else sync_q <= sync_q + 1;
+  end
+  initial begin
+    #2000;
+    $finish;
+  end
+endmodule"#;
+    for four_state in [false, true] {
+        let plan = plan_for_sv(source, four_state);
+        // `rst` is genuinely register-derived from `clk@negedge`, while
+        // `clk@negedge` itself is redirected to `clk` (only 1 derived event,
+        // not 2) and `clk` is kept out of `settle_reads`.
+        assert_eq!(
+            plan.derived.len(),
+            1,
+            "four_state={four_state}: only async `rst` should be derived"
+        );
+        assert!(plan.incremental, "four_state={four_state}");
+
+        let (profile, _) = run_profiled(source, four_state, 2500);
+        let dirty = profile
+            .count(ActivationKind::Settle, "dirty", "")
+            .unwrap_or(0);
+        // `clk` does not dirty the settle; only posedge updates to `cyc`/`q`
+        // (plus the 3 reset transitions) dirty it (~1/cycle).
+        assert!(
+            dirty <= 215,
+            "four_state={four_state}: expected ~1 dirty settle/cycle (<=215), got {dirty} ({profile:?})"
+        );
+
+        verify_differential(source, four_state, &[12, 60, 415, 445, 2500]);
+    }
+
+    // Multi-pass slot `$finish` (Pass 1 toggles `clk`, settles, wakes a
+    // waiter in Pass 2 which terminates) must also preserve exact `clk@negedge`
+    // state against the reference in both two-state and four-state modes.
+    let multi_pass_finish = r#"`timescale 1ns/1ns
+module top;
+  logic clk = 0, rst = 1;
+  int unsigned cyc = 0;
+  always #5 clk = ~clk;
+  always @(posedge clk) cyc <= cyc + 1;
+  always @(negedge clk) if (rst && cyc == 3) rst <= 0;
+  initial begin
+    repeat (6) @(posedge clk);
+    $finish;
+  end
+endmodule"#;
+    for four_state in [false, true] {
+        verify_differential(multi_pass_finish, four_state, &[12, 32, 200]);
+    }
+}
+
 /// A stateless design with a real gated clock takes the wave path; `lazy`
 /// cannot defer settles across slots there and must not suppress
 /// `incremental_settle` (`EventSchedule`), so unrelated datapath groups only

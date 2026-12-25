@@ -95,7 +95,7 @@ impl Generator<'_> {
 
     /// The name of event `event`'s signal.
     pub(super) fn event_name(program: &LaidOutProgram, event: &Event) -> String {
-        program.get_path(&event.signal)
+        program.get_path(&event.canonical)
     }
 }
 

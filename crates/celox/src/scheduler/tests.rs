@@ -122,7 +122,7 @@ fn scheduler_event_units_borrow_the_same_domain_for_hotspot_planning() {
             let original = program
                 .sir
                 .updates
-                .at(&b.signal, celox_sir::UpdateEntry::Transition)
+                .at(&b.canonical, celox_sir::UpdateEntry::Transition)
                 .unwrap();
             assert!(std::ptr::eq(b.eval_apply.as_ref(), original.as_slice()));
             assert!(!std::ptr::eq(a.eval_apply.as_ref(), original.as_slice()));

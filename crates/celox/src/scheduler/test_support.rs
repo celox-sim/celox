@@ -92,18 +92,18 @@ pub(crate) fn plan_for_test(program: &LaidOutProgram) -> Result<PlanSummary, Str
         derived: plan
             .derived
             .iter()
-            .map(|&event| plan.events[event].signal)
+            .map(|&event| plan.events[event].canonical)
             .collect(),
         clocks: plan
             .clocks
             .iter()
-            .map(|&event| plan.events[event].signal)
+            .map(|&event| plan.events[event].canonical)
             .collect(),
         lazy: plan.lazy.as_ref().map(|lazy| lazy.kernels.clone()),
         active: plan
             .active
             .iter()
-            .map(|&event| plan.events[event].signal)
+            .map(|&event| plan.events[event].canonical)
             .collect(),
         incremental: plan.incremental.is_some(),
         changed_outputs: plan
@@ -151,7 +151,7 @@ pub(crate) fn plan_for_test(program: &LaidOutProgram) -> Result<PlanSummary, Str
                             .iter()
                             .enumerate()
                             .filter(|(i, _)| activation.events.bit(*i as u64))
-                            .map(|(_, event)| event.signal)
+                            .map(|(_, event)| event.canonical)
                             .collect()
                     })
                     .collect()
@@ -224,7 +224,7 @@ pub(crate) fn without_probe_hints_for_test(
         schema.events,
         plan.tracked()
             .iter()
-            .map(|&event| plan.events[event].signal)
+            .map(|&event| plan.events[event].canonical)
             .collect::<Vec<_>>()
     );
     program.sir.processes[schema.unit.unwrap()] = plan.generate(&program, &schema.slots);

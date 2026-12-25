@@ -771,9 +771,180 @@ impl Generator<'_> {
         unit
     }
 
+    /// Synchronize any redirected identity event copies (`copy = src`) whose
+    /// combinational writes were bypassed during compiled execution.
+    pub(super) fn sync_event_copies(&mut self) {
+        if self.event_copy_syncs.is_empty() {
+            return;
+        }
+        let entries = self.event_copy_syncs.clone();
+        for (copy, src, _) in entries {
+            let current = self.load_state(copy, 0, 1);
+            let value = self.load_state(src, 0, 1);
+            let changed = self.binary(1, current, BinaryOp::NeCase, value);
+            self.if_bit(changed, 0, |g| {
+                g.store_state(copy, 0, 1, value);
+            });
+        }
+    }
+
+    /// Record that redirected identity event copies match the latest settled
+    /// values before re-entering the process phase within the same slot.
+    /// `judged_gates` records whether the first pass's `judge_gates` boundary
+    /// has already passed in this slot (1 = settled only, 2 = settled and
+    /// derived-edge baselines updated in the reference loop).
+    pub(super) fn mark_event_copies_synced(&mut self, judged_gates: bool) {
+        if self.event_copy_syncs.is_empty() {
+            return;
+        }
+        self.sync_event_copies();
+        if self.event_copy_multi_pass {
+            let state = self.constant(if judged_gates { 2 } else { 1 }, SCHEDULER_FLAG_WIDTH);
+            self.store_at(
+                self.slots.defer_limit_settle,
+                EVENT_COPY_SYNCED_BIT,
+                SCHEDULER_FLAG_WIDTH,
+                state,
+            );
+        }
+    }
+
+    /// Clear the intra-slot synced flag after `slots.levels` has been
+    /// refreshed to the latest settled state.
+    pub(super) fn clear_event_copies_synced(&mut self) {
+        if self.event_copy_multi_pass {
+            let zero = self.constant(0, SCHEDULER_FLAG_WIDTH);
+            self.store_at(
+                self.slots.defer_limit_settle,
+                EVENT_COPY_SYNCED_BIT,
+                SCHEDULER_FLAG_WIDTH,
+                zero,
+            );
+        }
+    }
+
+    /// Restore redirected identity event copies to their last-settled values
+    /// when a run exits mid-slot during the process phase (`Finish` or
+    /// `DelayOverflow`), before that pass's settle has run. If an earlier pass
+    /// in the same slot already settled and passed `judge_gates`, refresh the
+    /// tracked level baselines from the synced copies instead.
+    pub(super) fn sync_event_copies_for_process_exit(&mut self) {
+        if self.event_copy_syncs.is_empty() {
+            return;
+        }
+        let restore = |g: &mut Self| {
+            let entries = g.event_copy_syncs.clone();
+            let levels = g.load_levels();
+            for (copy, src, bit) in entries {
+                let value = match bit {
+                    Some(bit) => {
+                        let level = g.saved_level(levels, bit);
+                        if g.four_state.is_some() && g.keeps_unknowns(copy) {
+                            let (val_bit, unk_bit) = g.level_planes(level);
+                            let val_64 = g.widen_to(val_bit, 1, 64);
+                            let unk_64 = g.widen_to(unk_bit.expect("four-state level"), 1, 64);
+                            let packed = g.b.alloc_bit(128, false);
+                            g.b.emit(SIRInstruction::Concat(packed, vec![unk_64, val_64]));
+                            let logic_64 = g.b.alloc_logic(64);
+                            g.b.emit(SIRInstruction::Unary(
+                                logic_64,
+                                celox_design::UnaryOp::FromPlanes,
+                                packed,
+                            ));
+                            let logic_1 = g.b.alloc_logic(1);
+                            g.b.emit(SIRInstruction::Slice(logic_1, logic_64, 0, 1));
+                            logic_1
+                        } else if g.four_state.is_some() {
+                            g.level_planes(level).0
+                        } else {
+                            level
+                        }
+                    }
+                    None => g.load_state(src, 0, 1),
+                };
+                let current = g.load_state(copy, 0, 1);
+                let changed = g.binary(1, current, BinaryOp::NeCase, value);
+                g.if_bit(changed, 0, |g| {
+                    g.store_state(copy, 0, 1, value);
+                });
+            }
+        };
+        if self.event_copy_multi_pass {
+            let synced = self.load_at(
+                self.slots.defer_limit_settle,
+                EVENT_COPY_SYNCED_BIT,
+                SCHEDULER_FLAG_WIDTH,
+            );
+            let not_synced = self.equals(synced, 0);
+            self.if_bit(not_synced, 0, restore);
+            if !self.event_copy_level_syncs.is_empty() {
+                let judged = self.equals(synced, 2);
+                self.if_bit(judged, 0, |g| g.sync_event_copy_levels());
+            }
+        } else {
+            restore(self);
+        }
+    }
+
+    /// Update the tracked baseline bits of redirected combinational-derived
+    /// event copies from their synced copy storage to match the reference
+    /// loop's `judge_derived_edges` when `$finish` stops the slot after the
+    /// first pass's settle.
+    pub(super) fn sync_event_copy_levels(&mut self) {
+        if self.event_copy_level_syncs.is_empty() {
+            return;
+        }
+        let pairs = self.event_copy_level_syncs.clone();
+        let mut levels = self.load_levels();
+        for (bit, copy) in pairs {
+            let level = self.signal_level(copy);
+            levels = self.replace_level(levels, level, bit);
+        }
+        self.store_levels(levels);
+    }
+
     fn emit_exits(&mut self) {
         for (block, exit) in std::mem::take(&mut self.exits) {
             self.b.switch_to_block(block);
+            if !self.event_copy_syncs.is_empty() {
+                match exit {
+                    SchedulerExit::Limit | SchedulerExit::ClockOverflow => {
+                        self.sync_event_copies();
+                    }
+                    SchedulerExit::Finish => {
+                        // A `$finish` from a domain occurs after the
+                        // process-phase settle (`current == u64::MAX`), where
+                        // identity event copies match their source and
+                        // `judge_derived_edges` has updated their baselines in
+                        // the reference loop. A `$finish` during the process
+                        // phase (`current != u64::MAX`) stops before that
+                        // pass's settle, so copies must keep their last-settled
+                        // values.
+                        let current = self.load(self.slots.current, SCHEDULER_TIME_WIDTH);
+                        let settled = self.equals(current, u64::MAX);
+                        let post_settle = self.b.new_block();
+                        let in_process = self.b.new_block();
+                        let done = self.b.new_block();
+                        self.b.seal_block(SIRTerminator::Branch {
+                            cond: settled,
+                            true_block: (post_settle, Vec::new()),
+                            false_block: (in_process, Vec::new()),
+                        });
+                        self.b.switch_to_block(post_settle);
+                        self.sync_event_copies();
+                        self.sync_event_copy_levels();
+                        self.b.seal_block(SIRTerminator::Jump(done, Vec::new()));
+                        self.b.switch_to_block(in_process);
+                        self.sync_event_copies_for_process_exit();
+                        self.b.seal_block(SIRTerminator::Jump(done, Vec::new()));
+                        self.b.switch_to_block(done);
+                    }
+                    SchedulerExit::DelayOverflow => {
+                        self.sync_event_copies_for_process_exit();
+                    }
+                    SchedulerExit::Internal => {}
+                }
+            }
             let code = self.constant(exit as u64, SCHEDULER_FLAG_WIDTH);
             self.store(self.slots.exit, SCHEDULER_FLAG_WIDTH, code);
             self.b.seal_block(SIRTerminator::Return);
