@@ -253,8 +253,35 @@ bit, that bit is fixed. Opposite implications identify equal or inverted
 bits. A projected representative takes priority over hidden variables.
 The sampler restores removed bits before checking the original formula.
 
-For Boolean clauses on at most 1,024 inputs per component, Aplite can
-count with #DPLL. Unit propagation fixes forced values. If the remaining
+For general Boolean CNF components, Aplite runs an exact preprocessing,
+decomposition and Decision-DNNF compilation pipeline before falling back
+to legacy clause search or full decision diagrams:
+
+- **Exact preprocessing and support minimization**: unit propagation,
+  SCC equivalence reduction, subsumption and self-subsuming resolution,
+  deterministic gate extraction, and sound hidden-variable elimination
+  with deterministic undo reconstruction; independent support
+  minimization drops projected variables uniquely determined by the
+  remaining projection.
+- **Total-circuit complement compilation**: for projected circuits where
+  most or all visible inputs extend to a witness, Aplite checks
+  gate-defined tautologies, swap-complement circuits and inclusion-exclusion
+  within a bounded trial budget.
+- **Treewidth decomposition and CDCL Decision-DNNF compilation**:
+  min-degree / min-fill elimination orders guide bottom-up separator or
+  local treewidth tables (including shared-OR factoring for wide clauses)
+  and a component-caching CDCL Decision-DNNF compiler with VSADS,
+  1-step lookahead, UNSAT-cached SAT probing, and exact rank decoding.
+- **Specialized exact component solvers**: pure 2-SAT contraction and
+  treewidth DP, monotone 2/3-CNF counting, clause-cut OR-convolution /
+  antichain DP, twin-clause quotient DP, a `u128`-bitset solver for
+  under-constrained and sparse projected small CNFs, and a high-treewidth
+  all-decision `u128`-bitset DPLL + SWAR treewidth-DP engine with
+  bijective top-down unranking.
+
+For smaller components or when earlier passes are inconclusive, Aplite
+also retains its legacy `#DPLL` counter (up to 1,024 inputs per
+component). Unit propagation fixes forced values. If the remaining
 clauses separate, their counts multiply. A cache indexed by the complete
 residual clauses reuses the same subproblem across different decisions.
 Each free projected bit doubles the count. A branch on a projected bit
@@ -609,9 +636,11 @@ cargo bench --locked -p aplite --bench constrained_random -- --satlib="$PWD/work
 ### Model Counting Competition
 
 The [competition survey](benches/survey/competitions.md) covers 185
-problems from 2020 through 2026, including 88 projected counts.
-Download the archives for the year of interest and run the matching
-suite. This example uses the two 2026 public TAR files in `work/mc`.
+problems from 2020 through 2026, including 88 projected counts. All 185
+problems match their reference counts and pass 32 checked uniform draws
+at default limits. Download the archives for the year of interest and
+run the matching suite. This example uses the two 2026 public TAR files
+in `work/mc`.
 
 ```sh
 python3 crates/aplite/benches/survey/prepare_mc.py work/mc --year 2026
