@@ -685,6 +685,155 @@ macro_rules! four_state_scheduler {
                 assert_eq!(value(&mut sim, "out_ladder"), (0x43, 0x00));
                 assert_eq!(value(&mut sim, "out_neq"), (0x91, 0x00));
             }
+
+            #[test]
+            fn dual_path_transitions_known_x_z_casez_and_clears_destination_masks() {
+                let mut sim = simulation(
+                    r#";
+  logic clk = 1'b0;
+  logic [31:0] a, b, acc, y_comb, y_star;
+  logic [7:0] tag;
+  logic [3:0] dec;
+  always #5 clk = ~clk;
+
+  // Deep enough combinational cone to trigger native dual-path fast path.
+  always_comb begin
+    logic [31:0] t0, t1, t2, t3;
+    t0 = (a ^ b) + (a & 32'h0f0f_0f0f);
+    t1 = ((t0 << 3) | (t0 >> 5)) ^ 32'h1357_9bdf;
+    t2 = (t1 + b) ^ (t0 * 32'd3);
+    t3 = (t2 ^ (t1 >> 2)) + (a ^ 32'h2468_ace0);
+    y_comb = t3 ^ acc;
+    casez (tag)
+      8'b10??_0001: dec = 4'h1;
+      8'b10??_0010: dec = 4'h2;
+      8'b01?1_????: dec = 4'h3;
+      default:      dec = 4'h0;
+    endcase
+  end
+
+  always @* begin
+    logic [31:0] s0, s1;
+    s0 = (a + b) ^ 32'ha5a5_5a5a;
+    s1 = (s0 << 1) + (b ^ 32'h00ff_ff00);
+    y_star = s1 + {28'd0, dec};
+  end
+
+  always @(posedge clk) begin
+    acc <= (acc ^ y_comb) + 32'd1;
+  end
+
+  initial begin
+    // Start with all-X inputs/acc, then transition to known steady state.
+    #12 a = 32'h0000_0011; b = 32'h0000_0022; tag = 8'b1010_0001; acc = 32'd0;
+    #20 a = 32'h0000_0033; b = 32'h0000_0044; tag = 8'b1001_0010;
+    #20 tag = 8'b0111_1010;
+    // Inject X into a bit of `a` and a non-wildcard bit of `tag`.
+    #20 a = 32'h0000_003x; tag = 8'b1000_000x;
+    // Inject Z into `b`.
+    #20 b = 32'h0000_00z4;
+    // Clear back to all-known: slow path clears destination masks, then fast path resumes.
+    #20 a = 32'h1234_5678; b = 32'h9abc_def0; tag = 8'b1011_0001; acc = 32'd7;
+    #30 a = 32'h0fed_cba9; b = 32'h8765_4321; tag = 8'b0101_0000;
+  end"#,
+                );
+                sim.run_until(1).unwrap();
+                assert_ne!(value(&mut sim, "y_star").1, 0, "t=1 y_star stays X");
+
+                // Known steady-state cycles (fast path).
+                run(&mut sim, 20);
+                assert_eq!(value(&mut sim, "dec"), (0x1, 0x0));
+                assert_eq!(value(&mut sim, "y_comb").1, 0);
+                assert_eq!(value(&mut sim, "y_star").1, 0);
+                assert_eq!(value(&mut sim, "acc").1, 0);
+
+                run(&mut sim, 40);
+                assert_eq!(value(&mut sim, "dec"), (0x2, 0x0));
+                assert_eq!(value(&mut sim, "y_comb").1, 0);
+
+                run(&mut sim, 60);
+                assert_eq!(value(&mut sim, "dec"), (0x3, 0x0));
+
+                // X injection -> slow path.
+                run(&mut sim, 80);
+                assert_ne!(value(&mut sim, "y_comb").1, 0, "X in a must propagate");
+                assert_ne!(
+                    value(&mut sim, "y_star").1,
+                    0,
+                    "X in a must propagate to @*"
+                );
+
+                // Z injection -> slow path.
+                run(&mut sim, 100);
+                assert_ne!(value(&mut sim, "y_comb").1, 0, "Z in b must produce X");
+
+                // Recovery back to all-known -> destination masks must be cleared!
+                run(&mut sim, 120);
+                assert_eq!(value(&mut sim, "dec"), (0x1, 0x0));
+                assert_eq!(value(&mut sim, "y_comb").1, 0);
+                assert_eq!(value(&mut sim, "y_star").1, 0);
+                assert_eq!(value(&mut sim, "acc").1, 0);
+
+                run(&mut sim, 160);
+                assert_eq!(value(&mut sim, "dec"), (0x3, 0x0));
+                assert_eq!(value(&mut sim, "y_comb").1, 0);
+                assert_eq!(value(&mut sim, "y_star").1, 0);
+                assert_eq!(value(&mut sim, "acc").1, 0);
+            }
+
+            #[test]
+            fn dual_path_div_by_zero_and_oob_array_preserve_x() {
+                let mut sim = simulation(
+                    r#";
+  logic [31:0] num, den, q_out, r_out;
+  logic [7:0] mem [0:3];
+  logic [2:0] idx;
+  logic [7:0] elem_out;
+
+  always_comb begin
+    logic [31:0] tmp;
+    tmp = (num ^ 32'h0000_000f) + 32'd1;
+    q_out = (tmp - 32'd1) / den;
+    r_out = num % den;
+    elem_out = mem[idx] ^ 8'h5a;
+  end
+
+  initial begin
+    mem[0] = 8'h10; mem[1] = 8'h20; mem[2] = 8'h30; mem[3] = 8'h40;
+    num = 32'd100; den = 32'd5; idx = 3'd1;
+    #10 den = 32'd0;
+    #10 den = 32'd4; idx = 3'd6;
+    #10 idx = 3'd2;
+  end"#,
+                );
+                sim.run_until(1).unwrap();
+                assert_eq!(value(&mut sim, "q_out"), (21, 0));
+                assert_eq!(value(&mut sim, "r_out"), (0, 0));
+                assert_eq!(value(&mut sim, "elem_out"), (0x20 ^ 0x5a, 0));
+
+                run(&mut sim, 11);
+                assert_eq!(
+                    value(&mut sim, "q_out").1,
+                    0xffff_ffff,
+                    "div by zero must produce all-X"
+                );
+                assert_eq!(
+                    value(&mut sim, "r_out").1,
+                    0xffff_ffff,
+                    "rem by zero must produce all-X"
+                );
+
+                run(&mut sim, 21);
+                assert_eq!(value(&mut sim, "q_out").1, 0, "valid divisor clears X");
+                assert_eq!(
+                    value(&mut sim, "elem_out").1,
+                    0xff,
+                    "OOB array read must produce all-X"
+                );
+
+                run(&mut sim, 31);
+                assert_eq!(value(&mut sim, "elem_out"), (0x30 ^ 0x5a, 0));
+            }
         }
     };
 }
