@@ -1226,6 +1226,8 @@ mod finish_phase_tests;
 mod kernel_run_tests;
 #[cfg(test)]
 mod orphan_clock_tests;
+#[cfg(all(test, target_arch = "x86_64", not(feature = "arm64-codegen")))]
+mod perf_invariants_tests;
 #[cfg(all(test, any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod reference_reset_compiled_tests;
 #[cfg(all(test, any(target_arch = "x86_64", target_arch = "aarch64")))]

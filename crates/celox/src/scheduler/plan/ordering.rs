@@ -26,7 +26,6 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
         let finish_sites = std::mem::take(&mut self.found.finish_sites);
         let settle_reads = std::mem::take(&mut self.found.settle_reads);
         let lazy = std::mem::take(&mut self.found.lazy);
-        let incremental = std::mem::take(&mut self.found.incremental);
         let mut counted_events = Vec::new();
         let counter_base = program.layout().widths[&slots.unknown_levels];
         for (index, counted) in model.counted.iter().enumerate() {
@@ -84,7 +83,7 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
             cyclic,
             settle_reads,
             lazy,
-            incremental,
+            incremental: None,
             derived: Vec::new(),
             active: active_commits.iter().copied().collect(),
             observed_active: Vec::new(),
@@ -566,7 +565,11 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
 
     /// The derived clocks and gated sources of the plan, and whether its
     /// events have the units their waves need.
-    pub(super) fn finish(&mut self, plan: &mut Plan) -> Result<(), String> {
+    pub(super) fn finish<F: FnOnce() -> CombSlicer<'a>>(
+        &mut self,
+        plan: &mut Plan,
+        comb_slicer: &mut Slicer<'a, F>,
+    ) -> Result<(), String> {
         let program = self.program;
         let slots = self.slots;
         let schema = self.schema;
@@ -586,22 +589,6 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
         let unhandled_rtl_events = &self.found.unhandled_rtl_events;
         let storage = home(shared);
         let written = written_events(&self.found.event_storage, storage);
-        tracing::debug!(target: "celox::scheduler",
-                incremental_instructions = plan.incremental.as_ref().map(|cone| cone.units.iter().flat_map(instructions).count()),
-                incremental_source = ?plan.incremental.as_ref().and_then(|cone| cone.source.as_ref()).map(|source| program.get_path(source)),
-                deferred_settles = plan.lazy.is_some(),
-                skips_unchanged_settles = plan.settle_reads.is_some(),
-                comb_effects = effects,
-                comb_fallible = sir.updates.observe.iter().any(fails),
-                stateful_targets = ?sir.updates.retained.as_ref().map(Vec::len),
-                watched_targets = watched_comb.len(),
-                retained_targets = retained.len(),
-                ?eager_candidate_instructions,
-                comb_instructions = sir.updates.observe.iter().flat_map(instructions).count(),
-                eager_instructions = plan.lazy.as_ref().map(|lazy| lazy.eager.iter().flat_map(instructions).count()),
-                active_commits = ?active_commits.iter().map(|&event| program.get_path(&plan.events[event].signal)).collect::<Vec<_>>(),
-                kernels = ?plan.fallback.iter().enumerate().map(|(index, reason)| (index, schema.process_origins.get(index).map(ToString::to_string), reason, written(&sir.processes[index]).iter().map(|&event| program.get_path(&plan.events[event].signal)).collect::<Vec<_>>())).collect::<Vec<_>>(),
-                "compiled scheduler process plans");
         if !ordered_available && !unhandled_rtl_events.is_empty() {
             tracing::debug!(target: "celox::scheduler",
                 signals = ?unhandled_rtl_events.iter().map(|&event| program.get_path(&plan.events[event].signal)).collect::<Vec<_>>(),
@@ -627,6 +614,29 @@ impl<'a, 'units> PlanBuilder<'a, 'units> {
             .collect();
         plan.derived = derived.into_iter().collect();
         plan.gating = gating;
+        // Domain-wave and ordered paths settle eagerly before judging edges
+        // and after every wave, so `lazy` cannot defer settles across slots
+        // there; keeping it enabled would only suppress `incremental_settle`.
+        if plan.uses_waves() {
+            plan.lazy = None;
+        }
+        self.incremental_settle(plan, comb_slicer);
+        tracing::debug!(target: "celox::scheduler",
+                incremental_instructions = plan.incremental.as_ref().map(|cone| cone.units.iter().flat_map(instructions).count()),
+                incremental_source = ?plan.incremental.as_ref().and_then(|cone| cone.source.as_ref()).map(|source| program.get_path(source)),
+                deferred_settles = plan.lazy.is_some(),
+                skips_unchanged_settles = plan.settle_reads.is_some(),
+                comb_effects = effects,
+                comb_fallible = sir.updates.observe.iter().any(fails),
+                stateful_targets = ?sir.updates.retained.as_ref().map(Vec::len),
+                watched_targets = watched_comb.len(),
+                retained_targets = retained.len(),
+                ?eager_candidate_instructions,
+                comb_instructions = sir.updates.observe.iter().flat_map(instructions).count(),
+                eager_instructions = plan.lazy.as_ref().map(|lazy| lazy.eager.iter().flat_map(instructions).count()),
+                active_commits = ?active_commits.iter().map(|&event| program.get_path(&plan.events[event].signal)).collect::<Vec<_>>(),
+                kernels = ?plan.fallback.iter().enumerate().map(|(index, reason)| (index, schema.process_origins.get(index).map(ToString::to_string), reason, written(&sir.processes[index]).iter().map(|&event| program.get_path(&plan.events[event].signal)).collect::<Vec<_>>())).collect::<Vec<_>>(),
+                "compiled scheduler process plans");
         let tracked = plan.tracked();
         if (!plan.active.is_empty() || plan.ordered.is_some())
             && (program.layout().widths[&slots.exit_arg] < event_bits * 2
