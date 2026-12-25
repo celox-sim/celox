@@ -412,17 +412,22 @@ impl Generator<'_> {
             let plane = |g: &mut Self, offset: usize| {
                 let bits = g.b.alloc_bit(width, false);
                 g.b.emit(SIRInstruction::Slice(bits, planes, offset, width));
+                if width == 1 {
+                    return bits;
+                }
                 let zero = g.constant(0, width);
                 g.binary(1, bits, BinaryOp::Ne, zero)
             };
             (plane(self, 0), plane(self, 64))
         } else {
             let value = self.load(address, width);
-            let zero = self.constant(0, width);
-            (
-                self.binary(1, value, BinaryOp::Ne, zero),
-                self.constant(0, 1),
-            )
+            let bit = if width == 1 {
+                value
+            } else {
+                let zero = self.constant(0, width);
+                self.binary(1, value, BinaryOp::Ne, zero)
+            };
+            (bit, self.constant(0, 1))
         };
         let level = self.b.alloc_bit(2, false);
         self.b
