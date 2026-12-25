@@ -65,6 +65,7 @@ pub(super) enum DNodeKind {
     ClauseCut(Box<super::clause_cut::ClauseCutPlan>),
     TwinCut(Box<super::twin_cut::TwinCutPlan>),
     SmallCnf(Box<super::small_cnf::SmallCnfPlan>),
+    SmallAllDec(Box<super::small_all_dec::SmallAllDecPlan>),
     Assign {
         forced: Box<[CLit]>,
         free: Box<[u32]>,
@@ -3226,7 +3227,8 @@ fn compact_nodes(nodes: Vec<DNode>, root: usize) -> (Vec<DNode>, usize, usize) {
             | DNodeKind::Monotone(_)
             | DNodeKind::ClauseCut(_)
             | DNodeKind::TwinCut(_)
-            | DNodeKind::SmallCnf(_) => {}
+            | DNodeKind::SmallCnf(_)
+            | DNodeKind::SmallAllDec(_) => {}
             DNodeKind::Assign { child, .. } => {
                 if !live[*child] {
                     live[*child] = true;
@@ -4345,9 +4347,44 @@ pub(super) fn compile_component(
         (minimized, td)
     };
 
+    // Fast `u128`-bitset exact counter for high-treewidth all-decision small CNFs
+    // (`n <= 127`, `m <= 512`, `td_w >= 21`, `m / n <= 3.5`).
+    let td_w = td.as_ref().map_or(usize::MAX, |t| t.width);
+    if !raw_for_complement
+        && n <= 127
+        && clauses.len() <= 512
+        && td_w >= 21
+        && clauses.len() * 10 <= n * 35
+        && is_decision.iter().all(|&d| d)
+        && let Some((plan, _w)) = super::small_all_dec::SmallAllDecPlan::compile(n, &clauses, b)?
+    {
+        let total = plan.total.clone();
+        let kind = if total == BigUint::ZERO {
+            DNodeKind::Zero
+        } else {
+            DNodeKind::SmallAllDec(Box::new(plan))
+        };
+        return Ok(CompPlan {
+            active_to_orig,
+            is_decision,
+            clauses: Vec::new(),
+            orig_bin: Vec::new(),
+            orig_long: Vec::new(),
+            td_rank: Vec::new(),
+            can_branch: Vec::new(),
+            nodes: vec![DNode {
+                count: total.clone(),
+                kind,
+            }],
+            root: 0,
+            complement: false,
+            scopes: Vec::new(),
+            total,
+        });
+    }
+
     // Fast `u128`-bitset exact counter for high-treewidth under-constrained small CNFs
     // and compact sparse projected CNFs (`n <= 64, m <= 96, tw >= 25`).
-    let td_w = td.as_ref().map_or(usize::MAX, |t| t.width);
     if !raw_for_complement
         && n <= 127
         && clauses.len() <= 512
@@ -4578,7 +4615,8 @@ pub(super) fn compute_scopes(nodes: &[DNode], is_decision: &[bool]) -> Vec<Box<[
                 | DNodeKind::Monotone(_)
                 | DNodeKind::ClauseCut(_)
                 | DNodeKind::TwinCut(_)
-                | DNodeKind::SmallCnf(_) => {}
+                | DNodeKind::SmallCnf(_)
+                | DNodeKind::SmallAllDec(_) => {}
                 DNodeKind::Words { vars: vs, .. } => vars.extend_from_slice(vs),
                 DNodeKind::Recompute { vars: vs, .. } => {
                     for &v in vs {
@@ -5976,6 +6014,7 @@ impl CompPlan {
                 DNodeKind::ClauseCut(plan) => plan.unrank(&r, bits),
                 DNodeKind::TwinCut(plan) => plan.unrank(&r, bits),
                 DNodeKind::SmallCnf(plan) => plan.unrank(&r, bits),
+                DNodeKind::SmallAllDec(plan) => plan.unrank(&r, bits),
                 DNodeKind::Assign {
                     forced,
                     free,
@@ -6158,7 +6197,8 @@ impl CompPlan {
             | DNodeKind::Monotone(_)
             | DNodeKind::ClauseCut(_)
             | DNodeKind::TwinCut(_)
-            | DNodeKind::SmallCnf(_) => {
+            | DNodeKind::SmallCnf(_)
+            | DNodeKind::SmallAllDec(_) => {
                 unreachable!("complement never wraps specialized leaf plans")
             }
         }
