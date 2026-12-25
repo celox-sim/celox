@@ -182,3 +182,267 @@ pub(super) fn mc(year: u16, dir: &std::path::Path, manifest: &str) -> Vec<Counte
         })
         .collect()
 }
+
+pub(super) struct UnlabeledCase {
+    pub(super) name: String,
+    pub(super) formula: Term,
+    pub(super) context: Env,
+}
+
+fn any(mut terms: Vec<Term>) -> Term {
+    if terms.len() <= 1 {
+        return terms.pop().unwrap_or_else(|| boolv(false));
+    }
+    let right = terms.split_off(terms.len() / 2);
+    compare("or", any(terms), any(right))
+}
+
+/// Collect all `.cnf` files under `dir` (recursively) matching substring `filter`,
+/// sorted deterministically by case name.
+pub(super) fn cnf_dir_paths(
+    dir: &std::path::Path,
+    filter: &str,
+) -> Vec<(String, std::path::PathBuf)> {
+    fn walk(
+        root: &std::path::Path,
+        cur: &std::path::Path,
+        out: &mut Vec<(String, std::path::PathBuf)>,
+    ) {
+        let entries = std::fs::read_dir(cur).unwrap_or_else(|e| panic!("{}: {e}", cur.display()));
+        for entry in entries {
+            let entry = entry.unwrap_or_else(|e| panic!("{}: {e}", cur.display()));
+            let path = entry.path();
+            if path.is_dir() {
+                walk(root, &path, out);
+            } else if path.extension().and_then(|s| s.to_str()) == Some("cnf") {
+                let rel = path.strip_prefix(root).unwrap_or(&path);
+                let name = rel
+                    .with_extension("")
+                    .to_string_lossy()
+                    .replace(std::path::MAIN_SEPARATOR, "/");
+                out.push((name, path));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    out.retain(|(name, _)| name.contains(filter));
+    out
+}
+
+/// Built-in MC 2020-2026 reference counts keyed by instance name (`mcYEAR_trackT_ID`).
+pub(super) fn builtin_mc_references() -> std::collections::HashMap<String, BigUint> {
+    let mut refs = std::collections::HashMap::new();
+    for (year, manifest) in [
+        (2020u16, include_str!("mc2020.csv")),
+        (2021, include_str!("mc2021.csv")),
+        (2022, include_str!("mc2022.csv")),
+        (2023, include_str!("mc2023.csv")),
+        (2024, include_str!("mc2024.csv")),
+        (2024, include_str!("mc2024_extra.csv")),
+        (2024, include_str!("mc2024_wide.csv")),
+        (2025, include_str!("mc2025.csv")),
+        (2026, include_str!("mc2026.csv")),
+    ] {
+        for row in manifest.lines().skip(1) {
+            let fields: Vec<_> = row.split(',').collect();
+            let &[track, id, _n, _shown, count] = fields.as_slice() else {
+                continue;
+            };
+            refs.insert(
+                format!("mc{year}_track{track}_{id}"),
+                count.parse::<BigUint>().unwrap(),
+            );
+        }
+    }
+    refs
+}
+
+/// Stream-parse a general DIMACS `.cnf` file (supporting `c t mc` / `c t pmc`,
+/// single or multiple `c p show` / `c ind` lines, multi-line clauses, empty
+/// clauses, and `%` EOF markers) with sound early `Limits` bailout before huge
+/// `Term` trees are constructed.
+pub(super) fn parse_cnf_file(
+    name: String,
+    path: &std::path::Path,
+    limits: &Limits,
+) -> Result<UnlabeledCase, String> {
+    use std::collections::HashSet;
+    use std::io::BufRead;
+
+    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut reader = std::io::BufReader::new(file);
+    let mut line = String::new();
+
+    let mut declared_vars: Option<usize> = None;
+    let mut has_show = false;
+    let mut support_ids = Vec::<usize>::new();
+    let mut support_seen = HashSet::<usize>::new();
+    let mut clauses = Vec::<Vec<i32>>::new();
+    let mut seen_clauses = HashSet::<Vec<i32>>::new();
+    let mut used_vars = HashSet::<usize>::new();
+    let mut cur_clause = Vec::<i32>::new();
+    let mut has_empty_clause = false;
+
+    loop {
+        line.clear();
+        let n_read = reader
+            .read_line(&mut line)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if n_read == 0 {
+            break;
+        }
+        let s = line.trim();
+        if s.is_empty() {
+            continue;
+        }
+        if s == "%" {
+            break;
+        }
+        if let Some(rest) = s.strip_prefix("p cnf ") {
+            let mut fields = rest.split_whitespace();
+            let n = fields
+                .next()
+                .ok_or_else(|| format!("{}: missing variable count", path.display()))?
+                .parse::<usize>()
+                .map_err(|e| format!("{}: bad variable count: {e}", path.display()))?;
+            let _m = fields
+                .next()
+                .ok_or_else(|| format!("{}: missing clause count", path.display()))?
+                .parse::<usize>()
+                .map_err(|e| format!("{}: bad clause count: {e}", path.display()))?;
+            declared_vars = Some(n);
+            continue;
+        }
+        if let Some(rest) = s
+            .strip_prefix("c p show")
+            .or_else(|| s.strip_prefix("c ind"))
+            .filter(|r| r.is_empty() || r.starts_with(char::is_whitespace))
+        {
+            has_show = true;
+            for tok in rest.split_whitespace() {
+                let v = tok
+                    .parse::<i32>()
+                    .map_err(|e| format!("{}: bad projection id {tok}: {e}", path.display()))?;
+                if v == 0 {
+                    break;
+                }
+                if v < 0 {
+                    return Err(format!("{}: negative projection id {v}", path.display()));
+                }
+                let idx = v as usize;
+                if support_seen.insert(idx) {
+                    support_ids.push(idx);
+                    if support_ids.len() > limits.max_terms {
+                        return Err("finite solver term budget exhausted".into());
+                    }
+                }
+            }
+            continue;
+        }
+        if s.starts_with('c') {
+            continue;
+        }
+        for tok in s.split_whitespace() {
+            let lit = tok
+                .parse::<i32>()
+                .map_err(|e| format!("{}: bad literal {tok}: {e}", path.display()))?;
+            if lit == 0 {
+                if cur_clause.is_empty() {
+                    has_empty_clause = true;
+                } else {
+                    let cl = std::mem::take(&mut cur_clause);
+                    if seen_clauses.insert(cl.clone()) && seen_clauses.len() > limits.max_terms {
+                        return Err("finite solver term budget exhausted".into());
+                    }
+                    clauses.push(cl);
+                }
+            } else {
+                let v = lit.unsigned_abs() as usize;
+                if used_vars.insert(v) && used_vars.len() > limits.max_terms {
+                    return Err("finite solver term budget exhausted".into());
+                }
+                cur_clause.push(lit);
+            }
+        }
+    }
+    if !cur_clause.is_empty() {
+        let cl = std::mem::take(&mut cur_clause);
+        if seen_clauses.insert(cl.clone()) && seen_clauses.len() > limits.max_terms {
+            return Err("finite solver term budget exhausted".into());
+        }
+        clauses.push(cl);
+    }
+
+    let n = declared_vars.ok_or_else(|| format!("{}: missing p cnf header", path.display()))?;
+    let proj_len = if has_show { support_ids.len() } else { n };
+    if proj_len > limits.max_terms {
+        return Err("finite solver term budget exhausted".into());
+    }
+    if proj_len > limits.max_variables || used_vars.len() > limits.max_variables {
+        return Err("finite solver variable limit exceeded".into());
+    }
+
+    // Lazily materialize only referenced or projected variable `Term`s so huge
+    // Track 3 `n` with small active support does not allocate millions of unused terms.
+    let mut pos_terms = std::collections::HashMap::<usize, Term>::new();
+    let mut neg_terms = std::collections::HashMap::<usize, Term>::new();
+    let mut get_pos = |idx: usize| -> Term {
+        pos_terms
+            .entry(idx)
+            .or_insert_with(|| var(format!("v{idx:03}"), Sort::Bool))
+            .clone()
+    };
+
+    let mut context = Env::new();
+    if has_show {
+        for idx in support_ids {
+            if idx == 0 || idx > n {
+                return Err(format!(
+                    "{}: projection var {idx} out of 1..={n}",
+                    path.display()
+                ));
+            }
+            let term = get_pos(idx);
+            context.insert(term.0.op[1..].into(), term);
+        }
+    } else {
+        for idx in 1..=n {
+            let term = get_pos(idx);
+            context.insert(term.0.op[1..].into(), term);
+        }
+    }
+
+    let formula = if has_empty_clause {
+        boolv(false)
+    } else {
+        let mut clause_terms = Vec::with_capacity(clauses.len());
+        for cl in clauses {
+            let mut lits = Vec::with_capacity(cl.len());
+            for lit in cl {
+                let idx = lit.unsigned_abs() as usize;
+                if idx == 0 || idx > n {
+                    return Err(format!("{}: literal {lit} out of 1..={n}", path.display()));
+                }
+                if lit < 0 {
+                    let t = neg_terms
+                        .entry(idx)
+                        .or_insert_with(|| not(get_pos(idx)))
+                        .clone();
+                    lits.push(t);
+                } else {
+                    lits.push(get_pos(idx));
+                }
+            }
+            clause_terms.push(any(lits));
+        }
+        all(clause_terms)
+    };
+
+    Ok(UnlabeledCase {
+        name,
+        formula,
+        context,
+    })
+}

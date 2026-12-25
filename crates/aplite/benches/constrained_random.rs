@@ -407,6 +407,9 @@ fn main() {
         } else if let Some(dir) = arg.strip_prefix("--satlib=") {
             suite = survey::Corpus::Satlib(dir.into());
             survey = true;
+        } else if let Some(dir) = arg.strip_prefix("--cnf-dir=") {
+            suite = survey::Corpus::CnfDir(dir.into());
+            survey = true;
         } else if let Some((flag, dir)) = arg.split_once('=')
             && flag.starts_with("--mc")
         {

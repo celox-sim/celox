@@ -645,6 +645,10 @@ in `work/mc`.
 ```sh
 python3 crates/aplite/benches/survey/prepare_mc.py work/mc --year 2026
 cargo bench --locked -p aplite --bench constrained_random -- --mc2026="$PWD/work/mc" --uniform --samples=32
+
+# Or extract and run every problem in an archive (unfiltered directory mode):
+python3 crates/aplite/benches/survey/prepare_mc.py work/mc --year 2026 --all --output work/mc2026-all
+cargo bench --locked -p aplite --bench constrained_random -- --cnf-dir="$PWD/work/mc2026-all" --uniform --samples=32
 ```
 
 Each year has a `--mcYEAR=DIR` suite. For MC 2024, also run

@@ -57,6 +57,34 @@ cargo bench --locked -p aplite --bench constrained_random -- \
   "--mc$year=$dir" --samples=1
 ```
 
+### Running every problem in an archive
+
+To benchmark every `.cnf.xz` problem in one or more verified competition
+archives rather than only the 185-case manifest subset, pass `--all` to
+`prepare_mc.py` (optionally with `--all-years`, `--track 1`/`--track 3`,
+or `--output DIR`) and point `constrained_random` at the directory with
+`--cnf-dir=DIR`:
+
+```sh
+all_dir="$PWD/work/mc2026-all"
+python3 crates/aplite/benches/survey/prepare_mc.py "$PWD/work/mc" \
+  --year 2026 --all --output "$all_dir"
+cargo bench --locked -p aplite --bench constrained_random -- \
+  --cnf-dir="$all_dir" --uniform --samples=32
+cargo bench --locked -p aplite --bench constrained_random -- \
+  --cnf-dir="$all_dir" --samples=1
+```
+
+`--cnf-dir=DIR` streams one `.cnf` file at a time (recursively, sorted by
+name, filtered by any positional substring such as `track3_`), respects
+`c p show` / `c ind` projections when present (falling back to all
+declared variables otherwise), validates every returned SAT sample
+against the original formula, exhaustively checks all ranks when the
+count is at most 256, and automatically cross-checks any instance whose
+name matches the built-in MC 2020–2026 manifests. Cases that exceed
+`Limits` are recorded as `status=limit` rather than aborting the run.
+Add `--large-count` with `--uniform` for the larger budget profile.
+
 Use `--large-count` with `--uniform` when benchmarking larger custom
 workloads that need more time or memory. All 185 problems across MC
 2020–2026 now finish at default limits (10-second deadline per case;
@@ -167,6 +195,7 @@ To try one MC 2024 case, append `--filter track3_131` to either MC 2024 command.
 ```sh
 script=crates/aplite/benches/survey/compare_counters.py
 python3 "$script" work/mc --suite mc2026 --ganak > work/ganak-2026.csv
+python3 "$script" work/mc2026-all --cnf-dir --ganak > work/ganak-2026-all.csv
 python3 "$script" work/mc2024 --ganak > work/ganak.csv
 python3 "$script" work/mc2024 --d4 /path/to/d4 > work/d4.csv
 ```
